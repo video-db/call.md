@@ -1,0 +1,175 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const C = require('../lib/callcard');
+
+const NOW = Date.parse('2026-11-26T10:02:00');
+const ctx = (extra = {}) => ({ recording: false, detectCalls: true, muted: [], dismissed: new Map(), events: [], now: NOW, ...extra });
+const detected = (app) => ({ kind: 'detected', at: NOW, camera: false, microphone: true, app });
+
+test('titles follow the app, as Granola does: Huddle for Slack, Call for FaceTime and WhatsApp, else Meeting', () => {
+  assert.equal(C.detectedTitle('com.tinyspeck.slackmacgap'), 'Huddle detected');
+  assert.equal(C.detectedTitle('com.apple.FaceTime'), 'Call detected');
+  assert.equal(C.detectedTitle('5319275A.WhatsAppDesktop_cv1g1gvanyjgm'), 'Call detected');
+  assert.equal(C.detectedTitle('us.zoom.xos'), 'Meeting detected');
+  assert.equal(C.appInfo('us.zoom.xos').name, 'Zoom');
+  assert.equal(C.appInfo('Zoom.exe').name, 'Zoom');
+  assert.equal(C.appInfo('com.example.voicenotes').name, 'Voicenotes', 'an unknown app reads from its id');
+  assert.equal(C.appInfo(null).name, 'An app');
+});
+
+test('a detected call gets a card unless something records, calls are off, the app is muted or "Not now" holds', () => {
+  const card = C.detectedCard(detected('us.zoom.xos'), ctx());
+  assert.deepEqual([card.kind, card.title, card.sub, card.action.id, card.ttlMs, card.close], ['detected', 'Meeting detected', 'Zoom is using your microphone', 'record', 30_000, 'not-now']);
+  assert.deepEqual(card.menu.map((m) => m.id), ['not-now', 'mute', 'settings']);
+  assert.equal(card.menu[1].label, "Don't ask for Zoom");
+  assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ recording: true })), null);
+  assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ detectCalls: false })), null);
+  assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ muted: ['us.zoom.xos'] })), null);
+  assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ dismissed: new Map([['us.zoom.xos', NOW + 1000]]) })), null);
+  assert.ok(C.detectedCard(detected('us.zoom.xos'), ctx({ dismissed: new Map([['us.zoom.xos', NOW - 1]]) })), '"Not now" ran out');
+  assert.equal(C.detectedCard({ kind: 'ended' }, ctx()), null);
+});
+
+test('a call within 15 minutes of an event takes its name, with a solid line', () => {
+  const events = [
+    { id: 'e1', title: 'Weekly sync', start: new Date(NOW - 2 * 60_000).toISOString(), end: new Date(NOW + 28 * 60_000).toISOString() },
+    { id: 'e2', title: 'Later', start: new Date(NOW + 40 * 60_000).toISOString(), end: new Date(NOW + 70 * 60_000).toISOString() },
+  ];
+  const card = C.detectedCard(detected('us.zoom.xos'), ctx({ events }));
+  assert.deepEqual([card.line, card.title, card.eventId, card.recordTitle], ['solid', 'Weekly sync', 'e1', 'Weekly sync']);
+  assert.match(card.sub, /^Zoom · \d\d:\d\d$/);
+  assert.equal(C.matchEvent(events, NOW + 60 * 60_000), null, 'past the first one, 20 min after the next one started: no match');
+  assert.equal(C.matchEvent(events, NOW + 30 * 60_000).id, 'e2', '10 min before the next one: that one');
+});
+
+test('the calendar card: Join Zoom & record with a link, Record without, Stop and record while recording another', () => {
+  const ev = { id: 'e1', title: 'Weekly sync', start: '2026-11-26T10:00:00', end: '2026-11-26T10:30:00', link: 'https://us02web.zoom.us/j/123' };
+  const join = C.calendarCard(ev, NOW);
+  assert.deepEqual([join.kind, join.title, join.sub, join.action.id, join.action.label, join.when, join.close], ['calendar', 'Weekly sync', '10:00 – 10:30 · Zoom', 'join', 'Join and record', '', 'skip']);
+  assert.equal(C.calendarCard({ ...ev, link: 'https://meet.google.com/abc-defg-hij' }, NOW).sub, '10:00 – 10:30 · Meet');
+  assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).when, 'in 2 min');
+  assert.equal(C.calendarCard({ ...ev, link: undefined }, NOW).action.id, 'record');
+  assert.equal(C.calendarCard(ev, NOW, { busy: true }).action.id, 'switch');
+  assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).menu[0].label, 'Not this one');
+});
+
+test('a call that ends while recording offers to stop, naming the app and the length', () => {
+  const card = C.endedCard({ kind: 'ended', at: NOW }, { recording: true, title: 'Weekly sync', startedAt: NOW - 45 * 60_000, app: 'us.zoom.xos', now: NOW });
+  assert.deepEqual([card.title, card.sub, card.action.id, card.menu[0].id], ['The Zoom call ended', 'Weekly sync · 45 min', 'stop', 'keep']);
+  assert.equal(C.endedCard({ kind: 'ended' }, { recording: true, title: 'x', startedAt: NOW, app: null, now: NOW }).title, 'The call ended');
+  assert.equal(C.endedCard({ kind: 'ended' }, { recording: false, now: NOW }), null);
+});
+
+test('a call noticed by the camera alone: the app in front names it; else "Camera on" or "Microphone in use", never "An app"', () => {
+  const cam = { kind: 'detected', at: NOW, camera: true, microphone: false, app: null };
+  const guessed = C.detectedCard({ ...cam, guess: 'com.google.Chrome' }, ctx());
+  assert.deepEqual([guessed.title, guessed.sub, guessed.recordTitle], ['Meeting detected', 'Google Chrome is using your camera', 'Meeting']);
+  assert.deepEqual(guessed.menu.map((m) => m.id), ['not-now', 'settings'], 'a guess is never muted by');
+  assert.deepEqual([C.detectedCard(cam, ctx()).sub, C.detectedCard(cam, ctx()).recordTitle], ['Your camera is on', 'Meeting']);
+  assert.equal(C.detectedCard({ ...cam, camera: false, microphone: true }, ctx()).sub, 'Your microphone is in use');
+  assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx()).recordTitle, 'Zoom call');
+});
+
+test('knownCallApp: only the call apps and browsers of the card\'s table, with macOS helpers and Windows names in any case, record without asking', () => {
+  for (const id of ['us.zoom.xos', 'Zoom.exe', 'com.microsoft.teams2', 'com.tinyspeck.slackmacgap', 'com.apple.FaceTime', 'com.google.Chrome', 'com.google.Chrome.helper', 'msedge.exe', 'company.thebrowser.Browser']) assert.equal(C.knownCallApp(id), true, id);
+  for (const id of ['com.electron.wispr-flow', 'Wispr Flow.exe', 'com.example.voicenotes', 'com.google', 'com', '', null, undefined]) assert.equal(C.knownCallApp(id), false, String(id));
+});
+
+test('holdMs and quietsApp: a call app, a browser or the camera asks at once; another app on the microphone waits 30 s, and its unanswered card keeps it quiet', () => {
+  const sig = (app, camera = false) => ({ kind: 'detected', app, camera, microphone: !camera });
+  for (const s of [sig('us.zoom.xos'), sig('Zoom.exe'), sig('com.google.Chrome.helper'), sig(null, true), sig('com.electron.wispr-flow', true), { kind: 'ended' }]) assert.equal(C.holdMs(s), 0, JSON.stringify(s));
+  for (const s of [sig('com.electron.wispr-flow'), sig('Wispr Flow.exe'), sig('com.loom.desktop'), sig(null)]) assert.equal(C.holdMs(s), C.HOLD_MS, JSON.stringify(s));
+  assert.equal(C.HOLD_MS, 30_000);
+  assert.equal(C.quietsApp({ kind: 'detected', app: 'com.electron.wispr-flow' }), true);
+  assert.equal(C.quietsApp({ kind: 'detected', app: null }), false, 'a card that names no app (the camera alone; always so on Windows) silences nothing');
+  assert.equal(C.quietsApp({ kind: 'detected', app: 'us.zoom.xos' }), false);
+  assert.equal(C.quietsApp({ kind: 'calendar', app: 'com.electron.wispr-flow' }), false);
+});
+
+const step = (signal, extra = {}) => C.meetingStep(signal, { settings: {}, cards: [], dismissed: new Map(), dnd: false, status: 'idle', info: { busy: false, recording: false }, events: [], now: NOW, ...extra });
+const soon = [{ id: 'e1', title: 'Weekly sync', start: new Date(NOW + 2 * 60_000).toISOString(), end: new Date(NOW + 32 * 60_000).toISOString(), link: 'https://zoom.us/j/1' }];
+
+test('a detected call: a card, or a recording at once with Record automatically; nothing while paused', () => {
+  const asked = step(detected('us.zoom.xos'));
+  assert.deepEqual([asked.act, asked.card.id, asked.drop], ['card', 'detected:us.zoom.xos', 'ended']);
+  const auto = step(detected('us.zoom.xos'), { settings: { call_action: 'record' } });
+  assert.deepEqual([auto.act, auto.card.recordTitle], ['record', 'Zoom call']);
+  assert.equal(step(detected('us.zoom.xos'), { settings: { call_action: 'record' }, status: 'recording', info: { busy: true, recording: true } }).act, 'none');
+  assert.deepEqual(step(detected('us.zoom.xos'), { settings: { call_action: 'record' }, dnd: true }), { act: 'none' });
+  assert.equal(step(detected('us.zoom.xos'), { settings: { call_action: 'record', muted_apps: ['us.zoom.xos'] } }).act, 'none');
+  assert.equal(step(detected('us.zoom.xos'), { settings: { detect_calls: false } }).act, 'none');
+});
+
+test("a calendar reminder's card for the same meeting: no second card, and Record automatically still records", () => {
+  const cards = [C.calendarCard(soon[0], NOW)];
+  assert.equal(step(detected('us.zoom.xos'), { cards, events: soon }).act, 'none', 'one card for the meeting');
+  const auto = step(detected('us.zoom.xos'), { cards, events: soon, settings: { call_action: 'record' } });
+  assert.deepEqual([auto.act, auto.card.eventId, auto.card.recordTitle], ['record', 'e1', 'Weekly sync']);
+});
+
+test('a call that ends: its card goes, "Not now" for a call app ends, and a recording gets the card or stops', () => {
+  const dismissed = new Map([['us.zoom.xos', NOW + 1000], ['com.electron.wispr-flow', NOW + 1000], ['com.example.old', NOW - 1]]);
+  const idle = step({ kind: 'ended' }, { dismissed });
+  assert.deepEqual([idle.act, idle.drop, idle.forget], ['none', 'detected', ['us.zoom.xos', 'com.example.old']]);
+  const info = { busy: true, recording: true, title: 'Weekly sync', startedAt: NOW - 5 * 60_000, app: 'us.zoom.xos' };
+  const ended = step({ kind: 'ended' }, { status: 'recording', info });
+  assert.deepEqual([ended.act, ended.card.title], ['card', 'The Zoom call ended']);
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop');
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { detect_calls: false } }).act, 'none');
+});
+
+test("a call app's helper is named, muted and put off as its app", () => {
+  assert.equal(C.baseApp('com.google.Chrome.helper'), 'com.google.chrome');
+  assert.equal(C.baseApp('com.google.Chrome.helper.renderer'), 'com.google.chrome');
+  assert.equal(C.baseApp('com.google.Chrome'), 'com.google.chrome');
+  assert.equal(C.baseApp('Zoom.exe'), 'zoom.exe');
+  assert.equal(C.baseApp('com.example.VoiceNotes'), 'com.example.VoiceNotes', 'any other id as it is');
+  assert.equal(C.baseApp('com.google'), 'com.google');
+  assert.equal(C.baseApp(null), null);
+  assert.equal(C.appInfo('com.google.Chrome.helper').name, 'Google Chrome');
+  assert.equal(C.appInfo('com.tinyspeck.slackmacgap.helper').name, 'Slack');
+
+  const card = C.detectedCard(detected('com.google.Chrome.helper'), ctx());
+  assert.deepEqual([card.title, card.sub, card.app], ['Meeting detected', 'Google Chrome is using your microphone', 'com.google.chrome']);
+  assert.equal(card.menu.find((m) => m.id === 'mute').label, "Don't ask for Google Chrome");
+  assert.equal(C.detectedCard(detected('com.tinyspeck.slackmacgap.helper'), ctx()).title, 'Huddle detected');
+  assert.equal(C.endedCard({ kind: 'ended' }, { recording: true, title: 'x', startedAt: NOW, app: 'com.google.Chrome.helper', now: NOW }).title, 'The Google Chrome call ended');
+
+  // "Don't ask for Google Chrome" holds for the app and every helper of it, whichever of them was muted.
+  for (const muted of [['com.google.Chrome'], ['com.google.chrome'], ['com.google.Chrome.helper']]) {
+    for (const app of ['com.google.Chrome', 'com.google.Chrome.helper', 'com.google.Chrome.helper.renderer']) assert.equal(C.detectedCard(detected(app), ctx({ muted })), null, `${muted} mutes ${app}`);
+    assert.ok(C.detectedCard(detected('org.mozilla.firefox'), ctx({ muted })));
+  }
+  // So does "Not now": said on the helper's card, it holds for the app, and ends with the call.
+  const dismissed = new Map([[card.app, NOW + C.DISMISS_MS]]);
+  assert.equal(C.detectedCard(detected('com.google.Chrome'), ctx({ dismissed })), null);
+  assert.equal(C.detectedCard(detected('com.google.Chrome.helper'), ctx({ dismissed })), null);
+  assert.deepEqual(step({ kind: 'ended' }, { dismissed }).forget, ['com.google.chrome']);
+  // An app that is not a call app is muted by its own id, as before.
+  assert.equal(C.detectedCard(detected('com.example.VoiceNotes'), ctx({ muted: ['com.example.VoiceNotes'] })), null);
+  assert.equal(C.detectedCard(detected('com.example.VoiceNotes'), ctx()).app, 'com.example.VoiceNotes');
+});
+
+test('"Not now" on a card that names no app ends with that call, as for a call app', () => {
+  const dismissed = new Map([['unknown', NOW + C.DISMISS_MS], ['com.electron.wispr-flow', NOW + C.DISMISS_MS]]);
+  const cam = { kind: 'detected', at: NOW, camera: true, microphone: false, app: null };
+  assert.equal(step(cam, { dismissed }).act, 'none', 'while that call lasts');
+  const ended = step({ kind: 'ended' }, { dismissed });
+  assert.deepEqual(ended.forget, ['unknown'], 'an app that is not a call app keeps its full time');
+  for (const key of ended.forget) dismissed.delete(key);
+  assert.equal(step(cam, { dismissed }).act, 'card', 'the next call by the camera alone is asked about');
+});
+
+test('Stop when the call ends stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
+  const settings = { stop_on_call_end: true };
+  const info = (app) => ({ busy: true, recording: true, title: 'Notes', startedAt: NOW - 5 * 60_000, app });
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('us.zoom.xos') }).act, 'stop');
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('com.google.Chrome.helper') }).act, 'stop', "a call app's helper");
+  // A recording started by hand, then a voice note or dictation came and went: not this recording's call.
+  for (const app of [null, 'com.example.voicenotes', 'com.electron.wispr-flow']) {
+    const s = step({ kind: 'ended' }, { status: 'recording', settings, info: info(app) });
+    assert.deepEqual([s.act, s.card.kind], ['card', 'ended'], String(app));
+  }
+});

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; font-src 'self'">
+<title>Call.md Settings</title>
+<style>
+  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
+
+  :root { --ctl-h: 28px; --ctl-r: 10px; --pick: rgba(0, 0, 0, 0.07); --fill: rgba(0, 0, 0, 0.06); --fill-hover: rgba(0, 0, 0, 0.1); }
+  @media (prefers-color-scheme: dark) { :root { --pick: rgba(255, 255, 255, 0.12); --fill: rgba(255, 255, 255, 0.1); --fill-hover: rgba(255, 255, 255, 0.16); } }
+  :root { color-scheme: light dark; --bg: #f5f5f7; --card: #ffffff; --text: #1d1d1f; --muted: #6e6e73; --edge: #d2d2d7; --red: #ff3b30; --green: #4cc38a; --accent: #ff4f12; --accent-hover: #ff6a33; --off: #d2d2d7; }
+  /* The two font stacks, each written once. */
+  :root { --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif; --mono: ui-monospace, Menlo, Consolas, monospace; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161618; --card: #1f1f22; --text: #f2f2f2; --muted: #98989d; --edge: #38383c; --off: #48484c; } }
+  * { box-sizing: border-box; }
+  /* The scrollbar's room is kept on every tab, so the tab bar does not shift between a long tab and a short one. */
+  html { scrollbar-gutter: stable; }
+  /* Grayscale smoothing, as macOS draws its own apps: without it Chromium draws text heavier. No effect on Windows. */
+  body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); font: 480 13px/1.4 var(--font); -webkit-font-smoothing: antialiased; }
+  .seg { flex: none; display: inline-flex; gap: 2px; height: var(--ctl-h); padding: 2px; border: 1px solid var(--edge); border-radius: var(--ctl-r); background: var(--card); }
+  /* Five tabs, each a Lucide icon beside its name in a tinted bar that spans the window, so every tab reads as a choice; the selected one is a raised chip with an orange icon. */
+  :root { --tab-track: rgba(0, 0, 0, 0.06); --tab-on: #ffffff; --tab-hover: rgba(255, 255, 255, 0.6); --tab-lift: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06); }
+  @media (prefers-color-scheme: dark) { :root { --tab-track: rgba(255, 255, 255, 0.07); --tab-on: #3a3a3e; --tab-hover: rgba(255, 255, 255, 0.06); --tab-lift: 0 1px 2px rgba(0, 0, 0, 0.4); } }
+  .tabs { position: relative; display: flex; gap: 2px; padding: 3px; margin: 0 0 14px; border-radius: 10px; background: var(--tab-track); }
+  /* The selected tab's chip is one element that slides to the tab chosen (placed by settings.js), so a tab change moves rather than jumps. */
+  .tabs .chip { position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 6px; background: var(--tab-on); box-shadow: var(--tab-lift); pointer-events: none; }
+  .tabs .chip.ease { transition: transform 0.32s cubic-bezier(0.25, 0.8, 0.25, 1), width 0.32s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .tabs button { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 600 13px/1 var(--font); cursor: pointer; position: relative; z-index: 1; }
+  .tabs button svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); transition: color 0.3s ease; }
+  .tabs button { transition: background-color 0.25s ease, color 0.3s ease; }
+  .tabs button:not([aria-selected="true"]):hover { background: var(--tab-hover); filter: none; }
+  .tabs button[aria-selected="true"] { font-weight: 720; }
+  .tabs button[aria-selected="true"]:hover { background: transparent; }
+  .tabs button[aria-selected="true"] svg { color: var(--accent); }
+  /* Each name keeps room for its bold form, so the tabs do not shift when one is selected. */
+  .tabs button span { display: inline-flex; flex-direction: column; }
+  .tabs button span::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; font-weight: 720; }
+  /* The tab's page fades in with a small rise; buttons and fields ease on hover. */
+  [role="tabpanel"].enter { animation: tab-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  @keyframes tab-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  button, select, input[type=text], textarea { transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
+  @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .chip.ease, button, select, textarea { transition: none; } }
+  .tabs button:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255, 79, 18, 0.25); }
+  [role="tabpanel"][hidden] { display: none; }
+  .btns { display: flex; gap: 6px; flex: none; }
+  #ask-steps { white-space: pre-line; }
+  /* Switches in the controls' orange. */
+  input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--off); cursor: pointer; transition: background 0.15s ease; }
+  input[type=checkbox]::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s ease; }
+  input[type=checkbox]:checked { background: var(--accent); }
+  input[type=checkbox]:checked::after { transform: translateX(14px); }
+  input[type=checkbox]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255, 79, 18, 0.25); }
+  @media (prefers-reduced-motion: reduce) { input[type=checkbox], input[type=checkbox]::after { transition: none; } }
+  .card { background: var(--card); border: 0; border-radius: 13px; padding: 4px 14px; margin-bottom: 14px; }
+  .row[hidden] { display: none; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--edge); }
+  .row:last-child, .card > .row:not([hidden]):not(:has(~ .row:not([hidden]))) { border-bottom: 0; }
+  .row label { flex: 1; }
+  /* A segment's name above its card, as the ⋮ list's section names. */
+  /* The assistants' marks on Ask in (ui/marks.js). */
+  #ask-default button svg { width: 13px; height: 13px; margin-right: 6px; vertical-align: -2px; }
+  .seg-head { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 18px 4px 6px; }
+  .hint { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  /* One control style: buttons, dropdowns, fields, the shortcut boxes and the Theme control share height, corner and type. */
+  input[type=text], select { width: 190px; height: var(--ctl-h); padding: 0 8px; border: 1px solid var(--edge); border-radius: var(--ctl-r); background: var(--card); color: var(--text); font: inherit; }
+  /* Windows draws a select's open list itself, white unless told: give the options the card's colours, or light text lands on white. */
+  select option { background: var(--card); color: var(--text); }
+  input[type=text] { font-family: var(--mono); font-size: 12px; }
+  /* Buttons are filled, without an outline: quiet by default, orange for the one main action. */
+  button { height: var(--ctl-h); padding: 0 12px; border-radius: var(--ctl-r); border: 0; background: var(--fill); color: var(--text); font: inherit; line-height: 1; white-space: nowrap; }
+  button:not(.tabs button, .seg button):not(:disabled):hover { background: var(--fill-hover); }
+  button.primary { background: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:not(:disabled):hover { background: var(--accent-hover); }
+  .seg button { height: auto; padding: 0 11px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--pick); color: var(--text); font-weight: 600; }
+  .footer { display: flex; justify-content: space-between; align-items: center; }
+  #msg { color: var(--muted); font-size: 12px; }
+  .keys { min-width: 132px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
+  .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px rgba(255, 79, 18, 0.2); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0; }
+  .quick { flex-wrap: wrap; }
+  .quick .hint { flex: 1 1 200px; margin: 0; }
+  .chips { display: flex; gap: 6px; }
+  .chip { cursor: pointer; }
+  .stack { display: block; }
+  .stack label { display: block; }
+  textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: var(--ctl-r); background: transparent; color: var(--text); font: 480 13px/1.45 var(--font); resize: vertical; }
+  textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 79, 18, 0.2); }
+  .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+  .footer { position: sticky; bottom: 0; padding: 12px 0 4px; background: var(--bg); }
+  #msg.error { color: var(--red); }
+  #msg.ok { color: var(--green); font-weight: 720; }
+  #msg.ok::before { content: "✓ "; }
+  #msg.note { color: var(--text); }
+  /* Everything that can be clicked shows the hand; what is turned off keeps the arrow. */
+  button:not(:disabled), a[href], summary, select, input[type=checkbox]:not(:disabled), input[type=radio]:not(:disabled), label:has(> input:not(:disabled)), [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="tab"] { cursor: pointer; }
+
+  /* Windows (html.win, set by settings.js): the app font on buttons, shortcut boxes for words, thin scrollbars, an accent focus ring. */
+  html.win { scrollbar-width: thin; }
+  html.win button { font-family: inherit; }
+  html.win .keys { letter-spacing: 0; }
+  html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
+  #tab-coach textarea { field-sizing: content; max-height: 300px; resize: none; font-size: 13px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <nav class="tabs" role="tablist" aria-label="Settings">
+    <span class="chip" aria-hidden="true"></span>
+    <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span data-t="General">General</span></button>
+    <button id="tabbtn-coach" role="tab" type="button" aria-controls="tab-coach" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg><span data-t="Coach">Coach</span></button>
+    <button id="tabbtn-ask" role="tab" type="button" aria-controls="tab-ask" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span data-t="Ask">Ask</span></button>
+    <button id="tabbtn-recording" role="tab" type="button" aria-controls="tab-recording" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg><span data-t="Recording">Recording</span></button>
+    <button id="tabbtn-account" role="tab" type="button" aria-controls="tab-account" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg><span data-t="Account">Account</span></button>
+    <button id="tabbtn-about" role="tab" type="button" aria-controls="tab-about" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span data-t="About">About</span></button>
+  </nav>
+  <section id="tab-general" role="tabpanel" aria-labelledby="tabbtn-general">
+  <div class="card">
+    <div class="row"><span>Theme</span><span class="seg" id="appearance" role="group" aria-label="Theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></span></div>
+    <div class="row"><label for="show">Show the controls</label><select id="show"><option value="always">Always</option><option value="recording">While recording</option></select></div>
+  </div>
+  <div class="card">
+    <div class="row" id="login-row" hidden><label for="login">Open at login</label><input id="login" type="checkbox"></div>
+    <div class="row"><label for="sounds">Sounds when recording starts and stops</label><input id="sounds" type="checkbox"></div>
+  </div>
+  <div class="card">
+    <div class="row"><label for="reminders">Meeting reminders</label><select id="reminders"><option value="0">Off</option><option value="1">1 minute before</option><option value="2">2 minutes before</option><option value="5">5 minutes before</option></select></div>
+    <div class="row" id="call-row"><label for="call-action">When a call starts in another app<span class="hint">Zoom, Meet, Teams and Slack huddles</span></label><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
+    <div class="row" id="stop-row"><label for="stop-on-end">Stop when the call ends</label><input id="stop-on-end" type="checkbox"></div>
+    <div class="row"><label for="dnd">Pause cards and reminders<span class="hint" id="dnd-note">Do not disturb</span></label><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
+    <div class="row" id="muted-row" hidden><label>Don't ask for<span class="hint">Calls in these apps are never asked about. Click one to ask again.</span></label><span class="chips" id="muted-apps"></span></div>
+  </div>
+  <h2 class="seg-head" id="shortcuts-head">Shortcuts</h2>
+  <div class="card" role="group" aria-labelledby="shortcuts-head">
+    <div class="row"><label for="key-record">Record, pause or resume<span class="hint" id="name-record"></span></label><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button></div>
+    <div class="row"><label for="key-stop">Stop recording<span class="hint" id="name-stop"></span></label><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button></div>
+    <div class="row quick"><span class="hint" id="keys-note"></span><span class="chips"><button id="use-suggested" class="chip" type="button"></button><button id="use-defaults" class="chip" type="button"></button></span></div>
+  </div>
+  </section>
+  <section id="tab-coach" role="tabpanel" aria-labelledby="tabbtn-coach" hidden>
+  <div class="card">
+    <div class="row"><label for="captions">Live transcript</label><input id="captions" type="checkbox"></div>
+    <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
+    <div class="row"><label for="names">Speaker names</label><input id="names" type="checkbox"></div>
+    <div class="row"><label for="review">Call review after each call<span class="hint">Opens in your browser</span></label><input id="review" type="checkbox"></div>
+  </div>
+  <div class="card">
+    <div class="row stack"><label for="coach-prompt">What the coach looks for<span class="hint">Uses a little VideoDB credit</span></label>
+      <textarea id="coach-prompt" maxlength="2000" spellcheck="true" aria-describedby="prompt-note" placeholder="For example: I run sales discovery calls. Coach me on uncovering budget, timeline and who decides."></textarea>
+      <div class="prompt-foot"><span class="hint" id="prompt-note"></span><button id="coach-default" class="chip" type="button">Use the default</button></div>
+    </div>
+  </div>
+  </section>
+  <section id="tab-ask" role="tabpanel" aria-labelledby="tabbtn-ask" hidden>
+  <!-- Ask on the controls opens a new chat about the call in the assistant chosen here. -->
+  <div class="card">
+    <div class="row"><span>Ask in</span><span class="seg" id="ask-default" role="group" aria-label="Ask in"><button type="button" data-v="claude">Claude</button><button type="button" data-v="chatgpt">ChatGPT</button></span></div>
+    <div class="row"><label>Open in<span class="hint" id="ask-surface-hint"></span></label><span class="seg" id="ask-surface" role="group" aria-label="Open in"><button type="button" data-v="app">App</button><button type="button" data-v="web">Web</button></span></div>
+    <div class="row"><label>VideoDB in <span id="ask-name">Claude</span><span class="hint" id="ask-state"></span></label><span class="btns"><button id="ask-connect" type="button">Connect Claude</button><button id="ask-check" type="button">Check connection</button></span></div>
+  </div>
+  <div class="card">
+    <div class="row stack"><label>How to connect<span class="hint" id="ask-steps"></span></label></div>
+    <div class="row" id="ask-others-row" hidden><label>Other AI apps<span class="hint">Cursor, Claude Code and any app that takes an MCP server</span></label><button id="ask-others" type="button">How to connect…</button></div>
+  </div>
+  </section>
+  <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
+  <div class="card">
+    <div class="row" id="screen-row"><label for="screen-default">Screen</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
+    <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
+    <div class="row" id="window-row"><label>Recording a window<span class="hint" id="window-hint"></span></label></div>
+    <div class="row"><label for="share">Show controls in screen shares</label><input id="share" type="checkbox"></div>
+  </div>
+  <div class="card">
+    <div class="row"><label for="language">Language</label><select id="language"></select></div>
+    <div class="row"><label for="limit">Stop a forgotten recording after</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
+    <div class="row"><label for="quiet-stop">If nobody answers &ldquo;Meeting over?&rdquo;, stop after</label><select id="quiet-stop"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0">Never</option></select></div>
+  </div>
+  <div class="card">
+    <div class="row"><label for="notice">Remind me to tell people I'm recording</label><input id="notice" type="checkbox"></div>
+    <div class="row"><label for="invite-note">Note in calendar invites<span class="hint">Claude asks before adding one line</span></label><select id="invite-note"><option value="ask">Ask each time</option><option value="never">Never</option></select></div>
+  </div>
+  </section>
+  <section id="tab-account" role="tabpanel" aria-labelledby="tabbtn-account" hidden>
+  <div class="card">
+    <div class="row"><label>Account<span class="hint" id="account">Not signed in</span></label><button id="auth" type="button">Sign in</button></div>
+    <div class="row" id="credits-row" hidden><label>VideoDB credits</label><button id="credits" class="chip" type="button">Add credits</button></div>
+  </div>
+  </section>
+  <section id="tab-about" role="tabpanel" aria-labelledby="tabbtn-about" hidden>
+  <div class="card">
+    <div class="row"><label>Call.md<span class="hint" id="version"></span></label><button id="update-check" class="chip" type="button" hidden>Check for updates</button></div>
+    <div class="row" id="update-quit-row" hidden><label for="update-quit">Install updates when Call.md quits</label><input id="update-quit" type="checkbox"></div>
+  </div>
+  <div class="card">
+    <div class="row"><label>Export Diagnostics…<span class="hint">A redacted zip to send us</span></label><button id="diagnostics" class="chip" type="button">Export</button></div>
+    <div class="row"><label>Meetings folder<span class="hint" id="meetings-dir"></span></label><button id="open-folder" class="chip" type="button">Open</button></div>
+  </div>
+  </section>
+  <div class="footer"><span id="msg" role="status" aria-live="polite">Changes save as you make them.</span></div>
+  <script src="wording.js"></script>
+  <script src="marks.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

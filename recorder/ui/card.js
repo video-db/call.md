@@ -1,0 +1,149 @@
+'use strict';
+// Windows-only styling in card.html (html.win).
+document.documentElement.classList.toggle('win', /Win/.test(navigator.platform));
+
+/*
+ * The call card window (main.js cardwin.js): draws the cards main sends, counts each one down (held while the
+ * pointer is on it), and sends back Record, Join, Stop, the ▾ menu and a card that ran out.
+ */
+
+const stack = document.getElementById('stack');
+let cards = [];
+let icon = '';
+const left = new Map(); // card id -> ms left
+let hovered = false;
+let last = Date.now();
+
+function send(msg) {
+  window.callmd.send('card', msg);
+}
+
+function iconOf(kind) {
+  const el = document.createElement('span');
+  el.className = 'icon';
+  if (kind === 'stop') {
+    el.classList.add('stop');
+    el.appendChild(document.createElement('i'));
+  } else if (icon) {
+    const img = document.createElement('img');
+    img.src = icon;
+    img.alt = '';
+    el.appendChild(img);
+  }
+  return el;
+}
+
+/** Only a calendar card's "in 3 min": no "now" or "2 min ago". */
+function whenOf(c) {
+  return c.when || '';
+}
+
+const CROSS = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
+
+function cardElement(c) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.dataset.id = c.id;
+  const text = document.createElement('div');
+  text.className = 'text';
+  const t1 = document.createElement('div');
+  t1.className = 't1';
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = c.title;
+  name.title = c.title;
+  const when = document.createElement('span');
+  when.className = 'when';
+  when.textContent = whenOf(c);
+  t1.append(name, when);
+  const t2 = document.createElement('div');
+  t2.className = 't2';
+  t2.textContent = c.sub || '';
+  t2.title = c.sub || '';
+  text.append(t1, t2);
+  const act = document.createElement('button');
+  act.type = 'button';
+  act.className = 'act';
+  act.textContent = c.action.label;
+  act.addEventListener('click', () => send({ type: 'action', card: c.id, id: c.action.id }));
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'x';
+  x.setAttribute('aria-label', 'Close');
+  x.innerHTML = CROSS;
+  x.addEventListener('click', (e) => {
+    e.stopPropagation();
+    send({ type: 'close', card: c.id });
+  });
+  el.append(x, iconOf(c.action.logo === 'stop' ? 'stop' : 'callmd'), text, act);
+  // The rest (Don't ask for this app, Keep going, Notification settings…), on a right-click as on macOS.
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    send({ type: 'menu', card: c.id, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+  });
+  return el;
+}
+
+function render() {
+  const keep = new Set(cards.map((c) => c.id));
+  for (const el of [...stack.children]) {
+    if (!keep.has(el.dataset.id) && !el.classList.contains('out')) {
+      el.classList.add('out');
+      setTimeout(() => el.remove(), 200);
+    }
+  }
+  for (const c of cards) {
+    const key = JSON.stringify([c.title, c.sub, whenOf(c), c.action, c.menu && c.menu.length]);
+    const was = stack.querySelector(`.card[data-id="${CSS.escape(c.id)}"]:not(.out)`);
+    if (was && was.dataset.key === key) continue;
+    const el = cardElement(c);
+    el.dataset.key = key;
+    if (was) {
+      el.style.animation = 'none';
+      was.replaceWith(el);
+    } else stack.appendChild(el);
+    if (c.ttlMs && !left.has(c.id)) left.set(c.id, c.ttlMs);
+  }
+  for (const id of [...left.keys()]) if (!keep.has(id)) left.delete(id);
+  size();
+}
+
+function size() {
+  requestAnimationFrame(() => {
+    const r = stack.getBoundingClientRect();
+    send({ type: 'size', width: Math.ceil(r.width), height: Math.ceil(r.height) });
+  });
+}
+
+// The countdown: held while the pointer is on the cards; a card that ran out is put away by main.
+setInterval(() => {
+  const now = Date.now();
+  const dt = now - last;
+  last = now;
+  for (const c of cards) {
+    if (!c.ttlMs || !left.has(c.id)) continue;
+    if (!hovered) left.set(c.id, left.get(c.id) - dt);
+    if (left.get(c.id) <= 0) {
+      left.delete(c.id);
+      send({ type: 'expired', card: c.id });
+    }
+  }
+}, 100);
+
+
+stack.addEventListener('mouseenter', () => {
+  hovered = true;
+  send({ type: 'hit', over: true }); // Windows: the window takes clicks while the pointer is on a card (cardwin.js)
+});
+stack.addEventListener('mouseleave', () => {
+  hovered = false;
+  send({ type: 'hit', over: false });
+});
+
+window.callmd.on('card', (msg) => {
+  if (!msg || msg.type !== 'cards') return;
+  cards = Array.isArray(msg.cards) ? msg.cards : [];
+  if (typeof msg.icon === 'string') icon = msg.icon;
+  render();
+});
+send({ type: 'ready' });

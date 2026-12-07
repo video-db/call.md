@@ -1,0 +1,51 @@
+# Contributing
+
+We welcome contributions! Here's how to get started:
+
+## Setup
+
+You need Node.js 22.12 or later.
+
+```bash
+git clone https://github.com/video-db/call.md.git
+cd call.md/recorder
+npm ci
+npm start
+```
+
+`npm start` opens a development copy of the app, with its own data folder in `recorder/.dev-data`. Sign in with a VideoDB account to record; a new account comes with free credits.
+
+## Development
+
+- **App**, `recorder/`: the Electron app, with the floating controls, recording, the live transcript, the coach and the call's page
+- **CLI and build scripts**, `scripts/`: the `callmd` commands, the local MCP server, the installer and the build and release scripts
+- **Skills**, `skills/`: what Claude reads to record, recap, share and clip
+- **Plugin**, `.claude-plugin/`, `hooks/` and `monitors/`: the Claude Code plugin around the app
+- **Docs**, `docs/`: the [guide](docs/guide.md), how each case behaves ([scenarios](docs/scenarios.md)) and how quality is checked ([docs/qa](docs/qa/README.md))
+
+## Tests
+
+```bash
+cd recorder && npm test          # the app
+node --test test/*.test.mjs      # the plugin, the CLI and the builds, from the repository root
+```
+
+A few tests of the root suite depend on the computer they run on; compare with a run on `main` when one fails. More under [Development](docs/guide.md#development) in the guide.
+
+## Submitting Changes
+
+1. Fork the repo and create a feature branch
+2. Make your changes with clear commit messages
+3. Run both test suites, and update the docs that describe what you changed in the same PR
+4. Check that a change made on one system also works on the others: Call.md runs on macOS, Windows and Linux
+5. Open a Pull Request against `main`
+
+Never commit credentials, recordings or build output (`dist/`). Read [AGENTS.md](AGENTS.md) for the rules that hold in this repository, and the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Issues
+
+Report bugs or request features at [GitHub Issues](https://github.com/video-db/call.md/issues). For a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
+
+## License
+
+Contributions are licensed under [MIT](LICENSE).

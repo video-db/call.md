@@ -1,0 +1,26 @@
+{
+  "name": "call-md-recorder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Call.md recorder: floating controls that record a meeting's audio and screen through VideoDB.",
+  "main": "main.js",
+  "license": "MIT",
+  "author": {
+    "name": "VideoDB",
+    "url": "https://videodb.io"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "electron": "42.11.18",
+    "videodb": "file:vendor/videodb-0.4.3-ee4a335.tgz"
+  },
+  "scripts": {
+    "start": "electron . --data-dir=./.dev-data --runtime=.",
+    "start:prod": "CALL_MD_DEV=1 CALL_MD_SERVERS=production CALL_MD_SIGN_IN=browser electron . --data-dir=./.prod-data --runtime=.",
+    "test": "node --test test/*.test.js",
+    "capture": "node -e \"require('fs').rmSync('node_modules/videodb/bin',{recursive:true,force:true})\" && node ../scripts/install-runtime.mjs --capture .",
+    "postinstall": "npm run capture"
+  }
+}

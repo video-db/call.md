@@ -1,0 +1,27 @@
+#!/bin/bash
+# Puts a Call.md update in on Linux. The package installs this file as root's in
+# /opt/Call.md/resources; Call.md's updater (recorder/lib/updates.js) runs it through pkexec as
+# Call.md quits, after checking the download against its signed feed:
+#
+#   pkexec /opt/Call.md/resources/install-update <package.deb> <version> <sha256>
+#
+# It copies the package somewhere only root can write, checks it again (the SHA-256 from the feed,
+# then that it is Call.md, for amd64, this version, and newer than the installed one) and installs
+# it with apt, which also brings anything new it depends on.
+set -euo pipefail
+
+deb="${1:-}"; version="${2:-}"; sha="${3:-}"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'install-update: not a version' >&2; exit 2; }
+[[ $sha =~ ^[0-9a-f]{64}$ ]] || { echo 'install-update: not a SHA-256' >&2; exit 2; }
+[[ -f $deb && ! -L $deb ]] || { echo 'install-update: no package' >&2; exit 2; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+chmod 755 "$work" # apt reads the package as its own sandbox user
+cp -- "$deb" "$work/update.deb"
+chmod 644 "$work/update.deb"
+[[ $(sha256sum "$work/update.deb" | cut -d' ' -f1) == "$sha" ]] || { echo 'install-update: the package does not match the feed' >&2; exit 3; }
+[[ $(dpkg-deb -f "$work/update.deb" Package) == call-md && $(dpkg-deb -f "$work/update.deb" Architecture) == amd64 && $(dpkg-deb -f "$work/update.deb" Version) == "$version" ]] || { echo 'install-update: not this Call.md update' >&2; exit 3; }
+installed=$(dpkg-query -W -f='${Version}' call-md 2>/dev/null || true)
+if [[ -n $installed ]] && ! dpkg --compare-versions "$version" gt "$installed"; then echo 'install-update: not newer than the installed Call.md' >&2; exit 4; fi
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$work/update.deb"

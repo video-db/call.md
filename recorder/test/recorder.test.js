@@ -1,0 +1,2981 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
+const store = require('../lib/store');
+const { BILLING_URL } = require('../lib/credits');
+const P = require('../lib/paths');
+const S = require('../lib/schedule');
+const { loadSettings, patchSettings } = require('../lib/settings');
+const { fakeSdk, FakeCaptureClient, authError, httpError, tick, until, useMeetingsDir } = require('./helpers');
+
+/** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
+const FAST = {
+  transcriptSettleMs: 5,
+  finalLinesMs: 150,
+  finalMinMs: 20,
+  socketCloseMs: 100,
+  wsConnectMs: 200,
+  requestMs: 150,
+  captureStartMs: 200,
+  reconnectMs: [10, 20, 40],
+  reconnectEveryMs: 50,
+  downNoticeMs: 60,
+  silentSocketMs: 200,
+  pingEveryMs: 20,
+  pingDeadMs: 80,
+  captureRestartMs: 10,
+  captureCommandMs: 150,
+  captureStopWaitMs: 50,
+  captureStopCapMs: 300,
+  sessionCheckMs: 30,
+  oneSidedMs: 1000,
+  recoveredFlashMs: 10,
+  streamSettleMs: 40,
+  streamPollMs: 10,
+  streamWaitMs: 200,
+  lateStreamPollMs: 10,
+  lateStreamWaitMs: 400,
+  exportFastMs: 10,
+  exportSlowMs: 20,
+  exportGiveUpMs: 60 * 60 * 1000,
+};
+
+/** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
+function setup({ sdkOverrides, signedIn = true, platform = 'darwin', arch = 'arm64', fetchImpl, timing, signIn, dataDir: reuse, meetingWatch = false } = {}) {
+  const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-'));
+  const meetingsDir = useMeetingsDir(path.join(dataDir, 'Call.md'));
+  const settingsFile = path.join(dataDir, 'settings.json');
+  const { sdk, state, conn } = fakeSdk(sdkOverrides);
+  const ui = { states: [], pills: [], flashes: [], captions: [] };
+  const notes = [];
+  const opened = [];
+  const reviews = [];
+  const reviewOptions = [];
+  const logs = [];
+  const fetches = [];
+  let credential = signedIn ? 'key-123' : null;
+  const auth = {
+    credential: async () => credential,
+    status: () => ({ signedIn: Boolean(credential), email: credential ? 'alex@example.com' : null }),
+    billingUrl: () => null,
+    signIn:
+      signIn ||
+      (async () => {
+        credential = 'key-after-signin';
+        return { email: 'alex@example.com' };
+      }),
+    setCredential: (c) => {
+      credential = c;
+    },
+  };
+  FakeCaptureClient.reset();
+  const rec = new Recorder({
+    dataDir,
+    sdk,
+    CaptureClient: FakeCaptureClient,
+    auth,
+    getSettings: () => loadSettings(settingsFile),
+    patchSettings: (p) => patchSettings(settingsFile, p),
+    log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
+    ui: { state: (s) => ui.states.push(s), pill: (p) => ui.pills.push(p), flash: (t) => ui.flashes.push(t), caption: (c) => ui.captions.push(c) },
+    notify: (n) => notes.push(n),
+    openExternal: (u) => opened.push(u),
+    openReview: (f, o) => {
+      reviews.push(f);
+      reviewOptions.push(o);
+    },
+    fetch: async (url, init) => {
+      fetches.push({ url, body: init && init.body ? JSON.parse(init.body) : null });
+      if (fetchImpl) return fetchImpl(url, init);
+      // Call.md's own transcript request goes to the fake stream, as the SDK call does.
+      const tr = /\/rtstream\/([^/]+)\/transcription$/.exec(String(url));
+      const body = init && init.body ? JSON.parse(init.body) : {};
+      if (tr && body.action === 'start') {
+        try {
+          await state.startTranscriptOn(decodeURIComponent(tr[1]), body);
+          return { ok: true, status: 200, json: async () => ({ success: true, data: { status: 'running' } }) };
+        } catch (error) {
+          const status = (error.response && error.response.status) || (/^Authentication/i.test(error.message) ? 401 : 400);
+          const data = (error.response && error.response.data) || { success: false, message: error.message };
+          return { ok: false, status, json: async () => data };
+        }
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    platform,
+    arch,
+    timing: { ...FAST, ...(timing || {}) },
+    meetingWatch,
+    meetingWatchTiming: { settleMs: 0, retryMs: [50, 100], heldRetryMs: 1000 },
+  });
+  assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
+  clearInterval(rec.ticker); // tests drive the checks themselves, at the times they choose (rec.tick(now))
+  return { rec, dataDir, meetingsDir, state, conn, ui, notes, opened, reviews, reviewOptions, logs, fetches, settingsFile, auth };
+}
+
+const flashed = (ctx, re) => ctx.ui.flashes.filter((f) => f && re.test(f.text || ''));
+const eventsOf = (m) => store.readJsonLines(path.join(m.dir, 'events.jsonl'));
+const lastPill = (ctx) => ctx.ui.pills[ctx.ui.pills.length - 1];
+const openSockets = (state) => state.sockets.filter((s) => !s.closed);
+
+async function started(ctx, opts = {}) {
+  const r = ctx.rec.start(opts);
+  assert.equal(r.ok, true);
+  await ctx.rec.startPromise;
+  await tick(30);
+  return ctx.rec.m;
+}
+
+function say(m, src, text, atSec = 1, forSec = 4) {
+  const start = m.startedAt + atSec * 1000;
+  m.sockets[src].push({ channel: 'transcript', data: { text, is_final: true, start, end: start + forSec * 1000 } });
+}
+
+test('a recording writes the transcript, then the Call.md files when it stops', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Design review' });
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(ctx.state.sessionConfig.metadata.title, 'Design review');
+  // The recorder's token is for the session's own end user: VideoDB refuses a recording into a file otherwise (403).
+  assert.equal(ctx.state.sessionConfig.endUserId, 'call-md');
+  assert.ok(ctx.state.tokenUsers.length > 0 && ctx.state.tokenUsers.every((u) => u === 'call-md'), JSON.stringify(ctx.state.tokenUsers));
+  const capture = FakeCaptureClient.instances[0];
+  const startCall = capture.calls.find((c) => c[0] === 'start');
+  assert.deepEqual(startCall[1].channels.map((c) => [c.channelId, c.type]), [['mic:default', 'audio'], ['system_audio:default', 'audio']]);
+  assert.deepEqual(ctx.state.transcripts.map((t) => t.id).sort(), ['rts-mic', 'rts-sys']);
+
+  say(m, 'me', 'Thanks for joining. Shall we start?', 1, 4);
+  say(m, 'them', 'Yes. What does pricing look like?', 6, 3);
+  m.sockets.me.push({ channel: 'transcript', data: { text: 'partial', is_final: false } });
+  await tick(30);
+
+  const events = store.readJsonLines(path.join(m.dir, 'events.jsonl'));
+  assert.deepEqual(events.filter((e) => e.t === 'transcript').map((e) => e.src), ['me', 'them']);
+  assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
+  const current = store.readJson(path.join(ctx.dataDir, 'current.json'));
+  assert.equal(current.meeting_id, m.id);
+  assert.equal(current.source, 'cli');
+  assert.deepEqual(ctx.ui.captions, [
+    { src: 'me', text: 'Thanks for joining. Shall we start?', final: true },
+    { src: 'them', text: 'Yes. What does pricing look like?', final: true, labelled: true },
+    { src: 'me', text: 'partial', final: false },
+  ]);
+
+  const stopped = await ctx.rec.stop();
+  assert.equal(stopped.ok, true);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.ok(capture.calls.some((c) => c[0] === 'stop'));
+  const transcript = fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8');
+  assert.match(transcript, /You:\*\* Thanks for joining\. Shall we start\?/);
+  assert.match(transcript, /Them:\*\* Yes\. What does pricing look like\?/);
+  assert.ok(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8').includes('Not written yet'));
+  assert.match(fs.readFileSync(path.join(m.dir, 'metrics.md'), 'utf8'), /## Talk Ratio/);
+  assert.equal(path.dirname(m.dir), ctx.meetingsDir, 'the meeting is in the meetings folder, not the data folder');
+  assert.match(fs.readFileSync(path.join(ctx.meetingsDir, 'index.md'), 'utf8'), /\[Design review\]\(\d{4}-\d{2}-\d{2}-\d{4}-design-review\)/);
+  assert.equal(fs.existsSync(path.join(ctx.dataDir, 'index.md')), false);
+  assert.deepEqual(store.readJson(path.join(ctx.dataDir, 'current.json')), {});
+  const info = store.readJson(path.join(m.dir, 'info.json'));
+  assert.equal(info.export.status, 'pending');
+
+  ctx.state.exported = true;
+  const exp = await ctx.rec.checkExport(m.id);
+  assert.equal(exp.status, 'ready');
+  assert.match(fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8'), /\*\*Recording:\*\* \[Watch the recording\]\(https:\/\/console\.videodb\.io/);
+  assert.ok(store.readJsonLines(path.join(m.dir, 'events.jsonl')).some((e) => e.t === 'exported'));
+
+  const share = await ctx.rec.share({});
+  assert.equal(share.ok, true);
+  assert.match(share.recording.player_url, /videodb/);
+  assert.match(share.access, /Anyone with the link/);
+
+  const clip = await ctx.rec.clip({ start: '00:01', end: '00:05', title: 'Pricing' });
+  assert.equal(clip.ok, true);
+  assert.deepEqual(ctx.state.timeline, [[1, 5]]);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).clips.length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('pause and resume reach the capture client and the events', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  assert.equal((await ctx.rec.pause()).status, 'paused');
+  assert.equal(ctx.rec.status, 'paused');
+  assert.equal((await ctx.rec.resume()).status, 'recording');
+  const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  assert.ok(calls.includes('pause') && calls.includes('resume'));
+  const kinds = store.readJsonLines(path.join(m.dir, 'events.jsonl')).map((e) => e.t);
+  assert.ok(kinds.includes('paused') && kinds.includes('resumed'));
+  await ctx.rec.shutdown();
+});
+
+test('no credits: nothing starts and the Add credits link is shown', async () => {
+  const ctx = setup({ sdkOverrides: { usage: { credit_balance: 0 } } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.account.status, 'insufficient_credit');
+  assert.equal(FakeCaptureClient.instances.length, 0);
+  const note = ctx.notes.find((n) => /^Out of VideoDB credits\./.test(n.body));
+  assert.ok(note);
+  assert.equal(note.title, 'Call.md');
+  note.onClick();
+  assert.deepEqual(ctx.opened, [BILLING_URL]);
+  const state = store.readJson(path.join(ctx.dataDir, 'state.json'));
+  assert.equal(state.account.action_required, 'add_credits');
+  await ctx.rec.shutdown();
+});
+
+test('a 402 from VideoDB while starting is treated as out of credit', async () => {
+  const ctx = setup({ sdkOverrides: { createError: Object.assign(new Error('Request failed'), { response: { status: 402, data: { message: 'Insufficient credit' } } }) } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.account.status, 'insufficient_credit');
+  await ctx.rec.shutdown();
+});
+
+test('sign-in happens first when needed, then recording starts', async () => {
+  const ctx = setup({ signedIn: false });
+  ctx.rec.start({ title: 'Interview' });
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.status, 'recording');
+  assert.ok(ctx.ui.states.some((s) => s.status === 'signin'));
+  await ctx.rec.shutdown();
+});
+
+test('a capture failure is reported plainly and leaves nothing half-started', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error('Another recorder instance is already running');
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.match(ctx.rec.lastError, /Quit the Call.md desktop app/);
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('a start that fails after its meeting folder was made removes that folder, and never the meetings folder above it', async () => {
+  const ctx = setup();
+  // current.json cannot be written (a folder took its name), so the start fails inside goLive, after the folder was made.
+  fs.mkdirSync(path.join(ctx.dataDir, 'current.json'));
+  ctx.rec.start({ title: 'Doomed' });
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.ok(ctx.rec.lastError, 'the failure is reported');
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0, 'the half-made meeting folder is gone');
+  assert.ok(fs.existsSync(ctx.meetingsDir), 'the meetings folder stays, though nothing else is in it');
+  assert.deepEqual(fs.readdirSync(ctx.meetingsDir), []);
+  await ctx.rec.shutdown();
+});
+
+test('unsupported platforms say so before doing anything', () => {
+  const ctx = setup({ platform: 'linux', arch: 'arm64' });
+  const r = ctx.rec.start({});
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 'unsupported');
+});
+
+test('a recording start queues "Let people know you\'re recording" with Copy, once and first; with the Settings switch off it does not', async () => {
+  const ctx = setup();
+  const seen = [];
+  const flash = ctx.rec.d.ui.flash;
+  ctx.rec.d.ui.flash = (f) => {
+    seen.push({ status: ctx.rec.status, f });
+    flash(f);
+  };
+  await started(ctx, { title: 'Design review' });
+  const notices = seen.filter((x) => x.f && x.f.kind === 'notice');
+  assert.equal(notices.length, 1);
+  assert.equal(seen[0].f.kind, 'notice', 'the first message of the recording, so coach tips come after it');
+  assert.equal(notices[0].status, 'recording', 'once the recording runs, not while it starts');
+  assert.equal(notices[0].f.text, "Let people know you're recording");
+  assert.equal(notices[0].f.ms, 30_000);
+  assert.deepEqual(
+    notices[0].f.actions.map((a) => [a.id, a.label]),
+    [['copy-notice', 'Copy']]
+  );
+  // Pausing and resuming is the same recording: no second card.
+  await ctx.rec.pause();
+  await ctx.rec.resume();
+  assert.equal(seen.filter((x) => x.f && x.f.kind === 'notice').length, 1);
+  await ctx.rec.stop();
+
+  // Every recording: the next one queues it again.
+  await started(ctx, { title: 'Second call' });
+  assert.equal(seen.filter((x) => x.f && x.f.kind === 'notice').length, 2);
+  await ctx.rec.stop();
+
+  // "Remind me to tell people I'm recording" off in Settings: no card.
+  patchSettings(ctx.settingsFile, { recording_notice: false });
+  await started(ctx, { title: 'Third call' });
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(seen.filter((x) => x.f && x.f.kind === 'notice').length, 2);
+  await ctx.rec.stop();
+  await ctx.rec.shutdown();
+});
+
+test('live agents create a VideoDB event and alerts on both sides, and alerts reach the widget', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const r = await ctx.rec.watch({ prompt: 'Flag every competitor mention' });
+  assert.equal(r.ok, true);
+  assert.equal(r.watcher.label, 'competitor mention');
+  assert.deepEqual(ctx.state.events, [{ prompt: 'Flag every competitor mention', label: 'competitor mention' }]);
+  assert.equal(ctx.state.alerts.length, 2);
+  assert.ok(ctx.state.alerts.every((a) => a.callbackUrl === '' && a.wsId));
+  m.sockets.them.push({ channel: 'alert', event_id: 'ev-1', data: { text: 'We are also looking at Gong.' } });
+  await tick(30);
+  const alert = store.readJsonLines(path.join(m.dir, 'events.jsonl')).find((e) => e.t === 'alert');
+  assert.equal(alert.label, 'competitor mention');
+  assert.equal(alert.src, 'them');
+  assert.deepEqual(
+    ctx.ui.flashes.filter((f) => f.kind !== 'notice'),
+    [{ kind: 'alert', tag: 'competitor mention', text: 'We are also looking at Gong.' }]
+  );
+  assert.equal((await ctx.rec.unwatch({ id: 'w1' })).ok, true);
+  await ctx.rec.shutdown();
+});
+
+test('labels come from the plain-words request', () => {
+  assert.equal(labelFrom('tell me when someone asks about the timeline'), 'someone asks about the timeline');
+  assert.equal(labelFrom('Flag every competitor mention'), 'competitor mention');
+});
+
+test('an interrupted meeting is finished from its events on the next launch', async () => {
+  const ctx = setup();
+  const id = '2026-10-30-1030-standup';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const t0 = Date.parse('2026-10-30T05:00:00Z');
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Standup', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 60_000, src: 'me', text: 'Morning all', start: t0 + 58_000, end: t0 + 59_000 });
+  ctx.rec.resumeExportPolls();
+  const info = store.readJson(path.join(dir, 'info.json'));
+  assert.equal(info.status, 'processing');
+  assert.equal(info.duration_sec, 60);
+  assert.ok(fs.existsSync(path.join(dir, 'summary.md')));
+  assert.match(fs.readFileSync(path.join(dir, 'transcript.md'), 'utf8'), /Morning all/);
+  await ctx.rec.shutdown();
+});
+
+test('sessions waiting for the next meeting are bound to it', async () => {
+  const ctx = setup();
+  store.writeJson(path.join(ctx.dataDir, 'follow.json'), { entries: [{ dir: '/work/repo', mode: 'meeting', meeting_id: null, at: Date.now() }, { dir: '/old', mode: 'meeting', meeting_id: null, at: Date.now() - 3_600_000 }] });
+  const m = await started(ctx);
+  const entries = store.readJson(path.join(ctx.dataDir, 'follow.json')).entries;
+  assert.deepEqual(entries.map((e) => [e.dir, e.meeting_id]), [['/work/repo', m.id]]);
+  await ctx.rec.shutdown();
+});
+
+test('nothing transcribed early in a recording: silence says nothing when both permissions are there; a missing one is named, once', async () => {
+  const hints = (ctx) => ctx.ui.flashes.filter((f) => f && f.kind === 'hint' && /^Nothing heard yet/.test(f.text || ''));
+  // Both allowed (the capture program said so): nobody is talking, which is not a problem.
+  const ctx = setup();
+  const m = await started(ctx);
+  assert.deepEqual(m.capture.permissions, { microphone: 'granted', 'screen-capture': 'granted' });
+  m.clock.elapsedMs = () => 80_000;
+  await ctx.rec.tick();
+  assert.equal(hints(ctx).length, 0);
+  await ctx.rec.shutdown();
+  // The microphone not allowed: that one is named, and only once.
+  const off = setup();
+  const n = await started(off);
+  n.capture.permissions = { microphone: 'denied', 'screen-capture': 'granted' };
+  n.clock.elapsedMs = () => 80_000;
+  await off.rec.tick();
+  await off.rec.tick();
+  assert.deepEqual(hints(off).map((f) => f.text), ['Nothing heard yet. Allow Call.md under Microphone in Privacy & Security.']);
+  await off.rec.shutdown();
+});
+
+test('each side mutes on its own, and resuming after a pause keeps a muted side muted', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const capture = FakeCaptureClient.instances[0];
+  const last = (kind) => capture.calls.filter((c) => c[0] === kind).pop();
+  assert.deepEqual((await ctx.rec.setMuted('me', true)).muted, { me: true, them: false });
+  assert.deepEqual(last('pause'), ['pause', ['mic']]);
+  assert.deepEqual(ctx.rec.snapshot().meeting.muted, { me: true, them: false });
+  await ctx.rec.pause();
+  assert.deepEqual(last('pause'), ['pause', ['system_audio']], 'the muted microphone is already off');
+  assert.deepEqual(capture.capturing(), { mic: false, system_audio: false });
+  await ctx.rec.resume();
+  assert.deepEqual(last('resume'), ['resume', ['system_audio']], 'the muted microphone stays muted');
+  await ctx.rec.toggleMute('me');
+  assert.deepEqual(last('resume'), ['resume', ['mic']]);
+  await ctx.rec.setMuted('them', true);
+  assert.deepEqual(last('pause'), ['pause', ['system_audio']]);
+  const events = store.readJsonLines(path.join(m.dir, 'events.jsonl')).filter((e) => e.t === 'muted');
+  assert.deepEqual(events.map((e) => [e.src, e.muted]), [['me', true], ['me', false], ['them', true]]);
+  assert.equal((await ctx.rec.setMuted('nobody', true)).ok, false);
+  await ctx.rec.shutdown();
+});
+
+test('a missing macOS permission stops the start with a clear message, System Settings, Restart and Not now', async () => {
+  const ctx = setup();
+  FakeCaptureClient.permissions = { 'screen-capture': 'denied' };
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  await tick(30);
+  assert.equal(ctx.rec.m, null);
+  assert.equal(ctx.rec.status, 'idle');
+  const pill = ctx.ui.pills.filter(Boolean).pop();
+  assert.equal(pill.kind, 'permission');
+  assert.equal(pill.permission, 'screen-capture');
+  assert.deepEqual(pill.actions.map((a) => a.id), ['settings', 'restart', 'dismiss']);
+  assert.equal(pill.actions[0].label, 'Open System Settings');
+  assert.equal(pill.text, 'Allow Call.md in System Settings, Privacy & Security, under Screen & System Audio Recording. Then restart.');
+  const note = ctx.notes.pop();
+  assert.equal(note.title, 'Call.md');
+  assert.match(note.body, /Allow Call\.md in System Settings, Privacy & Security, under Screen & System Audio Recording, then restart Call\.md\./);
+  assert.match(ctx.rec.lastError, /Screen & System Audio Recording/);
+  assert.match(ctx.rec.lastError, /records audio only/);
+  assert.ok(!FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'start'), 'capture never started');
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------------- review and AI coach
+
+const AI_REVIEW = {
+  headline: 'Good discovery, but the pricing question went unanswered.',
+  summary: 'You asked sharp questions early. Their pricing question at 00:06 never got a straight answer.',
+  strengths: [{ point: 'You opened with a question about their goals.', at: '00:01' }],
+  improvements: [{ point: 'Their pricing question got no answer.', at: '00:06', try: 'Give the number, then ask what they compare it with.' }],
+  moments: [{ at: '00:06', title: 'Pricing question', note: 'The moment the deal hinged on.' }],
+  habits: ['Answer the question they asked before adding more.'],
+};
+
+async function talkedMeeting(ctx) {
+  const m = await started(ctx, { title: 'Pricing call' });
+  say(m, 'me', 'Thanks for joining. What are you hoping to get out of today?', 1, 20);
+  say(m, 'them', 'We want to understand pricing. What does it cost for ten people?', 22, 20);
+  say(m, 'me', 'Great question. Let me first show you the coaching features we have.', 43, 25);
+  await tick(30);
+  return m;
+}
+
+test('after a meeting the review page is written and opened, then the AI coach review lands on it', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { coach_prompt: 'Coach me on answering pricing questions.' });
+  ctx.state.generateReply = JSON.stringify(AI_REVIEW);
+  const m = await talkedMeeting(ctx);
+  await ctx.rec.stop();
+  const html = path.join(m.dir, 'review.html');
+  assert.deepEqual(ctx.reviews, [html]);
+  assert.ok(fs.existsSync(path.join(m.dir, 'coach-review.md')));
+  // The page opens at once with a quick take and refreshes itself while the coach writes.
+  await ctx.rec.reviewJobs.get(m.id);
+  const coach = store.readJson(path.join(m.dir, 'coach.json'));
+  assert.equal(coach.status, 'ready');
+  assert.equal(coach.prompt_custom, true);
+  const sent = ctx.state.generated[0];
+  assert.equal(sent.model, 'pro');
+  assert.equal(sent.responseType, 'json');
+  assert.match(sent.prompt, /Coach me on answering pricing questions\./);
+  assert.match(sent.prompt, /\[00:22\] Them: We want to understand pricing/);
+  const page = fs.readFileSync(html, 'utf8');
+  assert.match(page, /Good discovery, but the pricing question went unanswered\./);
+  assert.match(page, /Written by the AI coach, following your coach prompt/);
+  assert.match(page, /http-equiv="refresh"/, 'still refreshing until the recording is ready');
+  assert.match(fs.readFileSync(path.join(m.dir, 'coach-review.md'), 'utf8'), /Their pricing question got no answer\. \(00:06\) Try: Give the number/);
+
+  ctx.state.exported = true;
+  await ctx.rec.checkExport(m.id);
+  const done = fs.readFileSync(html, 'utf8');
+  assert.match(done, /Listen to the recording/);
+  assert.match(done, /href="https:\/\/console\.videodb\.io\/player/);
+  assert.doesNotMatch(done, /http-equiv="refresh"/);
+  await ctx.rec.shutdown();
+});
+
+test('with the review turned off nothing is written or opened, and Review last call still works', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { review: false });
+  ctx.state.generateReply = JSON.stringify(AI_REVIEW);
+  const m = await talkedMeeting(ctx);
+  await ctx.rec.stop();
+  assert.deepEqual(ctx.reviews, []);
+  assert.equal(fs.existsSync(path.join(m.dir, 'review.html')), false);
+  assert.equal(ctx.state.generated.length, 0);
+  // Skills refreshing after a recap never create a page.
+  const refreshed = await ctx.rec.review(m.id, { refreshOnly: true });
+  assert.equal(refreshed.skipped, true);
+  assert.equal(fs.existsSync(path.join(m.dir, 'review.html')), false);
+  // On demand it builds, opens and asks the coach.
+  const r = await ctx.rec.review(null);
+  assert.equal(r.ok, true);
+  assert.equal(r.meeting_id, m.id);
+  assert.equal(r.coach, 'writing');
+  assert.deepEqual(ctx.reviews, [path.join(m.dir, 'review.html')]);
+  await ctx.rec.reviewJobs.get(m.id);
+  assert.equal(store.readJson(path.join(m.dir, 'coach.json')).status, 'ready');
+  await ctx.rec.shutdown();
+});
+
+test('when the AI coach fails the page keeps the quick take, says why, and Review last call tries again', async () => {
+  const ctx = setup();
+  ctx.state.generateError = Object.assign(new Error('Insufficient credit balance'), { response: { status: 402, data: { message: 'Insufficient credit balance' } } });
+  const m = await talkedMeeting(ctx);
+  await ctx.rec.stop();
+  await ctx.rec.reviewJobs.get(m.id);
+  const coach = store.readJson(path.join(m.dir, 'coach.json'));
+  assert.equal(coach.status, 'failed');
+  assert.equal(coach.reason, 'credits');
+  const page = fs.readFileSync(path.join(m.dir, 'review.html'), 'utf8');
+  assert.match(page, /needs VideoDB credits/);
+  assert.match(page, /Add credits/);
+  ctx.state.generateError = null;
+  ctx.state.generateReply = { output: JSON.stringify(AI_REVIEW) };
+  const r = await ctx.rec.review(m.id, { open: false });
+  assert.equal(r.coach, 'writing');
+  await ctx.rec.reviewJobs.get(m.id);
+  assert.equal(store.readJson(path.join(m.dir, 'coach.json')).status, 'ready');
+  await ctx.rec.shutdown();
+});
+
+test('a coach tip found on a tick reaches the controls, is logged by kind only, and stays 9 seconds', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  // A minute into the call, and you have talked the whole time with no pause: the monologue rule.
+  m.startedAt = Date.now() - 70_000;
+  const line = 'so the plan for the quarter is the rollout then the review and then the budget for the next phase';
+  for (let s = 0; s < 60; s += 5) m.segments.push({ src: 'me', text: line, start: s, end: s + 5 });
+  m.lastCoachAt = 0;
+  await ctx.rec.tick();
+  const tip = ctx.ui.flashes.find((f) => f && f.kind === 'nudge');
+  assert.ok(tip, 'a tip went to the controls');
+  assert.equal(tip.tag, 'Coach');
+  const logged = ctx.logs.find((l) => l.msg === 'coach tip');
+  assert.equal(logged.source, 'rules');
+  assert.ok(!JSON.stringify(ctx.logs).includes(tip.text), 'the log never has the tip\'s words');
+  assert.ok(eventsOf(m).some((e) => e.t === 'nudge'));
+  // On the controls a coach tip stays 9 seconds (the shortcut tip 6).
+  const CAP = require('../ui/captions.js');
+  const msgs = CAP.createMessages();
+  CAP.pushMessage(msgs, tip, Date.now());
+  assert.equal(msgs.current.text, tip.text);
+  assert.equal(msgs.current.ms, 9000);
+  await ctx.rec.shutdown();
+});
+
+test('the AI coach adds a live tip when the rules have nothing, within the cooldown and without repeats', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const t0 = m.startedAt;
+  m.segments.push(
+    { src: 'them', text: 'Budget approval is the hard part for us, finance has to sign off on anything new this quarter and that takes weeks.', start: 10, end: 20 },
+    { src: 'me', text: 'Understood, we can help with the business case and share examples from similar teams who went through it.', start: 21, end: 30 },
+    { src: 'them', text: 'That would help. Again, budget approval is what we worry about most, so anything that makes it easier is welcome.', start: 31, end: 42 },
+    { src: 'me', text: 'Makes sense. I will put the numbers in writing for you.', start: 43, end: 47 }
+  );
+  ctx.state.generateReply = { tip: 'They mentioned budget approval twice. Ask who signs off and when.' };
+  // Too early: the coach waits two and a half minutes into the call.
+  assert.equal(ctx.rec.maybeAiTip(m, t0 + 60_000), false);
+  assert.equal(ctx.rec.maybeAiTip(m, t0 + 160_000), true);
+  await m.ai.job;
+  const flash = ctx.ui.flashes.find((f) => f.kind === 'nudge');
+  assert.equal(flash.text, 'They mentioned budget approval twice. Ask who signs off and when.');
+  assert.equal(ctx.state.generated[0].model, 'basic');
+  const ev = store.readJsonLines(path.join(m.dir, 'events.jsonl')).find((e) => e.t === 'nudge');
+  assert.equal(ev.source, 'ai');
+  // Within the cooldown nothing is asked; the same tip is never shown twice.
+  assert.equal(ctx.rec.maybeAiTip(m, t0 + 200_000), false);
+  ctx.state.generateReply = { tip: 'They mentioned budget approval twice. Ask who signs off and when.' };
+  m.coach.lastAt = -Infinity;
+  assert.equal(ctx.rec.maybeAiTip(m, t0 + 315_000), true);
+  await m.ai.job;
+  assert.equal(ctx.ui.flashes.filter((f) => f.kind === 'nudge').length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('the live AI tip is asked with the muted stretches left out of the talk share, as the fixed rules count it', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const t0 = m.startedAt;
+  const line = 'we went through the rollout plan the budget the security review and who signs off on each part of it';
+  // You speak for 100 seconds, then they speak for 50. Then your microphone is muted, and they speak 130 seconds more.
+  for (let s = 0; s < 100; s += 10) m.segments.push({ src: 'me', text: line, start: s, end: s + 10 });
+  for (let s = 100; s < 150; s += 10) m.segments.push({ src: 'them', text: line, start: s, end: s + 10 });
+  m.muted.me = true;
+  ctx.rec.updateMutedSpans(m, t0 + 150_000);
+  for (let s = 160; s < 290; s += 10) m.segments.push({ src: 'them', text: line, start: s, end: s + 10 });
+  ctx.state.generateReply = { tip: '' };
+  assert.equal(ctx.rec.maybeAiTip(m, t0 + 300_000), true);
+  await m.ai.job;
+  const prompt = ctx.state.generated.at(-1).prompt;
+  // Counted while both sides could be heard: 100 of 150 seconds. Counting the muted stretch too would say 36%.
+  assert.match(prompt, /Talk share in the last five minutes: You 67%\./);
+  m.muted.me = false;
+  await ctx.rec.shutdown();
+});
+
+// ----------------------------------------------- the live transcript, side by side
+
+/** Waits for each side's queued transcript start or stop to finish. */
+async function settled(m) {
+  // Timeouts inside the recorder do not hold the process open, so the test does.
+  const keep = setInterval(() => {}, 20);
+  try {
+    await Promise.all(Object.values(m.transcriptOps));
+    await tick(20);
+    await Promise.all(Object.values(m.transcriptOps));
+  } finally {
+    clearInterval(keep);
+  }
+}
+
+test('muting a side pauses its live transcript, and unmuting brings it back on the same socket', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  assert.deepEqual(m.transcribing, { me: true, them: true });
+  const startsBefore = ctx.state.transcripts.length;
+
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcriptStops, [{ id: 'rts-sys', mode: 'graceful' }]);
+  assert.equal(m.transcribing.them, false);
+  assert.equal(m.transcribing.me, true, 'the other side keeps going');
+
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  const restarted = ctx.state.transcripts.slice(startsBefore);
+  assert.deepEqual(restarted, [{ id: 'rts-sys', wsId: m.sockets.them.connectionId, model: 'pro', labels: true }]);
+  assert.equal(m.transcribing.them, true);
+  await ctx.rec.shutdown();
+});
+
+test('muting both sides says so, and unmuting both brings both transcripts back', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  assert.equal(ctx.ui.flashes.filter((f) => f.tag === 'Muted').length, 0, 'one side muted is no news');
+  await ctx.rec.setMuted('them', true);
+  const hint = ctx.ui.flashes.find((f) => f.tag === 'Muted');
+  assert.match(hint.text, /^Both sides muted\. Nothing is recorded\.$/);
+  await settled(m);
+  assert.deepEqual(m.transcribing, { me: false, them: false });
+  const before = ctx.state.transcripts.length;
+  await ctx.rec.setMuted('me', false);
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts.slice(before).map((t) => t.id).sort(), ['rts-mic', 'rts-sys']);
+  assert.deepEqual(m.transcribing, { me: true, them: true });
+  await ctx.rec.shutdown();
+});
+
+test('pause stops both transcripts; resume starts the sides that are not muted', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  await settled(m);
+  await ctx.rec.pause();
+  await settled(m);
+  assert.deepEqual(m.transcribing, { me: false, them: false });
+  assert.deepEqual(ctx.state.transcriptStops.map((x) => x.id).sort(), ['rts-mic', 'rts-sys']);
+  const before = ctx.state.transcripts.length;
+  await ctx.rec.resume();
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts.slice(before).map((t) => t.id), ['rts-sys'], 'the muted microphone stays off');
+  assert.deepEqual(m.transcribing, { me: false, them: true });
+  // Unmuting while paused only records the choice; resuming later starts it.
+  await ctx.rec.pause();
+  await ctx.rec.setMuted('me', false);
+  await settled(m);
+  assert.equal(m.transcribing.me, false);
+  await ctx.rec.resume();
+  await settled(m);
+  assert.deepEqual(m.transcribing, { me: true, them: true });
+  await ctx.rec.shutdown();
+});
+
+test('a quick mute and unmute ends with the transcript on, and a slow stream is retried', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  // Toggle fast: the queued work runs in order and the last choice wins.
+  ctx.rec.setMuted('me', true);
+  ctx.rec.setMuted('me', false);
+  await tick(5);
+  await settled(m);
+  assert.equal(m.transcribing.me, true);
+  // VideoDB refuses the first two starts while the audio comes back: call-md retries.
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  ctx.state.startTranscriptFailures = 2;
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.equal(m.transcribing.them, true);
+  assert.equal(ctx.ui.flashes.filter((f) => f.tag === 'Live transcript').length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('when the transcript does not come back, the user is told and the recording carries on', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  ctx.state.startTranscriptFailures = 10;
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.equal(m.transcribing.them, false);
+  const hint = ctx.ui.flashes.find((f) => f.tag === 'Live transcript');
+  assert.match(hint.text, /^No live transcript for them\. Still recording; mute and unmute to try again\.$/);
+  assert.equal(ctx.rec.status, 'recording');
+  // Muting and unmuting again tries again.
+  ctx.state.startTranscriptFailures = 0;
+  await ctx.rec.setMuted('them', true);
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.equal(m.transcribing.them, true);
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------- starting, and calling a start off
+
+test('Stop while the connections are still opening cancels the start and leaves nothing open (REC-22, INST-105)', async () => {
+  const ctx = setup();
+  const real = ctx.conn.connectWebsocket;
+  let release;
+  const gate = new Promise((r) => (release = r));
+  ctx.conn.connectWebsocket = async (...a) => {
+    await gate;
+    return real(...a);
+  };
+  assert.equal(ctx.rec.start({ title: 'Slow start' }).ok, true);
+  await tick(20);
+  assert.equal(ctx.rec.status, 'starting');
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.ok, true);
+  assert.equal(r.cancelled, true);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.m, null);
+  assert.equal(flashed(ctx, /^Recording cancelled\.$/).length, 1);
+  // Connections that open after the cancel are closed at once.
+  release();
+  await tick(40);
+  assert.equal(openSockets(ctx.state).length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 0, 'the capture never started');
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
+  // And the next start works.
+  ctx.conn.connectWebsocket = real;
+  await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+});
+
+test('Stop during the macOS permission prompt never starts the capture (REC-22)', async () => {
+  const ctx = setup();
+  let release;
+  FakeCaptureClient.permissionGate = new Promise((r) => (release = r));
+  ctx.rec.start({ title: 'Permission prompt' });
+  await until(() => FakeCaptureClient.instances.length === 1, 1000, 'the capture client');
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.cancelled, true);
+  assert.equal(ctx.rec.status, 'idle');
+  release();
+  await tick(40);
+  const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  assert.ok(!calls.includes('start'), 'the capture never started recording');
+  assert.ok(calls.includes('shutdown'));
+  assert.equal(ctx.rec.lastError, null);
+  assert.equal(openSockets(ctx.state).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('Stop during the sign-in wait cancels the start, and a later sign-in starts nothing (REC-10, INST-96)', async () => {
+  let finish;
+  const ctx = setup({
+    signedIn: false,
+    signIn: () =>
+      new Promise((resolve) => {
+        finish = () => {
+          ctx.auth.setCredential('key-later');
+          resolve({ email: 'a@b.c' });
+        };
+      }),
+  });
+  ctx.rec.start({ title: 'Interview' });
+  await until(() => ctx.rec.status === 'signin', 1000, 'the sign-in wait');
+  const pill = lastPill(ctx);
+  assert.deepEqual(pill.actions.map((a) => a.id), ['cancel'], 'the sign-in question can be cancelled');
+  const again = ctx.rec.start({});
+  assert.equal(again.ok, false);
+  assert.match(again.message, /Waiting for you to sign in/);
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.cancelled, true);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(lastPill(ctx), null, 'the sign-in question goes away');
+  finish();
+  await tick(40);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(FakeCaptureClient.instances.length, 0);
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('a connection that fails at start, on both tries, closes the others, and the controls say why (REC-21, start failures)', async () => {
+  // The session's connection (opened first): without it nothing can record. A side's is the transcript's (below).
+  // The start goes once more by itself, with new connections, before it says it did not start.
+  const ctx = setup({ sdkOverrides: { connectPlan: ['fail', 'ok', 'ok', 'fail', 'ok', 'ok'] } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  await tick(20);
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 1);
+  assert.equal(ctx.state.sockets.length, 6, 'the second try opened new connections');
+  assert.equal(ctx.rec.m, null);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(openSockets(ctx.state).length, 0, 'no connection is left open');
+  assert.match(ctx.rec.lastError, /Could not reach VideoDB/);
+  assert.equal(flashed(ctx, /^Recording did not start\. Could not reach VideoDB/).length, 1);
+  const note = ctx.notes.pop();
+  assert.equal(note.title, 'Call.md');
+  assert.match(note.body, /^Recording did not start\. Could not reach VideoDB/);
+  await ctx.rec.shutdown();
+});
+
+test('a connection that never opens gives up instead of hanging the start (REC-20)', async () => {
+  // The session's connection opens first, at the click: without it nothing can record. Both tries wait for it.
+  const ctx = setup({ sdkOverrides: { connectPlan: ['hang', 'ok', 'ok', 'hang', 'ok', 'ok'] } });
+  const began = Date.now();
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.ok(Date.now() - began < 2 * FAST.wsConnectMs + 1000, 'about twice the connection deadline, never longer');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.match(ctx.rec.lastError, /Could not reach VideoDB/);
+  assert.equal(openSockets(ctx.state).length, 0);
+  await ctx.rec.shutdown();
+});
+
+// ----------------------------------------------------- a start that hangs or meets a passing failure
+
+/** The capture sessions created, and the capture processes that recorded (and in which session). */
+const recordedSessions = () => FakeCaptureClient.instances.flatMap((c) => c.calls.filter((x) => x[0] === 'start').map((x) => x[1].sessionId));
+
+test('which start failures pass by themselves: timeouts, network and server errors; never a refusal, the sign-in or the disk', () => {
+  const passing = [
+    Object.assign(new Error('The recording token took longer than 15 s.'), { code: 'timeout' }),
+    new Error('VideoDB Error: Request failed: socket hang up'),
+    new Error('getaddrinfo ENOTFOUND api.videodb.io'),
+    new Error('Internal error: Request timeout'),
+    new Error('Internal error: Server error: Status: 503 Service Unavailable'),
+    httpError(502, 'Bad gateway'),
+    new Error('VideoDB closed the live connection while it was opening.'),
+  ];
+  const lasting = [
+    httpError(403, 'Forbidden'),
+    httpError(400, 'Bad request'),
+    httpError(402, 'Insufficient credits'),
+    authError(),
+    new Error('Internal error: Server error: Status: 403 Unauthorized access to session'),
+    Object.assign(new Error('Allow Call.md …'), { code: 'permission_needed' }),
+    Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
+    new Error('Not enough disk space to record. Free some space, then try again.'),
+    new Error('The capture could not start again.'),
+    null,
+  ];
+  for (const e of passing) assert.equal(passingStartError(e), true, String(e && e.message));
+  for (const e of lasting) assert.equal(passingStartError(e), false, String(e && e.message));
+});
+
+test('a VideoDB request that hangs is given up after its deadline, and the start goes once more by itself and records', async () => {
+  const ctx = setup();
+  const real = ctx.conn.generateClientToken;
+  let asked = 0;
+  ctx.conn.generateClientToken = (...a) => (++asked === 1 ? new Promise(() => {}) : real(...a));
+  const began = Date.now();
+  const m = await started(ctx, { title: 'Hung token' });
+  assert.equal(ctx.rec.status, 'recording');
+  assert.ok(Date.now() - began < FAST.requestMs + 1000, 'the hung request held the start only until its deadline');
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 1);
+  // The first try's capture session never recorded: only the second's did, once.
+  assert.equal(ctx.state.sessionCount, 2);
+  assert.deepEqual(recordedSessions(), ['cap-2']);
+  assert.equal(m.captureSessionId, 'cap-2');
+  assert.equal(ctx.rec.lastError, null);
+  assert.equal(flashed(ctx, /did not start/).length, 0, 'no failure is shown when the second try records');
+  const timing = ctx.logs.find((l) => l.msg === 'start timing');
+  assert.equal(timing.attempt, 2);
+  // The first try's connections were closed; the recording has its three.
+  assert.equal(openSockets(ctx.state).length, 3);
+  await ctx.rec.shutdown();
+});
+
+test('a capture session request that hangs: no session is created twice in one try, and only one capture ever records', async () => {
+  const ctx = setup();
+  const realGet = ctx.conn.getCollection;
+  let creates = 0;
+  ctx.conn.getCollection = async (id) => {
+    const coll = await realGet(id);
+    return {
+      ...coll,
+      createCaptureSession: (cfg) => {
+        creates += 1;
+        // The first one may well have been made at VideoDB: it is never used, and nothing records into it.
+        return creates === 1 ? new Promise(() => {}) : coll.createCaptureSession(cfg);
+      },
+    };
+  };
+  const m = await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(creates, 2, 'one capture session per try');
+  assert.equal(FakeCaptureClient.instances.length, 1, 'the capture starts only once a session is there');
+  assert.deepEqual(recordedSessions(), [m.captureSessionId]);
+  assert.equal(ctx.state.sessionConfig.wsConnectionId, m.sockets.session.connectionId, "the session is the second try's, on its own connection");
+  await ctx.rec.shutdown();
+});
+
+test("the capture program's start that never answers is ended after its deadline, and the second try records in a new session", async () => {
+  const ctx = setup();
+  FakeCaptureClient.startHangs = 1;
+  const m = await started(ctx, { title: 'Hung capture' });
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(FakeCaptureClient.instances.length, 2);
+  const first = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  assert.ok(first.includes('start-hang') && first.includes('kill'), 'the hung capture process was ended');
+  assert.deepEqual(recordedSessions(), ['cap-2'], 'the second try records, in its own capture session');
+  assert.equal(m.captureSessionId, 'cap-2');
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 1, 'one meeting folder');
+  await ctx.rec.shutdown();
+});
+
+test('both tries failing: the start says it did not start, with the reason, within about twice the deadline', async () => {
+  const ctx = setup();
+  FakeCaptureClient.startHangs = 2;
+  const began = Date.now();
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  const took = Date.now() - began;
+  assert.ok(took < 2 * FAST.captureStartMs + 1000, `took ${took} ms`);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.m, null);
+  assert.match(ctx.rec.lastError, /^Could not reach VideoDB\. Check the internet connection, then try again\.$/);
+  assert.equal(flashed(ctx, /^Recording did not start\. Could not reach VideoDB/).length, 1, 'said once, after the second try');
+  assert.equal(ctx.notes.length, 1);
+  assert.deepEqual(recordedSessions(), [], 'nothing recorded');
+  assert.equal(openSockets(ctx.state).length, 0, 'no connection is left open');
+  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('the capture program saying "Request timeout" twice: one more try, then the plain VideoDB message', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error('Internal error: Request timeout');
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(FakeCaptureClient.instances.length, 2, 'tried twice');
+  assert.equal(ctx.rec.lastError, 'VideoDB did not accept this recording. Try again; if it keeps happening, sign out and in again.');
+  assert.equal(flashed(ctx, /did not start/).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('a refusal from VideoDB is not tried again: one capture session, and the message at once', async () => {
+  const ctx = setup({ sdkOverrides: { createError: httpError(403, 'Forbidden') } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 0);
+  assert.match(ctx.rec.lastError, /^VideoDB did not accept this recording/);
+  await ctx.rec.shutdown();
+});
+
+test('Stop during the second try calls the start off and leaves nothing open', async () => {
+  const ctx = setup();
+  FakeCaptureClient.startHangs = 2;
+  ctx.rec.start({});
+  await until(() => FakeCaptureClient.instances.length === 2, 2000, 'the second try');
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.cancelled, true);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.lastError, null);
+  assert.equal(flashed(ctx, /^Recording cancelled\.$/).length, 1);
+  await tick(40);
+  assert.equal(openSockets(ctx.state).length, 0);
+  assert.deepEqual(recordedSessions(), []);
+  await ctx.rec.shutdown();
+});
+
+// ----------------------------------------------------- the warm-up during Record's count-in
+
+const startTiming = (ctx) => ctx.logs.filter((l) => l.msg === 'start timing').pop();
+
+test('the count-in warms the start up: the start takes over the connection, the token, the credit check and the collection', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  assert.equal(await ctx.rec.warmStart(), true);
+  await until(() => openSockets(ctx.state).length === 1 && ctx.state.tokenCalls === 1, 1000, 'the warm-up');
+  assert.ok(!ctx.state.sessionCount, 'no capture session before the count reaches zero');
+  assert.equal(FakeCaptureClient.instances.length, 0, 'and no capture process');
+  ctx.rec.coolStart({ go: true }); // zero: the start follows
+  const m = await started(ctx, { title: 'Warm' });
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(ctx.rec.warm, null);
+  assert.equal(ctx.state.tokenCalls, 1, 'the warm-up token is used');
+  assert.equal(m.sockets.session.connectionId, 'ws-1', 'the warm connection is the session connection');
+  assert.equal(ctx.state.sessionConfig.wsConnectionId, 'ws-1');
+  assert.equal(ctx.state.sockets.length, 3, 'only the two sides open a connection at the start');
+  assert.equal(ctx.state.sessionCount, 1);
+  const timing = startTiming(ctx);
+  assert.equal(timing.warm, true);
+  assert.equal(timing.adopted, 'collection,socket_session,token,usage');
+  assert.ok(timing.warm_ms >= 0);
+  await ctx.rec.shutdown();
+});
+
+test('without a count-in (the shortcut, the call card, Claude) the start runs as before and says warm: false', async () => {
+  const ctx = setup();
+  await started(ctx);
+  assert.equal(startTiming(ctx).warm, false);
+  assert.equal(startTiming(ctx).adopted, undefined);
+  await ctx.rec.shutdown();
+});
+
+test('a count-in called off closes the warm connection, and no capture session or capture process is made', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  await ctx.rec.warmStart();
+  await until(() => openSockets(ctx.state).length === 1, 1000, 'the warm connection');
+  ctx.rec.coolStart();
+  await tick(30);
+  assert.equal(ctx.rec.warm, null);
+  assert.equal(openSockets(ctx.state).length, 0);
+  assert.ok(!ctx.state.sessionCount);
+  assert.equal(FakeCaptureClient.instances.length, 0);
+  assert.equal(ctx.rec.status, 'idle');
+  await ctx.rec.shutdown();
+});
+
+test('a count-in called off before the warm connection opened: it is closed once it opens', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  const real = ctx.conn.connectWebsocket;
+  let release;
+  const gate = new Promise((r) => (release = r));
+  ctx.conn.connectWebsocket = async (...a) => {
+    await gate;
+    return real(...a);
+  };
+  await ctx.rec.warmStart();
+  ctx.rec.coolStart();
+  release();
+  await tick(40);
+  assert.equal(ctx.state.sockets.length, 1);
+  assert.equal(openSockets(ctx.state).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('a count-in called off while its warm-up still waits for the sign-in leaves nothing behind', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  const real = ctx.auth.credential;
+  let release;
+  ctx.auth.credential = () => new Promise((r) => (release = () => r(real())));
+  const warming = ctx.rec.warmStart();
+  ctx.rec.coolStart();
+  release();
+  assert.equal(await warming, false);
+  assert.equal(ctx.rec.warm, null);
+  assert.equal(ctx.state.sockets.length, 0);
+  ctx.auth.credential = real;
+  await ctx.rec.shutdown();
+});
+
+test('a warm-up no start takes is closed after a few seconds; quitting and signing out close it too', async () => {
+  const ctx = setup({ timing: { warmKeepMs: 40, warmMaxMs: 400 } });
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  await ctx.rec.warmStart();
+  ctx.rec.coolStart({ go: true }); // zero, but no start came (a refused one, say)
+  await until(() => ctx.rec.warm === null, 1000, 'the warm-up to close');
+  await until(() => openSockets(ctx.state).length === 0, 1000, 'its connection to close');
+  // Never ended at all (the controls went away mid-count): closed after warmMaxMs.
+  await ctx.rec.warmStart();
+  await until(() => ctx.rec.warm === null, 1500, 'the longest a warm-up lives');
+  await until(() => openSockets(ctx.state).length === 0, 1000, 'its connection to close');
+  await ctx.rec.warmStart();
+  await ctx.rec.shutdown();
+  assert.equal(ctx.rec.warm, null);
+  await tick(30);
+  assert.equal(openSockets(ctx.state).length, 0, 'closed at quit');
+  assert.equal(await ctx.rec.warmStart(), false, 'nothing warms up while quitting');
+});
+
+test('no warm-up while recording or signed out; a warm-up of another sign-in is closed, not used', async () => {
+  const signedOut = setup({ signedIn: false });
+  assert.equal(await signedOut.rec.warmStart(), false);
+  assert.equal(signedOut.state.sockets.length, 0);
+  await signedOut.rec.shutdown();
+
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  await ctx.rec.warmStart();
+  await until(() => openSockets(ctx.state).length === 1, 1000, 'the warm connection');
+  ctx.auth.setCredential('key-other');
+  const m = await started(ctx);
+  assert.equal(startTiming(ctx).warm, false);
+  assert.notEqual(m.sockets.session.connectionId, 'ws-1');
+  assert.equal(ctx.state.sockets[0].closed, true, "the other sign-in's connection is closed");
+  assert.equal(ctx.state.tokenCalls, 2);
+  assert.equal(await ctx.rec.warmStart(), false, 'nothing warms up while recording');
+  await ctx.rec.shutdown();
+});
+
+test('a first recording: the warm-up only looks for the collection, and the start makes it', async () => {
+  const ctx = setup({ sdkOverrides: { collections: [] } });
+  const made = [];
+  const realCreate = ctx.conn.createCollection;
+  ctx.conn.createCollection = async (...a) => {
+    made.push(a[0]);
+    return realCreate(...a);
+  };
+  await ctx.rec.warmStart();
+  await until(() => ctx.state.tokenCalls === 1, 1000, 'the warm-up');
+  await tick(20);
+  assert.deepEqual(made, [], 'the count-in makes nothing at VideoDB');
+  assert.equal(ctx.state.sockets.length, 0, 'no collection yet, so no connection');
+  ctx.rec.coolStart({ go: true });
+  const m = await started(ctx);
+  assert.deepEqual(made, ['call.md Recordings']);
+  assert.equal(m.collectionId, 'c-new');
+  assert.equal(startTiming(ctx).adopted, 'token,usage');
+  await ctx.rec.shutdown();
+});
+
+test('a warm connection that failed: the start goes once more, fresh, and records', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['fail'] } });
+  patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+  await ctx.rec.warmStart();
+  ctx.rec.coolStart({ go: true });
+  const m = await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(startTiming(ctx).attempt, 2);
+  assert.equal(startTiming(ctx).warm, false, 'the second try warms nothing up');
+  assert.deepEqual(recordedSessions(), [m.captureSessionId]);
+  await ctx.rec.shutdown();
+});
+
+test('measured in the fake: with VideoDB as slow as in real logs (scaled down 10x), the count-in hides the slow connection', async (t) => {
+  // Real laps, divided by 10: collection 100, usage 100, token 60, the session connection 300, session 180.
+  const slow = (ctx) => {
+    const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+    const c = ctx.conn;
+    const wrap = (name, ms) => {
+      const real = c[name];
+      c[name] = async (...a) => {
+        await delay(ms);
+        return real(...a);
+      };
+    };
+    wrap('checkUsage', 100);
+    wrap('getCollection', 50);
+    wrap('generateClientToken', 60);
+    wrap('connectWebsocket', 300);
+    const realGet = c.getCollection;
+    c.getCollection = async (id) => {
+      const coll = await realGet(id);
+      return { ...coll, createCaptureSession: async (cfg) => (await delay(180), coll.createCaptureSession(cfg)) };
+    };
+  };
+  const COUNT_IN_MS = 240; // three beats of 800 ms, divided by 10
+  const timeStart = async (warm) => {
+    const ctx = setup({ timing: { wsConnectMs: 3000, requestMs: 3000 } });
+    patchSettings(ctx.settingsFile, { collection_id: 'c-1' });
+    slow(ctx);
+    if (warm) {
+      await ctx.rec.warmStart();
+      await tick(COUNT_IN_MS);
+      ctx.rec.coolStart({ go: true });
+    } else await tick(COUNT_IN_MS);
+    await started(ctx);
+    const ms = startTiming(ctx).ms;
+    await ctx.rec.shutdown();
+    return ms;
+  };
+  const cold = await timeStart(false);
+  const warm = await timeStart(true);
+  t.diagnostic(`start after the count-in: ${cold} ms without the warm-up, ${warm} ms with it`);
+  assert.ok(warm < cold - 120, `${warm} ms warm, ${cold} ms cold`);
+});
+
+test('a transcript connection that never opens does not hold the recording: it records, and the controls say the live transcript is not available', async () => {
+  const ctx = setup({ sdkOverrides: { connectPlan: ['ok', 'hang', 'ok'] } });
+  const m = await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 3000, 'the message');
+  assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
+  assert.equal(Boolean(m.transcribing.me), false);
+  await ctx.rec.shutdown();
+});
+
+test('a second start says what is going on: starting, saving or already recording (REC-06, REC-07, REC-08)', async () => {
+  const ctx = setup();
+  assert.equal(ctx.rec.start({}).ok, true);
+  const twice = ctx.rec.start({});
+  assert.equal(twice.ok, false);
+  assert.equal(twice.message, 'A recording is already starting.');
+  await ctx.rec.startPromise;
+  await tick(20);
+  assert.equal(ctx.rec.start({}).message, 'A recording is already running.');
+  FakeCaptureClient.hang.add('stop');
+  const stopping = ctx.rec.stop();
+  await tick(5);
+  const during = ctx.rec.start({});
+  assert.equal(during.status, 'stopping');
+  assert.match(during.message, /still being saved/);
+  await stopping;
+  await ctx.rec.shutdown();
+});
+
+test('a meeting folder that cannot be written stops the capture and leaves the recorder ready (REC-31)', async () => {
+  const ctx = setup();
+  // A file named like the meetings folder, the way a ~/Call.md note would be.
+  fs.writeFileSync(ctx.meetingsDir, 'not a folder');
+  ctx.rec.start({ title: 'Cannot write' });
+  await ctx.rec.startPromise;
+  const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  assert.ok(calls.includes('start') && calls.includes('stop') && calls.includes('shutdown'), 'the capture that started is stopped again');
+  assert.equal(ctx.rec.m, null);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.lastError, `Call.md saves meetings in a folder at ${ctx.meetingsDir}, and a file has that name. Rename or move the file, then record again.`);
+  assert.equal(openSockets(ctx.state).length, 0);
+  fs.unlinkSync(ctx.meetingsDir);
+  await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+});
+
+test('VideoDB failing the capture session while starting calls the start off with the reason', async () => {
+  const ctx = setup();
+  let release;
+  FakeCaptureClient.permissionGate = new Promise((r) => (release = r));
+  ctx.rec.start({});
+  await until(() => FakeCaptureClient.instances.length === 1, 1000, 'the capture client');
+  ctx.state.sockets[0].push({ event: 'capture_session.failed', data: { error: { message: 'Upload token expired' } } });
+  await ctx.rec.startPromise;
+  release();
+  assert.equal(ctx.rec.status, 'idle');
+  assert.match(ctx.rec.lastError, /VideoDB stopped the recording before it started\. Upload token expired\./);
+  assert.equal(flashed(ctx, /Upload token expired/).length, 1);
+  await tick(20);
+  assert.ok(!FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'start'));
+  await ctx.rec.shutdown();
+});
+
+test('Quit while starting cancels quietly and stops nothing else (REC-22)', async () => {
+  const ctx = setup();
+  let release;
+  FakeCaptureClient.permissionGate = new Promise((r) => (release = r));
+  ctx.rec.start({});
+  await until(() => FakeCaptureClient.instances.length === 1, 1000, 'the capture client');
+  await ctx.rec.shutdown();
+  release();
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /cancelled/).length, 0, 'no message while quitting');
+  assert.ok(FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'shutdown'));
+});
+
+// ------------------------------------------------------------------- stopping
+
+test('a stop that cannot write its files still ends idle, and the next launch finishes the meeting once (REC-102, REC-158)', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Disk trouble' });
+  say(m, 'me', 'Hello there.', 1, 2);
+  await tick(20);
+  fs.mkdirSync(path.join(m.dir, 'metrics.md')); // writing it fails, the way a full disk would
+  const r = await ctx.rec.stop();
+  assert.equal(r.ok, true);
+  assert.equal(r.saved, false);
+  assert.equal(r.dir, m.dir);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.m, null);
+  assert.deepEqual(store.readJson(path.join(ctx.dataDir, 'current.json')), {});
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'recording', 'left for the next launch to finish');
+  assert.equal(flashed(ctx, /could not be saved/).length, 1);
+  assert.equal(ctx.rec.start({}).ok, true, 'a new recording can start');
+  await ctx.rec.startPromise;
+  await ctx.rec.shutdown();
+  // Next launch, with the disk fixed.
+  fs.rmdirSync(path.join(m.dir, 'metrics.md'));
+  const next = setup({ dataDir: ctx.dataDir });
+  next.rec.resumeExportPolls();
+  assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1, 'one "ended" per meeting');
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+  await next.rec.shutdown();
+});
+
+test('a second stop waits for the first and gets the same answer, with the folder (REC-98)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const [a, b] = await Promise.all([ctx.rec.stop(), ctx.rec.stop()]);
+  assert.equal(a, b);
+  assert.equal(a.dir, m.dir);
+  assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1);
+  const third = await ctx.rec.stop();
+  assert.equal(third.ok, false);
+  assert.equal(third.message, 'Nothing is recording.');
+  await ctx.rec.shutdown();
+});
+
+test('while saving, the status says so and the meeting is not shown as live (REC-98, CL-88)', async () => {
+  const ctx = setup();
+  await started(ctx);
+  FakeCaptureClient.hang.add('stop');
+  const stopping = ctx.rec.stop();
+  await tick(5);
+  const snap = ctx.rec.snapshot();
+  assert.equal(snap.status, 'stopping');
+  assert.equal(snap.meeting.stopping, true);
+  assert.equal(snap.busy, true);
+  assert.ok(snap.busy_with.includes('saving'));
+  assert.equal((await ctx.rec.pause()).message, 'The recording is being saved.');
+  await stopping;
+  await ctx.rec.shutdown();
+});
+
+test('stop on a dead network closes the connections in parallel and caps every wait (REC-99)', async () => {
+  const ctx = setup({ sdkOverrides: { pingable: true } });
+  const m = await started(ctx);
+  for (const ws of Object.values(m.sockets)) ws.close = () => new Promise(() => {}); // the other end never answers
+  ctx.state.fail.stopTranscript = [];
+  for (const s of [m.streams.me, m.streams.them]) s.stopTranscript = () => new Promise(() => {});
+  const began = Date.now();
+  const r = await ctx.rec.stop();
+  const took = Date.now() - began;
+  assert.equal(r.ok, true);
+  assert.ok(took < 700, `stop took ${took} ms`);
+  assert.ok(Object.values(m.sockets).every((ws) => ws._connection.terminated), 'connections that do not close are cut');
+  await ctx.rec.shutdown();
+});
+
+test('the last words VideoDB finishes just after the capture stops are kept (REC-100)', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Last words' });
+  const cap = FakeCaptureClient.instances[0];
+  const stopSession = cap.stopSession.bind(cap);
+  cap.stopSession = async () => {
+    await stopSession();
+    m.sockets.me.push({ channel: 'transcript', data: { text: "Great, I'll send the proposal", is_final: false } });
+    setTimeout(() => say(m, 'me', "Great, I'll send the proposal by Friday.", 100, 3), 60);
+  };
+  await ctx.rec.stop('user');
+  assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /I'll send the proposal by Friday\./);
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------- pause, resume and mute, quickly
+
+test('resume, then mute the mic before the resume returns: the mic is never captured (REC-40)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.pause();
+  FakeCaptureClient.delayMs = 40;
+  const r = ctx.rec.resume();
+  await tick(10);
+  const mu = ctx.rec.setMuted('me', true);
+  await Promise.all([r, mu]);
+  await tick(20);
+  const cap = FakeCaptureClient.instances[0];
+  assert.deepEqual(m.muted, { me: true, them: false });
+  assert.deepEqual(cap.capturing(), { mic: false, system_audio: true });
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+});
+
+test('mic muted, pause, then unmute before the pause returns: nothing is captured while paused (REC-41)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  FakeCaptureClient.delayMs = 40;
+  const p = ctx.rec.pause();
+  await tick(10);
+  const un = ctx.rec.setMuted('me', false);
+  await Promise.all([p, un]);
+  const cap = FakeCaptureClient.instances[0];
+  assert.equal(ctx.rec.status, 'paused');
+  assert.deepEqual(cap.capturing(), { mic: false, system_audio: false });
+  await ctx.rec.resume();
+  assert.deepEqual(cap.capturing(), { mic: true, system_audio: true }, 'the unmuted mic comes back on resume');
+  assert.deepEqual(m.muted, { me: false, them: false });
+  await ctx.rec.shutdown();
+});
+
+test('two quick presses of the record shortcut pause, then resume (REC-35, UI-11)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.delayMs = 40;
+  // What the shortcut does (main.js, recordActionNow): pause while recording, resume while paused.
+  const press = () => (ctx.rec.status === 'paused' ? ctx.rec.resume() : ctx.rec.pause());
+  const a = press();
+  await tick(10);
+  const b = press();
+  await Promise.all([a, b]);
+  const kinds = eventsOf(m).map((e) => e.t).filter((t) => t === 'paused' || t === 'resumed');
+  assert.deepEqual(kinds, ['paused', 'resumed']);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: true, system_audio: true });
+  await ctx.rec.shutdown();
+});
+
+test('pause, then stop right after: idle, and nothing written after "ended"', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.delayMs = 40;
+  const p = ctx.rec.pause();
+  await tick(10);
+  await Promise.all([p, ctx.rec.stop('user')]);
+  await tick(40);
+  const kinds = eventsOf(m).map((e) => e.t);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(kinds[kinds.length - 1], 'ended');
+  await ctx.rec.shutdown();
+});
+
+test('pause while paused and resume while recording say so (CL-30)', async () => {
+  const ctx = setup();
+  await started(ctx);
+  assert.equal((await ctx.rec.resume()).message, 'Already recording.');
+  await ctx.rec.pause();
+  const again = await ctx.rec.pause();
+  assert.equal(again.ok, false);
+  assert.equal(again.message, 'Already paused.');
+  await ctx.rec.shutdown();
+});
+
+test('a capture mute that fails puts the icon back, says why, and the events match (REC-42, UI-18)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.fail.pause = [new Error('device busy')];
+  const r = await ctx.rec.setMuted('me', true);
+  assert.equal(r.ok, false);
+  assert.equal(r.message, 'Could not mute your microphone. Try again.');
+  assert.deepEqual(m.muted, { me: false, them: false });
+  assert.equal(flashed(ctx, /^Could not mute your microphone\. Try again\.$/).length, 1);
+  const muted = eventsOf(m).filter((e) => e.t === 'muted').map((e) => e.muted);
+  assert.deepEqual(muted, [true, false]);
+  // The next try goes through.
+  assert.equal((await ctx.rec.setMuted('me', true)).ok, true);
+  assert.deepEqual(FakeCaptureClient.instances[0].capturing(), { mic: false, system_audio: true });
+  await ctx.rec.shutdown();
+});
+
+test('a capture that stops answering times out, so pause cannot hang, and a second press is not a second pause (REC-74)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.hang.add('pause');
+  const began = Date.now();
+  const first = ctx.rec.pause();
+  await tick(10);
+  assert.equal((await ctx.rec.pause()).message, 'Already paused.');
+  const r = await first;
+  assert.ok(Date.now() - began < 1000);
+  assert.equal(r.ok, false);
+  assert.equal(r.message, 'Could not pause the recording. Try again.');
+  assert.equal(ctx.rec.status, 'recording', 'shown as recording, as it is');
+  assert.equal(m.paused, false);
+  assert.deepEqual(eventsOf(m).map((e) => e.t).filter((t) => t === 'paused' || t === 'resumed'), ['paused', 'resumed']);
+  await ctx.rec.shutdown();
+});
+
+test('resuming with both sides muted says nothing is being recorded (UI-17)', async () => {
+  const ctx = setup();
+  await started(ctx);
+  await ctx.rec.pause();
+  await ctx.rec.setMuted('me', true);
+  await ctx.rec.setMuted('them', true);
+  assert.equal(ctx.ui.flashes.filter((f) => f.tag === 'Muted').length, 0, 'muting while paused is no news');
+  await ctx.rec.resume();
+  assert.equal(ctx.ui.flashes.filter((f) => f.tag === 'Muted').length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('mute or pause while the first transcript start is still on its way: it is stopped once it lands (REC-27)', async () => {
+  for (const action of ['mute', 'pause']) {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const ctx = setup();
+    const mic = ctx.state.stream('rts-mic', 'mic:default');
+    const sys = ctx.state.stream('rts-sys', 'system_audio:default');
+    const startMic = mic.startTranscript;
+    let slowed = false;
+    mic.startTranscript = async (ws) => {
+      if (!slowed) {
+        slowed = true;
+        await gate;
+      }
+      return startMic(ws);
+    };
+    ctx.state.rtstreams = [mic, sys];
+    const m = await started(ctx);
+    if (action === 'mute') await ctx.rec.setMuted('me', true);
+    else await ctx.rec.pause();
+    release();
+    await until(() => ctx.state.transcriptStops.some((s) => s.id === 'rts-mic'), 1000, 'the mic transcript stop');
+    await settled(m);
+    assert.equal(m.transcribing.me, false, `${action}: off while ${action === 'mute' ? 'muted' : 'paused'}`);
+    const before = ctx.state.transcripts.filter((t) => t.id === 'rts-mic').length;
+    if (action === 'mute') await ctx.rec.setMuted('me', false);
+    else await ctx.rec.resume();
+    await settled(m);
+    assert.equal(m.transcribing.me, true);
+    assert.equal(ctx.state.transcripts.filter((t) => t.id === 'rts-mic').length, before + 1, 'started again after');
+    await ctx.rec.shutdown();
+  }
+});
+
+// -------------------------------------------- live connections and the transcript
+
+test('a transcript connection that drops reconnects every time, and the user hears only about a long outage (REC-48, REC-49)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const first = m.sockets.me;
+  await first.close();
+  await until(() => m.sockets.me !== first && !m.socketDown.me, 1000, 'the first reconnect');
+  await settled(m);
+  assert.equal(ctx.state.transcripts.filter((t) => t.id === 'rts-mic').pop().wsId, m.sockets.me.connectionId);
+  // A second drop, much later, reconnects too; for a while VideoDB does not answer.
+  ctx.state.fail.connectWebsocket = [new Error('offline'), new Error('offline'), new Error('offline')];
+  const second = m.sockets.me;
+  await second.close();
+  await tick(80);
+  await ctx.rec.tick();
+  assert.equal(flashed(ctx, /^Live transcript paused, reconnecting…$/).length, 1);
+  await until(() => m.sockets.me !== second && !m.socketDown.me, 2000, 'the second reconnect');
+  await settled(m);
+  assert.equal(flashed(ctx, /^The live transcript is back\.$/).length, 1);
+  assert.equal(m.transcribing.me, true);
+  assert.equal(ctx.state.transcripts.filter((t) => t.id === 'rts-mic').pop().wsId, m.sockets.me.connectionId);
+  // Lines on the new connection arrive.
+  say(m, 'me', 'Still here.', 30, 2);
+  await tick(20);
+  assert.ok(eventsOf(m).some((e) => e.text === 'Still here.'));
+  // Muted, dropped, unmuted: the transcript starts on the new connection.
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  const them = m.sockets.them;
+  await them.close();
+  await until(() => m.sockets.them !== them && !m.socketDown.them, 1000, 'the reconnect while muted');
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.equal(ctx.state.transcripts.filter((t) => t.id === 'rts-sys').pop().wsId, m.sockets.them.connectionId);
+  await ctx.rec.shutdown();
+});
+
+test('the session connection is reconnected, and VideoDB is asked about the session from then on (REC-52)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const session = m.sockets.session;
+  await session.close();
+  await until(() => m.sockets.session !== session, 1000, 'the session reconnect');
+  ctx.state.sessionStatus = 'failed';
+  await tick(40);
+  await ctx.rec.tick();
+  await until(() => ctx.rec.status === 'idle', 1000, 'the stop after the failed session');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'failed');
+  assert.equal(flashed(ctx, /VideoDB stopped the recording/).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('lines spoken while the connection was down are filled in from VideoDB, once (REC-51)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  say(m, 'me', 'Before the drop.', 1, 2);
+  await tick(20);
+  const t0 = m.startedAt;
+  ctx.state.fail.connectWebsocket = [new Error('offline')];
+  ctx.state.storedTranscript['rts-mic'] = {
+    transcription: [
+      { text: 'Before the drop.', start: (t0 + 1000) / 1000, end: (t0 + 3000) / 1000 },
+      { text: 'Said while the connection was down.', start: (Date.now() + 5) / 1000, end: (Date.now() + 2000) / 1000 },
+    ],
+  };
+  await m.sockets.me.close();
+  await until(() => !m.socketDown.me && m.gaps.length && m.gaps[0].filled, 2000, 'the backfill');
+  const lines = eventsOf(m).filter((e) => e.t === 'transcript').map((e) => e.text);
+  assert.deepEqual(lines, ['Before the drop.', 'Said while the connection was down.']);
+  assert.equal(eventsOf(m).find((e) => e.text === 'Said while the connection was down.').backfill, true);
+  assert.ok(ctx.state.transcriptQueries.length >= 1);
+  await ctx.rec.shutdown();
+});
+
+test('a connection that stops answering pings is replaced (REC-50)', async () => {
+  const ctx = setup({ sdkOverrides: { pingable: true } });
+  const m = await started(ctx);
+  const ws = m.sockets.me;
+  await until(() => m.heartbeats.me && m.heartbeats.me.pongs > 0, 1000, 'a first pong');
+  ws._connection.answerPings = false; // half-open after a wifi switch
+  await until(() => m.sockets.me !== ws && !m.socketDown.me, 2000, 'the replacement connection');
+  assert.equal(ws._connection.terminated, true);
+  await settled(m);
+  assert.equal(m.transcribing.me, true);
+  await ctx.rec.shutdown();
+});
+
+test('without pings, a side that says nothing for long while it is heard gets a new connection', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const ws = m.sockets.them;
+  m.lastMessageAt.them = Date.now() - 1000;
+  await ctx.rec.tick();
+  await until(() => m.sockets.them !== ws && !m.socketDown.them, 1000, 'the new connection');
+  // A muted side is quiet on purpose: no new connection.
+  await ctx.rec.setMuted('me', true);
+  const me = m.sockets.me;
+  m.lastMessageAt.me = Date.now() - 1000;
+  await ctx.rec.tick();
+  await tick(40);
+  assert.equal(m.sockets.me, me);
+  await ctx.rec.shutdown();
+});
+
+test('waking from sleep restarts the clock and opens new connections at once (REC-71)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const before = { ...m.sockets };
+  ctx.rec.onSleep();
+  const frozen = m.clock.elapsedMs();
+  await tick(30);
+  assert.equal(m.clock.elapsedMs(), frozen, 'the clock stops while asleep');
+  m.sleptAt = Date.now() - 60_000;
+  ctx.rec.onWake();
+  await until(() => ['session', 'me', 'them'].every((k) => m.sockets[k] !== before[k] && !m.socketDown[k]), 1000, 'new connections');
+  assert.ok(m.clock.elapsedMs() >= frozen);
+  await tick(10);
+  assert.ok(m.clock.elapsedMs() > frozen, 'the clock runs again');
+  await ctx.rec.shutdown();
+});
+
+test('the same final line sent twice is kept once, and early stamps are never negative (REC-57, REC-60)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  m.startedAt -= 10_000; // a meeting ten seconds in
+  const t0 = m.startedAt;
+  const msg = (text, s, e) => ({ channel: 'transcript', data: { text, is_final: true, start: s, end: e } });
+  m.sockets.me.push(msg('First thing.', t0 + 5000, t0 + 7000));
+  m.sockets.me.push(msg('First thing.', t0 + 5000, t0 + 7000));
+  m.sockets.me.push(msg('Early stamp.', t0 - 3000, t0 - 1000));
+  m.sockets.them.push({ channel: 'transcript', data: { text: 'No stamp at all here.', is_final: true } });
+  await tick(30);
+  assert.equal(eventsOf(m).filter((e) => e.text === 'First thing.').length, 1);
+  assert.equal(m.segments.filter((s) => s.text === 'First thing.').length, 1);
+  const early = m.segments.find((s) => s.text === 'Early stamp.');
+  assert.ok(early.start >= 0 && early.end >= early.start);
+  const none = m.segments.find((s) => s.text === 'No stamp at all here.');
+  assert.ok(none.end - none.start > 1, 'a line without times keeps an estimated length');
+  await ctx.rec.shutdown();
+});
+
+test('with a language set, the start is retried in that language before falling back, and the fallback is said (REC-44, REC-45, REC-46)', async () => {
+  let answers = [];
+  const ctx = setup({ fetchImpl: async () => answers.shift() || { ok: true, status: 200, json: async () => ({ success: true }) } });
+  patchSettings(ctx.settingsFile, { language: 'hi' });
+  // VideoDB says success: false twice, then starts: no fallback.
+  answers = [
+    { ok: true, status: 200, json: async () => ({ success: false, message: 'not ready' }) },
+    { ok: true, status: 200, json: async () => ({ success: false, message: 'not ready' }) },
+  ];
+  const m = await started(ctx);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts, [], 'no start in the default language');
+  assert.ok(ctx.fetches.every((f) => f.body.language_code === 'hi'));
+  assert.deepEqual(m.transcribing, { me: true, them: true });
+  // Three refusals in Hindi on unmute: the default language is used, and the controls say so.
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  const refuse = { ok: false, status: 400, json: async () => ({ success: false, message: 'stream not active' }) };
+  answers = [refuse, refuse, refuse];
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.equal(m.transcribing.them, true);
+  const last = ctx.fetches[ctx.fetches.length - 1];
+  assert.match(last.url, /rts-sys/);
+  assert.equal(last.body.language_code, undefined, 'Automatic: no language');
+  assert.equal(last.body.model_name, 'pro', 'pro finds the language itself');
+  assert.equal(last.body.speaker_labels, true);
+  assert.equal(flashed(ctx, /^Couldn't start in Hindi; using Automatic\.$/).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('transcripts ask for pro on both sides and speaker labels on the other side only; names off asks for none', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await settled(m);
+  const byId = Object.fromEntries(ctx.state.transcripts.map((t) => [t.id, t]));
+  assert.deepEqual(byId['rts-mic'], { id: 'rts-mic', wsId: m.sockets.me.connectionId, model: 'pro' });
+  assert.deepEqual(byId['rts-sys'], { id: 'rts-sys', wsId: m.sockets.them.connectionId, model: 'pro', labels: true });
+  assert.deepEqual(m.labelled, { me: false, them: true });
+  assert.deepEqual(m.transcriptRun, { me: 1, them: 1 });
+  patchSettings(ctx.settingsFile, { speaker_names: false });
+  await ctx.rec.setMuted('them', true);
+  await settled(m);
+  await ctx.rec.setMuted('them', false);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts.at(-1), { id: 'rts-sys', wsId: m.sockets.them.connectionId, model: 'pro' });
+  assert.equal(m.transcriptRun.them, 2, 'each start is a new run: speaker letters start again');
+  await ctx.rec.shutdown();
+});
+
+test('a language pro does not support uses the standard model, which cannot label it: no labels asked', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { language: 'pl' });
+  const m = await started(ctx);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts.filter((t) => t.id === 'rts-sys'), [{ id: 'rts-sys', wsId: m.sockets.them.connectionId, language: 'pl' }]);
+  await ctx.rec.shutdown();
+});
+
+test('speaker labels VideoDB refuses are dropped at once for the meeting, and the language is kept', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { language: 'hi' });
+  ctx.state.refuseTranscript = (body) => (body.speaker_labels ? "speaker_labels with language_code 'hi' needs model_name='pro'" : null);
+  const m = await started(ctx);
+  await settled(m);
+  assert.deepEqual(ctx.state.transcripts.filter((t) => t.id === 'rts-sys'), [{ id: 'rts-sys', wsId: m.sockets.them.connectionId, model: 'pro', language: 'hi' }]);
+  assert.ok(!m.languageFallback, 'the language was not given up');
+  assert.equal(m.transcriptDrop.labels, true);
+  assert.deepEqual(m.labelled, { me: false, them: false });
+  assert.equal(flashed(ctx, /could not start/).length, 0, 'nothing to tell the user');
+  await ctx.rec.shutdown();
+});
+
+test('a transcript VideoDB says is running but never starts is started again, at most a few times', async () => {
+  const ctx = setup({ timing: { silentSocketMs: Infinity, transcriptStartWaitMs: 1000, transcriptRestarts: 2 } });
+  ctx.state.silentStarts = true;
+  const m = await started(ctx);
+  await settled(m);
+  const starts = () => ctx.state.transcripts.filter((t) => t.id === 'rts-sys').length;
+  assert.equal(starts(), 1);
+  for (let i = 1; i <= 4; i += 1) {
+    await ctx.rec.tick(Date.now() + i * 2000);
+    await settled(m);
+  }
+  assert.equal(starts(), 3, 'started again twice, then left alone');
+  assert.ok(ctx.state.transcriptStops.some((s) => s.id === 'rts-sys'));
+  assert.equal(ctx.logs.filter((l) => l.msg === 'live transcript never started, starting it again' && l.side === 'them').length, 2);
+  await ctx.rec.shutdown();
+});
+
+test('speaker letters become people; the pro text model names them every 45 s; your rename wins and is saved', async () => {
+  const ctx = setup({ timing: { silentSocketMs: Infinity } });
+  const m = await started(ctx, { title: 'Budget sync' });
+  await settled(m);
+  const t0 = m.startedAt;
+  const say = (speaker, text, s) => m.sockets.them.push({ channel: 'transcript', data: { text, is_final: true, start: (t0 + s * 1000) / 1000, end: (t0 + s * 1000 + 3000) / 1000, speaker } });
+  m.sockets.them.push({ channel: 'transcript', data: { text: 'Hi every', is_final: false, start: t0 / 1000 } });
+  say('A', 'Hi everyone, Ada here.', 1);
+  say('B', 'Thanks Priya, the budget plan is almost ready.', 5);
+  await tick(30);
+  const caps = ctx.ui.captions.filter((c) => c.src === 'them');
+  assert.equal(caps[0].who, undefined, 'a line still being spoken has no speaker yet');
+  assert.equal(caps[0].labelled, true);
+  assert.equal(caps.at(-1).who, '1B');
+  assert.deepEqual(ctx.rec.peopleView().map((p) => p.label), ['Speaker A', 'Speaker B']);
+  ctx.state.generateReply = (prompt, model) => {
+    assert.equal(model, 'pro');
+    assert.match(prompt, /Speaker 1A: Hi everyone, Ada here\./);
+    return JSON.stringify({ names: [{ speaker: '1A', name: 'Ada', quote: 'Ada here', sure: 'high' }, { speaker: '1B', name: 'Priya', quote: 'not said', sure: 'high' }] });
+  };
+  await ctx.rec.tick(Date.now() + 60_000);
+  await m.people.job;
+  assert.deepEqual(ctx.rec.peopleView().map((p) => p.label), ['Ada', 'Speaker B'], 'a quote not in the call is not used');
+  assert.equal(ctx.state.generated.length, 1);
+  await ctx.rec.tick(Date.now() + 70_000);
+  assert.equal(ctx.state.generated.length, 1, 'no new lines: no new look');
+  assert.deepEqual(ctx.rec.renameSpeaker('1B', 'Dana'), { ok: true });
+  assert.deepEqual(ctx.rec.renameSpeaker('1B', '!!!'), { ok: false });
+  const named = eventsOf(m).filter((e) => e.t === 'speaker');
+  assert.deepEqual(named.map((e) => [e.who, e.name, e.by]), [['1A', 'Ada', 'ai'], ['1B', 'Dana', 'you']]);
+  assert.ok(!ctx.logs.some((l) => JSON.stringify(l).includes('Dana')), 'names never go into the log');
+  await ctx.rec.shutdown();
+});
+
+test('a language request that hangs times out and is tried again', async () => {
+  let calls = 0;
+  const ctx = setup({
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return new Promise(() => {});
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    },
+  });
+  patchSettings(ctx.settingsFile, { language: 'hi' });
+  ctx.rec.t.languageStartMs = 50;
+  const m = await started(ctx);
+  await settled(m);
+  assert.deepEqual(m.transcribing, { me: true, them: true });
+  assert.equal(calls, 3, 'the hung request was given up and sent again');
+  assert.deepEqual(ctx.state.transcripts, [], 'still in Hindi');
+  await ctx.rec.shutdown();
+});
+
+test('when VideoDB says the sign-in expired mid-meeting, the meeting signs in again and retries once (REC-82)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  await settled(m);
+  ctx.state.fail.startTranscript = [authError()];
+  ctx.auth.setCredential('key-fresh');
+  const asked = [];
+  const credential = ctx.auth.credential;
+  ctx.auth.credential = (opts) => {
+    asked.push(opts || null);
+    return credential(opts);
+  };
+  await ctx.rec.setMuted('me', false);
+  await settled(m);
+  assert.equal(m.transcribing.me, true);
+  assert.equal(m.vdb.apiKey, 'key-fresh');
+  assert.equal(ctx.state.connectKeys[ctx.state.connectKeys.length - 1], 'key-fresh');
+  assert.ok(asked.some((o) => o && o.refresh === true), 'a fresh credential is asked for, even before the old one expires by our clock');
+  await ctx.rec.shutdown();
+});
+
+test('a second audio stream that opens late is picked up (REC-25), and one missing stream is said on the controls (REC-24)', async () => {
+  const ctx = setup();
+  const mic = ctx.state.stream('rts-mic', 'mic:default');
+  const sys = ctx.state.stream('rts-sys', 'system_audio:default');
+  let calls = 0;
+  ctx.state.rtstreams = () => {
+    calls += 1;
+    return calls < 12 ? [mic] : [mic, sys];
+  };
+  const m = await started(ctx);
+  await until(() => m.streams.me && !m.streams.them && m.transcribing.me, 1000, 'the mic alone');
+  assert.equal(flashed(ctx, /^Only you are transcribed/).length, 1);
+  await until(() => m.streams.them, 2000, 'the late stream');
+  await settled(m);
+  assert.equal(m.transcribing.them, true);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).rtstreams.them, 'rts-sys');
+  assert.equal(flashed(ctx, /Both sides are transcribed now/).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('when the audio streams never open, the controls say the live transcript is not available (REC-23)', async () => {
+  const ctx = setup({ sdkOverrides: { rtstreams: [] } });
+  const m = await started(ctx);
+  await until(() => flashed(ctx, /Live transcript not available for this call/).length === 1, 2000, 'the message');
+  assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
+  assert.ok(eventsOf(m).some((e) => e.t === 'notice' && /not available/.test(e.message)));
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.6 starts at once: Recording at the start, and the transcript waits for recording-live before it looks for the streams', async () => {
+  const ctx = setup();
+  FakeCaptureClient.instant = true;
+  FakeCaptureClient.liveMode = 'live';
+  FakeCaptureClient.liveAfterMs = 300;
+  const mic = ctx.state.stream('rts-mic', 'mic:default');
+  const sys = ctx.state.stream('rts-sys', 'system_audio:default');
+  let looked = 0;
+  ctx.state.rtstreams = () => {
+    looked += 1;
+    return [mic, sys];
+  };
+  const m = await started(ctx);
+  assert.equal(ctx.rec.status, 'recording', 'recording before the live streams');
+  assert.equal(m.instant, true);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(looked, 0, 'no look for the streams before recording-live');
+  assert.equal(Boolean(m.transcribing.me), false);
+  await until(() => m.transcribing.me && m.transcribing.them, 2000, 'the transcript after recording-live');
+  assert.equal(flashed(ctx, /not available/).length, 0);
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.6, LIVE_UNAVAILABLE: the controls say the live transcript is not available, the recording carries on, and a later recording-live starts the transcript', async () => {
+  const ctx = setup();
+  FakeCaptureClient.instant = true;
+  FakeCaptureClient.liveMode = 'unavailable';
+  FakeCaptureClient.liveAfterMs = 30;
+  const m = await started(ctx);
+  await until(() => flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length === 1, 2000, 'the message');
+  assert.equal(ctx.rec.status, 'recording', 'the recording carries on');
+  assert.equal(Boolean(m.transcribing.me), false);
+  FakeCaptureClient.instances[0].emit('recording-live', { sessionId: 'cap-1', recordingId: 'rec-1', streams: [] });
+  await until(() => m.transcribing.me, 2000, 'the transcript once live comes back');
+  assert.equal(flashed(ctx, /not available/).length, 1, 'said once');
+  await ctx.rec.shutdown();
+});
+
+// --------------------------------------------------- the capture process dies
+
+test('a capture process that dies mid-meeting starts again in the same session, with the mutes kept (REC-73)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  assert.equal(FakeCaptureClient.instances[0].options.restartOnError, false, "the SDK's own restart (without the recording) is off");
+  await ctx.rec.setMuted('me', true);
+  FakeCaptureClient.instances[0].crash();
+  await until(() => FakeCaptureClient.instances.length === 2 && !m.captureDown, 1000, 'the restarted capture');
+  const fresh = FakeCaptureClient.instances[1];
+  assert.equal(fresh.calls.find((c) => c[0] === 'start')[1].sessionId, 'cap-1');
+  assert.deepEqual(fresh.capturing(), { mic: false, system_audio: true }, 'the muted mic stays muted');
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(flashed(ctx, /running again/).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('when the capture cannot be started again, the recording stops cleanly and says why (REC-73)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.startFailures = 5;
+  FakeCaptureClient.instances[0].crash();
+  await until(() => ctx.rec.status === 'idle', 2000, 'the stop');
+  assert.equal(FakeCaptureClient.instances.length, 3, 'two tries');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'failed');
+  assert.equal(flashed(ctx, /audio capture stopped and could not be restarted\. What was recorded until then is saved\./).length, 1);
+  const note = ctx.notes.find((n) => /could not be restarted/.test(n.body || ''));
+  assert.equal(note.title, 'Call.md');
+  await ctx.rec.shutdown();
+});
+
+test('VideoDB failing the capture session mid-call stops the recording and says so (REC-96, UI-28)', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Sync' });
+  m.sockets.session.push({ event: 'capture_session.failed', data: { error: { message: 'Storage error.' } } });
+  await until(() => ctx.rec.status === 'idle', 1000, 'the stop');
+  assert.equal(flashed(ctx, /^VideoDB stopped the recording\. Storage error\. What was recorded until then is saved\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.title === 'Call.md' && /^VideoDB stopped the recording\. Storage error\./.test(n.body || '')));
+  assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------------------- stops nobody asked for
+//
+// The rules themselves are in schedule.test.js; these check what the user sees. A tick is
+// given a later time (`later(m, minutes)`) to stand for that much recording.
+
+const MIN = 60_000;
+const later = (m, minutes) => m.startedAt + minutes * MIN;
+const lastNote = (ctx, re) => ctx.notes.filter((n) => re.test(n.body || '')).pop();
+// The fake connections answer no pings, so the check for silent connections would drop them in the quiet minutes these tests skip over.
+const STILL = { timing: { silentSocketMs: Infinity } };
+
+/** Checks once a minute from minute `from` to minute `to` of the recording (the recorder checks every few seconds). talk: both sides speak at each. */
+async function runTo(ctx, m, from, to, { talk = false } = {}) {
+  for (let t = from; t <= to && ctx.rec.m === m; t += 1) {
+    if (talk) {
+      m.lastMeAt = later(m, t);
+      m.lastThemAt = later(m, t);
+    }
+    await ctx.rec.tick(later(m, t));
+  }
+}
+
+test('the length limit: 90 minutes unless Settings says otherwise; five minutes before, Keep going adds 30 minutes, any number of times (REC-63, REC-95, UI-29)', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx, { title: 'Board meeting' });
+  assert.equal(ctx.rec.snapshot().meeting.limit_sec, 90 * 60, 'the default is 90 minutes');
+  patchSettings(ctx.settingsFile, { max_recording_minutes: 60 });
+  assert.equal(ctx.rec.snapshot().meeting.limit_sec, 60 * 60, 'a Settings choice applies to the recording under way');
+  await runTo(ctx, m, 1, 54, { talk: true });
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'limit').length, 0, 'not yet');
+  await runTo(ctx, m, 55, 55, { talk: true });
+  const warn = lastPill(ctx);
+  assert.equal(warn.kind, 'limit');
+  assert.equal(warn.text, 'This recording stops at the 1-hour limit.');
+  assert.ok(Number.isFinite(warn.stopsAt), 'it counts down to the stop');
+  assert.deepEqual(warn.actions.map((a) => [a.id, a.label]), [['extend', 'Keep going']]);
+  const note = lastNote(ctx, /stops recording in five minutes/);
+  assert.equal(note.title, 'Call.md');
+  assert.equal(note.body, '"Board meeting" stops recording in five minutes, at the 1-hour limit. Choose Keep going for 30 more minutes.');
+  assert.deepEqual(note.actions, ['Keep going']);
+  assert.equal(ctx.rec.snapshot().meeting.stops_at_sec, 60 * 60);
+
+  note.onAction(0); // Keep going, from the notification
+  assert.equal(lastPill(ctx), null, 'the question goes');
+  assert.equal(flashed(ctx, /^30 more minutes\. It stops at 90 minutes\.$/).length, 1);
+  assert.equal(ctx.rec.snapshot().meeting.limit_sec, 90 * 60);
+  assert.equal(ctx.rec.snapshot().meeting.stops_at_sec, null);
+  await runTo(ctx, m, 56, 60, { talk: true });
+  assert.equal(ctx.rec.status, 'recording', 'no stop at the old limit');
+  await runTo(ctx, m, 61, 85, { talk: true });
+  assert.equal(lastPill(ctx).text, 'This recording stops at the 90-minute limit.');
+  assert.equal(ctx.rec.extendLimit().limit_sec, 120 * 60, 'Keep going on the controls, a second time');
+  await runTo(ctx, m, 86, 115, { talk: true });
+  assert.equal(lastPill(ctx).text, 'This recording stops at the 2-hour limit.');
+  await runTo(ctx, m, 116, 120, { talk: true });
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'limit');
+  assert.deepEqual(eventsOf(m).filter((e) => e.t === 'limit').map((e) => e.limit_sec), [90 * 60, 120 * 60]);
+  assert.equal(flashed(ctx, /^Stopped at the 2-hour limit\. Everything up to now is saved\.$/).length, 1);
+  assert.match(lastNote(ctx, /limit/).body, /^"Board meeting" reached the 2-hour limit, so Call\.md stopped recording\. Everything up to then is saved\./);
+  await ctx.rec.shutdown();
+});
+
+test('the length limit counts recording time: paused time is left out, and a stop never comes sooner than five minutes after the warning', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.clock.pause(m.startedAt);
+  m.clock.resume(later(m, 30)); // thirty minutes paused at the start
+  await runTo(ctx, m, 30, 114, { talk: true });
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'limit').length, 0, '84 minutes of recording so far');
+  await runTo(ctx, m, 115, 115, { talk: true });
+  assert.equal(lastPill(ctx).kind, 'limit', 'at 85 minutes of recording');
+  // The x on the warning: it goes, and the stop still comes.
+  ctx.rec.dismissAsk();
+  assert.equal(lastPill(ctx), null);
+  await runTo(ctx, m, 116, 119, { talk: true });
+  assert.equal(ctx.rec.status, 'recording');
+  await runTo(ctx, m, 120, 120, { talk: true });
+  assert.equal(ctx.rec.status, 'idle');
+  await ctx.rec.shutdown();
+
+  // A shorter choice made in Settings past the new limit: the warning first, the stop five minutes later.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  await runTo(ctx2, m2, 1, 70, { talk: true });
+  patchSettings(ctx2.settingsFile, { max_recording_minutes: 60 });
+  await runTo(ctx2, m2, 71, 71, { talk: true });
+  assert.equal(lastPill(ctx2).kind, 'limit');
+  await runTo(ctx2, m2, 72, 75, { talk: true });
+  assert.equal(ctx2.rec.status, 'recording');
+  await runTo(ctx2, m2, 76, 76, { talk: true });
+  assert.equal(ctx2.rec.status, 'idle');
+  await ctx2.rec.shutdown();
+});
+
+test('nobody heard for five minutes: "Meeting over?" on the controls and in a notification; unanswered and still quiet two minutes later, it stops and says why (REC-94)', async () => {
+  const ctx = setup(STILL);
+  const m = await talkedMeeting(ctx);
+  const quietFrom = Math.max(m.lastMeAt, m.lastThemAt);
+  await ctx.rec.tick(quietFrom + 4 * MIN);
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'not yet');
+  await ctx.rec.tick(quietFrom + 5 * MIN);
+  const ask = lastPill(ctx);
+  assert.equal(ask.kind, 'end');
+  assert.equal(ask.text, 'Meeting over?');
+  assert.deepEqual(ask.actions.map((a) => [a.id, a.label]), [['stop', 'Stop'], ['keep', 'Keep recording']]);
+  assert.equal(lastNote(ctx, /looks over/).body, `"${m.title}" looks over. Stop recording?`);
+  await ctx.rec.tick(quietFrom + 6 * MIN);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.tick(quietFrom + 7 * MIN);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
+  assert.deepEqual(ctx.reviews, [], 'not opened by itself after a stop nobody asked for');
+  assert.equal(flashed(ctx, /^Stopped because the meeting went quiet\. Everything is saved\.$/).length, 1);
+  const note = lastNote(ctx, /went quiet/);
+  assert.equal(note.title, 'Call.md');
+  assert.match(note.body, /went quiet, so Call\.md stopped recording\. Your call review is ready\./);
+  note.onClick();
+  assert.deepEqual(ctx.reviews, [path.join(m.dir, 'review.html')]);
+  assert.deepEqual(ctx.reviewOptions, [{ background: false }]);
+  await ctx.rec.shutdown();
+});
+
+test('before anyone is heard, "Meeting over?" waits for 15 quiet minutes and the stop for 5 more; waiting for people to join never stops a recording at 7 minutes', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx, { title: 'Office hours' });
+  await runTo(ctx, m, 1, 14);
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'nobody has joined yet: no question');
+  assert.equal(ctx.rec.status, 'recording');
+  await runTo(ctx, m, 15, 15);
+  assert.equal(lastPill(ctx).text, 'Meeting over?');
+  assert.equal(lastNote(ctx, /looks over/).body, '"Office hours" looks over. Stop recording?');
+  await runTo(ctx, m, 16, 19);
+  assert.equal(ctx.rec.status, 'recording');
+  await runTo(ctx, m, 20, 20);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
+  assert.equal(flashed(ctx, /^Stopped because nobody spoke in this recording\.$/).length, 1);
+  const note = lastNote(ctx, /Nobody spoke/);
+  assert.equal(note.title, 'Call.md');
+  assert.match(note.body, /^Nobody spoke in "Office hours", so Call\.md stopped recording\./);
+  await ctx.rec.shutdown();
+
+  // Someone joins and speaks at minute 12: from then on, five quiet minutes ask and two more stop.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  await runTo(ctx2, m2, 1, 11);
+  m2.lastThemAt = later(m2, 12);
+  await runTo(ctx2, m2, 12, 16);
+  assert.equal(ctx2.ui.pills.filter((p) => p && p.kind === 'end').length, 0);
+  await runTo(ctx2, m2, 17, 17);
+  assert.equal(lastPill(ctx2).text, 'Meeting over?');
+  await runTo(ctx2, m2, 18, 19);
+  assert.equal(ctx2.rec.status, 'idle');
+  assert.equal(flashed(ctx2, /^Stopped because the meeting went quiet\. Everything is saved\.$/).length, 1);
+  await ctx2.rec.shutdown();
+});
+
+test('Keep recording: no new question for ten minutes; someone speaking takes "Meeting over?" away at once', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.lastMeAt = m.startedAt; // a first word at the start
+  await ctx.rec.tick(later(m, 5));
+  assert.equal(lastPill(ctx).text, 'Meeting over?');
+  ctx.rec.keepGoing(later(m, 6));
+  assert.equal(lastPill(ctx), null);
+  await ctx.rec.tick(later(m, 15));
+  assert.equal(lastPill(ctx), null, 'still quiet, but not asked again yet');
+  await ctx.rec.tick(later(m, 16));
+  assert.equal(lastPill(ctx).text, 'Meeting over?', 'asked again ten minutes after Keep recording');
+  await ctx.rec.tick(later(m, 17));
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+
+  // A line answers the question: it goes at once, without waiting for the next check.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  m2.startedAt -= 6 * MIN; // six quiet minutes so far, after a first word
+  m2.lastMeAt = m2.startedAt;
+  await ctx2.rec.tick(Date.now());
+  assert.equal(lastPill(ctx2).text, 'Meeting over?');
+  say(m2, 'them', 'Sorry, I was on mute. One more thing.', 360, 3);
+  await tick(20);
+  assert.equal(lastPill(ctx2), null);
+  await ctx2.rec.shutdown();
+});
+
+test('a side whose live transcript is not running is never taken for quiet; a reconnect of a few seconds does not count', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.lastMeAt = m.startedAt; // a first word at the start
+  m.transcribing.them = false; // the other side's live transcript stays down
+  await runTo(ctx, m, 1, 9);
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'nobody can tell whether they talk');
+  m.transcribing.them = true;
+  await runTo(ctx, m, 10, 13);
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'silence counts from when it came back');
+  await runTo(ctx, m, 14, 14);
+  assert.equal(lastPill(ctx).text, 'Meeting over?');
+  await ctx.rec.shutdown();
+
+  // A connection that drops at a check and is back by the next one: still five quiet minutes.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  m2.lastMeAt = m2.startedAt;
+  await runTo(ctx2, m2, 1, 3);
+  m2.transcribing.me = false;
+  await ctx2.rec.tick(later(m2, 3) + 30_000);
+  m2.transcribing.me = true;
+  await runTo(ctx2, m2, 4, 5);
+  assert.equal(lastPill(ctx2).text, 'Meeting over?');
+  await ctx2.rec.shutdown();
+
+  // A side that is not captured at all (no audio stream: a missing macOS permission) is never heard, like a muted one.
+  const ctx3 = setup(STILL);
+  ctx3.state.rtstreams = [ctx3.state.stream('rts-mic', 'mic:default')];
+  const m3 = await started(ctx3);
+  await until(() => m3.transcribing.me, 1000, 'the microphone transcript');
+  assert.equal(m3.streams.them, undefined);
+  m3.lastMeAt = m3.startedAt;
+  await runTo(ctx3, m3, 1, 5);
+  assert.equal(lastPill(ctx3).text, 'Meeting over?');
+  await ctx3.rec.shutdown();
+});
+
+test('the other side quiet for 15 minutes while you talk: asked once, and it never stops anything', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx, { title: 'Pitch' });
+  m.startedAt -= 20 * MIN;
+  m.lastThemAt = Date.now() - 16 * MIN;
+  m.lastMeAt = Date.now() - 30_000;
+  await ctx.rec.tick(Date.now());
+  const ask = lastPill(ctx);
+  assert.equal(ask.text, 'The other side has been quiet for 15 minutes. Still in the meeting?');
+  assert.deepEqual(ask.actions.map((a) => a.label), ['Stop', 'Keep recording']);
+  assert.equal(lastNote(ctx, /quiet for 15 minutes/).body, 'The other side of "Pitch" has been quiet for 15 minutes. Still in the meeting?');
+  ctx.rec.keepGoing();
+  // You keep talking for half an hour; they stay quiet.
+  for (let t = 1; t <= 30; t += 1) {
+    m.lastMeAt = Date.now() + t * MIN;
+    await ctx.rec.tick(Date.now() + t * MIN);
+  }
+  assert.equal(ctx.ui.pills.filter((p) => p && /quiet for 15 minutes/.test(p.text)).length, 1, 'asked once');
+  assert.equal(ctx.rec.status, 'recording', 'and it never stops the recording');
+  await ctx.rec.shutdown();
+});
+
+test('a calendar meeting: after its end, "Meeting over?" once the other side is quiet; 30 minutes after it, asked once even while people talk', async () => {
+  const ctx = setup(STILL);
+  patchSettings(ctx.settingsFile, { max_recording_minutes: 180 });
+  const m = await started(ctx, { title: 'Design review' });
+  m.scheduledEnd = later(m, 30);
+  m.lastThemAt = later(m, 27);
+  m.lastMeAt = later(m, 31);
+  await ctx.rec.tick(later(m, 31));
+  assert.equal(lastPill(ctx).text, 'Meeting over?', 'the other side has been quiet since before the end');
+  ctx.rec.keepGoing(later(m, 31));
+  // Everyone talks well past the end.
+  await runTo(ctx, m, 32, 59, { talk: true });
+  assert.equal(lastPill(ctx), null);
+  await runTo(ctx, m, 60, 60, { talk: true });
+  const ask = lastPill(ctx);
+  assert.match(ask.text, /^This meeting was scheduled to end at \d{1,2}:\d{2} (AM|PM)\. Keep recording\?$/);
+  assert.match(lastNote(ctx, /scheduled to end/).body, /^"Design review" was scheduled to end at \d{1,2}:\d{2} (AM|PM) and is still recording\.$/);
+  // Unanswered, it goes after two minutes, is not asked again, and never stops the recording.
+  await runTo(ctx, m, 61, 62, { talk: true });
+  assert.equal(lastPill(ctx), null);
+  await runTo(ctx, m, 63, 100, { talk: true });
+  assert.equal(ctx.ui.pills.filter((p) => p && /scheduled to end/.test(p.text)).length, 1);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+});
+
+test('paused, or both sides muted, for 20 minutes: "Still need this recording?"; no answer ten minutes later, it stops and says why', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx, { title: 'Standup' });
+  await ctx.rec.pause();
+  const pausedAt = m.ends.idleSince;
+  const at = (minutes) => pausedAt + minutes * MIN;
+  for (let t = 1; t <= 19; t += 1) await ctx.rec.tick(at(t));
+  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0);
+  await ctx.rec.tick(at(20));
+  const ask = lastPill(ctx);
+  assert.equal(ask.text, 'Paused for 20 minutes. Still need this recording?');
+  assert.deepEqual(ask.actions.map((a) => [a.id, a.label]), [['stop', 'Stop'], ['keep', 'Keep']]);
+  assert.equal(lastNote(ctx, /Still need this recording/).body, '"Standup": Paused for 20 minutes. Still need this recording? It stops in 10 minutes unless you choose Keep.');
+  for (let t = 21; t <= 29; t += 1) await ctx.rec.tick(at(t));
+  assert.equal(ctx.rec.status, 'paused');
+  await ctx.rec.tick(at(30));
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'idle');
+  assert.equal(flashed(ctx, /^Stopped after 30 minutes paused\. Everything up to then is saved\.$/).length, 1);
+  assert.equal(lastNote(ctx, /was paused for/).body, '"Standup" was paused for 30 minutes, so Call.md stopped recording. Everything up to then is saved.');
+  await ctx.rec.shutdown();
+
+  // Both sides muted is the same; unmuting answers the question, and Keep asks again in 20 minutes.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  await ctx2.rec.setMuted('me', true);
+  await ctx2.rec.setMuted('them', true);
+  const mutedAt = m2.ends.idleSince;
+  const at2 = (minutes) => mutedAt + minutes * MIN;
+  for (let t = 1; t <= 20; t += 1) await ctx2.rec.tick(at2(t));
+  assert.equal(lastPill(ctx2).text, 'Both sides muted for 20 minutes. Still need this recording?');
+  ctx2.rec.keepGoing(at2(21));
+  assert.equal(lastPill(ctx2), null);
+  for (let t = 21; t <= 40; t += 1) await ctx2.rec.tick(at2(t));
+  assert.equal(lastPill(ctx2), null);
+  await ctx2.rec.tick(at2(41));
+  assert.equal(lastPill(ctx2).text, 'Both sides muted for 41 minutes. Still need this recording?');
+  await ctx2.rec.setMuted('me', false);
+  assert.equal(lastPill(ctx2), null, 'unmuting answers it');
+  assert.equal(ctx2.rec.status, 'recording');
+  await ctx2.rec.shutdown();
+});
+
+test('asleep for 15 minutes or more: the recording stops on waking and says why; a shorter sleep only pauses the clock', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx, { title: 'Late call' });
+  const t0 = Date.now();
+  ctx.rec.onSleep(t0);
+  await ctx.rec.onWake(t0 + 5 * MIN);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.ok(m.clock.elapsedMs(t0 + 5 * MIN + 1000) < 60_000, 'the sleep is not recording time');
+  ctx.rec.onSleep(t0 + 6 * MIN);
+  await ctx.rec.onWake(t0 + 22 * MIN);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'slept');
+  assert.equal(flashed(ctx, /^Stopped because the computer was asleep for 16 minutes\. Everything before that is saved\.$/).length, 1);
+  assert.equal(lastNote(ctx, /asleep/).body, 'The computer was asleep for 16 minutes, so Call.md stopped recording "Late call". Everything before that is saved.');
+  await ctx.rec.shutdown();
+
+  // No word from the system about the sleep: a check long after the last one stops it the same way.
+  const ctx2 = setup(STILL);
+  const m2 = await started(ctx2);
+  await ctx2.rec.tick(later(m2, 1));
+  await ctx2.rec.tick(later(m2, 20));
+  assert.equal(ctx2.rec.status, 'idle');
+  assert.equal(eventsOf(m2).find((e) => e.t === 'ended').reason, 'slept');
+  assert.equal(flashed(ctx2, /asleep for 19 minutes/).length, 1);
+  await ctx2.rec.shutdown();
+});
+
+test('an old "looks over" notification never stops a recording; it only asks again for the meeting it was about, while the question is open (REC-70, UI-31)', async () => {
+  const ctx = setup(STILL);
+  const m1 = await started(ctx, { title: 'First call' });
+  m1.lastMeAt = m1.startedAt;
+  await ctx.rec.tick(later(m1, 5));
+  const note = lastNote(ctx, /looks over/);
+  const shown = ctx.ui.pills.length;
+  note.onClick();
+  assert.equal(ctx.rec.status, 'recording', 'a click on the notification does not stop it');
+  assert.equal(ctx.ui.pills.length, shown + 1, 'it asks again on the controls');
+  assert.equal(lastPill(ctx).kind, 'end');
+  ctx.rec.keepGoing(later(m1, 5));
+  const answered = ctx.ui.pills.length;
+  note.onClick();
+  assert.equal(ctx.ui.pills.length, answered, 'nothing once it was answered');
+  await ctx.rec.stop('user');
+  const m2 = await started(ctx, { title: 'Second call' });
+  const pills = ctx.ui.pills.length;
+  note.onClick();
+  assert.equal(ctx.rec.m, m2);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(ctx.ui.pills.length, pills, 'nothing for a meeting that ended');
+  await ctx.rec.shutdown();
+});
+
+test('unmuting after a long break with both sides muted does not ask "Meeting over?" at once (REC-68)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  m.startedAt -= 15 * 60_000;
+  m.lastAnyAt = Date.now() - 12 * 60_000;
+  m.lastMeAt = m.lastAnyAt;
+  await ctx.rec.setMuted('me', true);
+  await ctx.rec.setMuted('them', true);
+  await ctx.rec.tick();
+  assert.ok(!ctx.ui.pills.some((p) => p && p.kind === 'end'), 'never while both sides are muted');
+  await ctx.rec.setMuted('me', false);
+  await ctx.rec.setMuted('them', false);
+  await ctx.rec.tick();
+  assert.ok(!ctx.ui.pills.some((p) => p && p.kind === 'end'), 'unmuting starts the quiet timer again');
+  await ctx.rec.shutdown();
+});
+
+test('muted and paused stretches are tracked and passed to the coach', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  m.startedAt -= 100_000;
+  await ctx.rec.setMuted('them', true);
+  assert.equal(m.mutedSpans.length, 1);
+  assert.equal(m.mutedSpans[0].to, null);
+  await ctx.rec.pause();
+  await ctx.rec.setMuted('them', false);
+  assert.equal(m.mutedSpans.length, 1, 'one stretch while either applies');
+  await ctx.rec.resume();
+  assert.ok(m.mutedSpans[0].to >= m.mutedSpans[0].from);
+  let seen = null;
+  m.coach.evaluate = (segments, opts) => {
+    seen = opts;
+    return null;
+  };
+  m.lastCoachAt = 0;
+  await ctx.rec.tick();
+  assert.equal(seen.mutedSpans, m.mutedSpans);
+  await ctx.rec.stop();
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).muted_spans.length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('AI tips: credits running out says so once, and a tip dropped for a mute does not delay the next one (REC-146, REC-147)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  for (let s = 0; s < 200; s += 12) m.segments.push({ src: s % 24 ? 'me' : 'them', text: 'we talked about budget approval timelines and the security review again', start: s, end: s + 10 });
+  // A slow reply that lands while a side is muted is dropped, and the next look is not held up.
+  let release;
+  ctx.state.generateReply = { tip: 'Ask who signs off on the budget.' };
+  const gate = new Promise((r) => (release = r));
+  const generate = m.vdb.generateText.bind(m.vdb);
+  m.vdb.generateText = async (...a) => {
+    await gate;
+    return generate(...a);
+  };
+  assert.equal(ctx.rec.maybeAiTip(m, m.startedAt + 160_000), true);
+  await ctx.rec.setMuted('me', true);
+  release();
+  await m.ai.job;
+  assert.equal(ctx.ui.flashes.filter((f) => f.kind === 'nudge').length, 0);
+  await ctx.rec.setMuted('me', false);
+  m.vdb.generateText = generate;
+  assert.equal(ctx.rec.maybeAiTip(m, m.startedAt + 175_000), true, 'asked again at once');
+  await m.ai.job;
+  assert.equal(ctx.ui.flashes.filter((f) => f.kind === 'nudge').length, 1);
+  // Out of credits: tips stop for the meeting, with one message.
+  ctx.state.generateError = Object.assign(new Error('Insufficient credit balance'), { response: { status: 402, data: { message: 'Insufficient credit balance' } } });
+  m.coach.lastAt = -Infinity;
+  m.ai.lastAt = m.startedAt;
+  assert.equal(ctx.rec.maybeAiTip(m, m.startedAt + 300_000), true);
+  await m.ai.job;
+  assert.equal(m.ai.off, true);
+  assert.equal(flashed(ctx, /^Coach tips are off: out of credits\.$/).length, 1);
+  assert.equal(ctx.rec.maybeAiTip(m, m.startedAt + 900_000), false);
+  await ctx.rec.shutdown();
+});
+
+test('nothing heard from the other side for three minutes: a hint only when Screen & System Audio Recording is not allowed (REC-18, REC-86)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  say(m, 'me', 'Can you hear me?', 1, 2);
+  await tick(20);
+  m.clock.elapsedMs = () => 200_000;
+  await ctx.rec.tick();
+  assert.equal(flashed(ctx, /other side/).length, 0, 'Screen & System Audio Recording is allowed: a quiet other side is just quiet');
+  await ctx.rec.shutdown();
+  const off = setup();
+  const n = await started(off);
+  n.capture.permissions = { microphone: 'granted', 'screen-capture': 'denied' };
+  say(n, 'me', 'Can you hear me?', 1, 2);
+  await tick(20);
+  n.clock.elapsedMs = () => 200_000;
+  await off.rec.tick();
+  await off.rec.tick();
+  assert.equal(flashed(off, /^Nothing heard from them\. Allow Screen & System Audio Recording, then restart Call\.md\.$/).length, 1);
+  await off.rec.shutdown();
+});
+
+// ------------------------------------------------------------ the review page
+
+test('a short recording gets its page too, opened at Stop, without a coach review (REC-118, UI-138)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  say(m, 'me', 'Testing.', 1, 2);
+  await tick(20);
+  await ctx.rec.stop('user');
+  assert.deepEqual(ctx.reviews, [path.join(m.dir, 'review.html')], 'every call has its page, where its recording plays');
+  assert.match(fs.readFileSync(path.join(m.dir, 'review.html'), 'utf8'), /No coach&#39;s take: you spoke too little in this call for one\./);
+  assert.equal(fs.existsSync(path.join(m.dir, 'coach.json')), false, 'no AI call for a few words');
+  await ctx.rec.shutdown();
+});
+
+test('a review opened while another recording runs opens in the background (SEC-31)', async () => {
+  const ctx = setup();
+  const first = await talkedMeeting(ctx);
+  await ctx.rec.stop('user');
+  assert.deepEqual(ctx.reviewOptions, [{ background: false }]);
+  await started(ctx, { title: 'Next call' });
+  const r = await ctx.rec.review(first.id);
+  assert.equal(r.ok, true);
+  assert.deepEqual(ctx.reviewOptions[1], { background: true });
+  await ctx.rec.shutdown();
+});
+
+test('an export that fails on VideoDB is not reported as pending: polling stops and the page stops waiting (REC-105, REC-115)', async () => {
+  const ctx = setup();
+  const m = await talkedMeeting(ctx);
+  // A session VideoDB marked failed still has its audio streams looked at; here neither recorded anything.
+  ctx.state.sessionStatus = 'failed';
+  ctx.state.streamExport = 'none';
+  await ctx.rec.stop();
+  await until(() => !ctx.rec.exportPolls.has(m.id), 1000, 'the poll to end');
+  const info = store.readJson(path.join(m.dir, 'info.json'));
+  assert.equal(info.export.status, 'failed');
+  assert.equal(info.export.reason, 'no_audio');
+  assert.equal(ctx.state.renders.length, 0);
+  assert.equal(eventsOf(m).filter((e) => e.t === 'export_failed').length, 1);
+  const share = await ctx.rec.share({ meeting: m.id });
+  assert.equal(share.ok, false);
+  assert.equal(share.status, 'failed');
+  assert.match(share.message, /could not prepare the recording/);
+  await ctx.rec.shutdown();
+});
+
+test('the export poll gives up after its limit and marks the recording failed; Review last call looks again (REC-103, REC-106)', async () => {
+  const ctx = setup({ timing: { exportGiveUpMs: 40 } });
+  const m = await started(ctx);
+  await ctx.rec.stop();
+  await until(() => !ctx.rec.exportPolls.has(m.id), 1000, 'the poll to give up');
+  assert.deepEqual(store.readJson(path.join(m.dir, 'info.json')).export.status, 'failed');
+  // VideoDB finishes it after all; Review last call asks again.
+  ctx.state.exported = true;
+  const r = await ctx.rec.review(m.id, { open: false });
+  assert.equal(r.ok, true);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).export.status, 'ready');
+  await ctx.rec.shutdown();
+});
+
+test('a meeting cut short by a crash gets its review page (not opened), its coach review, its recording link and one notice (REC-76, REC-120)', async () => {
+  const ctx = setup();
+  ctx.state.generateReply = JSON.stringify(AI_REVIEW);
+  const id = '2026-10-29-0900-old-call';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const t0 = Date.now() - 30 * 60 * 60 * 1000;
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
+  assert.deepEqual(ctx.rec.resumeExportPolls(), [id]);
+  assert.ok(fs.existsSync(path.join(dir, 'review.html')));
+  assert.deepEqual(ctx.reviews, [], 'written, not opened');
+  assert.ok(ctx.rec.exportPolls.has(id), 'the recording link is fetched even a day later');
+  await ctx.rec.reviewJobs.get(id);
+  assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+  const notes = ctx.notes.filter((n) => /is saved\./.test(n.body || ''));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /^Your recording from [A-Z][a-z]{2} \d+, \d+:\d\d (AM|PM) is saved\./);
+  await until(() => flashed(ctx, /^Your recording from .* is saved\.$/).length === 1, 500, 'the message on the controls');
+  ctx.state.exported = true;
+  await until(() => store.readJson(path.join(dir, 'info.json')).export.status === 'ready', 1000, 'the recording link');
+  // A second launch finds nothing more to recover.
+  assert.deepEqual(ctx.rec.resumeExportPolls(), []);
+  await ctx.rec.shutdown();
+});
+
+// -------------------------------------------------------------------- credits
+
+test('out of credits belongs to the account: signing in as another one clears it and checks the new balance; signing out clears it', async () => {
+  const ctx = setup({ sdkOverrides: { usage: { credit_balance: 0 } } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.account.status, 'insufficient_credit');
+  // Another account with credits signs in.
+  ctx.state.usage = { credit_balance: 400 };
+  ctx.rec.forgetCredits(true);
+  assert.equal(ctx.rec.account, null, 'cleared at once, not left from the last account');
+  await until(() => !ctx.rec.creditCheck, 2000, 'the new account checked');
+  assert.equal(ctx.rec.account, null);
+  assert.equal(store.readJson(path.join(ctx.dataDir, 'state.json')).account, null);
+  // An account that is also out of credits: the check says so again.
+  ctx.state.usage = { credit_balance: 0 };
+  ctx.rec.forgetCredits(true);
+  await until(() => ctx.rec.account && ctx.rec.account.status === 'insufficient_credit', 2000, 'the empty account flagged');
+  // Signed out: nothing about any account's credits is kept.
+  ctx.rec.forgetCredits(false);
+  assert.equal(ctx.rec.account, null);
+  await ctx.rec.shutdown();
+});
+
+test('after credits are added, the round button can record again without a restart (REC-13, INST-101)', async () => {
+  const ctx = setup({ sdkOverrides: { usage: { credit_balance: 0 } } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.account.status, 'insufficient_credit');
+  const still = await ctx.rec.recheckCredits();
+  assert.deepEqual(still, { ok: false, console_url: BILLING_URL });
+  assert.ok(ctx.rec.account);
+  ctx.state.usage = { credit_balance: 12 };
+  assert.deepEqual(await ctx.rec.recheckCredits(), { ok: true });
+  assert.equal(ctx.rec.account, null);
+  assert.equal(store.readJson(path.join(ctx.dataDir, 'state.json')).account, null);
+  await started(ctx);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.shutdown();
+});
+
+test('credits running out mid-call are said on the controls, and the recording continues (UI-24)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('me', true);
+  await settled(m);
+  ctx.state.fail.startTranscript = [Object.assign(new Error('Request failed'), { response: { status: 402, data: { message: 'Insufficient credit' } } })];
+  await ctx.rec.setMuted('me', false);
+  await settled(m);
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(flashed(ctx, /^Out of credits\. Still recording; add credits for the live transcript\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.title === 'Call.md' && /^Out of VideoDB credits\./.test(n.body)));
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------------------- busy, lookups
+
+test('the status says busy while a stop or a coach review runs, so updates wait (INST-53)', async () => {
+  const ctx = setup();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  ctx.state.generateReply = JSON.stringify(AI_REVIEW);
+  const m = await talkedMeeting(ctx);
+  const generate = ctx.conn.getCollection;
+  ctx.conn.getCollection = async (id) => {
+    const c = await generate(id);
+    const g = c.generateText;
+    c.generateText = async (...a) => {
+      await gate;
+      return g(...a);
+    };
+    return c;
+  };
+  await ctx.rec.stop();
+  const snap = ctx.rec.publish();
+  assert.equal(snap.busy, true);
+  assert.ok(snap.busy_with.includes('coach_review'));
+  assert.ok(snap.busy_with.includes('export'));
+  release();
+  await ctx.rec.reviewJobs.get(m.id);
+  ctx.state.exported = true;
+  await until(() => !ctx.rec.exportPolls.has(m.id), 1000, 'the recording link');
+  assert.equal(ctx.rec.publish().busy, false);
+  await ctx.rec.shutdown();
+});
+
+test('meetings are found by their title words, and a miss says which meetings exist (CL-06 to CL-10)', async () => {
+  const ctx = setup();
+  ctx.state.exported = true;
+  const m = await started(ctx, { title: 'Design review' });
+  await ctx.rec.stop();
+  await ctx.rec.checkExport(m.id);
+  const share = await ctx.rec.share({ meeting: 'design review' });
+  assert.equal(share.ok, true);
+  assert.equal(share.meeting_id, m.id);
+  const miss = await ctx.rec.share({ meeting: 'pricing call' });
+  assert.equal(miss.ok, false);
+  assert.equal(miss.message, 'No meeting matches "pricing call". Recent meetings: "Design review".');
+  const ghost = await ctx.rec.clip({ meeting: '2026-01-01-0000-ghost', start: '00:01', end: '00:05' });
+  assert.match(ghost.message, /^No meeting matches "2026-01-01-0000-ghost"/);
+  await ctx.rec.shutdown();
+});
+
+// ---------------------------------------------------------------- live agents
+
+test('live agents follow a new connection, and one added while a side is muted does not start its transcript (REC-53, REC-54)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  await ctx.rec.setMuted('them', true);
+  const r = await ctx.rec.watch({ prompt: 'Flag every competitor mention' });
+  assert.equal(r.ok, true);
+  const configs = ctx.state.indexConfigs;
+  assert.equal(configs.find((c) => c.id === 'rts-mic').autoStartTranscript, undefined);
+  assert.equal(configs.find((c) => c.id === 'rts-sys').autoStartTranscript, false);
+  const before = ctx.state.alerts.length;
+  const oldAlert = r.watcher.alerts.find((a) => a.src === 'me').alert_id;
+  const ws = m.sockets.me;
+  await ws.close();
+  await until(() => ctx.state.alerts.length === before + 1, 1000, 'the alert on the new connection');
+  const alert = ctx.state.alerts[ctx.state.alerts.length - 1];
+  assert.equal(alert.wsId, m.sockets.me.connectionId);
+  assert.equal(m.watchers[0].alerts.find((a) => a.src === 'me').alert_id, `al-${ctx.state.alerts.length}`);
+  await until(() => ctx.state.disabledAlerts.includes(oldAlert), 500, 'the old alert switched off');
+  await ctx.rec.shutdown();
+});
+
+test('a session that asked to follow "the next meeting" still follows one that starts much later (CL-41)', async () => {
+  const ctx = setup();
+  const old = Date.now() - 3 * 60 * 60 * 1000;
+  store.writeJson(path.join(ctx.dataDir, 'follow.json'), {
+    entries: [
+      { dir: '/work/next', mode: 'meeting', meeting_id: null, at: old, next: true },
+      { dir: '/work/stale-start', mode: 'meeting', meeting_id: null, at: old },
+    ],
+  });
+  const m = await started(ctx);
+  const entries = store.readJson(path.join(ctx.dataDir, 'follow.json')).entries;
+  assert.deepEqual(entries.map((e) => [e.dir, e.meeting_id]), [['/work/next', m.id]]);
+  await ctx.rec.shutdown();
+});
+
+test('a broken index.md never keeps a meeting from being saved (REC-102)', async () => {
+  const ctx = setup();
+  fs.mkdirSync(path.join(ctx.dataDir, 'index.md'));
+  const m = await talkedMeeting(ctx);
+  const r = await ctx.rec.stop();
+  assert.equal(r.saved, true);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+  assert.ok(fs.existsSync(path.join(m.dir, 'review.html')));
+  assert.ok(ctx.rec.exportPolls.has(m.id));
+  await ctx.rec.shutdown();
+});
+
+test('a sleep during a recording is written down, and clip times leave it out (REC-71, REC-155)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  m.startedAt -= 20 * 60_000; // twenty minutes in
+  ctx.rec.onSleep();
+  m.sleptAt = Date.now() - 600_000;
+  ctx.rec.onWake();
+  const slept = eventsOf(m).find((e) => e.t === 'slept');
+  assert.ok(slept && slept.to - slept.from >= 600_000);
+  const T = require('../lib/transcript');
+  const wallSec = (slept.to - m.startedAt) / 1000 + 30;
+  assert.ok(Math.abs(T.recordingOffset(eventsOf(m), m.startedAt, wallSec) - (wallSec - (slept.to - slept.from) / 1000)) < 0.01);
+  await ctx.rec.shutdown();
+});
+
+test('a capture that hangs at stop is ended, and the meeting is still saved promptly (UI-20)', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  FakeCaptureClient.hang.add('stop');
+  FakeCaptureClient.hang.add('shutdown');
+  const began = Date.now();
+  const r = await ctx.rec.stop();
+  assert.ok(Date.now() - began < 1500, `stop took ${Date.now() - began} ms`);
+  assert.equal(r.saved, true);
+  assert.equal(store.readJson(path.join(m.dir, 'info.json')).status, 'processing');
+  await until(() => FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'kill'), 1000, 'the capture process ended');
+  await ctx.rec.shutdown();
+});
+
+test('out of credits is caught before recording with the usage answer as the SDK gives it (creditBalance)', async () => {
+  const ctx = setup({ sdkOverrides: { usage: { creditBalance: 0, totalUsed: 40 } } });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.equal(ctx.rec.account.status, 'insufficient_credit');
+  assert.equal(FakeCaptureClient.instances.length, 0, 'nothing started, nothing charged');
+  ctx.state.usage = { creditBalance: 5 };
+  assert.deepEqual(await ctx.rec.recheckCredits(), { ok: true });
+  await ctx.rec.shutdown();
+});
+
+// ------------------------------------------------- after the fixes: what the gaps between them needed
+
+const AI = require('../lib/coach-ai');
+const R = require('../lib/review');
+
+test('metrics.md leaves a muted stretch out of talk share and says how long it was', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Muted call' });
+  m.startedAt -= 5 * MIN;
+  ctx.rec.append(m, { t: 'muted', src: 'them', muted: true, ts: m.startedAt + 60_000 });
+  ctx.rec.append(m, { t: 'muted', src: 'them', muted: false, ts: m.startedAt + 180_000 });
+  say(m, 'me', 'Let me walk you through the plan while you are muted.', 70, 60);
+  say(m, 'them', 'Back now. That makes sense.', 200, 10);
+  await tick(30);
+  await ctx.rec.stop();
+  assert.match(fs.readFileSync(path.join(m.dir, 'metrics.md'), 'utf8'), /The other side was muted for 2m, so talk share leaves that time out\./);
+  await ctx.rec.shutdown();
+});
+
+test('the AI coach counts Japanese and Chinese words too, and asks with its token limits', async () => {
+  const ctx = setup();
+  ctx.state.generateReply = JSON.stringify({ tip: '予算について聞いてみましょう。' });
+  const m = await started(ctx, { title: '価格の打ち合わせ' });
+  m.startedAt -= 4 * MIN;
+  const jp = '価格についてもう少し詳しく教えていただけますか。チームの人数は十人です。';
+  for (let i = 0; i < 5; i += 1) say(m, i % 2 ? 'them' : 'me', jp, 30 + i * 20, 15);
+  await tick(30);
+  assert.equal(ctx.rec.maybeAiTip(m, Date.now()), true, 'enough was said in the last five minutes, though nothing has spaces');
+  await m.ai.job;
+  assert.equal(ctx.state.generated[0].options.maxTokens, AI.TIP_MAX_TOKENS);
+  await ctx.rec.shutdown();
+
+  const ctx2 = setup();
+  ctx2.state.generateReply = JSON.stringify(AI_REVIEW);
+  const m2 = await talkedMeeting(ctx2);
+  await ctx2.rec.stop();
+  await ctx2.rec.reviewJobs.get(m2.id);
+  assert.ok(ctx2.state.generated.some((g) => g.options.maxTokens === AI.REVIEW_MAX_TOKENS), 'the call review asks with its own limit');
+  await ctx2.rec.shutdown();
+});
+
+test('a start that fails at the sign-in step says why in the sign-in question and a notification, not again in a message', async () => {
+  const timedOut = Object.assign(new Error('Sign-in took too long, so it stopped. Click Sign in to try again.'), { code: 'signin_timeout' });
+  const ctx = setup({
+    signedIn: false,
+    signIn: async () => {
+      throw timedOut;
+    },
+  });
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(ctx.rec.lastError, timedOut.message, 'what the sign-in question shows (main.js)');
+  assert.equal(flashed(ctx, /Recording did not start/).length, 0);
+  const note = ctx.notes.pop();
+  assert.equal(note.title, 'Call.md');
+  assert.equal(note.body, `Recording did not start. ${timedOut.message}`);
+  await ctx.rec.shutdown();
+
+  // Cancel on the sign-in question: the start is called off without a second message.
+  let release;
+  const ctx2 = setup({ signedIn: false, signIn: () => new Promise((r) => (release = r)) });
+  ctx2.rec.start({});
+  await until(() => ctx2.rec.status === 'signin', 1000, 'the sign-in wait');
+  const r = await ctx2.rec.stop('signin');
+  assert.equal(r.cancelled, true);
+  assert.equal(flashed(ctx2, /Recording cancelled/).length, 0);
+  release({});
+  await ctx2.rec.shutdown();
+});
+
+test('a review page that refreshes itself is written again when its wait runs out, and at launch when it ran out while Call.md was closed', async () => {
+  const ctx = setup();
+  // A meeting that ended two hours ago, its page written while the recording was still on its way.
+  const id = '2026-10-31-0800-standup';
+  const dir = P.meetingDir(ctx.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const ended = Date.now() - 2 * 60 * MIN;
+  store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Standup', status: 'processing', started_at: new Date(ended - 10 * MIN).toISOString(), ended_at: new Date(ended).toISOString(), capture_session_id: 'cap-1', collection_id: 'c-1', export: { status: 'pending' } });
+  store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: ended - 10 * MIN });
+  R.writeReview(dir, { now: ended + MIN });
+  assert.match(fs.readFileSync(path.join(dir, 'review.html'), 'utf8'), /http-equiv="refresh"/);
+  ctx.rec.resumeExportPolls();
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'review.html'), 'utf8'), /http-equiv="refresh"/, 'written again at launch');
+  await ctx.rec.shutdown();
+
+  // While Call.md runs: the AI coach's wait runs out in a moment, and the page is written again then.
+  const ctx2 = setup();
+  const m = await talkedMeeting(ctx2);
+  await ctx2.rec.stop();
+  await ctx2.rec.reviewJobs.get(m.id);
+  for (const poll of ctx2.rec.exportPolls.values()) clearTimeout(poll.timer);
+  ctx2.rec.exportPolls.clear();
+  ctx2.rec.exportFailed(m.id, 'failed'); // nothing more to wait for from the recording
+  store.writeJson(path.join(m.dir, 'coach.json'), { status: 'pending', at: Date.now() - R.COACH_WAIT_MS + 300 });
+  ctx2.rec.renderReview(m.id);
+  assert.match(fs.readFileSync(path.join(m.dir, 'review.html'), 'utf8'), /http-equiv="refresh"/);
+  await until(() => !/http-equiv="refresh"/.test(fs.readFileSync(path.join(m.dir, 'review.html'), 'utf8')), 3000, 'the page to stop refreshing');
+  await ctx2.rec.shutdown();
+});
+
+test('capture 0.3.5 meeting signals are kept, logged with the app id and saved in the meeting; a path or a bad id is never kept', async () => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const client = FakeCaptureClient.instances.at(-1);
+  client.emit('meeting-detected', { event: 'meeting-detected', timestamp: '2026-11-26T10:00:00Z', camera: false, microphone: true, app: 'us.zoom.xos' });
+  assert.deepEqual(ctx.rec.meeting, { kind: 'detected', at: Date.parse('2026-11-26T10:00:00Z'), camera: false, microphone: true, app: 'us.zoom.xos', active: true });
+  client.emit('meeting-detected', { event: 'meeting-detected', timestamp: 'x', camera: true, microphone: false, app: '/Applications/zoom.us.app' });
+  assert.equal(ctx.rec.meeting.app, null, 'a path is not an app id');
+  client.emit('meeting-ended', { event: 'meeting-ended', timestamp: '2026-11-26T10:30:15Z', lastActiveAt: '2026-11-26T10:30:00Z' });
+  assert.equal(ctx.rec.meeting.active, false);
+  assert.equal(ctx.rec.meeting.lastActiveAt, Date.parse('2026-11-26T10:30:00Z'));
+  assert.deepEqual(eventsOf(m).filter((e) => e.t === 'meeting').map((e) => [e.kind, e.app || null, e.microphone ?? null]), [['detected', 'us.zoom.xos', true], ['detected', null, false], ['ended', null, null]]);
+  assert.ok(ctx.logs.some((l) => l.msg === 'meeting detected' && l.app === 'us.zoom.xos'));
+  assert.equal(ctx.rec.status, 'recording', 'a signal never stops or starts anything');
+  await ctx.rec.shutdown();
+});
+
+test('between recordings the call watch keeps a capture process that records nothing; it ends before a recording starts and comes back after', async () => {
+  const ctx = setup({ meetingWatch: true });
+  await ctx.rec.tick();
+  await ctx.rec.meetingWatch.job;
+  assert.equal(ctx.rec.meetingWatch.status(), 'on');
+  const watcher = FakeCaptureClient.instances.at(-1);
+  watcher.emit('meeting-detected', { event: 'meeting-detected', timestamp: new Date().toISOString(), camera: false, microphone: true, app: 'us.zoom.xos' });
+  assert.equal(ctx.rec.meeting.app, 'us.zoom.xos');
+  const m = await started(ctx);
+  assert.equal(watcher.ended, true, 'the watch stepped aside: only one capture process may run');
+  assert.equal(ctx.rec.meetingWatch.status(), 'off');
+  assert.notEqual(m.capture.client, watcher, 'the recording has its own capture process');
+  await ctx.rec.tick();
+  assert.equal(ctx.rec.meetingWatch.status(), 'off', 'never during a recording');
+  await ctx.rec.stop();
+  await until(() => !ctx.rec.delivery.busy() && !ctx.rec.delivery.kept, 4000);
+  await ctx.rec.tick();
+  await ctx.rec.meetingWatch.job;
+  assert.equal(ctx.rec.meetingWatch.status(), 'on', 'back once nothing else needs the capture program');
+  patchSettings(ctx.settingsFile, { detect_calls: false });
+  await ctx.rec.tick();
+  assert.equal(ctx.rec.meetingWatch.status(), 'off', 'Detected calls off: no capture process for it');
+  await ctx.rec.shutdown();
+});
+
+test('a call with only a time for a name is named from its transcript when it ends; a calendar or given name stays', async () => {
+  for (const [opts, renamed] of [[{}, true], [{ title: 'Board meeting' }, false]]) {
+    const ctx = setup();
+    ctx.state.generateReply = (prompt) => (/Name this call/.test(prompt) ? JSON.stringify({ title: 'Q3 budget review with Priya' }) : null);
+    const m = await started(ctx, opts);
+    const t0 = m.startedAt;
+    const lines = ['Thanks for joining, shall we go through the Q3 budget today?', 'Sure, the budget plan is almost ready but marketing is not final.', 'Can you close the marketing number by Thursday morning please?', 'Yes, I will chase it today and send the numbers by Thursday.', 'Great, then we review everything together on Friday afternoon.'];
+    lines.forEach((text, i) => m.sockets[i % 2 ? 'them' : 'me'].push({ channel: 'transcript', data: { text, is_final: true, start: (t0 + i * 6000) / 1000, end: (t0 + i * 6000 + 5000) / 1000 } }));
+    await tick(30);
+    const id = m.id;
+    await ctx.rec.stop();
+    const infoFile = path.join(P.meetingDir(ctx.dataDir, id), 'info.json');
+    if (renamed) await until(() => store.readJson(infoFile, {}).title_source === 'ai', 2000, 'the name');
+    else await tick(300);
+    const named = store.readJson(infoFile, {}).title_source === 'ai' ? store.readJson(infoFile, {}) : null;
+    if (renamed) {
+      assert.ok(named, 'named');
+      assert.equal(named.title, 'Q3 budget review with Priya');
+      assert.match(named.title_was, /^Meeting at /);
+      assert.match(fs.readFileSync(path.join(P.meetingDir(ctx.dataDir, id), 'transcript.md'), 'utf8'), /^# Transcript: Q3 budget review with Priya/);
+      assert.ok(!ctx.logs.some((l) => JSON.stringify(l).includes('Q3 budget review')), 'the name never goes into the log');
+    } else {
+      assert.equal(named, null, 'a given name stays');
+      assert.equal(store.readJson(infoFile, {}).title, 'Board meeting');
+    }
+    await ctx.rec.shutdown();
+  }
+});
+
+test("the recorder's notices (capture 0.3.4): a silent microphone, no sound, the disk filling up and full; unknown codes are left alone", async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const client = m.capture.client;
+  const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
+
+  notice('MIC_SILENT', { source: 'mic:default' });
+  assert.ok(m.notices.MIC_SILENT, 'the dot on the mic button');
+  assert.equal(flashed(ctx, /^Silent\. Check the input in System Settings, Sound\.$/).length, 1);
+  notice('MIC_SILENT', { source: 'mic:default' });
+  assert.equal(flashed(ctx, /^Silent\. Check the input/).length, 1, 'said once while it lasts');
+  notice('MIC_SILENT', { active: false });
+  assert.equal(m.notices.MIC_SILENT, null);
+
+  notice('AUDIO_IDLE', { minutesIdle: 5 });
+  assert.equal(m.ask.kind, 'audio');
+  assert.equal(lastPill(ctx).text, 'No sound for 5 minutes. Is the meeting over?');
+  assert.deepEqual(lastPill(ctx).actions.map((a) => a.id), ['stop', 'keep']);
+  notice('AUDIO_IDLE', { active: false });
+  assert.equal(m.ask, null, 'sound again: the question goes');
+
+  notice('LOW_STORAGE', { minutesLeft: 8 });
+  assert.equal(flashed(ctx, /^Disk almost full: about 8 minutes left\./).length, 1);
+  const left = ctx.rec.storageLeftMs(m);
+  assert.ok(left > 7.9 * 60_000 && left <= 8 * 60_000, String(left));
+
+  notice('SOMETHING_NEW');
+  assert.equal(ctx.rec.status, 'recording', 'an unknown code changes nothing');
+
+  notice('STORAGE_STOPPED', { severity: 'critical' });
+  await ctx.rec.stopPromise;
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording stopped: the disk is full\. What was recorded is kept\.$/).length, 1);
+  assert.ok(eventsOf(m).some((e) => e.t === 'ended' && e.reason === 'storage'));
+  await ctx.rec.shutdown();
+});
+
+test('video quality: 1080p from Settings goes to the recorder; a recorder that refuses it records 720p, and nothing else changes', async () => {
+  const ctx = setup();
+  patchSettings(ctx.settingsFile, { video_quality: '1080p' });
+  const m = await started(ctx, { title: 'Design review' });
+  const client = FakeCaptureClient.instances.find((c) => c.calls.some((x) => x[0] === 'start'));
+  assert.equal(client.calls.find((c) => c[0] === 'start')[1].resolution, '1080p');
+  await ctx.rec.stop();
+  assert.ok(m.id);
+  await ctx.rec.shutdown();
+
+  const refused = setup();
+  patchSettings(refused.settingsFile, { video_quality: '1080p' });
+  FakeCaptureClient.failWith = null;
+  const orig = FakeCaptureClient.prototype.startSession;
+  let tries = 0;
+  FakeCaptureClient.prototype.startSession = async function (cfg) {
+    tries += 1;
+    if (cfg.resolution === '1080p') throw new Error('{"code":"INVALID_RESOLUTION","message":"1080p is not supported"}');
+    return orig.call(this, cfg);
+  };
+  try {
+    await started(refused, { title: 'Design review' });
+    assert.equal(refused.rec.status, 'recording');
+    assert.equal(tries, 2, 'once at 1080p, once at the default');
+    assert.ok(refused.logs.some((l) => l.msg === 'the recorder refused the video quality, recording in 720p'));
+  } finally {
+    FakeCaptureClient.prototype.startSession = orig;
+  }
+  await refused.rec.shutdown();
+});
+
+test('the name a recording gets in VideoDB: the title, with the date when the title is only the time', () => {
+  const { videoName } = require('../lib/recorder');
+  const started_at = new Date(2026, 10, 24, 11, 2).toISOString();
+  assert.equal(videoName({ title: 'Pricing call', started_at }), 'Pricing call');
+  assert.equal(videoName({ title: 'Meeting at 11:02', started_at }), 'Meeting on 24 Nov 2026 at 11:02');
+  assert.equal(videoName({ title: '', started_at }), 'Meeting on 24 Nov 2026');
+  assert.equal(videoName({}), 'Meeting');
+});
+
+test('a start VideoDB refuses gets one plain sentence, never the server text', () => {
+  const { plainStartError } = require('../lib/recorder');
+  const raw = new Error('Internal error: Server error: Status: 403 Forbidden, Body: {"error_code":403,"message":"Unauthorized access to session","success":false}\n');
+  assert.equal(plainStartError(raw), 'VideoDB did not accept this recording. Try again; if it keeps happening, sign out and in again.');
+  assert.equal(plainStartError(new Error('Error 403: Recorder token issuance requires a console session or an unrestricted API key.')), 'VideoDB did not accept this recording. Try again; if it keeps happening, sign out and in again.');
+  assert.equal(plainStartError(new Error('fetch failed')), 'Could not reach VideoDB. Check the internet connection, then try again.');
+  assert.equal(plainStartError(new Error('Record.md is using the VideoDB recorder. Quit Record.md, then record.')), 'Record.md is using the VideoDB recorder. Quit Record.md, then record.');
+});
+
+test("a recording's call app: the call app that was noticed, which an app that is not a call app (dictation, a voice note) never replaces", async () => {
+  const ctx = setup();
+  const told = [];
+  ctx.rec.d.ui.meeting = (signal, info) => told.push({ kind: signal.kind, app: info.app, recording: info.recording });
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const detected = (app) => ({ kind: 'detected', at: Date.now(), camera: false, microphone: true, app });
+  ctx.rec.onMeetingSignal(m, detected('com.example.voicenotes'));
+  assert.equal(m.callApp, 'com.example.voicenotes', 'nothing better is known yet');
+  ctx.rec.onMeetingSignal(m, detected('us.zoom.xos'));
+  assert.equal(m.callApp, 'us.zoom.xos');
+  ctx.rec.onMeetingSignal(m, detected('com.example.voicenotes'));
+  assert.equal(m.callApp, 'us.zoom.xos', 'the voice note is not this recording\'s call');
+  ctx.rec.onMeetingSignal(m, { kind: 'ended', at: Date.now() });
+  assert.deepEqual(told[told.length - 1], { kind: 'ended', app: 'us.zoom.xos', recording: true });
+  ctx.rec.onMeetingSignal(m, detected('com.microsoft.teams2'));
+  assert.equal(m.callApp, 'com.microsoft.teams2', 'another call app does take over');
+  await ctx.rec.stop();
+});
+
+test('once quitting has begun nothing new starts recording (a detected call held back until then, a late request)', async () => {
+  const ctx = setup();
+  const quit = ctx.rec.shutdown();
+  const during = ctx.rec.start({ title: 'Too late' });
+  assert.deepEqual([during.ok, during.status], [false, 'quitting']);
+  assert.equal(ctx.rec.startPromise, null);
+  await quit;
+  assert.equal(ctx.rec.start({ title: 'Too late' }).ok, false);
+  assert.equal(ctx.rec.m, null);
+  assert.equal(FakeCaptureClient.instances.length, 0, 'the capture program never started');
+});

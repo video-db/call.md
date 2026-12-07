@@ -1,0 +1,9 @@
+#!/bin/sh
+# Test harness only: macOS open(1). Starts the fake recorder through the app's starter, detached.
+[ -n "$SIM_LOG" ] && echo "open $*" >> "$SIM_LOG"
+app=""
+while [ $# -gt 0 ]; do case "$1" in -a) app="$2"; shift 2;; --args) shift; break;; *) shift;; esac; done
+[ "$SIM_OPEN" = fail ] && { echo "LSOpenURLsWithRole() failed with error -10810" >&2; exit 1; }
+[ -d "$app" ] || { echo "Unable to find application named '$app'" >&2; exit 1; }
+nohup node "$(dirname "$0")/../recorder.mjs" --sim-app "$app" "$@" >/dev/null 2>&1 &
+exit 0

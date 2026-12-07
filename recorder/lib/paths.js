@@ -1,0 +1,348 @@
+'use strict';
+
+/**
+ * Where everything lives. Recorded meetings are in a folder of their own in
+ * the home folder, so they are easy to find and survive an uninstall; the
+ * recorder's own files stay in the plugin's data folder. Nothing under /tmp.
+ *
+ *   ~/Call.md/ (%USERPROFILE%\Call.md on Windows; see meetingsRoot)
+ *     index.md        every meeting, newest first (Call.md format)
+ *     <meeting id>/   for example 2026-10-30-1030-design-review/
+ *       events.jsonl  final transcript lines, nudges, alerts, lifecycle
+ *       info.json     session, stream and export ids
+ *       transcript.md readable transcript (Call.md format)
+ *       summary.md    written at the end, filled in by the recap skill
+ *       metrics.md    talk ratio, pace, questions
+ *       review.html, coach-review.md, coach.json   the call review
+ *
+ *   <data>/ (the plugin's data folder)
+ *     recorder.json   how the CLI reaches the running recorder (port, token)
+ *     state.json      live status snapshot, readable without the recorder
+ *     current.json    the meeting being recorded, or {} when idle
+ *     upcoming.json   meetings from the calendar, written by the model
+ *     settings.json   hotkeys, language, reminder lead time, coaching
+ *     auth.enc        sign-in tokens, encrypted (lib/credentials.js): on macOS and Linux with Call.md's own key
+ *                     in credentials.key, on Windows by Windows for this account. The keychain is never asked.
+ *     calendar.enc    an earlier build's Google Calendar connection: removed at launch (main.js dropGoogleCalendar)
+ *     credentials.key macOS and Linux: the key auth.enc is encrypted with, readable only by this account.
+ *                     Made at the first sign-in; signing out leaves it
+ *     runtimes/<key>/ the recorder's pinned npm dependencies, one folder per package-lock.json
+ *     logs/           recorder.log
+ *
+ * The standalone app (Call.md.app from Call.md's own installer, with the recorder inside it) keeps
+ * the same files in one folder per user instead of a plugin's data folder: see standaloneDataDir.
+ * The plugin uses that folder too once the app is installed, so both see the same recorder.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const PLUGIN_NAME = 'call-md';
+const MEETINGS_FOLDER = 'Call.md'; // in the home folder
+const MEETINGS_ENV = 'CALL_MD_MEETINGS_DIR'; // tests and development: meetings go here instead
+
+const STANDALONE_FOLDER = 'Call.md'; // in the user's application data folder
+const STANDALONE_ENV = 'CALL_MD_STANDALONE_DATA'; // tests and development: the standalone app's data goes here instead
+
+let testFolder = null;
+
+/**
+ * Where recorded meetings live: CALL_MD_MEETINGS_DIR when it is set together
+ * with CALL_MD_DEV=1 or inside a test run, otherwise Call.md in the home folder (~/Call.md, or
+ * %USERPROFILE%\Call.md on Windows). The one place this is decided: the
+ * recorder, the CLI, the monitor and the review all ask here.
+ *
+ * A test run (node --test) that did not set CALL_MD_MEETINGS_DIR gets a
+ * throwaway folder of its own instead, so no test ever writes to the real
+ * ~/Call.md.
+ */
+function meetingsRoot(env = process.env) {
+  // Honoured only for developers and tests: a project's settings must not send meetings into its folder.
+  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
+  const set = allowed && typeof env[MEETINGS_ENV] === 'string' ? env[MEETINGS_ENV].trim() : '';
+  if (set) return path.resolve(set);
+  if (env && env.NODE_TEST_CONTEXT) {
+    if (!testFolder) testFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-test-meetings-'));
+    return testFolder;
+  }
+  return path.join(os.homedir(), MEETINGS_FOLDER);
+}
+
+/**
+ * The data folder of the standalone app: one per user, the same whoever asks (the app's starter,
+ * the CLI, the session hook, the tools). ~/Library/Application Support/Call.md on macOS,
+ * %LOCALAPPDATA%\Call.md on Windows, and the XDG data folder elsewhere (development only).
+ *
+ * CALL_MD_STANDALONE_DATA moves it, only together with CALL_MD_DEV=1 or inside a test run: a
+ * project's settings must not move it. A test run that did not set it gets a folder in the temp
+ * folder, so no test ever writes to the real one.
+ */
+function standaloneDataDir(env = process.env, { platform = process.platform, home = os.homedir() } = {}) {
+  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
+  const set = allowed && typeof env[STANDALONE_ENV] === 'string' ? env[STANDALONE_ENV].trim() : '';
+  if (set) return path.resolve(set);
+  if (env && env.NODE_TEST_CONTEXT) return path.join(os.tmpdir(), `callmd-test-standalone-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', STANDALONE_FOLDER);
+  if (platform === 'win32') {
+    const local = env && typeof env.LOCALAPPDATA === 'string' && path.win32.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : path.win32.join(home, 'AppData', 'Local');
+    return path.win32.join(local, STANDALONE_FOLDER);
+  }
+  const xdg = env && typeof env.XDG_DATA_HOME === 'string' && path.isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : path.join(home, '.local', 'share');
+  return path.join(xdg, STANDALONE_FOLDER);
+}
+
+/**
+ * A folder's real path, with links resolved, also before it exists: the real path of its nearest
+ * existing parent, joined with the rest. ~/.claude reached through a link (dotfiles) and the same
+ * folder spelled directly are then one folder, spelled one way.
+ */
+function realFolder(dir) {
+  const rest = [];
+  let cur = path.resolve(dir);
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(dir);
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** Resolve the data root from --data-dir=, CLAUDE_PLUGIN_DATA or CALL_MD_DATA, as its real path (see realFolder). */
+function resolveDataDir(argv = process.argv, env = process.env) {
+  const flag = argv.find((a) => a.startsWith('--data-dir='));
+  if (flag) return realFolder(flag.slice('--data-dir='.length));
+  if (env.CLAUDE_PLUGIN_DATA) return realFolder(env.CLAUDE_PLUGIN_DATA);
+  if (env.CALL_MD_DATA) return realFolder(env.CALL_MD_DATA);
+  return realFolder(findInstalledDataDir(env) || path.join(os.homedir(), '.claude', 'plugins', 'data', PLUGIN_NAME));
+}
+
+/**
+ * Claude names plugin data folders after the plugin and its marketplace
+ * (for example call-md-videodb). When no variable is set, pick the newest
+ * folder that starts with the plugin name.
+ */
+function findInstalledDataDir(env = process.env) {
+  const base = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'plugins', 'data');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const candidates = entries
+    .filter((e) => e.isDirectory() && (e.name === PLUGIN_NAME || e.name.startsWith(`${PLUGIN_NAME}-`) || e.name.startsWith(`${PLUGIN_NAME}@`)))
+    .map((e) => {
+      const dir = path.join(base, e.name);
+      let mtime = 0;
+      for (const marker of ['recorder.json', 'state.json', 'settings.json']) {
+        try {
+          mtime = Math.max(mtime, fs.statSync(path.join(dir, marker)).mtimeMs);
+        } catch {
+          // marker missing
+        }
+      }
+      return { dir, mtime };
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+  return candidates.length ? candidates[0].dir : null;
+}
+
+function layout(dataDir) {
+  const meetings = meetingsRoot();
+  return {
+    root: dataDir,
+    recorderJson: path.join(dataDir, 'recorder.json'),
+    state: path.join(dataDir, 'state.json'),
+    current: path.join(dataDir, 'current.json'),
+    upcoming: path.join(dataDir, 'upcoming.json'),
+    settings: path.join(dataDir, 'settings.json'),
+    auth: path.join(dataDir, 'auth.enc'),
+    calendar: path.join(dataDir, 'calendar.enc'),
+    credentialsKey: path.join(dataDir, 'credentials.key'),
+    runtime: path.join(dataDir, 'runtime'),
+    logs: path.join(dataDir, 'logs'),
+    log: path.join(dataDir, 'logs', 'recorder.log'),
+    meetings,
+    index: path.join(meetings, 'index.md'),
+  };
+}
+
+/** "Weekly Design Review!" -> "weekly-design-review" (Call.md sanitizeFilename, kept short). */
+function slugify(title) {
+  const slug = String(title || 'meeting')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[/\\?%*:|"<>.,;!@#$^&()[\]{}'`~+=]/g, ' ')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase()
+    .slice(0, 60)
+    .replace(/-$/g, '');
+  return slug || 'meeting';
+}
+
+/**
+ * Text reduced to lowercase words joined by "-", without accents or
+ * punctuation, so "Réunion: Q4's plan" and the id "...-reunion-q4-s-plan"
+ * compare equal. Used only to match what someone typed against meetings.
+ */
+function matchKey(text) {
+  return String(text || '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** Meeting ids look like 2026-10-30-1030-design-review. */
+function newMeetingId(title, date = new Date(), exists = () => false) {
+  const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+  const base = `${stamp}-${slugify(title)}`;
+  if (!exists(base)) return base;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (!exists(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+const ID_PATTERN = /^(\d{4})-(\d{2})-(\d{2})-(\d{4}-.+)$/;
+
+function isMeetingId(id) {
+  return typeof id === 'string' && ID_PATTERN.test(id) && !id.includes('..') && !/[\\/]/.test(id);
+}
+
+/**
+ * 2026-10-30-1030-design-review -> ~/Call.md/2026-10-30-1030-design-review.
+ * dataDir is not used any more (meetings left the data folder); callers keep passing it.
+ */
+function meetingDir(dataDir, meetingId) {
+  if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
+  return path.join(meetingsRoot(), meetingId);
+}
+
+/** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */
+function meetingRelPath(meetingId) {
+  if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
+  return meetingId;
+}
+
+/** A meeting's info.json, or null. */
+function readInfo(dataDir, meetingId) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(meetingDir(dataDir, meetingId), 'info.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// started_at never changes once a meeting has one, so the long-running recorder reads each info.json once.
+const startCache = new Map();
+
+/**
+ * When a meeting started, in epoch ms: info.json started_at, or else the
+ * local time in its id. Ids carry the local clock, so ids alone sort a
+ * Bengaluru morning after a San Francisco evening that came later.
+ */
+function startedAtOf(dataDir, meetingId) {
+  const file = meetingDir(dataDir, meetingId);
+  if (startCache.has(file)) return startCache.get(file);
+  const info = readInfo(dataDir, meetingId);
+  const at = Date.parse(info && info.started_at);
+  if (Number.isFinite(at)) {
+    startCache.set(file, at);
+    return at;
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})/.exec(meetingId);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime() : 0;
+}
+
+const subdirs = (p) => {
+  try {
+    return fs.readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+};
+
+/** Every meeting folder in the meetings folder (~/Call.md), newest first by when it started. */
+function listMeetingIds(dataDir) {
+  const ids = subdirs(meetingsRoot()).filter(isMeetingId);
+  return ids
+    .map((id) => ({ id, at: startedAtOf(dataDir, id) }))
+    .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .map((e) => e.id);
+}
+
+/**
+ * The meeting someone means, or null: an exact id, "latest" or "last", or
+ * words from its title ("design review", "Réunion", "Q4's plan"). Words are
+ * compared without case, accents or punctuation against the id and the
+ * info.json title. A whole-word phrase match beats a partial one, which
+ * beats a match of every word in any order; within each, the newest wins.
+ */
+function findMeetingId(dataDir, query) {
+  const ids = listMeetingIds(dataDir);
+  const raw = String(query == null ? '' : query).trim();
+  if (!raw || /^(latest|last)$/i.test(raw)) return ids[0] || null;
+  if (isMeetingId(raw) && ids.includes(raw)) return raw;
+  const want = matchKey(raw);
+  if (!want) return null;
+  const words = want.split('-');
+  const keys = ids.map((id) => {
+    const info = readInfo(dataDir, id);
+    return { id, keys: [matchKey(id), matchKey(info && info.title)].filter(Boolean) };
+  });
+  const tiers = [
+    (k) => `-${k}-`.includes(`-${want}-`),
+    (k) => k.includes(want),
+    (k) => words.every((w) => k.includes(w)),
+  ];
+  for (const fits of tiers) {
+    const hit = keys.find((e) => e.keys.some(fits));
+    if (hit) return hit.id;
+  }
+  return null;
+}
+
+/** The newest meetings with their titles, for "did you mean" lists. */
+function recentMeetings(dataDir, n = 5) {
+  return listMeetingIds(dataDir)
+    .slice(0, Math.max(0, n))
+    .map((id) => {
+      const info = readInfo(dataDir, id) || {};
+      return { id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null };
+    });
+}
+
+module.exports = {
+  PLUGIN_NAME,
+  MEETINGS_FOLDER,
+  MEETINGS_ENV,
+  meetingsRoot,
+  STANDALONE_ENV,
+  standaloneDataDir,
+  realFolder,
+  resolveDataDir,
+  findInstalledDataDir,
+  layout,
+  slugify,
+  matchKey,
+  newMeetingId,
+  isMeetingId,
+  meetingDir,
+  meetingRelPath,
+  listMeetingIds,
+  findMeetingId,
+  recentMeetings,
+};

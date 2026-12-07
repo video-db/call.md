@@ -1,0 +1,27 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "call-md",
+  "description": "Call.md by VideoDB: record meetings from a floating button and work with the live transcript in Claude.",
+  "owner": {
+    "name": "VideoDB",
+    "email": "support@videodb.io"
+  },
+  "plugins": [
+    {
+      "name": "call-md",
+      "displayName": "Call.md",
+      "source": "./",
+      "description": "Records your meetings from a tiny floating button and gives Claude the live transcript, so it can coach you during the call, then recap, clip and share it after.",
+      "version": "2.0.7",
+      "category": "productivity",
+      "tags": ["meetings", "meeting recorder", "transcript", "coaching", "notetaker", "no bot"],
+      "relevance": {
+        "topic": "meetings",
+        "signals": {
+          "hosts": ["zoom.us", "meet.google.com", "teams.microsoft.com", "teams.live.com"],
+          "filesRead": ["**/*meeting*notes*.md", "**/*transcript*.md", "**/*.vtt"]
+        }
+      }
+    }
+  ]
+}

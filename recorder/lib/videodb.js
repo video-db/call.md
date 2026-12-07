@@ -1,0 +1,681 @@
+'use strict';
+
+/**
+ * The VideoDB calls call-md makes, in one place. The SDK module is injected
+ * (it lives in the runtime folder, not next to this file).
+ *
+ * Recordings go into the user's own account, in the same "call.md
+ * Recordings" collection the Call.md desktop app uses.
+ */
+
+const credits = require('./credits');
+const MIX = require('./mix');
+const { deadline } = require('./deadline');
+
+const COLLECTION_NAME = 'call.md Recordings';
+const COLLECTION_DESCRIPTION = 'Meeting recordings from Call.md';
+const PLAYER_BASE = 'https://console.videodb.io/player';
+const LIVE_INDEX_PROMPT =
+  'Summarize what was said in this part of a meeting in one or two sentences. Keep names, companies, products, numbers, dates and questions exactly as spoken.';
+
+const WS_CONNECT_MS = 15_000; // a live connection that is not up by then is not coming
+const WS_CLOSE_MS = 3_000; // a polite close that takes longer is cut
+const PING_EVERY_MS = 15_000;
+const SILENT_AFTER_MS = 45_000; // no pong (or message) this long after pongs came: the connection is dead
+const LANGUAGE_START_MS = 15_000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The end user Call.md records as: its capture sessions and the recorder's tokens must name the same one. */
+const END_USER = 'call-md';
+
+/** Rejects with message when a promise takes longer than ms. */
+const timed = (promise, ms, message) => deadline(promise, ms, message);
+
+/** The ws socket inside the SDK's WebSocketConnection, when the SDK exposes one. */
+function rawSocket(ws) {
+  const raw = ws && ws._connection;
+  return raw && typeof raw === 'object' ? raw : null;
+}
+
+/** Drops a connection at once, without waiting for the other end. */
+function terminate(ws) {
+  const raw = rawSocket(ws);
+  try {
+    if (raw && typeof raw.terminate === 'function') raw.terminate();
+    else if (ws && typeof ws.close === 'function') Promise.resolve().then(() => ws.close()).catch(() => {});
+  } catch {
+    // already gone
+  }
+}
+
+/**
+ * Closes a live connection, waiting at most ms for the other end. On a dead
+ * network a polite close waits 30 s; this cuts it instead.
+ */
+async function closeSocket(ws, ms = WS_CLOSE_MS) {
+  if (!ws || typeof ws.close !== 'function') return;
+  try {
+    await timed(Promise.resolve().then(() => ws.close()), ms, 'close timed out');
+  } catch {
+    terminate(ws);
+  }
+}
+
+/**
+ * Pings a connection and calls onDead when it stops answering, so a socket
+ * left half-open by a wifi or VPN switch is noticed. It only judges once a
+ * pong has come back, so a server that never answers pings is never cut.
+ * Returns null when the SDK gives no way to ping.
+ */
+function watchSocket(ws, { everyMs = PING_EVERY_MS, deadAfterMs = SILENT_AFTER_MS, onDead = () => {} } = {}) {
+  const raw = rawSocket(ws);
+  if (!raw || typeof raw.ping !== 'function' || typeof raw.on !== 'function') return null;
+  let lastSeen = Date.now();
+  let pongs = 0;
+  const seen = () => {
+    lastSeen = Date.now();
+  };
+  const onPong = () => {
+    pongs += 1;
+    seen();
+  };
+  raw.on('pong', onPong);
+  raw.on('message', seen);
+  const timer = setInterval(() => {
+    if (raw.readyState !== undefined && raw.readyState !== 1) return; // only an open socket is pinged
+    if (pongs > 0 && Date.now() - lastSeen > deadAfterMs) {
+      watcher.stop();
+      terminate(ws);
+      onDead();
+      return;
+    }
+    try {
+      raw.ping();
+    } catch {
+      // a failing ping shows up as a close
+    }
+  }, everyMs);
+  if (timer.unref) timer.unref();
+  const watcher = {
+    stop() {
+      clearInterval(timer);
+      if (typeof raw.off === 'function') {
+        raw.off('pong', onPong);
+        raw.off('message', seen);
+      }
+    },
+    get pongs() {
+      return pongs;
+    },
+  };
+  return watcher;
+}
+
+/** True for VideoDB's "not signed in" answers (an expired or revoked credential). */
+function isAuthError(error) {
+  if (!error) return false;
+  const status = (error.response && Number(error.response.status)) || Number(error.status);
+  if (status === 401) return true;
+  const name = error.name || (error.constructor && error.constructor.name) || '';
+  return name === 'AuthenticationError' || /^Authentication Error/i.test(String(error.message || ''));
+}
+
+/**
+ * Transcript lines from VideoDB's transcription endpoint, as
+ * [{ text, start, end }] in epoch ms. The response shape is not documented,
+ * so this takes the first list of items with text and readable times, and
+ * skips anything else.
+ */
+function transcriptLines(response) {
+  const lists = [];
+  const visit = (value, depth) => {
+    if (depth > 4 || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      if (value.some((v) => v && typeof v === 'object' && typeof (v.text ?? v.transcript) === 'string')) lists.push(value);
+      return;
+    }
+    for (const v of Object.values(value)) visit(v, depth + 1);
+  };
+  visit(response, 0);
+  const epochMs = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 1e9) return null;
+    return n > 1e12 ? Math.round(n) : Math.round(n * 1000);
+  };
+  const out = [];
+  for (const item of lists[0] || []) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.is_final === false || item.isFinal === false) continue;
+    const text = String(item.text ?? item.transcript ?? '').replace(/\s+/g, ' ').trim();
+    const start = epochMs(item.start ?? item.startTime ?? item.start_time ?? item.timestamp);
+    const end = epochMs(item.end ?? item.endTime ?? item.end_time) ?? start;
+    if (!text || start === null) continue;
+    out.push({ text, start, end: Math.max(start, end) });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * What VideoDB said about a render: the start, or a later look at its job.
+ * The SDK's client, asked not to wait, hands back the body as it came (only
+ * its data camel-cased): status "processing" (or "in progress") with the
+ * job's output_url while it runs, then the video's stream and player links,
+ * in data or in response.data. A body that says it failed throws, in the
+ * shape of an SDK error, so out-of-credit answers are recognised.
+ */
+function renderAnswer(res) {
+  const r = jobAnswer(res, 'VideoDB could not render the video.');
+  if (r.status !== 'done') return r;
+  const out = r.data;
+  const streamUrl = out.streamUrl || out.stream_url || null;
+  if (!streamUrl) r.fail('VideoDB did not return the rendered video.');
+  return { status: 'done', streamUrl, playerUrl: out.playerUrl || out.player_url || playerUrlFor(streamUrl) };
+}
+
+/**
+ * The answer to any job VideoDB runs in the background, asked without the
+ * SDK's wait: { status: 'processing', jobUrl } while it runs, or { status:
+ * 'done', data } with the job's own answer, which sits in data when VideoDB
+ * answers at once and in response.data when the job's address is asked. A
+ * body that says it failed throws, in the shape of an SDK error, so
+ * out-of-credit answers are recognised.
+ */
+function jobAnswer(res, failText) {
+  const body = res && typeof res === 'object' ? res : {};
+  const fail = (message) => {
+    throw Object.assign(new Error(message || failText), { response: { status: Number(body.status_code || body.statusCode) || 400, data: body } });
+  };
+  if (body.success === false) fail(body.message);
+  const status = String(body.status || '').toLowerCase();
+  const data = body.data && typeof body.data === 'object' ? body.data : {};
+  if (status === 'processing' || status === 'in progress' || status === 'pending' || status === 'queued') {
+    return { status: 'processing', jobUrl: data.outputUrl || data.output_url || null };
+  }
+  if (status === 'failed' || status === 'error') fail(body.message || (body.response && body.response.message));
+  const inner = body.response && typeof body.response === 'object' ? body.response : null;
+  if (inner && inner.success === false) fail(inner.message);
+  return { status: 'done', data: (inner && inner.data && typeof inner.data === 'object' ? inner.data : null) || data, fail };
+}
+
+/** The answer to "make a file of this rendered recording": processing, or done with the file's https link. */
+function downloadAnswer(res) {
+  const r = jobAnswer(res, 'VideoDB could not make a file of the recording.');
+  if (r.status !== 'done') return r;
+  const url = [r.data.downloadUrl, r.data.download_url, r.data.url].find((v) => typeof v === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(v));
+  if (!url) r.fail('VideoDB did not return the file of the recording.');
+  return { status: 'done', downloadUrl: url };
+}
+
+/** The answer to "take this file in as a video": processing, or done with the new video's id and links. */
+function uploadAnswer(res) {
+  const r = jobAnswer(res, 'VideoDB could not save the recording as a video.');
+  if (r.status !== 'done') return r;
+  const d = r.data;
+  const videoId = [d.id, d.videoId, d.video_id].find((v) => typeof v === 'string' && /^m-[A-Za-z0-9][A-Za-z0-9-]{2,79}$/.test(v));
+  if (!videoId) r.fail('VideoDB did not return the saved video.');
+  const length = Number(d.length);
+  return { status: 'done', videoId, streamUrl: d.streamUrl || d.stream_url || null, playerUrl: d.playerUrl || d.player_url || null, lengthSec: Number.isFinite(length) && length > 0 ? length : null };
+}
+
+/**
+ * VideoDB's answers to an export that has nothing to hand over yet:
+ * 'pending' while the recording is still being finished after the capture
+ * stopped ("Recording is still finalizing. Try again shortly."), 'none' for
+ * a stream that recorded nothing ("No recording found for this stream."),
+ * or null for anything else.
+ */
+function exportRefusal(text) {
+  const s = String(text || '');
+  if (/still finali[sz]ing|try again shortly|being finali[sz]ed|not finished yet/i.test(s)) return 'pending';
+  if (/no recording found|no recordings? (?:for|on) this stream|nothing (?:was )?recorded/i.test(s)) return 'none';
+  return null;
+}
+
+/** The words of a VideoDB error, wherever the SDK put them. */
+function errorText(error) {
+  if (!error) return '';
+  const body = error.response && error.response.data;
+  return [credits.apiDetail(error), error.message, body && body.message].filter((s) => typeof s === 'string').join(' ');
+}
+
+/**
+ * An export answer (the SDK's client, without its wait): { state: 'ready',
+ * assetId, duration, startMs, fields }, { state: 'pending' } while VideoDB
+ * is still on it, or { state: 'none' }. duration is null when the answer
+ * has none (VideoDB leaves it out when asked again). fields: the answer's
+ * field names, for the log. A body that says it failed throws, in the shape
+ * of an SDK error, so out-of-credit answers are recognised.
+ */
+function exportAnswer(res) {
+  const body = res && typeof res === 'object' ? res : {};
+  const fail = (message) => {
+    throw Object.assign(new Error(message || 'VideoDB could not export the recording.'), { response: { status: Number(body.status_code || body.statusCode) || 400, data: body } });
+  };
+  if (body.success === false) {
+    const state = exportRefusal(body.message);
+    if (state) return { state };
+    fail(body.message);
+  }
+  const status = String(body.status || '').toLowerCase();
+  if (status === 'processing' || status === 'in progress' || status === 'pending' || status === 'queued') return { state: 'pending' };
+  if (status === 'failed' || status === 'error') fail(body.message);
+  const data = body.data && typeof body.data === 'object' ? body.data : {};
+  const assetId = [data.videoId, data.audioId, data.assetId, data.mediaId, data.id].find((v) => typeof v === 'string' && v.trim());
+  if (!assetId) return { state: 'pending' };
+  const duration = Number(data.duration ?? data.length);
+  return { state: 'ready', assetId, duration: Number.isFinite(duration) && duration > 0 ? duration : null, startMs: MIX.recordingStartOf(data), fields: MIX.exportFields(data) };
+}
+
+function streamKind(stream) {
+  const id = String(stream.channelId || stream.channel_id || stream.name || '').toLowerCase();
+  if (id.startsWith('mic')) return 'me';
+  if (id.includes('system_audio') || id.includes('system-audio') || id.includes('systemaudio')) return 'them';
+  return null;
+}
+
+/** A player link for any stream, in the same player the account's own links use. */
+function playerUrlFor(streamUrl, examplePlayerUrl) {
+  if (examplePlayerUrl) {
+    try {
+      const u = new URL(examplePlayerUrl);
+      if (u.searchParams.has('v')) {
+        u.searchParams.set('v', streamUrl);
+        return u.toString();
+      }
+      if (u.searchParams.has('url')) {
+        u.searchParams.set('url', streamUrl);
+        return u.toString();
+      }
+    } catch {
+      // fall through to the default player
+    }
+  }
+  return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
+}
+
+class VideoDB {
+  constructor({ sdk, apiKey, baseUrl, fetch: fetchImpl, log }) {
+    this.sdk = sdk;
+    this.apiKey = apiKey;
+    this.baseUrl = (baseUrl || 'https://api.videodb.io').replace(/\/+$/, '');
+    this.fetch = fetchImpl || globalThis.fetch;
+    this.log = log || (() => {});
+    this.conn = sdk.connect({ apiKey, baseUrl: this.baseUrl });
+  }
+
+  usage() {
+    return this.conn.checkUsage();
+  }
+
+  /** The recordings collection's id; create: false looks only, and gives null when there is none yet. */
+  async collectionId(cachedId, { create = true } = {}) {
+    if (cachedId) {
+      try {
+        const c = await this.conn.getCollection(cachedId);
+        if (c && c.id) return c.id;
+      } catch (error) {
+        this.log('warn', 'cached collection not found', { cachedId, error: String(error) });
+      }
+    }
+    const all = await this.conn.getCollections();
+    const found = all.find((c) => c.name === COLLECTION_NAME);
+    if (found) return found.id;
+    if (!create) return null;
+    const created = await this.conn.createCollection(COLLECTION_NAME, COLLECTION_DESCRIPTION, false);
+    return created.id;
+  }
+
+  /**
+   * A live connection with its connection id. Gives up after ms (VideoDB
+   * never sent the id, or the network is gone) and drops the half-open socket.
+   */
+  async websocket(collectionId, { timeoutMs = WS_CONNECT_MS } = {}) {
+    let ws = null;
+    let gaveUp = false;
+    const open = (async () => {
+      ws = await this.conn.connectWebsocket(collectionId);
+      if (gaveUp) throw new Error('gave up');
+      // A close before the connection id arrives would leave connect() waiting for ever.
+      const closedEarly = new Promise((_, reject) => {
+        if (typeof ws.onClose === 'function') ws.onClose(() => reject(new Error('VideoDB closed the live connection while it was opening.')));
+      });
+      closedEarly.catch(() => {});
+      const connected = await Promise.race([ws.connect(), closedEarly]);
+      if (gaveUp) {
+        // It opened after all, too late: close it straight away.
+        terminate(connected);
+        throw new Error('gave up');
+      }
+      return connected;
+    })();
+    open.catch(() => {});
+    try {
+      return await timed(open, timeoutMs, 'VideoDB did not open the live connection in time.');
+    } catch (error) {
+      gaveUp = true;
+      if (ws) terminate(ws);
+      throw error;
+    }
+  }
+
+  async createCaptureSession(collectionId, { wsConnectionId, metadata }) {
+    const coll = await this.conn.getCollection(collectionId);
+    return coll.createCaptureSession({ endUserId: END_USER, wsConnectionId, metadata });
+  }
+
+  clientToken(seconds = 6 * 60 * 60) {
+    // For the same end user as the session: VideoDB refuses a recording into a file whose token
+    // belongs to another end user ("Unauthorized access to session", capture 0.3.4).
+    return this.conn.generateClientToken(seconds, END_USER);
+  }
+
+  /** The session's mic and system audio streams found so far: { me, them } (the newest of each, after a capture restart). */
+  async sessionStreams(sessionId, collectionId) {
+    const session = await this.conn.getCaptureSession(sessionId, collectionId);
+    await session.refresh();
+    const found = {};
+    for (const s of session.rtstreams || []) {
+      const kind = streamKind(s);
+      if (!kind) continue;
+      const newer = found[kind] && Number(s.createdAt) > Number(found[kind].createdAt);
+      if (!found[kind] || newer) found[kind] = s;
+    }
+    return found;
+  }
+
+  /**
+   * Waits until VideoDB opens the mic and system audio streams for a session.
+   * With only one of them, returns it once settleMs has passed.
+   */
+  async audioStreams(sessionId, collectionId, { timeoutMs = 5 * 60_000, settleMs = 30_000, everyMs = 2000, isCancelled = () => false } = {}) {
+    const began = performance.now(); // a clock that never jumps
+    const waited = () => performance.now() - began;
+    let lastError = null;
+    while (waited() < timeoutMs && !isCancelled()) {
+      try {
+        const found = await this.sessionStreams(sessionId, collectionId);
+        if (found.me && found.them) return found;
+        if ((found.me || found.them) && waited() > settleMs) return found;
+      } catch (error) {
+        lastError = error;
+      }
+      await sleep(everyMs);
+    }
+    if (isCancelled()) return {};
+    throw lastError || new Error('VideoDB did not open the audio streams in time.');
+  }
+
+  /** The capture session's status ("active", "failed" and so on), or null. */
+  async captureStatus(sessionId, collectionId) {
+    const session = await this.conn.getCaptureSession(sessionId, collectionId);
+    await session.refresh();
+    return session.status || null;
+  }
+
+  /**
+   * Start live transcription on a stream. The SDK's startTranscript cannot
+   * pass a language, a model or speaker labels, so with any of them this
+   * makes the same request itself (Call.md 1.x does the same for the
+   * language). model: 'pro' (finds the language by itself, labels speakers
+   * in any language it supports) or undefined for VideoDB's standard model.
+   * A refusal throws, so the caller can try again with fewer options.
+   */
+  async startTranscript(stream, { wsConnectionId, languageCode, model, speakerLabels = false, timeoutMs = LANGUAGE_START_MS }) {
+    if (!languageCode && !model && !speakerLabels) return stream.startTranscript(wsConnectionId);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const request = (async () => {
+      const res = await this.fetch(`${this.baseUrl}/rtstream/${encodeURIComponent(stream.id)}/transcription`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-access-token': this.apiKey, 'x-videodb-client': 'call-md' },
+        body: JSON.stringify({
+          action: 'start',
+          engine: 'assemblyai',
+          ...(languageCode ? { language_code: languageCode } : {}),
+          ...(model ? { model_name: model } : {}),
+          ...(speakerLabels ? { speaker_labels: true } : {}),
+          ws_connection_id: wsConnectionId,
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const body = await Promise.resolve(res.json ? res.json() : {}).catch(() => ({}));
+      const message = (body && typeof body.message === 'string' && body.message) || `HTTP ${res.status}`;
+      // Same shape as an SDK error, so out-of-credit and sign-in answers are recognised.
+      if (!res.ok) throw Object.assign(new Error(message), { response: { status: res.status, data: body } });
+      if (body && body.success === false) throw Object.assign(new Error(message), { response: { status: res.status, data: body } });
+      return (body && body.data) || body || {};
+    })();
+    try {
+      return await timed(request, timeoutMs, 'VideoDB did not answer the transcript request in time.');
+    } catch (error) {
+      if (controller) controller.abort();
+      throw error;
+    }
+  }
+
+  /** Pause live transcription on a stream (a side was muted or the recording paused). */
+  stopTranscript(stream) {
+    return stream.stopTranscript('graceful');
+  }
+
+  /**
+   * Final lines VideoDB transcribed between two times (epoch ms), for the
+   * stretches the live connection missed. Empty when the SDK cannot fetch them.
+   */
+  async transcriptBetween(stream, fromMs, toMs) {
+    if (!stream || typeof stream.getTranscript !== 'function') return [];
+    const res = await stream.getTranscript({ start: Math.floor(fromMs / 1000), end: Math.ceil(toMs / 1000), page: 1, pageSize: 1000 });
+    return transcriptLines(res).filter((l) => l.end >= fromMs - 1000 && l.start <= toMs + 1000);
+  }
+
+  /**
+   * VideoDB's own export of the capture session, once it has made one. It
+   * builds that export around a screen, so a call with audio only never gets
+   * one, and Call.md mixes the two sides itself (mix.js). Until then this
+   * gives the session's audio streams: [{ id, side, createdAt, status }],
+   * every one of them, since a capture that restarted has more than one per side.
+   */
+  async exportedRecording(sessionId, collectionId) {
+    const session = await this.conn.getCaptureSession(sessionId, collectionId);
+    await session.refresh();
+    if (!session.exportedVideoId) {
+      const streams = (session.rtstreams || [])
+        .map((s) => ({ id: s.id, side: streamKind(s), createdAt: s.createdAt ?? null, status: s.status ?? null }))
+        .filter((s) => s.id && s.side);
+      return { ready: false, status: session.status || null, streams };
+    }
+    const coll = await this.conn.getCollection(collectionId);
+    const video = await coll.getVideo(session.exportedVideoId);
+    return {
+      ready: true,
+      videoId: video.id,
+      streamUrl: video.streamUrl || null,
+      playerUrl: video.playerUrl || (video.streamUrl ? playerUrlFor(video.streamUrl) : null),
+      lengthSec: Number(video.length) || null,
+    };
+  }
+
+  /**
+   * Asks VideoDB to export what one audio stream recorded, as an asset in the
+   * account. It goes through the SDK's own HTTP client, without its wait, so
+   * the whole answer is kept (the SDK's export() keeps only some of it) and
+   * a check never waits on a job. Returns what exportAnswer gives: ready
+   * with the asset, pending (still being finished after the capture
+   * stopped) or none (nothing recorded). Anything else throws.
+   */
+  async exportStream(rtstreamId) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.post !== 'function') throw new Error('This version of the VideoDB SDK cannot export a recording.');
+    let res;
+    try {
+      res = await http.post(['rtstream', rtstreamId, 'export'], {}, {}, { wait: false });
+    } catch (error) {
+      const state = exportRefusal(errorText(error));
+      if (state) return { state };
+      throw error;
+    }
+    return exportAnswer(res);
+  }
+
+  /** An exported asset's length in seconds, for an export answer that left it out; null when VideoDB does not say. */
+  /** The links of a video in the account: { streamUrl, playerUrl, lengthSec }, or null when it has none yet. */
+  async videoLinks(collectionId, videoId) {
+    const coll = await this.conn.getCollection(collectionId);
+    const video = await coll.getVideo(videoId);
+    const streamUrl = (video && video.streamUrl) || null;
+    const playerUrl = (video && video.playerUrl) || (streamUrl ? playerUrlFor(streamUrl) : null);
+    if (!streamUrl && !playerUrl) return null;
+    return { streamUrl, playerUrl, lengthSec: Number(video.length) || null };
+  }
+
+  /**
+   * Makes a recording findable from Claude, ChatGPT or any MCP app reading the account:
+   * names the video, and asks VideoDB to index its spoken words. { named, indexed }.
+   */
+  async labelVideo(collectionId, videoId, { name = null, index = true, languageCode = null } = {}) {
+    const coll = await this.conn.getCollection(collectionId);
+    const video = await coll.getVideo(videoId);
+    let named = false;
+    let indexed = false;
+    if (name && typeof video.update === 'function') {
+      await video.update({ name: String(name).slice(0, 200) });
+      named = true;
+    }
+    if (index && typeof video.indexSpokenWords === 'function') {
+      const r = await video.indexSpokenWords(languageCode || undefined);
+      indexed = !r || r.success !== false;
+    }
+    return { named, indexed };
+  }
+
+  async assetLength(collectionId, assetId) {
+    const coll = await this.conn.getCollection(collectionId);
+    const asset = /^m-/.test(assetId) ? await coll.getVideo(assetId) : await coll.getAudio(assetId);
+    const n = Number(asset && asset.length);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  /**
+   * Starts rendering an editor timeline (placeholder.js builds it, as the
+   * SDK's EditorTimeline would send it). Rendering is a job: this returns
+   * { status: 'processing', jobUrl }, or { status: 'done', streamUrl, playerUrl }
+   * when VideoDB answers at once. It goes through the SDK's own HTTP client,
+   * without its wait, so the job's address can be kept and asked again after
+   * a restart.
+   */
+  async startRender(body) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.post !== 'function') throw new Error('This version of the VideoDB SDK cannot render a video.');
+    return renderAnswer(await http.post(['editor'], body, {}, { wait: false }));
+  }
+
+  /** Asks about a render job again: { status: 'processing' } or { status: 'done', streamUrl, playerUrl }; a failed job throws. */
+  async renderStatus(jobUrl) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.get !== 'function') throw new Error('This version of the VideoDB SDK cannot render a video.');
+    return renderAnswer(await http.get([jobUrl], {}, { wait: false }));
+  }
+
+  /**
+   * Starts making an MP4 file of a recording the editor rendered (the
+   * editor's download, what the SDK's EditorTimeline.downloadStream asks).
+   * A job like a render: { status: 'processing', jobUrl }, or { status:
+   * 'done', downloadUrl } when VideoDB answers at once.
+   */
+  async startDownload(streamUrl) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.post !== 'function') throw new Error('This version of the VideoDB SDK cannot make a file of a recording.');
+    return downloadAnswer(await http.post(['editor', 'download'], { stream_url: streamUrl }, {}, { wait: false }));
+  }
+
+  /** Asks about a download job again. */
+  async downloadStatus(jobUrl) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.get !== 'function') throw new Error('This version of the VideoDB SDK cannot make a file of a recording.');
+    return downloadAnswer(await http.get([jobUrl], {}, { wait: false }));
+  }
+
+  /**
+   * Starts taking a file at a link in as a video in the collection (what the
+   * SDK's uploadURL asks). A job too: { status: 'processing', jobUrl }, or
+   * { status: 'done', videoId, streamUrl, playerUrl, lengthSec }.
+   */
+  async startUpload(collectionId, { url, name, description }) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.post !== 'function') throw new Error('This version of the VideoDB SDK cannot save a video.');
+    return uploadAnswer(await http.post(['collection', collectionId, 'upload'], { url, name, description, media_type: 'video' }, {}, { wait: false }));
+  }
+
+  /** Asks about an upload job again. */
+  async uploadStatus(jobUrl) {
+    const http = this.conn && this.conn.vhttp;
+    if (!http || typeof http.get !== 'function') throw new Error('This version of the VideoDB SDK cannot save a video.');
+    return uploadAnswer(await http.get([jobUrl], {}, { wait: false }));
+  }
+
+  /** A clip of the exported recording between two offsets (seconds). */
+  async clip(collectionId, videoId, start, end) {
+    const coll = await this.conn.getCollection(collectionId);
+    const video = await coll.getVideo(videoId);
+    const streamUrl = await video.generateStream([[start, end]]);
+    return { streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) };
+  }
+
+  /**
+   * VideoDB's text generation, billed to the user's own account: the AI
+   * coach's tips and reviews. Returns the model's output (text, or an object
+   * when json is set).
+   */
+  async generateText(collectionId, prompt, { model = 'basic', json = false, maxTokens, temperature } = {}) {
+    const coll = await this.conn.getCollection(collectionId);
+    if (!coll || typeof coll.generateText !== 'function') throw new Error('This version of the VideoDB SDK cannot generate text.');
+    const out = await coll.generateText(prompt, model, json ? 'json' : 'text', { maxTokens, temperature });
+    return out && typeof out === 'object' && !Array.isArray(out) && 'output' in out ? out.output : out;
+  }
+
+  /**
+   * A spoken-word index on a live stream, the base that alerts attach to.
+   * autoStartTranscript false keeps VideoDB from transcribing a side that is muted.
+   */
+  liveIndex(stream, wsConnectionId, { autoStartTranscript = true } = {}) {
+    return stream.indexAudio({
+      prompt: LIVE_INDEX_PROMPT,
+      batchConfig: { type: 'sentence', value: 2 },
+      name: 'Call.md live agents', // shown in the VideoDB console
+      socketId: wsConnectionId,
+      ...(autoStartTranscript ? {} : { autoStartTranscript: false }),
+    });
+  }
+
+  createEvent(prompt, label) {
+    return this.conn.createEvent(prompt, label);
+  }
+
+  /** Alerts go to the websocket only, so the callback URL is empty (VideoDB documents this). */
+  createAlert(index, eventId, wsConnectionId) {
+    return index.createAlert(eventId, '', wsConnectionId);
+  }
+}
+
+module.exports = {
+  VideoDB,
+  COLLECTION_NAME,
+  PLAYER_BASE,
+  WS_CONNECT_MS,
+  WS_CLOSE_MS,
+  playerUrlFor,
+  renderAnswer,
+  jobAnswer,
+  downloadAnswer,
+  uploadAnswer,
+  exportAnswer,
+  exportRefusal,
+  streamKind,
+  closeSocket,
+  terminate,
+  watchSocket,
+  isAuthError,
+  transcriptLines,
+  timed,
+  LIVE_INDEX_PROMPT,
+};

@@ -1,0 +1,49 @@
+'use strict';
+
+// How the recorder starts (lib/startup.js): switches it refuses on Windows, Restart on Windows, system certificates.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+const S = require('../lib/startup');
+
+test('on Windows a debugging switch is refused unless CALL_MD_DEV=1; macOS leaves it to its starter', () => {
+  const argv = (...extra) => ['C:\\call-md\\electron.exe', ...extra, 'C:\\plugin\\recorder\\main.js', '--data-dir=C:\\d'];
+  assert.equal(S.refusedSwitch({ argv: argv('--remote-debugging-port=9222'), platform: 'win32' }), '--remote-debugging-port=9222');
+  assert.equal(S.refusedSwitch({ argv: argv(), execArgv: ['--inspect-brk=0'], platform: 'win32' }), '--inspect-brk=0');
+  assert.equal(S.refusedSwitch({ argv: argv('--inspect'), platform: 'win32' }), '--inspect');
+  assert.equal(S.refusedSwitch({ argv: argv('--remote-debugging-port=9222'), platform: 'win32', env: { CALL_MD_DEV: '1' } }), null, 'development');
+  assert.equal(S.refusedSwitch({ argv: argv('--remote-debugging-port=9222'), platform: 'linux' }), null, 'the app check on Linux');
+  assert.equal(S.refusedSwitch({ argv: argv('--remote-debugging-port=9222'), platform: 'darwin' }), null, 'macOS: boot.js refuses it');
+  assert.equal(S.refusedSwitch({ argv: argv('--no-sandbox', '--memory-credentials'), platform: 'win32' }), null);
+  assert.equal(S.refusedSwitch({ argv: argv('--inspection-report'), platform: 'win32' }), null, 'only the switches themselves');
+});
+
+test('Restart on Windows starts the copy launch.json names, with its runtime, else this copy (INST-62)', () => {
+  const data = 'C:\\Users\\A\\.claude\\plugins\\data\\call-md-call-md';
+  const self = 'C:\\cache\\call-md\\0.4.1\\recorder\\main.js';
+  const newer = 'C:\\cache\\call-md\\0.5.0\\recorder\\main.js';
+  const there = new Set([newer, 'C:\\rt\\new']);
+  const opts = (pointer) => ({ self, runtime: 'C:\\rt\\old', exists: (p) => there.has(p), readJson: (f) => (f === path.join(data, 'launch.json') ? pointer : null) });
+  assert.deepEqual(S.relaunchArgs(data, opts({ main: newer, runtime: 'C:\\rt\\new' })), [newer, `--data-dir=${data}`, '--runtime=C:\\rt\\new']);
+  assert.deepEqual(S.relaunchArgs(data, opts({ main: newer, runtime: 'C:\\rt\\gone' })), [newer, `--data-dir=${data}`, '--runtime=C:\\rt\\old'], 'a runtime that is gone: this one');
+  assert.deepEqual(S.relaunchArgs(data, opts({ main: 'C:\\cache\\call-md\\0.3.0\\recorder\\main.js' })), [self, `--data-dir=${data}`, '--runtime=C:\\rt\\old'], 'a copy that is gone: this one');
+  assert.deepEqual(S.relaunchArgs(data, opts({ main: 'C:\\evil.js' })), [self, `--data-dir=${data}`, '--runtime=C:\\rt\\old'], 'only a recorder');
+  assert.deepEqual(S.relaunchArgs(data, opts(null)), [self, `--data-dir=${data}`, '--runtime=C:\\rt\\old']);
+});
+
+test('the system certificates join Node\'s defaults when Node can read them (INST-21)', () => {
+  let set = null;
+  const tls = {
+    getCACertificates: (kind) => (kind === 'system' ? ['corp-root', 'shared'] : ['bundled', 'shared']),
+    setDefaultCACertificates: (list) => {
+      set = list;
+    },
+  };
+  assert.equal(S.trustSystemCertificates(tls), 2);
+  assert.deepEqual(set, ['bundled', 'shared', 'corp-root']);
+  assert.equal(S.trustSystemCertificates({ getCACertificates: () => [] }), 0, 'an older Node: nothing changes');
+  set = null;
+  assert.equal(S.trustSystemCertificates({ ...tls, getCACertificates: (kind) => (kind === 'system' ? [] : ['bundled']) }), 0);
+  assert.equal(set, null);
+});

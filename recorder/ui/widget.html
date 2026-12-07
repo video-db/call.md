@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src data:">
+<title>Call.md</title>
+<style>
+  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
+
+  /* Pair Programmer's floating widget, as a bar: dark glass, a round glass
+     button in the middle, channel icons, a timer, coloured pulses. */
+  :root {
+    --glass: rgba(24, 24, 28, 0.94);
+    --glass-strong: rgba(28, 28, 30, 0.95);
+    --text: rgba(255, 255, 255, 0.92);
+    --you: #ff7a45; /* You: the orange, as on the review page */
+    --them: #a3a3ae; /* Them: the grey, as on the review page */
+    --accent: #ff4f12; /* one VideoDB orange: record, stop, primary buttons */
+    --stop: #c43400; /* Record.md's stop: the orange, darker */
+    --amber: #ffb340; /* paused */
+    --amber-edge: #f0c27a;
+    --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the font stack most rules name */
+    --font-short: "Figtree", -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the same without BlinkMacSystemFont, as the badge and the picker's tiles had it */
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+  body { font-weight: 480; font-family: "Figtree", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+
+  /* The bar and the panel are placed by ui/layout.js: the panel opens above the bar (or below it near the top of the screen),
+     and each is pinned to the side of the window that stays still while it resizes, so the bar never moves. */
+  #bar, #panel, #capcard { position: absolute; }
+  #capcard { left: 50%; --tx: 0px; pointer-events: none; }
+  #panel { max-height: var(--room, none); }
+  #panel.more-open { overflow-y: auto; overscroll-behavior: contain; }
+  /* The lists keep their own width over a panel that showed the transcript (its data-kind stays "captions"). */
+  #panel.more-open { width: 300px; }
+  /* With Recent calls open the list widens to the left: the calls in their own pane, the list where it was. */
+  #panel.more-open.with-recent { width: 560px; }
+  #panel.more-open.morphing { overflow: hidden; } /* no scrollbar while the size eases */
+  /* While the list's width eases (widget.js resizeSmoothly), its rows keep their final width against its right edge. */
+  #panel.more-open.morphing > .more { width: var(--more-w, auto); margin-left: calc(100% - var(--more-w, 100%)); }
+  .more-cols { display: flex; align-items: stretch; gap: 6px; }
+  .more-recent { flex: 0 0 250px; min-width: 0; padding-right: 6px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
+  .more-recent .mi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 32px; }
+  .recent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; transition: background 0.15s ease; }
+  .recent-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.25 var(--font); }
+  .recent-card small { font: 500 11.5px/1.2 var(--font); color: rgba(255, 255, 255, 0.55); }
+  #panel .recent-card.is-hover { background: rgba(255, 255, 255, 0.08); }
+  .more-main { flex: 1 1 auto; min-width: 0; }
+  .more .mi.recent-item.on { background: rgba(255, 255, 255, 0.08); }
+  #panel.more-open.people-view { width: 346px; }
+  #capcard[data-h="center"] { --tx: -50%; }
+  .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
+  #bar { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
+  #panel { left: 50%; bottom: 70px; }
+  #bar[data-h="center"] { transform: translateX(-50%); }
+  #panel { --tx: 0px; }
+  #panel[data-h="center"] { --tx: -50%; }
+
+  .glass {
+    background: var(--glass);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    /* No border: the shadow alone sets the bar and the cards apart. The border stays
+       transparent so sizes do not change, and the paused bar can still colour it amber. */
+    border: 1px solid transparent;
+    /* It must end inside the window's 16 point transparent edge (ui/layout.js MARGIN), or the window cuts it off in a
+       box that shows on a light background: 3 + 10 below, 10 at the sides. */
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.32);
+  }
+
+  /* ---------------------------------------------------------- the bar
+     Drawn as Record.md's floating recording control, laid out as
+     Call.md's bar: filled 36 px round buttons, white icons with a slash when off, a solid orange
+     record button, an orange stop, the time in a monospace face, an amber edge while paused. */
+  .bar { display: flex; align-items: center; gap: 6px; height: 50px; padding: 0 7px; border-radius: 18px; }
+  /* A hairline edge so the bar stands apart from a dark background; the shadow stays. */
+  .bar.glass { box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 3px 10px rgba(0, 0, 0, 0.32); }
+  .bar.state-paused { border-color: var(--amber-edge); }
+  .channels { display: flex; gap: 6px; }
+  .sep { flex: 0 0 auto; width: 1px; height: 22px; margin: 0 2px; background: rgba(255, 255, 255, 0.14); }
+  .ch { position: relative; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.12); color: #fff; display: grid; place-items: center; transition: background 0.2s ease, box-shadow 0.2s ease; }
+  /* What to record and how, as one segment (Record.md's well): the microphone, the screen and the AI button. */
+  .channels { padding: 3px; gap: 4px; border-radius: 13px; background: rgba(0, 0, 0, 0.28); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
+  .channels .ch:not(.open) { background: transparent; } /* the screen button too: clear like its neighbours */
+  .ch.ai.open { background: rgba(255, 255, 255, 0.22); }
+  .hide-btn { flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: rgba(255, 255, 255, 0.6); display: grid; place-items: center; cursor: pointer; transition: background 0.2s ease, color 0.2s ease; }
+  .hide-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  #bar .hide-btn.is-hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  .ch svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .state-recording .ch, .state-paused .ch { cursor: pointer; }
+  .state-recording .ch:hover, .state-paused .ch:hover, .ch.screen:hover { background: rgba(255, 255, 255, 0.22); }
+  /* The side that is speaking: an orange ring. */
+  .state-recording .ch.speaking { box-shadow: 0 0 0 2px rgba(255, 79, 18, 0.7); }
+  /* Muted, or the screen off: dimmer, with a line through. */
+  .ch.muted, .ch.screen.off { color: rgba(255, 255, 255, 0.55); }
+  .ch.muted::after, .ch.screen.off::after { content: ""; position: absolute; width: 22px; height: 1.8px; border-radius: 2px; background: currentColor; transform: rotate(-45deg); }
+  .ch.silent::after { content: ""; position: absolute; right: 4px; top: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px rgba(22, 22, 26, 0.95); }
+  .ch.screen[hidden] { display: none; }
+  /* The People button: the two-person icon and how many there are. */
+  #bar .people-btn { position: relative; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.12); color: #fff; display: grid; place-items: center; cursor: pointer; transition: background 0.2s ease; }
+  #bar .people-btn[hidden] { display: none; }
+  #bar .people-btn svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #bar .people-btn.open, #bar .people-btn.is-hover { background: rgba(255, 255, 255, 0.24); }
+  #bar .people-btn .count { position: absolute; right: 2px; top: 2px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: #fff; color: #16161a; font: 800 9px/13px var(--font); text-align: center; box-shadow: 0 0 0 1.5px rgba(22, 22, 26, 0.95); }
+  #bar .people-btn .count:empty { display: none; }
+  .ch.screen { cursor: pointer; }
+  .ch.screen.suspended { color: rgba(255, 255, 255, 0.45); }
+  .ch.screen.suspended::after { content: ""; position: absolute; right: 4px; bottom: 5px; width: 7px; height: 7px; border-radius: 50%; background: #8e8e93; box-shadow: 0 0 0 1.5px rgba(22, 22, 26, 0.95); }
+  button { font: inherit; color: inherit; outline: none; -webkit-user-drag: none; }
+  .ctl { position: relative; display: grid; place-items: center; flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.12); color: #fff; cursor: pointer; transition: background 0.2s ease, opacity 0.2s ease; }
+  .ctl:active { transform: scale(0.95); }
+  .ctl svg { display: none; width: 17px; height: 17px; fill: currentColor; }
+  .ctl .dot { display: none; width: 13px; height: 13px; border-radius: 50%; background: currentColor; }
+  /* Record: solid orange with a white dot, ready to go; dimmed until the account is connected. */
+  .state-idle .main { background: var(--accent); }
+  .state-idle .main .dot, .state-signedout .main .dot, .state-signin .main .dot { display: block; }
+  .state-signedout .main, .state-signin .main { background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.4); }
+  /* Starting: not recording yet, so nothing red and no pause bars: a grey dot with a ring
+     turning round it, and the square a grey ✕ to cancel. The dot turns red into the pause bars once it records. */
+  .state-starting .main { background: rgba(255, 255, 255, 0.12); color: rgba(255, 255, 255, 0.55); }
+  .state-starting .main::before { content: ""; position: absolute; inset: 7px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.18); border-top-color: #fff; animation: turn 0.9s linear infinite; }
+  .state-starting .stop { background: rgba(255, 255, 255, 0.12); }
+  .state-starting .stop:hover { background: rgba(255, 255, 255, 0.22); }
+  .stop .ico-x { display: none; } .state-starting .stop .ico-x { display: block; } .state-starting .stop .ico-sq { display: none; }
+  .stop .ico-x { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+  .state-recording .ico-pause, .state-paused .ico-play, .state-blocked .ico-alert { display: block; }
+  .ico-play { transform: translateX(1px); }
+  .state-blocked .main { color: var(--amber); }
+  /* Saving: a turning ring where the button was. */
+  .state-stopping .main { pointer-events: none; background: rgba(255, 255, 255, 0.08); }
+  .state-stopping .main::before { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: #fff; animation: turn 0.9s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  .stop { display: none; background: var(--stop); }
+  .stop:hover { background: var(--accent); }
+  .stop svg { display: block; width: 13px; height: 13px; }
+  .state-recording .stop, .state-paused .stop, .state-starting .stop { display: grid; }
+  @media (prefers-reduced-motion: reduce) {
+    .state-stopping .main::before, .status.waiting i, .state-starting .main::before { animation: none; }
+    .ctl, .ask, .ch, .panel { transition: none; }
+  }
+  /* The timer: the system font with even digits; while recording a
+     soft orange chip, amber while paused; plain and dim before and after a call. */
+  .status { min-width: 44px; padding: 0 3px; text-align: center; font: 720 13px/1 var(--font); font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, 0.86); white-space: nowrap; }
+  /* While recording, the time sits in a neutral chip with a small orange dot: the bar's one orange is Stop's. */
+  .state-recording .status, .state-paused .status { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(255, 255, 255, 0.08); color: #fff; }
+  .state-recording .status::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .state-idle .status, .state-signedout .status { color: rgba(255, 255, 255, 0.4); font-weight: 600; }
+  .state-paused .status { color: var(--amber); background: rgba(255, 179, 64, 0.14); }
+  /* Starting: three dots wait where the time will count. */
+  .status.waiting { display: inline-flex; justify-content: center; align-items: center; gap: 4px; height: 12px; }
+  .status.waiting i { width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.75); animation: waiting 1.1s ease-in-out infinite; }
+  .status.waiting i:nth-child(2) { animation-delay: 0.18s; }
+  .status.waiting i:nth-child(3) { animation-delay: 0.36s; }
+  @keyframes waiting { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+  /* Ask: opens a Claude Code session about the meeting. */
+  .ask { display: none; align-items: center; gap: 6px; height: 36px; padding: 0 14px 0 12px; border: 0; border-radius: 10px; background: transparent; color: #fff; font-size: 12.5px; font-weight: 720; cursor: pointer; transition: background 0.2s ease; }
+  .ask:hover { background: rgba(255, 255, 255, 0.22); }
+  .ask svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+  /* Ask's bot: it blinks every few seconds and its antenna pulses. */
+  .ask .bot { width: 19px; height: 19px; overflow: visible; }
+  /* Once an assistant is chosen, its own mark in place of the bot, in its colours (no outline). */
+  .ask .ask-mark { display: inline-flex; } .ask .ask-mark[hidden] { display: none; }
+  .ask .ask-mark svg { width: 16px; height: 16px; stroke: none; }
+  .ask .bot .head { fill: none; stroke: currentColor; stroke-width: 1.7; }
+  .ask .bot .ant { stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+  .ask .bot .eye { fill: currentColor; stroke: none; transform-box: fill-box; transform-origin: center; animation: bot-blink 4s infinite; }
+  .ask .bot .tip { fill: var(--accent); stroke: none; animation: bot-tip 1.6s ease-in-out infinite; }
+  @keyframes bot-blink { 0%, 44%, 50%, 100% { transform: scaleY(1); } 47% { transform: scaleY(0.1); } }
+  @keyframes bot-tip { 50% { opacity: 0.35; } }
+  @media (prefers-reduced-motion: reduce) { .ask .bot, .ask .bot .eye, .ask .bot .tip { animation: none; } }
+  .bar.can-ask .ask { display: flex; }
+  /* Hide: faint until the bar is hovered. */
+  /* The ⋯ options button and its list. */
+  #bar .more-btn { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: rgba(255, 255, 255, 0.7); display: grid; place-items: center; cursor: pointer; }
+  #bar .more-btn svg { display: block; width: 17px; height: 17px; fill: currentColor; stroke: none; }
+  #bar .more-btn.open, #bar .more-btn.is-hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+  .more[hidden] { display: none; }
+  .panel.more-open { width: 300px; padding: 6px; }
+  .more { display: flex; flex-direction: column; font-size: 13px; color: rgba(255, 255, 255, 0.92); }
+  .more .mi { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; width: 100%; cursor: pointer; }
+  .more .mi.is-hover, .more .mi:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
+  .more .mi[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+  .more .mi .k { margin-left: auto; color: rgba(255, 255, 255, 0.45); font-size: 12px; }
+  .more .mi.quit { color: #ff8a6a; }
+  .more .ms { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 5px 6px; }
+  .more .sw { margin-left: auto; flex: none; width: 28px; height: 16px; border-radius: 9px; background: rgba(255, 255, 255, 0.22); position: relative; transition: background 0.15s ease; }
+  .more .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform 0.15s ease; }
+  .more .sw.on { background: var(--accent); }
+  .more .sw.on::after { transform: translateX(12px); }
+  .more .seg { margin-left: auto; display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); }
+  .more .seg button { border: 0; background: transparent; color: rgba(255, 255, 255, 0.6); font: 600 11.5px/1 var(--font); padding: 4px 8px; border-radius: 5px; cursor: pointer; }
+  .more .seg button.sel { background: rgba(255, 255, 255, 0.2); color: #fff; }
+  .more .row-label { cursor: default; white-space: nowrap; }
+  .more .seg button { white-space: nowrap; }
+  @media (prefers-reduced-motion: reduce) { .more .sw, .more .sw::after { transition: none; } }
+
+  /* ------------------------------------------- captions and messages */
+  .panel { width: 420px; border-radius: 12px; padding: 9px 14px; background: var(--glass-strong); opacity: 0; transform: translateX(var(--tx)) translateY(4px); transition: opacity 0.16s ease, transform 0.16s ease; }
+  .panel.below { transform: translateX(var(--tx)) translateY(-4px); }
+  .panel.show { opacity: 1; transform: translateX(var(--tx)); }
+  .panel[hidden], .caps[hidden], .msg[hidden], .tag[hidden] { display: none; }
+  /* A message that asks nothing is a toast: one line as
+     wide as its words, no label, no x; a click closes it, and a thin line drains as its time runs. */
+  .panel.toast { width: max-content; max-width: 520px; padding: 8px 14px; border-radius: 18px; cursor: pointer; overflow: hidden; }
+  .panel.toast .tag, .panel.toast .close { display: none !important; }
+  .panel.toast .msg { display: flex !important; align-items: center; gap: 9px; min-height: 20px; padding: 0; }
+  .panel.toast .msg::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, 0.6); }
+  .panel.toast[data-kind="nudge"] .msg::before, .panel.toast[data-kind="alert"] .msg::before { display: none; }
+  .panel.toast[data-tone="warn"] .msg::before { background: var(--amber); }
+  .panel.toast[data-tone="warn"] .alert-icon { stroke: var(--amber); }
+  .panel.toast .text { flex: 0 1 auto; } /* 13 px, as the questions and the ⋮ list: only the live transcript is 15 px */
+  .panel.toast::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: rgba(255, 255, 255, 0.3); }
+  .panel.toast[data-tone="warn"]::after { background: var(--amber); }
+  .panel.toast.running::after { animation: drain var(--life, 4s) linear forwards; }
+  .panel.toast.held::after { animation-play-state: paused; }
+  @keyframes drain { from { width: calc(var(--from, 1) * 100%); } to { width: 0; } }
+  @media (prefers-reduced-motion: reduce) { .panel.toast.running::after { animation: none; width: 0; } }
+
+  /* Two lines: the previous speaker's last line and the current one, or the
+     current speaker's last two lines. The name stays; older words scroll off. */
+  /* 15 px on 22 px lines, four lines in a card 520 px wide. */
+  .panel[data-kind="captions"], #capcard { width: 520px; }
+  .caps { height: 88px; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; font-size: 15px; line-height: 22px; font-weight: 600; }
+  .turn { display: flex; align-items: flex-start; gap: 7px; color: rgba(255, 255, 255, 0.92); }
+  .turn.prev { opacity: 0.6; }
+  .who { flex: 0 0 auto; width: 38px; font-size: 12.5px; font-weight: 800; letter-spacing: 0.02em; line-height: 22px; }
+  .who.me { color: var(--you); }
+  .who.them { color: var(--them); }
+  /* Speaker names: a wider column for a first name, and each person on the other side in
+     their own shade of the same warm grey family, so orange still only means you. "···": still being said. */
+  .panel.names .who { width: 70px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .who.them.s0 { color: #b9a48a; }
+  .who.them.s1 { color: #8fa7b8; }
+  .who.them.s2 { color: #9db59a; }
+  .who.them.s3 { color: #b79ab5; }
+  .who.wait { color: rgba(255, 255, 255, 0.35); letter-spacing: 0.2em; }
+  .who.again { visibility: hidden; } /* the same person as the line above: the name shows once */
+  .who.named { animation: name-rise 1.6s var(--ease-out) both; }
+  @keyframes name-rise { 0% { opacity: 0; transform: translateY(4px); text-shadow: 0 0 10px currentColor; } 40% { opacity: 1; transform: none; } 100% { text-shadow: 0 0 0 transparent; } }
+  @media (prefers-reduced-motion: reduce) { .who.named { animation: none; } }
+  .say { flex: 1 1 auto; min-width: 0; max-height: calc(var(--lines, 1) * 22px); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; overflow-wrap: anywhere; }
+  .interim { color: rgba(255, 255, 255, 0.55); }
+  /* "Listening…" until the first words after a start, resume or unmute. */
+  .turn.listening { align-items: center; }
+  .turn.listening .who { height: 22px; display: flex; align-items: center; }
+  .turn.listening .who::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--them); animation: listen 1.2s ease-in-out infinite; }
+  .turn.listening .say { color: rgba(255, 255, 255, 0.6); font-weight: 600; }
+  @keyframes listen { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .turn.listening .who::before { animation: none; } }
+
+  .msg { display: flex; align-items: center; gap: 10px; min-height: 28px; font-size: 13px; font-weight: 600; }
+  /* A small uppercase label, as on the setup cards; its colour says who speaks: neutral for Call.md, amber for the coach. */
+  .tag { flex: 0 0 auto; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 0; background: none; color: rgba(255, 255, 255, 0.6); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+  .tag.nudge { color: var(--amber); }
+  .tag.alert { color: rgba(255, 255, 255, 0.6); }
+  .tag.hint { color: rgba(255, 255, 255, 0.6); }
+  .tag.tip { color: rgba(255, 255, 255, 0.6); }
+  .msg .text { flex: 1 1 auto; min-width: 0; line-height: 18px; overflow-wrap: anywhere; }
+  .msg .actions { flex-wrap: wrap; justify-content: flex-end; }
+  /* A long question: the text gets the full width and the buttons go on a row below it. */
+  .msg.stack { flex-wrap: wrap; row-gap: 8px; }
+  .msg.stack .tag { order: 0; }
+  .msg.stack .text { order: 1; flex: 1 1 calc(100% - 40px); }
+  .msg.stack .close { order: 2; align-self: flex-start; }
+  .msg.stack .actions { order: 3; flex: 1 1 100%; }
+  .msg .actions { display: flex; gap: 6px; flex: 0 0 auto; }
+  .msg .actions:empty { display: none; }
+  .msg .countdown { font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, 0.75); white-space: nowrap; }
+  .msg .close { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); cursor: pointer; }
+  .msg .close:hover { background: rgba(255, 255, 255, 0.24); }
+  .msg .close[hidden] { display: none; }
+  .msg .close svg { width: 9px; height: 9px; fill: none; stroke: rgba(255, 255, 255, 0.85); stroke-width: 1.7; stroke-linecap: round; }
+  .msg-icon { display: none; flex: 0 0 auto; width: 18px; height: 18px; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* The coach speaks in the same card, marked as its own: an amber label, an amber edge that
+     glows as it arrives, and a lightbulb. One typeface across the controls. */
+  .panel[data-kind="nudge"] {
+    border-color: rgba(255, 179, 64, 0.45);
+    animation: coach-in 0.9s ease-out;
+  }
+  @keyframes coach-in {
+    from { border-color: rgba(255, 184, 77, 1); box-shadow: 0 2px 10px rgba(255, 159, 10, 0.3); }
+  }
+  @media (prefers-reduced-motion: reduce) { .panel[data-kind="nudge"] { animation: none; } }
+  .panel[data-kind="nudge"] .coach-icon { display: block; stroke: #ffb340; }
+  .panel[data-kind="nudge"] .tag { color: var(--amber); }
+  .panel[data-kind="nudge"] .text { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
+
+  /* Live-agent alerts: the same card, with a bell and a neutral label. */
+  .panel[data-kind="alert"] .alert-icon { display: block; stroke: rgba(255, 255, 255, 0.7); }
+  .panel[data-kind="alert"] .tag { color: rgba(255, 255, 255, 0.6); }
+
+  /* Both are cards from someone else, not lines of the call: the icon, a
+     small label over the text, and the whole text, however long. */
+  .panel[data-kind="nudge"] .msg, .panel[data-kind="alert"] .msg { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: 11px; row-gap: 2px; align-items: center; padding: 1px 0; }
+  .panel[data-kind="nudge"] .msg-icon, .panel[data-kind="alert"] .msg-icon { grid-column: 1; grid-row: 1 / span 2; }
+  .panel[data-kind="nudge"] .tag, .panel[data-kind="alert"] .tag { grid-column: 2; grid-row: 1; justify-self: start; max-width: 100%; padding: 0; border-radius: 0; background: none; }
+  .panel[data-kind="nudge"] .text, .panel[data-kind="alert"] .text { grid-column: 2; grid-row: 2; }
+  .panel[data-kind="nudge"] .actions, .panel[data-kind="alert"] .actions { display: none; }
+  .panel[data-kind="nudge"] .close, .panel[data-kind="alert"] .close { grid-column: 3; grid-row: 1 / span 2; }
+  /* One button style in the panel (messages, the chooser, setup): 28 px, 10 px corners, a fill; primary and quiet.
+     Under the pointer: the .is-hover rules below. */
+  .msg .actions button, .pick-actions button, .setup button.btn { height: 28px; padding: 0 12px; border: 0; border-radius: 10px; font-size: 12px; font-weight: 720; color: var(--text); background: rgba(255, 255, 255, 0.12); cursor: pointer; white-space: nowrap; }
+  .msg .actions button.primary, .pick-actions button.primary, .setup button.btn.primary { background: var(--accent); color: #fff; }
+  /* An assistant's mark beside its name on a question's button (the connect question). */
+  .msg .actions button svg { width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; }
+  .pick-actions button.quiet, .setup button.btn.quiet { background: transparent; color: rgba(255, 255, 255, 0.65); }
+  .pick-actions button:disabled, .setup button.btn:disabled { opacity: 0.45; cursor: default; }
+
+  /* The window picker: which window to record with the audio, before the recording starts. */
+  .picker { display: flex; flex-direction: column; gap: 8px; padding: 2px 0; font-size: 12.5px; }
+  .picker[hidden] { display: none; }
+  .pick-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pick-title { font-size: 13px; font-weight: 780; }
+  .pick-link { height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.72); font-size: 12px; font-weight: 720; cursor: pointer; }
+  .pick-link:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
+  .pick-note { color: var(--amber); font-size: 12px; line-height: 16px; }
+  .pick-note[hidden], .pick-empty[hidden] { display: none; }
+  .pick-search { height: 28px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.07); color: var(--text); font: inherit; font-size: 12.5px; outline: none; user-select: text; -webkit-user-select: text; }
+  .pick-search::placeholder { color: rgba(255, 255, 255, 0.45); }
+  .pick-search:focus { border-color: rgba(255, 255, 255, 0.42); background: rgba(255, 255, 255, 0.1); }
+  .pick-search::-webkit-search-cancel-button { filter: grayscale(1) brightness(1.8); cursor: pointer; }
+  .pick-list { max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
+  .pick-app { padding: 6px 6px 2px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-row { display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; font-size: 12.5px; }
+  /* Orange marks what is chosen now; the row the arrow keys are on is only lighter, since a click chooses. */
+  .pick-row[aria-selected="true"] { background: rgba(255, 255, 255, 0.09); }
+  .pick-row.current { background: rgba(255, 79, 18, 0.18); box-shadow: inset 0 0 0 1px rgba(255, 79, 18, 0.55); }
+  .pick-win { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-size { flex: 0 0 auto; font-size: 11px; color: rgba(255, 255, 255, 0.5); }
+  .pick-row[aria-selected="true"] .pick-size { color: rgba(255, 255, 255, 0.75); }
+  .pick-empty { padding: 10px 6px; color: rgba(255, 255, 255, 0.62); font-size: 12px; line-height: 16px; }
+  .pick-hint { color: rgba(255, 255, 255, 0.5); font-size: 11px; line-height: 15px; text-wrap: pretty; }
+  .pick-actions { display: flex; align-items: center; gap: 6px; }
+  .pick-gap { flex: 1 1 auto; }
+
+  /* ---------------------------------------------- setup, as cards above the bar
+     Connect, Permissions and Ready (main.js setupPill), ported from Record.md's onboarding. */
+  .setup { display: flex; flex-direction: column; gap: 9px; padding: 2px 0 1px; font-size: 13px; }
+  .setup[hidden] { display: none; }
+  /* The Welcome card's three lines, each with a Lucide icon in the accent. */
+  #panel:has(#setup:not([hidden]) .su-feat) { width: 480px; } /* the Welcome card reads in fewer lines */
+  /* Claude and ChatGPT: two big buttons side by side (setup's step and Ask's list). */
+  .su-choices { display: flex; gap: 8px; }
+  .more .su-choices { padding: 2px 4px 4px; }
+  .su-choice { flex: 1 1 0; min-width: 0; height: 40px; display: flex; align-items: center; justify-content: center; gap: 9px; padding: 0 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06); color: #fff; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; }
+  .su-choice svg { flex: none; width: 18px; height: 18px; }
+  .su-choice b { font: 700 13.5px/1 var(--font); }
+  .setup .su-choices > button.btn { flex: none; height: 40px; align-self: center; } /* Done beside the assistant button */
+  .su-choice .su-tick { font: 800 12px/1 var(--font); color: #7be495; }
+  #panel .su-choice.is-hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.24); }
+  /* The × that skips a setup step: it widens to read "Skip" under the pointer. */
+  .su-head .close.skip { width: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; gap: 0; transition: background 0.15s ease, gap 0.15s ease; }
+  .su-head .close.skip span { max-width: 0; overflow: hidden; white-space: nowrap; font: 700 11px/20px var(--font); color: rgba(255, 255, 255, 0.85); transition: max-width 0.18s ease; }
+  #panel .su-head .close.skip.is-hover { gap: 5px; }
+  #panel .su-head .close.skip.is-hover span { max-width: 40px; }
+  .more .mi.back::before { content: "‹"; margin-right: 2px; font-size: 17px; line-height: 1; color: rgba(255, 255, 255, 0.7); }
+  .more .mi.back { font-weight: 700; }
+  .more .mfoot { padding: 4px 10px 6px; font-size: 11.5px; color: rgba(255, 255, 255, 0.55); }
+  .su-feat { display: flex; flex-direction: column; gap: 7px; padding: 1px 0; }
+  .su-feat div { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 600; color: rgba(255, 255, 255, 0.9); }
+  .su-feat svg { flex: none; width: 16px; height: 16px; fill: none; stroke: #ff9a6b; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .su-head { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(255, 255, 255, 0.6); }
+  .su-dots { display: flex; gap: 3px; }
+  .su-dots i { width: 8px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.2); }
+  .su-dots i.on { width: 16px; background: var(--accent); }
+  .su-dots i.done { background: rgba(255, 79, 18, 0.5); }
+  .su-gap { flex: 1 1 auto; }
+  .su-head .close { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); cursor: pointer; }
+  .su-head .close:hover { background: rgba(255, 255, 255, 0.24); }
+  .su-head .close svg { width: 9px; height: 9px; fill: none; stroke: rgba(255, 255, 255, 0.85); stroke-width: 1.7; stroke-linecap: round; }
+  .su-text { font-weight: 600; line-height: 18px; }
+  .su-sub { display: block; margin-top: 1px; font-size: 12.5px; font-weight: 480; line-height: 17px; color: rgba(255, 255, 255, 0.62); }
+  .su-row { display: flex; align-items: center; gap: 6px; }
+  .su-note { padding: 7px 9px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); font-size: 12.5px; line-height: 17px; color: rgba(255, 255, 255, 0.85); }
+  .su-link { align-self: flex-start; padding: 0; border: 0; background: none; color: rgba(255, 255, 255, 0.62); font: inherit; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+  .su-link:hover { color: #fff; }
+  .su-perm { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+  .su-perm:first-child { border-top: 0; }
+  .su-ic { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); }
+  .su-ic svg { width: 14px; height: 14px; fill: none; stroke: rgba(255, 255, 255, 0.62); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .su-perm.ok .su-ic { background: rgba(76, 195, 138, 0.2); }
+  .su-perm.ok .su-ic svg { stroke: #4cc38a; }
+  .su-perm .t { flex: 1 1 auto; min-width: 0; font-weight: 600; line-height: 17px; }
+  .su-perm .t small { display: block; font-size: 11px; font-weight: 480; color: rgba(255, 255, 255, 0.62); }
+  .su-check { color: #4cc38a; font-size: 15px; padding-right: 4px; }
+
+  /* The screen button names what the next recording records (a display, or a window's app) beside its icon, in quiet
+     text; with audio only it is the slashed icon alone. A click opens the chooser. */
+  .ch.screen { width: auto; min-width: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 11px 0 9px; }
+  .ch.screen.off { padding: 0; }
+  .ch.screen.off::after { left: 7px; }
+  .ch.screen .ico-win, .ch.screen.is-display .ico-disp { display: block; }
+  .ch.screen .ico-disp, .ch.screen.is-display .ico-win { display: none; }
+  .screen-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 640 12px/1 var(--font); color: rgba(255, 255, 255, 0.86); }
+  .screen-name:empty { display: none; }
+  /* The picker's rows: the title, the app under it in small type, "Call" on call windows. */
+  .pick-of { display: block; font-size: 11px; color: rgba(255, 255, 255, 0.5); overflow: hidden; text-overflow: ellipsis; }
+  .pick-row { align-items: center; }
+  .pick-list > * { flex: 0 0 auto; } /* two-line rows: nothing in the list shrinks, the list scrolls */
+  .pick-list { max-height: 196px; }
+  .pick-list::-webkit-scrollbar { width: 6px; }
+  .pick-list::-webkit-scrollbar-track { background: transparent; }
+  .pick-list::-webkit-scrollbar-thumb { border-radius: 3px; background: rgba(255, 255, 255, 0.22); }
+  .pick-call { color: #ff9a6b; font-weight: 800; font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; }
+
+  /* The chooser before a recording: Audio only, Display, Window. */
+  .pick-tabs { position: relative; display: flex; gap: 3px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, 0.08); }
+  .pick-tabs[hidden], .pick-tiles[hidden], .pick-search[hidden], .pick-list[hidden], .pick-link[hidden], .pick-actions[hidden] { display: none; }
+  .pick-tabs button { position: relative; z-index: 1; flex: 1 1 0; height: 28px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 7px; background: transparent; color: rgba(255, 255, 255, 0.7); font-size: 12.5px; font-weight: 720; cursor: pointer; transition: color 0.3s ease; }
+  .pick-tabs button[aria-selected="true"] { color: #fff; }
+  /* The selected tab's chip is one element that slides to the tab chosen, as in Settings; the three tabs are equal, so CSS places it. */
+  .pick-tabs .chip { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 12px) / 3); border-radius: 7px; background: rgba(255, 255, 255, 0.18); pointer-events: none; transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .pick-tabs[data-tab="display"] .chip { transform: translateX(calc(100% + 3px)); }
+  .pick-tabs[data-tab="window"] .chip { transform: translateX(calc(200% + 6px)); }
+  .pick-tabs.still .chip { transition: none; }
+  /* A tab's content fades in with a small rise as the chip moves. */
+  .pick-tiles.enter, .pick-list.enter, .pick-search.enter, .pick-hint.enter { animation: pick-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  @keyframes pick-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .pick-tabs .chip, .pick-tabs button, .pick-tile, .pick-row { transition: none; } #panel .pick-tile.is-hover { transform: none; } .pick-tiles.enter, .pick-list.enter, .pick-search.enter, .pick-hint.enter { animation: none; } }
+  .pick-tabs svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .pick-tiles { display: flex; gap: 8px; }
+  .pick-tile, .pick-row { transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
+  #panel .pick-tile.is-hover { transform: translateY(-2px); box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.7); }
+  .pick-tile { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.06); color: var(--text); text-align: left; cursor: pointer; font-size: 12px; }
+  .pick-tile[aria-selected="true"] { border-color: var(--accent); }
+  .pick-tile .desk { position: relative; aspect-ratio: 16 / 10; max-height: 104px; border-radius: 5px; background: rgba(255, 255, 255, 0.06); display: grid; place-items: center; font: 800 18px/1 var(--font-short); color: rgba(255, 255, 255, 0.9); }
+  .pick-tile[aria-selected="true"] .desk::after { content: "✓"; position: absolute; right: 5px; top: 4px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10px; display: grid; place-items: center; }
+  /* Pictures (as Record.md's chooser): the display's, with its number in a corner, and a small one per window. */
+  .pick-tile .desk.shot { overflow: hidden; background: #111; }
+  .pick-tile .desk.shot img { animation: pic-in 0.25s ease; }
+  @keyframes pic-in { from { opacity: 0; } }
+  .pick-tile .desk.shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .pick-tile .desk.shot i { position: absolute; left: 5px; bottom: 5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); color: #fff; font: 800 10px/16px var(--font-short); font-style: normal; text-align: center; }
+  .pick-thumb { flex: none; width: 48px; height: 30px; border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.08); }
+  .pick-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .pick-tile b { font-weight: 720; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-tile small { color: rgba(255, 255, 255, 0.55); }
+
+  /* Every labelled message is the same card as setup's: the label with × on one row, the text, then its buttons on the right. */
+  .panel:not([data-kind="nudge"]):not([data-kind="alert"]) .msg:not([hidden]):has(> .tag:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 6px; align-items: center; }
+  .panel:not([data-kind="nudge"]):not([data-kind="alert"]) .msg:not([hidden]):has(> .tag:not([hidden])) > .tag { grid-column: 1; grid-row: 1; justify-self: start; max-width: 100%; }
+  .panel:not([data-kind="nudge"]):not([data-kind="alert"]) .msg:not([hidden]):has(> .tag:not([hidden])) > .close { grid-column: 2; grid-row: 1; }
+  .panel:not([data-kind="nudge"]):not([data-kind="alert"]) .msg:not([hidden]):has(> .tag:not([hidden])) > .text { grid-column: 1 / span 2; grid-row: 2; }
+  .panel:not([data-kind="nudge"]):not([data-kind="alert"]) .msg:not([hidden]):has(> .tag:not([hidden])) > .actions { grid-column: 1 / span 2; grid-row: 3; justify-self: end; }
+
+  /* × on the chooser, as on every other card: closes it, as Cancel does. */
+  .pick-head .close { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); cursor: pointer; }
+  .pick-head .close:hover { background: rgba(255, 255, 255, 0.24); }
+  .pick-head .close[hidden] { display: none; }
+  .pick-head .close svg { width: 9px; height: 9px; fill: none; stroke: rgba(255, 255, 255, 0.85); stroke-width: 1.7; stroke-linecap: round; }
+
+  /* Every button answers the pointer, in every state (widget.js marks it: :hover does not follow while clicks pass through). */
+  #bar button, #panel button { cursor: pointer; }
+  /* A lighter fill under the pointer for every button: brightness alone does nothing on a clear background. */
+  #bar .ch.is-hover, #bar .ctl.is-hover:not(.main):not(.stop), #bar .ask.is-hover { background: rgba(255, 255, 255, 0.24); }
+  #bar .main.is-hover, #bar .stop.is-hover, #panel button.primary.is-hover, #panel .btn.primary.is-hover { filter: brightness(1.12); }
+  #panel .pick-tabs button.is-hover:not([aria-selected="true"]) { background: rgba(255, 255, 255, 0.09); color: #fff; }
+  #panel .pick-tile.is-hover:not([aria-selected="true"]) { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); }
+  #panel .pick-row.is-hover:not(.current) { background: rgba(255, 255, 255, 0.13); }
+  #panel button.quiet.is-hover, #panel .btn.quiet.is-hover, #panel .pick-link.is-hover, #panel .close.is-hover, #panel .su-link.is-hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+  #panel .msg .actions button.is-hover:not(.primary), #panel .setup .btn.is-hover:not(.primary):not(.quiet), #panel .pick-actions button.is-hover:not(.primary):not(.quiet) { background: rgba(255, 255, 255, 0.24); }
+
+  /* The microphone and speaker in the display icon's line style, drawn to fill the button as it does. */
+
+  /* In the last five minutes before the recording stops by itself, how much is left, in amber. */
+  .left { flex: 0 0 auto; padding: 3px 6px; border-radius: 5px; background: rgba(255, 179, 64, 0.14); color: var(--amber); font: 720 10.5px/1 var(--font); white-space: nowrap; }
+  .left[hidden] { display: none; }
+  /* On the click to record, the dot turns into the pause bars, so the click visibly took. */
+  .main.morphing .ico-pause { opacity: 0; }
+  .main.morphing .dot { display: block; position: absolute; left: 50%; top: 50%; height: 13px; margin: -6.5px 0 0 -6.5px; animation: dot-to-pause 0.55s ease-in-out forwards; }
+  @keyframes dot-to-pause {
+    0% { width: 13px; border-radius: 50%; box-shadow: none; transform: none; }
+    /* The pause icon's own bars at 17 px: 3 px wide, 10 px tall, 5 px apart. */
+    100% { width: 3px; height: 10px; border-radius: 1px; box-shadow: 5px 0 0 currentColor; transform: translate(2.5px, 1.5px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .main.morphing .dot { animation: none; display: none; }
+    .main.morphing .ico-pause { opacity: 1; }
+  }
+  /* Motion: things that come in grow and fade over about a quarter
+     of a second with a soft ease-out; things that leave go faster; presses dip the button. */
+  :root { --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-in: cubic-bezier(0.4, 0, 1, 1); }
+  .ctl, .ch, .ask { transition: background 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease, transform 0.12s var(--ease-out); }
+  .ctl:active, .ch:active, .ask:active, #bar .more-btn:active { transform: scale(0.93); }
+  #bar .more-btn { transition: background 0.2s ease, color 0.2s ease, transform 0.12s var(--ease-out); }
+  @media (prefers-reduced-motion: reduce) { .ctl, .ch, .ask, #bar .more-btn { transition: none; } }
+  /* The round button cross-fades between its icons: record, pause, play, the alert, the stop spinner. */
+  #main .dot, #main svg { display: block; position: absolute; left: 50%; top: 50%; opacity: 0; transform: translate(-50%, -50%) scale(0.6); transition: opacity 0.14s ease, transform 0.22s var(--ease-out); }
+  #main .ico-play { margin-left: 1px; }
+  .state-idle #main .dot, .state-signedout #main .dot, .state-signin #main .dot, .state-starting #main .dot, .state-recording #main .ico-pause, .state-paused #main .ico-play, .state-blocked #main .ico-alert { opacity: 1; transform: translate(-50%, -50%); }
+  .state-starting #main .dot { width: 11px; height: 11px; }
+  /* Before a call the button reads "Record" beside its dot; once a recording starts it folds back to the round button. */
+  #main { transition: background 0.2s ease, opacity 0.2s ease, width 0.24s var(--ease-out); }
+  /* While it counts in, the number takes the dot's place and the words say "Starting…"; the width stays. */
+  .state-idle #main, .state-signedout #main, .state-signin #main, .state-counting #main { width: 108px; }
+  .state-counting .main { background: var(--accent); }
+  #main .dot { transition: opacity 0.14s ease, transform 0.22s var(--ease-out), left 0.24s var(--ease-out); }
+  .state-idle #main .dot, .state-signedout #main .dot, .state-signin #main .dot { left: 22px; width: 10px; height: 10px; background: rgba(255, 255, 255, 0.92); }
+  /* Under the pointer Record's dot breathes, like a recording light waiting; at rest it stays still. */
+  #bar.state-idle #main.is-hover .dot { animation: rec-breathe 1.2s ease-in-out infinite; }
+  @keyframes rec-breathe { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 50% { transform: translate(-50%, -50%) scale(1.3); } }
+  @media (prefers-reduced-motion: reduce) { #bar.state-idle #main.is-hover .dot { animation: none; } }
+  #main .rec-label { position: absolute; left: 36px; top: 50%; transform: translateY(-50%); font: 720 13px/1 var(--font); white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+  .state-idle #main .rec-label, .state-signedout #main .rec-label, .state-signin #main .rec-label, .state-counting #main .rec-label { opacity: 1; transition: opacity 0.2s ease 0.08s; }
+  #main .rec-count { position: absolute; left: 22px; top: 50%; transform: translate(-50%, -50%); font: 800 14px/1 var(--font); font-variant-numeric: tabular-nums; opacity: 0; }
+  .state-counting #main .rec-count { opacity: 1; animation: count-pop 0.8s var(--ease-out); }
+  @keyframes count-pop { from { transform: translate(-50%, -50%) scale(1.35); } to { transform: translate(-50%, -50%) scale(1); } }
+  /* While recording, Stop says so beside its square. */
+  .stop { grid-auto-flow: column; justify-content: center; gap: 6px; }
+  .stop .stop-label { display: none; font: 720 13px/1 var(--font); }
+  .state-recording .stop, .state-paused .stop { width: 108px; }
+  .state-recording .stop .stop-label, .state-paused .stop .stop-label { display: block; }
+  @media (prefers-reduced-motion: reduce) { #main, #main .dot, #main .rec-label { transition: none; } .state-counting #main .rec-count { animation: none; } }
+  #main.morphing .ico-pause { opacity: 0; transition: none; }
+  #main.morphing .dot { opacity: 1; transform: none; transition: none; }
+  .state-stopping .main::before { animation: turn 0.9s linear infinite, spin-in 0.2s ease; }
+  @keyframes spin-in { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    #main .dot, #main svg { transition: none; }
+    .state-stopping .main::before { animation: none; }
+    #main.morphing .ico-pause { opacity: 1; }
+    #main.morphing .dot { opacity: 0; }
+  }
+  /* The bar never jumps: Stop, Ask, "N min left" and the screen button open and close their room, and the
+     buttons beside them slide. Folded away they take no room (the negative margin cancels the bar's gap). */
+  .stop { display: grid; }
+  .ask { display: flex; white-space: nowrap; }
+  .stop, .ask, .left, .ch.screen { max-width: 180px; transition: width 0.24s var(--ease-out), background 0.2s ease, box-shadow 0.2s ease, max-width 0.24s var(--ease-out), padding 0.24s var(--ease-out), margin 0.24s var(--ease-out), opacity 0.16s ease 0.06s, transform 0.12s var(--ease-out), visibility 0s; }
+  .bar:not(.state-recording):not(.state-paused):not(.state-starting) .stop, .bar:not(.can-ask) .ask, .left[hidden], .ch.screen[hidden] {
+    max-width: 0; padding-left: 0; padding-right: 0; margin-left: -3px; margin-right: -3px; overflow: hidden; opacity: 0; transform: scale(0.8); visibility: hidden; pointer-events: none;
+    transition: max-width 0.2s var(--ease-out), padding 0.2s var(--ease-out), margin 0.2s var(--ease-out), opacity 0.1s ease, transform 0.2s var(--ease-out), visibility 0s linear 0.2s;
+  }
+  .left[hidden] { display: inline-block; }
+  .ch.screen[hidden] { display: inline-flex; min-width: 0; }
+  @media (prefers-reduced-motion: reduce) { .stop, .ask, .left, .ch.screen, .bar:not(.state-recording):not(.state-paused):not(.state-starting) .stop, .bar:not(.can-ask) .ask, .left[hidden], .ch.screen[hidden] { transition: none; } }
+  /* The panel: rises in, leaves faster; between two contents it changes size and the words cross-fade
+     (widget.js startMorph); the ⋮ list grows from the ⋮ button. */
+  .panel { transform: translateX(var(--tx)) translateY(6px) scale(0.98); transition: opacity 0.14s ease, transform 0.14s var(--ease-in); }
+  .panel.below { transform: translateX(var(--tx)) translateY(-6px) scale(0.98); }
+  .panel.show { transform: translateX(var(--tx)); transition: opacity 0.2s ease, transform 0.24s var(--ease-out); }
+  .panel.morphing { overflow: hidden; transition: opacity 0.2s ease, transform 0.24s var(--ease-out), width 0.24s var(--ease-out), height 0.24s var(--ease-out), border-radius 0.24s var(--ease-out), padding 0.24s var(--ease-out); }
+  .panel.morphing > :not(.ghost) { transition: opacity 0.14s ease 0.08s, transform 0.2s var(--ease-out) 0.06s; }
+  .panel.fresh > :not(.ghost) { opacity: 0; transform: translateY(5px); transition: none; }
+  .panel > .ghost { position: absolute; left: 0; top: 0; pointer-events: none; overflow: hidden; transition: opacity 0.1s ease, transform 0.14s var(--ease-in); }
+  .panel > .ghost.gone { opacity: 0; transform: translateY(-5px); }
+  .panel.more-open { transform-origin: 100% 100%; }
+  .panel.below.more-open { transform-origin: 100% 0; }
+  .panel.more-open:not(.show) { transform: translateX(var(--tx)) translateY(4px) scale(0.94); }
+  .panel.more-open.chosen:not(.show) { transform: translateX(var(--tx)); transition: opacity 0.1s ease; }
+  .panel.pop-more { transform-origin: 100% 100%; animation: pop-in 0.22s var(--ease-out); }
+  .panel.pop-back { transform-origin: 50% 100%; animation: pop-in 0.22s var(--ease-out); }
+  .panel.below.pop-more { transform-origin: 100% 0; }
+  .panel.below.pop-back { transform-origin: 50% 0; }
+  @keyframes pop-in { from { opacity: 0; transform: translateX(var(--tx)) scale(0.95); } }
+  @media (prefers-reduced-motion: reduce) { .panel, .panel.show, .panel.morphing, .panel.more-open.chosen:not(.show), .panel > * { transition: none; } .panel.pop-more, .panel.pop-back { animation: none; } }
+  /* The screen button shows only before a call; the well (.channels) keeps the microphone and the AI button during one. */
+  /* The time chip while recording (bar B): a slashed microphone or speaker when that side is off, an amber dot
+     when the microphone is silent; a click then opens the ⋮ list. */
+  .status.flagged { gap: 6px; cursor: pointer; }
+  .status .tflags { display: inline-flex; align-items: center; gap: 4px; }
+  .status .tflags:empty { display: none; }
+  .status .tflags svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .status .tflags svg.slashed { overflow: visible; }
+  .status .tflags .amber { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+  .status .tflags svg.slashed { background: linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px)); }
+  /* The ⋮ list's first line: the screen as a pill at the right. */
+  .more .msrc { display: flex; align-items: center; gap: 8px; padding: 6px 8px 7px; }
+  .more .mscr svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .more .mscr:active { transform: scale(0.93); }
+  .more .mscr { margin-left: auto; height: 32px; max-width: 170px; padding: 0 10px; border: 0; border-radius: 16px; display: inline-flex; align-items: center; gap: 6px; background: rgba(255, 255, 255, 0.12); color: #fff; font: 720 12px var(--font); transition: background 0.15s ease, transform 0.12s var(--ease-out); }
+  .more .mscr span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .more .mscr .chev { width: 10px; height: 10px; flex: none; opacity: 0.6; }
+  .more .mscr svg:first-child { width: 14px; height: 14px; flex: none; }
+  .more .mscr.is-hover { background: rgba(255, 255, 255, 0.2); }
+  .more .mscr.off, .more .mscr.away { color: rgba(255, 255, 255, 0.55); }
+  /* The People panel: you first, an initial in each person's shade, a pulse on whoever
+     speaks now, each one's share of the talking, a pencil on hover to rename in place. */
+  .ppl-panel { display: flex; flex-direction: column; }
+  .pp-head { display: flex; align-items: baseline; justify-content: space-between; padding: 4px 8px 6px; font-size: 12.5px; font-weight: 720; }
+  .pp-head small { color: rgba(255, 255, 255, 0.45); font-size: 11.5px; font-weight: 480; }
+  .pp { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 6px 6px 8px; border-radius: 9px; }
+  .pp:hover { background: rgba(255, 255, 255, 0.06); }
+  .pp-av { position: relative; flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #1c1c20; font-size: 12px; font-weight: 720; background: #a3a3ae; }
+  .pp-av.you { background: var(--you); color: #fff; }
+  .pp-av.s0, .pp-bar.s0 i { background: #b9a48a; } .pp-av.s1, .pp-bar.s1 i { background: #8fa7b8; } .pp-av.s2, .pp-bar.s2 i { background: #9db59a; } .pp-av.s3, .pp-bar.s3 i { background: #b79ab5; }
+  .pp-bar.you i { background: var(--you); }
+  .pp.speaking .pp-av::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.75); animation: pp-pulse 1.4s ease-out infinite; }
+  @keyframes pp-pulse { 0% { transform: scale(0.9); opacity: 0.9; } 100% { transform: scale(1.25); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .pp.speaking .pp-av::after { animation: none; opacity: 0.8; } }
+  .pp-who { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; line-height: 1.25; }
+  .pp-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
+  .pp-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-live { flex: none; font-size: 10px; font-weight: 720; letter-spacing: 0.04em; text-transform: uppercase; color: #7fd48a; }
+  .pp-sub { color: rgba(255, 255, 255, 0.45); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pp-share { flex: none; width: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 11.5px; color: rgba(255, 255, 255, 0.6); font-variant-numeric: tabular-nums; }
+  .pp-bar { display: block; width: 64px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+  .pp-bar i { display: block; height: 100%; border-radius: 2px; }
+  .pp-pen { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.35); display: grid; place-items: center; cursor: pointer; }
+  .pp-pen:disabled { cursor: default; color: transparent; }
+  .pp:hover .pp-pen:not(:disabled), .pp-pen.is-hover:not(:disabled) { color: rgba(255, 255, 255, 0.85); background: rgba(255, 255, 255, 0.08); }
+  .pp-pen svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .pp-input { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--you); background: rgba(0, 0, 0, 0.25); color: #fff; font: 480 13px var(--font); outline: none; }
+  .pp-hint { flex: none; font-size: 11px; color: rgba(255, 255, 255, 0.4); padding-right: 4px; }
+  .pp-foot { padding: 4px 8px 2px; color: rgba(255, 255, 255, 0.4); font-size: 11.5px; }
+  .more .mh { padding: 7px 10px 3px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(255, 255, 255, 0.42); }
+  @media (prefers-reduced-motion: reduce) { .more .mscr { transition: none; } }
+  /* The live transcript, rise and glow: a new word rises in from a soft blur, lit in the speaker's
+     colour, and settles to the line's colour; words already shown stay still. */
+  .turn.cur .w.new { display: inline-block; animation: word-rise 0.32s var(--ease-out) both, word-glow 1.1s ease-out both; }
+  .turn.cur:has(.who.me) .w.new { animation-name: word-rise, word-glow-me; }
+  @keyframes word-rise { from { opacity: 0; transform: translateY(5px); filter: blur(3px); } }
+  @keyframes word-glow { 0% { color: #fff; text-shadow: 0 0 10px rgba(255, 255, 255, 0.85), 0 0 2px rgba(255, 255, 255, 0.9); } 100% { text-shadow: 0 0 0 transparent; } }
+  @keyframes word-glow-me { 0% { color: #fff; text-shadow: 0 0 10px rgba(255, 122, 69, 0.9), 0 0 2px rgba(255, 255, 255, 0.9); } 100% { text-shadow: 0 0 0 transparent; } }
+  @media (prefers-reduced-motion: reduce) { .turn.cur .w.new { animation: none; } }
+  /* Everything that can be clicked shows the hand; what is turned off keeps the arrow. */
+  button:not(:disabled), a[href], summary, select, input[type=checkbox]:not(:disabled), input[type=radio]:not(:disabled), label:has(> input:not(:disabled)), [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="tab"], .pick-row, .pick-tile { cursor: pointer; }
+  /* No 0:00 before a call: nothing stands where the time will be. */
+  .status[hidden] { display: none; }
+
+  /* Windows (html.win, set by widget.js): thin dark scrollbars in place of Windows' grey ones, and no text under 11 px but the badge counts. */
+  html.win { color-scheme: dark; }
+  html.win #panel.more-open, html.win .pick-list { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+  html.win .pick-app, html.win .pick-call, html.win .left, html.win .pp-live, html.win .more .mh { font-size: 11px; }
+
+  /* Tooltips: Call.md's own, in place of the system's. One label, placed by widget.js over the
+     control the pointer rests on (rules in ui/tooltip.js): a small dark pill with an arrow, the shortcut in a key
+     chip. It fades and rises in 120 ms, drawn above everything else in the window, and never takes the pointer. */
+  .tt { position: fixed; left: 0; top: 0; z-index: 10; --ax: 50%; opacity: 0; transform: translateY(4px); pointer-events: none; white-space: nowrap; padding: 5px 9px; border-radius: 8px; background: rgba(20, 20, 23, 0.97); color: #fff; font-size: 12px; font-weight: 600; line-height: 17px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.14); transition: opacity 0.12s ease, transform 0.12s ease; }
+  .tt.below { transform: translateY(-4px); }
+  .tt.show { opacity: 1; transform: none; }
+  .tt.cut { transition: none; } /* gone at once: a click, a drag, a list opening, the controls hiding */
+  .tt::after { content: ""; position: absolute; left: var(--ax); top: 100%; width: 8px; height: 8px; background: inherit; transform: translate(-50%, -4px) rotate(45deg); border-radius: 1px; }
+  .tt.below::after { top: auto; bottom: 100%; transform: translate(-50%, 4px) rotate(45deg); }
+  /* The shortcut: symbols on a Mac (⌥⇧R), words on Windows and Linux (Ctrl+Alt+Shift+R), on one line either way. */
+  .tt kbd { display: inline-block; margin-left: 7px; padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.75); font: 600 11px/15px var(--font); white-space: nowrap; vertical-align: 1px; }
+  .tt kbd[hidden] { display: none; }
+  /* A sentence wider than the window breaks into lines inside it (widget.js sets the width). */
+  .tt.wrap { white-space: normal; text-align: center; }
+  @media (prefers-reduced-motion: reduce) { .tt, .tt.below { transform: none; transition: none; } }
+</style>
+</head>
+<body>
+  <!-- The live transcript's own card while a short message floats above it. -->
+  <div id="capcard" class="panel glass capcard" hidden aria-hidden="false"></div>
+  <div id="panel" class="panel glass" hidden>
+    <div id="caps" class="caps" aria-live="off"><div id="flow"></div></div>
+    <div id="msg" class="msg" hidden role="status" aria-live="polite">
+      <svg class="msg-icon coach-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1v.1h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3z"/></svg>
+      <svg class="msg-icon alert-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16v-5a6 6 0 0 0-12 0v5l-1.5 2.5h15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/></svg>
+      <span id="msg-tag" class="tag"></span>
+      <span id="msg-text" class="text" dir="auto"></span>
+      <span id="msg-actions" class="actions"></span>
+      <button id="msg-close" class="close" type="button" data-tip="Hide" aria-label="Hide" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 10 10"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg></button>
+    </div>
+    <div id="setup" class="setup" hidden role="group" aria-label="Set up Call.md"></div>
+    <div id="more" class="more" hidden role="menu" aria-label="Options"></div>
+    <div id="picker" class="picker" hidden role="group" aria-labelledby="pick-title">
+      <div class="pick-head"><span id="pick-title" class="pick-title"></span><span class="pick-gap"></span><button id="pick-refresh" class="pick-link" type="button"></button><button id="pick-close" class="close" type="button" data-tip="Close" aria-label="Close" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 10 10"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg></button></div>
+      <p id="pick-note" class="pick-note" role="status" hidden></p>
+      <div id="pick-tabs" class="pick-tabs" role="tablist" hidden>
+        <span class="chip" aria-hidden="true"></span>
+        <button type="button" role="tab" data-tab="audio"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg><span></span></button>
+        <button type="button" role="tab" data-tab="display"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg><span></span></button>
+        <button type="button" role="tab" data-tab="window"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/></svg><span></span></button>
+      </div>
+      <div id="pick-tiles" class="pick-tiles" role="listbox" hidden></div>
+      <input id="pick-search" class="pick-search" type="search" autocomplete="off" spellcheck="false">
+      <div id="pick-list" class="pick-list" role="listbox" aria-labelledby="pick-title"></div>
+      <p id="pick-empty" class="pick-empty" hidden></p>
+      <p id="pick-hint" class="pick-hint"></p>
+      <div id="pick-actions" class="pick-actions"><button id="pick-cancel" class="quiet" type="button"></button><span class="pick-gap"></span><button id="pick-audio" type="button"></button></div>
+    </div>
+  </div>
+
+  <div id="bar" class="bar glass state-idle">
+    <!-- × hides the controls, as "Hide controls" in the ⋮ list does. -->
+    <button id="hide-btn" class="hide-btn" type="button" data-tip="Hide the controls" aria-label="Hide the controls"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <div class="channels">
+      <!-- The microphone, on the bar again. The computer's audio has no control. -->
+      <button id="ch-me" class="ch" type="button" data-tip="Microphone on. Click to turn it off." aria-label="Microphone">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+      </button>
+      <button id="ch-screen" class="ch screen off" type="button" data-tip="Screen off. Click to record a window." aria-label="Screen off. Click to record a window." hidden>
+        <svg aria-hidden="true" focusable="false" class="ico-win" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18M6.5 7h.1M9.5 7h.1"/></svg>
+        <svg aria-hidden="true" focusable="false" class="ico-disp" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg>
+        <span id="screen-name" class="screen-name" aria-hidden="true"></span>
+      </button>
+      <button id="ai-btn" class="ch ai" type="button" data-tip="Coaching tips and live transcript" aria-label="Coaching tips and live transcript" aria-expanded="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg></button>
+    </div>
+
+    <button id="main" class="ctl main" type="button" data-tip="Record" aria-label="Record">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="rec-count" aria-hidden="true"></span>
+      <span class="rec-label" aria-hidden="true">Record</span>
+      <svg aria-hidden="true" focusable="false" class="ico-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+      <svg aria-hidden="true" focusable="false" class="ico-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/></svg>
+      <svg aria-hidden="true" focusable="false" class="ico-alert" viewBox="0 0 24 24"><rect x="10.5" y="4" width="3" height="11" rx="1.5"/><circle cx="12" cy="19" r="1.8"/></svg>
+    </button>
+
+    <button id="stop" class="ctl stop" type="button" data-tip="Stop" aria-label="Stop recording">
+      <svg aria-hidden="true" focusable="false" class="ico-sq" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+      <span class="stop-label" aria-hidden="true">Stop</span>
+      <svg aria-hidden="true" focusable="false" class="ico-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+
+    <div id="status" class="status">Record</div>
+    <span id="left" class="left" hidden></span>
+
+    <!-- People on the call: the speaker list, out of the ⋮ list. During a call with speaker names. -->
+    <button id="people-btn" class="ctl people-btn" type="button" data-tip="People on this call" aria-label="People on this call" aria-haspopup="menu" aria-expanded="false" hidden>
+      <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.6"/><path d="M15.6 14.2c2.4-.3 4.4 1.2 4.9 4.3"/></svg>
+      <span id="people-count" class="count" aria-hidden="true"></span>
+    </button>
+
+    <button id="ask" class="ask" type="button" data-tip="Ask Claude about this meeting" aria-label="Ask Claude about this meeting">
+      <svg aria-hidden="true" focusable="false" class="bot" viewBox="0 0 24 24"><line class="ant" x1="12" y1="3.6" x2="12" y2="6.6"/><circle class="tip" cx="12" cy="2.8" r="1.6"/><rect class="head" x="4" y="7" width="16" height="12" rx="4"/><rect class="eye" x="8.2" y="11.2" width="2.2" height="3.4" rx="1.1"/><rect class="eye" x="13.6" y="11.2" width="2.2" height="3.4" rx="1.1"/></svg><span class="ask-mark" hidden></span>
+      <span>Ask</span>
+    </button>
+
+    <!-- The options list (vertical dots), in place of the corner minus: Hide is in it. -->
+    <button id="more-btn" class="ctl more-btn" type="button" data-tip="Options" aria-label="Options" aria-haspopup="menu" aria-expanded="false">
+      <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="6" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18" r="1.6"/></svg>
+    </button>
+  </div>
+  <!-- The one tooltip: its words are the hovered control's own accessible name, so assistive technology skips it. -->
+  <div id="tip" class="tt" aria-hidden="true"><span id="tip-text"></span><kbd id="tip-keys" hidden></kbd></div>
+  <script src="layout.js"></script>
+  <script src="tooltip.js"></script>
+  <script src="captions.js"></script>
+  <script src="picker.js"></script>
+  <script src="marks.js"></script>
+  <script src="widget.js"></script>
+</body>
+</html>

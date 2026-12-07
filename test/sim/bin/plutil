@@ -1,0 +1,24 @@
+#!/bin/sh
+# Test harness only: plutil.
+#   -extract <key path> raw -o - <file>   prints a value from a JSON file (the real tool reads JSON and plists alike)
+#   -replace <key> -<type> <value> <file> is a no-op, unless SIM_PLUTIL=json: then the file is kept as JSON
+[ -n "$SIM_LOG" ] && echo "plutil $*" >> "$SIM_LOG"
+if [ "$1" = "-extract" ]; then
+  exec node -e '
+    const [keys, file] = process.argv.slice(1);
+    let v;
+    try { v = JSON.parse(require("fs").readFileSync(file, "utf8")); } catch { process.exit(1); }
+    for (const k of keys.split(".")) { if (v === null || typeof v !== "object" || !(k in v)) process.exit(1); v = v[k]; }
+    if (v !== null && typeof v === "object") process.exit(1);
+    process.stdout.write(String(v) + "\n");' "$2" "$6"
+fi
+if [ "$1" = "-replace" ] && [ "$SIM_PLUTIL" = "json" ]; then
+  exec node -e '
+    const fs = require("fs");
+    const [key, type, value, file] = process.argv.slice(1);
+    let v = {};
+    try { v = JSON.parse(fs.readFileSync(file, "utf8")); } catch { v = {}; }
+    v[key] = type === "-bool" ? /^(yes|true)$/i.test(value) : value;
+    fs.writeFileSync(file, JSON.stringify(v));' "$2" "$3" "$4" "$5"
+fi
+exit 0

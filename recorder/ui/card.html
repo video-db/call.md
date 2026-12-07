@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src data:; font-src 'self'">
+<title>Call.md</title>
+<style>
+  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
+
+  /* The call card as a macOS notification: 344 points wide, the Call.md icon on the left,
+     the title in semibold with the time, one line, one small button, the ✕ at the top left on hover; light or dark
+     with the computer. */
+  :root { color-scheme: light dark; --accent: #ff4f12; --card: rgba(246, 246, 248, 0.97); --ink: #1d1d1f; --ink-2: #3c3c43; --time: #8a8a8e; --btn: rgba(0, 0, 0, 0.07); --btn-hover: rgba(0, 0, 0, 0.12); --x: rgba(246, 246, 248, 0.98); --x-ink: #55555a; --edge: rgba(0, 0, 0, 0.12); --shadow: 0 4px 12px rgba(0, 0, 0, 0.12); }
+  @media (prefers-color-scheme: dark) {
+    :root { --card: rgba(44, 44, 48, 0.97); --ink: #fff; --ink-2: rgba(255, 255, 255, 0.72); --time: rgba(255, 255, 255, 0.5); --btn: rgba(255, 255, 255, 0.14); --btn-hover: rgba(255, 255, 255, 0.22); --x: rgba(64, 64, 68, 0.98); --x-ink: #ddd; --edge: rgba(255, 255, 255, 0.12); --shadow: 0 4px 12px rgba(0, 0, 0, 0.36); }
+  }
+  :root { --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; } /* the font stack, written once */
+  *, *::before, *::after { box-sizing: border-box; } /* the card's padding inside its 344 px, or the window cuts it off */
+  html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; font: 480 13px/1.25 var(--font); cursor: default; }
+  #stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 10px 12px 24px 24px; } /* room for the shadow (it falls downward) and the ✕; cardwin.js PAD */
+  .card { position: relative; display: flex; align-items: center; gap: 10px; width: 344px; padding: 10px 12px 10px 10px; border-radius: 18px; background: var(--card); color: var(--ink); box-shadow: 0 0 0 0.5px var(--edge), var(--shadow); animation: card-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .card.out { animation: card-out 0.18s ease-in both; }
+  @keyframes card-in { from { opacity: 0; transform: translateX(16px); } }
+  @keyframes card-out { to { opacity: 0; transform: translateX(16px); } }
+  .icon { flex: none; width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-weight: 720; }
+  .icon img { width: 32px; height: 32px; border-radius: 6px; display: block; }
+  .icon.stop { background: #2a2a30; } .icon.stop i { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
+  .text { min-width: 0; flex: 1 1 auto; }
+  .t1 { display: flex; align-items: baseline; gap: 8px; font-weight: 720; }
+  .t1 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t1 .when { flex: none; margin-left: auto; font-size: 11px; font-weight: 480; color: var(--time); }
+  .t2 { margin-top: 1px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act { flex: none; border: 0; padding: 4px 11px; border-radius: 10px; background: var(--btn); color: var(--ink); font: 600 12px/1.3 var(--font); cursor: pointer; white-space: nowrap; }
+  .act:hover { background: var(--btn-hover); }
+  /* The ✕, as macOS shows it: on hover, at the top left corner. */
+  .x { position: absolute; left: -7px; top: -7px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--x); color: var(--x-ink); box-shadow: 0 0 0 0.5px var(--edge), 0 1px 3px rgba(0, 0, 0, 0.15); display: grid; place-items: center; opacity: 0; transition: opacity 0.12s ease; cursor: pointer; }
+  .x svg { width: 8px; height: 8px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+  .card:hover .x { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .card, .card.out { animation: none; } .x { transition: none; } }
+</style>
+</head>
+<body>
+  <div id="stack" role="region" aria-label="Call.md"></div>
+  <script src="card.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "window_recording": true,
+  "capture": { "version": "0.3.6", "checksums": { "win32-x64": "eb82764bb6ba403cb5f0a3dbfe58263575f0ef07bd92b19e06d75c25e630a388", "linux-x64": "08ba4f62a2e1c138b7de7cbf5bc563636b71a70052ee741870345ec169e1ceb1" } },
+  "servers": null,
+  "sign_in": "browser",
+  "oauth_client_ids": {
+    "production": "vdba_O3rvEckD50pbuMkfQlcPEd6V0VcsRQEF1kvwGrYYT7Ixf4D2sFtSBavmnj0gx8IB2cTxkyfAwbNCCZILa9yS8avxCAJQk0iezeVjUJtylvTBgoFyLONiuX-boA2URS-b9WppeNzizC-PL73Bw1NVsHBrCNnSUNb8e8r5yccocrwScGRwLhzicr0yNQOC"
+  }
+}

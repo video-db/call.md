@@ -1,0 +1,64 @@
+'use strict';
+
+/**
+ * Out-of-credit handling, matching the VideoDB MCP server: running out of
+ * credit is an account state the user fixes in the console, not a failure.
+ * Every surface (widget, notification, CLI, skills) shows the same "Add
+ * credits" link, says no subscription is needed, and waits for the user.
+ */
+
+const CONSOLE_URL = require('./release').SERVERS.console; // the test console in a team test build
+const BILLING_URL = `${CONSOLE_URL}/?page=billing`;
+const CREDIT_PATTERN = /insufficient (?:credit|balance)|add credits|out of credits|not enough credits/i;
+
+/** The API's own message, unwrapped from the SDK's error shapes. */
+function apiDetail(error) {
+  if (!error) return '';
+  const cause = error.cause;
+  if (typeof cause === 'string' && cause && cause !== 'Unknown cause') return cause;
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (cause && typeof cause.cause === 'string' && cause.cause !== 'Unknown cause') return cause.cause;
+  const body = error.response && error.response.data;
+  if (body && typeof body.message === 'string') return body.message;
+  if (body && typeof body.error === 'string') return body.error;
+  return error instanceof Error ? error.message : String(error);
+}
+
+function httpStatus(error) {
+  return error && error.response && Number(error.response.status);
+}
+
+/** Returns the out-of-credit result, or null if the error is something else. */
+function asInsufficientCredit(error, billingUrl = BILLING_URL) {
+  const detail = apiDetail(error).trim();
+  if (!CREDIT_PATTERN.test(detail) && httpStatus(error) !== 402) return null;
+  return insufficientCredit(detail, billingUrl);
+}
+
+function insufficientCredit(detail, billingUrl = BILLING_URL) {
+  return {
+    status: 'insufficient_credit',
+    message: `${detail || 'VideoDB reported insufficient credit for this account.'} Nothing was charged and the request did not run.`,
+    action_required: 'add_credits',
+    console_url: billingUrl,
+    instructions:
+      'Tell the user there are not enough VideoDB credits to continue. Show console_url as an "Add credits" link and say no subscription is required. Do not mention plans, upgrades or promotions. Wait until they confirm they have added credits before retrying.',
+  };
+}
+
+/** The credit balance from GET /billing/usage. The SDK renames credit_balance to creditBalance; both are read. */
+function balanceOf(usage) {
+  if (!usage || typeof usage !== 'object') return NaN;
+  const raw = usage.credit_balance ?? usage.creditBalance;
+  return raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+}
+
+/** Pre-flight from GET /billing/usage: blocked when the balance is zero or below. */
+function fromUsage(usage, billingUrl = BILLING_URL) {
+  const balance = balanceOf(usage);
+  if (!Number.isFinite(balance)) return null;
+  if (balance > 0) return null;
+  return { ...insufficientCredit('Your VideoDB credit balance is used up.', billingUrl), balance };
+}
+
+module.exports = { CONSOLE_URL, BILLING_URL, apiDetail, httpStatus, asInsufficientCredit, insufficientCredit, balanceOf, fromUsage };

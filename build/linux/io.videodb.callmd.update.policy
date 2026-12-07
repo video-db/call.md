@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- What the system password prompt says when Call.md's updater runs its helper through pkexec (recorder/lib/updates.js). -->
+<policyconfig>
+  <vendor>VideoDB</vendor>
+  <vendor_url>https://videodb.io</vendor_url>
+  <action id="io.videodb.callmd.update">
+    <description>Install a Call.md update</description>
+    <message>Call.md needs your password to install its update.</message>
+    <icon_name>call-md</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/Call.md/resources/install-update</annotate>
+  </action>
+</policyconfig>

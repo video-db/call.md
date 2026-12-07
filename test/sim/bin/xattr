@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test harness only: xattr
+[ -n "$SIM_LOG" ] && echo "xattr $*" >> "$SIM_LOG"
+exit 0

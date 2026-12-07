@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+// Builds Call.md for Linux on Ubuntu x64: a Debian package, call.md-<version>-linux-x64.deb (the artifacts publisher names Linux "linux").
+//
+//   1. The recorder's npm packages (npm ci, without install scripts) and the VideoDB SDK's Linux
+//      capture program, from the address and checksum the SDK and release.json name.
+//   2. The app folder, as inside the Mac app (assemble() in build-standalone.mjs): boot.js, plugin/,
+//      runtime/ and callmd.json.
+//   3. electron-builder packs Electron for Linux, puts the app folder in resources/app and the update
+//      helper in resources/install-update (build/linux; root's once installed), and makes the .deb.
+//
+// Copy the .deb into dist/ on the release Mac: scripts/publish-update.mjs makes its update zip and
+// latest-linux.json there, as for the Windows installer.
+//
+// Build on Ubuntu 22.04 so the package also installs on newer releases.
+//
+// Usage: node scripts/build-linux.mjs [--out <folder>]      (default: dist/)
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { assemble, sha256Of } from './build-standalone.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME } from './lib/common.mjs';
+import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
+
+const require = createRequire(import.meta.url);
+const { linuxPackageName } = require('../recorder/lib/updates.js');
+const SELF = fileURLToPath(import.meta.url);
+const BUILDER_TOOLS = path.join(PLUGIN_ROOT, 'build', 'dmg'); // the electron-builder the disk image uses
+const RECORDER_DIR = path.join(PLUGIN_ROOT, 'recorder');
+const ICON = path.join(PLUGIN_ROOT, 'build', 'icon-512.png');
+const UPDATE_HELPER = path.join(PLUGIN_ROOT, 'build', 'linux', 'install-update');
+// What the system password prompt says for that helper (pkexec reads it from polkit's actions folder).
+const UPDATE_POLICY = path.join(PLUGIN_ROOT, 'build', 'linux', 'io.videodb.callmd.update.policy');
+const ARCH = 'x64';
+export const LINUX_APP_ID = 'io.videodb.callmd';
+
+export const packageName = (version) => linuxPackageName(version, PUBLISH_PROJECT);
+
+function runner(log) {
+  return (cmd, args, { timeoutMs = 10 * 60_000, env = process.env, cwd } = {}) => {
+    log(`$ ${cmd} ${args.join(' ')}`);
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, env, cwd, maxBuffer: 64 * 1024 * 1024 });
+    if (r.error) throw new Error(`${cmd} could not run: ${r.error.code || r.error.message}`);
+    if (r.status !== 0) throw new Error(`${cmd} ${r.signal ? `was stopped by ${r.signal}` : `exited with code ${r.status}`}: ${`${r.stdout || ''}\n${r.stderr || ''}`.trim().slice(-1500)}`);
+    return r.stdout;
+  };
+}
+
+/** Step 1: the recorder's packages and the SDK's Linux capture program in node_modules/videodb/bin. */
+async function linuxRuntime(work, run, log) {
+  const runtime = path.join(work, 'runtime');
+  fs.mkdirSync(runtime, { recursive: true });
+  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), path.join(runtime, file));
+  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'), { recursive: true });
+  run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: runtime, timeoutMs: 30 * 60_000 });
+  const sdkDir = path.join(runtime, 'node_modules', 'videodb');
+  const release = require(path.join(RECORDER_DIR, 'lib', 'release.js'));
+  const Installer = require(path.join(sdkDir, 'lib', 'installer.js'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(sdkDir, 'package.json'), 'utf8'));
+  const config = release.captureConfig(pkg.binaryConfig, { platform: 'linux', arch: ARCH });
+  const installer = new Installer(config);
+  installer.platform = 'linux';
+  installer.arch = ARCH;
+  if (!installer.getExpectedChecksum()) throw new Error('the VideoDB SDK names no Linux capture program');
+  log(`   capture ${release.captureVersion(pkg.binaryConfig, { platform: 'linux', arch: ARCH })} from ${installer.getDownloadUrl()}`);
+  await installer.install();
+  if (!fs.existsSync(installer.getBinaryPath())) throw new Error('the Linux capture program is missing after install');
+  return runtime;
+}
+
+export function packageConfig({ version, electron, appSource }) {
+  return {
+    appId: LINUX_APP_ID,
+    productName: MAC_APP_NAME,
+    copyright: 'VideoDB',
+    electronVersion: electron,
+    asar: false, // the recorder reads its own files and starts the capture program from resources/app
+    npmRebuild: false,
+    directories: { output: 'out', app: 'placeholder' },
+    afterPack: path.join(path.dirname(appSource), 'after-pack.cjs'),
+    extraResources: [{ from: UPDATE_HELPER, to: 'install-update' }],
+    linux: {
+      target: [{ target: 'deb', arch: [ARCH] }],
+      icon: ICON,
+      executableName: 'call-md',
+      category: 'AudioVideo',
+      maintainer: 'VideoDB <support@videodb.io>',
+      synopsis: 'Record and take notes on your meetings',
+      artifactName: packageName(version),
+    },
+    deb: { fpm: [`${UPDATE_POLICY}=/usr/share/polkit-1/actions/io.videodb.callmd.update.policy`], depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libpipewire-0.3-0', 'libpulse0'] },
+  };
+}
+
+async function main(args) {
+  const flag = (name) => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const say = (line) => process.stdout.write(`${line}\n`);
+  if (process.platform !== 'linux' || process.arch !== ARCH) {
+    process.stderr.write(`The Linux package is built on Ubuntu x64 (this is ${process.platform}-${process.arch}).\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const out = path.resolve(flag('--out') || 'dist');
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-linux-')));
+  const run = runner(say);
+  try {
+    const lock = JSON.parse(fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'), 'utf8'));
+    const electron = lock.packages['node_modules/electron'].version;
+    say(`Building Call.md ${PLUGIN_VERSION} for linux-${ARCH} (Electron ${electron}) in ${work}`);
+    say('1. The recorder\'s packages and the capture program, for Linux');
+    const runtime = await linuxRuntime(work, run, say);
+    say('2. The app folder');
+    const appDir = path.join(work, 'app');
+    const { config } = assemble({ appDir, runtime });
+    say(`   electron ${config.electron || electron}, videodb ${config.videodb}`);
+    say('3. Electron for Linux and the package');
+    const project = path.join(work, 'package');
+    fs.mkdirSync(path.join(project, 'placeholder'), { recursive: true });
+    const meta = { name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: { name: 'VideoDB', email: 'support@videodb.io' }, homepage: 'https://videodb.io' };
+    fs.writeFileSync(path.join(project, 'placeholder', 'package.json'), `${JSON.stringify({ ...meta, main: 'boot.js' }, null, 2)}\n`);
+    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(meta, null, 2)}\n`);
+    fs.writeFileSync(
+      path.join(project, 'after-pack.cjs'),
+      `const fs = require('fs');\nconst path = require('path');\nexports.default = async (context) => {\n  const dest = path.join(context.appOutDir, 'resources', 'app');\n  fs.rmSync(dest, { recursive: true, force: true });\n  fs.cpSync(${JSON.stringify(appDir)}, dest, { recursive: true });\n  fs.chmodSync(path.join(context.appOutDir, 'resources', 'install-update'), 0o755);\n};\n`,
+    );
+    const configFile = path.join(project, 'builder.json');
+    fs.writeFileSync(configFile, `${JSON.stringify(packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile }), null, 2)}\n`);
+    const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
+    if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
+    run(process.execPath, [builder, '--linux', 'deb', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
+    const built = path.join(project, 'out', packageName(PLUGIN_VERSION));
+    if (!fs.existsSync(built)) throw new Error(`electron-builder made no ${packageName(PLUGIN_VERSION)}`);
+    const unpacked = path.join(project, 'out', 'linux-unpacked');
+    for (const part of ['call-md', 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/package.json', 'resources/install-update']) {
+      if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Linux app has no ${part}`);
+    }
+    fs.mkdirSync(out, { recursive: true });
+    const deb = path.join(out, packageName(PLUGIN_VERSION));
+    fs.rmSync(deb, { force: true });
+    fs.copyFileSync(built, deb);
+    say(`\nBuilt ${deb}`);
+    say(`  size    ${(fs.statSync(deb).size / (1024 * 1024)).toFixed(1)} MB`);
+    say(`  sha256  ${sha256Of(deb)}`);
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    process.stderr.write(`\nThe build failed: ${error.message}\nThe work folder is kept: ${work}\n`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === SELF) main(process.argv.slice(2));

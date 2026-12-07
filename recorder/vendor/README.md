@@ -1,0 +1,11 @@
+# Vendored packages
+
+`videodb-0.4.3-ee4a335.tgz` is the build of the VideoDB Node SDK (`videodb` 0.4.3) that this version of Call.md is tested with: `npm pack` of the SDK's `release-0.4.3` branch at commit `ee4a335`, built with `VIDEODB_SKIP_CAPTURE_INSTALL=1` so no capture program is packed. It is vendored here until that version is on npm, and `recorder/package.json` installs it from this folder. Its licence, Apache-2.0, is inside the archive (`package/LICENSE`).
+
+- SHA-256 of the tarball: `90de40d805a41e4402a845a8ad84c0b3c11442e5bb453eda6277d5ce1038f629`
+- Capture 0.3.6 on every platform (macOS arm64 and x64, Windows x64, Linux x64). Call.md also pins Windows x64 and Linux x64 to 0.3.6 in `recorder/lib/release.json` (`capture`, with its SHA-256), the same builds.
+- New since the 27 Nov build: received WebSocket messages no longer add a close listener each (a `MaxListenersExceededWarning` and a slow leak over a long call); sturdier capture downloads at install; raised dependency floors, and `uuid` is no longer a dependency; keyterms and direct alerts on RTStreams. Needs Node.js 22.12 or newer. Downloaded at install from `artifacts.videodb.io/capture/v<version>/` and checked against the SDK's pinned SHA-256s.
+- New in 0.3.6 (macOS, and Windows through Call.md's pin): an instant start. The start and `recording-started` with `live: "connecting"` mean the file on this computer records; `recording-live` says when the live streams are there, and the `LIVE_UNAVAILABLE` notice that they will not come (the recording is still delivered). `getCapabilities()` says `instantStart`. Also `startSession()` returns the `recordingId`, pause and resume by channel ID, and `live: false` on deferred `startRecording()`.
+- From 0.3.5: typed `meeting-detected` and `meeting-ended` events; Linux x64; Windows fixes.
+
+Replace it with the npm release once that version of the SDK is published.

@@ -937,7 +937,7 @@ try {
     await s2.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
     assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
-    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['YOUR AI APP', 'MEETING INTEGRATION']);
+    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['DEFAULT AI APP', 'MEETING INTEGRATION']);
     assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
     await shot('settings-open-calls-meetings');

@@ -51,7 +51,7 @@ Call.md signs in to your VideoDB account, because that is where your recordings 
 2. Sign in or sign up there with Google, GitHub or email, and approve Call.md.
 3. Call.md carries on by itself. The card goes on to Permissions, then Ready. On Permissions, Allow asks macOS for the microphone, then for Screen & System Audio Recording; turn Call.md on in System Settings, then click **Reopen Call.md**, because macOS applies that permission only after the app reopens.
 
-That is all. Call.md keeps the sign-in encrypted on your computer. It lasts 30 days; when it ends, the controls ask you to sign in to VideoDB again. A new VideoDB account comes with free credits; when they run out, Call.md shows an "Add credits" link to VideoDB billing. No subscription is needed.
+That is all. Call.md keeps the sign-in encrypted on your computer. Call.md renews it automatically. If the saved sign-in expires or VideoDB returns an incomplete renewal, the controls ask you to sign in again. A new VideoDB account comes with free credits; when they run out, Call.md shows an "Add credits" link to VideoDB billing. No subscription is needed.
 
 If you close the browser page before you finish, click **Sign in with VideoDB** again in Call.md and it opens the browser again. Claude never asks for your key in the chat.
 

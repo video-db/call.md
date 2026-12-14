@@ -31,7 +31,7 @@ const { VIDEODB: T } = require('./theme');
 
 // The servers of this build (lib/release.js): the real ones, or VideoDB's test servers in a team test build.
 // "Sign in with VideoDB" is the VideoDB console's own OAuth 2.1 with PKCE (not the MCP connector's):
-// scope videodb, an access token the VideoDB API takes as x-access-token, 30 days, no refresh token.
+// scope videodb, an access token for x-access-token and a rotating refresh token.
 const DEFAULTS = Object.freeze({
   issuer: new URL(SERVERS.console).origin,
   resource: null, // the console's flow names no resource
@@ -70,6 +70,19 @@ function pkcePair() {
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   return { verifier, challenge };
+}
+
+// A successful refresh consumes the old pair. A partial reply must never
+// leave the previous refresh token available for a second attempt.
+function rotatedPair(saved, tokens) {
+  const { access_token, refresh_token, expires_in } = tokens || {};
+  const fresh = (value, previous) => typeof value === 'string' && value.length > 0 && value.trim() === value && value !== previous;
+  const expires_at = Number.isSafeInteger(expires_in) && expires_in > 0 ? Date.now() + expires_in * 1000 : null;
+  if (!fresh(access_token, saved.access_token) || !fresh(refresh_token, saved.refresh_token)
+      || !Number.isSafeInteger(expires_at)) {
+    throw signInError('refused', MESSAGES.unfinished, { oauthError: 'invalid_token_response' });
+  }
+  return { access_token, refresh_token, expires_at };
 }
 
 function authConfig(settings = {}, env = process.env) {
@@ -642,12 +655,14 @@ class Auth {
       });
       const next = {
         ...saved,
-        access_token: tokens.access_token || saved.access_token,
-        refresh_token: tokens.refresh_token || saved.refresh_token,
-        api_key: tokens.videodb_api_key || saved.api_key,
-        expires_at: tokens.expires_in ? Date.now() + Number(tokens.expires_in) * 1000 : null,
+        ...rotatedPair(saved, tokens),
       };
-      this.d.save(next);
+      try {
+        this.d.save(next);
+      } catch {
+        // The old token is spent even if encrypted storage is unavailable.
+        throw signInError('refused', MESSAGES.unfinished, { oauthError: 'storage_failed' });
+      }
       return next.api_key || next.access_token;
     } catch (error) {
       const refused = error && ((error.code === 'refused' && !error.transient) || error.code === 'invalid_client');

@@ -2472,7 +2472,7 @@ function setupPill() {
       sub: waiting
         ? 'Call.md carries on by itself once you approve it there.'
         : expired
-          ? 'Your VideoDB sign-in lasts 30 days, and it has ended.'
+          ? 'Your VideoDB sign-in has expired.'
           : SERVERS.name !== 'production'
             ? `Sign in with your account on ${host}.`
             : 'Your recordings and transcripts are kept there.',

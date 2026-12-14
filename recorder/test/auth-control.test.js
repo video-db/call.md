@@ -470,7 +470,7 @@ test('a refresh that works stores the new token; two callers share one refresh',
     token: (form) => {
       refreshes += 1;
       assert.equal(form.grant_type, 'refresh_token');
-      return [200, { access_token: 'fresh-token', expires_in: 3600 }];
+      return [200, { access_token: 'fresh-token', refresh_token: 'r2', expires_in: 3600 }];
     },
   });
   const saved = { value: { access_token: 'old-token', refresh_token: 'r1', client_id: 'c1', expires_at: Date.now() - 1000 } };
@@ -480,7 +480,36 @@ test('a refresh that works stores the new token; two callers share one refresh',
   assert.equal(b, 'fresh-token');
   assert.equal(refreshes, 1);
   assert.ok(saved.value.expires_at > Date.now());
+  assert.equal(saved.value.refresh_token, 'r2');
   server.close();
+});
+
+test('a partial or unrotated success clears the spent pair and asks for a new sign-in', async (t) => {
+  const good = { access_token: 'new', refresh_token: 'r2', expires_in: 3600 };
+  for (const patch of [
+    { access_token: null }, { access_token: 'old' }, { refresh_token: undefined },
+    { refresh_token: '  ' }, { refresh_token: 'r1' }, { expires_in: undefined },
+    { expires_in: 0 }, { expires_in: -1 }, { expires_in: '3600' },
+  ]) {
+    const { base, server, seen } = await fakeOAuth({ token: () => [200, { ...good, ...patch }] });
+    t.after(() => server.close());
+    const saved = { value: { access_token: 'old', refresh_token: 'r1', client_id: 'c1', expires_at: Date.now() + 30_000 } };
+    const { auth } = makeAuth(base, { saved });
+    assert.equal(await auth.credential(), null);
+    assert.equal(saved.value, null);
+    assert.equal(await auth.credential(), null);
+    assert.equal(seen.tokenForms.length, 1);
+  }
+});
+
+test('a failed save after rotation never falls back to the spent pair', async (t) => {
+  const { base, server } = await fakeOAuth({ token: () => [200, { access_token: 'new', refresh_token: 'r2', expires_in: 3600 }] });
+  t.after(() => server.close());
+  const saved = { value: { access_token: 'old', refresh_token: 'r1', client_id: 'c1', expires_at: Date.now() + 30_000 } };
+  const { auth } = makeAuth(base, { saved });
+  auth.d.save = () => { throw new Error('storage unavailable'); };
+  assert.equal(await auth.credential(), null);
+  assert.equal(saved.value, null);
 });
 
 test('when VideoDB refuses a token that has not expired here, a refresh can be asked for', async () => {
@@ -488,7 +517,7 @@ test('when VideoDB refuses a token that has not expired here, a refresh can be a
   const { server, base } = await fakeOAuth({
     token: () => {
       refreshes += 1;
-      return [200, { access_token: 'fresh-token', expires_in: 3600 }];
+      return [200, { access_token: 'fresh-token', refresh_token: 'r2', expires_in: 3600 }];
     },
   });
   const saved = { value: { access_token: 'revoked-token', refresh_token: 'r1', client_id: 'c1', expires_at: Date.now() + 30 * 60_000 } };

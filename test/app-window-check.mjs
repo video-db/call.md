@@ -334,7 +334,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       await p.evaluate(() => window.showTab('assistants'));
       const tab = p.locator('#tab-assistants');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
-      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude');
+      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude Default'); // the default's name with its Default tag
       assert.equal(await tab.locator('#open-during-name').innerText(), state === 'normal' ? 'Open Claude' : 'Open');
       assert.equal(await tab.locator('#open-during').isDisabled(), state !== 'normal');
       for (const id of ['meetings-sync', 'answer-here']) {

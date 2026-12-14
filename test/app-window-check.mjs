@@ -1,0 +1,1007 @@
+#!/usr/bin/env node
+// Native app-window walkthrough with synthetic calls; no account, recordings or VideoDB requests.
+// ELECTRON=/path/to/electron node test/app-window-check.mjs
+// Optional CALL_MD_SCREENSHOTS saves dark/light captures to a local evidence directory.
+import '../recorder/test/temp.cjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const { summaryBodyHash } = require('../recorder/lib/summary-ai');
+const { SUMMARY_PLACEHOLDER } = require('../recorder/lib/export-md');
+process.env.CALL_MD_ANALYTICS = '0';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (!process.env.ELECTRON) throw new Error('Set ELECTRON to the Electron binary.');
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-window-'));
+const meetings = path.join(data, 'Calls'); fs.mkdirSync(meetings);
+const id = '2026-12-09-0900-design-review';
+const dir = path.join(meetings, id); fs.mkdirSync(dir);
+const started = Date.parse('2026-12-09T09:00:00Z');
+const markdown = '# Design review\n\n## Overview\nWe agreed to ship the small version.\n';
+const info = { meeting_id: id, title: 'Design review', status: 'ended', started_at: new Date(started).toISOString(), ended_at: new Date(started + 60000).toISOString(), duration_sec: 60, collection_id: 'c123', capture_session_id: 'session123', export: { status: 'pending', stage: 'delivering', since: Date.now(), delivery: { state: 'sending', percent: 42 } } };
+const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
+write(path.join(dir, 'info.json'), info);
+fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
+const said = { at: 0.5, quote: 'Let’s ship the small version.' };
+const summaryJson = { status: 'ready', at: Date.now(), markdown_hash: summaryBodyHash(markdown), summary: { overview: [{ text: 'We agreed to ship the small version.', ...said }], decisions: [{ text: 'Ship the small version first', ...said }],
+  actionItems: [{ text: 'Send the deck to finance (Owner: Taylor)', ...said }, { text: 'Book the review room', ...said }], keyPoints: Array.from({ length: 12 }, (_, i) => ({ text: `Key point ${i + 1} about the pilot and its budget, written long enough to wrap`, ...said })) } };
+write(path.join(dir, 'summary.json'), summaryJson);
+fs.writeFileSync(path.join(dir, 'events.jsonl'), [
+  { t: 'started', ts: started },
+  { t: 'transcript', ts: started + 500, src: 'me', start: started + 500, end: started + 2000, text: 'Let’s ship the small version.' },
+  { t: 'transcript', ts: started + 2000, src: 'them', start: started + 2000, end: started + 4000, who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+  { t: 'speaker', who: 'speaker_a', name: 'Taylor', by: 'you' },
+  { t: 'pin', ts: started + 4500, at_sec: 1.5, src: 'them', who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+  { t: 'ended', ts: started + 60000 },
+].map(JSON.stringify).join('\n'));
+// A stand-in VideoDB on this computer, for the sidebar foot's credit balance once the check signs in with a key near its end.
+const KEY = 'window-check-key-0123456789';
+let usage = { credit_balance: 12.4 }, usageReads = 0;
+const api = http.createServer((req, res) => {
+  const ok = req.headers['x-access-token'] === KEY;
+  const body = !ok ? null : req.url.startsWith('/user') ? { user_id: 'qa-user', email: 'qa@example.com', name: 'QA' } : req.url.startsWith('/billing/usage') ? (usageReads++, usage) : null;
+  res.writeHead(body ? 200 : ok ? 404 : 401, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body ? { success: true, data: body } : { success: false, message: 'not here' }));
+});
+await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
+// Claude saved as added by 2.0.9: it is set up (Call.md can't see inside the assistant), never Connected.
+// Tips off until their own check at the end: a tip in the sidebar would come and go between the other checks.
+write(path.join(data, 'settings.json'), { auth: { api_base: `http://127.0.0.1:${api.address().port}` }, appearance: 'dark', signin_prompted: true, summary: false, review: false, widget: { visible: true }, assistants: { claude: 'added', offered: true }, show_tips: false });
+write(path.join(data, 'quit.json'), { at: new Date().toISOString() });
+// Claude Code and Codex are on this computer (a home of their own, never the real one).
+const agentsHome = path.join(data, 'home');
+fs.mkdirSync(path.join(agentsHome, '.claude'), { recursive: true });
+// Claude Code ships on, and this Mac's own Claude Code would answer for its signed-in account (`claude mcp list`):
+// this walkthrough checks the windows with its fixtures, so its Claude Code uses stay off here. Their on state is
+// checked against fakes in recorder/test (features, claude-direct, meetings-job) and test/assistants-check.mjs.
+const CLAUDE_OFF = { CALL_MD_CLAUDE_MEETINGS: '0', CALL_MD_CLAUDE_MCP_CHECK: '0', CALL_MD_CLAUDE_ANSWERS: '0', CALL_MD_CLAUDE_SUMMARY: '0' };
+fs.mkdirSync(path.join(agentsHome, '.codex'), { recursive: true });
+// Codex's config, in that home, lists VideoDB's MCP server: ChatGPT's row says "Set up in Codex" (lib/codex-config.js).
+fs.writeFileSync(path.join(agentsHome, '.codex', 'config.toml'), '[mcp_servers.videodb]\nurl = "https://mcp.videodb.io/mcp"\n');
+const codexConfigBefore = fs.readFileSync(path.join(agentsHome, '.codex', 'config.toml'), 'utf8');
+// Connected, while this file holds VideoDB's stand-in answer (development only; VideoDB has no such route yet).
+const clientsFile = path.join(data, 'qa-connected-clients.json');
+const port = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+const child = spawn(process.env.ELECTRON, [`--remote-debugging-port=${port}`, path.join(ROOT, 'recorder'), `--data-dir=${data}`, `--runtime=${path.join(ROOT, 'recorder')}`, '--memory-credentials'], {
+  env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME')), CALL_MD_DEV: '1', CALL_MD_QA_NO_BROWSER: '1', ...CLAUDE_OFF, CALL_MD_MEETINGS_DIR: meetings, CALL_MD_APPS_DIR: path.join(data, 'Applications'), CALL_MD_AGENTS_HOME: agentsHome, CODEX_HOME: path.join(agentsHome, '.codex'), CALL_MD_QA_CONNECTED_CLIENTS: clientsFile, CALL_MD_ASSISTANT_APPS: 'chatgpt' }, stdio: 'ignore',
+});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let browser;
+let page;
+const shots = process.env.CALL_MD_SCREENSHOTS;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+// A capture of the window's pages: Settings is a page of its own over the main area, so it is drawn in where it shows.
+async function shot(name) {
+  if (!shots) return;
+  await sleep(700); // page, tab and arrival motion settles
+  const settings = page.context().pages().find(p => !p.isClosed() && p.url().endsWith('/settings.html'));
+  const file = path.join(shots, `${name}.png`);
+  if (!settings || !(await page.locator('.settings-content').count())) { await page.screenshot({ path: file }); return; }
+  await sleep(500); // the tab's page fades in
+  const image = (await settings.screenshot()).toString('base64');
+  await page.evaluate(src => new Promise(done => {
+    const img = document.createElement('img'), r = document.getElementById('content').getBoundingClientRect();
+    img.id = 'shot-overlay'; Object.assign(img.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, zIndex: 99 });
+    img.onload = done; img.src = `data:image/png;base64,${src}`; document.body.append(img);
+  }), image);
+  await page.screenshot({ path: file });
+  await page.evaluate(() => document.getElementById('shot-overlay').remove());
+}
+/**
+ * Answer in Call.md (preview) on a call's page, and Who spoke with eight speakers and with two. Whether Answer in
+ * Call.md is on comes from main in the window's state (answerHere), so the page runs in a window of its own with a
+ * stand-in bridge that gives the call and the state wanted. The answer's states are set directly, as ui/ask-here.js
+ * sets them.
+ */
+async function answerHereCheck(model, state) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-ask-here-'));
+  fs.writeFileSync(path.join(dir, 'preload.cjs'), `// A stand-in for ui/preload.js: the page's questions are answered from window.qa, which the check sets.
+const qa = window.qa = { state: null, model: null, asked: [], handlers: [] };
+qa.emit = (message) => qa.handlers.forEach((handler) => handler(message));
+window.callmd = {
+  send(channel, message) { qa.asked.push(message); },
+  on(channel, handler) { if (channel === 'app') qa.handlers.push(handler); },
+  invoke(channel, message) {
+    qa.asked.push(message);
+    // Answers in Call.md: main's answer to a question (qa.askReply: a consent to ask first, or a token), and the
+    // consent given, after which the question goes through.
+    if (message.type === 'ask-here') return Promise.resolve(qa.askReply || { ok: true, token: 't1' });
+    if (message.type === 'answer-here-consent') { qa.askReply = { ok: true, token: 't2' }; return Promise.resolve({ ok: true }); }
+    return Promise.resolve(message.type === 'state' ? qa.state : message.type === 'call' ? qa.model : { ok: true });
+  },
+};`);
+  fs.writeFileSync(path.join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron');
+app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPreferences: { preload: ${JSON.stringify(path.join(dir, 'preload.cjs'))}, contextIsolation: false, sandbox: false } })
+  .loadFile(${JSON.stringify(path.join(ROOT, 'recorder', 'ui', 'app.html'))}));`);
+  const harnessPort = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const harness = spawn(process.env.ELECTRON, [`--remote-debugging-port=${harnessPort}`, path.join(dir, 'main.cjs')], { stdio: 'ignore' });
+  let cdp;
+  try {
+    for (let i = 0; i < 60; i++) { try { cdp = await chromium.connectOverCDP(`http://127.0.0.1:${harnessPort}`); break; } catch { await sleep(250); } }
+    assert.ok(cdp, 'the stand-in window starts');
+    let p;
+    for (let i = 0; i < 40 && !(p = cdp.contexts()[0]?.pages().find(x => x.url().endsWith('/app.html'))); i++) await sleep(100);
+    assert.ok(p);
+    const pageErrors = []; p.on('pageerror', error => pageErrors.push(String(error)));
+    await p.waitForFunction(() => window.qa && window.qa.handlers.length);
+    const on = { on: true, ready: true, reason: null };
+    const give = (patch) => p.evaluate(([state, patch]) => { window.qa.state = { ...state, ...patch }; window.qa.emit({ type: 'state', state: window.qa.state }); }, [state, patch]);
+    await p.evaluate(([model, id]) => { window.qa.model = { ...model, embed: null }; window.qa.emit({ type: 'open', id }); }, [model, id]);
+    await give({});
+    await p.locator('#ask-box .askbox').waitFor();
+    const rail = p.locator('#call-rail');
+    const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
+    const look = () => p.evaluate(() => {
+      const $ = (id) => document.getElementById(id), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
+      return { today: seen($('ask-input')), toggle: seen($('ask-here-toggle')) ? $('ask-here-toggle').textContent : null, here: seen($('ask-here')), disabled: $('ask-here').disabled, placeholder: $('ask-here').placeholder,
+        suggestions: [...document.querySelectorAll('#ask-box .sugg button')].map((b) => b.disabled), foot: document.querySelector('#ask-box .askfoot').innerText };
+    });
+    const FOOT = 'Opens a new chat in Claude · change in Settings › Assistants';
+    // Off: Ask as today, with no way to answer here.
+    assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    // On: Ask stays Claude; "Or answer here with Codex" under the suggestions opens a field of its own.
+    await give({ answerHere: on });
+    const ids = await p.evaluate(() => ['ask-here-toggle', 'ask-here-form', 'ask-here', 'ask-here-stop', 'ask-here-consent', 'ask-here-consent-ok', 'ask-here-consent-cancel', 'ask-here-answer', 'ask-here-q', 'ask-here-body', 'ask-here-meta', 'ask-here-fix', 'ask-here-copy', 'ask-here-open'].filter((id) => !document.querySelector(`#ask-box #${id}`)));
+    assert.deepEqual(ids, [], 'every id ui/ask-here.js uses is in the Ask box');
+    assert.equal(await p.locator('#ask-here-consent-text').count(), 1, 'one consent block, worded by main for the engine asking');
+    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    await p.locator('#ask-here-toggle').click();
+    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.equal(await p.locator('#ask-here-answer').isHidden(), true, 'no answer until a question');
+    assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true, 'Ask needs a question');
+    // First use, every Claude flag off: main asks for Codex's consent first. Not now sends nothing; Answer with Codex
+    // agrees once, and the question goes through.
+    const asks = () => p.evaluate(() => window.qa.asked.filter((m) => m.type === 'ask-here' || m.type === 'answer-here-consent').map((m) => m.type));
+    const CONSENT = 'Codex works in this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can’t change anything.';
+    await p.evaluate((text) => { window.qa.askReply = { ok: false, needsConsent: true, agent: 'codex', text }; }, CONSENT);
+    await p.locator('#ask-here').fill('Who owns the deck?');
+    await p.locator('#ask-here').press('Enter');
+    await p.locator('#ask-here-consent').waitFor();
+    assert.equal(await p.locator('#ask-here-consent-text').innerText(), CONSENT);
+    assert.equal(await p.locator('#ask-here-consent-ok').innerText(), 'Answer with Codex');
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-consent-${scheme}`); }
+    await p.locator('#ask-here-consent-cancel').click();
+    await p.locator('#ask-here-consent').waitFor({ state: 'hidden' });
+    assert.deepEqual(await asks(), ['ask-here'], 'Not now runs nothing');
+    await p.locator('#ask-here').fill('Who owns the deck?');
+    await p.locator('#ask-here').press('Enter');
+    await p.locator('#ask-here-consent').waitFor();
+    await p.locator('#ask-here-consent-ok').click();
+    await p.locator('#ask-here-consent').waitFor({ state: 'hidden' });
+    assert.deepEqual(await asks(), ['ask-here', 'ask-here', 'answer-here-consent', 'ask-here'], 'Answer with Codex agrees once, then the question goes through');
+    assert.ok(p.url().endsWith('/app.html'), 'the form never leaves the page');
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-on-${scheme}`); }
+    // The answer's states, as ui/ask-here.js sets them: its look comes from the class alone.
+    const ANSWER = 'You agreed to ship the small version first.\n\n• Taylor sends the deck to finance (0:01).\n• The pilot\'s budget is still open.';
+    const answer = (cls, { body = ANSWER, meta = '', stop = false } = {}) => p.evaluate(([cls, body, meta, stop]) => {
+      const $ = (id) => document.getElementById(id), card = $('ask-here-answer'), seen = (n) => n.getClientRects().length > 0;
+      card.hidden = false; card.className = `answer ${cls}`; $('ask-here-q').textContent = 'What did we decide, and who owns it?'; $('ask-here-body').textContent = body; $('ask-here-meta').textContent = meta; $('ask-here-stop').hidden = !stop;
+      const color = (v) => { const i = document.createElement('i'); i.style.color = `var(${v})`; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      const caret = getComputedStyle($('ask-here-body'), '::after'), dot = document.querySelector('.answer-dots i');
+      return { dots: seen(dot) && getComputedStyle(dot).animationName, caret: caret.content !== 'none' && caret.animationName, body: seen($('ask-here-body')), line: seen($('ask-here-meta')),
+        copy: seen($('ask-here-copy')), open: seen($('ask-here-open')) && $('ask-here-open').textContent, stop: seen($('ask-here-stop')), go: seen(document.querySelector('#ask-here-form .go')),
+        foot: seen(document.querySelector('#ask-box .askfoot')),
+        tone: { [color('--faint')]: 'faint', [color('--muted')]: 'muted', [color('--win-bad')]: 'bad' }[getComputedStyle($('ask-here-meta')).color] };
+    }, [cls, body, meta, stop]);
+    // Who answered, and where it went, is said once, on the answer's line; Ask's footer stays about Ask.
+    const looks = {
+      thinking: [{ body: '', stop: true }, { dots: 'thinking', caret: false, body: false, line: false, copy: false, open: false, stop: true, go: false, foot: true, tone: 'faint' }],
+      streaming: [{ body: ANSWER.slice(0, 60), stop: true }, { dots: false, caret: 'caret', body: true, line: false, copy: false, open: false, stop: true, go: false, foot: true, tone: 'faint' }],
+      done: [{ meta: 'Answered by Codex · sent to OpenAI under your account' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'faint' }],
+      stopped: [{ body: ANSWER.slice(0, 60), meta: 'Stopped' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'muted' }],
+      failed: [{ body: '', meta: 'Sign in to Codex, then ask again.' }, { dots: false, caret: false, body: false, line: true, copy: false, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'bad' }],
+    };
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      for (const [cls, [given, expected]] of Object.entries(looks)) {
+        assert.deepEqual(await answer(cls, given), expected, `${cls} (${scheme})`);
+        await railShot(`ask-here-${cls}-${scheme}`);
+      }
+    }
+    assert.equal((await answer('stopped', { body: '', meta: 'Stopped' })).copy, false, 'nothing to copy when stopped before any words');
+    // Reduce Motion: the dots and the caret stay still.
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal((await answer('thinking', { body: '', stop: true })).dots, 'none');
+    assert.equal((await answer('streaming', { body: ANSWER.slice(0, 60), stop: true })).caret, 'none');
+    await p.emulateMedia({ reducedMotion: null });
+    // Open in Claude: today's Ask, with the question asked here.
+    await answer('done', { meta: 'Answered by Codex · sent to OpenAI under your account' });
+    await p.locator('#ask-here-open').click();
+    assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'ask' && m.assistant === 'claude' && m.id === id && m.question === 'What did we decide, and who owns it?'), id), 'Open in Claude asks there');
+    // A recording runs: the box waits for the call to end.
+    await give({ answerHere: on, recording: { active: true, status: 'recording', elapsedSec: 754 } });
+    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: true, placeholder: 'Available after the call', suggestions: [false, false, false], foot: FOOT });
+    assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true);
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-recording-${scheme}`); }
+    // Off again: Ask as today, and no field or answer left on the page.
+    await give({});
+    assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.equal(await p.locator('#ask-here-answer').isHidden(), true);
+    // Who spoke with eight speakers: compact (one bar, the top three and "+5 more"); a click opens every row by share,
+    // another closes it; opening the call again starts compact. Two speakers: the compact form only, nothing to open.
+    const openWith = async (m, line) => {
+      await p.evaluate(([m, id]) => { window.qa.model = { ...m, embed: null }; window.qa.emit({ type: 'open', id }); }, [m, id]);
+      await p.waitForFunction((line) => document.querySelector('#rail-rest .talk-line')?.textContent === line, line);
+    };
+    const talk = () => p.evaluate(() => {
+      const head = document.querySelector('#rail-rest .talk-sum'), list = document.getElementById('talk-list'), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
+      return { button: head.tagName === 'BUTTON', expanded: head.getAttribute('aria-expanded'), chevron: seen(head.querySelector('.talk-chev')), segments: head.querySelectorAll('.talk-seg').length,
+        you: Boolean(head.querySelector('.talk-seg.me')),
+        list: seen(list), rows: list ? [...list.querySelectorAll('.talk-row .name')].map((n) => n.textContent) : [], height: Math.round(head.getBoundingClientRect().height) };
+    });
+    const speakers = [['Speaker A', 4], ['Speaker B', 4], ['Sarah', 36], ['Speaker D', 13], ['Bobby', 26], ['F', 4], ['Arjun', 5]];
+    const many = { ...model, talkShareKnown: true, metrics: { heardSec: { me: 8, them: 92 }, talkRatio: { me: 0.08, them: 0.92 } }, people: speakers.map(([label, sec]) => ({ label, sec })) };
+    const BY_SHARE = ['Sarah', 'Bobby', 'Speaker D', 'You', 'Arjun', 'Speaker A', 'Speaker B', 'F'];
+    await openWith(many, 'Sarah 36% · Bobby 26% · Speaker D 13% · +5 more');
+    const compact = await talk();
+    assert.deepEqual({ ...compact, height: undefined }, { button: true, expanded: 'false', chevron: true, segments: 8, you: true, list: false, rows: BY_SHARE, height: undefined }, 'Who spoke opens compact');
+    assert.ok(compact.height <= 48, `the compact form is short: ${compact.height}px`);
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-compact-${scheme}`); }
+    await p.locator('#rail-rest .talk-sum').click();
+    assert.deepEqual(await talk().then(({ expanded, list }) => ({ expanded, list })), { expanded: 'true', list: true }, 'a click opens the rows, by share');
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-open-${scheme}`); }
+    await p.locator('#rail-rest .talk-sum').click();
+    assert.deepEqual(await talk().then(({ expanded, list }) => ({ expanded, list })), { expanded: 'false', list: false }, 'another click closes them');
+    await p.locator('#rail-rest .talk-sum').click();
+    await openWith({ ...many, title: 'Design review again' }, 'Sarah 36% · Bobby 26% · Speaker D 13% · +5 more');
+    assert.equal((await talk()).expanded, 'false', 'opening the call again starts compact');
+    const two = { ...model, talkShareKnown: true, metrics: { heardSec: { me: 58, them: 42 }, talkRatio: { me: 0.58, them: 0.42 } }, people: [{ label: 'Taylor', sec: 42 }] };
+    await openWith(two, 'You 58% · Taylor 42%');
+    assert.deepEqual(await talk().then(({ button, chevron, segments, list }) => ({ button, chevron, segments, list })), { button: false, chevron: false, segments: 2, list: false }, 'two speakers: compact only');
+    for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-two-${scheme}`); }
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    if (cdp) await cdp.close().catch(() => {});
+    harness.kill('SIGTERM');
+    await Promise.race([new Promise(resolve => harness.exitCode !== null || harness.signalCode !== null ? resolve() : harness.once('exit', resolve)), sleep(5000)]);
+    if (harness.exitCode === null && harness.signalCode === null) harness.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+/**
+ * Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and signed out: the
+ * real pages in a window of their own, whose stand-in bridge answers with what main sent this check, the platform, the
+ * apps found and the account changed. Detection differs on each system; what the pages draw from it must not break.
+ */
+async function platformCheck(settingsData, appState) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-platforms-'));
+  const dataFile = path.join(dir, 'data.json');
+  fs.writeFileSync(path.join(dir, 'preload.cjs'), `// A stand-in for ui/preload.js: every answer comes from data.json, which the check writes.
+const fs = require('fs');
+const read = () => JSON.parse(fs.readFileSync(${JSON.stringify(dataFile)}, 'utf8'));
+window.callmd = {
+  send() {},
+  on() {},
+  invoke(channel, message) {
+    const d = read();
+    if (channel === 'settings') return Promise.resolve(['load', 'ask-recheck', 'engines-check', 'ask-set'].includes(message.type) ? d.settings : { ok: true });
+    if (channel === 'app') return Promise.resolve(message.type === 'state' ? d.app : { ok: true });
+    return Promise.resolve({ ok: true });
+  },
+};`);
+  fs.writeFileSync(path.join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron');
+app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPreferences: { preload: ${JSON.stringify(path.join(dir, 'preload.cjs'))}, contextIsolation: false, sandbox: false } }).loadURL('about:blank'));`);
+  const harnessPort = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const harness = spawn(process.env.ELECTRON, [`--remote-debugging-port=${harnessPort}`, path.join(dir, 'main.cjs')], { stdio: 'ignore' });
+  let cdp;
+  try {
+    for (let i = 0; i < 60; i++) { try { cdp = await chromium.connectOverCDP(`http://127.0.0.1:${harnessPort}`); break; } catch { await sleep(250); } }
+    assert.ok(cdp, 'the stand-in window starts');
+    let p;
+    for (let i = 0; i < 40 && !(p = cdp.contexts()[0]?.pages()[0]); i++) await sleep(100);
+    const pageErrors = []; p.on('pageerror', error => pageErrors.push(String(error)));
+    const nothing = (routes) => (routes || []).map((r) => ({ ...r, app: false, opens: 'web', where: `Opens on ${r.id === 'claude' ? 'claude.ai' : 'chatgpt.com'}` }));
+    // Visible words with no undefined, null or NaN, and no button without words.
+    const broken = (root) => p.evaluate((root) => {
+      const box = document.querySelector(root), seen = (n) => n.getClientRects().length > 0;
+      const blank = [...box.querySelectorAll('button, label')].filter((n) => seen(n) && !n.innerText.trim() && !n.getAttribute('aria-label') && !n.querySelector('svg, input')).map((n) => n.id || n.className);
+      return { bad: /\bundefined\b|\bnull\b|\bNaN\b|\[object /.test(box.innerText), blank, text: box.innerText };
+    }, root);
+    // The same Settings renderer with known app, account and agent facts. No installed software required.
+    for (const state of ['normal', 'none', 'one']) {
+      const none = state === 'none';
+      const selected = state === 'normal' ? 'claude' : 'chatgpt';
+      const routes = nothing(settingsData.ask.routes).map((r) => ({
+        ...r, state: !none && selected === r.id ? 'setup' : 'none',
+        ...(state === 'normal' && r.id === 'claude' ? { app: true, opens: 'app' } : {}),
+      }));
+      const settings = {
+        ...settingsData, account: { signedIn: true }, ask: { ...settingsData.ask, routes, default: 'claude' },
+        settings: { ...settingsData.settings, assistants: { open_during: !none }, summary: true, summary_prompt: none ? '' : 'Decisions, owners and dates' },
+        assistants: { codex: none ? { state: 'not-found', fix: 'install' } : { state: 'ready' } },
+        answerHere: { ready: !none, on: true },
+        meetingsJob: { assistant: 'codex', assistants: [{ id: 'codex', allowed: true, found: !none }], on: true },
+        features: (() => {
+          const codex = { id: 'codex', name: 'Codex', state: 'ready', fix: null, consented: true, last: null };
+          const local = none ? [] : [codex];
+          return {
+            chat: { on: !none, selected: none ? null : 'codex', engines: local, fallback: 'ask' },
+            meetings: { on: !none, selected: none ? null : 'codex', engines: local, fallback: null },
+            summary: { on: true, selected: 'videodb', engines: [{ ...codex, id: 'videodb', name: 'VideoDB' }, ...local], fallback: 'videodb' },
+          };
+        })(),
+      };
+      fs.writeFileSync(dataFile, JSON.stringify({ settings }));
+      await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
+      await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0);
+      await p.evaluate(() => window.showTab('assistants'));
+      const tab = p.locator('#tab-assistants');
+      assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
+      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude');
+      assert.equal(await tab.locator('#open-during-name').innerText(), state === 'normal' ? 'Open Claude' : 'Open');
+      assert.equal(await tab.locator('#open-during').isDisabled(), state !== 'normal');
+      for (const id of ['meetings-sync', 'answer-here']) {
+        assert.equal(await tab.locator('#' + id).isDisabled(), false, 'an off switch is off, never faded');
+        assert.equal(await tab.locator('#' + id).isChecked(), !none);
+      }
+      for (const scheme of ['light', 'dark']) {
+        await p.emulateMedia({ colorScheme: scheme });
+        await p.mouse.move(1, 1);
+        await sleep(350);
+        if (shots) await tab.screenshot({ path: path.join(shots, `assistants-${state}-${scheme}.png`) });
+        if (!none) continue;
+        // Nothing installed: chat and meetings say what they need, in words, and no engine shows.
+        // Nothing installed: turning chat on keeps it off and says how to install Codex or Claude Code.
+        await tab.locator('#answer-here').click();
+        assert.equal(await tab.locator('#answer-here').isChecked(), false);
+        assert.match(await tab.locator('.feat[data-feature="chat"] .engine-note').innerText(), /^Chat with the meeting needs Codex or Claude Code on this computer/);
+        await tab.locator('.feat[data-feature="chat"] .engine-note').getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(await tab.locator('.engine:visible').count(), 0);
+      }
+    }
+    for (const platform of ['win32', 'linux']) {
+      for (const signedIn of [true, false]) {
+        const settings = { ...settingsData, platform, account: { ...settingsData.account, signedIn }, ask: { ...settingsData.ask, routes: nothing(settingsData.ask.routes), nudge: false } };
+        const app = { ...appState, platform, account: { ...appState.account, signedIn }, routes: nothing(appState.routes), agents: [], connectCard: null, tip: null };
+        fs.writeFileSync(dataFile, JSON.stringify({ settings, app }));
+        const label = `${platform}, ${signedIn ? 'signed in' : 'signed out'}`;
+        await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
+        await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('meetings-dir').textContent.length > 0);
+        await p.evaluate(() => window.showTab('assistants'));
+        await sleep(300);
+        const look = await broken('#tab-assistants');
+        assert.equal(look.bad, false, `${label}: Settings › Assistants has no undefined or null: ${look.text}`);
+        assert.deepEqual(look.blank, [], `${label}: no button without words`);
+        assert.equal(await p.evaluate(() => document.getElementById('ask-signed-out').getClientRects().length > 0), !signedIn, `${label}: the signed-out line`);
+        if (signedIn) {
+          const rows = await p.evaluate(() => ['claude', 'chatgpt'].map((id) => { const r = document.getElementById(`asst-${id}`); return [r.getClientRects().length > 0, r.querySelector('.opens [data-v="app"]').disabled, r.querySelector('.opens [data-v="web"]').getAttribute('aria-pressed')]; }));
+          assert.deepEqual(rows, [[true, true, 'true'], [true, true, 'true']], `${label}: both assistants, on the web, App unavailable`);
+        }
+        await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'app.html')}`);
+        await p.locator('#nav-connect').click();
+        await p.waitForFunction(() => document.getElementById('content').classList.contains('connect-content'));
+        const connect = await broken('#content');
+        assert.equal(connect.bad, false, `${label}: the Connect page has no undefined or null: ${connect.text}`);
+        assert.deepEqual(connect.blank, [], `${label}: the Connect page has no button without words`);
+        assert.equal(/Sign in to use your calls in Claude or ChatGPT/.test(connect.text), !signedIn, `${label}: the Connect page's signed-out line`);
+      }
+    }
+    assert.deepEqual(pageErrors, [], 'no page error on Windows or Linux');
+  } finally {
+    if (cdp) await cdp.close().catch(() => {});
+    harness.kill();
+    await Promise.race([new Promise(resolve => harness.exitCode !== null || harness.signalCode !== null ? resolve() : harness.once('exit', resolve)), sleep(5000)]);
+    if (harness.exitCode === null && harness.signalCode === null) harness.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+try {
+  for (let i = 0; i < 60; i++) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); break; } catch { await sleep(250); } }
+  assert.ok(browser, 'Electron starts');
+  const context = browser.contexts()[0];
+  let widget;
+  for (let i = 0; i < 40; i++) { widget = context.pages().find(p => p.url().endsWith('/widget.html')); if (widget) break; await sleep(100); }
+  assert.ok(widget);
+  await widget.waitForFunction(() => window.callmd);
+  await widget.evaluate(() => window.callmd.invoke('widget', { type: 'recent-run', action: 'all-calls' }));
+  for (let i = 0; i < 40; i++) { page = context.pages().find(p => p.url().endsWith('/app.html')); if (page) break; await sleep(100); }
+  assert.ok(page, 'All Calls opens native app');
+  const errors = []; page.on('pageerror', error => errors.push(String(error)));
+  await page.emulateMedia({ colorScheme: null });
+  await page.getByRole('button', { name: /^Design review/ }).waitFor();
+  // Rows as the prototype: You and the people, processing with its percentage, ⋯ with Open and Show files.
+  assert.match(await page.locator('.call-row .row-title small').innerText(), /^You, Taylor$/);
+  await page.locator('.call-row').hover();
+  await page.locator('.row-more').click();
+  assert.deepEqual(await page.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files']);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.row-menu').count(), 0);
+  assert.match(await page.locator('.call-row').innerText(), /42%/);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+  assert.equal(await page.locator('#call-search').evaluate(el => document.activeElement === el), true);
+  await page.locator('#call-search').fill('Taylor');
+  assert.equal(await page.locator('.call-row').count(), 1, 'speaker names searchable');
+  await page.locator('#call-search').fill('missing');
+  assert.match(await page.locator('#content').innerText(), /No calls match “missing”/);
+  await page.locator('#call-search').fill('');
+  assert.equal(await page.locator('#credit').isHidden(), true, 'no credit balance while signed out');
+  await shot('calls-dark');
+  const settingsPage = async () => { for (let i = 0; i < 60; i++) { const p = context.pages().find(p => !p.isClosed() && p.url().endsWith('/settings.html')); if (p) return p; await sleep(100); } return null; };
+  const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
+  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0); };
+  const account = async (message) => {
+    await page.locator('#settings').click();
+    const s = await settingsPage(); await loadedSettings(s);
+    const reply = await s.evaluate((m) => window.callmd.invoke('settings', m), message);
+    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    return reply;
+  };
+  // Signed out, Claude and ChatGPT need the account: the Connect page, a call's page and Settings › Assistants offer
+  // neither, and say so once; Claude Code and Codex, the Codex rows and the summary stay.
+  await page.locator('#nav-connect').click();
+  await page.waitForFunction(() => /Sign in to use your calls in Claude or ChatGPT/.test(document.getElementById('content').innerText));
+  const connectOut = await page.locator('#content').innerText();
+  assert.doesNotMatch(connectOut, /Ask about any call in|Copy MCP address|Other apps/, 'no Claude, ChatGPT or other apps signed out');
+  assert.match(connectOut, /Developer tools\s*Claude Code\s*Codex/, 'Developer tools stay, in one quiet row');
+  assert.deepEqual(await page.locator('.dev-tools .agent-toggle').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label'))), ['Add to Claude Code', 'Add to Codex'], 'what a click does is in the tip');
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 1);
+  await shot('connect-signed-out-dark');
+  await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
+  await page.locator('.time-chip').first().waitFor();
+  assert.equal(await page.locator('#ask-box').isHidden(), true, 'no Ask on a call\'s page signed out');
+  await page.locator('#back').click();
+  await page.locator('.call-row').waitFor();
+  await page.locator('#settings').click();
+  {
+    const s = await settingsPage(); await loadedSettings(s);
+    await s.evaluate(() => window.showTab('assistants'));
+    const out = await s.evaluate(() => {
+      const shown = (id) => document.getElementById(id).getClientRects().length > 0;
+      return { line: shown('ask-signed-out') && document.getElementById('ask-signed-out').innerText.trim(), rows: shown('ask-default'), during: shown('open-during'), summary: shown('summary'), meetings: shown('meetings-sync') };
+    });
+    assert.deepEqual(out, { line: 'Sign in to use your calls in Claude or ChatGPT', rows: false, during: false, summary: true, meetings: true });
+    for (const mode of ['light', 'dark']) {
+      await s.evaluate((m) => window.callmd.invoke('settings', { type: 'save', patch: { appearance: m } }), mode);
+      await page.waitForFunction((m) => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
+      await shot(`settings-assistants-signed-out-${mode}`);
+    }
+    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+  }
+  // Signed in from here on (the credit checks at the end sign out and in again).
+  assert.equal((await account({ type: 'apikey', key: KEY })).ok, true, 'signed in to the stand-in');
+  await page.waitForFunction(() => document.getElementById('account-label').textContent === 'qa@example.com');
+  // Motion mechanics: the sidebar's one highlight sits on the current item, and every View Transition is recorded
+  // with the names it captured before and after its change, whether its animation ran, and that the names are cleared.
+  const glideOn = async (id) => page.evaluate((id) => {
+    const g = document.getElementById('nav-glide').getBoundingClientRect(), t = document.getElementById(id).getBoundingClientRect();
+    return document.querySelector('.sidebar').classList.contains('gliding') && Math.abs(g.top - t.top) < 1 && Math.abs(g.left - t.left) < 1 && Math.abs(g.width - t.width) < 1;
+  }, id);
+  await page.waitForFunction(() => document.getElementById('nav-glide').getAnimations().length === 0);
+  assert.ok(await glideOn('nav-calls'), 'the sidebar highlight sits on Calls');
+  await page.evaluate(() => {
+    const real = document.startViewTransition.bind(document), names = () => [...document.querySelectorAll('*')].map(n => getComputedStyle(n).viewTransitionName).filter(n => n && n !== 'none' && n !== 'root');
+    window.transitions = [];
+    document.startViewTransition = (change) => {
+      const record = { before: names() }; window.transitions.push(record);
+      const vt = real(async () => { await change(); record.after = names(); });
+      vt.ready.then(() => { record.ran = true; }, (error) => { record.error = String(error); });
+      vt.finished.then(() => setTimeout(() => { record.left = names(); }, 0));
+      return vt;
+    };
+  });
+  const lastTransition = async () => { await page.waitForFunction(() => window.transitions.at(-1)?.left); return page.evaluate(() => window.transitions.at(-1)); };
+  await page.locator('.call-row').click();
+  await page.locator('.time-chip').first().waitFor();
+  await page.locator('.time-chip').first().hover();
+  assert.match(await page.locator('#quote').innerText(), /^You · 00:00\s+“Let’s ship the small version\.”$/, 'a time shows who said it, when, and the words');
+  let vt = await lastTransition();
+  assert.ok(vt.ran && ['vt-title', 'vt-glyph', 'vt-page', 'vt-bar'].every(n => vt.before.includes(n)) && ['vt-title', 'vt-page', 'vt-bar'].every(n => vt.after.includes(n)) && !vt.left.length, `a row opens its call through a View Transition: ${JSON.stringify(vt)}`);
+  const thumbOn = () => page.evaluate(() => {
+    const thumb = document.querySelector('.tab-thumb'), on = document.querySelector('[role=tab][aria-selected=true]');
+    return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
+  });
+  assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
+  // The call page as approved: named processing steps while the recording processes, the reading time, jump
+  // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
+  await page.waitForFunction(() => /Processing the (audio|video)…[\s\S]*42%[\s\S]*step 3 of 3/.test(document.querySelector('.steps')?.innerText || ''));
+  assert.match(await page.locator('.steps').innerText(), /Transcript saved[\s\S]*Summary written[\s\S]*Processing the (audio|video)…/);
+  await shot('call-processing-dark');
+  assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
+  assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
+  assert.equal(await page.locator('.owner').count(), 1);
+  assert.equal(await page.locator('.owner').innerText(), 'Taylor', 'the owner comes only from "Owner: …"');
+  await page.locator('[data-jump="keyPoints"]').click();
+  await page.waitForFunction(() => {
+    const body = document.getElementById('call-body'), heading = document.getElementById('summary-keyPoints');
+    const atTop = Math.abs(heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8) < 3, atEnd = Math.abs(body.scrollTop - (body.scrollHeight - body.clientHeight)) < 2;
+    return document.activeElement === heading && body.scrollTop > 0 && (atTop || atEnd);
+  });
+  await page.locator('[data-jump="decisions"]').click();
+  await page.waitForFunction(() => document.activeElement === document.getElementById('summary-decisions'));
+  const ticks = path.join(dir, 'actions.json');
+  const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
+  assert.equal(await tick.getAttribute('aria-checked'), 'false');
+  await tick.click();
+  assert.equal(await tick.getAttribute('aria-checked'), 'true', 'a tick shows at once');
+  for (let i = 0; i < 30 && !fs.existsSync(ticks); i++) await sleep(100);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: ['Send the deck to finance (Owner: Taylor)'] }, 'and is kept in the call\'s folder');
+  await page.waitForFunction(() => document.querySelector('[role=checkbox][aria-label="Done: Send the deck to finance"]')?.getAttribute('aria-checked') === 'true');
+  await tick.click();
+  for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(ticks, 'utf8')).done.length; i++) await sleep(100);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: [] }, 'unticking is kept too');
+  assert.equal(await page.locator('#copy-link').isHidden(), true, 'no Copy link before the recording has a link');
+  const clipboard = process.platform === 'darwin' ? { read: () => spawnSync('pbpaste').stdout.toString(), write: (t) => spawnSync('pbcopy', { input: t }) } : null;
+  const clipBefore = clipboard && clipboard.read();
+  await page.locator('#copy-summary').click();
+  await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
+  if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
+  assert.match(await page.locator('#call-rail').innerText(), /Pinned moments[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.equal(await page.locator('#call-rail img').count(), 0, 'a pin\'s words are text');
+  assert.equal(await page.locator('#pin-track').isHidden(), true, 'no track without the player');
+  // A sole ready assistant still needs a choice. Preserve the suggestion through it.
+  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
+  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude or ChatGPT');
+  // The bridge is frozen, so what main received is read from its log: an ask with a question of the person's own
+  // (own: true, only for a non-empty question), never the question itself.
+  const logFile = path.join(data, 'logs', 'recorder.log');
+  const ownAsks = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '').split('\n').filter((l) => /"msg":"ask"/.test(l) && /"own":true/.test(l));
+  await page.getByRole('button', { name: 'Draft the follow-up email', exact: true }).click();
+  const chooser = page.locator('#connect-card');
+  await chooser.waitFor();
+  assert.equal(await chooser.getByRole('button', { name: 'Make default' }).count(), 2);
+  assert.equal(ownAsks().length, 0);
+  await chooser.locator('.connect-row').filter({ hasText: 'Claude' }).getByRole('button', { name: 'Make default' }).click();
+  await chooser.waitFor({ state: 'detached' });
+  await page.locator('#nav-calls').click();
+  await page.locator('.call-row').first().click();
+  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask Claude about this call');
+  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude · change in Settings › Assistants');
+  for (let i = 0; i < 50 && ownAsks().length < 1; i++) await sleep(100);
+  assert.equal(ownAsks().length, 1, 'the suggestion asked its question about this call');
+  assert.match(ownAsks()[0], /"assistant":"claude"/);
+  assert.match(fs.readFileSync(logFile, 'utf8'), /a chat would open here/, 'no chat opens in the check');
+  assert.doesNotMatch(fs.readFileSync(logFile, 'utf8'), /follow-up/, 'the question itself is never logged');
+  assert.equal(await page.locator('#ask-input + .go').isDisabled(), true, 'Ask needs a question');
+  await page.locator('#ask-input').fill('Who owns the deck?');
+  await page.locator('#ask-input').press('Enter');
+  for (let i = 0; i < 50 && ownAsks().length < 2; i++) await sleep(100);
+  assert.equal(ownAsks().length, 2, 'a typed question is asked too');
+  assert.equal(await page.locator('#ask-input').inputValue(), '', 'the box empties once asked');
+  await shot('call-summary-dark');
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
+  vt = await lastTransition();
+  assert.ok(vt.ran && vt.before.includes('vt-tab') && vt.after.includes('vt-tab') && !vt.left.length, `a tab's content changes through a View Transition: ${JSON.stringify(vt)}`);
+  await page.waitForFunction(() => document.querySelector('.tab-thumb').getAnimations().length === 0);
+  assert.ok(await thumbOn(), 'the underline slid under Transcript');
+  assert.match(await page.locator('#transcript-lines').innerText(), /<img src=x/);
+  assert.equal(await page.locator('#transcript-lines img').count(), 0, 'transcript is escaped');
+  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'lines as bubbles under each speaker');
+  assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
+  await shot('call-transcript-dark');
+  await page.getByRole('tab', { name: /^Coach/ }).click();
+  await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();
+  await shot('call-coach-dark');
+  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+  await page.locator('#back').click();
+  vt = await lastTransition();
+  assert.ok(vt.ran && vt.before.includes('vt-title') && vt.after.includes('vt-title') && vt.after.includes('vt-glyph') && !vt.left.length, `back to Calls reverses the transition into the row: ${JSON.stringify(vt)}`);
+  await page.locator('#nav-connect').click();
+  await page.waitForFunction(() => document.getElementById('nav-glide').getAnimations().length === 0);
+  assert.ok(await glideOn('nav-connect'), 'the sidebar highlight slid to Connect');
+  assert.equal(await page.locator('#content').getByRole('button', { name: 'Connect', exact: true }).count(), 1, 'ChatGPT only: Claude is set up');
+  const claudeRow = page.locator('.connect-row').filter({ has: page.locator('.connect-label strong', { hasText: /^Claude$/ }) });
+  assert.equal(await claudeRow.locator('.assistant-mark').getAttribute('data-tip'), 'Set up', 'the logo says the state, in its tip');
+  assert.equal(await claudeRow.locator('.assistant-mark.off').count(), 0, 'set up: in full colour');
+  assert.equal(await claudeRow.getByRole('button', { name: 'Check', exact: true }).count(), 1);
+  await claudeRow.getByRole('button', { name: 'More for Claude', exact: true }).click();
+  assert.deepEqual(await page.locator('.row-menu button').allTextContents(), ['Connect again'], 'Connect stays reachable, in ⋯');
+  await page.keyboard.press('Escape');
+  const chatgptRow = page.locator('.connect-row').filter({ has: page.locator('.connect-label strong', { hasText: /^ChatGPT$/ }) });
+  assert.equal(await chatgptRow.locator('.assistant-mark.off').getAttribute('data-tip'), 'Set up in Codex', 'VideoDB in Codex\'s config: said in the faded logo\'s tip');
+  assert.match(await chatgptRow.innerText(), /ChatGPT\s*Connect$/, 'one action on the row, no status words');
+  const connectText = await page.locator('#content').innerText();
+  assert.doesNotMatch(connectText, /Connected|Added|Open again|Done|AI Apps|Copy address|How to connect/, 'one name per thing; never Connected while VideoDB can\'t say so');
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 4, 'Connect is one grouped list: Claude, ChatGPT, other apps, Developer tools');
+  // Developer tools: Add to Codex puts a Call.md skill in Codex; Remove from Codex takes it out. Nothing is written before the click.
+  const codexSkill = path.join(agentsHome, '.agents', 'skills', 'call-md-calls', 'SKILL.md');
+  assert.equal(fs.existsSync(codexSkill), false);
+  const devRow = page.locator('.connect-row.dev-tools');
+  await devRow.getByRole('button', { name: 'Add to Codex', exact: true }).click();
+  await devRow.getByRole('button', { name: 'Remove from Codex', exact: true }).waitFor();
+  assert.equal(await devRow.getByRole('button', { name: 'Remove from Codex', exact: true }).getAttribute('aria-pressed'), 'true', 'added: the toggle is on');
+  assert.match(fs.readFileSync(codexSkill, 'utf8'), /^---\nname: call-md-calls\ndescription: [^\n]+\n---\n\n<!-- written by Call\.md/);
+  assert.equal(fs.existsSync(path.join(agentsHome, '.claude', 'skills')), false, 'Claude Code untouched');
+  await devRow.getByRole('button', { name: 'Remove from Codex', exact: true }).click();
+  await devRow.getByRole('button', { name: 'Add to Codex', exact: true }).waitFor();
+  assert.equal(fs.existsSync(codexSkill), false);
+  assert.match(await page.locator('#content').innerText(), /Ask about any call in Claude or ChatGPT[\s\S]*Copy MCP address[\s\S]*Developer tools[\s\S]*Signed in as qa@example\.com/);
+  assert.match(await page.locator('.connect .lede .info').getAttribute('aria-label'), /^Nothing is shared until you ask\./, 'the rest in an ⓘ');
+  assert.doesNotMatch(await page.locator('#content').innerText(), /;/, 'the Connect page has no semicolons');
+  // Copy MCP address says it once, in the window.
+  await page.getByRole('button', { name: 'Copy MCP address', exact: true }).click();
+  await page.locator('#notice', { hasText: 'MCP address copied.' }).waitFor();
+  assert.equal(fs.readFileSync(path.join(agentsHome, '.codex', 'config.toml'), 'utf8'), codexConfigBefore, 'Codex\'s config is only read');
+  // Connected, while VideoDB's stand-in answer says Claude used it 2 minutes ago: the words show, and go with it.
+  fs.writeFileSync(clientsFile, JSON.stringify({ clients: [{ connection_id: 'x1', client: { family: 'claude', confidence: 0.9 }, connected_at: new Date(Date.now() - 86400000).toISOString(), last_api_used_at: null, last_tool_call_at: new Date(Date.now() - 120000).toISOString(), authorization_state: 'active' }] }));
+  await page.locator('#nav-calls').click(); await page.locator('#nav-connect').click();
+  await page.waitForFunction(() => document.querySelector('.connect-row .assistant-mark')?.dataset.tip === 'Connected · used 2 min ago');
+  await shot('connect-connected-dark');
+  fs.rmSync(clientsFile);
+  await page.locator('#nav-calls').click(); await page.locator('#nav-connect').click();
+  await page.waitForFunction(() => !/Connected/.test(document.querySelector('.connect-row .assistant-mark')?.dataset.tip || ''));
+  // ChatGPT isn't set up: its Connect opens the window's connect card in the Connect page, in three steps; Not now closes it.
+  await page.locator('.connect-row').filter({ hasText: 'ChatGPT' }).getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.locator('#connect-card').waitFor();
+  const windowCard = await page.locator('#connect-card').innerText();
+  assert.match(windowCard, /^Ask about your calls in ChatGPT\s*\n[\s\S]*1\s*Open ChatGPT's connector page\s*Open[\s\S]*2\s*Connect VideoDB as qa@example\.com[\s\S]*3\s*Come back here\s*I've done it[\s\S]*Not now$/);
+  assert.match(await page.locator('#connect-card h3 .info').getAttribute('aria-label'), /Use the same ChatGPT account as your app\.\nNeeds a ChatGPT plan that allows apps\./, 'the rest in its ⓘ');
+  assert.doesNotMatch(windowCard, /;/, 'no semicolons');
+  assert.doesNotMatch(windowCard, /undefined|null|Get Claude/);
+  for (const mode of ['light', 'dark']) {
+    await account({ type: 'save', patch: { appearance: mode } });
+    await page.locator('#nav-connect').click(); await page.locator('#connect-card').waitFor();
+    await shot(`connect-card-window-${mode}`);
+  }
+  await page.locator('#connect-card').getByRole('button', { name: 'Not now', exact: true }).click();
+  await page.locator('#connect-card').waitFor({ state: 'detached' });
+  // Asked from a call's page while ChatGPT isn't set up: the window's card, about this call.
+  await page.evaluate((id) => window.callmd.invoke('app', { type: 'ask', assistant: 'chatgpt', id, question: 'What did we decide?' }), id);
+  await page.locator('#connect-card').waitFor();
+  assert.match(await page.locator('#connect-card h3').innerText(), /^Ask about this call in ChatGPT\s*$/);
+  const beforeTry = ownAsks().length;
+  await page.locator('#connect-card').getByRole('button', { name: "I've done it" }).click();
+  await page.locator('#connect-card').getByRole('button', { name: 'Try it' }).click();
+  await page.locator('#connect-card').waitFor({ state: 'detached' });
+  assert.equal(ownAsks().length, beforeTry + 1);
+  assert.match(ownAsks().at(-1), /"assistant":"chatgpt"/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.default, 'claude');
+  await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
+  // Serve a tiny native video element at the real player origin to exercise frame isolation and seeking.
+  const wav = Buffer.alloc(44 + 8000 * 2 * 3); wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  await context.route('https://player.videodb.io/**', route => route.fulfill({ contentType: 'text/html', body: `<html><body style="margin:0;overflow:hidden;background:#18191b;color:white;font:14px sans-serif"><video style="width:100%;height:110px" controls src="data:audio/wav;base64,${wav.toString('base64')}"></video><p>Test recording</p></body></html>` }));
+  info.export = { status: 'ready', player_url: 'https://player.videodb.io/watch?v=fixture123', video_id: 'video123' }; write(path.join(dir, 'info.json'), info);
+  await page.locator('#recording-player').waitFor();
+  // The page may still be in its View Transition when the player is added; its frame navigates a moment later.
+  let frame;
+  for (let i = 0; i < 50 && !(frame = page.frames().find(f => f.url().includes('player.videodb.io/embed'))); i++) await sleep(100);
+  assert.ok(frame);
+  await frame.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+  const result = await page.evaluate(id => window.callmd.invoke('app', { type: 'seek', id, at: 0.5 }), id);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(await frame.evaluate(() => document.querySelector('video').currentTime >= 0.5));
+  await frame.evaluate(() => document.querySelector('video').pause());
+  for (const bad of [{ id: '2026-12-09-0901-other', at: 0.5 }, { id, at: 60 }, { id, at: -1 }, { id, at: '1' }]) assert.equal((await page.evaluate(m => window.callmd.invoke('app', { type: 'seek', ...m }), bad)).ok, false, `seek refused: ${JSON.stringify(bad)}`);
+  await frame.evaluate(() => { document.querySelector('video').currentTime = 2.5; });
+  await page.locator('.outcome .time-chip').click();
+  await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 0.5) < 0.3);
+  await frame.evaluate(() => document.querySelector('video').pause());
+  await page.locator('#pin-track .pin-mark').waitFor();
+  await page.locator('#pin-track .pin-mark').click();
+  await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
+  await frame.evaluate(() => document.querySelector('video').pause());
+  assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
+  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy link once the recording has a link');
+  await page.locator('#copy-link').click();
+  await page.locator('#notice', { hasText: 'Link copied.' }).waitFor();
+  if (clipboard) { assert.equal(clipboard.read(), 'https://player.videodb.io/watch?v=fixture123'); clipboard.write(clipBefore); }
+  assert.equal(await frame.evaluate(() => typeof window.callmd), 'undefined', 'remote iframe has no preload bridge');
+  await shot('call-dark');
+  // Settings: in the window's main area (a page of its own over it), not a window of its own.
+  await page.locator('#settings').click();
+  let settings = await settingsPage();
+  assert.ok(settings, 'the gear opens Settings');
+  await loadedSettings(settings);
+  assert.equal(await page.locator('#view-title').innerText(), 'Settings');
+  assert.equal(await page.locator('#settings').getAttribute('aria-current'), 'page', 'the gear is the current item');
+  await page.waitForFunction(() => document.getElementById('nav-glide').getAnimations().length === 0);
+  assert.ok(await glideOn('settings'), 'the sidebar highlight slid to the Settings gear');
+  const fits = async () => {
+    const slot = await page.locator('#content').boundingBox();
+    const inner = await settings.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    return Math.abs(inner.width - slot.width) <= 2 && Math.abs(inner.height - slot.height) <= 2;
+  };
+  assert.ok(await fits(), 'Settings fills the main area below the toolbar');
+  await shot('settings-dark');
+  // A menu entry for a tab (the AI list's Coaching style…) shows that tab in the same page.
+  await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
+  await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
+  assert.equal(settingsPages(), 1, 'one Settings page');
+  await settings.evaluate(() => window.callmd.invoke('settings', { type: 'save', patch: { appearance: 'light' } }));
+  await page.waitForFunction(() => matchMedia('(prefers-color-scheme: light)').matches);
+  await settings.evaluate(() => window.showTab('general'));
+  // Settings' tabs as a call's page: text tabs over a hairline, no segmented chip; the line under the picked tab slides
+  // to the next one, by click or by the arrow keys, and the picked tab's icon takes the accent.
+  const lineOn = (id) => settings.evaluate((id) => {
+    const line = document.querySelector('.tabs .tab-thumb'), b = document.getElementById(id).getBoundingClientRect(), t = line.getBoundingClientRect();
+    return !line.getAnimations().length && Math.abs(t.left - b.left) < 1 && Math.abs(t.width - b.width) < 1 && t.height === 2;
+  }, id);
+  await settings.waitForFunction(() => !document.getAnimations().length);
+  const tabLook = await settings.evaluate(() => {
+    const row = getComputedStyle(document.querySelector('.tabs')), on = document.getElementById('tabbtn-general'), off = document.getElementById('tabbtn-coach');
+    return { chip: document.querySelectorAll('.tabs .chip').length, hairline: row.borderBottomWidth, track: row.backgroundColor, on: getComputedStyle(on).color, off: getComputedStyle(off).color, icon: getComputedStyle(on.querySelector('svg')).color, accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })() };
+  });
+  assert.equal(tabLook.chip, 0, 'no segmented chip left');
+  assert.equal(tabLook.hairline, '1px', 'a hairline under the tabs');
+  assert.equal(tabLook.track, 'rgba(0, 0, 0, 0)', 'no segmented track');
+  assert.notEqual(tabLook.on, tabLook.off, 'the picked tab is darker');
+  assert.equal(tabLook.icon, tabLook.accent, 'the picked tab\'s icon is in the accent');
+  await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
+  assert.ok(await lineOn('tabbtn-general'), 'the line sits under General');
+  await settings.locator('#tabbtn-general').focus();
+  await settings.keyboard.press('ArrowRight');
+  assert.equal(await settings.evaluate(() => document.activeElement.id + ':' + document.getElementById('tabbtn-coach').getAttribute('aria-selected') + ':' + !document.getElementById('tab-coach').hidden), 'tabbtn-coach:true:true', 'the right arrow picks and focuses Coach');
+  await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
+  assert.ok(await lineOn('tabbtn-coach'), 'the line slid to Coach');
+  await settings.keyboard.press('ArrowLeft');
+  await settings.locator('#tabbtn-about').click();
+  await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
+  assert.ok(await lineOn('tabbtn-about'), 'a click slides the line to About');
+  // Share usage data (lib/analytics.js): beside Export Diagnostics, on by default, its line says what is never sent.
+  assert.deepEqual(await settings.evaluate(() => {
+    const box = document.getElementById('share-usage');
+    const row = box.closest('.row');
+    return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.hint').textContent, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
+  }), { on: true, label: 'Share usage data', hint: 'Which features are used, never what is said', after: true });
+  await shot('settings-about');
+  await settings.evaluate(() => window.showTab('general'));
+  await shot('settings-light');
+  // Assistants (it was Ask): a row per assistant with a radio for where Ask opens, and the summary, which left Coach.
+  const shown = settings.evaluate(() => new Promise((resolve) => document.addEventListener('settings-shown', (e) => resolve(e.detail.tab), { once: true })));
+  await settings.evaluate(() => window.showTab('ask')); // the old name still finds the tab
+  assert.equal(await shown, 'assistants', 'showing the tab tells settings-ask.js');
+  const tab = settings.locator('#tab-assistants');
+  assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'Meeting integration']);
+  assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
+  assert.equal(await tab.locator('.info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
+  assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
+  const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
+  assert.equal(loaded.assistants.chatgpt.found, 'codex');
+  assert.equal(await tab.locator('#ask-copy').textContent(), loaded.ask.address.replace(/^https?:\/\//, ''));
+  await tab.locator('#ask-copy').click();
+  await settings.locator('#msg', { hasText: 'MCP address copied.' }).waitFor();
+  assert.equal(await tab.locator('#asst-chatgpt .logo').getAttribute('aria-label'), 'ChatGPT', 'confirmed from the question card');
+  await tab.locator('#asst-claude .more').click();
+  assert.deepEqual(await tab.locator('.acts button:visible').allTextContents(), ['Check', 'Connect again', 'Get the app']);
+  await tab.locator('#ask-get-claude').click();
+  assert.match(fs.readFileSync(logFile, 'utf8'), /"msg":"get the app".*"assistant":"claude"/);
+  // App or web for each assistant, in its own row: ChatGPT's app is here, Claude's isn't (so Claude is on the web).
+  const opens = () => settings.evaluate(() => Object.fromEntries(['claude', 'chatgpt'].map((id) => [id, [...document.querySelectorAll(`#asst-${id} .opens button`)].map((b) => `${b.dataset.v}:${b.getAttribute('aria-pressed')}:${b.disabled}`).join(' ')])));
+  assert.deepEqual(await opens(), { claude: 'app:false:true web:true:false', chatgpt: 'app:true:false web:false:false' });
+  await settings.locator('#asst-chatgpt .opens [data-v="web"]').click();
+  await settings.waitForFunction(() => document.querySelector('#asst-chatgpt .opens [data-v="web"]').getAttribute('aria-pressed') === 'true');
+  const savedOpens = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants;
+  assert.deepEqual([savedOpens.chatgpt_opens, savedOpens.claude_opens, 'surface' in savedOpens], ['web', undefined, false], 'only ChatGPT\'s choice changes');
+  assert.equal(await settings.evaluate(() => document.querySelector('#asst-claude .nm').getAttribute('aria-pressed')), 'true', 'and the default stays');
+  await settings.locator('#asst-chatgpt .opens [data-v="app"]').click();
+  await settings.waitForFunction(() => document.querySelector('#asst-chatgpt .opens [data-v="app"]').getAttribute('aria-pressed') === 'true');
+  assert.equal(await settings.locator('#tab-coach #summary').count(), 0);
+  await settings.locator('#summary').uncheck();
+  assert.equal(await settings.locator('#summary-prompt').isHidden(), true);
+  assert.equal(await tab.locator('.feat[data-feature="summary"] .engines').isHidden(), true, 'summary off: the switch alone');
+  await settings.locator('#summary').check();
+  assert.equal(await settings.locator('#summary-prompt').isVisible(), true);
+  assert.match(await settings.locator('#summary-prompt').getAttribute('placeholder'), /^For example:\n/, 'an example prompt, over several lines');
+  // On: VideoDB writes it; with Codex or Claude Code here, a labelled switcher names the one in use.
+  const summaryEngines = await tab.locator('.feat[data-feature="summary"] .engine').allInnerTexts();
+  assert.ok(!summaryEngines.length || summaryEngines[0] === 'VideoDB', `summary engines: ${summaryEngines}`);
+  assert.equal(await settings.locator('label[for="open-during"]').innerText(), 'Open Claude during each call');
+  assert.equal(await settings.locator('#open-during').isChecked(), false, 'off by default');
+  await settings.locator('#open-during').check();
+  for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.open_during !== true; i++) await sleep(100);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.open_during, true, 'the switch saves at once');
+  await shot('settings-assistants');
+  await settings.locator('#summary-prompt').fill('Focus on decisions and owners.');
+  await settings.locator('#summary').uncheck();
+  // Leaving Settings closes its page, as closing the Settings window did: the prompt typed a moment ago saves.
+  let settingsClosed = settings.waitForEvent('close');
+  await page.locator('#nav-calls').click();
+  await settingsClosed;
+  for (let i = 0; i < 30; i++) {
+    if (JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).summary_prompt === 'Focus on decisions and owners.') break;
+    await sleep(100);
+  }
+  const savedSettings = JSON.parse(fs.readFileSync(path.join(data, 'settings.json')));
+  assert.equal(savedSettings.summary, false);
+  assert.equal(savedSettings.summary_prompt, 'Focus on decisions and owners.', 'leaving Settings saves the latest summary prompt');
+  assert.equal(savedSettings.assistants.claude, 'setup', 'an assistant saved as added (or 2.0.7\'s setup) is saved as set up');
+  assert.equal(await page.locator('#view-title').innerText(), 'Calls');
+  await shot('calls-light');
+  await page.locator('.call-row').click();
+  await page.locator('#recording-player').waitFor();
+  await shot('call-light');
+  await shot('call-summary-light');
+  for (const name of ['Transcript', 'Coach']) { await page.getByRole('tab', { name: new RegExp(`^${name}`) }).click(); await shot(`call-${name.toLowerCase()}-light`); }
+  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+  // The summary being written (the recorder settles a stale one as the call opens, so it is marked after that).
+  fs.writeFileSync(path.join(dir, 'summary.md'), `# Design review\n\n## Overview\n\n${SUMMARY_PLACEHOLDER}\n`);
+  write(path.join(dir, 'summary.json'), { status: 'pending', at: Date.now() });
+  await page.waitForFunction(() => /Writing the summary…\s*step 2 of \d/.test(document.querySelector('.steps')?.innerText || '') && document.querySelector('.skeleton'));
+  await shot('call-processing-light');
+  fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
+  write(path.join(dir, 'summary.json'), summaryJson);
+  await page.locator('.outcome').waitFor();
+  // This call's page and the window's state as main gives them, for the Answer in Call.md check below.
+  const askPage = await page.evaluate((id) => Promise.all([window.callmd.invoke('app', { type: 'call', id }), window.callmd.invoke('app', { type: 'state' })]), id);
+  await page.locator('#nav-connect').click();
+  await shot('connect-light');
+  // Change under a call's Ask (Answer in Call.md) opens Settings at Assistants.
+  await page.evaluate(() => window.callmd.invoke('app', { type: 'settings', tab: 'assistants' }));
+  settings = await settingsPage(); await loadedSettings(settings);
+  await settings.waitForFunction(() => !document.getElementById('tab-assistants').hidden);
+  settingsClosed = settings.waitForEvent('close');
+  await page.locator('#nav-connect').click();
+  await settingsClosed;
+  // ⌘, (Ctrl+, elsewhere) in the window opens Settings; a page closing itself returns to Calls.
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,');
+  settings = await settingsPage();
+  assert.ok(settings, 'the shortcut opens Settings');
+  await loadedSettings(settings);
+  await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Settings');
+  settingsClosed = settings.waitForEvent('close');
+  await settings.evaluate(() => window.close());
+  await settingsClosed;
+  await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Calls');
+  // Closing the window closes Settings with it; Settings… opens the window again, on Settings.
+  await page.locator('#settings').click();
+  settings = await settingsPage(); await loadedSettings(settings);
+  settingsClosed = settings.waitForEvent('close');
+  const appClosed = page.waitForEvent('close');
+  await page.evaluate(() => window.close());
+  await Promise.all([appClosed, settingsClosed]);
+  await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
+  for (let i = 0; i < 50 && !(page = context.pages().find(p => !p.isClosed() && p.url().endsWith('/app.html'))); i++) await sleep(100);
+  assert.ok(page, 'Settings… opens the window when it was closed');
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.emulateMedia({ colorScheme: null });
+  settings = await settingsPage(); await loadedSettings(settings);
+  await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
+  await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Settings');
+  assert.ok(await fits(), 'Settings fills the main area of a window it opened');
+  await settings.evaluate(() => window.callmd.invoke('settings', { type: 'save', patch: { appearance: 'dark' } }));
+  await page.waitForFunction(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  await page.locator('#nav-connect').click();
+  await shot('connect-dark');
+  await page.locator('#nav-calls').click();
+  await page.locator('.call-row').click();
+  await page.locator('#recording-player').waitFor();
+  fs.rmSync(dir, { recursive: true });
+  await page.getByText('This call couldn’t be opened', { exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('iframe').count(), 0, 'deleted call removes stale player');
+  // The sidebar foot's credit balance, signed in with a key against the stand-in VideoDB: nothing while the balance is
+  // unknown, "$12.40 credit" with Add credit at the line's end (a quiet button that opens billing), and under $1 the amount in amber and Add credit the ember button.
+  const settingsTheme = async (mode) => {
+    await account({ type: 'save', patch: { appearance: mode } });
+    await page.waitForFunction((m) => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
+  };
+  const signedInWith = async (balance) => {
+    usage = balance; const reads = usageReads;
+    assert.equal((await account({ type: 'apikey', key: KEY })).ok, true, 'signed in to the stand-in');
+    for (let i = 0; i < 50 && usageReads === reads; i++) await sleep(100);
+    assert.ok(usageReads > reads, 'the balance is read once signed in');
+  };
+  assert.equal((await account({ type: 'signout' })).ok, true);
+  await signedInWith({});
+  await page.waitForFunction(() => document.getElementById('account-label').textContent === 'qa@example.com');
+  await sleep(800); // the read lands and the window is refreshed
+  assert.equal(await page.locator('#credit').isHidden(), true, 'no balance shown when VideoDB gives none');
+  assert.equal((await account({ type: 'signout' })).ok, true);
+  await signedInWith({ credit_balance: 12.4 });
+  await page.waitForFunction(() => !document.getElementById('credit').hidden);
+  assert.equal((await page.locator('#credit').innerText()).replace(/\s+/g, ' ').trim(), '$12.40 credit Add credit');
+  assert.equal(await page.locator('#credit').evaluate((n) => n.classList.contains('low')), false);
+  // Add credit as the window's buttons draw it: beside the balance the neutral fill (.button), compact; under $1 the ember (.button.primary).
+  const looksLike = (cls) => page.locator('#add-credit').evaluate((b, c) => {
+    const probe = Object.assign(document.createElement('button'), { className: c });
+    document.body.append(probe);
+    const s = getComputedStyle(b), p = getComputedStyle(probe);
+    const r = { fill: s.backgroundColor === p.backgroundColor, ink: s.color === p.color, height: b.getBoundingClientRect().height };
+    probe.remove();
+    return r;
+  }, cls);
+  const quiet = await looksLike('button');
+  assert.ok(quiet.fill && quiet.ink && quiet.height >= 22 && quiet.height <= 26, `Add credit is a quiet button beside the balance: ${JSON.stringify(quiet)}`);
+  await shot('credit-dark');
+  const opened = () => (fs.readFileSync(logFile, 'utf8').match(/a web page would open here/g) || []).length;
+  const before = opened();
+  await page.locator('#add-credit').click();
+  for (let i = 0; i < 30 && opened() === before; i++) await sleep(100);
+  assert.equal(opened(), before + 1, 'Add credit opens the billing page');
+  await settingsTheme('light');
+  await shot('credit-light');
+  assert.equal((await account({ type: 'signout' })).ok, true);
+  await page.waitForFunction(() => document.getElementById('credit').hidden);
+  await signedInWith({ credit_balance: 0.5 });
+  await page.waitForFunction(() => document.getElementById('credit').classList.contains('low') && !document.getElementById('credit').hidden);
+  assert.equal(await page.locator('#credit-amount').innerText(), '$0.50');
+  const ember = await looksLike('button primary');
+  assert.ok(ember.fill && ember.ink && ember.height === 28, `under $1 Add credit is the full-width ember button: ${JSON.stringify(ember)}`);
+  await shot('credit-low-light');
+  await settingsTheme('dark');
+  await shot('credit-low-dark');
+  // Settings: Open calls in (General) saves at once, and the Meetings row is drawn for settings-ask.js to fill.
+  {
+    await page.locator('#settings').click();
+    const s2 = await settingsPage(); await loadedSettings(s2);
+    await s2.evaluate(() => window.showTab('general'));
+    assert.equal(await s2.locator('#open-calls button[aria-pressed="true"]').getAttribute('data-v'), 'browser', 'calls open in the browser by default');
+    await s2.locator('#open-calls button[data-v="app"]').click();
+    await s2.waitForFunction(() => document.querySelector('#open-calls button[data-v="app"]').getAttribute('aria-pressed') === 'true');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls, 'app', 'Open calls in saves');
+    await s2.locator('#open-calls button[data-v="browser"]').click();
+    await s2.evaluate(() => window.showTab('assistants'));
+    assert.equal(await s2.locator('#meetings-sync').count(), 1, 'the Meetings switch is drawn');
+    assert.equal(await s2.locator('#meetings-sync').getAttribute('data-key'), null, 'it is not part of the generic save');
+    assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
+    assert.equal(await s2.locator('#meetings-card .engines').count(), 0, 'the section has no engine switcher');
+    assert.equal(await s2.locator('#meetings-status').innerText(), 'Reminders and call names from your calendar');
+    assert.equal(await s2.locator('#meetings-setup').isHidden(), true, 'no separate setup button');
+    await s2.locator('#meetings-sync').click();
+    await s2.getByRole('heading', { name: "Where's your calendar?" }).waitFor();
+    await s2.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
+    assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
+    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['YOUR AI APP', 'MEETING INTEGRATION']);
+    assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
+    assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
+    await shot('settings-open-calls-meetings');
+    const closed = s2.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+  }
+  // Settings › General: Show tips, right after Pause cards and reminders, with its line; it saves at once.
+  {
+    await page.locator('#settings').click();
+    const s3 = await settingsPage(); await loadedSettings(s3);
+    await s3.evaluate(() => window.showTab('general'));
+    const row = await s3.evaluate(() => {
+      const box = document.getElementById('show-tips'), r = box.closest('.row');
+      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.hint').textContent, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
+    });
+    assert.deepEqual(row, { label: 'Show tips', hint: 'Now and then, a short tip about something Call.md can do', after: true, checked: false }, 'the Show tips row (off in this check until now)');
+    await s3.locator('#show-tips').check();
+    for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).show_tips !== true; i++) await sleep(100);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).show_tips, true, 'Show tips saves');
+    await s3.evaluate(() => document.getElementById('show-tips').closest('.row').scrollIntoView({ block: 'center' }));
+    await shot('settings-show-tips');
+    const closed = s3.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+  }
+  // The window's tip (lib/tips.js): with no assistant set up to ask in, a few days after the Saved card offered it, the window opening shows "Ask about any call" at
+  // the foot of the sidebar, above the credit; × closes it, and the × counts.
+  {
+    const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus'];
+    const seen = Object.fromEntries(TIPS.filter((t) => t !== 'connect').map((t) => [t, { shown: 1, done: true, closed: 0, last: 0 }]));
+    const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
+    // The connect tip is the second unasked offer, a few days after the first Saved card's (lib/connect-card.js).
+    write(path.join(data, 'settings.json'), { ...saved, assistants: { asked: { count: 1, last: Date.now() - 4 * 86400000 } }, tips: { ...saved.tips, seen, idle_at: Date.now() } });
+    const gone = page.waitForEvent('close'); await page.evaluate(() => window.close()); await gone;
+    await widget.evaluate(() => window.callmd.invoke('widget', { type: 'recent-run', action: 'all-calls' }));
+    for (let i = 0; i < 40; i++) { page = context.pages().find(p => !p.isClosed() && p.url().endsWith('/app.html')); if (page) break; await sleep(100); }
+    assert.ok(page, 'the window opens again');
+    await page.emulateMedia({ colorScheme: null });
+    await page.waitForFunction(() => !document.getElementById('tip-card').hidden);
+    const card = await page.evaluate(() => {
+      const c = document.getElementById('tip-card'), r = c.getBoundingClientRect(), credit = document.getElementById('credit').getBoundingClientRect();
+      return { title: c.querySelector('.tip-title').textContent, line: c.querySelector('.tip-line').textContent, actions: [...c.querySelectorAll('.button')].map((b) => b.textContent), close: c.querySelector('.tip-close').getAttribute('aria-label'), aboveCredit: r.bottom <= credit.top + 1, inSidebar: Boolean(c.closest('.sidebar')) };
+    });
+    assert.deepEqual(card, { title: 'Ask about any call', line: 'Connect Claude or ChatGPT to your calls.', actions: ['Connect'], close: 'Close tip', aboveCredit: true, inSidebar: true });
+    for (const mode of ['dark', 'light']) { await settingsTheme(mode); await page.waitForFunction(() => !document.getElementById('tip-card').hidden); await shot(`window-tip-${mode}`); }
+    await page.locator('#tip-card .tip-close').click();
+    await page.waitForFunction(() => document.getElementById('tip-card').hidden);
+    const counts = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).tips.seen.connect;
+    assert.deepEqual([counts.shown, counts.closed, counts.done], [1, 1, false], 'shown once, closed once');
+    assert.deepEqual(fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => l.includes('"msg":"tip"')).map((l) => JSON.parse(l)).map((e) => `${e.id}:${e.what}`), ['connect:shown', 'connect:closed']);
+  }
+  assert.deepEqual(errors, []);
+  await answerHereCheck(...askPage);
+  // The same pages on Windows and Linux, with nothing installed, signed in and out (main's own answers, changed).
+  {
+    await page.locator('#settings').click();
+    const s = await settingsPage(); await loadedSettings(s);
+    const settingsData = await s.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
+    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
+  }
+  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  api.close();
+  child.kill('SIGTERM');
+  await Promise.race([new Promise(resolve => child.exitCode !== null || child.signalCode !== null ? resolve() : child.once('exit', resolve)), sleep(5000)]);
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  fs.rmSync(data, { recursive: true, force: true });
+}

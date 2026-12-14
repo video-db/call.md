@@ -1,0 +1,8 @@
+{
+  "name": "call-md-dmg-tools",
+  "private": true,
+  "description": "Makes the Call.md disk image from the built, signed app (scripts/build-standalone.mjs, step 5). Not part of the app.",
+  "devDependencies": {
+    "electron-builder": "26.18.1"
+  }
+}

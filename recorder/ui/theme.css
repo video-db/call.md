@@ -1,0 +1,116 @@
+/*
+ * Call.md's colours, one file for every window (the floating controls, the call card, Settings).
+ * Ember + Teal: Deep ember for Record, Stop and primary buttons, a tonal ember for card actions,
+ * cyan-teal for the coach, on warm greys. Dark is the default; light follows the Theme setting
+ * (main.js sets nativeTheme.themeSource, so prefers-color-scheme follows it in every window).
+ *
+ * The app window (Calls, a call's page, Connect, Settings) adds its own palette, --win-*: warm greys (paper, two fills,
+ * a hairline; ink, secondary and faint text), in light and dark, so the ember and teal sit calmly. Its accents stay the ones above.
+ * Ember is for actions only; the live dot takes the accent's tone, not an orange of its own.
+ */
+:root {
+  --accent: #c94f24; /* Record and every primary fill: white text on it is 4.5:1 */
+  --accent-hover: #d65a2d;
+  --on-accent: #fff; /* text and marks on an accent fill */
+  --stop: #a33d18; /* Stop: the accent, darker */
+  --live: #e0582a; /* the tiny live marks: the recording dot, the logo's accent; the accent's tone on dark */
+  --tonal-bg: rgba(255, 120, 70, 0.16); /* card actions (Allow, Open, Keep recording) */
+  --tonal-fg: #ffb08a;
+  --tonal-edge: rgba(255, 130, 80, 0.38);
+  --coach: #00a2c7; /* the coach's own colour: the complement of the accent */
+  --coach-bg: rgba(0, 162, 199, 0.14);
+  --coach-fg: #4ccce6;
+  --on-coach: #fff; /* the number on the coach button's teal badge, in both themes */
+  --ok: #3dd68c;
+  --ok-bg: rgba(61, 214, 140, 0.16);
+  --amber: #ffca16; /* paused and warnings */
+  --amber-edge: #f0c27a;
+  --you: #ff9b70; /* You in the transcript */
+  --them: #b2aea6; /* everyone else */
+  --fg: 255 255 255; /* the floating controls' ink, as an rgb triplet: rgb(var(--fg) / 0.6) */
+  --ink: #fff;
+  --ink-2: #b2aea6;
+  --glass: rgba(31, 30, 28, 0.94); /* warm grey, as the window's sidebar */
+  --glass-strong: rgba(38, 36, 33, 0.95);
+  --glass-solid: rgb(38, 36, 33); /* the ⋮ list: a window's text never shows through it */
+  --well: rgba(0, 0, 0, 0.28); /* the channel buttons' segment */
+  --badge-ring: rgba(28, 27, 25, 0.95); /* the edge round small badges */
+  --on-ink: #1a1918; /* text on an ink-coloured badge */
+  --tip-bg: rgba(24, 23, 21, 0.97); /* tooltips */
+  --on-tip: #fff; /* text on --tip-bg: the tooltip stays dark in both themes, so its words stay light */
+  /* The app window */
+  --win-bg: #1a1918; /* the main area: paper */
+  --win-side: #1f1e1c; /* the sidebar */
+  --win-text: #ecebe7; /* ink */
+  --win-muted: #b2aea6; /* secondary */
+  --win-faint: #8a867e; /* faint: section labels, counts (4.8:1 on the dark paper) */
+  --win-edge: #383531; /* the few outlines left: fields, the sidebar's edge */
+  --win-hair: rgba(255, 248, 235, 0.07); /* lines between rows */
+  --win-grid: #2a2825; /* tracks, skeleton lines, tags */
+  --win-fill: rgba(255, 248, 235, 0.055); /* fill: groups, fields, the segmented control */
+  --win-fill-2: rgba(255, 248, 235, 0.09); /* fill 2: buttons, time chips */
+  --win-hover: rgba(255, 248, 235, 0.04); /* a row under the pointer */
+  --win-pick: rgba(255, 248, 235, 0.08); /* the selected sidebar item and row */
+  --win-raised: #2c2a27; /* menus, popovers, the segmented control's thumb */
+  --win-tile: #252321; /* icon tiles: Connect's marks, the empty state, the waiting player */
+  --win-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --win-pop: 0 0 0 1px #383531, 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 10px rgba(0, 0, 0, 0.24), 0 14px 34px rgba(0, 0, 0, 0.38); /* menus and quotes: layered, close and soft */
+  --win-bad: #ff6369; /* couldn't process */
+  --win-bad-bg: rgba(255, 99, 105, 0.13);
+  --win-wait: #ffca16; /* processing */
+  --win-wait-bg: rgba(255, 202, 22, 0.12);
+  /* the call apps' tiles */
+  --app-zoom: #2d8cff;
+  --app-meet: #1e8e3e;
+  --app-teams: #5b5fc7;
+  --app-slack: #4a154b;
+  --app-other: #8e8e93;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --tonal-bg: rgba(201, 79, 36, 0.1);
+    --tonal-fg: #a63d16;
+    --tonal-edge: rgba(201, 79, 36, 0.28);
+    --coach: #0797b9;
+    --coach-bg: rgba(0, 162, 199, 0.1);
+    --coach-fg: #0c6f88;
+    --ok: #218358;
+    --ok-bg: rgba(48, 164, 108, 0.12);
+    --amber: #ab6400;
+    --amber-edge: #d9a441;
+    --live: var(--accent);
+    --you: #c94f24;
+    --them: #5c5953;
+    --fg: 26 26 25; /* ink */
+    --ink: #1a1a19;
+    --ink-2: #5c5953;
+    --glass: rgba(252, 252, 251, 0.94); /* paper */
+    --glass-strong: rgba(250, 249, 247, 0.96);
+    --glass-solid: rgb(250, 249, 247);
+    --well: rgba(0, 0, 0, 0.05);
+    --badge-ring: rgba(252, 252, 251, 0.95);
+    --on-ink: #fff;
+    --tip-bg: rgba(26, 26, 25, 0.94);
+    --on-tip: #fff;
+    --win-bg: #fcfcfb;
+    --win-side: #f6f5f2;
+    --win-text: #1a1a19;
+    --win-muted: #5c5953;
+    --win-faint: #736f68; /* 4.9:1 on the paper */
+    --win-edge: #e1ded7;
+    --win-hair: #eceae5;
+    --win-grid: #efede8;
+    --win-fill: #f5f4f1;
+    --win-fill-2: #eeebe4;
+    --win-hover: #f9f8f5;
+    --win-pick: rgba(60, 45, 20, 0.07);
+    --win-raised: #ffffff;
+    --win-tile: #f3f1ec;
+    --win-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+    --win-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 10px rgba(0, 0, 0, 0.07), 0 14px 34px rgba(0, 0, 0, 0.14);
+    --win-bad: #b42318;
+    --win-bad-bg: #fdeeec;
+    --win-wait: #a35200;
+    --win-wait-bg: #fff3e6;
+  }
+}

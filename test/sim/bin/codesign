@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test harness only: codesign
+[ -n "$SIM_LOG" ] && echo "codesign $*" >> "$SIM_LOG"
+[ "$SIM_CODESIGN" = fail ] && { echo "codesign: resource fork, Finder information, or similar detritus not allowed" >&2; exit 1; }
+# fail-verify: signing works, the check of the result does not (the app would not satisfy its identity)
+[ "$SIM_CODESIGN" = fail-verify ] && case " $* " in *" --verify "*) echo "codesign: $(eval echo \$$#): code failed to satisfy specified code requirement(s)" >&2; exit 1 ;; esac
+# -dr -: the designated requirement, as the real tool prints it (a fixed identity, unless SIM_IDENTITY says fingerprint, or earlier for 2.0.0 to 2.0.5's identifier)
+case " $* " in
+  *" -dr "*) if [ "$SIM_IDENTITY" = fingerprint ]; then echo 'designated => cdhash H"0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d"'; elif [ "$SIM_IDENTITY" = earlier ]; then echo 'designated => identifier "io.videodb.callmd.recorder"'; else echo 'designated => identifier "com.videodb.call-md"'; fi ;;
+esac
+exit 0

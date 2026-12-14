@@ -1,0 +1,72 @@
+/*
+ * The live transcript's look, shared by the panel above the floating controls (widget.html) and its side panel
+ * (sidepanel.html), so both read alike: a header with its label and corner button, the lines grouped by speaker
+ * (You in the accent's light tone, everyone else by name, or Them), the newest at the bottom under a soft fade,
+ * "Live ↓" to come back after reading back, a pin on a pinned line, and the coach's tips as rows of their own.
+ * Colours come from theme.css; each page defines --font and --ease-out, and places the panel itself. ui/txview.js
+ * draws into it.
+ */
+.tx { display: flex; flex-direction: column; border-radius: 16px; background: var(--glass-strong); box-shadow: inset 0 0 0 0.5px rgb(var(--fg) / 0.14), 0 3px 10px rgba(0, 0, 0, 0.32); }
+/* The grab handle on the edge away from the bar: drag it to make the transcript taller or shorter (widget-panel.js). */
+.tx-grip { position: absolute; left: 50%; top: 4px; z-index: 3; width: 34px; height: 4px; margin-left: -17px; border-radius: 2px; background: rgb(var(--fg) / 0.22); cursor: ns-resize; transition: background 0.15s ease, width 0.2s var(--ease-out), margin 0.2s var(--ease-out); }
+.tx-grip::before { content: ""; position: absolute; inset: -7px -26px; }
+.tx-grip.is-hover, .tx.resizing .tx-grip { background: rgb(var(--fg) / 0.5); width: 44px; margin-left: -22px; }
+.txh { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 6px 8px 0 12px; }
+.txl { font: 800 10.5px/14px var(--font); letter-spacing: 0.07em; text-transform: uppercase; color: rgb(var(--fg) / 0.5); }
+.txgap { flex: 1 1 auto; }
+.txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 12px 8px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); mask-image: linear-gradient(to bottom, transparent 0, #000 16px); overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; }
+.txb::-webkit-scrollbar { width: 6px; }
+.txb::-webkit-scrollbar-track { background: transparent; }
+.txb::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(var(--fg) / 0.18); }
+.txin { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; padding-top: 16px; }
+.grp { display: grid; grid-template-columns: 46px minmax(0, 1fr); column-gap: 8px; padding: 2px 0; }
+.tx.names .grp { grid-template-columns: 64px minmax(0, 1fr); }
+.grp .who { font: 800 12px/20px var(--font); color: var(--them); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grp.you .who { color: var(--you); }
+.grp .who.wait { color: rgb(var(--fg) / 0.35); letter-spacing: 0.2em; }
+.grp .who.named { animation: name-rise 1.6s var(--ease-out) both; }
+@keyframes name-rise { 0% { opacity: 0; transform: translateY(4px); text-shadow: 0 0 10px currentColor; } 40% { opacity: 1; transform: none; } 100% { text-shadow: 0 0 0 transparent; } }
+.grp.fresh { animation: grp-in 0.26s var(--ease-out) both; }
+@keyframes grp-in { from { opacity: 0; transform: translateY(5px); } }
+.uts { min-width: 0; }
+.ut { position: relative; margin: 0 -5px; padding: 0 5px; border-radius: 6px; font: 520 13px/20px var(--font); color: rgb(var(--fg) / 0.92); overflow-wrap: anywhere; }
+.ut.interim { color: rgb(var(--fg) / 0.55); }
+/* A click on a line pins that moment: the line lights under the pointer, and a pinned one ends with a small pin. */
+.ut { cursor: pointer; transition: background-color 0.2s ease; }
+.ut:hover, .ut.is-hover { background: rgb(var(--fg) / 0.06); }
+.ut .pin { display: inline-block; width: 11px; height: 11px; margin-left: 1px; vertical-align: -1px; fill: none; stroke: var(--amber); stroke-width: 1.4; stroke-linejoin: round; }
+.ut .pin.fresh { animation: pin-in 0.32s cubic-bezier(0.34, 1.3, 0.64, 1); }
+@keyframes pin-in { from { opacity: 0; transform: scale(0.4); } }
+.ut .w.new { animation: word-in 0.3s var(--ease-out) both; }
+@keyframes word-in { from { opacity: 0; filter: blur(2px); } }
+/* Read back: "Live ↓" while the newest line is out of view; a click goes back to now (ui/txview.js). */
+.live-chip { position: absolute; right: 12px; bottom: 10px; z-index: 3; display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border: 0; border-radius: 11px; background: var(--accent); color: #fff; font: 760 11px/1 var(--font); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); opacity: 0; transform: translateY(6px) scale(0.9); pointer-events: none; cursor: pointer; transition: opacity 0.16s ease, transform 0.26s var(--ease-out); }
+.tx.behind .live-chip { opacity: 1; transform: none; pointer-events: auto; }
+.live-chip.is-hover { background: var(--accent-hover); }
+.live-chip:active { transform: scale(0.96); }
+@media (prefers-reduced-motion: reduce) { .live-chip { transition: opacity 0.16s ease; transform: none; } }
+.note-row { padding: 2px 0 2px 54px; font: 520 13px/20px var(--font); color: rgb(var(--fg) / 0.42); animation: note-breathe 2.2s ease-in-out infinite; }
+.tx.names .note-row { padding-left: 72px; }
+@keyframes note-breathe { 50% { opacity: 0.6; } }
+/* A coach tip at the moment it applied: a lightbulb, "Coach" and the tip in the coach's tint, under the lines it follows.
+   "Go to the question" (a "They asked: …" tip) scrolls to their line, which lights up briefly, as a row gone to does. */
+.coach-row { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 8px; margin: 5px 0 5px 54px; padding: 6px 9px 7px 8px; border-radius: 10px; background: var(--coach-bg); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--coach) 30%, transparent); font: 560 12.5px/17px var(--font); color: rgb(var(--fg) / 0.92); overflow-wrap: anywhere; }
+.tx.names .coach-row { margin-left: 72px; }
+.coach-row > svg { width: 15px; height: 15px; margin-top: 1px; fill: none; stroke: var(--coach-fg); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.coach-row .cl { display: block; font: 800 10px/14px var(--font); letter-spacing: 0.07em; text-transform: uppercase; color: var(--coach-fg); }
+.coach-row .ref { display: block; margin-top: 3px; padding: 0; border: 0; background: none; color: var(--coach-fg); font: 700 12px/16px var(--font); cursor: pointer; }
+.coach-row .ref:hover, .coach-row .ref.is-hover { text-decoration-color: currentColor; }
+.coach-row .nice { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; color: var(--ok); font-weight: 700; white-space: nowrap; }
+.coach-row .nice svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.coach-row .nice.fresh { animation: pin-in 0.32s cubic-bezier(0.34, 1.3, 0.64, 1); }
+.coach-row.unseen::after { content: ""; position: absolute; right: 8px; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--coach); }
+.coach-row.unseen { padding-right: 20px; }
+.coach-row.fresh { animation: grp-in 0.26s var(--ease-out) both; }
+.ut.flash, .coach-row.flash { animation: row-flash 1.4s ease-out; }
+@keyframes row-flash { 0%, 30% { background-color: var(--coach-bg); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--coach) 70%, transparent); } }
+/* The corner button: pops the transcript out into its side panel, and docks it back. */
+.txpop { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: rgb(var(--fg) / 0.62); display: grid; place-items: center; cursor: pointer; transition: background 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-out); }
+.txpop:hover, .txpop.is-hover { background: rgb(var(--fg) / 0.12); color: var(--ink); }
+.txpop:active { transform: scale(0.94); }
+.txpop svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: reduce) { .grp.fresh, .ut .w.new, .grp .who.named, .note-row, .ut .pin.fresh, .coach-row.fresh, .coach-row .nice.fresh { animation: none; } .txpop { transition: none; } .ut.flash, .coach-row.flash { animation: none; background-color: var(--coach-bg); } }

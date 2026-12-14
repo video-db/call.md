@@ -1,0 +1,10 @@
+{
+  "window_recording": true,
+  "capture": { "version": "0.3.8", "checksums": { "darwin-arm64": "e31d054f46652dd04f88241e6eeba50e6b7e4947eac3514273c19e161238927c", "darwin-x64": "a89a42825951596c06c35d207193f5f1949ed5701e1820c34ce66e7e5dd2b7ea", "win32-x64": "2c4f66d2b5c4d64f6ea8aebe6153678665b55e19425d17670917eeed3d8f9270", "linux-x64": "23c053f91431dea4c950a0d44dee437d54d8f7d61df8cf17aa8606f5ba36b721" } },
+  "servers": null,
+  "sign_in": "browser",
+  "analytics": { "server_url": "https://chat.videodb.io/amp/2/httpapi" },
+  "oauth_client_ids": {
+    "production": "vdba_O3rvEckD50pbuMkfQlcPEd6V0VcsRQEF1kvwGrYYT7Ixf4D2sFtSBavmnj0gx8IB2cTxkyfAwbNCCZILa9yS8avxCAJQk0iezeVjUJtylvTBgoFyLONiuX-boA2URS-b9WppeNzizC-PL73Bw1NVsHBrCNnSUNb8e8r5yccocrwScGRwLhzicr0yNQOC"
+  }
+}

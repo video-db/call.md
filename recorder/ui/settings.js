@@ -1,0 +1,766 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let signedIn = false;
+let platform = 'darwin';
+let keys = { record: '', stop: '' };
+let defaults = { record: '', stop: '' };
+let suggested = '';
+let active = { record: '', stop: '' };
+let notes = { record: null, stop: null };
+let texts = {
+  needModifier: 'Hold Option, Control or Command too, so normal typing keeps working.',
+  unsupported: "That key can't be used for a shortcut. Try a letter, a number, Space or a function key.",
+  sameAsOther: 'Record and Stop need different shortcuts. Pick another one.',
+};
+let capturing = null; // the action whose shortcut is being set
+let coachDefault = '';
+let promptMax = 2000;
+let loaded = false;
+
+function showPromptNote() {
+  const value = $('coach-prompt').value.trim();
+  const full = $('coach-prompt').value.length >= promptMax;
+  const which = !value || value === coachDefault ? 'This is the default prompt.' : 'Your own prompt.';
+  $('prompt-note').textContent = full ? `${which} It can be up to ${promptMax.toLocaleString('en-US')} characters. Anything longer is cut.` : which;
+}
+
+// The platform's words (wording.js, shared with main.js): "⌥⇧C" or "Ctrl+Alt+Shift+C", the menu bar or the system tray.
+const Wd = window.CallmdWording;
+const label = (accel) => Wd.keyLabel(accel, platform);
+const text = (accel) => Wd.keyText(accel, platform);
+
+/** Two shortcuts that are the same keys, however they are written. */
+function sameKeys(a, b) {
+  const norm = (accel) => {
+    const parts = String(accel || '').split('+').filter(Boolean).map((p) => p.toLowerCase());
+    const key = parts.pop() || '';
+    return [...new Set(parts.map((p) => ({ option: 'alt', ctrl: 'control', cmd: 'command', meta: 'super' })[p] || p))].sort().concat(key).join('+');
+  };
+  return Boolean(a) && Boolean(b) && norm(a) === norm(b);
+}
+
+function showKeys() {
+  for (const which of ['record', 'stop', 'minimise']) {
+    const el = $(`key-${which}`);
+    el.classList.toggle('capturing', capturing === which);
+    el.textContent = capturing === which ? 'Press the keys…' : label(keys[which]) || 'None';
+    // On macOS the hint spells out the symbols; on Windows the box already reads in words.
+    $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
+  }
+  const problem = notes.record || notes.stop || notes.minimise;
+  $('keys-note').textContent = problem || 'They work from any app.';
+  $('use-suggested').textContent = `Use ${label(suggested)} to record`;
+  $('use-defaults').textContent = 'Restore defaults';
+}
+
+const CODE_KEYS = { Space: 'Space', Period: '.', Comma: ',', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\', Minus: '-', Equal: '=', Backquote: '`', Enter: 'Return', Tab: 'Tab' };
+
+/** The physical key, so Option+R reads as R and not as the symbol Option types. Null for keys a shortcut can't use. */
+function keyFromCode(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  if (/^Arrow(Up|Down|Left|Right)$/.test(code)) return code.slice(5);
+  return CODE_KEYS[code] || null;
+}
+
+function startCapture(which) {
+  capturing = which;
+  message('');
+  showKeys();
+  window.callmd.invoke('settings', { type: 'keys-capture', on: true });
+}
+
+function endCapture() {
+  if (!capturing) return;
+  capturing = null;
+  showKeys();
+  window.callmd.invoke('settings', { type: 'keys-capture', on: false });
+}
+
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (!capturing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) return endCapture();
+    if (['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'OS', 'CapsLock', 'Fn'].includes(e.key)) return;
+    if (capturing === 'minimise' && ['Delete', 'Backspace'].includes(e.key) && !(e.altKey || e.shiftKey || e.metaKey || e.ctrlKey)) {
+      keys.minimise = '';
+      endCapture();
+      return saveKeys();
+    }
+    const key = keyFromCode(e.code);
+    if (!key) {
+      message(texts.unsupported, true);
+      return;
+    }
+    if (!(e.ctrlKey || e.altKey || e.metaKey) && !/^F\d+$/.test(key)) {
+      message(texts.needModifier, true);
+      return;
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('Control');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    if (e.metaKey) mods.push(platform === 'darwin' ? 'Command' : 'Super');
+    const accel = [...mods, key].join('+');
+    const other = Object.keys(keys).find(name => name !== capturing && sameKeys(accel, keys[name]));
+    if (other) {
+      message([other, capturing].includes('minimise') ? 'Minimise controls needs its own shortcut. Pick another one.' : texts.sameAsOther, true);
+      return;
+    }
+    keys[capturing] = accel;
+    endCapture();
+    saveKeys();
+  },
+  true
+);
+
+for (const which of ['record', 'stop', 'minimise']) {
+  $(`key-${which}`).addEventListener('click', () => (capturing === which ? endCapture() : startCapture(which)));
+}
+$('use-suggested').addEventListener('click', () => {
+  endCapture();
+  if (sameKeys(suggested, keys.minimise)) return message('Minimise controls already uses this shortcut.', true);
+  if (sameKeys(suggested, keys.stop)) {
+    message(texts.sameAsOther, true);
+    return;
+  }
+  keys.record = suggested;
+  saveKeys();
+});
+$('use-defaults').addEventListener('click', () => {
+  endCapture();
+  keys = { ...defaults };
+  saveKeys();
+});
+window.addEventListener('blur', endCapture);
+
+// Every change saves at once, like macOS System Settings. The coach prompt
+// saves a moment after typing stops, when the box loses focus, and when the
+// window closes.
+let promptTimer = null;
+let savedPrompt = '';
+function promptValue() {
+  return $('coach-prompt').value.trim() || coachDefault;
+}
+function savePrompt() {
+  clearTimeout(promptTimer);
+  const value = promptValue();
+  if (value === savedPrompt) return;
+  savedPrompt = value;
+  save({ coach_prompt: value });
+}
+$('coach-prompt').addEventListener('input', () => {
+  showPromptNote();
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(savePrompt, 900);
+});
+$('coach-prompt').addEventListener('blur', savePrompt);
+$('coach-default').addEventListener('click', () => {
+  $('coach-prompt').value = coachDefault;
+  showPromptNote();
+  savePrompt();
+});
+// Closing the window right after typing: the last words still save (without waiting for an answer).
+window.addEventListener('beforeunload', () => {
+  clearTimeout(promptTimer);
+  const value = promptValue();
+  if (loaded && value !== savedPrompt) {
+    savedPrompt = value;
+    window.callmd.send('settings', { type: 'save-now', patch: { coach_prompt: value } });
+  }
+});
+let summaryPromptTimer = null;
+let savedSummaryPrompt = '';
+function saveSummaryPrompt() {
+  clearTimeout(summaryPromptTimer);
+  const value = $('summary-prompt').value.trim();
+  if (value === savedSummaryPrompt) return;
+  savedSummaryPrompt = value;
+  save({ summary_prompt: value });
+}
+$('summary-prompt').addEventListener('input', () => {
+  clearTimeout(summaryPromptTimer);
+  summaryPromptTimer = setTimeout(saveSummaryPrompt, 900);
+});
+$('summary-prompt').addEventListener('blur', saveSummaryPrompt);
+$('open-during').addEventListener('change', () => save({ assistants: { open_during: $('open-during').checked } }));
+function summaryFollows() { $('summary-prompt').hidden = !$('summary').checked; }
+window.addEventListener('beforeunload', () => {
+  clearTimeout(summaryPromptTimer);
+  const value = $('summary-prompt').value.trim();
+  if (loaded && value !== savedSummaryPrompt) window.callmd.send('settings', { type: 'save-now', patch: { summary_prompt: value } });
+});
+$('language').addEventListener('change', () => save({ language: $('language').value }));
+$('reminders').addEventListener('change', () => {
+  const minutes = Number($('reminders').value);
+  save({ reminders: { enabled: minutes > 0, lead_minutes: minutes > 0 ? minutes : 2 } });
+});
+$('coaching').addEventListener('change', () => save({ coaching: $('coaching').checked }));
+$('call-action').addEventListener('change', () => save({ call_action: $('call-action').value }));
+$('stop-on-end').addEventListener('change', () => save({ stop_on_call_end: $('stop-on-end').checked }));
+$('minimise-bar').addEventListener('change', () => save({ minimise_bar: $('minimise-bar').checked }));
+$('sounds').addEventListener('change', () => save({ sounds: $('sounds').checked }));
+$('show-tips').addEventListener('change', () => save({ show_tips: $('show-tips').checked }));
+for (const b of $('appearance').querySelectorAll('button')) b.addEventListener('click', () => save({ appearance: b.dataset.v }));
+// Where a call opens after Stop and from Recent calls: the browser page (default) or the Call.md window.
+for (const b of $('open-calls').querySelectorAll('button')) b.addEventListener('click', () => save({ open_calls: b.dataset.v }));
+$('names').addEventListener('change', () => option('names', $('names').checked));
+$('login').addEventListener('change', () => option('login', $('login').checked));
+$('show').addEventListener('change', () => option('show', $('show').value));
+
+/** Pause cards and reminders: 1 hour, or until midnight tonight. */
+$('dnd').addEventListener('change', () => {
+  const v = $('dnd').value;
+  const now = new Date();
+  const until = v === 'hour' ? now.getTime() + 3_600_000 : v === 'tomorrow' ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() : 0;
+  save({ dnd_until: until });
+});
+function showDnd(until) {
+  const on = Number(until) > Date.now();
+  // Which choice is on is read from the time itself (until tomorrow ends at tonight's midnight), so Settings opened again shows it.
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  if (document.activeElement !== $('dnd')) $('dnd').value = !on ? 'off' : Number(until) === midnight ? 'tomorrow' : 'hour';
+  $('dnd-note').textContent = on ? `Paused until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Do not disturb';
+}
+
+/** Open at login, Show the controls and Speaker names live with the ⋮ list's options (main.js setOption). */
+async function option(key, value) {
+  try {
+    const r = await window.callmd.invoke('settings', { type: 'option', key, value });
+    if (r && r.settings) apply(r);
+    message('Saved');
+  } catch (error) {
+    message(String((error && error.message) || error), true);
+  }
+}
+
+/** The apps whose calls are not asked about (the call card's "Don't ask for"); a click takes one off. */
+function showMuted(list) {
+  const apps = Array.isArray(list) ? list : [];
+  // Linux has no call detection, so neither the switch nor its muted apps show there.
+  $('muted-row').hidden = apps.length === 0 || platform === 'linux';
+  $('muted-apps').replaceChildren(
+    ...apps.map((a) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.textContent = `${a.name} ✕`;
+      b.title = `Ask about ${a.name} calls again`;
+      b.addEventListener('click', () => save({ muted_apps: apps.filter((x) => x.id !== a.id).map((x) => x.id) }));
+      return b;
+    })
+  );
+}
+$('review').addEventListener('change', () => save({ review: $('review').checked }));
+$('captions').addEventListener('change', () => save({ captions: $('captions').checked }));
+$('share').addEventListener('change', () => save({ controls_in_screen_share: $('share').checked }));
+$('notice').addEventListener('change', () => save({ recording_notice: $('notice').checked }));
+$('invite-note').addEventListener('change', () => save({ invite_note: $('invite-note').value }));
+
+const WINDOW_HINT = 'Choose a display or one window with the screen button.';
+
+/**
+ * Recording a window: a line on what the screen icon does, or why it can't work here. There is no switch: the icon decides,
+ * one recording at a time. A release that records no window has no row for it.
+ */
+function showWindowLine(win) {
+  const can = !win || win.available !== false;
+  $('window-row').hidden = Boolean(win && win.reason === 'not_shipped');
+  // Windows ('platform'): no window, but the main display unless Screen by default says Audio only.
+  const instead = win && win.reason === 'platform' && platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.';
+  $('window-hint').textContent = can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '';
+}
+$('limit').addEventListener('change', () => save({ max_recording_minutes: Number($('limit').value) }));
+$('quiet-stop').addEventListener('change', () => save({ quiet_stop_minutes: Number($('quiet-stop').value) }));
+$('screen-default').addEventListener('change', () => save({ screen_default: $('screen-default').value }));
+$('quality').addEventListener('change', () => save({ video_quality: $('quality').value }));
+$('credits').addEventListener('click', () => window.callmd.invoke('settings', { type: 'credits' }));
+
+// App and Web are independent of which assistant Ask opens.
+const askSet = async (patch) => apply(await window.callmd.invoke('settings', { type: 'ask-set', ...patch }));
+function closeOptions() {
+  for (const b of document.querySelectorAll('.asst .more[aria-expanded="true"]')) {
+    b.setAttribute('aria-expanded', 'false');
+    $(b.getAttribute('aria-controls')).hidden = true;
+  }
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('.asst .more')) closeOptions(); });
+document.addEventListener('focusin', (e) => { if (!e.target.closest('.asst .actions')) closeOptions(); });
+document.addEventListener('keydown', (e) => {
+  const open = document.querySelector('.asst .more[aria-expanded="true"]');
+  if (open && e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    closeOptions();
+    open.focus();
+  }
+}, true);
+
+for (const row of document.querySelectorAll('.asst')) {
+  const id = row.dataset.assistant;
+  const logo = row.querySelector('.logo');
+  logo.innerHTML = MARKS[id];
+  const menu = row.querySelector('.acts');
+  const more = row.querySelector('.more');
+  const act = (type, choose = false) => window.callmd.invoke('settings', { type, assistant: id, choose }).then(apply);
+  more.addEventListener('click', () => {
+    const opening = menu.hidden;
+    closeOptions();
+    if (opening) {
+      menu.hidden = false;
+      more.setAttribute('aria-expanded', 'true');
+      menu.querySelector('button:not([hidden])').focus();
+    }
+  });
+  row.querySelector('.check').addEventListener('click', () => act('ask-check'));
+  row.querySelector('.again').addEventListener('click', () => act('ask-connect'));
+  row.querySelector('.get').addEventListener('click', () => act('ask-get-app'));
+  for (const b of row.querySelectorAll('.opens button')) {
+    b.addEventListener('click', () => askSet({ assistant: id, opens: b.dataset.v }));
+  }
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.actions, .opens')) return;
+    // While another app is the only one set up, keep Ask working there until this connection succeeds.
+    if (logo.classList.contains('off') && (e.target.closest('.logo') || !$('open-during').disabled)) act('ask-connect', true);
+    else askSet({ default: id });
+  });
+  row.querySelector('.nm').addEventListener('keydown', (e) => {
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const next = document.querySelector('.asst:not([hidden]):not(#' + row.id + ') .nm');
+    if (next) { e.preventDefault(); next.focus(); next.click(); }
+  });
+}
+$('ask-copy').addEventListener('click', async () => {
+  const r = await window.callmd.invoke('settings', { type: 'ask-copy' });
+  message(r && r.copied ? 'MCP address copied.' : 'Could not copy the MCP address.', r && r.copied ? 'note' : 'error');
+});
+
+function showAsk(ask, account) {
+  if (!ask) return;
+  const out = !account?.signedIn;
+  $('ask-default').hidden = out;
+  $('ask-signed-out').hidden = !out;
+  if (out) return;
+  const routes = ask.routes || [];
+  const ready = routes.filter((r) => ['setup', 'connected'].includes(r.state));
+  // Only the person's own pick counts: none is marked, or stored, until they choose one.
+  const chosen = ready.find((r) => r.id === ask.default) || null;
+  const picked = ask.default || null;
+  for (const row of document.querySelectorAll('.asst')) {
+    const route = routes.find((r) => r.id === row.dataset.assistant);
+    row.hidden = !route;
+    if (!route) continue;
+    const on = route.id === picked;
+    const connected = ready.includes(route);
+    const logo = row.querySelector('.logo');
+    logo.classList.toggle('off', !connected);
+    logo.setAttribute('aria-label', connected ? route.name : 'Connect ' + route.name);
+    row.querySelector('.nm').setAttribute('aria-pressed', String(on));
+    row.querySelector('.def').hidden = !on;
+    row.querySelector('.nm').title = on ? '' : 'Make default';
+    row.querySelector('.check').hidden = !connected;
+    row.querySelector('.again').hidden = !connected;
+    row.querySelector('.get').hidden = route.app;
+    row.querySelector('.actions').hidden = !connected && route.app;
+    for (const b of row.querySelectorAll('.opens button')) {
+      b.disabled = b.dataset.v === 'app' && !route.app;
+      b.setAttribute('aria-pressed', String(b.dataset.v === (route.app ? route.opens : 'web')));
+    }
+  }
+  $('ask-copy').textContent = (ask.address || '').replace(/^https?:\/\//, '');
+  $('open-during-name').textContent = chosen ? 'Open ' + chosen.name : 'Open';
+  $('open-during').disabled = !chosen;
+  const row = $('open-during').closest('.row');
+  if (chosen) {
+    row.removeAttribute('tabindex');
+    row.removeAttribute('aria-description');
+  } else {
+    row.tabIndex = 0;
+    row.setAttribute('aria-description', picked ? 'Connect it first' : 'Set a default AI app above first');
+  }
+}
+/** The About row's line on updates (the standalone app only): what the last check found. */
+function updateLine(u) {
+  if (!u) return '';
+  if (u.state === 'checking') return 'Checking for updates…';
+  if (u.state === 'downloading') return `Downloading ${u.version}…`;
+  if (u.state === 'ready') return u.on_quit === false ? `${u.version} is ready. Check for updates to restart with it.` : `${u.version} is ready. It goes in when Call.md quits.`;
+  if (u.state === 'unavailable') return platform === 'linux' ? 'Install Call.md from its package to get updates.' : 'Move Call.md to your Applications folder to get updates.';
+  if (u.state === 'failed') return 'Could not check for updates. It tries again later.';
+  if (u.state === 'current') {
+    const min = u.checkedAt ? Math.round((Date.now() - u.checkedAt) / 60000) : null;
+    if (min === null) return 'Up to date';
+    return `Up to date · checked ${min < 1 ? 'just now' : min < 60 ? `${min} min ago` : `${Math.round(min / 60)} h ago`}`;
+  }
+  return 'Looks for updates by itself';
+}
+
+$('update-check').addEventListener('click', async () => {
+  $('update-check').disabled = true;
+  try {
+    await window.callmd.invoke('settings', { type: 'update-check' }).catch(() => null);
+  } finally {
+    $('update-check').disabled = false;
+    load();
+  }
+});
+$('update-quit').addEventListener('change', () => save({ update_on_quit: $('update-quit').checked }));
+$('share-usage').addEventListener('change', () => save({ share_usage: $('share-usage').checked }));
+
+$('diagnostics').addEventListener('click', async () => {
+  const r = await window.callmd.invoke('settings', { type: 'diagnostics' }).catch(() => null);
+  if (r && r.ok) message(`Saved diagnostics ${r.reportId}. ${platform === 'darwin' ? 'Finder' : 'File Explorer'} shows the file.`, 'note');
+  else if (r && r.message) message(r.message, 'error');
+});
+$('open-folder').addEventListener('click', () => window.callmd.invoke('settings', { type: 'open-folder' }));
+
+/** Shows the account: who is signed in, or the ways to sign in. */
+function showAccount(account) {
+  signedIn = Boolean(account && account.signedIn);
+  const pending = Boolean(account && account.pending);
+  $('account').textContent = signedIn
+    ? `Signed in${account.email ? ` as ${account.email}` : ''}`
+    : pending
+      ? account.via === 'console'
+        ? 'Finish signing in in your browser'
+        : 'Waiting for you to sign in in the browser'
+      : 'Not signed in';
+  $('auth').textContent = signedIn ? 'Sign out' : pending ? 'Open the page again' : 'Sign in';
+  $('auth').classList.toggle('primary', !signedIn && !pending);
+  $('credits-row').hidden = !signedIn;
+}
+
+/** Puts the saved values on screen. Leaves alone what the user is in the middle of: a prompt being typed, a shortcut being pressed. */
+function apply(data, { initial = false } = {}) {
+  if (!data || !data.settings) return;
+  showAsk(data.ask, data.account);
+  window.renderAgents?.(data);
+  const s = data.settings;
+  platform = data.platform || platform;
+  document.documentElement.classList.toggle('win', platform === 'win32'); // Windows-only styling (settings.html, html.win)
+  defaults = data.defaults || defaults;
+  suggested = data.suggested || suggested;
+  active = data.active || active;
+  notes = data.keys_notes || { record: null, stop: null };
+  texts = { ...texts, ...(data.capture_texts || {}) };
+  if (!capturing) keys = { record: (s.hotkeys && s.hotkeys.record) || '', stop: (s.hotkeys && s.hotkeys.stop) || '', minimise: s.hotkeys?.minimise || '' };
+  showKeys();
+  if (initial) {
+    $('language').replaceChildren(
+      ...data.languages.map((l) => {
+        const o = document.createElement('option');
+        o.value = l.code;
+        o.textContent = l.label;
+        return o;
+      })
+    );
+  }
+  $('language').value = s.language || 'auto';
+  $('reminders').value = String(s.reminders.enabled === false ? 0 : s.reminders.lead_minutes || 2);
+  $('coaching').checked = s.coaching !== false;
+  $('call-action').value = s.detect_calls === false ? 'off' : s.call_action === 'record' ? 'record' : 'ask';
+  $('stop-on-end').checked = s.stop_on_call_end === true;
+  $('minimise-bar').checked = s.minimise_bar === true;
+  // Linux has no call detection: its rows go.
+  $('call-row').hidden = platform === 'linux';
+  $('stop-row').hidden = platform === 'linux';
+  $('sounds').checked = s.sounds === true;
+  showDnd(s.dnd_until);
+  $('show-tips').checked = s.show_tips !== false;
+  const theme = ['light', 'dark'].includes(s.appearance) ? s.appearance : 'system';
+  for (const b of $('appearance').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === theme));
+  const opens = s.open_calls === 'app' ? 'app' : 'browser';
+  for (const b of $('open-calls').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === opens));
+  const opts = data.options || {};
+  $('show').value = opts.show === 'recording' ? 'recording' : 'always';
+  $('login-row').hidden = !opts.loginAvailable;
+  $('login').checked = Boolean(opts.openAtLogin);
+  $('names').checked = s.speaker_names !== false;
+  showMuted(data.mutedApps);
+  $('summary').checked = s.summary !== false;
+  summaryFollows();
+  $('open-during').checked = !$('open-during').disabled && s.assistants?.open_during === true;
+  $('review').checked = s.review !== false;
+  $('captions').checked = s.captions !== false;
+  $('share').checked = s.controls_in_screen_share === true;
+  showWindowLine(data.window);
+  $('notice').checked = s.recording_notice !== false;
+  $('invite-note').value = s.invite_note === 'never' ? 'never' : 'ask';
+  $('limit').value = String(s.max_recording_minutes || 90);
+  $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 2);
+  $('screen-default').value = s.screen_default === 'off' ? 'off' : 'display';
+  $('quality').value = s.video_quality === '1080p' ? '1080p' : '720p';
+  // Both are about the screen: gone where Call.md records no screen (data.window says why in its own row).
+  // Windows ('platform') chooses no window but records a display, so it keeps both.
+  const screenOn = Boolean(data.window && (data.window.available || (data.window.reason === 'platform' && platform === 'win32')));
+  $('screen-row').hidden = !screenOn;
+  $('quality-row').hidden = !screenOn;
+  const line = updateLine(data.updates);
+  if (data.version) $('version').textContent = line ? `Version ${data.version} · ${line}` : `Version ${data.version}`;
+  $('update-check').hidden = !data.updates;
+  $('update-quit-row').hidden = !data.updates;
+  $('update-quit').checked = s.update_on_quit !== false;
+  $('share-usage').checked = s.share_usage !== false;
+  if (data.meetings_dir) $('meetings-dir').textContent = data.meetings_dir;
+  coachDefault = data.coach_prompt_default || coachDefault;
+  promptMax = Number(data.coach_prompt_max) || promptMax;
+  $('coach-prompt').maxLength = promptMax;
+  const box = $('coach-prompt');
+  const typing = document.activeElement === box || box.value.trim() !== savedPrompt;
+  if (initial || !typing) {
+    box.value = s.coach_prompt || coachDefault;
+    savedPrompt = box.value.trim();
+  }
+  const summaryBox = $('summary-prompt');
+  if (initial || (document.activeElement !== summaryBox && summaryBox.value.trim() === savedSummaryPrompt)) {
+    summaryBox.value = s.summary_prompt || '';
+    savedSummaryPrompt = summaryBox.value.trim();
+  }
+  showPromptNote();
+  showAccount(data.account || {});
+  loaded = true;
+}
+
+async function load() {
+  apply(await window.callmd.invoke('settings', { type: 'load' }), { initial: !loaded });
+}
+
+/** Something changed elsewhere (the menu, a tip's x, sign-in finishing): show it. */
+let refreshing = false;
+let refreshAgain = false; // a change arrived while a load was under way: what that load shows may be from before it
+async function refresh() {
+  if (refreshing) {
+    refreshAgain = true;
+    return;
+  }
+  refreshing = true;
+  try {
+    do {
+      refreshAgain = false;
+      apply(await window.callmd.invoke('settings', { type: 'load' }));
+    } while (refreshAgain);
+  } catch {
+    // the window is closing
+  } finally {
+    refreshing = false;
+  }
+}
+
+/** One of the tabs (General, Coach, Assistants, Recording, Account, About); the others hide. */
+const TABS = ['general', 'coach', 'assistants', 'recording', 'account', 'about'];
+const TAB_ALIASES = { ask: 'assistants' }; // the tab's name before 2.0.8
+let currentTab = 'general';
+function showTab(name) {
+  name = TAB_ALIASES[name] || name;
+  if (!TABS.includes(name)) return;
+  if (name !== currentTab) {
+    window.callmd.send('settings', { type: 'tab', tab: name }); // analytics: the tab's name only
+    const panel = $(`tab-${name}`);
+    panel.classList.remove('enter');
+    void panel.offsetWidth; // restart the fade
+    panel.classList.add('enter');
+  }
+  currentTab = name;
+  for (const t of TABS) {
+    $(`tab-${t}`).hidden = t !== name;
+    $(`tabbtn-${t}`).setAttribute('aria-selected', String(t === name));
+    $(`tabbtn-${t}`).tabIndex = t === name ? 0 : -1;
+  }
+  if (thumb) placeThumb();
+  // Assistants: settings-ask.js looks again for the assistants' apps each time the tab shows.
+  if (name === 'assistants') {
+    document.dispatchEvent(new CustomEvent('settings-shown', { detail: { tab: name } }));
+  }
+}
+/** Puts the line under the selected tab; it eases only once it has been placed, so the window opens with it in place. */
+const thumb = document.querySelector('.tabs .tab-thumb');
+function placeThumb() {
+  const b = $(`tabbtn-${currentTab}`);
+  thumb.style.width = `${b.offsetWidth}px`;
+  thumb.style.transform = `translateX(${b.offsetLeft}px)`;
+}
+placeThumb();
+// Settings is laid out before main gives it its place in the window: the line follows the page's width.
+window.addEventListener('resize', placeThumb);
+document.fonts.ready.then(() => {
+  placeThumb();
+  requestAnimationFrame(() => thumb.classList.add('ease'));
+});
+window.showTab = showTab; // for the app check
+for (const t of TABS) $(`tabbtn-${t}`).addEventListener('click', () => showTab(t));
+// Left and right arrows move between the tabs, as macOS tab bars do.
+document.querySelector('.tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const at = TABS.findIndex((t) => $(`tabbtn-${t}`).getAttribute('aria-selected') === 'true');
+  const next = TABS[(at + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+  showTab(next);
+  $(`tabbtn-${next}`).focus();
+  e.preventDefault();
+});
+
+window.callmd.on('settings', (msg) => {
+  if (!msg) return;
+  if (msg.type === 'changed') refresh();
+  if (msg.type === 'focus' && typeof msg.tab === 'string') showTab(msg.tab);
+  if (msg.type === 'focus' && msg.field === 'detect-calls') {
+    showTab('general');
+    $('call-action').focus();
+  }
+  // There is no API key field; a request for it opens the Account tab.
+  if (msg.type === 'focus' && msg.field === 'apikey') showTab('account');
+  if (msg.type === 'focus' && ROWS.has(msg.field)) focusRow(msg.field);
+});
+
+// The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
+const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'minimise-bar']);
+function focusRow(id) {
+  const control = $(id);
+  const tab = control && control.closest('[role="tabpanel"]');
+  if (!tab) return;
+  showTab(tab.id.replace(/^tab-/, ''));
+  const target = control.classList.contains('seg') ? control.querySelector('[aria-pressed="true"]') || control.querySelector('button') : control;
+  target.scrollIntoView({ block: 'center' });
+  target.focus({ preventScroll: true });
+}
+
+const IDLE_NOTE = 'Changes save as you make them.';
+let noteTimer = null;
+/** The footer: "Saved" for a moment, a note that stays a little longer, or an error that stays. */
+function message(textValue, kind = false) {
+  const mode = kind === true ? 'error' : kind || (textValue ? 'ok' : '');
+  clearTimeout(noteTimer);
+  $('msg').textContent = textValue || IDLE_NOTE;
+  $('msg').className = mode;
+  if (textValue && mode !== 'error') noteTimer = setTimeout(() => message(''), mode === 'note' ? 8000 : 2200);
+}
+
+/** Saves one change right away and says so. */
+async function save(patch) {
+  let result;
+  try {
+    result = await window.callmd.invoke('settings', { type: 'save', patch });
+  } catch (error) {
+    result = { ok: false, message: String((error && error.message) || error) };
+  }
+  if (!result || !result.ok) {
+    message((result && result.message) || Wd.saveError(platform), true);
+    return result;
+  }
+  if (result.settings) apply(result);
+  if (result.warning) message(result.warning, true);
+  else if (result.note) message(result.note, 'note');
+  else message('Saved');
+  return result;
+}
+
+function saveKeys() {
+  showKeys();
+  return save({ hotkeys: { ...keys } });
+}
+
+$('auth').addEventListener('click', async () => {
+  const result = await window.callmd.invoke('settings', { type: signedIn ? 'signout' : 'signin' });
+  message(result.message || '', !result.ok);
+  if (result.settings) apply(result);
+});
+
+load().catch((e) => message(String(e), true));
+
+// Segmented controls slide (settings.html .seg-thumb): every .seg and .engines group gets one thumb that moves to its
+// picked segment, wherever the group is drawn or redrawn (settings-ask.js replaces the engine chips on each change, so
+// the group keeps the thumb's last place and it slides on from there). Hidden groups are placed when they show.
+const SEGS = '.seg, .engines';
+function slideSeg(group, animate = true) {
+  let thumb = group.querySelector(':scope > .seg-thumb');
+  const fresh = !thumb;
+  if (fresh) {
+    thumb = document.createElement('i');
+    thumb.className = 'seg-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    group.prepend(thumb);
+  }
+  const on = group.querySelector(':scope > button:is([aria-pressed="true"], [aria-checked="true"])');
+  thumb.hidden = !on;
+  group.classList.toggle('sliding', Boolean(on));
+  if (!on || !on.offsetWidth) return;
+  const at = `${on.offsetLeft},${on.offsetWidth}`;
+  const was = group.dataset.thumbAt;
+  const set = (pos) => { const [x, w] = pos.split(','); thumb.style.width = `${w}px`; thumb.style.transform = `translateX(${x}px)`; };
+  if (!was || !animate) {
+    thumb.style.transition = 'none';
+    set(at);
+    void thumb.offsetWidth;
+    thumb.style.transition = '';
+  } else {
+    if (fresh) { thumb.style.transition = 'none'; set(was); void thumb.offsetWidth; thumb.style.transition = ''; }
+    set(at);
+  }
+  group.dataset.thumbAt = at;
+}
+const segsDue = new Set();
+function slideLater(group, animate) {
+  if (!group || segsDue.has(group)) return;
+  segsDue.add(group);
+  requestAnimationFrame(() => { segsDue.delete(group); slideSeg(group, animate); });
+}
+// A group that hides forgets its thumb's place, so it shows without a slide; a group that only changes width (a bold pick,
+// a spinner) keeps sliding.
+const segSizes = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    if (!e.contentRect.width) delete e.target.dataset.thumbAt;
+    else slideLater(e.target, true);
+  }
+});
+function watchSegs(root = document) {
+  for (const g of root.querySelectorAll(SEGS)) {
+    if (g.dataset.thumbWatched) continue;
+    g.dataset.thumbWatched = '1';
+    segSizes.observe(g);
+    slideLater(g, false);
+  }
+}
+// In the observer's own turn, before the next paint: a redrawn group never shows a frame without its thumb.
+new MutationObserver((list) => {
+  const groups = new Set();
+  for (const m of list) {
+    const t = m.target instanceof Element ? m.target : null;
+    if (!t) continue;
+    if (m.type === 'childList' && t.matches(SEGS)) groups.add(t);
+    else if (m.type === 'attributes' && t.closest(SEGS)) groups.add(t.closest(SEGS));
+    if (m.addedNodes.length) watchSegs(t);
+  }
+  for (const g of groups) slideSeg(g, true);
+}).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-checked'] });
+watchSegs();
+// A change is acknowledged where it happens: the thumb moves at once to the segment clicked (not after main replies),
+// then settles with a short press and a faint glow; a switch glows the same way. Reduce Motion keeps the glow only.
+function ack(node) {
+  if (!node) return;
+  node.classList.remove('ack');
+  void node.offsetWidth;
+  node.classList.add('ack');
+  clearTimeout(node.ackTimer);
+  node.ackTimer = setTimeout(() => node.classList.remove('ack'), 600);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('.seg > button, .engines > button');
+  if (!b || b.disabled || b.classList.contains('off') || b.matches('[aria-pressed="true"], [aria-checked="true"]')) return;
+  const group = b.parentElement;
+  const thumb = group.querySelector(':scope > .seg-thumb');
+  if (!thumb || !b.offsetWidth) return;
+  thumb.hidden = false;
+  thumb.style.width = `${b.offsetWidth}px`;
+  thumb.style.transform = `translateX(${b.offsetLeft}px)`;
+  group.dataset.thumbAt = `${b.offsetLeft},${b.offsetWidth}`;
+  ack(thumb);
+}, true);
+document.addEventListener('change', (e) => { if (e.target.matches?.('input[type=checkbox]')) ack(e.target); }, true);
+// A click's focus ring would sit on the clicked segment as if it were chosen; the keyboard keeps it.
+document.addEventListener('pointerdown', (e) => e.target.closest?.(SEGS)?.classList.add('by-pointer'), true);
+document.addEventListener('keydown', () => { for (const g of document.querySelectorAll('.by-pointer')) g.classList.remove('by-pointer'); }, true);

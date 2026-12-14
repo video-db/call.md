@@ -1,0 +1,327 @@
+'use strict';
+
+/* Floating controls, part of widget.js (loaded in order by widget.html, sharing its top-level names): Clicks, the pointer, dragging and the context menu. */
+
+// --------------------------------------------------------------- input
+
+// Record counts in on its own button, as Record.md's: 3, 2, 1, then the recording starts, with the start tone
+// when Settings, Sounds is on. A second click stops the countdown. The shortcut, Claude and the call card start at once.
+const COUNT_MS = 800;
+let countdown = 0;
+let countTimer = null;
+/** Main knows a count-in runs (Stop calls it off), so every way one ends tells it, also one that never counted. go: it reached zero. */
+function endCountIn(go = false) {
+  window.callmd.invoke('widget', { type: 'count-in', phase: 'end', ...(go ? { go: true } : {}) }).catch(() => {});
+}
+function stopCount() {
+  clearTimeout(countTimer);
+  countdown = 0;
+  endCountIn();
+  render();
+}
+function countIn() {
+  countdown = 3;
+  const tick = () => {
+    countdown -= 1;
+    if (countdown > 0) countTimer = setTimeout(tick, COUNT_MS);
+    else {
+      // Sent: "Starting…" stays (no flash back to Record) until the recorder's state moves on.
+      countdown = -1;
+      endCountIn(true);
+      send({ type: 'main' });
+      countTimer = setTimeout(stopCount, 4000);
+    }
+    render();
+  };
+  countTimer = setTimeout(tick, COUNT_MS);
+  render();
+}
+mainBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (countdown > 0) return stopCount();
+  if (countdown < 0) return; // already sent
+  // The main process says first whether it can start (a missing permission opens the Permissions card instead).
+  if (view() === 'idle') {
+    window.callmd
+      .invoke('widget', { type: 'count-in' })
+      .then((r) => {
+        if (!r || !r.ok) return;
+        if (view() === 'idle' && !countdown) return countIn();
+        // A recording started meanwhile: no countdown runs. One that runs already (a second click) keeps going.
+        if (countdown <= 0) endCountIn();
+      })
+      .catch(() => {});
+    return;
+  }
+  send({ type: 'main' });
+});
+stopBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  send({ type: 'stop' });
+});
+keepBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  keepBtn.hidden = true; // at once: the state that ends the countdown follows
+  send({ type: 'keep-recording' });
+});
+statusEl.addEventListener('click', (e) => {
+  if (!statusEl.classList.contains('flagged')) return;
+  e.stopPropagation();
+  send({ type: 'mute', side: 'them' }); // the computer's audio, turned off another way, back on
+});
+
+chMe.addEventListener('click', (e) => {
+  e.stopPropagation();
+  // During a recording: mute or unmute. Before one, the count-in or the start: off or on for it (never refused, so never stuck).
+  if (state.status !== 'stopping') send({ type: 'mute', side: 'me' });
+});
+
+peopleBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  recentOpen = false; // the Recent calls pane belongs to the ⋮ list
+  const switching = moreOpen; // from one list to another: its size eases
+  const showing = moreOpen && moreView === 'people';
+  moreOpen = !showing;
+  moreView = 'people';
+  if (moreOpen) sortPeopleNow();
+  moreOver = pill;
+  moreKey = null;
+  if (switching && moreOpen) resizeSmoothly(render);
+  else render();
+});
+
+aiBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  recentOpen = false; // the Recent calls pane belongs to the ⋮ list
+  const switching = moreOpen; // from one list to another: its size eases
+  moreOpen = !(moreOpen && moreView === 'ai');
+  moreView = 'ai';
+  moreOver = pill;
+  moreKey = null;
+  if (switching && moreOpen) resizeSmoothly(render);
+  else render();
+});
+hideBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  send({ type: 'option-action', id: 'hide' });
+});
+
+// Recent calls opens in a pane beside the ⋮ list on a click, and closes on a second click or with the list;
+// the list itself stays open.
+let recentList = [];
+let recentOpen = false;
+// The calls are asked for when the ⋮ list opens, so the pane opens with them: opening it on "Looking for calls…" and
+// swapping the cards in while it widened made the first open flicker.
+let recentFetch = null;
+function loadRecent() {
+  recentFetch = window.callmd
+    .invoke('widget', { type: 'recent-calls' })
+    .then((list) => {
+      const next = Array.isArray(list) ? list : [];
+      const changed = JSON.stringify(next) !== JSON.stringify(recentList);
+      recentList = next;
+      return changed;
+    })
+    .catch(() => false);
+  return recentFetch;
+}
+function openRecent() {
+  if (recentOpen) return;
+  recentOpen = true;
+  const ready = recentFetch || loadRecent();
+  let shown = false;
+  const show = () => {
+    if (shown || !recentOpen) return;
+    shown = true;
+    moreKey = null;
+    resizeSmoothly(render);
+  };
+  // At most a short wait: a slow answer opens the pane with what is known, and the cards follow.
+  const timer = setTimeout(show, 400);
+  ready.then((changed) => {
+    clearTimeout(timer);
+    if (!shown) return show();
+    if (changed && recentOpen) {
+      moreKey = null;
+      resizeSmoothly(render);
+    }
+  });
+}
+function closeRecent() {
+  if (!recentOpen) return;
+  recentOpen = false;
+  moreKey = null;
+  resizeSmoothly(render);
+}
+
+
+moreBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  recentOpen = false; // the list opens without the Recent calls pane
+  const switching = moreOpen; // from one list to another: its size eases
+  moreOpen = !(moreOpen && moreView === 'menu');
+  moreView = 'menu';
+  if (moreOpen) loadRecent(); // ready before Recent calls is clicked
+  moreOver = pill; // the card showing now stays behind the list
+  moreKey = null;
+  if (switching && moreOpen) resizeSmoothly(render);
+  else render();
+});
+askBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  // On a Mac the chat that follows the call opened behind it: Ask brings it forward rather than starting another.
+  if (state.following && ON_MAC) {
+    send({ type: 'during-show' });
+    return;
+  }
+  // Ask opens the chosen assistant (Settings, Assistants changes which), or the connect card until it is set up; with
+  // none chosen yet, the card offers both.
+  const chosen = state.askDefault && (state.assistants || []).find((r) => r.id === state.askDefault);
+  send({ type: 'option-action', id: chosen ? `ask-${chosen.id}` : 'ask' });
+});
+// The x: on a question it hides it; on a message it goes (a tip about Call.md counts it: main.js closeTip).
+msgClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (panelMode === 'msg' && pill) {
+    send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null });
+    return;
+  }
+  if (flash && flash.kind === 'tip' && flash.id) send({ type: 'tip-close', id: flash.id });
+  CAP.dismissMessage(messages);
+  render();
+});
+panel.addEventListener('pointerenter', () => {
+  hovered = true;
+  panel.classList.add('held');
+});
+panel.addEventListener('pointerleave', () => {
+  hovered = false;
+  panel.classList.remove('held');
+  screenListLeft();
+  // The list goes a moment after the pointer leaves it (the window cannot see a click outside).
+  if (moreOpen) {
+    clearTimeout(moreLeaveTimer);
+    moreLeaveTimer = setTimeout(() => {
+      if (!hovered) closeMore();
+    }, MORE_LEAVE_MS);
+  }
+});
+panel.addEventListener('pointerenter', () => {
+  clearTimeout(moreLeaveTimer);
+  screenListBack();
+});
+// Opened from the bar and never entered: the same moment after the pointer leaves the bar.
+bar.addEventListener('pointerleave', () => {
+  screenListLeft();
+  if (!moreOpen) return;
+  clearTimeout(moreLeaveTimer);
+  moreLeaveTimer = setTimeout(() => {
+    if (!hovered) closeMore();
+  }, MORE_LEAVE_MS);
+});
+bar.addEventListener('pointerenter', () => {
+  clearTimeout(moreLeaveTimer);
+  screenListBack();
+});
+// A click on a toast closes it (its buttons, such as Copy, do their own thing).
+panel.addEventListener('click', (e) => {
+  if (panelMode !== 'flash' || !panel.classList.contains('toast')) return;
+  if (flash && flash.tip) seeTip(flash.tip);
+  if (e.target.closest('button')) return;
+  CAP.dismissMessage(messages);
+  render();
+});
+
+// Drag the bar or the panel with pointer capture; a press that barely moves is a click.
+let press = null;
+function onDown(e) {
+  if (e.button !== 0 || (e.target.closest('button, input, .pick-list') && !e.target.closest('#quick-stop'))) return;
+  const grip = e.target.closest('#quick-stop') || e.currentTarget;
+  grip.setPointerCapture(e.pointerId);
+  // Where the pointer is in the window, so the window follows it exactly.
+  press = { el: grip, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+}
+function onMove(e) {
+  if (!press) return;
+  const dx = e.screenX - press.x;
+  const dy = e.screenY - press.y;
+  if (!press.moved && Math.hypot(dx, dy) < 4) return;
+  if (!press.moved) send({ type: 'drag', phase: 'start' });
+  press.moved = true;
+  tipHide(true);
+  send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY, offsetX: press.offsetX, offsetY: press.offsetY });
+}
+function onUp(e) {
+  if (!press) return;
+  const { el, moved } = press;
+  press = null;
+  try {
+    el.releasePointerCapture(e.pointerId);
+  } catch {
+    // already released
+  }
+  // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
+  if (moved) {
+    suppressCompactClick = el === quickStop;
+    send({ type: 'drag', phase: 'end', still: REDUCED.matches });
+  }
+}
+for (const el of [bar, panel]) {
+  el.addEventListener('pointerdown', onDown);
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('pointercancel', onUp);
+}
+for (const el of [bar, panel, txBox]) {
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (compactActive()) chooseCompact(false);
+    afterMorph(() => send({ type: 'menu' }));
+  });
+}
+
+// The window keeps room for its largest panel; where nothing shows, clicks pass through to the app behind.
+// The main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+let overControls = null;
+let lastHitSent = 0;
+let hoverEl = null;
+// Hover, drawn from the pointer itself: while the window lets clicks through, :hover does not follow reliably.
+function hoverTo(el) {
+  if (el === hoverEl) return;
+  if (hoverEl) hoverEl.classList.remove('is-hover');
+  hoverEl = el;
+  if (hoverEl) hoverEl.classList.add('is-hover');
+  screenPointer(hoverEl === chScreen); // the screen icon opens to its name under the pointer (widget-screen.js)
+}
+function hitTest(e) {
+  const t = e && e.target;
+  hoverTo(t && t.closest ? t.closest('#bar button, #panel button, #panel .pick-row, #panel .pick-tile, #tx button, #tx .tx-grip, #tx .ut') : null);
+  // Read back: the transcript holds still while the pointer is on it (ui/txview.js).
+  txView.hover(Boolean(txOn && t && t.closest && t.closest('#tx')));
+  // A banner's Skip chip shows while the pointer is anywhere on the card.
+  const onPanel = Boolean(t && t.closest && t.closest('#panel'));
+  panel.classList.toggle('pointer-in', onPanel);
+  // A coach tip's card pointed at: the tip is seen.
+  if (onPanel && panelMode === 'flash' && flash && flash.tip) seeTip(flash.tip);
+  // The coach button pointed at: its list of tips.
+  coachHover(Boolean(t && t.closest && t.closest('#ai-btn')), onPanel);
+  tipTo(t && t.closest && !txResize ? t.closest('#bar [data-tip], #panel [data-tip], #tx [data-tip]') : null);
+  const over = Boolean(t && t.closest && (t.closest('#bar') || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
+  // Said again every half second while the pointer stays on the controls: the window can be put back to letting
+  // clicks through behind our back (a Remote Desktop reconnect on Windows), and this puts it right.
+  const now = Date.now();
+  if (over === overControls && !(over && now - lastHitSent > 500)) return;
+  overControls = over;
+  lastHitSent = now;
+  send({ type: 'hit', over });
+}
+document.addEventListener('mousemove', hitTest, { passive: true });
+document.addEventListener('mouseleave', () => {
+  hoverTo(null);
+  txView.hover(false);
+  tipTo(null);
+  coachHover(false, false);
+  if (overControls === false) return;
+  overControls = false;
+  send({ type: 'hit', over: false });
+});

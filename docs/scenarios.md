@@ -81,6 +81,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 
 | When | What the user sees | Tested in |
 |---|---|---|
+| VideoDB asks for a fresh sign-in during a call | Call.md renews the credential and can repeat a read once. It never automatically repeats a request to create an event after an authentication error. If starting transcription fails, recording continues and the controls explain how to try again. | `recorder.test.js` |
 | Recording starts and the live transcript comes on | "Listening…" until the first words, at most 8 seconds | `captions.test.js` |
 | Someone speaks | Their words at once, unfinished words in grey, "You" or "Them" pinned at the left | `captions.test.js` |
 | 15 seconds of silence | The strip fades; the next words bring it back | `captions.test.js` |

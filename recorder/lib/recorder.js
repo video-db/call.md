@@ -2527,7 +2527,7 @@ class Recorder {
     if (gap.filling) return gap.filling;
     gap.filling = (async () => {
       try {
-        const lines = await this.vdbCall(m, () => m.vdb.transcriptBetween(m.streams[gap.side], gap.from - 5000, (gap.to || Date.now()) + 5000));
+        const lines = await this.vdbRead(m, () => m.vdb.transcriptBetween(m.streams[gap.side], gap.from - 5000, (gap.to || Date.now()) + 5000));
         let added = 0;
         for (const l of lines) {
           if (this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5)) {
@@ -2595,17 +2595,19 @@ class Recorder {
     });
   }
 
-  /**
-   * A VideoDB call for the running meeting. When VideoDB says the sign-in
-   * expired, the meeting gets a fresh credential and the call runs once more.
-   */
-  async vdbCall(m, fn) {
+  // Only explicit reads can be repeated. A failed write may already have
+  // taken effect, even when the SDK reports an authentication error.
+  vdbRead(m, fn) {
+    return this.vdbCall(m, fn, { retryRead: true });
+  }
+
+  async vdbCall(m, fn, { retryRead = false } = {}) {
     try {
       return await fn();
     } catch (error) {
       if (!isAuthError(error) || this.m !== m || m.closed) throw error;
       const renewed = await this.renewClient(m).catch(() => false);
-      if (!renewed) throw error;
+      if (!renewed || !retryRead || this.m !== m || m.closed) throw error;
       return fn();
     }
   }
@@ -2996,7 +2998,7 @@ class Recorder {
     for (const wait of [5000, 20000]) {
       await this.pauseFor(m, wait);
       if (this.m !== m || m.closed || m.stopping || !m.captureSessionId) return;
-      const found = await this.vdbCall(m, () => m.vdb.sessionStreams(m.captureSessionId, m.collectionId));
+      const found = await this.vdbRead(m, () => m.vdb.sessionStreams(m.captureSessionId, m.collectionId));
       let changed = false;
       for (const side of SIDES) {
         if (found[side] && (!m.streams[side] || found[side].id !== m.streams[side].id)) {
@@ -3126,7 +3128,7 @@ class Recorder {
     if (w.dropped && !w.checking && m.captureSessionId && now - w.lastCheck >= this.t.sessionCheckMs) {
       w.checking = true;
       w.lastCheck = now;
-      this.vdbCall(m, () => m.vdb.captureStatus(m.captureSessionId, m.collectionId))
+      this.vdbRead(m, () => m.vdb.captureStatus(m.captureSessionId, m.collectionId))
         .then((status) => {
           if (status === 'failed') this.captureSessionFailed(m, null);
         })
@@ -4525,7 +4527,7 @@ class Recorder {
     }
     let streams;
     try {
-      streams = await this.vdbCall(m, () =>
+      streams = await this.vdbRead(m, () =>
         m.vdb.audioStreams(m.captureSessionId, m.collectionId, { timeoutMs: this.t.streamWaitMs, settleMs: this.t.streamSettleMs, everyMs: this.t.streamPollMs, isCancelled })
       );
     } catch (error) {
@@ -4676,6 +4678,7 @@ class Recorder {
       const r = await this.tryTranscript(m, side, code);
       if (r === 'ok') return true;
       if (r === 'credits') return false;
+      if (r === 'auth') return wanted() ? this.transcriptUnavailable(m, side, initial) : true;
       // VideoDB refused an option (speaker labels or the model) for this language: try again at once without it.
       if (r === 'options' && refusals < 2) {
         refusals += 1;
@@ -4693,6 +4696,10 @@ class Recorder {
         return true;
       }
     }
+    return this.transcriptUnavailable(m, side, initial);
+  }
+
+  transcriptUnavailable(m, side, initial) {
     const verb = initial ? 'did not start' : 'did not come back';
     this.notice(m, 'warn', `The live transcript for ${side === 'me' ? 'your microphone' : 'the other side'} ${verb}. The recording continues.`);
     this.d.ui.flash({
@@ -4705,7 +4712,7 @@ class Recorder {
   }
 
   /**
-   * One start of a side's live transcript: 'ok', 'failed', 'credits', or 'options' when VideoDB refused
+   * One start of a side's live transcript: 'ok', 'failed', 'auth', 'credits', or 'options' when VideoDB refused
    * speaker labels or the model for this language (that option is then left out for the rest of the meeting).
    */
   async tryTranscript(m, side, languageCode) {
@@ -4717,6 +4724,8 @@ class Recorder {
       await this.vdbCall(m, () => m.vdb.startTranscript(m.streams[side], { wsConnectionId: ws.connectionId, ...opts, timeoutMs: this.t.languageStartMs }));
     } catch (error) {
       m.startWait[side] = null;
+      // Skip both the audio-settle retries and the language fallback on 401.
+      if (isAuthError(error)) return 'auth';
       if (this.guardCredit(error)) return 'credits';
       const said = String((error && error.response && error.response.data && error.response.data.message) || (error && error.message) || '');
       const status = Number(error && error.response && error.response.status);

@@ -1812,11 +1812,64 @@ test('a language request that hangs times out and is tried again', async () => {
   await ctx.rec.shutdown();
 });
 
-test('when VideoDB says the sign-in expired mid-meeting, the meeting signs in again and retries once (REC-82)', async () => {
+test('a 401 during event creation renews the meeting credential without issuing a second write', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx);
+  const refused = Object.assign(new Error('expired'), { response: { status: 401 } });
+  let calls = 0;
+  m.vdb.conn.createEvent = async () => {
+    calls++;
+    throw refused;
+  };
+  ctx.auth.setCredential('key-fresh');
+  await assert.rejects(ctx.rec.watch({ prompt: 'Flag a question' }), refused);
+  assert.equal(calls, 1);
+  assert.equal(m.vdb.apiKey, 'key-fresh');
+  assert.equal(m.watchers.length, 0);
+  assert.equal(ctx.state.alerts.length, 0);
+});
+
+test('capture status is read with the renewed meeting client after a 401', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx);
+  ctx.state.fail.getCaptureSession = [authError()];
+  ctx.auth.setCredential('key-fresh');
+  const keys = [];
+  const status = await ctx.rec.vdbRead(m, () => {
+    keys.push(m.vdb.apiKey);
+    return m.vdb.captureStatus(m.captureSessionId, m.collectionId);
+  });
+  assert.equal(status, 'active');
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(keys[1], 'key-fresh');
+});
+
+test('a meeting read may retry once after renewal, even if the retry also fails', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx);
+  let attempts = 0;
+  await assert.rejects(ctx.rec.vdbRead(m, async () => {
+    attempts++;
+    throw authError();
+  }), /Authentication/);
+  assert.equal(attempts, 2);
+});
+
+test('mid-meeting renewal prepares the next action without repeating a transcript start (REC-82)', async () => {
   const ctx = setup();
   const m = await started(ctx);
   await ctx.rec.setMuted('me', true);
   await settled(m);
+  let attempts = 0;
+  const start = ctx.state.startTranscriptOn;
+  ctx.state.startTranscriptOn = async (...args) => {
+    attempts++;
+    return start(...args);
+  };
   ctx.state.fail.startTranscript = [authError()];
   ctx.auth.setCredential('key-fresh');
   const asked = [];
@@ -1827,10 +1880,16 @@ test('when VideoDB says the sign-in expired mid-meeting, the meeting signs in ag
   };
   await ctx.rec.setMuted('me', false);
   await settled(m);
-  assert.equal(m.transcribing.me, true);
+  assert.equal(attempts, 1);
+  assert.equal(m.transcribing.me, false);
+  assert.equal(m.live, true);
   assert.equal(m.vdb.apiKey, 'key-fresh');
   assert.equal(ctx.state.connectKeys[ctx.state.connectKeys.length - 1], 'key-fresh');
   assert.ok(asked.some((o) => o && o.refresh === true), 'a fresh credential is asked for, even before the old one expires by our clock');
+  await ctx.rec.setMuted('me', true);
+  await ctx.rec.setMuted('me', false);
+  await settled(m);
+  assert.equal(m.transcribing.me, true, 'a new user action can start transcription');
   await ctx.rec.shutdown();
 });
 

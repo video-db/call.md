@@ -1,6 +1,6 @@
 ---
 name: share
-description: Share a meeting recorded with Call.md, as a player link to the recording or as the transcript. Use when the user asks to share or send a Call.md meeting's recording or transcript, for example share yesterday's design review with Priya, send the recording, or give me a link to the call.
+description: Share a meeting recorded with Call.md, as a page with the recording, coach's take and transcript, as a player link to the recording, or as the transcript. Use when the user asks to share or send a Call.md meeting's page, recording or transcript, for example share yesterday's design review with Priya, send the recording, give me a link to the call, or stop sharing a call's page.
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" show:*), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" meetings:*), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" status:*)
 ---
 
@@ -9,10 +9,13 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" show:*), Bas
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" share --meeting "design review" --data "${CLAUDE_PLUGIN_DATA}"
 node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" share --meeting "design review" --what transcript --data "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" share --meeting "design review" --what page --data "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" unshare --meeting "design review" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
 `--meeting` takes a meeting id or words from its title; leave it out for the latest meeting. If nothing matches, the reply lists the most recent meetings.
 
+- **Page**: the call's page as it shows after the call (the recording, the coach's take, the charts, the summary and the full transcript), as a link anyone can open without signing in. It is unlisted, not password protected: say once that whoever has the link sees the whole transcript and the coach's take, not only the recording. Sharing the same call again updates the page and keeps its link. `unshare` takes the page down and its link stops working. Use the page when the user asks for a link to "the call", the notes or the summary; use the recording when they ask for the video or audio only.
 - **Recording**: the reply gives a VideoDB player link. Anyone with the link can play it; it is unlisted, not password protected. Say this to the user once when they share it with others, especially for "public" sharing. If the meeting recorded the screen too, a display (the main display by default) or a window (`info.json` has `screen` with `recorded: true`), the link plays that video with the audio: mention it, because whatever showed there is in the recording.
 - **Transcript**: the reply gives the path of `transcript.md` (and `summary.md`). Share it by attaching or pasting the file's text where the user wants it to go. If they want the transcript with the recording, send both.
 - **Not ready yet**: the recording is ready a few minutes after the meeting ends, and Call.md has to stay open until then; the reply says when it is still processing. Say so and offer to try again shortly.

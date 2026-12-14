@@ -27,6 +27,11 @@
  * hidden, or the screen off) and where the recording moved to another
  * window. Only app names are known here.
  *
+ * A shared page (renderSharedHtml) is the same page published for anyone
+ * with the link: it plays the stream itself, since the published page may
+ * not embed the player, and leaves out what only works on this computer
+ * (the refresh, the Ask links, the local files).
+ *
  * Pure apart from loadMeeting and writeReview.
  */
 
@@ -1189,12 +1194,25 @@ function renderTranscript(model) {
   return `<section class="transcript${model.people && model.people.length ? ' named' : ''}" aria-labelledby="tr-h"><details open><summary>${ICONS.chevron}<h2 id="tr-h">Transcript</h2><span class="count">${model.segments.length} lines, with the coach's tips where they appeared</span></summary><ol>${items}</ol></details></section>`;
 }
 
-function renderHeader(model) {
+// The shared page's player: the published page adds hls.js; Safari plays HLS itself.
+const SHARED_PLAYER_SCRIPT = `<script>
+(function () {
+  var v = document.querySelector('video[data-src]');
+  if (!v) return;
+  var src = v.getAttribute('data-src');
+  if (window.Hls && window.Hls.isSupported()) { var h = new window.Hls(); h.loadSource(src); h.attachMedia(v); }
+  else v.src = src;
+})();
+</script>`;
+
+function renderHeader(model, { shared = false, streamUrl = null } = {}) {
   const who = model.attendees.length ? ` · with ${listNames(model.attendees)}` : '';
   const when = `${esc(longWhen(model.startedAt))} · ${esc(dur(model.durationSec))}${esc(who)}`;
   let action = '';
   let ask = '';
-  if (model.recording.status === 'ready') {
+  if (shared) {
+    if (streamUrl) action = `<div class="player"><video controls playsinline preload="metadata" data-src="${esc(streamUrl)}" title="Recording"></video></div>`;
+  } else if (model.recording.status === 'ready') {
     const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
     const early = model.recording.partial ? ' It stopped early, so the end of the call may be missing.' : '';
     if (model.embed) {
@@ -1219,14 +1237,14 @@ function renderHeader(model) {
   } else if (model.recording.status === 'live') {
     action = '<span class="btn btn-wait" aria-disabled="true"><span class="rec-dot"></span><span>Still recording</span></span>';
   }
-  const asks = askLinks(model);
+  const asks = shared ? [] : askLinks(model);
   if (asks.length) {
     // The Claude link hands over to an app, so it opens in place: a new tab would stay behind, empty.
     const mark = (id) => MARKS[id === 'claude-files' ? 'claude' : id] || '';
     const links = asks.map((a) => `<a class="btn btn-ask" href="${esc(a.href)}"${a.href.startsWith('https://') ? ' target="_blank"' : ''} rel="noopener noreferrer">${mark(a.id)}${esc(a.name)}</a>`).join('');
     ask = `<div class="actions ask"><span class="ask-k">Ask about this call</span>${links}<span class="btn-note">${esc(askNote(asks))}</span></div>`;
   }
-  if (model.connect) {
+  if (model.connect && !shared) {
     const c = model.connect;
     const links = c.links.map((l) => `<a class="btn btn-ask" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${MARKS[l.id] || ''}${esc(l.label)}</a>`).join('');
     ask += `<div class="actions ask connect"><span class="ask-k">All your recordings in Claude and ChatGPT</span>${links}<span class="btn-note">${esc(c.note)}</span></div>`;
@@ -1319,7 +1337,7 @@ a:focus-visible, .col:focus-visible, .hit:focus-visible, .pin:focus-visible, sum
 .btn-note a { color: inherit; }
 /* The player, at the top: the recording plays on this page. */
 .player { flex: 1 1 100%; max-width: 960px; aspect-ratio: 16 / 9; border-radius: var(--card-r); overflow: hidden; background: #111; }
-.player iframe { display: block; width: 100%; height: 100%; border: 0; }
+.player iframe, .player video { display: block; width: 100%; height: 100%; border: 0; }
 .player-wait { background: var(--card); display: grid; place-items: center; text-align: center; padding: 20px; }
 .player-wait > div { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 44ch; }
 .player-wait b { font: 720 14px/1.3 var(--font); color: var(--text); }
@@ -1520,7 +1538,20 @@ footer a { color: var(--text); }
 
 /** review.html */
 function renderReviewHtml(model) {
-  const refresh = model.refresh ? `<meta http-equiv="refresh" content="${REFRESH_SEC}">` : '';
+  return renderPage(model, {});
+}
+
+/**
+ * The call's page for anyone with the link. It carries no CSP of its own: the
+ * console that shows it adds one ahead of it, with VideoDB's stream hosts.
+ * streamUrl: the recording's HLS stream; without one the page has no player.
+ */
+function renderSharedHtml(model, { streamUrl = null } = {}) {
+  return renderPage(model, { shared: true, streamUrl: safeUrl(streamUrl) });
+}
+
+function renderPage(model, { shared = false, streamUrl = null }) {
+  const refresh = model.refresh && !shared ? `<meta http-equiv="refresh" content="${REFRESH_SEC}">` : '';
   // The only frames the page allows are the players of the servers it was written on (playerHosts).
   const hosts = Array.isArray(model.embedHosts) && model.embedHosts.length ? model.embedHosts : playerHosts(SERVER_SETS.production);
   const frames = hosts.map((host) => `https://${esc(host)}`).join(' ');
@@ -1529,14 +1560,13 @@ function renderReviewHtml(model) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-src ${frames}; base-uri 'none'; form-action 'none'">
-${refresh}
+${shared ? '' : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-src ${frames}; base-uri 'none'; form-action 'none'">\n`}${refresh}
 <title>Call review: ${esc(model.title)}</title>
 <style>${embeddedAssets().fontFace}${CSS}${embeddedAssets().logoCss}</style>
 </head>
 <body>
 <main>
-${renderHeader(model)}
+${renderHeader(model, { shared, streamUrl })}
 ${model.hasSpeech ? renderTape(model) : ''}
 ${renderCoach(model)}
 ${model.hasSpeech ? renderTiles(model) : ''}
@@ -1545,10 +1575,10 @@ ${renderMoments(model)}
 ${renderSummary(model)}
 ${renderTranscript(model)}
 <footer>
-  <p>Files for this call, in the same folder: <a href="${COACH_MD}">${COACH_MD}</a>, <a href="transcript.md">transcript.md</a> and <a href="summary.md">summary.md</a>.</p>
+  ${shared ? '' : `<p>Files for this call, in the same folder: <a href="${COACH_MD}">${COACH_MD}</a>, <a href="transcript.md">transcript.md</a> and <a href="summary.md">summary.md</a>.</p>`}
   <p>Made by Call.md by VideoDB. Updated ${esc(new Date(model.generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}.</p>
 </footer>
-</main>
+</main>${shared && streamUrl ? `\n${SHARED_PLAYER_SCRIPT}` : ''}
 </body>
 </html>
 `;
@@ -1646,6 +1676,7 @@ module.exports = {
   ruleCoach,
   renderCoachMarkdown,
   renderReviewHtml,
+  renderSharedHtml,
   askLinks,
   askPrompt,
   miniMarkdown,

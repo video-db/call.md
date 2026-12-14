@@ -47,7 +47,8 @@ const WINDOW_RECORDING = RELEASE.window_recording === true;
  * The VideoDB servers a build talks to. api: where recordings go. console:
  * where people get an API key and add credits. connector: the address an
  * assistant connects to for VideoDB (its MCP server). player: where a
- * recording plays, which is the only site a call's page may embed. claude and
+ * recording plays, which is the only site a call's page may embed. pages:
+ * where a shared call page is published (it opens at console/artifact/<id>). claude and
  * chatgpt: the pages where a person adds VideoDB to that assistant, which is
  * how they work with their recordings there. Call.md has no plugin or
  * connector of its own: it points to VideoDB's.
@@ -62,6 +63,7 @@ const SERVER_SETS = Object.freeze({
     console: 'https://console.videodb.io',
     connector: 'https://mcp.videodb.io/mcp',
     player: 'https://player.videodb.io',
+    pages: 'https://api2.director.videodb.io',
     claude: 'https://claude.ai/directory/videodb',
     chatgpt: 'https://chatgpt.com/plugins/videodb',
     mcpDocs: 'https://videodb.io/agents', // how to connect Claude, ChatGPT and other AI apps to VideoDB
@@ -82,7 +84,8 @@ function serversError(message) {
 /**
  * A set of servers from what a servers file holds, or an error that says what is wrong with it:
  *   { "name": "dev", "api": "https://…", "console": "https://…", "connector": "https://…/mcp",
- *     "player": "https://…", "oauth_client_id": "vdba_…" }
+ *     "player": "https://…", "pages": "https://…", "oauth_client_id": "vdba_…" }
+ * "pages" may be left out; sharing a call's page is then off in that run.
  * Every address is https. The name is the file's own and never "production". The pages that add
  * VideoDB to Claude and ChatGPT, and the page with the MCP server's setup steps, reach the real
  * servers only, so a set from a file has none whatever the file says.
@@ -109,6 +112,7 @@ function serverSet(value, from = 'the servers file') {
     console: address('console'),
     connector: address('connector', { origin: false }),
     player: address('player'),
+    pages: value.pages === undefined || value.pages === null ? null : address('pages'),
     claude: null,
     chatgpt: null,
     mcpDocs: null, // that page names the real server's address, which this set does not use

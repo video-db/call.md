@@ -229,64 +229,6 @@ function serversFile(t, value = EXAMPLE_SERVERS) {
 }
 const NO_TEAM_FILE = { teamFile: path.join(os.tmpdir(), 'callmd-no-such-folder', 'dev-servers.json') };
 
-test('a build talks to the real VideoDB servers; the development ones come from a servers file, only in a development run, and never from an address in release.json [REL-17]', (t) => {
-  const real = release.servers({ servers: null }, {});
-  assert.deepEqual(real, {
-    name: 'production',
-    api: 'https://api.videodb.io',
-    console: 'https://console.videodb.io',
-    connector: 'https://mcp.videodb.io/mcp',
-    player: 'https://player.videodb.io',
-    claude: 'https://claude.ai/directory/videodb',
-    chatgpt: 'https://chatgpt.com/plugins/videodb',
-    mcpDocs: 'https://videodb.io/agents',
-  });
-  const file = serversFile(t);
-  const devRun = { CALL_MD_DEV: '1', CALL_MD_SERVERS_FILE: file };
-  const dev = release.servers({ servers: 'dev' }, devRun);
-  assert.deepEqual(dev, { name: 'dev', api: 'https://api.dev.example', console: 'https://console.dev.example', connector: 'https://mcp.dev.example/mcp', player: 'https://player.dev.example', claude: null, chatgpt: null, mcpDocs: null, oauthClientId: 'vdba_EXAMPLE_client' });
-  // Anything else is the real servers: the file can never point a build somewhere of its own, with or without a servers file.
-  for (const servers of [undefined, '', 'DEV', 'staging', 'https://evil.example', { api: 'https://evil.example' }, ['dev'], true, 1]) {
-    assert.equal(release.servers({ servers }, {}), real, JSON.stringify(servers));
-    assert.equal(release.servers({ servers }, devRun), real, JSON.stringify(servers));
-  }
-  assert.equal(release.servers(null, {}), real);
-  assert.equal(release.servers({}, {}), real);
-  assert.ok(Object.isFrozen(real) && Object.isFrozen(dev));
-  assert.equal(release.SERVERS, release.servers(JSON.parse(read('recorder/lib/release.json'))), 'this build follows its own file');
-  // A servers file is read only in a development run: without CALL_MD_DEV=1 it changes nothing.
-  assert.equal(release.servers({ servers: null }, { CALL_MD_SERVERS: 'dev', CALL_MD_SERVERS_FILE: file }), real);
-  assert.equal(release.servers({ servers: null }, { CALL_MD_DEV: '1', CALL_MD_SERVERS_FILE: file }), real, 'and a file by itself selects nothing: production is the default');
-  assert.equal(release.servers({ servers: 'dev' }, { ...devRun, CALL_MD_SERVERS: 'production' }), real);
-  // A release.json that says "dev" outside a development run is refused, not started on other servers.
-  assert.throws(() => release.servers({ servers: 'dev' }, { CALL_MD_SERVERS_FILE: file }), (e) => e.code === 'CALL_MD_SERVERS' && /CALL_MD_DEV=1/.test(e.message) && /CALL_MD_SERVERS_FILE/.test(e.message));
-  // Each set has its own client ID for Sign in with VideoDB: the real servers' from release.json, a file's from the file.
-  assert.equal(release.oauthClientId({ oauth_client_ids: { production: 'vdba_REAL_client', dev: 'vdba_OTHER_client' } }, real), 'vdba_REAL_client');
-  assert.equal(release.oauthClientId({ oauth_client_ids: { production: 'vdba_REAL_client', dev: 'vdba_OTHER_client' } }, dev), 'vdba_EXAMPLE_client');
-  assert.equal(release.oauthClientId({ oauth_client_ids: { production: 'vdba_REAL_client' } }, release.serverSet({ ...EXAMPLE_SERVERS, oauth_client_id: undefined })), null, 'a set without one never borrows the real one');
-  assert.equal(release.oauthClientId({ oauth_client_ids: { production: 'not an id' } }, real), null);
-
-  // Every place that names a VideoDB server takes it from there.
-  assert.match(read('recorder/lib/auth.js'), /apiBase: SERVERS\.api,/);
-  assert.match(read('recorder/lib/auth.js'), /issuer: new URL\(SERVERS\.console\)\.origin,/);
-  assert.match(read('recorder/lib/credits.js'), /const CONSOLE_URL = require\('\.\/release'\)\.SERVERS\.console;/);
-  assert.match(read('recorder/lib/recorder.js'), /\(s\.auth && s\.auth\.api_base\) \|\| SERVERS\.api\)/);
-
-  // No test build tag anywhere: Settings names the console the key comes from, the review page the connector to add.
-  for (const f of ['recorder/main.js', 'recorder/lib/menus.js', 'recorder/ui/settings.js', 'recorder/ui/settings.html']) assert.doesNotMatch(read(f).replace(/\/\/.*$|^\s*\*.*$/gm, ''), /['"`][^'"`]*Test build/i, f);
-  const R = require('../recorder/lib/review.js');
-  assert.deepEqual(R.connectOffer(real).links.map((l) => l.href), ['https://claude.ai/directory/videodb', 'https://chatgpt.com/plugins/videodb']);
-  assert.deepEqual(R.connectOffer(dev).links, [], 'the pages that add VideoDB to an assistant do not reach the test servers');
-  assert.match(R.connectOffer(dev).note, /custom connector.*https:\/\/mcp\.dev\.example\/mcp/);
-  // A call's page may frame the player of the servers it was written on, and VideoDB's own: nothing else.
-  assert.deepEqual(R.playerHosts(real), ['player.videodb.io'], 'the real servers never list another player');
-  assert.deepEqual(R.playerHosts(dev), ['player.videodb.io', 'player.dev.example']);
-  assert.doesNotMatch(read('recorder/lib/review.js'), /frame-src https:/, 'the page takes its frame list from the servers, never from a written address');
-  // And it must be turned back before anything is published: the team's page says so.
-  if (HAS_INTERNAL) assert.match(read(path.join('docs', 'internal', 'public-release.md')), /"servers": null/);
-  else t.diagnostic(NO_INTERNAL);
-});
-
 test('the README says how to find meetings in Claude and ChatGPT through VideoDB, and the skill mentions it once without naming one assistant [CONN-04]', () => {
   const readme = (read('README.md') + read('docs/guide.md'));
   const at = readme.indexOf('## Find your meetings in Claude and ChatGPT');

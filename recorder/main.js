@@ -1547,6 +1547,7 @@ const menuAction = (source) => ({
   'toggle-captions': (item) => setCaptions(item.checked),
   review: () => reviewLastCall(),
   'review-meeting': (item, it) => reviewCall(it.id),
+  'share-page': (item, it) => shareCallPage(it.id),
   'ask-claude': () => optionAction('ask-claude'), // as the ⋮ list's: a new chat there about the call
   'ask-chatgpt': () => optionAction('ask-chatgpt'),
   'connect-claude': () => connectAssistant('claude', { from: source }),
@@ -1775,7 +1776,7 @@ ipcMain.handle('widget:invoke', (event, msg) => {
   if (msg.type === 'count-in') return countIn(msg.phase, msg.go);
   // The ⋮ list's Recent Calls, drawn in the list itself: the calls and All Calls…, and running one.
   if (msg.type === 'recent-calls') return recentCallsMenuItems(menuState()).filter((i) => i.type !== 'separator').map((i) => ({ label: i.label, action: i.action || null, id: i.id || null, enabled: i.enabled !== false }));
-  if (msg.type === 'recent-run' && (msg.action === 'review-meeting' || msg.action === 'all-calls')) {
+  if (msg.type === 'recent-run' && (msg.action === 'review-meeting' || msg.action === 'all-calls' || msg.action === 'share-page')) {
     menuAction('widget')[msg.action](null, { id: typeof msg.id === 'string' ? msg.id : null });
     return { ok: true };
   }
@@ -1935,6 +1936,20 @@ function reviewLastCall() {
 }
 
 /** A call's review page (the last finished one for null), made again if it has to be. */
+/** Publishes a call's page for anyone with the link, copies the link and opens the page. */
+function shareCallPage(id) {
+  flash({ kind: 'hint', tag: 'Share', text: 'Sharing the call\'s page…', ms: 4000 });
+  recorder
+    .share({ meeting: id, what: 'page' })
+    .then((r) => {
+      if (!r.ok) return flash({ kind: 'hint', tag: 'Share', text: r.message, ms: 7000 });
+      clipboard.writeText(r.page.url);
+      shell.openExternal(r.page.url).catch(report);
+      flash({ kind: 'hint', tag: 'Share', text: 'Link copied. Anyone with it can open the page and play the recording.', ms: 7000 });
+    })
+    .catch(report);
+}
+
 function reviewCall(id) {
   recorder
     .review(id, { open: true })
@@ -2872,6 +2887,7 @@ function routes() {
     'POST /watch': (b) => recorder.watch({ prompt: b.prompt, label: b.label }),
     'POST /unwatch': (b) => recorder.unwatch({ id: b.id }),
     'POST /share': (b) => recorder.share({ meeting: b.meeting, what: b.what }),
+    'POST /unshare': (b) => recorder.unsharePage({ meeting: b.meeting }),
     'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title }),
     'POST /review': (b) => recorder.review(b.meeting || null, { open: b.open !== false && !b.refresh, refreshOnly: Boolean(b.refresh) }),
     'POST /upcoming': () => {

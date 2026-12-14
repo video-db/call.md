@@ -43,6 +43,7 @@ const ICONS = {
   chatgpt: 'logo:chatgpt',
   connect: 'link',
   copy: 'doc.on.doc',
+  share: 'square.and.arrow.up',
   steps: 'list.number',
   folder: 'folder',
   list: 'list.bullet.rectangle',
@@ -237,13 +238,16 @@ function recentCallItem(c, now) {
   return { label: parts.join(' · '), action: 'review-meeting', id: c.id };
 }
 
-/** "Recent Calls ▸": the last few calls, each to its page, then All Calls… for every one. */
+/** "Recent Calls ▸": the last few calls, each to its page, then sharing the last one's page, and All Calls… for every one. */
 function recentCallsItem(s, { folder }) {
   const calls = Array.isArray(s.recentCalls) ? s.recentCalls : [];
   const now = Number.isFinite(s.now) ? s.now : Date.now();
   const submenu = calls.length ? calls.map((c) => recentCallItem(c, now)) : [{ label: 'No Calls Yet', enabled: false }];
+  // The newest call that is done: its page as a link anyone can open (lib/pages.js).
+  const last = calls.find((c) => !c.processing);
+  if (last) submenu.push(SEP, { label: "Share Last Call's Page", icon: ICONS.share, action: 'share-page', id: last.id });
   // Every call, on one page in the browser; the folder stays in Settings, About.
-  if (folder) submenu.push(SEP, { label: 'All Calls…', icon: ICONS.list, action: 'all-calls' });
+  if (folder) submenu.push(...(last ? [] : [SEP]), { label: 'All Calls…', icon: ICONS.list, action: 'all-calls' });
   return { label: 'Recent Calls', icon: ICONS.recent, submenu };
 }
 

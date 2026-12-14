@@ -262,10 +262,19 @@ export function buildTools({ windowRecording = WINDOW_RECORDING } = {}) {
     name: 'share_meeting',
     title: 'Share a meeting',
     description:
-      'Get a player link to a meeting\'s recording, or the paths of its transcript and summary files. Use only when the user asks to share or send a meeting. The reply says who can open the link. The `share` command.',
-    inputSchema: object({ meeting: MEETING, what: { type: 'string', enum: ['recording', 'transcript'], description: 'A link to the recording (the default), or the transcript files.' } }),
+      'Get a player link to a meeting\'s recording, a link to its page (recording, coach\'s take, summary and transcript) that anyone can open, or the paths of its transcript and summary files. Use only when the user asks to share or send a meeting. The reply says who can open the link. The `share` command.',
+    inputSchema: object({ meeting: MEETING, what: { type: 'string', enum: ['recording', 'transcript', 'page'], description: 'A link to the recording (the default), the meeting\'s page as a link, or the transcript files.' } }),
     annotations: REACHES_VIDEODB,
     argv: (a) => ['share', ...meetingArgs(a), ...opt('what', a.what)],
+    timeoutMs: 75_000,
+  },
+  {
+    name: 'unshare_meeting_page',
+    title: 'Stop sharing a meeting page',
+    description: 'Take down a meeting\'s shared page, so its link stops working. Use only when the user asks to stop sharing it. The `unshare` command.',
+    inputSchema: object({ meeting: MEETING }),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    argv: (a) => ['unshare', ...meetingArgs(a)],
     timeoutMs: 75_000,
   },
   {

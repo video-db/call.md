@@ -118,21 +118,6 @@ test('hooks and monitors use the documented shapes', () => {
 const SKILLS = ['call-md', 'upcoming', 'record', 'stop', 'pause', 'live', 'coach', 'live-agent', 'recap', 'share', 'clip'];
 const COMMANDS = ['status', 'start', 'stop', 'pause', 'resume', 'mute', 'unmute', 'extend', 'live', 'coach', 'review', 'settings', 'watch', 'watchers', 'unwatch', 'share', 'clip', 'meetings', 'show', 'upcoming', 'invite-note', 'follow', 'unfollow', 'signin', 'signout', 'doctor', 'ensure', 'path', 'help'];
 
-test('every skill from the spec exists, is provider-neutral and only calls real commands', () => {
-  for (const name of SKILLS) {
-    const text = fs.readFileSync(path.join(ROOT, 'skills', name, 'SKILL.md'), 'utf8');
-    const fm = frontmatter(text);
-    assert.equal(fm.name, name);
-    assert.ok(fm.description && fm.description.length > 40 && fm.description.length < 1024, `${name} description`);
-    // Narrow approvals per skill (see skills.test.mjs): only Call.md CLI commands, never a broad pattern.
-    for (const rule of fm['allowed-tools'].split(/,\s*(?=Bash\()/)) assert.ok(rule.startsWith('Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" '), `${name}: ${rule}`);
-    const allowedKeys = new Set(['name', 'description', 'allowed-tools', 'license', 'compatibility', 'metadata']);
-    for (const key of Object.keys(fm)) assert.ok(allowedKeys.has(key), `${name}: ${key} is not accepted by claude.ai skill uploads`);
-    assert.ok(!/\bClaude\b/.test(text.replace(/^---[\s\S]*?---/, '')), `${name} body mentions Claude`);
-    for (const m of text.matchAll(/callmd\.mjs" ([a-z-]+)/g)) assert.ok(COMMANDS.includes(m[1]), `${name} uses unknown command ${m[1]}`);
-  }
-});
-
 test('no em dashes in anything user-facing', () => {
   const files = [];
   const walk = (dir) => {

@@ -80,6 +80,7 @@ export const SPEC = {
   watchers: {},
   unwatch: { options: { id: 'value' }, words: 'the live agent id' },
   share: { options: { meeting: 'value', what: 'value' }, words: 'the meeting' },
+  unshare: { options: { meeting: 'value' }, words: 'the meeting' },
   clip: { options: { meeting: 'value', start: 'value', end: 'value', title: 'value' }, words: 'the meeting' },
   meetings: { options: { limit: 'value' } },
   show: { options: { meeting: 'value' }, words: 'the meeting' },
@@ -421,7 +422,8 @@ const commands = {
         'coach [--meeting M]                 talk ratio, pace, questions, monologues',
         'review [--meeting M] [--no-open] [--refresh]   the call review page; --refresh only updates a page that exists',
         'watch "what to flag" [--label L] | watchers | unwatch ID   live agents',
-        'share [--meeting M] [--what recording|transcript]',
+        'share [--meeting M] [--what recording|transcript|page]',
+        'unshare [--meeting M]',
         'clip --start 12:30 --end 14:10 [--meeting M] [--title T]',
         'meetings [--limit N] | show [M]',
         'upcoming [--set FILE|-]             show or replace upcoming meetings (JSON)',
@@ -758,7 +760,7 @@ const commands = {
 
   async share() {
     const what = opts.what === undefined ? 'recording' : String(opts.what).toLowerCase();
-    if (!['recording', 'transcript'].includes(what)) return fail('--what is recording or transcript.');
+    if (!['recording', 'transcript', 'page'].includes(what)) return fail('--what is recording, transcript or page.');
     const meeting = pickMeeting(meetingQuery());
     if (what === 'transcript') {
       // The files are on this computer: no recorder needed.
@@ -770,7 +772,15 @@ const commands = {
     const r = await call('POST', '/share', { meeting, what }, 60_000);
     if (r.status === 'insufficient_credit') return fail(creditMessage(r), r);
     if (r.ok === false) return fail(r.message, r);
+    if (what === 'page') return print(`Page of ${q(r.title)}: ${r.page.url}${r.page.updated ? ' (updated; the link is the same)' : ''}\n${r.access}`, r);
     return print(`Recording of ${q(r.title)}: ${r.recording.player_url}\n${r.access}\nTranscript file: ${r.transcript_file}`, r);
+  },
+
+  async unshare() {
+    const meeting = pickMeeting(meetingQuery());
+    const r = await call('POST', '/unshare', { meeting }, 60_000);
+    if (r.ok === false) return fail(r.message, r);
+    return print(`${r.message} (${q(r.title)})`, r);
   },
 
   async clip() {

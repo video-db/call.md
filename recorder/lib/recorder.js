@@ -33,6 +33,7 @@ const { AudioCapture, platformSupport, windowSupport, WINDOW_RECORDING, withCapt
 const { Delivery } = require('./delivery');
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
+const Pages = require('./pages');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const consent = require('./consent');
@@ -5150,6 +5151,7 @@ class Recorder {
       const failed = Boolean(info.export && info.export.status === 'failed') && !live;
       return { ok: false, status: failed ? 'failed' : 'pending', ...base, title: info.title, message: this.noLinkMessage(info, live) };
     }
+    if (what === 'page') return this.sharePage(id, info, rec, base);
     return {
       ok: true,
       ...base,
@@ -5157,6 +5159,61 @@ class Recorder {
       recording: { player_url: rec.player_url, stream_url: rec.stream_url },
       access: 'Anyone with the link can play it. VideoDB links are unlisted, not password protected.',
     };
+  }
+
+  /**
+   * The call's page, published for anyone with the link (lib/pages.js). The
+   * page's id is kept in info.json, so sharing again updates the same link.
+   */
+  async sharePage(id, info, rec, base) {
+    if (!SERVERS.pages) return { ok: false, message: 'Sharing a page is not available with these servers.' };
+    const credential = await this.d.auth.credential();
+    if (!credential) return { ok: false, message: 'Sign in first.' };
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const model = R.buildReview(R.loadMeeting(dir));
+    const html = R.renderSharedHtml(model, { streamUrl: rec.stream_url });
+    const known = info.shared_page && typeof info.shared_page.id === 'string' ? info.shared_page.id : null;
+    let page;
+    try {
+      page = await Pages.publishPage({ fetch: this.d.fetch, base: SERVERS.pages, console: SERVERS.console, credential, title: info.title || 'Call', html, id: known });
+    } catch (error) {
+      if (error instanceof Pages.PageError) return { ok: false, status: error.code, ...base, title: info.title, message: error.message };
+      throw error;
+    }
+    // Read again: the recording may have written info.json while the page was on its way.
+    const fresh = store.readJson(path.join(dir, 'info.json')) || info;
+    fresh.shared_page = { id: page.id, url: page.url, shared_at: new Date().toISOString() };
+    store.writeJson(path.join(dir, 'info.json'), fresh);
+    return {
+      ok: true,
+      ...base,
+      title: info.title,
+      page: { url: page.url, updated: page.updated },
+      access: 'Anyone with the link can open the page and play the recording. It is unlisted, not password protected.',
+    };
+  }
+
+  /** Takes a shared page down. Its link stops working. */
+  async unsharePage({ meeting }) {
+    const id = this.resolveMeetingId(meeting);
+    if (!id) return { ok: false, message: this.notFound(meeting) };
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const info = store.readJson(path.join(dir, 'info.json')) || {};
+    const shared = info.shared_page;
+    if (!shared || typeof shared.id !== 'string') return { ok: false, message: 'This call has no shared page.' };
+    if (!SERVERS.pages) return { ok: false, message: 'Sharing a page is not available with these servers.' };
+    const credential = await this.d.auth.credential();
+    if (!credential) return { ok: false, message: 'Sign in first.' };
+    try {
+      await Pages.unpublishPage({ fetch: this.d.fetch, base: SERVERS.pages, credential, id: shared.id });
+    } catch (error) {
+      if (error instanceof Pages.PageError) return { ok: false, status: error.code, message: error.message };
+      throw error;
+    }
+    const fresh = store.readJson(path.join(dir, 'info.json')) || info;
+    delete fresh.shared_page;
+    store.writeJson(path.join(dir, 'info.json'), fresh);
+    return { ok: true, meeting_id: id, title: info.title, message: 'The page is no longer shared.' };
   }
 
   async clip({ meeting, start, end, title }) {

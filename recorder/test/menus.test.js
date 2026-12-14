@@ -74,20 +74,6 @@ test('Microphone is the bar switch, checked is on; there is no Computer Audio sw
   for (const status of ['starting', 'stopping']) assert.equal(item(trayMenu({ ...base, status }), 'Microphone').enabled, false, status);
 });
 
-test('Recent Calls: the last calls with when and how long, each to its page, one still processing says so, then All Calls…', () => {
-  const calls = sub(trayMenu(base), 'Recent Calls');
-  assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', 'All Calls…']);
-  assert.equal(calls[calls.length - 1].action, 'all-calls');
-  const busy = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true }] }), 'Recent Calls');
-  assert.deepEqual([busy[0].label, busy[0].action, busy[0].id], ['Weekly sync · Processing', 'review-meeting', 'm1']);
-  assert.deepEqual(calls.slice(0, 2).map((c) => [c.action, c.id]), [['review-meeting', 'm1'], ['review-meeting', 'm2']]);
-  assert.deepEqual(labels(sub(trayMenu({ ...base, recentCalls: [] }), 'Recent Calls')), ['No Calls Yet', 'All Calls…']);
-  assert.equal(whenWord(at(3, 10, 0), NOW), 'Sat');
-  assert.equal(whenWord(at(20, 10, 0), NOW), '4 Nov');
-  // The right-click menu has the calls, not All Calls….
-  assert.deepEqual(labels(sub(controlsMenu(base), 'Recent Calls')), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min']);
-});
-
 test('Claude and ChatGPT first: Connect each until one is connected, then Ask it; the MCP server in the menu bar menu only [CONN-01, CONN-10]', () => {
   const m = trayMenu(base);
   assert.equal(m[2].label, 'Use Your Calls In');

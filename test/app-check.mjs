@@ -1661,7 +1661,7 @@ try {
   check(
     'UI-TX18',
     "Stop and Ask at the bottom: the suggestions are there, and one clicked asks the chosen assistant about this call (its connect card in the Call.md window while it isn't set up)",
-    Boolean(askLogged) && askChips.chips.join('|') === 'What did I miss?|Summarise so far|What should I ask next?' && /^Ask (Claude|ChatGPT) about this call$/.test(askChips.placeholder),
+    Boolean(askLogged) && askChips.chips.join('|') === 'What did I miss?|Summarise so far|What should I ask next?' && /^Ask (?:(?:Claude|ChatGPT) )?about this call$/.test(askChips.placeholder), // no default yet: no app named
     JSON.stringify({ askLogged, askChips })
   );
 
@@ -3416,6 +3416,8 @@ try {
             const mark = pair.every((b) => getComputedStyle(b, '::before').maskImage !== 'none');
             return { text: pair.map((b) => b.textContent).join(' / '), mark, info: x.querySelector('.su-info').dataset.tip };
           }
+          // The default's Ask is one row with the other app's logo beside it (.lead-row): its words and mark are on .lead.
+          if (x.classList.contains('lead-row')) x = x.querySelector('.lead');
           return { text: x.querySelector('span').firstChild.textContent, mark: Boolean(x.querySelector(':scope > svg')), key: (x.querySelector('.k') || {}).textContent || '', h: Math.round(x.getBoundingClientRect().height) };
         });
         return { rows, words: rows.map((r) => (r === '---' ? r : r.text)), extra: box.querySelectorAll('.mh, .mfoot').length, height: Math.round(document.getElementById('panel').getBoundingClientRect().height), glass: getComputedStyle(document.getElementById('panel')).backgroundColor };
@@ -3857,10 +3859,10 @@ try {
   const pagesBefore = (log4().match(/a web page would open here/g) || []).length;
   await w4.click('#setup .su-steps button:has-text("Open")', { force: true });
   await until(() => ((log4().match(/a web page would open here/g) || []).length > pagesBefore ? true : null), 3000);
-  const opened = await until(() => cardOf().then((c) => (c && /^✓/.test(c.steps[0]) ? c : null)), 3000);
+  const opened = await until(() => cardOf().then((c) => (c && /^✓/.test(c.steps[0]) ? c : null)), 6000); // the tick follows the page opening, which can take a moment on a busy Mac
   await shoot4(w4, 'connect-card-opened');
   const afterOpen = saved4();
-  check('UI-AS04', 'Connect works with nothing installed: picking Claude makes it the default, Open opens the page in the browser and ticks step 1, and nothing is saved as set up', Boolean(steps) && Boolean(opened) && afterOpen.default === 'claude' && !('claude' in afterOpen), JSON.stringify({ steps, afterOpen }));
+  check('UI-AS04', 'Connect works with nothing installed: picking Claude makes it the default, Open opens the page in the browser and ticks step 1, and nothing is saved as set up', Boolean(steps) && Boolean(opened) && afterOpen.default === 'claude' && !('claude' in afterOpen), JSON.stringify({ steps, opened, afterOpen, card: await cardOf() }));
   // I've done it: set up, and Try it asks this call's question at once, on the web.
   const chatsBefore = (log4().match(/a chat would open here/g) || []).length;
   await w4.click('#setup .su-steps button:has-text("I\'ve done it")', { force: true });

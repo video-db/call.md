@@ -334,7 +334,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       await p.evaluate(() => window.showTab('assistants'));
       const tab = p.locator('#tab-assistants');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
-      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude');
+      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude Default'); // the default's name with its Default tag
       assert.equal(await tab.locator('#open-during-name').innerText(), state === 'normal' ? 'Open Claude' : 'Open');
       assert.equal(await tab.locator('#open-during').isDisabled(), state !== 'normal');
       for (const id of ['meetings-sync', 'answer-here']) {
@@ -937,7 +937,7 @@ try {
     await s2.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
     assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
-    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['YOUR AI APP', 'MEETING INTEGRATION']);
+    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['DEFAULT AI APP', 'MEETING INTEGRATION']);
     assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
     await shot('settings-open-calls-meetings');

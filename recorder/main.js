@@ -2065,7 +2065,11 @@ function signOut() {
   }
   if (auth.pending) auth.cancel();
   dropHeldCall(); // else it could open the sign-in page half a minute after signing out
-  auth.signOut();
+  auth.signOut().then((revoked) => {
+    if (!revoked && !auth.status().signedIn) {
+      flash({ kind: 'hint', text: 'Signed out on this device. Could not confirm disconnection with VideoDB.', ms: 7000 });
+    }
+  });
   recorder.coolStart();
   recorder.publish();
   refreshTray(true);

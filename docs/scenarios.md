@@ -209,6 +209,7 @@ A forgotten recording should not run all day. Call.md asks first, and stops by i
 
 | When | What the user sees | Tested in |
 |---|---|---|
+| Sign Out with a renewable VideoDB sign-in | The saved sign-in is cleared immediately. Call.md asks VideoDB to disconnect the app and shows a notice if it cannot confirm disconnection. | `auth-control.test.js` |
 | Signed out, at the first run or after Sign Out | Setup's Connect card on the controls: "Connect your VideoDB account" with Sign in with VideoDB only (this release signs in through the browser, on VideoDB's production servers); onboarding asks for no API key | `release.test.mjs`, `auth-control.test.js`, app check UI-W07, UI-W23 |
 | Signing in | The card says "Finish signing in in your browser" with Open again and Cancel; a failure or a cancel is said on the card. An ended 30-day sign-in says so and asks to sign in again | `auth-control.test.js`, app check UI-W07 |
 | Sign-in cancelled or failed | The reason on the Connect card, with Sign in with VideoDB to try again | app check UI-W10 |

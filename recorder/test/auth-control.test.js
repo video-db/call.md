@@ -62,6 +62,10 @@ function fakeOAuth({ acceptKey = true, returnApiKey = true, iss = 'omit', advert
       res.writeHead(302, { location: back.toString() });
       return res.end();
     }
+    if (url.pathname === '/oauth/revoke') {
+      seen.revoke = { method: req.method, type: req.headers['content-type'], form: Object.fromEntries(new URLSearchParams(body)) };
+      return json(200, {});
+    }
     if (url.pathname === '/token') {
       const form = Object.fromEntries(new URLSearchParams(body));
       seen.tokenForms.push(form);
@@ -278,6 +282,55 @@ test('PKCE pairs are S256', () => {
   assert.ok(verifier.length >= 43);
 });
 
+test('sign-out clears immediately and revokes the saved pair with the original client ID', async (t) => {
+  const { server, base, seen } = await fakeOAuth();
+  t.after(() => server.close());
+  const saved = { value: { issuer: base, client_id: 'original', access_token: 'access', refresh_token: 'refresh+&=' } };
+  const { auth } = makeAuth(base, { saved, auth: { oauth_client_id: 'vdba_replacement' } });
+  const pending = auth.signOut();
+  assert.equal(saved.value, null);
+  assert.equal(auth.status().signedIn, false);
+  assert.equal(await pending, true);
+  assert.deepEqual(seen.revoke, {
+    method: 'POST', type: 'application/x-www-form-urlencoded',
+    form: { token: 'refresh+&=', client_id: 'original' },
+  });
+});
+
+test('offline or rejected revocation leaves the user signed out and never logs credentials', async () => {
+  const issuer = 'https://console.example';
+  for (const offline of [true, false]) {
+    const saved = { value: { issuer, client_id: 'id', access_token: 'access', refresh_token: 'private-test-value' } };
+    const { auth, logs } = makeAuth(issuer, { saved });
+    let request;
+    auth.d.fetch = async (_, init) => {
+      request = init;
+      if (offline) throw new Error(init.body);
+      return { ok: false, status: 503 };
+    };
+    assert.equal(await auth.signOut(), false);
+    assert.equal(request.redirect, 'error');
+    assert.equal(saved.value, null);
+    assert.doesNotMatch(JSON.stringify(logs), /private-test-value/);
+  }
+});
+
+test('sign-out never sends an API key, legacy access token or another issuer’s credentials', async () => {
+  for (const value of [
+    { api_key: 'fixture' },
+    { access_token: 'legacy' },
+    { issuer: 'https://other.example', refresh_token: 'refresh', client_id: 'id' },
+  ]) {
+    const saved = { value };
+    const { auth } = makeAuth('https://console.example', { saved });
+    let calls = 0;
+    auth.d.fetch = async () => { calls++; };
+    await auth.signOut();
+    assert.equal(calls, 0);
+    assert.equal(saved.value, null);
+  }
+});
+
 test('browser sign-in registers Call.md by VideoDB, exchanges the code and stores the key', async () => {
   const { server, base, seen } = await fakeOAuth();
   const { auth, saved, settings } = makeAuth(base);
@@ -295,7 +348,7 @@ test('browser sign-in registers Call.md by VideoDB, exchanges the code and store
   assert.equal(auth.status().signedIn, true);
   assert.equal(auth.billingUrl(), 'https://pay.example');
   assert.equal(settings().auth.client_id, 'vdbc_test_1');
-  auth.signOut();
+  await auth.signOut();
   assert.equal(auth.status().signedIn, false);
   server.close();
 });
@@ -657,6 +710,6 @@ test('with a client ID VideoDB issued, sign-in registers nothing and uses that I
   assert.equal(seen.authorize.client_id, 'vdba_issued_dev_1');
   assert.equal(seen.authorize.code_challenge_method, 'S256');
   assert.equal(settings().auth.client_id || null, null, 'nothing registered is kept');
-  auth.signOut();
+  await auth.signOut();
   server.close();
 });

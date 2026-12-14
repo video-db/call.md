@@ -709,8 +709,27 @@ class Auth {
     }
   }
 
-  signOut() {
+  // Clear locally before any network wait. VideoDB can revoke the connection
+  // with the saved refresh token even if a concurrent rotation finishes first.
+  async signOut() {
+    const saved = this.d.load();
     this.d.clear();
+    if (!saved?.refresh_token) return true; // API keys and older access-only sign-ins
+    try {
+      const issuer = this.config().issuer;
+      if (!saved.client_id || saved.issuer !== issuer || !isWebUrl(issuer)) return false;
+      const response = await this.d.fetch(issuer + '/oauth/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: saved.refresh_token, client_id: saved.client_id }).toString(),
+        redirect: 'error',
+        signal: AbortSignal.timeout(DEFAULTS.requestTimeoutMs),
+      });
+      return response.ok;
+    } catch {
+      // A network failure must never restore the saved sign-in or log the request.
+      return false;
+    }
   }
 }
 

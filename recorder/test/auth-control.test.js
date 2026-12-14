@@ -438,6 +438,50 @@ test('a server that no longer knows the app is registered again', async () => {
   server.close();
 });
 
+test('signing out during refresh stays signed out when the response arrives', async () => {
+  const saved = { value: { access_token: 'old', refresh_token: 'r1', client_id: 'c1', expires_at: 1 } };
+  const { auth } = makeAuth('https://console.example', { saved });
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  auth.metadata = async () => ({ token_endpoint: 'https://console.example/token' });
+  auth.tokenRequest = () => {
+    started.resolve();
+    return reply.promise;
+  };
+  const pending = auth.credential();
+  await started.promise;
+  auth.signOut();
+  reply.resolve({ access_token: 'fresh', refresh_token: 'r2', expires_in: 3600 });
+  assert.equal(await pending, null);
+  assert.equal(saved.value, null);
+  assert.equal(auth.status().signedIn, false);
+});
+
+test('a late rejection cannot clear a new account or detach its pending refresh', async () => {
+  const saved = { value: { access_token: 'old', refresh_token: 'r1', client_id: 'c1', expires_at: 1 } };
+  const { auth } = makeAuth('https://console.example', { saved });
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  let requests = 0;
+  auth.metadata = async () => ({ token_endpoint: 'https://console.example/token' });
+  auth.tokenRequest = (_, form) => {
+    requests++;
+    return form.refresh_token === 'r1' ? first.promise : second.promise;
+  };
+  const old = auth.credential();
+  await Promise.resolve();
+  saved.value = { ...saved.value, access_token: 'other', refresh_token: 'r3' };
+  const fresh = auth.credential();
+  first.reject(Object.assign(new Error('refused'), { code: 'refused' }));
+  assert.equal(await old, null);
+  assert.equal(saved.value.refresh_token, 'r3');
+  const shared = auth.credential();
+  second.resolve({ access_token: 'new', refresh_token: 'r4', expires_in: 3600 });
+  assert.deepEqual(await Promise.all([fresh, shared]), ['new', 'new']);
+  assert.equal(requests, 2);
+  assert.equal(saved.value.refresh_token, 'r4');
+});
+
 test('a refresh the server refuses signs out; an expired token is never reused', async () => {
   const { server, base } = await fakeOAuth({ token: () => [400, { error: 'invalid_grant' }] });
   const saved = { value: { access_token: 'old-token', refresh_token: 'r1', client_id: 'c1', expires_at: Date.now() - 1000, email: 'a@b.c' } };

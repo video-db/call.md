@@ -621,25 +621,34 @@ class Auth {
     const due = refresh || (expiresAt && Date.now() > expiresAt - 60_000);
     if (!due) return saved.access_token;
     if (!saved.refresh_token) return !refresh && Date.now() < expiresAt ? saved.access_token : null;
-    if (!this.refreshing) {
-      this.refreshing = this.refresh(saved).finally(() => {
-        this.refreshing = null;
+    // Share work only within the same sign-in. A replacement account can
+    // start its own refresh while the previous request is still in flight.
+    if (this.refreshing?.token !== saved.refresh_token) {
+      const pending = { token: saved.refresh_token };
+      pending.promise = this.refresh(saved).finally(() => {
+        if (this.refreshing === pending) this.refreshing = null;
       });
+      this.refreshing = pending;
     }
-    return this.refreshing;
+    return this.refreshing.promise;
   }
 
   async refresh(saved) {
+    // A refresh token identifies one rotation of one account. Re-check it
+    // after each network wait, including failures that would clear storage.
+    const current = () => this.d.load()?.refresh_token === saved.refresh_token;
     const expiresAt = Number(saved.expires_at) || 0;
     try {
       const cfg = this.config();
       const meta = await this.metadata(cfg);
+      if (!current()) return null;
       const tokens = await this.tokenRequest(meta.token_endpoint, {
         grant_type: 'refresh_token',
         refresh_token: saved.refresh_token,
         client_id: saved.client_id,
         resource: cfg.resource,
       });
+      if (!current()) return null;
       const next = {
         ...saved,
         access_token: tokens.access_token || saved.access_token,
@@ -650,6 +659,7 @@ class Auth {
       this.d.save(next);
       return next.api_key || next.access_token;
     } catch (error) {
+      if (!current()) return null;
       const refused = error && ((error.code === 'refused' && !error.transient) || error.code === 'invalid_client');
       if (refused) {
         // The server said no: the sign-in is over. Signed out, so every surface asks to sign in again.

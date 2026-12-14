@@ -214,6 +214,7 @@ A forgotten recording should not run all day. Call.md asks first, and stops by i
 | Sign-in cancelled or failed | The reason on the Connect card, with Sign in with VideoDB to try again | app check UI-W10 |
 | Signed in, on macOS or Linux | The sign-in is kept in `auth.enc`, encrypted with Call.md's own key in `credentials.key`, both readable only by the person's account. The keychain is never asked, so macOS never shows its question. It is still there after a restart. Windows keeps it with its own storage, as before | `secret-file.test.js`, `credentials.test.js`, app check UI-W25, UI-W26 |
 | The saved sign-in cannot be read at launch (saved by an earlier version on macOS or Linux, which used the keychain; or its key file is missing or damaged) | Once after the update: "Sign in again. Call.md could not read the sign-in it saved on this computer.", on the controls with Sign in with VideoDB, and in a notification. Signing in writes it afresh; it is never kept as plain text | `credentials.test.js`, app check UI-W18, UI-W25 |
+| Sign Out while a token refresh is running | The controls stay signed out. A late response cannot replace a newer sign-in or clear it. | `auth-control.test.js` |
 | Settings, Account, while signed out | Sign in with VideoDB only; there is no API key field anywhere in the app | app check UI-S09 |
 | Claude is asked to sign in | Claude runs `signin`, which opens Sign in with VideoDB in the browser; Claude never asks for a key in the chat, and the `settings` command has no `--apikey` | `cli.test.mjs`, `skills.test.mjs` |
 

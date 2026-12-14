@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src https://player.videodb.io; base-uri 'none'; form-action 'none'">
+<title>Call.md</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="window">
+  <aside class="sidebar" aria-label="Call.md">
+    <span class="nav-glide" id="nav-glide" aria-hidden="true"></span>
+    <div class="brand"><img src="callmd-icon.png" alt="" width="22" height="22"><span>Call.md</span></div>
+    <nav aria-label="Main navigation">
+      <button class="nav-item" id="nav-calls" aria-current="page"><span class="nav-icon" data-icon="calls"></span><span>Calls</span><span id="call-count" class="count"></span></button>
+      <button class="nav-item" id="nav-connect"><span class="nav-icon" data-icon="link"></span><span>Connect</span></button>
+    </nav>
+    <div class="sidebar-spacer"></div>
+    <div class="tip-card" id="tip-card" role="note" hidden></div>
+    <div class="credit" id="credit" hidden><span class="credit-left"><b id="credit-amount"></b> credit</span><button class="add-credit" id="add-credit">Add credit</button></div>
+    <div class="account"><span class="avatar" id="avatar" aria-hidden="true">C</span><span id="account-label">Call.md</span><button class="icon-button" id="settings" aria-label="Settings"><span data-icon="settings"></span></button></div>
+  </aside>
+  <main class="main">
+    <header class="toolbar">
+      <button class="back" id="back" hidden><span data-icon="back"></span>Calls</button>
+      <h1 id="view-title">Calls</h1>
+      <div class="toolbar-spacer"></div>
+      <label class="search" id="search-label"><span data-icon="search"></span><input id="call-search" type="search" placeholder="Search" aria-label="Search calls" autocomplete="off"><kbd id="search-shortcut">⌘K</kbd></label>
+      <span class="rec-pill" id="rec-pill" role="status" hidden><span class="rec-dot" aria-hidden="true"></span><span id="rec-label">Recording</span><span class="rec-clock" id="rec-clock"></span><button class="stop" id="stop"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>Stop</button></span>
+      <button class="record" id="record" aria-label="Record a call"><span class="record-dot"></span>Record</button>
+      <button class="tool-button labelled" id="copy-link" aria-label="Copy link" hidden><span data-icon="link"></span><span class="tool-label">Copy link</span></button>
+      <button class="tool-button labelled" id="copy-summary" aria-label="Copy summary" hidden><span data-icon="copy"></span><span class="tool-label">Copy summary</span></button>
+      <button class="tool-button" id="show-files" aria-label="Show files" title="Show files" hidden><span data-icon="folder"></span></button>
+    </header>
+    <div class="content" id="content" aria-busy="true"></div>
+  </main>
+</div>
+<div class="toast" id="notice" role="status" aria-live="polite" hidden></div>
+<div class="quote" id="quote" role="tooltip" hidden></div>
+<script src="marks.js"></script>
+<script src="call-format.js"></script>
+<script src="call-summary.js"></script>
+<script src="call-transcript.js"></script>
+<script src="call-coach.js"></script>
+<script src="call-rail.js"></script>
+<script src="app.js"></script>
+<script src="ask-here.js"></script>
+</body>
+</html>

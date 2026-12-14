@@ -1,0 +1,419 @@
+'use strict';
+
+/**
+ * The recording file a newer capture program writes on a Mac and sends to
+ * VideoDB after the call (lib/delivery.js), with the fake capture from
+ * helpers.js standing for the capture program. Cases from the team's case catalogue
+ * are named in brackets.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { Delivery, resultOf, codeOf, STAGE_STATE } = require('../lib/delivery');
+const { FakeCaptureClient, binaryError, tick, until } = require('./helpers');
+
+const FAST = { commandMs: 100, finishWaitMs: 200, lookEveryMs: 20, tokenEveryMs: 40, shutdownMs: 50, resumeMs: 5, restartMs: 20 };
+
+/** A delivery with its listeners written down. ours: the capture sessions that are this app's meetings. */
+function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing } = {}) {
+  FakeCaptureClient.reset();
+  FakeCaptureClient.local = true;
+  const seen = { states: [], ready: [], failed: [], logs: [], tokens: 0 };
+  const known = new Set(ours);
+  const d = new Delivery({
+    log: (level, msg, extra) => seen.logs.push({ level, msg, ...(extra || {}) }),
+    token: async () => {
+      seen.tokens += 1;
+      const t = await token(seen.tokens);
+      return t === 'tok' ? `tok-${seen.tokens}` : t;
+    },
+    knows: (sessionId) => known.has(sessionId),
+    onState: (sessionId, job) => seen.states.push([sessionId, job.state, job.percent]),
+    onReady: (sessionId, record) => seen.ready.push([sessionId, record]),
+    onFailed: (sessionId, reason) => seen.failed.push([sessionId, reason]),
+    ...(open ? { open } : {}),
+    timing: { ...FAST, ...(timing || {}) },
+  });
+  return { d, seen, known };
+}
+
+/** A capture process that recorded a session and stopped: its file is being closed. */
+async function recorded(d, sessionId = 'cap-1') {
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.recordingIn(client, sessionId);
+  await client.startSession({ sessionId, channels: [{ channelId: 'mic', type: 'audio' }] });
+  await client.stopSession();
+  return client;
+}
+
+const relays = (client) => client.calls.filter((c) => c[0] === 'command' && c[1] === 'relayRecording').map((c) => c[2]);
+const lists = (client) => client.calls.filter((c) => c[0] === 'command' && c[1] === 'listLocalRecordings').length;
+
+test('the whole way: the kept process closes the file, gets a fresh token when it asks, says how far it is, and is ended once VideoDB has the video [FILE-01]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  assert.equal(d.finishing(), true, 'the file is being closed: no other capture process may start');
+  assert.deepEqual(d.summary(), { state: 'finishing', percent: null, count: 1 });
+  assert.equal(d.busy(), true);
+
+  const file = client.fileReady({ durationSeconds: 612 });
+  await until(() => relays(client).length === 1, 500, 'the token');
+  assert.deepEqual(relays(client), [{ recordingId: file.recordingId, uploadToken: 'tok-1' }], 'asked for once, answered once, with a token made for it');
+  assert.equal(d.finishing(), false);
+  await until(() => d.job('cap-1').state === 'sending');
+
+  client.progress(3);
+  client.progress(4);
+  client.progress(41);
+  assert.deepEqual(d.summary(), { state: 'sending', percent: 41, count: 1 });
+  assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 41], 'told when it moves on a step of five, not on every percent');
+
+  client.delivered({ videoId: 'm-9', playerUrl: 'https://console.videodb.io/player?url=x', streamUrl: 'https://stream.example/x.m3u8' });
+  assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null }]]);
+  assert.equal(d.busy(), false);
+  assert.equal(d.summary(), null);
+  await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
+  assert.equal(d.kept, null);
+  assert.deepEqual(seen.failed, []);
+  // No token and nothing about the file's place or size ever reaches the log.
+  assert.ok(!JSON.stringify(seen.logs).includes('tok-1'));
+});
+
+test('a file that stopped early is still the recording, flagged so the review page can say its end may be missing [FILE-02]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  client.fileReady({ durationSeconds: 90, partial: true, partialReason: 'salvaged' });
+  await until(() => relays(client).length === 1);
+  client.delivered({ videoId: 'm-2' });
+  assert.equal(seen.ready[0][1].partial, 'salvaged');
+  assert.equal(seen.ready[0][1].length_sec, 90);
+  await d.shutdown();
+});
+
+test('files of another app that uses the same capture program are left alone: no token, no listener told [FILE-03]', async () => {
+  const { d, seen } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.recordingIn(client, 'cap-1');
+  for (const name of ['recording-token-needed', 'local-recording-ready', 'processing-progress', 'processing-complete', 'recording-relay-failed', 'local-recording-failed']) {
+    client.binaryManager.emit(name, { recordingId: 'live-other-1', sessionId: 'someone-elses', percent: 50, result: { videoId: 'm-x' } });
+  }
+  await tick(30);
+  assert.equal(seen.tokens, 0);
+  assert.deepEqual([seen.states, seen.ready, seen.failed, relays(client)], [[], [], [], []]);
+  assert.equal(d.busy(), false);
+  // Junk from the capture program is as harmless.
+  for (const junk of [null, 'x', 7, {}, { sessionId: 5 }]) client.binaryManager.emit('recording-token-needed', junk);
+  assert.equal(d.busy(), false);
+  await d.shutdown();
+});
+
+test('no token for the call that is recording now: a file an earlier process of this call left waits until the call has stopped [FILE-04]', async () => {
+  const { d, seen } = setup();
+  // The first capture process of the call died; its file is closed by the next one, which asks for a token for it.
+  const first = new FakeCaptureClient({ sessionToken: 'st' });
+  d.recordingIn(first, 'cap-1');
+  await first.startSession({ sessionId: 'cap-1', channels: [] });
+  d.recordingOver(first);
+  const second = new FakeCaptureClient({ sessionToken: 'st' });
+  d.recordingIn(second, 'cap-1');
+  await second.ensureInitialized(); // asks for a token for the first file
+  await second.startSession({ sessionId: 'cap-1', channels: [] });
+  await tick(40);
+  assert.equal(seen.tokens, 0, 'sending a file ends its capture session at VideoDB, which would end the live call');
+  assert.deepEqual(relays(second), []);
+  assert.equal(d.busy(), false);
+
+  // The call stops: two files for one meeting. VideoDB takes one per capture session, so the longest is sent.
+  await second.stopSession();
+  FakeCaptureClient.files[0].durationSeconds = 1500; // 25 minutes before the capture died
+  d.keep(second, 'cap-1', { several: true });
+  second.fileReady({ durationSeconds: 300 });
+  await until(() => relays(second).length === 1, 500, 'one token');
+  assert.equal(relays(second)[0].recordingId, FakeCaptureClient.files[0].recordingId, 'the longer file');
+  assert.equal(relays(second).length, 1, 'and only that one');
+  assert.ok(seen.logs.some((l) => /several files/.test(l.msg)));
+  await d.shutdown();
+});
+
+test('a token that cannot be made now (signed out, VideoDB not reachable) is tried again, and never sent empty [FILE-05]', async () => {
+  let plan = [null, 'throw'];
+  const { d, seen } = setup({
+    token: () => {
+      const next = plan.shift();
+      if (next === 'throw') throw new Error('getaddrinfo ENOTFOUND api.videodb.io');
+      return next === undefined ? 'tok' : next;
+    },
+  });
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  client.fileReady();
+  await until(() => relays(client).length === 1, 1000, 'the third try');
+  assert.equal(seen.tokens, 3);
+  assert.equal(relays(client)[0].uploadToken, 'tok-3');
+  assert.ok(relays(client).every((r) => r.uploadToken));
+  await d.shutdown();
+});
+
+test('trouble on the way: "still trying" is shown and waited out; "gave up for now" gets a new token; a final no ends it [FILE-06]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  client.fileReady();
+  await until(() => relays(client).length === 1);
+
+  client.relayFailed({ retrying: true, retryable: true });
+  assert.equal(d.job('cap-1').state, 'retrying');
+  assert.deepEqual(seen.failed, [], 'the capture program keeps trying, and so nothing has failed');
+  client.progress(10);
+  assert.equal(d.job('cap-1').state, 'sending', 'and it got through after all');
+
+  // It gave up for now (its tries are spent): the file waits, and the next look hands it a new token.
+  client.relayFailed({ retrying: false, retryable: true });
+  assert.equal(d.job('cap-1').state, 'waiting');
+  FakeCaptureClient.files[0].stage = 'awaiting_token';
+  await until(() => relays(client).length === 2, 1000, 'a new token');
+  assert.deepEqual(seen.failed, []);
+
+  client.relayFailed({ retrying: false, retryable: false });
+  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.equal(d.busy(), false);
+  await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
+});
+
+test('a file that could not be closed is given up, and one VideoDB took without naming a video counts as not delivered [FILE-07]', async () => {
+  const a = setup();
+  const client = await recorded(a.d);
+  a.d.keep(client, 'cap-1');
+  client.fileFailed();
+  assert.deepEqual(a.seen.failed, [['cap-1', 'file_failed']]);
+  assert.equal(a.d.finishing(), false);
+  await a.d.shutdown();
+
+  const b = setup();
+  const c2 = await recorded(b.d);
+  b.d.keep(c2, 'cap-1');
+  c2.fileReady();
+  c2.binaryManager.emit('processing-complete', { recordingId: FakeCaptureClient.files[0].recordingId, sessionId: 'cap-1', result: {} });
+  assert.deepEqual(b.seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.deepEqual(b.seen.ready, []);
+  await b.d.shutdown();
+});
+
+test('events that were missed are caught by asking the capture process: a closed file gets its token, a delivered one is done [FILE-08]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  // The file was closed, and nothing was heard about it.
+  Object.assign(FakeCaptureClient.files[0], { stage: 'awaiting_token', durationSeconds: 480, partial: false });
+  await until(() => relays(client).length === 1, 1000, 'the token after a look');
+  assert.ok(lists(client) >= 1);
+  assert.equal(d.job('cap-1').lengthSec, 480);
+  // It was delivered, and nothing was heard about that either.
+  Object.assign(FakeCaptureClient.files[0], { stage: 'complete', result: { videoId: 'm-quiet', playerUrl: null, streamUrl: 'https://stream.example/q.m3u8' } });
+  await until(() => seen.ready.length === 1, 1000, 'the look that finds it done');
+  assert.deepEqual(seen.ready[0], ['cap-1', { video_id: 'm-quiet', player_url: null, stream_url: 'https://stream.example/q.m3u8', length_sec: 480, partial: null }]);
+  assert.equal(relays(client).length, 1, 'a file on its way is not handed a token on every look');
+});
+
+test('a capture program that never closes the file does not block the next recording for ever, and one that lists no file ends the wait [FILE-09]', async () => {
+  const stuck = setup({ timing: { finishWaitMs: 60 } });
+  const client = await recorded(stuck.d);
+  stuck.d.keep(client, 'cap-1');
+  assert.equal(stuck.d.finishing(), true);
+  await until(() => !stuck.d.finishing(), 1000, 'the wait to run out');
+  assert.equal(stuck.d.job('cap-1').state, 'waiting');
+  assert.deepEqual(stuck.seen.failed, [], 'the file is not given up: the next capture process takes it up');
+  await stuck.d.shutdown();
+
+  const gone = setup({ timing: { finishWaitMs: 60 } });
+  const c2 = await recorded(gone.d);
+  gone.d.keep(c2, 'cap-1');
+  FakeCaptureClient.files.length = 0; // the capture program knows no file for this meeting
+  await until(() => gone.seen.failed.length === 1, 1000, 'the wait to end');
+  assert.deepEqual(gone.seen.failed, [['cap-1', 'file_missing']]);
+  await gone.d.shutdown();
+});
+
+test('another capture process is about to start: the kept one ends first, and the new one goes on sending when it asks [FILE-10]', async () => {
+  const { d, seen } = setup({ ours: ['cap-1', 'cap-2'] });
+  const first = await recorded(d);
+  d.keep(first, 'cap-1');
+  first.fileReady();
+  await until(() => relays(first).length === 1);
+  first.progress(20);
+
+  await d.makeWay();
+  assert.ok(first.calls.some((c) => c[0] === 'shutdown'), 'only one capture process may run');
+  assert.equal(d.kept, null);
+  assert.equal(d.job('cap-1').state, 'waiting');
+  assert.equal(d.busy(), true, 'the file is still expected');
+
+  // The next recording's process: it asks for a token for the file that waits, and sends it during the new call.
+  const second = new FakeCaptureClient({ sessionToken: 'st' });
+  d.recordingIn(second, 'cap-2');
+  await second.ensureInitialized();
+  await until(() => relays(second).length === 1, 500, 'a token from the new process');
+  assert.equal(relays(second)[0].recordingId, FakeCaptureClient.files[0].recordingId);
+  assert.notEqual(relays(second)[0].uploadToken, relays(first)[0].uploadToken, 'a fresh token each time');
+  second.delivered({ sessionId: 'cap-1', videoId: 'm-1' });
+  assert.equal(seen.ready.length, 1);
+  assert.ok(!second.calls.some((c) => c[0] === 'shutdown'), 'the process that records is never ended by the delivery');
+  await d.shutdown();
+});
+
+test('after a launch: files that wait get a capture process of their own, which is ended when the last one is delivered [FILE-11]', async () => {
+  const opened = [];
+  const { d, seen } = setup({
+    open: async () => {
+      const client = new FakeCaptureClient({ sessionToken: 'st' });
+      opened.push(client);
+      d.watch(client);
+      await client.ensureInitialized();
+      return client;
+    },
+  });
+  // What an earlier run left: a closed file that never got its token.
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-old', sessionId: 'cap-1', stage: 'awaiting_token', durationSeconds: 900, partial: false, partialReason: null, error: null, result: null });
+  d.expect('cap-1');
+  d.expect('cap-1'); // asked twice by two looks at the meeting: still one job
+  await until(() => opened.length === 1 && relays(opened[0]).length === 1, 1000, 'the sender and its token');
+  assert.equal(opened.length, 1);
+  assert.equal(relays(opened[0]).length, 1, 'one token, though the capture program asked and the list showed it waiting');
+  assert.equal(d.kept, opened[0]);
+  opened[0].delivered({ sessionId: 'cap-1', videoId: 'm-late' });
+  assert.equal(seen.ready[0][1].video_id, 'm-late');
+  assert.equal(seen.ready[0][1].length_sec, 900);
+  await until(() => opened[0].calls.some((c) => c[0] === 'shutdown'), 500, 'the sender to end');
+  await tick(60);
+  assert.equal(opened.length, 1, 'nothing waits, so no other process is started');
+});
+
+test('no capture process can be had now (a recording is starting, signed out): asked again later, without piling up processes [FILE-12]', async () => {
+  let allow = false;
+  const opened = [];
+  const { d } = setup({
+    open: async () => {
+      if (!allow) return null;
+      const client = new FakeCaptureClient({ sessionToken: 'st' });
+      opened.push(client);
+      d.watch(client);
+      await client.ensureInitialized();
+      return client;
+    },
+  });
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-old', sessionId: 'cap-1', stage: 'awaiting_token', durationSeconds: 60, partial: false, partialReason: null, error: null, result: null });
+  d.expect('cap-1');
+  await tick(80);
+  assert.equal(opened.length, 0);
+  allow = true;
+  await until(() => opened.length === 1 && relays(opened[0]).length === 1, 1000, 'the sender, once it may start');
+  await d.shutdown();
+  assert.ok(opened[0].calls.some((c) => c[0] === 'shutdown'));
+});
+
+test('the kept process ended by itself: what waits is taken up again a few times, then left to the next recording or launch [FILE-13]', async () => {
+  const opened = [];
+  const { d, seen } = setup({
+    open: async () => {
+      const client = new FakeCaptureClient({ sessionToken: 'st' });
+      opened.push(client);
+      d.watch(client);
+      await client.ensureInitialized();
+      return client;
+    },
+  });
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  client.fileReady();
+  await until(() => relays(client).length === 1);
+  client.crash(1);
+  assert.equal(d.kept, null);
+  assert.equal(d.job('cap-1').state, 'waiting');
+  await until(() => opened.length === 1, 1000, 'a new sender');
+  // Each sender dies in turn, for as long as a new one is started.
+  for (let i = 0; i < 10; i += 1) {
+    await tick(80);
+    const last = opened[opened.length - 1];
+    if (d.kept !== last) break;
+    last.crash(1);
+  }
+  assert.equal(opened.length, 3, 'three more tries, and no more');
+  assert.ok(seen.logs.some((l) => /keeps ending/.test(l.msg)));
+  assert.equal(d.busy(), true, 'the file is still expected, by the next capture process');
+  await d.shutdown();
+
+  // A process that ran a good while before it ended was not failing (the capture program ends itself after a long
+  // quiet time): it is started again every time, for as long as a file waits.
+  const steady = [];
+  const b = setup({
+    timing: { healthyMs: 30, restartMs: 5 },
+    open: async () => {
+      const c = new FakeCaptureClient({ sessionToken: 'st' });
+      steady.push(c);
+      b.d.watch(c);
+      await c.ensureInitialized();
+      return c;
+    },
+  });
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-old', sessionId: 'cap-1', stage: 'uploading', durationSeconds: 60, partial: false, partialReason: null, error: null, result: null });
+  b.d.expect('cap-1');
+  for (let i = 0; i < 6; i += 1) {
+    await until(() => steady.length === i + 1 && b.d.kept === steady[i], 1000, `sender ${i + 1}`);
+    await tick(50);
+    steady[i].crash(0);
+  }
+  await until(() => steady.length === 7, 1000, 'a seventh sender');
+  await b.d.shutdown();
+});
+
+test('quitting: a file that is being closed gets a moment, then the kept process ends; nothing is given up [FILE-14]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  setTimeout(() => client.fileReady(), 40);
+  const began = Date.now();
+  await d.shutdown({ waitMs: 2000 });
+  assert.ok(Date.now() - began < 1000, 'it does not wait longer than the file needs');
+  assert.ok(client.calls.some((c) => c[0] === 'shutdown'));
+  assert.deepEqual([seen.ready, seen.failed], [[], []]);
+  // Closed for good: later news changes nothing, and nothing is started.
+  client.progress(50);
+  d.keep(client, 'cap-1');
+  d.expect('cap-9');
+  assert.equal(d.kept, null);
+
+  // A process that does not end by itself is killed, like any capture process.
+  const hung = setup();
+  const c2 = await recorded(hung.d);
+  hung.d.keep(c2, 'cap-1');
+  c2.fileReady();
+  FakeCaptureClient.hang.add('shutdown');
+  await hung.d.shutdown();
+  assert.ok(c2.calls.some((c) => c[0] === 'kill'));
+});
+
+test('what the capture program says is read carefully: results, error codes and stages [FILE-15]', () => {
+  assert.deepEqual(resultOf({ videoId: 'm-1', playerUrl: 'p', streamUrl: 's', indexStatus: 'x' }), { video_id: 'm-1', player_url: 'p', stream_url: 's' });
+  assert.deepEqual(resultOf({ video_id: 'm-1' }), { video_id: 'm-1', player_url: null, stream_url: null });
+  for (const bad of [null, undefined, 'm-1', {}, { videoId: '' }, { videoId: 7 }]) assert.equal(resultOf(bad), null);
+  assert.equal(codeOf(binaryError('RELAY_REJECTED', 'Relay already running for this recording')), 'RELAY_REJECTED');
+  assert.equal(codeOf(new Error("Unknown command 'relayRecording'")), 'UNKNOWN_COMMAND');
+  assert.equal(codeOf(Object.assign(new Error('x timed out'), { code: 'timeout' })), 'timeout');
+  assert.equal(codeOf(new Error('something else')), null);
+  assert.deepEqual(STAGE_STATE, { recording: 'finishing', finalizing: 'finishing', awaiting_token: 'waiting', uploading: 'sending', uploaded: 'sending', processing: 'sending' });
+});
+
+
+test('a longer call gets longer to close its file before a new capture process may end it', () => {
+  const d = new Delivery({ log: () => {}, token: async () => null, timing: { finishWaitMs: 1000, finishPerSecMs: 250, lookEveryMs: 60_000 } });
+  const client = { binaryManager: { on() {} }, on() {} };
+  d.keep(client, 'cap-short', {});
+  d.keep(client, 'cap-hour', { lengthSec: 3600 });
+  assert.equal(d.finishBudget(d.job('cap-short')), 1000);
+  assert.equal(d.finishBudget(d.job('cap-hour')), 1000 + 900_000, 'a quarter of an hour on top of the short budget');
+  d.closed = true;
+  clearTimeout(d.timer);
+});

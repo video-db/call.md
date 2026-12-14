@@ -1,0 +1,17 @@
+#!/bin/sh
+# Test harness only: ditto [--noqtn] src dest
+#                    ditto -c -k [--sequesterRsrc] --keepParent <folder> <archive>   (packs the folder, by its name)
+#                    ditto -x -k <archive> <folder>                                  (unpacks it there)
+[ -n "$SIM_LOG" ] && echo "ditto $*" >> "$SIM_LOG"
+[ "$1" = "--noqtn" ] && shift
+[ "$SIM_DITTO" = fail ] && { echo "ditto: No space left on device" >&2; exit 1; }
+[ -n "$SIM_DITTO_SLEEP" ] && sleep "$SIM_DITTO_SLEEP"
+if [ "$1" = "-c" ]; then
+  src=""; dest=""
+  for a in "$@"; do src="$dest"; dest="$a"; done
+  exec tar -czf "$dest" -C "$(dirname "$src")" "$(basename "$src")"
+fi
+if [ "$1" = "-x" ]; then
+  mkdir -p "$4" && exec tar -xzf "$3" -C "$4"
+fi
+mkdir -p "$(dirname "$2")" && cp -R "$1" "$2"

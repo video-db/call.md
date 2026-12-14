@@ -1,0 +1,7 @@
+[
+  {
+    "name": "call-md-live",
+    "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/monitor.mjs\" --data \"${CLAUDE_PLUGIN_DATA}\"",
+    "description": "Call.md live meeting feed: transcript lines, coaching nudges and live-agent alerts while this session follows a meeting"
+  }
+]

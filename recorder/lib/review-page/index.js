@@ -1,0 +1,101 @@
+'use strict';
+
+/**
+ * The browser call page, one self-contained document drawn from lib/review.js's model (buildReview).
+ * header.js the app bar and the top (title, Copy link, the recording, Ask and Connect), sections.js and charts.js the
+ * sections under the tab bar, styles.js the look, script.js the page's one script, util.js the shared pieces.
+ */
+
+const { esc, embeddedAssets } = require('./util');
+const { miniMarkdown } = require('./markdown');
+const { renderAppBar, renderHeader } = require('./header');
+const { renderTape, renderNumbers } = require('./charts');
+const { renderCoach, renderMoments, renderSummary, renderTranscript } = require('./sections');
+const { CSS } = require('./styles');
+const { SHARED_SCRIPT, STATUS_SCRIPT } = require('./script');
+
+/** The tab bar over the sections: one tab for each section the page has, Recording (the top) first. */
+function jumpNav(sections) {
+  const tabs = [{ id: 'top', label: 'Recording' }, ...sections].map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
+  return `<nav class="jump" aria-label="On this page"><ul>${tabs.join('')}</ul></nav>`;
+}
+
+/** The sections under the header, in the page's order, each with its tab's name; a section with nothing to show is left out. */
+function sectionsOf(model) {
+  return [
+    { id: 'summary', label: 'Summary', html: renderSummary(model) },
+    { id: 'coach', label: 'Coach', html: renderCoach(model) },
+    { id: 'moments', label: 'Moments', html: renderMoments(model) },
+    { id: 'numbers', label: 'Numbers', html: model.hasSpeech ? renderNumbers(model) : '' },
+    { id: 'who', label: 'Who spoke when', html: model.hasSpeech ? renderTape(model) : '' },
+    { id: 'transcript', label: 'Transcript', html: renderTranscript(model) },
+  ].filter((s) => s.html);
+}
+
+// Keep the deadline in the published document so reloading cannot reset it.
+function refreshPending(until) {
+  const timer = setInterval(() => {
+    if (Date.now() >= until) return clearInterval(timer);
+    const video = document.querySelector('video');
+    if (video && !video.paused && !video.ended) return;
+    const open = document.querySelector('#transcript details')?.open;
+    if (scrollY || open) {
+      // Notes can grow above the reader. Save the section's position, not just scrollY.
+      const sections = [...document.querySelectorAll('#content > section[id]')];
+      const transcript = document.getElementById('transcript');
+      const anchor = open && transcript.getBoundingClientRect().top < innerHeight
+        ? transcript : sections.findLast(el => el.getBoundingClientRect().top <= 128);
+      try {
+        const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top, mode: history.scrollRestoration };
+        history.replaceState({ ...history.state, callReadingPosition: place }, '');
+        history.scrollRestoration = 'manual';
+      } catch {
+        return; // A sandbox that denies history cannot restore the reader's place.
+      }
+    }
+    location.reload();
+  }, 20000);
+}
+
+/** The console supplies the content policy and hls.js. */
+function renderSharedHtml(model, streamUrl) {
+  const statusLine = {
+    uploading: 'Getting your recording ready…',
+    processing: 'Processing your recording…',
+    failed: 'The recording could not be prepared.',
+  }[model.pageStage];
+  const waiting = statusLine ? model.pageStage !== 'failed' : model.pending.summary || model.pending.coach;
+  const until = Number(model.generatedAt) + 15 * 60 * 1000;
+  const reload = waiting && Number.isFinite(until) ? `\n(${refreshPending})(${until});` : '';
+  // Account-specific billing and retry links stay in the native view.
+  const snapshot = { ...model, pending: {}, summaryFailure: null, summaryTimedOut: false, coachFailure: null, coachTimedOut: false };
+  if (statusLine) snapshot.attendees = [];
+  const sections = statusLine ? [] : sectionsOf(snapshot);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call review: ${esc(model.title)}</title>
+<style>${embeddedAssets().fontFace}${CSS}</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the call</a>
+${renderAppBar()}
+<div class="sheet">
+<main id="content">
+${renderHeader(snapshot, { shared: true, streamUrl, statusLine })}
+${statusLine ? '' : jumpNav(sections)}
+${sections.map((s) => s.html).join('\n')}
+<footer>
+  <p>Made with Call.md · Powered by VideoDB. Updated ${esc(new Date(model.generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}.</p>
+</footer>
+</main>
+</div>
+<script>${(statusLine ? STATUS_SCRIPT : SHARED_SCRIPT) + reload}</script>
+</body>
+</html>
+`;
+}
+
+module.exports = { renderSharedHtml, miniMarkdown, esc, jumpNav, sectionsOf };

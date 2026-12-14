@@ -2,23 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- Electron's JavaScript engine. -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
-    <true/>
+    <!-- No disable-library-validation: from 2.0.10 every library in the app is signed by the same
+         team (scripts/build-standalone.mjs), so the app loads only code VideoDB signed. -->
+    <!-- The microphone: under the hardened runtime macOS refuses it without this. -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
-    <key>com.apple.security.device.camera</key>
-    <true/>
+    <!-- VideoDB, and the local control server the commands talk to. -->
     <key>com.apple.security.network.client</key>
     <true/>
     <key>com.apple.security.network.server</key>
-    <true/>
-    <key>com.apple.security.files.user-selected.read-write</key>
     <true/>
 </dict>
 </plist>

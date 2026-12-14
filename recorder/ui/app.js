@@ -1,0 +1,771 @@
+'use strict';
+
+/* The app window only renders data supplied by main. Titles, transcripts, summary replies and account
+ * details are text, never markup. Refreshes update the surrounding text without replacing the player. */
+(function (root) {
+  const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
+  const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
+  // Calls group as the prototype: Today, Yesterday, Earlier this week (from Monday), Earlier.
+  const dayStart = (value) => { const d = new Date(value); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  function groupDate(value, now = Date.now()) {
+    const at = time(value);
+    if (!Number.isFinite(at)) return 'Earlier';
+    const today = dayStart(now), day = dayStart(at), monday = new Date(today);
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    if (day === today) return 'Today';
+    const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
+    if (day === yesterday.getTime()) return 'Yesterday';
+    if (day >= monday.getTime() && day < today) return 'Earlier this week';
+    return 'Earlier';
+  }
+  /** A row's time: the clock today and yesterday, the weekday this week, else the date ("20 Nov"). */
+  function rowWhen(value, now = Date.now()) {
+    const at = time(value);
+    if (!Number.isFinite(at)) return '';
+    const group = groupDate(at, now), d = new Date(at);
+    if (group === 'Today' || group === 'Yesterday') return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    if (group === 'Earlier this week') return d.toLocaleDateString(undefined, { weekday: 'short' });
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
+  }
+  /** The call app, as its tile and name: Zoom, Google Meet, Microsoft Teams, a Slack huddle, or the app's own name. */
+  function appInfo(value) {
+    const name = text(value).trim(), lower = name.toLowerCase();
+    if (/zoom/.test(lower)) return { kind: 'zoom', letter: 'Z', name: 'Zoom' };
+    if (/meet/.test(lower)) return { kind: 'meet', letter: 'M', name: 'Google Meet' };
+    if (/teams/.test(lower)) return { kind: 'teams', letter: 'T', name: 'Microsoft Teams' };
+    if (/slack/.test(lower)) return { kind: 'slack', letter: 'S', name: 'Slack huddle' };
+    return { kind: 'other', letter: name ? name.slice(0, 1).toUpperCase() : '', name };
+  }
+  function visibleCalls(calls, query = '') {
+    const q = text(query).trim().toLocaleLowerCase();
+    return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)}`.toLocaleLowerCase().includes(q)))
+      .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
+  }
+  /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
+  function listStatus(call, { justReady = false } = {}) {
+    if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
+    if (call.state === 'processing') return { text: `Processing${percent(call.percent) === null ? '' : ` ${percent(call.percent)}%`}`, kind: 'processing' };
+    if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
+    return { text: '', kind: 'none' };
+  }
+  function safeEmbed(model) {
+    try {
+      const u = new URL(model.embed);
+      if (u.protocol !== 'https:' || u.username || u.password || u.pathname !== '/embed' || u.host !== 'player.videodb.io' || !list(model.embedHosts).includes(u.host)) return null;
+      if (!/^[A-Za-z0-9_-]{4,64}$/.test(u.searchParams.get('v') || '')) return null;
+      return u.href;
+    } catch { return null; }
+  }
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed };
+  if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
+  if (!root || !root.document || !root.callmd) return;
+
+  const doc = root.document, page = root.CallPage;
+  doc.documentElement.classList.toggle('mac', /Mac/.test(root.navigator.platform));
+  const $ = (id) => doc.getElementById(id);
+  const invoke = (message) => root.callmd.invoke('app', message);
+  const send = (message) => root.callmd.send('app', message);
+  const paths = {
+    calls: ['M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'],
+    link: ['M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7', 'M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'],
+    search: ['M21 21l-4.5-4.5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
+    back: ['m15 18-6-6 6-6'],
+    settings: ['M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0', 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'],
+    video: ['M3 6h12v12H3z', 'm15 10 6-4v12l-6-4'],
+    folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
+    copy: ['M8 10.5A2.5 2.5 0 0 1 10.5 8h8a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 8 18.5z', 'M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8'],
+    more: ['M5 12h.01M12 12h.01M19 12h.01'],
+    pin: ['M12 17v5', 'M9 10.8V4h6v6.8l3 3.2H6z'],
+    up: ['M12 19V5', 'm6 11 6-6 6 6'],
+    x: ['M18 6 6 18', 'M6 6l12 12'],
+    info: ['M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0', 'M12 11v5.5M12 7.6v.1'],
+    // A call's tabs: lines for Summary, sound bars for Transcript, a lightbulb for Coach.
+    Summary: ['M4 6h16M4 12h10M4 18h13'],
+    Transcript: ['M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2'],
+    Coach: ['M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5', 'M9 18h6M10 22h4'],
+  };
+  function el(tag, cls, value) {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (value !== undefined) e.textContent = String(value);
+    return e;
+  }
+  function icon(name) {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'icon'); svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths[name] || paths.calls) {
+      const p = doc.createElementNS(svg.namespaceURI, 'path'); p.setAttribute('d', d); svg.append(p);
+    }
+    return svg;
+  }
+  /** An ⓘ that explains on hover or focus (app.css .info), reachable by keyboard. */
+  function infoMark(text) {
+    const b = el('button', 'info'); b.type = 'button'; b.dataset.tip = text; b.setAttribute('aria-label', text); b.append(icon('info'));
+    return b;
+  }
+  /** A hover and focus tip with the same words as its accessible name (app.css [data-tip]). */
+  function tipped(node, words) { node.dataset.tip = words; node.setAttribute('aria-label', words); node.classList.add('tipped'); return node; }
+  function button(label, cls, action) {
+    const b = el('button', cls, label); b.type = 'button'; if (action) b.addEventListener('click', action); return b;
+  }
+  function mark(id) {
+    const span = el('span', 'assistant-mark');
+    // Only these bundled brand assets are markup; no values from a call enter innerHTML.
+    if (typeof MARKS !== 'undefined' && (id === 'claude' || id === 'chatgpt')) span.innerHTML = MARKS[id];
+    else span.append(icon('link'));
+    return span;
+  }
+  doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
+  const S = { stepsWas: {}, arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null };
+  // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
+  function notice(message) {
+    const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
+    box.replaceChildren(el('span', '', message), line); box.hidden = false;
+    box.classList.remove('leaving', 'show'); void box.offsetWidth; box.classList.add('show');
+    clearTimeout(S.noticeTimer);
+    line.addEventListener('animationend', hideNotice, { once: true });
+    if (RM.matches) S.noticeTimer = setTimeout(hideNotice, 5500);
+  }
+  function hideNotice() {
+    const box = $('notice'); clearTimeout(S.noticeTimer); box.classList.add('leaving');
+    S.noticeTimer = setTimeout(() => { box.hidden = true; box.classList.remove('leaving', 'show'); }, 140);
+  }
+  async function action(message) {
+    try {
+      const reply = await invoke(message);
+      if (reply && reply.message) notice(reply.message);
+      else if (reply && reply.ok === false) notice('That action couldn’t be completed. Please try again.');
+      await refreshState();
+    } catch { notice('That action couldn’t be completed. Please try again.'); }
+  }
+  async function seek(at, source = null) {
+    if (!S.model || sec(at) === null) return;
+    if (!safeEmbed(S.model)) { notice('The recording isn’t ready to play yet.'); return; }
+    seen(at, source);
+    try {
+      const reply = await invoke({ type: 'seek', id: S.selected, at });
+      if (reply && reply.ok === false) notice(reply.message || 'The player isn’t ready yet. Press play and try again.');
+    } catch { notice('The player isn’t ready yet. Press play and try again.'); }
+  }
+  /** A time was clicked: the player glows once, the line it was on lights up, and on Transcript the line at that
+   * time scrolls into view and lights up too. */
+  function lightUp(node) {
+    if (!node) return;
+    node.classList.remove('hl'); void node.offsetWidth; node.classList.add('hl');
+    clearTimeout(node.hlTimer); node.hlTimer = setTimeout(() => node.classList.remove('hl'), 1200);
+  }
+  function seen(at, source) {
+    const slot = $('player-slot');
+    if (slot && slot.querySelector('.player')) {
+      const glow = slot.querySelector('.player-glow') || el('span', 'player-glow');
+      glow.setAttribute('aria-hidden', 'true'); glow.remove(); slot.prepend(glow);
+      glow.addEventListener('animationend', () => glow.remove(), { once: true });
+      if (RM.matches) setTimeout(() => glow.remove(), 760);
+    }
+    if (source) lightUp(source.closest('.ctip, li, p, .pin-row, .bub'));
+    if (S.tab !== 'Transcript' || (source && source.matches('.bub'))) return;
+    let line = null;
+    for (const node of doc.querySelectorAll('#transcript-lines .bub')) if (Number(node.dataset.at) <= at + 0.01) line = node;
+    if (!line) return;
+    const body = $('call-body'), b = body.getBoundingClientRect(), r = line.getBoundingClientRect();
+    if (r.top < b.top + 4 || r.bottom > b.bottom - 4) body.scrollTo({ top: body.scrollTop + (r.top - b.top) - b.height / 3, behavior: RM.matches ? 'auto' : 'smooth' });
+    lightUp(line);
+  }
+  /** The transcript line a time comes from: who said it and when, for the quote shown over a time. */
+  function lineAt(at) {
+    let found = null;
+    for (const line of list(S.model && S.model.segments)) if (sec(line.start) !== null && line.start <= at + 0.01) found = line;
+    return found;
+  }
+  function quoteShow(target, quote, at) {
+    const box = $('quote'), line = sec(at) !== null ? lineAt(at) : null; box.replaceChildren();
+    if (line) {
+      const head = el('small'), who = el('b', line.src === 'me' ? 'me' : '', line.src === 'me' ? 'You' : text(line.name) || 'Them');
+      head.append(who, doc.createTextNode(` · ${stamp(line.start)}`)); box.append(head);
+    }
+    box.append(doc.createTextNode(`“${quote}”`)); box.hidden = false;
+    const r = target.getBoundingClientRect();
+    const left = Math.max(8, Math.min(innerWidth - box.offsetWidth - 8, r.left)), top = Math.max(8, r.top - box.offsetHeight - 8);
+    box.style.left = `${left}px`; box.style.top = `${top}px`;
+    // It grows out of the time it belongs to.
+    box.style.transformOrigin = `${Math.round(r.left + r.width / 2 - left)}px ${top + box.offsetHeight <= r.top ? '100%' : '0'}`;
+    target.setAttribute('aria-describedby', 'quote');
+  }
+  function quoteHide(target) { $('quote').hidden = true; if (target) target.removeAttribute('aria-describedby'); }
+  function chip(at, quote) {
+    if (sec(at) === null) return null;
+    const b = button(clock(at), 'time-chip', () => seek(at, b));
+    b.setAttribute('aria-label', `Play from ${clock(at)}`);
+    if (quote) {
+      b.addEventListener('pointerenter', () => quoteShow(b, quote, at));
+      b.addEventListener('pointerleave', () => quoteHide(b));
+      b.addEventListener('focus', () => quoteShow(b, quote, at));
+      b.addEventListener('blur', () => quoteHide(b));
+    }
+    return b;
+  }
+  /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
+  function go(view) {
+    const was = S.view; S.view = view;
+    if (was !== view) send({ type: 'view', view });
+  }
+  function header() {
+    const current = S.view === 'connect' ? 'nav-connect' : S.view === 'settings' ? 'settings' : 'nav-calls';
+    for (const id of ['nav-calls', 'nav-connect', 'settings']) {
+      if (id === current) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
+    }
+    placeGlide(current);
+    $('call-count').textContent = S.state.calls.length || '';
+    $('view-title').textContent = S.view === 'connect' ? 'Connect' : S.view === 'settings' ? 'Settings' : 'Calls';
+    $('view-title').hidden = S.view === 'call';
+    $('back').hidden = S.view !== 'call';
+    $('search-label').hidden = S.view !== 'calls';
+    $('show-files').hidden = S.view !== 'call';
+    callTools();
+    // Record is on the Calls list; while a call records, every view shows the recording with Stop.
+    const r = S.state.recording || {}, active = Boolean(r.active);
+    $('record').hidden = active || S.view !== 'calls';
+    $('record').disabled = r.status === 'stopping' || r.status === 'starting';
+    $('rec-pill').hidden = !active;
+    $('rec-pill').classList.toggle('paused', Boolean(r.paused));
+    $('rec-label').textContent = r.paused ? 'Paused' : 'Recording';
+    $('rec-clock').textContent = clock(r.elapsedSec);
+    $('stop').disabled = r.status === 'stopping';
+    // The sidebar's foot: the signed-in email beside the gear that is Settings.
+    const email = text(S.state.account && S.state.account.email);
+    $('account-label').textContent = email || 'Not signed in'; $('account-label').title = email;
+    $('avatar').textContent = email ? email.slice(0, 1).toUpperCase() : '';
+    $('avatar').classList.toggle('none', !email);
+    // Above it, the credit balance and Add credit, only while it is known; low, the amount turns amber and Add credit a button.
+    const credit = email && S.state.credit && typeof S.state.credit.amount === 'string' ? S.state.credit : null;
+    $('credit').hidden = !credit;
+    if (credit) { $('credit-amount').textContent = credit.amount; $('credit').classList.toggle('low', credit.low === true); }
+    $('search-shortcut').textContent = S.state.platform === 'darwin' ? '⌘K' : 'Ctrl K';
+    renderTip();
+  }
+  /** The tip at the sidebar's foot (main.js windowTip): drawn again only when it changes, so it rises in once. */
+  function renderTip() {
+    const tip = S.state.tip && typeof S.state.tip.id === 'string' ? S.state.tip : null, box = $('tip-card');
+    const key = tip ? JSON.stringify(tip) : '';
+    if (box.dataset.key === key) return;
+    box.dataset.key = key; box.hidden = !tip;
+    if (!tip) { box.replaceChildren(); return; }
+    const close = button('', 'tip-close', () => action({ type: 'tip-close', id: tip.id }));
+    close.setAttribute('aria-label', 'Close tip'); close.title = 'Close'; close.append(icon('x'));
+    const acts = list(tip.actions).filter((a) => a && typeof a.id === 'string').map((a) => button(text(a.label), 'button', () => action({ type: 'tip-action', id: tip.id, act: a.id })));
+    box.replaceChildren(close, el('b', 'tip-title', text(tip.title)), el('span', 'tip-line', text(tip.line)), ...acts);
+  }
+  /** A call's page: Copy link only when the recording has a link, Copy summary only when there is a summary to copy. */
+  function callTools() {
+    const m = S.view === 'call' ? S.model : null;
+    $('copy-link').hidden = !(m && m.recording && m.recording.playerUrl);
+    $('copy-summary').hidden = !(m && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind));
+  }
+  /** The sidebar's one highlight slides to the current item; it is placed at once the first time and on a resize. */
+  let glideAt = null;
+  function placeGlide(id = glideAt, animate = true) {
+    const glide = $('nav-glide'), target = id && $(id), side = glide && glide.parentElement;
+    if (!target || !side) return;
+    const s = side.getBoundingClientRect(), r = target.getBoundingClientRect();
+    if (!r.width) return;
+    const still = !animate || !glideAt || !side.classList.contains('gliding');
+    if (still) glide.style.transition = 'none';
+    Object.assign(glide.style, { width: `${r.width}px`, height: `${r.height}px`, transform: `translate(${r.left - s.left}px, ${r.top - s.top}px)`, borderRadius: getComputedStyle(target).borderTopLeftRadius });
+    if (still) { void glide.offsetWidth; glide.style.transition = ''; }
+    glideAt = id; side.classList.add('gliding');
+  }
+  function empty(title, message, record = false) {
+    const box = el('div', 'empty'), glyph = el('div', 'empty-icon'); glyph.append(icon('calls'));
+    box.append(glyph, el('h2', '', title), el('p', '', message));
+    if (record) box.append(button('Record a call', 'record', () => action({ type: 'record' })));
+    return box;
+  }
+  function glyph(app, small = false) {
+    const info = appInfo(app), box = el('span', `app-glyph ${info.kind}${small ? ' small' : ''}`);
+    if (info.letter) box.textContent = info.letter; else box.append(icon('video'));
+    box.title = info.name || 'Call'; box.setAttribute('aria-hidden', 'true'); return box;
+  }
+  // A row's ⋯ menu: Open and Show files.
+  let rowMenu = null;
+  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open').forEach((b) => b.classList.remove('open')); }
+  function openRowMenu(more, id) { openMenu(more, [['Open', () => openCall(id)], ['Show files', () => action({ type: 'open-folder', id })]]); }
+  /** A ⋯ menu under its button: [label, run] items; a second click, Esc or a click elsewhere closes it. */
+  function openMenu(more, items) {
+    const wasOpen = more.classList.contains('open'); closeRowMenu(); if (wasOpen) return;
+    const menu = el('div', 'row-menu'); menu.setAttribute('role', 'menu');
+    for (const [label, run] of items) {
+      const item = button(label, '', () => { closeRowMenu(); run(); }); item.setAttribute('role', 'menuitem'); menu.append(item);
+    }
+    const r = more.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, r.right - 150)}px`; menu.style.top = `${r.bottom + 4}px`;
+    doc.body.append(menu); more.classList.add('open'); rowMenu = menu; menu.firstChild.focus();
+  }
+  // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
+  const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
+  function renderList() {
+    const visible = visibleCalls(S.state.calls, S.query), content = $('content');
+    const fresh = (id) => S.justReady.has(id);
+    const stamp = JSON.stringify([visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    if (S.listStamp === stamp && content.classList.contains('list-content')) return;
+    const scroll = content.scrollTop;
+    const active = doc.activeElement && doc.activeElement.dataset.callId;
+    closeRowMenu();
+    content.className = 'content list-content'; content.replaceChildren(); S.listStamp = stamp;
+    if (!S.state.calls.length) content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', true));
+    else if (!visible.length) {
+      const box = el('div', 'no-match'), q = el('b', '', `“${S.query.trim()}”`);
+      box.append(doc.createTextNode('No calls match '), q); content.append(box);
+    } else {
+      let day = null;
+      for (const call of visible) {
+        const group = groupDate(call.startedAt);
+        if (group !== day) { content.append(el('h2', 'day', group)); day = group; }
+        // A row is a button made of parts, so its status can hold a link of its own (Open folder).
+        const row = el('div', arrived(call.id) ? 'call-row enter' : 'call-row'); row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
+        row.addEventListener('click', () => openCall(call.id));
+        row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        const who = people(call);
+        const title = el('span', 'row-title'); title.append(el('strong', '', call.title || 'Meeting'), el('small', '', who ? `You, ${who}` : 'You'));
+        const status = listStatus(call, { justReady: fresh(call.id) }), pill = el('span', status.text ? `pill ${status.kind}` : '', status.text);
+        const pct = status.kind === 'processing' && /^(.*?)(\d+)%$/.exec(status.text);
+        if (pct) pill.replaceChildren(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
+        if (status.kind === 'failed') {
+          pill.append(doc.createTextNode(' · '));
+          const link = button('Open folder', 'pill-link', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
+          pill.append(link);
+        }
+        const more = button('', 'row-more', (e) => { e.stopPropagation(); openRowMenu(more, call.id); });
+        more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.tabIndex = -1; more.append(icon('more'));
+        row.append(glyph(call.app), title, pill, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)), more);
+        content.append(row); S.arrived.delete(call.id);
+        if (active === call.id) row.focus({ preventScroll: true });
+      }
+    }
+    content.scrollTop = scroll;
+  }
+  function showCalls(focusSearch = false) {
+    const from = S.view, id = S.selected;
+    const run = () => {
+      go('calls'); S.selected = null; S.model = null; S.load++; S.detailStamp = ''; S.playerUrl = null; quoteHide();
+      header(); renderList();
+      if (focusSearch) { $('call-search').focus(); $('call-search').select(); }
+    };
+    if (from === 'call') pageVT(run, 'back', id);
+    else { run(); if (from !== 'calls') rise(); }
+  }
+  // Page changes. The page rises in; between the list and a call's page, a View Transition morphs the row's title
+  // and app tile into the page's (and back). Without the API the page only rises; with Reduce Motion it only fades.
+  const RM = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  function rise() { const c = $('content'); c.classList.remove('vfin'); void c.offsetWidth; c.classList.add('vfin'); }
+  let vtSeq = 0;
+  const vtNamed = () => doc.querySelectorAll('.row-title strong, .app-glyph, .call-title');
+  async function pageVT(update, dir, id) {
+    if (RM.matches || typeof doc.startViewTransition !== 'function') { await update(); rise(); return; }
+    const html = doc.documentElement, content = $('content'), bar = doc.querySelector('.toolbar'), seq = ++vtSeq;
+    const name = () => {
+      const row = id && [...content.querySelectorAll('.call-row')].find(r => r.dataset.callId === id);
+      if (row) { row.querySelector('.row-title strong').style.viewTransitionName = 'vt-title'; row.querySelector('.app-glyph').style.viewTransitionName = 'vt-glyph'; }
+      const title = content.querySelector('.call-title'), tile = content.querySelector('.call-meta .app-glyph');
+      if (title) title.style.viewTransitionName = 'vt-title';
+      if (tile) tile.style.viewTransitionName = 'vt-glyph';
+    };
+    name(); content.style.viewTransitionName = 'vt-page'; bar.style.viewTransitionName = 'vt-bar';
+    html.classList.remove('vt-fwd', 'vt-back'); html.classList.add(dir === 'back' ? 'vt-back' : 'vt-fwd');
+    const vt = doc.startViewTransition(async () => { await update(); name(); });
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => {
+      if (seq !== vtSeq) return;
+      html.classList.remove('vt-fwd', 'vt-back');
+      vtNamed().forEach((node) => { node.style.viewTransitionName = ''; });
+      content.style.viewTransitionName = ''; bar.style.viewTransitionName = '';
+    });
+    await vt.updateCallbackDone.catch(() => {});
+  }
+  function detailShell() {
+    $('content').className = 'content detail-content';
+    const grid = el('div', 'call-grid'), body = el('section', 'call-body'), rail = el('aside', 'rail');
+    body.id = 'call-body'; rail.id = 'call-rail'; rail.setAttribute('aria-label', 'Recording and moments');
+    const head = el('div'); head.id = 'call-head';
+    const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Call views');
+    const thumb = el('i', 'tab-thumb'); thumb.setAttribute('aria-hidden', 'true'); tabs.append(thumb);
+    for (const name of ['Summary', 'Transcript', 'Coach']) {
+      const tab = button('', '', () => changeTab(name)); tab.id = `tab-${name}`; tab.dataset.tab = name; tab.append(icon(name), doc.createTextNode(name));
+      tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
+    }
+    const pane = el('section', 'tab-content'); pane.id = 'tab-content'; pane.setAttribute('role', 'tabpanel');
+    const player = el('div'); player.id = 'player-slot';
+    const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
+    const ask = el('div'); ask.id = 'ask-box';
+    const rest = el('div'); rest.id = 'rail-rest';
+    body.append(head, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(grid);
+    S.playerUrl = null; S.detailStamp = '';
+  }
+  async function openCall(id) {
+    if (typeof id !== 'string' || !id) { showCalls(); return; }
+    const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
+    const run = async () => {
+      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.showSteps = false; S.stepsWas = {}; S.arrival = null; counts.delete('player'); for (const k of [...counts.keys()]) if (k.startsWith('step-')) counts.delete(k); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
+      await refreshCall(true);
+    };
+    if (fromList) await pageVT(run, 'fwd', id);
+    else { await run(); rise(); }
+  }
+  async function refreshCall(initial = false) {
+    const id = S.selected; if (S.view !== 'call' || !id) return;
+    const request = ++S.load;
+    try {
+      const model = await invoke({ type: 'call', id, open: initial });
+      if (request !== S.load || S.selected !== id || S.view !== 'call') return;
+      if (!model || model.error || model.ok === false) {
+        S.model = null; S.detailStamp = ''; S.playerUrl = null;
+        $('content').replaceChildren(empty('This call couldn’t be opened', model && model.message || 'Go back to Calls and try again.'));
+        return;
+      }
+      const first = !S.model;
+      S.model = model;
+      if (first || !$('call-body')) detailShell();
+      renderCall();
+    } catch {
+      if (request !== S.load || S.selected !== id) return;
+      if (initial) $('content').replaceChildren(empty('This call couldn’t be opened', 'Go back to Calls and try again.'));
+    } finally { if (request === S.load) $('content').setAttribute('aria-busy', 'false'); }
+  }
+  /** A percentage that counts up to each new value instead of jumping; screen readers get the value once. */
+  const counts = new Map();
+  function counting(key, value) {
+    const box = el('span', 'counting'), shown = el('span', '', `${value}%`), said = el('span', 'sr', `${value}%`);
+    shown.setAttribute('aria-hidden', 'true'); box.append(shown, said);
+    const c = counts.get(key) || { at: value };
+    c.node = shown; c.target = value; counts.set(key, c);
+    if (RM.matches || value <= c.at) { c.at = value; return box; }
+    shown.textContent = `${Math.floor(c.at)}%`;
+    if (!c.frame) {
+      const tick = () => {
+        c.at = Math.min(c.target, c.at + Math.max(0.25, (c.target - c.at) * 0.1));
+        c.node.textContent = `${Math.floor(c.at)}%`;
+        c.frame = c.at < c.target ? root.requestAnimationFrame(tick) : 0;
+      };
+      c.frame = root.requestAnimationFrame(tick);
+    }
+    return box;
+  }
+  function keepFocus(container) {
+    const focused = doc.activeElement;
+    if (!container || !container.contains(focused) || focused.tagName === 'INPUT') return () => {};
+    const key = node => [node.tagName, node.getAttribute('aria-label'), node.textContent].join('|');
+    const wanted = key(focused);
+    const matches = () => [...container.querySelectorAll('button, [tabindex]')].filter(node => key(node) === wanted);
+    const index = matches().indexOf(focused);
+    return () => { const replacement = matches()[index]; if (replacement) replacement.focus({ preventScroll: true }); };
+  }
+  function renderCall() {
+    const m = S.model;
+    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins]);
+    if (signature === S.detailStamp) return;
+    S.detailStamp = signature;
+    const restoreFocus = keepFocus($('content'));
+    quoteHide();
+    // The prototype's line: "Wed 9 Dec, 11:02 · 32 min · Zoom · You, Priya, Dan (beta)"; names come from speaker naming, so they say beta.
+    const head = $('call-head'), metadata = el('div', 'call-meta'), date = time(m.startedAt);
+    if (Number.isFinite(date)) {
+      const d = new Date(date);
+      metadata.append(el('span', '', `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
+    }
+    metadata.append(el('span', '', duration(m.durationSec)));
+    const app = appInfo(m.windowApp);
+    if (app.name) { const where = el('span'); where.append(glyph(m.windowApp, true), doc.createTextNode(app.name)); metadata.append(where); }
+    const named = [...new Set([...list(m.people).map(p => text(p && p.label)).filter(n => n && n !== 'Them'), ...list(m.attendees).map(text).filter(Boolean)])];
+    const who = el('span', '', ['You', ...named].join(', '));
+    if (named.length) who.append(el('i', 'beta', 'beta'));
+    metadata.append(who);
+    if (page.summary.processing(m)) S.showSteps = true;
+    head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
+    // Do not disturb a transcript search caret when processing status changes.
+    const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
+    const scroll = $('call-body').scrollTop;
+    // The summary (or the coach's notes) arrives while its tab shows: its lines rise in, then each time glows once.
+    const now = { summary: page.summary.summaryState(m).kind, coach: Boolean(m.pending && m.pending.coach) }, was = S.arrival;
+    const arrive = Boolean(was) && ((S.tab === 'Summary' && !['ready', 'markdown'].includes(was.summary) && ['ready', 'markdown'].includes(now.summary)) || (S.tab === 'Coach' && was.coach && !now.coach));
+    S.arrival = now;
+    renderTab(arrive); page.rail.render(ctx); callTools();
+    $('call-body').scrollTop = scroll;
+    restoreFocus();
+    if (editing && $('transcript-search')) { $('transcript-search').focus({ preventScroll: true }); $('transcript-search').setSelectionRange(cursor, cursor); }
+  }
+  const TABS = ['Summary', 'Transcript', 'Coach'];
+  let tabSeq = 0;
+  function changeTab(name) {
+    if (!TABS.includes(name) || !S.model || name === S.tab) return;
+    const dir = TABS.indexOf(name) > TABS.indexOf(S.tab) ? 1 : -1, html = doc.documentElement, pane = $('tab-content');
+    S.tab = name; quoteHide(); html.style.setProperty('--dir', dir);
+    if (RM.matches || typeof doc.startViewTransition !== 'function') {
+      renderTab(); pane.classList.remove('tab-in'); void pane.offsetWidth; pane.classList.add('tab-in'); return;
+    }
+    // The content's snapshots are drawn over the page, so they are clipped to the column's visible part.
+    const clip = () => {
+      const body = $('call-body').getBoundingClientRect(), r = $('tab-content').getBoundingClientRect();
+      html.style.setProperty('--vt-clip-top', `${Math.max(0, body.top - r.top)}px`);
+      html.style.setProperty('--vt-clip-height', `${Math.max(0, body.bottom - Math.max(body.top, r.top))}px`);
+    };
+    const seq = ++tabSeq; clip(); pane.style.viewTransitionName = 'vt-tab';
+    const vt = doc.startViewTransition(() => { renderTab(); clip(); });
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => { if (seq === tabSeq && $('tab-content')) $('tab-content').style.viewTransitionName = ''; });
+  }
+  /** The thumb sits under the picked tab; it slides there, except the first time. */
+  function moveThumb() {
+    const thumb = doc.querySelector('.tab-thumb'), on = doc.querySelector(`[data-tab="${S.tab}"]`);
+    if (!thumb || !on || !on.offsetWidth) return;
+    const first = !thumb.dataset.placed;
+    if (first) thumb.style.transition = 'none';
+    thumb.style.width = `${on.offsetWidth}px`; thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+    if (first) { void thumb.offsetWidth; thumb.style.transition = ''; thumb.dataset.placed = '1'; thumb.parentElement.classList.add('sliding'); }
+  }
+  function renderTab(arrive = false) {
+    const pane = $('tab-content'); pane.replaceChildren();
+    doc.querySelectorAll('[data-tab]').forEach((tab) => { const selected = tab.dataset.tab === S.tab; tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1; });
+    // Coach waits with a small dot until its notes are written, then counts them.
+    const coachTab = $('tab-Coach'), waiting = Boolean(S.model.pending && S.model.pending.coach), count = waiting ? 0 : page.coach.coachCount(S.model);
+    if (coachTab && waiting !== Boolean(coachTab.querySelector('.tab-dot'))) {
+      if (waiting) { const dot = el('i', 'tab-dot'); dot.setAttribute('aria-label', 'Not ready yet'); coachTab.append(dot); } else coachTab.querySelector('.tab-dot').remove();
+    }
+    if (coachTab) {
+      const shown = coachTab.querySelector('.tab-count');
+      if (!count) { if (shown) shown.remove(); } else if (shown) shown.textContent = String(count); else coachTab.append(el('span', 'tab-count', count));
+    }
+    moveThumb();
+    pane.setAttribute('aria-labelledby', `tab-${S.tab}`);
+    if (S.tab === 'Summary') page.summary.render(ctx, pane);
+    else if (S.tab === 'Transcript') page.transcript.render(ctx, pane);
+    else page.coach.render(ctx, pane);
+    if (arrive) {
+      const lines = [...pane.querySelectorAll('.read, p, .jump, h3, li, .score, .coach-lede > *, .ctip')].filter((n) => !n.parentElement.closest('li, .ctip'));
+      lines.forEach((n, i) => { n.classList.add('rv'); n.style.animationDelay = `${i * 40}ms`; });
+      pane.querySelectorAll('.rv .time-chip').forEach((c, i) => { c.style.animationDelay = `${lines.length * 40 + 160 + i * 40}ms`; });
+    }
+  }
+  function skeleton(pane, widths) {
+    const box = el('div', 'skeleton'); box.setAttribute('aria-label', 'Writing…');
+    for (const w of widths) { const line = el('div', 'sk'); line.style.width = `${w}%`; box.append(line); }
+    pane.append(box);
+  }
+  /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
+  const ctx = { doc, S, RM, el, button, icon, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
+  // The button shimmers while its step runs, then morphs into the setup state.
+  function connecting(label, id, message) {
+    const b = button(label, 'button primary', async () => {
+      if (b.classList.contains('busy')) return;
+      b.classList.add('busy'); b.setAttribute('aria-busy', 'true');
+      try { await action(message); } finally { b.classList.remove('busy'); b.removeAttribute('aria-busy'); }
+    });
+    return b;
+  }
+  /**
+   * The window's connect card (lib/connect-card.js cardView, from main), in the Connect page's style: one grouped list
+   * of numbered steps, each with its button; the choice of Claude or ChatGPT first when none is chosen; Try it once
+   * set up. Its buttons go to main as { type: 'card', act, value }.
+   */
+  function connectCard(v) {
+    if (!v || typeof v !== 'object') return null;
+    const box = el('section', 'connect-card'), group = el('div', 'connect-group'), card = (act, value) => action({ type: 'card', act, ...(value ? { value } : {}) });
+    const head = el('h3', '', text(v.title)); if (text(v.info)) head.append(' ', infoMark(text(v.info)));
+    box.id = 'connect-card'; box.append(head);
+    if (v.step === 'done') {
+      const foot = el('div', 'connect-card-foot');
+      foot.append(button('Later', 'button small', () => card('not-now')), button(v.tryIt, 'button primary small', () => card('try')));
+      box.append(foot);
+      return box;
+    }
+    if (v.step === 'choice') {
+      for (const c of list(v.choices)) {
+        const row = el('div', 'connect-row'), label = el('span', 'connect-label');
+        label.append(el('strong', '', text(c.label)));
+        row.append(mark(c.id), label, button('Make default', 'button outline small', () => card('pick', c.id))); group.append(row);
+      }
+    } else {
+      for (const step of list(v.steps)) {
+        const row = el('div', `connect-row${step.done ? ' done' : ''}`), label = el('span', 'connect-label');
+        label.append(el('strong', '', text(step.title)));
+        row.append(el('span', 'step-n', step.done ? '✓' : String(step.n)), label);
+        if (step.action) row.append(button(text(step.action.label), step.n === 3 ? 'button primary small' : 'button outline small', () => card(step.action.id)));
+        group.append(row);
+      }
+    }
+    box.append(group);
+    const foot = el('div', 'connect-card-foot');
+    foot.append(button(text(v.notNow) || 'Not now', 'button small', () => card('not-now')));
+    box.append(foot);
+    if (v.nudge) { const p = el('p', 'fine', `${text(v.nudge.text)} `); p.append(button(text(v.nudge.label), 'button small', () => card('get-claude'))); box.append(p); }
+    return box;
+  }
+  /** Whether Claude Code found VideoDB in the Claude account waiting for its sign-in (assistants.claudeMcp, behind its flag). */
+  function claudeSignIn(assistants) {
+    const m = assistants && assistants.claudeMcp;
+    return Boolean(m && m.account && m.accountHealth === 'needs-auth');
+  }
+  function renderConnect() {
+    const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
+    const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others]);
+    if (S.connectStamp === stamp && $('content').classList.contains('connect-content')) return;
+    const restoreFocus = keepFocus($('content'));
+    S.connectStamp = stamp; $('content').className = 'content connect-content';
+    // One grouped list: Claude, ChatGPT and other apps, each with its state and its buttons on the right; then
+    // Developer tools, quietly, when Claude Code or Codex is here.
+    const wrap = el('section', 'connect'), group = el('div', 'connect-group');
+    // Signed out, Claude, ChatGPT and other apps need the account: one line in their place; Developer tools stay.
+    const lede = el('p', 'lede', signedIn ? 'Ask about any call in Claude or ChatGPT' : 'Sign in to use your calls in Claude or ChatGPT');
+    if (signedIn) lede.append(' ', infoMark('Nothing is shared until you ask. Your calls stay in your VideoDB account.'));
+    wrap.append(lede);
+    const card = signedIn ? connectCard(S.state.connectCard) : null;
+    if (card) wrap.append(card);
+    const connected = S.state.connected && typeof S.state.connected === 'object' ? S.state.connected : {};
+    // One row each: the logo says the state (faded until set up; its tip says what it is), one quiet action, and ⋯ for
+    // the rest. No status words on the row.
+    for (const id of signedIn ? ['claude', 'chatgpt'] : []) {
+      const route = list(S.state.routes).find((r) => r.id === id) || { id, name: id === 'claude' ? 'Claude' : 'ChatGPT', state: 'none' };
+      const row = el('div', 'connect-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const setUp = route.state === 'setup' || route.state === 'connected';
+      const signIn = !setUp && id === 'claude' && claudeSignIn(S.state.assistants);
+      const logo = mark(id);
+      const line = route.state === 'connected' && text(connected[id]?.line);
+      tipped(logo, setUp ? (line ? line.replace(/^✓\s*/, '') : route.found === 'account' ? `Set up · found in your ${route.name} account` : 'Set up')
+        : signIn ? 'Sign in to VideoDB in Claude' : route.found === 'codex' ? 'Set up in Codex' : `Connect ${route.name}`);
+      logo.tabIndex = 0;
+      if (!setUp) logo.classList.add('off');
+      label.append(el('strong', '', route.name));
+      if (setUp) {
+        actions.append(button('Check', 'button small', () => action({ type: 'ask', assistant: id, check: true })));
+        const more = button('⋯', 'more', () => openMenu(more, [['Connect again', () => action({ type: 'connect', assistant: id })]]));
+        more.setAttribute('aria-label', `More for ${route.name}`); actions.append(more);
+      } else if (signIn) {
+        // Claude Code sees VideoDB in the Claude account, not signed in there yet: VideoDB's page in Claude's directory.
+        actions.append(button('Open Claude', 'button tonal small', () => action({ type: 'claude-connectors' })));
+      } else {
+        const go = connecting('Connect', id, { type: 'connect', assistant: id }); go.className = 'button tonal small'; actions.append(go);
+      }
+      row.append(logo, label, actions); group.append(row);
+    }
+    if (signedIn) {
+      const other = el('div', 'connect-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const name = el('strong', '', 'Other apps'); name.append(' ', infoMark('Cursor, Claude Code and any app that takes an MCP server'));
+      label.append(name);
+      actions.append(button('Copy MCP address', 'button small', () => action({ type: 'copy-address' })));
+      other.append(mark('other'), label, actions); group.append(other);
+    }
+    // Developer tools: a Call.md skill in Claude Code or Codex on this computer tells it where your calls are. One
+    // quiet toggle each, its name only; the tip says what a click does.
+    const agents = list(S.state.agents);
+    if (agents.length) {
+      const dev = el('div', 'connect-row dev-tools'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const name = el('strong', '', 'Developer tools'); name.append(' ', infoMark('A Call.md skill lets Claude Code or Codex find your calls on this computer.'));
+      label.append(name);
+      for (const agent of agents) {
+        const nm = text(agent.name);
+        const b = button(nm, 'button small agent-toggle', agent.plugin || agent.other ? null : () => action({ type: agent.added ? 'skill-remove' : 'skill-add', agent: agent.id }));
+        b.setAttribute('aria-pressed', String(Boolean(agent.added || agent.plugin)));
+        if (agent.plugin || agent.other) b.disabled = true;
+        tipped(b, agent.plugin ? `${nm}: Call.md plugin` : agent.other ? `${nm}: another skill has this name` : agent.added ? `Remove from ${nm}` : `Add to ${nm}`);
+        actions.append(b);
+      }
+      dev.append(mark('other'), label, actions); group.append(dev);
+    }
+    if (group.childElementCount) wrap.append(group);
+    if (signedIn && email) wrap.append(el('p', 'fine', `Signed in as ${email}`));
+    $('content').replaceChildren(wrap); restoreFocus();
+  }
+  function showConnect() {
+    const from = S.view;
+    go('connect'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; quoteHide(); header(); renderConnect();
+    if (from !== 'connect') rise();
+  }
+  // Settings is its own page (settings.html), which main lays over this main area: this page keeps the area empty
+  // and says where it is, now and whenever the window is resized.
+  function settingsBounds() {
+    const r = $('content').getBoundingClientRect();
+    send({ type: 'settings-bounds', rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+  }
+  function showSettings() {
+    go('settings'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; quoteHide(); header();
+    $('content').className = 'content settings-content'; $('content').replaceChildren(); $('content').setAttribute('aria-busy', 'false');
+    settingsBounds();
+  }
+  new ResizeObserver(() => { if (S.view === 'settings') settingsBounds(); }).observe($('content'));
+  new ResizeObserver(() => placeGlide(glideAt, false)).observe(doc.querySelector('.sidebar'));
+  if (doc.fonts) doc.fonts.ready.then(() => placeGlide(glideAt, false));
+  function receiveState(state) {
+    if (!state || typeof state !== 'object') return;
+    S.state = { ...state, calls: list(state.calls), routes: list(state.routes) }; S.stateAt = Date.now();
+    const ids = new Set(S.state.calls.map((c) => c && c.id));
+    if (S.knownIds) for (const id of ids) if (!S.knownIds.has(id)) S.arrived.set(id, Date.now());
+    S.knownIds = ids;
+    // A call that finishes processing while the window is open says Ready for a moment, and once in a notice.
+    for (const call of S.state.calls) {
+      if (call.state === 'processing') S.processing.add(call.id);
+      else if (S.processing.delete(call.id) && call.state === 'ready') {
+        S.justReady.set(call.id, Date.now());
+        if (S.view !== 'call' || S.selected !== call.id) notice(`${call.title || 'Your call'} is ready`);
+        setTimeout(() => { S.justReady.delete(call.id); if (S.view === 'calls') renderList(); }, 3200);
+      }
+    }
+    header();
+    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'call') page.rail.updateAsk(ctx);
+    $('content').setAttribute('aria-busy', 'false');
+  }
+  async function refreshState() {
+    if (S.pending) return; S.pending = true;
+    try { receiveState(await invoke({ type: 'state' })); }
+    catch { if (!S.state.calls.length && S.view === 'calls') { S.listStamp = ''; $('content').replaceChildren(empty('Calls couldn’t be loaded', 'Try closing and reopening this window.')); } }
+    finally { S.pending = false; $('content').setAttribute('aria-busy', 'false'); }
+  }
+  $('nav-calls').addEventListener('click', () => showCalls()); $('back').addEventListener('click', () => showCalls());
+  $('nav-connect').addEventListener('click', showConnect);
+  $('settings').addEventListener('click', () => send({ type: 'settings' }));
+  $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
+  $('record').addEventListener('click', () => action({ type: 'record' }));
+  $('stop').addEventListener('click', () => action({ type: 'stop' }));
+  $('show-files').addEventListener('click', () => { if (S.selected) action({ type: 'open-folder', id: S.selected }); });
+  $('copy-link').addEventListener('click', () => { if (S.selected) action({ type: 'copy-link', id: S.selected }); });
+  $('copy-summary').addEventListener('click', () => { if (S.selected) action({ type: 'copy-summary', id: S.selected }); });
+  $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });
+  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more')) closeRowMenu(); });
+  $('content').addEventListener('scroll', closeRowMenu);
+  doc.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
+    // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings… catches it first.
+    else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
+    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) closeRowMenu(); else if (S.view === 'call') showCalls(); }
+    else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
+      const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      e.preventDefault(); changeTab(tabs[next].dataset.tab); tabs[next].focus();
+    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.matches('.call-row')) {
+      const rows = [...doc.querySelectorAll('.call-row')], next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+      if (rows[next]) { e.preventDefault(); rows[next].focus(); }
+    }
+  });
+  // The call shown, for ui/ask-here.js (Answer in Call.md).
+  root.callmdSelectedCall = () => (S.view === 'call' ? S.selected : null);
+  root.callmdRefreshAsk = () => { if (S.view === 'call') page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
+  root.callmd.on('app', (message) => {
+    if (!message || typeof message !== 'object') return;
+    if (message.type === 'state') receiveState(message.state);
+    else if (message.type === 'open') {
+      if (message.id) openCall(message.id);
+      else if (message.view === 'connect') showConnect();
+      else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(); }
+      else showCalls(message.search === true);
+    } else if (message.type === 'settings-closed') { if (S.view === 'settings') showCalls(); }
+    else if (message.type === 'refresh') { refreshState(); if (S.view === 'call') refreshCall(); }
+    else if (message.type === 'notice' || message.type === 'error') notice(message.message || 'Please try again.');
+  });
+  // The recording's time counts on between state updates.
+  setInterval(() => {
+    const r = S.state.recording || {};
+    if (r.active && !r.paused && sec(r.elapsedSec) !== null) $('rec-clock').textContent = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
+  }, 1000);
+  send({ type: 'ready' });
+  refreshState();
+  // Main refreshes the visible window every three seconds; do not run a second disk poll here.
+  doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { refreshState(); if (S.view === 'call') refreshCall(); } });
+})(typeof window !== 'undefined' ? window : null);

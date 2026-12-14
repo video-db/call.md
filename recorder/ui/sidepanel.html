@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src data:">
+<title>Call.md transcript</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="sidepanel.css">
+<style>
+  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
+  /* The popped-out transcript (sidepanel.js) fills its window but for the room round it for its shadow (ui/layout.js
+     SIDE.pad). Its look is sidepanel.css. */
+  :root { --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+  html.win { color-scheme: dark; }
+</style>
+</head>
+<body>
+  <div id="tx" class="side" role="region" aria-label="Live transcript">
+    <div id="txh" class="tabs" role="tablist">
+      <button id="tab-tx" class="tab on" type="button" role="tab" aria-selected="true" aria-controls="pane-tx" data-tab="tx"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>Transcript</button>
+      <button id="tab-coach" class="tab" type="button" role="tab" aria-selected="false" aria-controls="pane-coach" data-tab="coach"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6M10 22h4"/></svg>Coach<span id="tcount" class="tcount"></span></button>
+      <span id="uline" class="uline" aria-hidden="true"></span><span class="gap"></span>
+      <button id="dock" class="ib" type="button" title="Dock the transcript to the bar" aria-label="Dock the transcript to the bar"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14.5h18"/></svg></button>
+    </div>
+    <div id="pane-tx" class="pane" role="tabpanel" aria-labelledby="tab-tx">
+      <div class="box">
+        <div id="tools" class="tools">
+          <span id="tm" class="tm" title="Recording time"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span id="clock">0:00</span></span>
+          <svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="q" type="text" placeholder="Search" aria-label="Search the transcript" autocomplete="off" spellcheck="false" maxlength="200">
+          <span id="count" class="cnt" aria-live="polite"></span>
+          <button id="prev" class="ib sm" type="button" title="Previous (Shift+Enter)" aria-label="Previous match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+          <button id="next" class="ib sm" type="button" title="Next (Enter)" aria-label="Next match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button id="clear" class="ib sm" type="button" title="Clear (Esc)" aria-label="Clear the search" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+          <span class="vsep" aria-hidden="true"></span>
+          <button id="pins" class="ib sm pins" type="button" title="Pinned moments" aria-label="Pinned moments" aria-haspopup="menu" aria-expanded="false" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 17v5M9 10.8V4h6v6.8l3 3.2H6z"/></svg><b id="pins-n"></b></button>
+          <button id="copy" class="ib sm" type="button" title="Copy the transcript" aria-label="Copy the transcript"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg></button>
+        </div>
+        <div id="band" class="band gone" role="status"><div><div class="in"><span id="band-t" class="t"></span><button id="band-x" class="ib" type="button" title="Hide" aria-label="Hide this notice"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></div></div>
+      </div>
+      <div class="mid">
+        <div id="txb" class="txb"><div id="txin" class="txin" role="log" aria-live="off"></div></div>
+        <button id="live-chip" class="live-chip" type="button" title="Back to now" aria-label="Back to the newest line"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span class="n"></span></button>
+      </div>
+    </div>
+    <div id="pane-coach" class="cpane" role="tabpanel" aria-labelledby="tab-coach" hidden></div>
+    <div id="pinlist" class="pinlist" role="menu" aria-label="Pinned moments" hidden></div>
+    <div class="foot">
+      <div id="chips" class="chips"></div>
+      <div class="row2">
+        <button id="stop" class="stop" type="button" title="Stop the recording"><i aria-hidden="true"></i>Stop</button>
+        <label id="ask-box" class="ask"><span id="ask-mark" class="mark"></span><input id="ask" type="text" placeholder="Ask about this call" aria-label="Ask about this call" autocomplete="off" maxlength="500"><button id="send" class="send" type="button" title="Ask" aria-label="Ask" disabled><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></label>
+      </div>
+    </div>
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="captions.js"></script>
+  <script src="marks.js"></script>
+  <script src="txview.js"></script>
+  <script src="sidepanel-rules.js"></script>
+  <script src="sidepanel-state.js"></script>
+  <script src="sidepanel-tabs.js"></script>
+  <script src="sidepanel-tools.js"></script>
+  <script src="sidepanel-notice.js"></script>
+  <script src="sidepanel-dock.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

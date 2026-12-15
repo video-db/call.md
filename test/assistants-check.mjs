@@ -29,8 +29,8 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function page(t, surface, data) {
-  const p = await browser.newPage({ offline: true, reducedMotion: 'reduce', serviceWorkers: 'block' });
+async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce' } = {}) {
+  const p = await browser.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', (e) => errors.push(e.message));
@@ -1288,6 +1288,46 @@ test('Windows reminders resume expiry after leaving, moving or replacing the car
   await p.clock.runFor(1100);
   assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
 });
+
+for (const deviceScaleFactor of [1, 1.5]) for (const reducedMotion of ['reduce', 'no-preference']) {
+  test(`Windows card snapshots ignore a hidden close button and hold an exposed one (${deviceScaleFactor}x, ${reducedMotion})`, async t => {
+    const p = await page(t, 'card', {}, { deviceScaleFactor, reducedMotion });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.setViewportSize({ width: 380, height: 180 });
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    const show = async ids => {
+      await p.evaluate(ids => window.qa.emit({ type: 'cards', cards: ids.map(id => ({
+        id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+      })) }), ids);
+      await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+      await p.clock.runFor(50);
+    };
+    const snapshot = y => p.evaluate(y => window.qa.emit({ type: 'pointer', x: 21, y }), y);
+    const sent = type => p.evaluate(type => window.qa.sent.filter(m => m.type === type).map(m => m.card), type);
+
+    await show(['one', 'two']);
+    // This point is over the protruding button but outside the card. No mouseleave will follow.
+    await snapshot(12);
+    await p.clock.runFor(1200);
+    assert.deepEqual(await sent('expired'), ['one', 'two']);
+
+    await show(['upper', 'lower']);
+    await p.clock.runFor(250);
+    for (const card of await p.locator('.card').all()) {
+      const box = await card.boundingBox();
+      await p.mouse.move(150, box.y + 24);
+      const y = box.y + 2;
+      await p.mouse.move(21, y);
+      await snapshot(y);
+      await p.clock.runFor(1200);
+      assert.deepEqual(await sent('expired'), ['one', 'two']);
+      await p.mouse.click(21, y);
+    }
+    assert.deepEqual(await sent('close'), ['upper', 'lower']);
+  });
+}
 
 test('Windows shapes the exposed close button on entry, switching cards and exit with reduced motion', async t => {
   const p = await page(t, 'card', {});

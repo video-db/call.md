@@ -563,6 +563,14 @@ async function setup(t, over = {}) {
   } }));
 }
 
+test('Calls opens the Meeting integration sheet without enabling it', async t => {
+  const s = await setup(t);
+  await s.evaluate(() => window.qa.emit({ type: 'focus', field: 'meetings-setup' }));
+  await setupSheet(s).waitFor();
+  assert.equal(await meetingSwitch(s).isChecked(), false);
+  assert.deepEqual(await messages(s, 'feature-on'), []);
+});
+
 async function deferFetch(s) {
   await s.evaluate(() => {
     window.qa.reply = (m) => {

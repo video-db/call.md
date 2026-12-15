@@ -1,5 +1,7 @@
 'use strict';
 
+const { inviteeNames } = require('./invitees');
+
 /**
  * The call review: after a meeting, the coach's take on the whole call as
  * coach-review.md, and a console page with that take, charts, the
@@ -826,7 +828,8 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml(model, safeUrl(streamUrl)),
+  // The public page names invitees by name only, never by address and never the person themselves (lib/invitees.js).
+  renderSharedHtml: (model, { streamUrl, self = [] } = {}) => page().renderSharedHtml({ ...model, attendees: inviteeNames(model.attendees, self) }, safeUrl(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

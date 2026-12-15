@@ -34,8 +34,41 @@ function floatOnTop(win, platform = process.platform) {
 
 // With software rendering, Windows hit-tests the layered window by pixel alpha. Ignoring the
 // whole window until a mouse move would lose the first click when the bar appears under the pointer.
-function widgetHit(win, over, platform = process.platform) {
-  if (platform !== 'win32') win.setIgnoreMouseEvents(!over, { forward: true });
+function widgetHit(win, over, platform = process.platform, env = process.env) {
+  if (platform !== 'win32' && !shapeWidget(platform, env)) win.setIgnoreMouseEvents(!over, { forward: true });
+}
+
+// X11 does not reliably forward motion through an ignored window. XWayland keeps its existing handling.
+function shapeWidget(platform = process.platform, env = process.env) {
+  if (platform !== 'linux' || env.WAYLAND_DISPLAY) return false;
+  return env.XDG_SESSION_TYPE === 'x11' || (!env.XDG_SESSION_TYPE && Boolean(env.DISPLAY));
+}
+
+/** The union of the visible controls, in window coordinates. Never include the space between them. */
+function widgetRects(parts, { width, height }) {
+  const rects = [];
+  if (!Array.isArray(parts)) return rects;
+  for (const part of parts.slice(0, 4)) {
+    if (!part || ![part.x, part.y, part.width, part.height].every(Number.isFinite)) continue;
+    if (part.width <= 0 || part.height <= 0) continue;
+    const x = Math.max(0, Math.floor(part.x));
+    const y = Math.max(0, Math.floor(part.y));
+    const w = Math.min(width, Math.ceil(part.x + part.width)) - x;
+    const h = Math.min(height, Math.ceil(part.y + part.height)) - y;
+    if (w <= 0 || h <= 0) continue;
+    // A rectangular region would catch clicks in the transparent corners. Only the
+    // rounded ends need scan lines. Limit the number even for malformed renderer input.
+    const radius = Number.isFinite(part.radius) ? Math.round(part.radius) : 0;
+    const r = Math.max(0, Math.min(radius, 64, Math.floor(w / 2), Math.floor(h / 2)));
+    if (h > 2 * r) rects.push({ x, y: y + r, width: w, height: h - 2 * r });
+    for (let row = 0; row < r; row++) {
+      const inset = Math.floor(r - Math.sqrt(r * r - (r - row - 0.5) ** 2));
+      for (const top of [y + row, y + h - 1 - row]) {
+        rects.push({ x: x + inset, y: top, width: w - inset * 2, height: 1 });
+      }
+    }
+  }
+  return rects;
 }
 
 /** Linux under Wayland: a window can't place itself, so the compositor chooses where it opens. */
@@ -51,4 +84,4 @@ function openBounds(area, width, height, { position = true } = {}) {
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }
 
-module.exports = { widgetHit, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };
+module.exports = { widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };

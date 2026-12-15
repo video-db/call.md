@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing } = {}) {
+function harness({ select, platform, capturing, screenApi, env } = {}) {
   const created = [];
   const views = [];
   const settingsEvents = [];
@@ -64,9 +64,9 @@ function harness({ select, platform, capturing } = {}) {
   }
   const electron = { app: { dock: { show() {}, hide() {} } }, BrowserWindow: Window, WebContentsView: View,
     ipcMain: { handle: (key, fn) => invokes.set(key, fn), on: (key, fn) => listeners.set(key, fn) },
-    screen: { getDisplayNearestPoint: () => ({ workArea: { width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
+    screen: screenApi || { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
   };
-  const context = { module: { exports: {} }, __dirname: path.join(__dirname, '..'), process: platform ? Object.create(process, { platform: { value: platform } }) : process,
+  const context = { module: { exports: {} }, __dirname: path.join(__dirname, '..'), process: platform || env ? Object.create(process, { ...(platform ? { platform: { value: platform } } : {}), ...(env ? { env: { value: env } } : {}) }) : process,
     require(id) { if (id === 'electron') return electron; if (id === './windows') return windows; if (id === './lib/app-data') return appData; return require(id); },
     setInterval(fn) { const timer = { fn, unref() {} }; timers.add(timer); return timer; }, clearInterval(timer) { timers.delete(timer); },
   };
@@ -317,4 +317,38 @@ test('the Dock or taskbar brings the window back as it was left, restored and in
   assert.equal(w.minimized, false); assert.equal(w.visible, true); assert.equal(w.focused, true);
   w.close(); h.controller.reveal();
   assert.equal(h.created.length, 2, 'a closed window opens fresh');
+});
+
+test('the app window opens sized and centred on the display the pointer is on, not on the primary', () => {
+  // A small laptop is primary at the origin; a large external sits to its left, under the pointer.
+  const laptop = { x: 0, y: 25, width: 1280, height: 775 }, external = { x: -2560, y: 0, width: 2560, height: 1415 };
+  const screenApi = { getCursorScreenPoint: () => ({ x: -1200, y: 600 }), getDisplayNearestPoint: (p) => ({ workArea: p.x < 0 ? external : laptop }), getPrimaryDisplay: () => ({ workArea: laptop }) };
+  const h = harness({ screenApi, platform: 'darwin' }); h.controller.open();
+  const o = h.created[0].options;
+  assert.deepEqual([o.x, o.y, o.width, o.height], [-2560 + (2560 - 1344) / 2, Math.round((1415 - 880) / 2), 1344, 880], 'centred on the external, at full size');
+  assert.ok(o.x >= external.x && o.x + o.width <= external.x + external.width, 'inside the external display');
+});
+
+test('a small display gets a window that fits it, centred on it', () => {
+  const small = { x: 1920, y: 0, width: 1024, height: 700 };
+  const screenApi = { getCursorScreenPoint: () => ({ x: 2000, y: 100 }), getDisplayNearestPoint: () => ({ workArea: small }), getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1050 } }) };
+  const h = harness({ screenApi, platform: 'win32' }); h.controller.open();
+  const o = h.created[0].options;
+  assert.deepEqual([o.x, o.y, o.width, o.height], [1920, 0, 1024, 700]);
+});
+
+test('under Wayland the compositor places the window: sized for the primary display, with no position', () => {
+  const screenApi = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => { throw new Error('not used on Wayland'); }, getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }) };
+  const h = harness({ screenApi, platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland' } }); h.controller.open();
+  const o = h.created[0].options;
+  assert.equal('x' in o, false); assert.equal('y' in o, false);
+  assert.deepEqual([o.width, o.height], [1280, 720]);
+});
+
+test('openBounds and placedByCompositor', () => {
+  assert.deepEqual(windows.openBounds({ x: 10, y: 20, width: 2000, height: 1000 }, 1344, 880), { x: 338, y: 80, width: 1344, height: 880 });
+  assert.deepEqual(windows.openBounds({ x: 0, y: 0, width: 800, height: 600 }, 1344, 880, { position: false }), { width: 800, height: 600 });
+  assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'wayland' }), true);
+  assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11' }), false);
+  assert.equal(windows.placedByCompositor('darwin', { XDG_SESSION_TYPE: 'wayland' }), false);
 });

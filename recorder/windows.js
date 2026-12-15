@@ -38,4 +38,17 @@ function widgetHit(win, over, platform = process.platform) {
   if (platform !== 'win32') win.setIgnoreMouseEvents(!over, { forward: true });
 }
 
-module.exports = { widgetHit, webPreferences, lockNavigation, floatOnTop, PRELOAD };
+/** Linux under Wayland: a window can't place itself, so the compositor chooses where it opens. */
+const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && /wayland/i.test(String(env.XDG_SESSION_TYPE || ''));
+
+/**
+ * Where a new window opens: its size capped to the work area of the display it's meant for, and centred on that same
+ * display, so it never opens sized for one screen but placed on another. Without a position (Wayland), size only.
+ */
+function openBounds(area, width, height, { position = true } = {}) {
+  const w = Math.min(width, area.width), h = Math.min(height, area.height);
+  if (!position) return { width: w, height: h };
+  return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
+}
+
+module.exports = { widgetHit, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };

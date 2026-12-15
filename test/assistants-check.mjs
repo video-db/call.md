@@ -1309,3 +1309,25 @@ test('the reader bounds a 60 second transcript to its 8 second recording and fol
   await later.click();
   assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 30);
 });
+
+test('the reader points a disabled summary retry to Summary after each call', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.reply = m => {
+      if (m.type === 'call') return { title: 'Example', summaryData: { status: 'failed' } };
+      if (m.type === 'retry-summary') return { ok: false, reason: 'disabled', message: 'Summaries are off in Settings' };
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  await p.getByRole('button', { name: 'Try again' }).click();
+  await p.getByText('Summaries are off in Settings').waitFor();
+  await p.locator('#call-summary').getByRole('button', { name: 'Settings' }).click();
+  const target = await p.evaluate(() => qa.sent.find(m => m.type === 'settings'));
+  assert.equal(target.focus, 'summary');
+  const data = card(settings({ routes: routes() }), { summary: { on: false } });
+  data.settings.summary = false;
+  const s = await page(t, 'settings', data);
+  await s.evaluate(field => { window.showTab('general'); qa.emit({ type: 'focus', field }); }, target.focus);
+  await s.locator('#summary:focus').waitFor();
+  assert.equal(await s.locator('#summary').isChecked(), false);
+});

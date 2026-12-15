@@ -165,9 +165,19 @@
       if (['pending', 'failed'].includes(S.model.summaryData?.status)) {
         const again = ctx.button('Try again', 'small button', async () => {
           again.disabled = true;
-          await ctx.action({ type: 'retry-summary', id: S.selected });
-          again.disabled = false;
+          try {
+            const reply = await ctx.invoke({ type: 'retry-summary', id: S.selected });
+            if (reply?.reason === 'disabled') {
+              const settings = ctx.button('Settings', 'summary-settings', () => ctx.action({ type: 'settings', focus: 'summary' }));
+              const line = el('span', '', 'Summaries are off in ');
+              line.append(settings);
+              note.replaceChildren(line);
+              settings.focus({ preventScroll: true });
+            } else if (!reply?.ok) ctx.notice(reply?.message || 'The summary couldn’t be started.');
+          } catch { ctx.notice('The summary couldn’t be started.'); }
+          finally { again.disabled = false; }
         });
+        note.setAttribute('aria-live', 'polite');
         note.append(again);
       }
       pane.append(note);

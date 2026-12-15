@@ -341,3 +341,28 @@ test('Codex chosen: the person\'s Codex writes the summary; whenever it can\'t, 
   await none.rec.summarizeMeeting(none.id);
   assert.deepEqual([none.state().engine, none.state().fallback_reason], ['videodb', 'not found']);
 });
+
+test('a call reader retry reports summaries turned off and opens the summary switch', async t => {
+  const ctx = fixture(t);
+  store.writeJson(path.join(ctx.dir, 'summary.json'), { status: 'failed', reason: 'interrupted' });
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const opened = [];
+  const action = require('node:vm').runInNewContext('(' + main.match(/async function appAction\(msg\) \{[\s\S]*?\n\}/)[0] + ')', {
+    ui() {}, appData: require('../lib/app-data'), DATA: ctx.dir, recorder: ctx.rec,
+    openSettings: target => opened.push({ ...target }),
+  });
+  ctx.settings.summary = false;
+  const result = await action({ type: 'retry-summary', id: ctx.id });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'disabled');
+  assert.equal(result.message, 'Summaries are off in Settings');
+  assert.equal(ctx.rec.summaryJobs.size, 0);
+  assert.equal(ctx.calls(), 0);
+  await action({ type: 'settings', focus: 'summary' });
+  assert.deepEqual(opened, [{ tab: 'assistants', focus: 'summary' }]);
+  ctx.settings.summary = true;
+  assert.equal((await action({ type: 'retry-summary', id: ctx.id })).ok, true);
+  await ctx.rec.summaryJobs.get(ctx.id);
+  assert.equal(ctx.calls(), 1);
+  assert.equal(ctx.state().status, 'ready');
+});

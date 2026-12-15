@@ -34,6 +34,26 @@ git push -u origin release/2.1.0
 4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Route maintenance-only PRs directly to `main` when appropriate. Bring required maintenance from `main` into the release branch through a `chore` PR before the final comparison. Keep one `## Unreleased` heading with all product bullets when resolving changelog conflicts.
 5. Run `node scripts/next-version.mjs` on the updated release branch **without** a plan. It reads merged PRs with `gh`, matches merge SHAs in the reachable tag-to-HEAD range and explains each label. It rejects missing or conflicting types, multiple feature PRs and unmatched first-parent commits. Use PRs for all changes. Do not rebase-merge or cherry-pick away their merge history. If the result changes, agree on the new scope and move the release work to the correctly named branch before freezing. Never discard an existing branch or its PRs.
 
+## Golden paths
+
+Every release candidate passes these on real machines before it is published, step by step against the previous release. Each PR names the paths it touches in its **Journeys** section and re-runs them on the platforms it changes. A change to native windows, input, display scaling or fonts re-runs them on a real machine before merging, or names the steps it still needs.
+
+| # | Path | Passes when |
+| --- | --- | --- |
+| G1 | Fresh install, and an update from the live version with Call.md open | It opens on the new version; settings and calls survive |
+| G2 | Sign out and sign in | Back to the signed-in window, on the right account |
+| G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work |
+| G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, minimise and peek, Stop | Every first click works; nothing grows or jumps; Stop stops once; clicks around the controls reach the app behind |
+| G5 | Settings from the window, ⋮ and the screen button; every tab | Every tab and its controls respond; the window takes clicks after it closes |
+| G6 | The screen button before and during a call | What its label promises happens; the recording has the chosen video |
+| G7 | The pop-out transcript: drag, search, Ask, the Call.md window over it, Dock | It keeps its size; no taskbar button; the Call.md window comes in front while in use |
+| G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
+| G9 | A meeting reminder: point at it, move away, Join | It stays while pointed at, goes away after, and Join works first time |
+| G10 | Quit idle and while recording, then relaunch | Idle quits; recording asks first; the controls and settings come back |
+| G11 | The window, controls, Settings, reminder and pop-out in light and dark, at 100% and 150% on Windows | Crisp, even type; nothing clipped; colours as before |
+
+Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 and Wayland. Screenshot each step beside the previous release's. A difference that the changelog doesn't explain blocks the release until it is fixed or accepted.
+
 ## Freeze and build
 
 Prepare and check the release on a clean preparation branch created from the release branch.
@@ -57,6 +77,7 @@ Open one `chore` PR from the release branch into `main`. Check the included PRs,
 - On Ubuntu, list the built DEB with `dpkg-deb --contents`. Check that everyone can read every path under `/opt/Call.md`, traverse directories and run the executables. Verify the update ZIP contains the same DEB with mode 0644 and launch both installs as a normal user.
 - Keep the [Mac stepping stone](scripts/lib/stepping-stones.mjs) and both published 2.0.9 ZIPs available. Macs on 2.0.5–2.0.8 must install 2.0.9 before the Developer ID build. Test the staged and direct paths on arm64 and x64. Document Rosetta coverage separately from native Intel. Copies older than 2.0.5 need a manual reinstall.
 - Run `node scripts/publish-update.mjs` on the built SHA. Verify all eight packages and SHA-256 sidecars, per-platform manifest digests and all three feeds with the shipped update key. Keep evidence and credentials outside the public repository.
+- Run every [golden path](#golden-paths) on the built packages on real machines and record the results with the attempt.
 - Run the release owner's pre-publication check against the clean public checkout and the build record for this version and attempt. Only live verification may still be pending. A failed or missing check blocks publication. Keep main at the built SHA through live verification.
 
 ## Publish, tag and announce

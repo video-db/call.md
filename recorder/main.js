@@ -569,7 +569,12 @@ function settleWidget(from, still) {
 
 function sendLayout() {
   widgetGate?.retryLayout();
-  if (layout) sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null } });
+  if (!layout) return;
+  // The transparent window reserves room for cards and can be wider than the display.
+  const area = workAreaFor(layout.anchor);
+  const workLeft = Math.max(0, area.x - layout.bounds.x);
+  const workRight = Math.min(layout.bounds.width, area.x + area.width - layout.bounds.x);
+  sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null, workLeft, workRight } });
 }
 
 function placeWidget() {

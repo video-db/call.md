@@ -24,6 +24,7 @@ function reportSize() {
   send(size);
 }
 const sizes = new ResizeObserver(() => {
+  fitBar();
   updateReveal();
   reportSize();
   if (tipOn) tipSync(); // the bar's buttons slide as others fold in and out: the tooltip stays on its own
@@ -33,6 +34,7 @@ sizes.observe(stopBtn);
 sizes.observe(chScreen);
 sizes.observe(panel);
 sizes.observe(txBox);
+window.addEventListener('resize', fitBar);
 
 render();
 reportSize();

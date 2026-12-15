@@ -133,6 +133,8 @@ function updateReveal() {
 // Keep the controls in flow. Pause any width changes already underway and defer new
 // layout changes until the full bar is back. The clock, warnings and audio levels stay live.
 function freezeLayout() {
+  fitBar();
+  rememberStopPosition();
   clearTimeout(chScreen.widenTimer);
   frozenWidths = bar.getAnimations({ subtree: true }).filter(a =>
     a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
@@ -166,7 +168,6 @@ function updateSpacer(button, available) {
 function releaseLayout() {
   for (const a of frozenWidths) if (a.playState === 'paused') a.play();
   frozenWidths = null;
-  if (place.h === 'right') resetStopGrowth();
   if (chScreen.style.width) releaseWidthAfter(chScreen, SCREEN_OPEN_MS);
   if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
 }

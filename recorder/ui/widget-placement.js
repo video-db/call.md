@@ -5,6 +5,7 @@
 // ------------------------------------------------------------- placement
 
 /** Where the bar, the transcript and the panel sit in the window (main.js works it out with layout.js). */
+let stopPosition = null;
 let lastH = null; // the bar's sideways mode last laid out
 const FLIP_FADE = { duration: 160, easing: 'ease' };
 const outgoing = new Map();
@@ -61,14 +62,21 @@ function applyLayout(l) {
     } else copy.style.translate = '0 ' + (place.barTop - top) + 'px';
   }
   const cardOffset = stackOffset(barH, GAP);
+  // A display narrower than the reserved panel pins the native window to one
+  // side even at the opposite dock. Pin the bar itself to the requested dock.
+  const narrowDock = place.dock && place.workRight - place.workLeft < innerWidth && !place.held;
   for (const [el, side, offset] of [
     [barFrame, place.barSide, `${MARGIN}px`],
     [txBox, panelSideFor(txBox), cardOffset],
     [panel, panelSideFor(panel), cardOffset],
   ]) {
-    el.dataset.h = place.h;
-    el.style.left = place.h === 'center' ? '50%' : place.h === 'left' ? `${side}px` : 'auto';
-    el.style.right = place.h === 'right' ? `${side}px` : 'auto';
+    const pinned = el === barFrame && narrowDock;
+    const h = pinned ? place.dock : place.h;
+    const inset = MARGIN + window.CallmdLayout.EDGE;
+    const center = pinned ? (place.workLeft + place.workRight) / 2 + 'px' : '50%';
+    el.dataset.h = h;
+    el.style.left = h === 'center' ? center : h === 'left' ? (pinned ? place.workLeft + inset : side) + 'px' : 'auto';
+    el.style.right = h === 'right' ? (pinned ? innerWidth - place.workRight + inset : side) + 'px' : 'auto';
     if (el === barFrame && place.barTop != null) {
       el.style.top = String(place.barTop) + 'px';
       el.style.bottom = 'auto';
@@ -85,6 +93,66 @@ function applyLayout(l) {
   if (typeof placeStack === 'function') placeStack();
   // The ⋮ list keeps its place at the bar's right end through any new layout.
   if (panel.classList.contains('more-open')) alignMoreRight();
+}
+
+// Stop may grow enough to compact the buttons to its right. Keep the area
+// it occupied before the fold, even if those buttons now take less room.
+function rememberStopPosition() {
+  const r = stopBtn.getBoundingClientRect();
+  stopPosition = { left: r.left, right: r.right, side: barFrame.dataset.h, width: innerWidth, inset: place.barSide };
+}
+
+// Both ends use the final layout. Interpolate the minimum slide with the clip
+// so there is no last-frame correction when a narrow screen needs the margins.
+function fitBar() {
+  const left = place.workLeft || 0;
+  const right = Math.min(innerWidth, place.workRight || innerWidth);
+  const room = right - left;
+  const live = inRecording(state);
+  compactForRoom(room, live);
+  const b = bar.getBoundingClientRect();
+  const style = getComputedStyle(barFrame);
+  const h = barFrame.dataset.h;
+  const x = h === 'right' ? innerWidth - parseFloat(style.right) - b.width :
+    parseFloat(style.left) + (h === 'center' ? (stopGrowth - b.width) / 2 : 0);
+  // A drag or move to another display establishes a new anchor.
+  if (stopPosition && (!live || stopPosition.side !== h || stopPosition.width !== innerWidth ||
+      (place.dock !== h && stopPosition.inset !== place.barSide))) stopPosition = null;
+  let folded = 0, full = 0;
+  if (stopPosition && (frozenWidths || bar.hasAttribute('data-icon-screen'))) {
+    const r = stopBtn.getBoundingClientRect();
+    const start = x + (r.left - b.left);
+    const alignLeft = stopPosition.left - start;
+    const alignRight = stopPosition.right - start - r.width;
+    folded = h === 'right' ? alignRight : alignLeft;
+    // The full Stop contains the old one for any offset in this interval.
+    if (alignRight <= alignLeft) full = Math.max(alignRight, Math.min(0, alignLeft));
+    folded = Math.max(left - start + 31, Math.min(folded, right - start - r.width - 4));
+  }
+  full = Math.max(left - x, Math.min(full, right - x - b.width));
+  for (const [key, delta] of [['--slide', full], ['--small-slide', folded]]) {
+    const value = Math.round(delta * 64) / 64 + 'px';
+    if (barFrame.style.getPropertyValue(key) !== value) barFrame.style.setProperty(key, value);
+  }
+}
+
+// Measure the unabridged controls, including the space saved by any current
+// compaction. A peek never adds controls back under the pointer.
+function compactForRoom(room, live) {
+  const keep = sizeMode === 'peek';
+  const has = key => bar.hasAttribute(key);
+  const screenWidth = chScreen.classList.contains('live') ? Math.max(0, chScreen.getBoundingClientRect().width - 30) : 0;
+  const ask = bar.classList.contains('can-ask');
+  // Normal Ask has 16 px padding, a 6 px gap and a 19 px bot or 16 px assistant mark.
+  const askSaving = ask ? $('ask-label').getBoundingClientRect().width + 16 + 6 + (askMark.hidden ? 19 : 16) - 30 : 0;
+  const people = !peopleBtn.hidden;
+  const width = bar.getBoundingClientRect().width - screenWidth +
+    (has('data-icon-ask') ? askSaving : 0) + (has('data-menu-people') && people ? 35 : 0);
+  const name = chScreen.classList.contains('live') ? screenName.offsetWidth + 8 : 0;
+  const compact = (key, needed) => bar.toggleAttribute(key, live && (needed || (keep && has(key))));
+  compact('data-icon-screen', width + name > room);
+  compact('data-icon-ask', ask && width > room);
+  compact('data-menu-people', people && width - askSaving > room);
 }
 
 /**

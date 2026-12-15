@@ -72,7 +72,7 @@ function renderScreenIcon(screen) {
   const name = `${said.paused ? `${said.label}, paused` : said.label}. ${said.tip}`;
   if (chScreen.getAttribute('aria-label') !== name) chScreen.setAttribute('aria-label', name);
   chScreen.dataset.tipSettle = String(SCREEN_TIP_MS);
-  const open = screenPointed && said.opens;
+  const open = screenPointed && said.opens && !bar.hasAttribute('data-icon-screen');
   const change = () => {
     chScreen.classList.toggle('shows-name', open);
     if (screenName.textContent !== said.label) screenName.textContent = said.label;

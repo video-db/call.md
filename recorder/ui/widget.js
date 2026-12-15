@@ -125,8 +125,8 @@ function spokenTime(ms) {
   return units.filter(([n]) => n).map(([n, unit]) => n + ' ' + unit + (n === 1 ? '' : 's')).join(' ') || '0 seconds';
 }
 
-// The native window keeps its anchor. Offset the centred frame by half the change
-// in Stop's content, or the right-pinned frame by all of it while folded.
+// The side docks already pin the correct edge. At the centre, compensate for
+// half of Stop's growth so the left edge stays put as the contents widen.
 let stopGrowth = 0;
 function resetStopGrowth() {
   stopGrowth = 0;
@@ -166,7 +166,7 @@ function renderStop(v, now) {
   const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
   const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
   const badge = minutes ? minutes + ' min' : '';
-  updateStopText(text, badge, isLive && wasLive && (frozenWidths || place.h === 'center'));
+  updateStopText(text, badge, isLive && wasLive && barFrame.dataset.h === 'center');
   const key = (state.keys || {}).stop;
   const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
@@ -315,4 +315,5 @@ function renderBar(now) {
   updateSpacer(peopleBtn, people.length > 0);
   updateSpacer(askBtn, askAvailable);
   updateSpacer(chScreen, frozenWidths ? state.screen?.available : !chScreen.hidden);
+  fitBar();
 }

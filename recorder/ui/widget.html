@@ -46,7 +46,6 @@
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   #panel { left: 50%; bottom: 70px; }
   #bar-frame[data-h="center"] { transform: translateX(calc((var(--stop-growth, 0px) - 100%) / 2)); }
-  #bar-frame[data-h="right"] { transform: translateX(var(--stop-growth, 0px)); }
   #panel { --tx: 0px; }
   #panel[data-h="center"] { --tx: -50%; }
 
@@ -64,6 +63,8 @@
   /* A single animated fraction drives both the clip and the surface that casts its shadow. */
   @property --fold { syntax: "<number>"; inherits: true; initial-value: 0; }
   #bar-frame {
+    --travel: calc(var(--slide, 0px) * (1 - var(--fold)) + var(--small-slide, 0px) * var(--fold));
+    translate: var(--travel);
     --l: calc(var(--fold) * var(--small-left, 0px));
     --r: calc(var(--fold) * var(--small-right, 0px));
     pointer-events: none;
@@ -169,6 +170,13 @@
   /* Once an assistant is chosen, its own mark in place of the bot, in its colours (no outline). */
   .ask .ask-mark { display: inline-flex; } .ask .ask-mark[hidden] { display: none; }
   .ask .ask-mark svg { width: 16px; height: 16px; stroke: none; }
+  /* Use the margins before dropping any optional content on a narrow display. */
+  #bar[data-icon-screen] .screen.live:not([hidden]) { max-width: 30px; transition: none; }
+  #bar[data-icon-screen] .screen-name { visibility: hidden; }
+  #bar[data-icon-ask].can-ask #ask { width: 30px; padding: 0; justify-content: center; transition: none; }
+  #bar[data-icon-ask] #ask-label { position: absolute; visibility: hidden; }
+  #bar[data-icon-ask] .ask-mark, #bar[data-menu-people] #people-btn { display: none; }
+  #bar[data-icon-ask] .bot { display: block !important; }
   .ask.following { position: relative; }
   .ask.following::after { content: ""; position: absolute; right: 5px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--glass); }
   .ask .bot .head { fill: none; stroke: currentColor; stroke-width: 2.1; }
@@ -771,7 +779,7 @@
   }
   /* Keep the starting pad hit-testable for the whole open, independently of its moving ink. */
   #bar[data-changing]:not([data-size="small"]) #expand::before {
-    content: ""; position: absolute; inset: 0; transform: translateX(calc(var(--small-left) - var(--l)));
+    content: ""; position: absolute; inset: 0; transform: translateX(calc(var(--small-left) - var(--l) + var(--small-slide, 0px) - var(--travel)));
   }
   #expand .levels { transform: scale(calc(.2 + .8 * var(--waves))); }
   #bar #expand:focus-visible { outline-offset: -3px; }
@@ -874,7 +882,7 @@
 
     <button id="ask" class="ask" type="button" data-tip="Ask Claude about this meeting" aria-label="Ask Claude about this meeting">
       <svg aria-hidden="true" focusable="false" class="bot" viewBox="0 0 24 24"><line class="ant" x1="12" y1="3.6" x2="12" y2="6.6"/><circle class="tip" cx="12" cy="2.8" r="1.6"/><rect class="head" x="4" y="7" width="16" height="12" rx="4"/><rect class="eye" x="8.2" y="11.2" width="2.2" height="3.4" rx="1.1"/><rect class="eye" x="13.6" y="11.2" width="2.2" height="3.4" rx="1.1"/></svg><span class="ask-mark" hidden></span>
-      <span>Ask</span>
+      <span id="ask-label">Ask</span>
     </button>
 
     <!-- The options list (vertical dots), in place of the corner minus: Hide is in it. -->

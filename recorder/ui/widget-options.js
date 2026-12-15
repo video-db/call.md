@@ -309,7 +309,8 @@ function fillMore() {
   // The People panel draws again as people speak, but not while a name is being typed (the field would go).
   const peopleKey = moreView !== 'people' ? null : renaming ? ['renaming', renaming.key] : [state.people, Math.round(Number(state.talkMe) || 0), speakingNow(), Math.round((Number(state.elapsedMs) || 0) / 60_000)];
   const tipsKey = moreView === 'tips' ? caps.tips : null;
-  const key = JSON.stringify([canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
+  const peopleInMenu = bar.hasAttribute('data-menu-people') && !peopleBtn.hidden ? peopleCount.textContent : '';
+  const key = JSON.stringify([peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
   panel.classList.toggle('people-view', moreView === 'people');
@@ -362,6 +363,7 @@ function fillMore() {
   }
   const sources = moreSources();
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
+  if (peopleInMenu) top.push(moreItem('People on this call', { key: peopleInMenu, onClick: togglePeople }));
   const main = [
     ...(top.length ? [...top, sep()] : []),
     moreChoice('Show controls', o.show === 'recording' ? 'recording' : 'always', [['always', 'Always'], ['recording', 'Recording']], 'show'),

@@ -73,6 +73,9 @@ chMe.addEventListener('click', (e) => {
 
 peopleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  togglePeople();
+});
+function togglePeople() {
   recentOpen = false; // the Recent calls pane belongs to the ⋮ list
   const switching = moreOpen; // from one list to another: its size eases
   const showing = moreOpen && moreView === 'people';
@@ -83,7 +86,7 @@ peopleBtn.addEventListener('click', (e) => {
   moreKey = null;
   if (switching && moreOpen) resizeSmoothly(render);
   else render();
-});
+}
 
 aiBtn.addEventListener('click', (e) => {
   e.stopPropagation();

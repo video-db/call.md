@@ -110,7 +110,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-refresh:disabled { opacity: 1; }
 .cu-refresh:disabled svg { opacity: .5; }
 .cu-refresh.tipped:is(:hover, :focus-visible)::after { left: auto; right: -4px; transform: none; text-transform: none; letter-spacing: 0; }
-.cu-row { position: relative; isolation: isolate; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; height: 54px; padding: 0 10px; border-radius: 12px; cursor: default; user-select: none; outline: none; }
+.cu-row { position: relative; isolation: isolate; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; height: 54px; padding: 0 10px; border-radius: 8px; cursor: default; user-select: none; outline: none; }
 .cu-row .row-title small { display: flex; align-items: center; }
 .cu-row .row-title small .app-glyph.small { flex: none; margin-right: 6px; vertical-align: 0; }
 /* Initials: two soft discs, the first attendee in front. */
@@ -132,9 +132,9 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-row.live .cu-when, .cu-row.next.joinable .cu-when:has(.cu-pie:not([hidden])) { color: var(--ember); font-weight: 600; }
 .cu-grow { display: grid; grid-template-columns: 0fr; transition: grid-template-columns var(--t-comp) var(--ease-out); }
 .cu-grow > span { overflow: hidden; min-width: 0; padding: 2px 0 2px; }
-.cu .cu-act { display: block; margin-left: 6px; height: 28px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--win-fill-2); color: var(--text); opacity: 0; transform: translateX(8px); transition: opacity var(--t-comp) var(--ease-out) 40ms, transform var(--t-comp) var(--ease-out) 40ms, background-color var(--t-micro) var(--ease-out); }
-.cu-act:hover { background: color-mix(in srgb, var(--win-fill-2), var(--text) 7%); }
-.cu-row.next .cu-act { background: var(--win-fill-2); color: var(--text); }
+.cu .cu-act { display: block; margin-left: 6px; height: 28px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--win-raised); color: var(--text); opacity: 0; transform: translateX(8px); transition: opacity var(--t-comp) var(--ease-out) 40ms, transform var(--t-comp) var(--ease-out) 40ms, background-color var(--t-micro) var(--ease-out); }
+.cu-act:hover { background: color-mix(in srgb, var(--win-raised), var(--text) 6%); }
+.cu-row.next .cu-act { background: var(--win-raised); color: var(--text); } /* stands out on the row's hover fill */
 
 .cu .cu-act.always { opacity: 1; transform: none; margin: 0; }
 .cu-row.joinable:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open)) .cu-grow { grid-template-columns: 1fr; }
@@ -148,10 +148,9 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 @media (prefers-color-scheme: dark) { .cu { --cu-av-ring: #252321; } }
 .cu .cu-head { margin: 14px 10px 6px; }
 .cu .cu-rows { display: flex; flex-direction: column; gap: 2px; }
-.cu .cu-row::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--win-raised); box-shadow: 0 1px 2px rgb(70 50 25 / .06), 0 6px 18px -6px rgb(70 50 25 / .14); opacity: 0; transform: scale(.985); transition: opacity var(--t-comp) var(--ease-out), transform var(--t-comp) var(--ease-out); }
-@media (prefers-color-scheme: dark) { .cu .cu-row::before { box-shadow: 0 1px 2px rgb(0 0 0 / .35), 0 8px 20px -8px rgb(0 0 0 / .5); } }
-.cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live)::before { opacity: 1; transform: none; }
-.cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live) { --cu-av-ring: var(--win-raised); }
+/* Hover is a flat fill, as the call rows below: no raised card, no shadow. */
+.cu .cu-row::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: color-mix(in srgb, var(--text) 6%, transparent); opacity: 0; transition: opacity var(--t-micro) var(--ease-out); }
+.cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live)::before { opacity: 1; }
 
 .cu + .day { margin-top: 16px; }
 .cu .cu-row.setup .cu-act { background: var(--win-raised); box-shadow: var(--win-shadow); }

@@ -1271,7 +1271,7 @@ test('the reader distinguishes invited people from speakers on a listen-only cal
   assert.doesNotMatch(await p.locator('#people').textContent(), /You/);
 });
 
-test('the reader bounds a 60 second transcript to its 8 second recording and follows a fuller export', async t => {
+test('the reader keeps focus on the same transcript line when it becomes playable', async t => {
   const p = await openRecording(t, false);
   await p.evaluate(() => {
     qa.attached = true;
@@ -1306,7 +1306,8 @@ test('the reader bounds a 60 second transcript to its 8 second recording and fol
   assert.equal(await p.locator('.listen .info').count(), 0);
   assert.equal(await p.locator('.pin-mark').count(), 3);
   assert.equal(await p.locator('button.time-chip, button.ctip').count(), 2);
-  await later.click();
+  assert.ok(await later.evaluate(row => row === document.activeElement && row.matches('button')));
+  await p.keyboard.press('Enter');
   assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 30);
 });
 

@@ -475,6 +475,11 @@
   function keepFocus(container) {
     const focused = doc.activeElement;
     if (!container || !container.contains(focused) || focused.tagName === 'INPUT') return () => {};
+    // The same segment can switch between readable text and a seek button.
+    const segment = focused.dataset.segment;
+    if (segment !== undefined) return () => {
+      container.querySelector('.bub[data-segment="' + segment + '"]')?.focus({ preventScroll: true });
+    };
     const key = node => [node.tagName, node.getAttribute('aria-label'), node.textContent].join('|');
     const wanted = key(focused);
     const matches = () => [...container.querySelectorAll('button, summary, [tabindex]')].filter(node => key(node) === wanted);

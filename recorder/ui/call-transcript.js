@@ -8,11 +8,12 @@
   const speaker = (line) => line.src === 'me' ? 'You' : text(line.name) || 'Them';
   const BATCH = 80;
   function indexLines(segments) {
-    return list(segments).filter(line => line && sec(line.start) !== null && text(line.text)).map(line => {
+    return list(segments).map((line, segment) => {
+      if (!line || sec(line.start) === null || !text(line.text)) return null;
       const name = speaker(line);
-      return { start: line.start, text: line.text, src: line.src === 'me' ? 'me' : 'them', name,
+      return { segment, start: line.start, text: line.text, src: line.src === 'me' ? 'me' : 'them', name,
         search: (name + ' ' + line.text).toLocaleLowerCase() };
-    }).sort((a, b) => a.start - b.start);
+    }).filter(Boolean).sort((a, b) => a.start - b.start);
   }
   function lineAt(index, at) {
     let lo = 0, hi = index.length;
@@ -82,6 +83,7 @@
           first ||= row;
           view.rows.set(line, row);
           row.dataset.at = String(line.start);
+          row.dataset.segment = String(line.segment);
           const name = el('span', 'who'), words = el('span'), at = el('span', 'at');
           if (!sameTurn(previous, line)) name.append(highlighted(ctx, turn.name, query));
           words.append(highlighted(ctx, line.text, query));

@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen.

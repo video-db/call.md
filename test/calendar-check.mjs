@@ -321,3 +321,36 @@ for (const theme of ['light', 'dark']) {
     }
   });
 }
+
+test('meetings setup: Continue is faded and inert until an app is chosen, then goes on to the account check', async t => {
+  const { DEFAULT_SETTINGS } = require('../recorder/lib/settings');
+  const engines = ['claude-code', 'codex'].map(id => ({ id, name: id === 'codex' ? 'Codex' : 'Claude Code', state: 'ready', account: `${id}@example.org`, consented: true }));
+  const data = { settings: { ...DEFAULT_SETTINGS }, platform: 'darwin', account: { signedIn: true }, ask: { routes: [], default: 'claude' },
+    features: { chat: { on: false, engines, selected: null }, summary: { on: true, engines: [{ id: 'videodb', name: 'VideoDB', state: 'ready' }, ...engines], selected: 'videodb' },
+      meetings: { on: false, configured: false, selected: null, configuredEngine: null, engines, missing: [], run: null } } };
+  const p = await browser.newPage({ offline: true, reducedMotion: 'reduce' });
+  t.after(() => p.close());
+  p.setDefaultTimeout(3000);
+  p.on('pageerror', e => errors.push(e.message));
+  await p.addInitScript(data => {
+    window.qa = { sent: [] };
+    // As over IPC: answers come a moment later, once every script has loaded.
+    window.callmd = { on() {}, send: (_, m) => window.qa.sent.push(m), invoke: (_, m) => new Promise(r => setTimeout(() => { window.qa.sent.push(m); r(m.type === 'load' ? data : { ok: true }); }, 5)) };
+  }, data);
+  await p.goto(new URL('../recorder/ui/settings.html', import.meta.url).href);
+  await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'load'));
+  await p.evaluate(() => window.showTab('assistants'));
+  await p.locator('#meetings-sync').evaluate(sw => sw.click());
+  const sheet = p.locator('#meetings-sheet[open]');
+  const next = sheet.getByRole('button', { name: 'Continue' });
+  const look = () => next.evaluate(b => [b.disabled, getComputedStyle(b).opacity, getComputedStyle(b).cursor]);
+  assert.deepEqual(await look(), [true, '0.45', 'default'], 'no app chosen: faded, never looking clickable');
+  const sent = await p.evaluate(() => window.qa.sent.length);
+  await next.click({ force: true });
+  assert.equal(await p.evaluate(() => window.qa.sent.length), sent, 'a click sends nothing');
+  assert.equal(await sheet.locator('h3').innerText(), "Where's your calendar?");
+  await sheet.locator('.sheet-card[data-engine="codex"]').click();
+  assert.deepEqual(await look(), [false, '1', 'pointer'], 'an app chosen: Continue as usual');
+  await next.click();
+  await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'meetings-set-up-again' && m.engine === 'codex'));
+});

@@ -534,3 +534,9 @@ test("meetings run: whose calendar was read, and why there was none", () => {
   assert.deepEqual([none(false), none(true), none(null)], ['no-connector', 'unreadable', null]);
   assert.equal(F.lastRun({ at, ok: true, calendar: true, count: 0, via: 'claude' }, { ...opts, listed: true }).reason, null, 'a calendar with nothing ahead is ok, 0');
 });
+
+test('meetings setup: Continue waits for an app, and looks it (the renderer check is test/calendar-check.mjs)', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', 'ui', f), 'utf8');
+  assert.match(read('settings-ask.js'), /next\.disabled = !flow\.engine;/, 'disabled until Claude Code or Codex is chosen');
+  assert.match(read('settings.html'), /#meetings-sheet button\.primary:disabled \{ opacity: \.45; cursor: default; \}/, 'and faded like the other unavailable controls');
+});

@@ -40,20 +40,35 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   let typing = false; // a field on it has the keyboard
   let openings = 0; // how often it opened in this run: its notice line shows a different tip each time
 
-  // The transcript keeps its place, but must not cover controls in the active Call.md window.
+  let orderTimer = null;
+  let behind = null;
+  // Keep the transcript floating beside the active window, including on another display.
   function orderPanel() {
-    if (!win || win.isDestroyed()) return;
-    if (activeWindow && !activeWindow.isDestroyed()) {
-      if (platform === 'darwin') {
-        // A newly shown macOS panel still covers the active window at the same level.
-        win.setAlwaysOnTop(true, 'normal', -1);
-      } else {
-        win.setAlwaysOnTop(false);
-        activeWindow.moveTop();
-      }
-    } else {
+    clearTimeout(orderTimer);
+    orderTimer = null;
+    if (!win || win.isDestroyed() || !win.isVisible() || (drag && activeWindow)) return;
+    const app = activeWindow && !activeWindow.isDestroyed() && activeWindow.getBounds();
+    const panel = win.getBounds();
+    const overlap = Boolean(app && app.x < panel.x + panel.width && panel.x < app.x + app.width &&
+      app.y < panel.y + panel.height && panel.y < app.y + app.height);
+    if (behind === overlap) return;
+    behind = overlap;
+    if (!overlap) {
       win.setAlwaysOnTop(true, 'floating');
+    } else if (platform === 'darwin') {
+      // A newly shown macOS panel still covers the active window at the same level.
+      win.setAlwaysOnTop(true, 'normal', -1);
+    } else {
+      win.setAlwaysOnTop(false);
+      activeWindow.moveTop();
     }
+  }
+
+  // Wait for a quiet frame so native moves and resizes settle before changing levels.
+  function scheduleOrder() {
+    if (!activeWindow || drag) return;
+    clearTimeout(orderTimer);
+    orderTimer = setTimeout(orderPanel, 16);
   }
 
   /** Takes the keyboard for a field that was clicked, or gives it back to the app in front. */
@@ -111,6 +126,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     });
     // Clicked away from: the keyboard is back with the app in front, and the side panel no longer takes it.
     win.on('blur', () => allowTyping(false));
+    for (const event of ['move', 'resize', 'show']) win.on(event, scheduleOrder);
     win.on('closed', () => {
       if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
       const byItself = !docking;
@@ -196,6 +212,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
           const a = screen.getDisplayMatching(b).workArea;
           edge = Layout.nearestEdge(b, a);
           place(a);
+          scheduleOrder();
           onEdge(edge);
           log('info', 'transcript side panel moved', { edge });
         }
@@ -209,6 +226,10 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   return {
     setActiveWindow(next) {
       if (activeWindow === next) return;
+      for (const event of ['move', 'resize', 'show']) {
+        activeWindow?.removeListener(event, scheduleOrder);
+        next?.on(event, scheduleOrder);
+      }
       activeWindow = next;
       orderPanel();
     },
@@ -221,7 +242,8 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       else if (moved) place(screen.getDisplayMatching(win.getBounds()).workArea);
       if (!win.isVisible()) {
         win.showInactive();
-        if (activeWindow) orderPanel();
+        behind = null;
+        orderPanel();
       }
     },
     /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */

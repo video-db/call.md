@@ -3223,7 +3223,7 @@ try {
     const opened = await opening;
     const open = await icon3();
     const tip = await until(async () => ((await tipText()) ? await tipText() : null), 2000, 50);
-    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Math.min(...opened) >= 35.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
+    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Boolean(compact) && Math.min(...opened) >= compact.width - 0.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
 
     const pausing = sampleWidths(900);
     await w3.click('#ch-screen', { force: true });

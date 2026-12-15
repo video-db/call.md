@@ -88,7 +88,7 @@ function screenPointer(on) {
   if (on === screenPointed) return;
   screenPointed = on;
   if (on && !screenSaid) send({ type: 'screen-warm' }); // before a call the lists are fetched ahead of the click (recorder.js warmScreen)
-  if (screenSaid) renderScreen(view());
+  if (screenSaid && !frozenWidths) renderScreen(view());
 }
 
 /** The list of windows the icon opened during a call (the chooser in its compact mode) is showing. */

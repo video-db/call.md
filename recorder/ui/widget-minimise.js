@@ -7,6 +7,8 @@ const expandBtn = $('expand');
 let restoreTimer = null;
 let sizeMode = 'full';
 let changing = false;
+let reveal = null;
+let frozenWidths = null;
 let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
 let pressing = false;
@@ -50,6 +52,15 @@ function compactState(before) {
     clearTimeout(restoreTimer);
     resumeSmall = false;
     peek.reset('full');
+    // Saving replaces Stop immediately. Never finish a fold against the old Stop insets.
+    if (reveal) {
+      reveal.cancel();
+      reveal = null;
+      pendingSettle = false;
+      pendingClick = null;
+      if (sizeMode === 'full') return finishReveal();
+      changing = false;
+    }
     changeSize('full');
   } else if (!inRecording(before) && state.minimised) {
     // A recording starts on the full bar, so its start is seen, and becomes the pill a moment in.
@@ -119,7 +130,31 @@ function updateReveal() {
   barFrame.style.setProperty('--small-right', insets.right + 'px');
 }
 
-async function changeSize(next) {
+// Keep the controls in flow. Pause any width changes already underway and defer new
+// layout changes until the full bar is back. The clock, warnings and audio levels stay live.
+function freezeLayout() {
+  clearTimeout(chScreen.widenTimer);
+  frozenWidths = bar.getAnimations({ subtree: true }).filter(a =>
+    a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
+  for (const a of frozenWidths) {
+    const time = a.currentTime;
+    a.pause();
+    a.currentTime = time;
+  }
+  stopBtn.style.width = getComputedStyle(stopBtn).width;
+  if (bar.contains(hoverEl)) hoverTo(null);
+  coachHover(false, false);
+}
+
+function releaseLayout() {
+  for (const a of frozenWidths) if (a.playState === 'paused') a.play();
+  frozenWidths = null;
+  stopBtn.style.width = '';
+  if (chScreen.style.width) releaseWidthAfter(chScreen, SCREEN_OPEN_MS);
+  if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
+}
+
+function changeSize(next) {
   if (sizeMode === next && !changing) return;
   // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
   if (changing) { pendingSettle = true; return; }
@@ -135,6 +170,7 @@ async function changeSize(next) {
   }
   if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
   if (shrinking && sizeMode === 'full') peek.coolDown();
+  if (shrinking) freezeLayout();
   sizeMode = next;
   if (animate) bar.dataset.changing = '';
   bar.dataset.size = next;
@@ -145,17 +181,29 @@ async function changeSize(next) {
   for (const el of bar.children) {
     if (el !== expandBtn && el !== stopBtn) el.inert = shrinking;
   }
+  if (!animate) return finishReveal();
   render();
   updateReveal();
-  if (animate) {
-    const frames = shrinking ? [0, 1] : [1, 0];
-    await barFrame.animate(frames.map(value => ({ '--fold': String(value) })), {
-      duration: MORPH, easing: 'cubic-bezier(.2,.8,.2,1)',
-    }).finished;
-    delete bar.dataset.changing;
-  }
+  // Separate keyframes at the same offset give the clip its easing and the waves a linear clock.
+  const from = shrinking ? '0' : '1', to = shrinking ? '1' : '0';
+  reveal = barFrame.animate([
+    { '--fold': from, offset: 0, easing: 'cubic-bezier(.2,.8,.2,1)' },
+    { '--waves': from, offset: 0 },
+    { '--waves': '0', offset: shrinking ? .5 : .35 },
+    { '--waves': to, '--fold': to, offset: 1 },
+  ], MORPH);
+  reveal.onfinish = e => {
+    if (e.target === reveal) finishReveal();
+  };
+}
+
+function finishReveal() {
+  reveal = null;
+  delete bar.dataset.changing;
   changing = false;
+  if (!compactActive() && frozenWidths) releaseLayout();
   render();
+  updateReveal();
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
   pendingSettle = false;
@@ -220,6 +268,7 @@ bar.addEventListener('click', e => {
   e.stopImmediatePropagation();
   e.preventDefault();
   const button = e.target.closest('button');
+  if (button === expandBtn && !compactActive()) return; // The opening pad shields Pause even after the waves fade.
   const action = view();
   if (button) afterMorph(() => {
     if (action !== view()) return;

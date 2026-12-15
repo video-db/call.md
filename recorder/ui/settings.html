@@ -54,6 +54,10 @@
     .tabs { margin-inline: -20px; justify-content: space-between; gap: 0; }
     .tabs button { gap: 3px; }
   }
+  .tabs.compact { --t-comp: 160ms; }
+  .tabs.compact button { position: relative; justify-content: center; gap: 0; padding: 0 8px 6px; min-width: 36px; height: 36px; }
+  .tabs.compact button span { min-width: 0; overflow: hidden; white-space: nowrap; text-indent: 5px; }
+  .tabs.compact button[aria-selected="false"] span { display: none; }
   [role="tabpanel"][hidden] { display: none; }
   .btns { display: flex; gap: 6px; flex: none; }
   /* Switches in the controls' orange. */
@@ -124,8 +128,12 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   #during-row { position: relative; }
   #during-row[aria-description]:is(:hover, :focus)::after { content: attr(aria-description); }
+  .engine[data-tip]:is(:hover, :focus-visible)::after { content: attr(data-tip); }
   .row[aria-description]:is(:hover, :focus)::after,
-  .engine[data-tip]:is(:hover, :focus-visible)::after { content: attr(data-tip); position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12px/17px var(--font); pointer-events: none; }
+  .engine[data-tip]:is(:hover, :focus-visible)::after,
+  .tabs.compact button[aria-selected="false"]:is(:hover, :focus-visible)::after { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12px/17px var(--font); pointer-events: none; }
+  .tabs.compact button[aria-selected="false"]:is(:hover, :focus-visible)::after { content: attr(aria-label); }
+  .tabs.compact button:first-of-type[aria-selected="false"]:is(:hover, :focus-visible)::after { left: 0; right: auto; }
   /* Chat shows an engine fix or install help below its row. */
   .engine-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -4px 0 12px; padding: 9px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; line-height: 18px; }
   .engine-note[hidden] { display: none; }

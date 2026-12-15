@@ -18,7 +18,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **The Screen button on Windows tells you where to change the source.** Before a call, its hint says whether you’ll record your display or audio only and points to Settings.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
-- **All six Settings tabs fit in a narrow window.** The About tab stays clear of the scrollbar.
+- **Every Settings tab fits on small screens.** When the window is very narrow, the tabs show their icons, and the open tab keeps its name.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.

@@ -990,6 +990,50 @@ test('A failed read can be retried, and calendar title markup stays text', async
   assert.equal(await setupSheet(s).getByText(title, { exact: true }).count(), 1);
 });
 
+test('very narrow Settings keeps only the active tab label and restores all names when they fit', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  const names = ['General', 'Coach', 'Assistants', 'Recording', 'Account', 'About'];
+  for (const width of [486, 446, 406, 486]) {
+    await p.setViewportSize({ width, height: 460 });
+    const compact = width < 486;
+    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 1 : 6, { timeout: 2000 });
+    for (const name of names) {
+      const tab = p.getByRole('tab', { name, exact: true });
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+      const labels = await p.locator('.tabs button span:visible').allTextContents();
+      assert.deepEqual(labels, compact ? [name] : names);
+      if (!compact) continue;
+      for (const button of await tabs.all()) {
+        assert.ok(await button.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 36 && r.height >= 36 && r.right <= document.body.clientWidth - 12 &&
+            [r.left + 2, r.right - 2].every(x => [r.top + 2, r.bottom - 2].every(y => el.contains(document.elementFromPoint(x, y))));
+        }));
+      }
+    }
+    if (compact) {
+      await p.keyboard.press('ArrowRight');
+      assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
+      const about = tabs.last();
+      await about.hover();
+      assert.equal(await about.evaluate(el => getComputedStyle(el, '::after').content), '"About"');
+      assert.equal(await p.locator('.tabs').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    }
+  }
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.setViewportSize({ width: 406, height: 460 });
+  const durations = await p.locator('.tabs.compact').evaluate(row => {
+    window.showTab('coach');
+    return row.getAnimations({ subtree: true })
+      .filter(a => a.effect.target.tagName === 'BUTTON' && a.effect.getKeyframes().some(k => k.width))
+      .map(a => a.effect.getTiming().duration);
+  });
+  assert.deepEqual(durations, [160, 160]);
+});
+
 test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t) => {
   const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
   await p.evaluate(() => document.fonts.ready);

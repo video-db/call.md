@@ -217,7 +217,7 @@ test('the setup reads only after consent, retries a missing calendar, and enable
   let recording = false;
   const context = vm.createContext({
     liftMeetingsHolds() {}, writeSync: () => true, reserveMeetingsRead: () => ({ ok: true }), noteMeetingsOutcome() {},
-    PROVIDER_LIMITS: new Set(['limit', 'rate limit']), meetingsWorking: () => false, meetingsResetTime: {}, armMeetingsTimer() {},
+    PROVIDER_LIMITS: new Set(['limit', 'rate limit']), meetingsResetTime: {}, armMeetingsTimer() {},
     features: F, settingsSender: () => true, getSettings: () => settings,
     meetingsVerification: null, meetingsJobRun: null, meetingsSetup: null,
     localChecks: { claude: { signedIn: 'in' } },

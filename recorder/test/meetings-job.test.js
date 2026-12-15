@@ -350,7 +350,7 @@ test('setup passes only a safe reset clock to the failure sheet. Timeout and can
   const ctx = vm.createContext({
     reserveMeetingsRead: () => ({ ok: true }), AUTO_TRIGGERS: new Set(), meetingsRunTrigger: null, armMeetingsTimer() {},
     noteMeetingsOutcome: (st, trigger) => notes.push([st.reason, trigger]), meetingsResetTime: {},
-    PROVIDER_LIMITS: new Set(['limit', 'rate limit']), meetingsWorking: () => false,
+    PROVIDER_LIMITS: new Set(['limit', 'rate limit']),
     meetingsJob: { ...J, findProgram: () => 'fixture', runProgram: (file, args, opts, cb) => { close = cb; return {}; }, killTree: () => killed++ },
     AbortController, setTimeout: (cb) => { timeout = cb; }, clearTimeout() {}, meetingsJobRun: null, meetingsVerification: null,
     meetingsJobStop: null, meetingsJobFolder: null, MEETINGS_FOLDER_PREFIX: 'test', claudeMcpCheck: { calendar: 'ready' },

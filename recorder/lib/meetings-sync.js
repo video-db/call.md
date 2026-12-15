@@ -132,7 +132,9 @@ function unblock(sync = {}, now = Date.now(), agent = null, { stopsOnly = false 
 
 /**
  * The reads within the last day, oldest first. A time ahead of the clock (it was moved back, perhaps across a restart)
- * still counts as recent, so a rollback can't reopen the budget; one more than a day ahead is not a time this Mac kept.
+ * still counts as recent, so a rollback can't reopen the budget. A bounded safeguard, on purpose: a time a day or more
+ * ahead is dropped (else one bad clock could stall reads for days), so a rollback of 24 h or more with a restart between
+ * reopens the caps; within one run of the app the monotonic count (mono) still holds them.
  */
 const recent = (list, now) => (list || []).filter((t) => t > 0 && Math.abs(now - t) < 24 * HOUR).sort((x, y) => x - y);
 const recentRuns = (sync, now) => recent(full(sync).runs, now);

@@ -5246,8 +5246,6 @@ function sweepMeetingsFolders() {
 
 let meetingsJobStop = null; // stops the run under way (stopAgentRuns)
 const PROVIDER_LIMITS = new Set(['limit', 'rate limit']);
-/** The agent meetings run with now (on, set up, chosen). */
-const meetingsWorking = (agent, s = getSettings()) => Boolean(s.meetings_job?.on && s.meetings_job.configured && !s.meetings_job.needsSetup && meetingsAgent(s) === agent);
 function runMeetingsJob(assistant, setup = null, trigger = null) {
   if (!meetingsJob.allowed(assistant)) return Promise.resolve(false);
   // A setup fetch needs its own result. The caller waits for the previous job before verifying.
@@ -5255,10 +5253,14 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
   const status = (fields) => {
     const next = { at: new Date().toISOString(), via: assistant, reason: null, calendar: null, count: null, calendarAccount: null, lastSuccess: null, ...fields };
     if (setup) {
+      // Saved whole if it succeeds (checkMeetingsSetup): a good read, so no calendar is no longer missing, written out
+      // (settings deep-merge: a field left out would keep the last status's), and it is the last success.
+      next.calendarMissing = next.ok ? next.calendar === false : false;
+      if (next.ok && next.calendar) next.lastSuccess = { at: next.at, count: next.count, calendar_account: next.calendarAccount || null };
       setup.status = next;
-      // A trial never changes the working agent. Its own usage limit is the provider's fact and holds that agent;
-      // anything else a setup finds counts only once it succeeds (checkMeetingsSetup).
-      if (PROVIDER_LIMITS.has(next.reason) && !meetingsWorking(assistant)) noteMeetingsOutcome(next, 'setup');
+      // A usage or rate limit is the provider's fact: it holds that agent, a re-setup of the working one included.
+      // Anything else a setup finds counts only once it succeeds, so a trial never changes the working calendar.
+      if (PROVIDER_LIMITS.has(next.reason)) noteMeetingsOutcome(next, 'setup');
       return;
     }
     const prev = getSettings().meetings_job_status;

@@ -175,7 +175,6 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 #call-summary .outcome { font-size: 19px; line-height: 1.54; max-width: 56ch; text-wrap: pretty; }
 #call-summary :is(p, li).devanagari { line-height: 1.8; }
 .summary-issue { display: flex; align-items: center; gap: 12px; }
-.summary-settings { color: var(--tonal-fg); padding: 4px 0; font-weight: 600; }
 .summary-issue .button { flex: none; background: transparent; font-size: 14px; font-weight: 400; }
 #call-summary p { margin-bottom: 10px; }
 #call-summary ul { padding-left: 21px; }

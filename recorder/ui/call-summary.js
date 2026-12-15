@@ -168,7 +168,7 @@
           try {
             const reply = await ctx.invoke({ type: 'retry-summary', id: S.selected });
             if (reply?.reason === 'disabled') {
-              const settings = ctx.button('Settings', 'summary-settings', () => ctx.action({ type: 'settings', focus: 'summary' }));
+              const settings = ctx.button('Settings', 'small button', () => ctx.action({ type: 'settings', focus: 'summary' }));
               const line = el('span', '', 'Summaries are off in ');
               line.append(settings);
               note.replaceChildren(line);

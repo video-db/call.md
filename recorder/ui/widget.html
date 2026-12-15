@@ -127,7 +127,6 @@
   .ch.screen[hidden] { display: none; }
   /* The People button: the two-person icon and how many there are. */
   #bar .people-btn[hidden] { display: none; }
-  #bar .people-btn svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   #bar .people-btn .count { position: absolute; right: 2px; top: 2px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 800 9px/13px var(--font); text-align: center; box-shadow: 0 0 0 1.5px var(--badge-ring); }
   #bar .people-btn .count:empty { display: none; }
   .ch.screen { cursor: pointer; }
@@ -200,6 +199,8 @@
   .more .mi .k { margin-left: auto; color: rgb(var(--fg) / 0.45); font-size: 12px; }
   .more .mi.two { padding-top: 6px; padding-bottom: 6px; }
   .more .mi > svg { flex: none; width: 16px; height: 16px; }
+  #bar .people-btn svg, .more .mi > svg.bar-icon { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  .more .mi .bot :is(.head, .ant) { stroke-width: inherit; }
   .more .mi small.following { color: var(--ok); font-weight: 600; }
   .more .mi small .show { margin-left: 6px; color: var(--tonal-fg); cursor: pointer; }
   .more .mi.lead { min-height: 34px; font-weight: 600; } /* Ask about the call: the list's one action, a little taller and bolder */

@@ -28,6 +28,16 @@ function closeMore() {
   render();
 }
 
+// Reuse the bar artwork when an action moves into the during-call group.
+function barMenuItem(label, icon, options) {
+  const row = moreItem(label, options);
+  const glyph = icon.cloneNode(true);
+  glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
+  glyph.classList.add('bar-icon');
+  row.prepend(glyph);
+  return row;
+}
+
 function moreItem(label, { cls = '', key = '', disabled = false, title = '', mark = '', onClick } = {}) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -365,17 +375,14 @@ function fillMore() {
   }
   const sources = moreSources();
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
-  if (peopleInMenu) top.push(moreItem('People on this call', { key: peopleInMenu, onClick: togglePeople }));
+  if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
   if (askInMenu) {
-    const row = moreItem('Ask', { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
-    const bot = askBot.cloneNode(true);
-    bot.style.display = '';
-    row.prepend(bot);
+    const row = barMenuItem('Ask', askBot, { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
     setTip(row, askInMenu);
     top.push(row);
   }
   if (screenInMenu) {
-    const row = moreItem(screenInMenu, { onClick: () => { closeMore(); screenAction(); } });
+    const row = barMenuItem(screenInMenu, chScreen.querySelector('.ico-disp'), { onClick: () => { closeMore(); screenAction(); } });
     setTip(row, screenInMenu);
     row.ariaLabel = chScreen.ariaLabel;
     top.push(row);

@@ -1001,6 +1001,13 @@ test('the smallest bar keeps audio and Stop live and moves every optional action
     };
     const item = name => page.getByRole('menuitem', { name });
     await menu();
+    await page.waitForFunction(() => panel.classList.contains('show'));
+    const icons = await page.locator('#more .mi > .bar-icon').evaluateAll(icons => icons.map(icon => {
+      const { x, width, height } = icon.getBoundingClientRect();
+      return [x, width, height, getComputedStyle(icon.querySelector('.head') || icon).strokeWidth];
+    }));
+    assert.equal(icons.length, 3);
+    for (const icon of icons) assert.deepEqual(icon, [icons[0][0], 17, 17, '2.2px']);
     if (h === 'right') await shot(page, 'narrow-actions');
     await item(/People on this call/).click();
     await page.locator('.ppl-panel').waitFor();

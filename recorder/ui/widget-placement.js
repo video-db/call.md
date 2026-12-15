@@ -98,17 +98,53 @@ function applyLayout(l) {
 // its position. Keep a control under the pointer even when content changes.
 let heldStop = null;
 let settleBar = null;
+let releasingStop = null;
+const SETTLE = { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' };
 let lastTarget = null; // updated at every small layout, discarded before opening
 let fitArea = '';
 const fallback = ['icon-screen', 'icon-ask', 'menu-people', 'menu-hide', 'menu-ask', 'menu-screen', 'dot'];
 
+function pointerOnBar() {
+  return pointer && window.CallmdLayout.containsBar(visibleBarRect(), pointer.clientX, pointer.clientY);
+}
+
+function cancelStopRelease() {
+  releasingStop?.motion.cancel();
+  releasingStop = null;
+  stopBtn.style.width = '';
+}
+
+function releaseStopWidth() {
+  const from = stopBtn.getBoundingClientRect();
+  stopBtn.style.width = '';
+  const width = stopBtn.getBoundingClientRect().width;
+  adjustStopGrowth(width - from.width);
+  lastTarget = null;
+  if (REDUCED.matches || from.width <= width) return;
+  // Measure the resting position once. Release the padding and the margin
+  // adjustment on the same clock, even when the bar is centred.
+  fitBar();
+  const to = stopBtn.getBoundingClientRect();
+  const motion = stopBtn.animate([{ width: from.width + 'px' }, { width: to.width + 'px' }], SETTLE);
+  releasingStop = { from, to, motion };
+  motion.onfinish = () => {
+    if (releasingStop?.motion !== motion) return;
+    releasingStop = null;
+    fitBar();
+  };
+}
+
 function holdStopPosition(on) {
-  if (on === Boolean(heldStop)) return;
+  if (on === Boolean(heldStop) && (on || !stopBtn.style.width)) return;
   heldStop = on ? stopBtn.getBoundingClientRect() : null;
-  if (settleBar) {
-    settleBar.cancel();
-    settleBar = null;
+  if (on && releasingStop) {
+    adjustStopGrowth(heldStop.width - releasingStop.to.width);
+    cancelStopRelease();
+    stopBtn.style.width = heldStop.width + 'px';
   }
+  settleBar?.cancel();
+  settleBar = null;
+  if (!on && stopBtn.style.width) releaseStopWidth();
   fitBar();
 }
 
@@ -138,6 +174,7 @@ function fitBar() {
     for (const step of fallback) bar.removeAttribute('data-' + step);
     fitArea = area;
     heldStop = lastTarget = null;
+    cancelStopRelease();
     settleBar?.cancel();
     settleBar = null;
   }
@@ -146,7 +183,7 @@ function fitBar() {
   const style = getComputedStyle(barFrame);
   const origin = h === 'right' ? innerWidth - parseFloat(style.right) : parseFloat(style.left);
   const small = compactActive() && !changing && live;
-  const previous = small ? lastTarget : null;
+  const previous = small && !releasingStop ? lastTarget : null;
   // A narrower layout persists until a move or a change of display.
   // Intersect the on-screen positions with those that keep Stop under
   // the pointer. If they do not overlap, try the next optional control.
@@ -169,7 +206,7 @@ function fitBar() {
     }
     // When there is nothing left to fold on the growing side, leave
     // enough space now to avoid moving a hovered Stop at rollover.
-    if (live && !heldStop && room >= b.width) {
+    if (live && !heldStop && !releasingStop && room >= b.width) {
       if (h === 'right' && !hideBtn.offsetWidth && !chScreen.offsetWidth) lo = Math.max(lo, min + (reserve ??= clockRoom()));
       if (h !== 'right' && !askBtn.offsetWidth && !peopleBtn.offsetWidth) hi = Math.min(hi, max - (reserve ??= clockRoom()));
     }
@@ -185,6 +222,11 @@ function fitBar() {
     do { step = steps.next().value; } while (step && bar.hasAttribute('data-' + step));
     if (!step) break;
     bar.toggleAttribute('data-' + step, true);
+  }
+  if (releasingStop) {
+    const { from, to } = releasingStop;
+    const remaining = Math.max(0, Math.min(1, (stop.width - to.width) / (from.width - to.width)));
+    at = to.left + (from.left - to.left) * remaining - start;
   }
   // A compaction can move the pad without resizing the bar. Publish the
   // clip with the layout so even a press before ResizeObserver hits Stop.
@@ -206,8 +248,7 @@ function fitBar() {
   settleBar?.cancel();
   settleBar = null;
   if (Math.abs(travel) < .1) return;
-  settleBar = barFrame.animate([{ translate: delta + travel + 'px' }, { translate: delta + 'px' }],
-    { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  settleBar = barFrame.animate([{ translate: delta + travel + 'px' }, { translate: delta + 'px' }], SETTLE);
   settleBar.onfinish = e => { if (e.target === settleBar) settleBar = null; };
 }
 

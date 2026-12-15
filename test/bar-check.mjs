@@ -1053,3 +1053,127 @@ test('a moving small bar stops its 240 ms slide on pointer arrival', async t => 
   await page.mouse.up();
   assert.deepEqual(await barActions(page), [{ type: 'stop' }]);
 });
+
+for (const [reason, before, clear] of [
+  ['storage', { elapsedMs: 3600000, storageLeftMs: 120000 }, { storageLeftMs: null }],
+  ['Keep going', { elapsedMs: 5100000 }, { limitMs: null }],
+  ['last minute', { elapsedMs: 5399000 }, { elapsedMs: 5400000 }],
+]) test('a mid-peek ' + reason + ' warning clears without giving away any of Stop', async t => {
+  for (const scale of [1, 1.5]) await Promise.all([
+    ['right', 440, false], ['right', 403, true], ['left', 414, true], ['center', 440, false],
+  ].map(async ([dock, room, names]) => {
+    const theme = names ? 'dark' : 'light';
+    const page = await fixture(t, theme, scale, 'Win32');
+    await page.setViewportSize({ width: 752, height: 170 });
+    await page.evaluate(({ dock, room }) => {
+      emit({ type: 'shape' });
+      applyLayout({ h: dock, dock, barSide: 24, workLeft: 752 - room, workRight: 752 });
+    }, { dock, room });
+    await show(page, 'recording', {
+      ...before, limitMs: 5400000, names, people: names ? [{ key: 'a', label: 'Speaker 1', sec: 10 }] : [],
+      muted: { them: !names }, running: reason === 'storage',
+    });
+    await page.evaluate(() => chooseCompact(true));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const stop = page.locator('#stop');
+    const rect = await stop.boundingBox();
+    const points = await Promise.all(['#stop .ico-sq', '#time', '#left'].map(id => center(page, id)));
+    const stationary = dock === 'right' ? 0 : 2;
+    const note = JSON.stringify({ scale, dock, room, reason });
+    await page.mouse.move(...points[stationary]);
+    await page.waitForFunction(() => sizeMode === 'peek' && changing && reveal);
+    const cleared = await page.evaluate(state => {
+      reveal.pause();
+      reveal.currentTime = 100;
+      emit({ type: 'state', state });
+      reveal.play();
+      return leftEl.hidden && !leftEl.textContent && !stopBtn.ariaLabel.includes('left') && tipFor(stopBtn).text === 'Stop';
+    }, clear);
+    assert.ok(cleared, note);
+    await page.waitForFunction(() => !changing && sizeMode === 'peek');
+    await page.waitForTimeout(620);
+    assert.deepEqual(await stop.boundingBox(), rect, note);
+    assert.deepEqual(await center(page, '#stop .ico-sq'), points[0], note);
+    if (reason === 'storage' && dock === 'right') await shot(page, theme + '-' + scale * 100 + '-held-stop');
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.deepEqual(await barActions(page), [{ type: 'stop' }], note);
+    for (const [i, point] of points.entries()) if (i !== stationary) {
+      await page.mouse.click(...point);
+      assert.deepEqual(await barActions(page), [{ type: 'stop' }], note);
+    }
+    await page.mouse.move(0, 0);
+    const widths = await page.evaluate(async () => {
+      const frames = [];
+      const motion = releasingStop.motion;
+      const duration = motion.effect.getTiming().duration;
+      while (releasingStop) {
+        frames.push(stopBtn.getBoundingClientRect().width);
+        await new Promise(requestAnimationFrame);
+      }
+      frames.push(stopBtn.getBoundingClientRect().width);
+      return { frames, duration };
+    });
+    assert.equal(widths.duration, 240, note);
+    const last = widths.frames.at(-1);
+    assert.ok(last < rect.width - 40, note);
+    assert.ok(widths.frames.some(w => w > last && w < rect.width), note);
+    assert.ok(widths.frames.every((w, i, a) => !i || w <= a[i - 1]), note);
+    await page.close();
+  }));
+});
+
+test('dropping hour digits holds Stop in both sizes, including re-entry during release', async t => {
+  const page = await fixture(t);
+  for (const small of [false, true]) for (const reduced of [false, true]) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await show(page, 'idle', { minimised: false });
+    await show(page, 'recording', { elapsedMs: 3600000 });
+    if (small) await page.evaluate(() => chooseCompact(true));
+    if (!reduced) await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const stop = page.locator('#stop');
+    const original = await stop.boundingBox();
+    await page.mouse.move(...await center(page, '#time'));
+    await page.evaluate(() => emit({ type: 'state', state: { elapsedMs: 3599000 } }));
+    assert.equal(await page.locator('#time').innerText(), '59:59');
+    assert.deepEqual(await stop.boundingBox(), original);
+    await page.mouse.move(0, 0);
+    if (!reduced) {
+      await page.evaluate(() => {
+        releasingStop.motion.pause();
+        releasingStop.motion.currentTime = 60;
+      });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const partial = await stop.boundingBox();
+      assert.ok(partial.width < original.width && Math.abs(partial.x - original.x) < .02);
+      await page.mouse.move(...await center(page, '#time'));
+      assert.ok(await page.evaluate(() => !releasingStop));
+      const held = await stop.boundingBox();
+      assert.equal(held.width, partial.width);
+      assert.ok(Math.abs(held.x - partial.x) < .02);
+      await page.mouse.move(0, 0);
+      await page.waitForFunction(() => !releasingStop);
+    }
+    assert.ok(await page.evaluate(() => !releasingStop && !stopBtn.style.width));
+    assert.ok((await stop.boundingBox()).width < original.width - 10);
+  }
+});
+
+test('the full bar holds a cleared warning even at the minimum work area', async t => {
+  const page = await fixture(t, 'dark', 1.5, 'Win32');
+  for (const dock of ['right', 'center', 'left']) {
+    await page.setViewportSize({ width: 752, height: 170 });
+    await page.evaluate(dock => applyLayout({ h: dock, dock, barSide: 24, workLeft: 422, workRight: 752 }), dock);
+    await show(page, 'recording', { elapsedMs: 3600000, storageLeftMs: 120000, muted: { them: true } });
+    const stop = page.locator('#stop');
+    const original = await stop.boundingBox();
+    await page.mouse.move(...await center(page, '#left'));
+    await page.evaluate(() => emit({ type: 'state', state: { storageLeftMs: null } }));
+    assert.deepEqual(await stop.boundingBox(), original);
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.deepEqual(await barActions(page), [{ type: 'stop' }]);
+    await page.mouse.move(0, 0);
+    assert.ok((await stop.boundingBox()).width < original.width);
+  }
+});

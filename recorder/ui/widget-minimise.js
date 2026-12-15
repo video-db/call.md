@@ -217,6 +217,7 @@ function finishReveal() {
   delete bar.dataset.changing;
   changing = false;
   if (!compactActive() && frozenWidths) releaseLayout();
+  if (stopBtn.style.width && !pointerOnBar() && !press && inRecording(state)) holdStopPosition(false);
   render();
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
@@ -256,8 +257,7 @@ function peekRect() {
 function trackPeek(e) {
   const over = e.type !== 'mouseleave' && window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY);
   if (!changing && !press) {
-    if (compactActive()) holdStopPosition(over);
-    else if (sizeMode === 'full' && !over) holdStopPosition(false);
+    if (!over || compactActive() || releasingStop) holdStopPosition(over);
   }
   if (sizeMode === 'full') return;
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
@@ -279,6 +279,7 @@ document.addEventListener('pointerdown', () => {
 }, true);
 for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, () => {
   pressing = false;
+  if (!changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
   holdPeek();
 });
 bar.addEventListener('click', e => {

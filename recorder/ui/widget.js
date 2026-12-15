@@ -133,16 +133,28 @@ function resetStopGrowth() {
   barFrame.style.removeProperty('--stop-growth');
 }
 
-function updateStopText(text, badge, anchorLeft) {
+function adjustStopGrowth(delta) {
+  if (!delta || barFrame.dataset.h !== 'center') return;
+  stopGrowth += delta;
+  barFrame.style.setProperty('--stop-growth', stopGrowth + 'px');
+}
+
+function updateStopText(text, badge, live) {
   // Tabular seconds tick in place. Only a different digit count or badge changes the layout.
   const resizing = timeEl.textContent.length !== text.length || leftEl.textContent !== badge;
-  const before = resizing && anchorLeft ? stopBtn.getBoundingClientRect().width : 0;
+  const before = resizing && live ? stopBtn.getBoundingClientRect() : null;
+  // The words, tooltip and accessible name change immediately. Blank space
+  // after the digits still belongs to Stop until the pointer leaves.
+  const hold = before && (changing || pointerOnBar() || press?.el === stopBtn);
   if (timeEl.textContent !== text) timeEl.textContent = text;
   if (leftEl.textContent !== badge) leftEl.textContent = badge;
   leftEl.hidden = !badge;
   if (!before) return;
-  stopGrowth += stopBtn.getBoundingClientRect().width - before;
-  barFrame.style.setProperty('--stop-growth', stopGrowth + 'px');
+  const after = stopBtn.getBoundingClientRect().width;
+  if (hold && after < before.width) {
+    heldStop = before;
+    stopBtn.style.width = before.width + 'px';
+  } else adjustStopGrowth(after - before.width);
 }
 
 function renderStop(v, now) {
@@ -166,7 +178,7 @@ function renderStop(v, now) {
   const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
   const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
   const badge = minutes ? minutes + ' min' : '';
-  updateStopText(text, badge, isLive && wasLive && barFrame.dataset.h === 'center');
+  updateStopText(text, badge, isLive && wasLive);
   const key = (state.keys || {}).stop;
   const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';

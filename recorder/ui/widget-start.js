@@ -60,7 +60,8 @@ function watchShape() {
   function report() {
     cancelAnimationFrame(frame);
     frame = 0;
-    if (changing || settleBar) schedule();
+    if (releasingStop) fitBar();
+    if (changing || settleBar || releasingStop) schedule();
     const parts = [];
     for (const el of elements) {
       if (el.hidden) continue;

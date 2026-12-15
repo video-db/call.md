@@ -206,8 +206,9 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
 // else is or isn't around it, so an edited, re-saved or partial block can't bring invitees onto a page.
 const ATTENDEES_LINE = (line) => /^attendees\s*:/i.test(line.replace(/[*_]/g, '').trim());
 function summaryText(text) {
-  if (!text || SUMMARY.hasSummaryPlaceholder(text)) return null;
+  if (!text) return null;
   let body = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (SUMMARY.hasSummaryPlaceholder(body)) return null; // checked once normalised: a placeholder saved with CRLF is one too
   const at = body.search(/^## /m);
   if (at >= 0) {
     body = body.slice(at);

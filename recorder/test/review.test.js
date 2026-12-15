@@ -1067,3 +1067,14 @@ test('the waiting page refreshes with only the escaped header and one status, ev
   assert.match(failed, /The recording could not be prepared/);
   assert.doesNotMatch(failed, /location.reload|<video|private transcript/);
 });
+
+test('a placeholder summary.md saved with Windows line ends or a byte-order mark is still a placeholder, never a ready summary', () => {
+  const md = require('../lib/export-md');
+  const placeholder = md.renderSummaryMarkdown({ title: 'Pricing', startedAt: T0, durationSec: 60 });
+  for (const [label, summary] of [['as written', placeholder], ['Windows line ends', placeholder.replace(/\n/g, '\r\n')], ['a byte-order mark and Windows line ends', '\uFEFF' + placeholder.replace(/\n/g, '\r\n')]]) {
+    const model = R.buildReview({ ...meeting(), summary }, { now: at(300) });
+    assert.equal(model.summary, null, label);
+    assert.notEqual(model.summaryStatus, 'ready', label);
+    assert.doesNotMatch(R.renderSharedHtml(model), /Not written yet/, `${label}: the page never shows the placeholder`);
+  }
+});

@@ -59,12 +59,15 @@ function compactState(before) {
       resumeSmall = true;
       render();
     }, RESTORE_MS);
-  } else if (before.minimised && !state.minimised && sizeMode !== 'full') {
-    // Minimise the bar while recording, switched off in Settings during this recording: the full bar now.
+  } else if (before.minimised && !state.minimised) {
+    // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
+    // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-fade.
     clearTimeout(restoreTimer);
     resumeSmall = false;
-    peek.reset('full');
-    changeSize('full');
+    if (sizeMode !== 'full' || changing) {
+      peek.reset('full');
+      changeSize('full');
+    }
   } else if (!before.minimised && state.minimised && inRecording(before) && sizeMode === 'full') {
     // Minimise the bar while recording, switched on in Settings during this recording: the pill now, as a recording
     // that started with it on becomes the pill (renderCompact waits while a list, card or picker needs the bar).
@@ -88,7 +91,7 @@ function renderCompact(now) {
     resumeSmall = state.minimised;
     peek.reset('full');
     changeSize('full');
-  } else if (resumeSmall && !needsBar && canMinimise() && !changing) {
+  } else if (resumeSmall && state.minimised && !needsBar && canMinimise() && !changing) {
     resumeSmall = false;
     peek.reset('small');
     changeSize('small');

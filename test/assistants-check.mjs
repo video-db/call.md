@@ -1113,3 +1113,44 @@ test('Minimise the bar while recording, switched on during a recording, shrinks 
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
   await size('full');
 });
+
+// Held full: a call-end countdown, the ⋮ list or the window picker keeps the bar full while they show. Minimise turned
+// on and then off in that time must leave no shrink pending: once they go, the bar stays full.
+for (const hold of ['countdown', 'list', 'picker']) {
+  test(`Minimise on then off while the bar is held full (${hold}): it stays full once the hold ends`, async (t) => {
+    const p = await page(t, 'widget', {});
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (extra) => p.evaluate(({ base, extra }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, ...extra } }), { base, extra });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec({ minimised: false });
+    await p.waitForTimeout(2300);
+    const held = hold === 'countdown' ? { endingLeftMs: 9000 } : {};
+    if (hold === 'countdown') await rec({ minimised: false, ...held });
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'window', mode: 'live', windows: [], text: 'Choose a window to record' } }));
+    await rec({ minimised: true, ...held });
+    await p.waitForTimeout(300);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'held full while on');
+    await rec({ minimised: false, ...held });
+    // The hold ends.
+    if (hold === 'countdown') await rec({ minimised: false, endingLeftMs: null });
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: null }));
+    await p.waitForTimeout(1500);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'no shrink once the hold ends, with Minimise off');
+  });
+}
+
+test('Minimise switched off during the shrink fade ends on the full bar', async (t) => {
+  const p = await page(t, 'widget', {});
+  const base = { visible: true, signedIn: true, options: {} };
+  const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+  await rec(false);
+  await p.waitForTimeout(2300);
+  await rec(true);
+  await p.waitForTimeout(40); // mid-fade, before the bar is small
+  await rec(false);
+  await p.waitForTimeout(1500);
+  assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
+});

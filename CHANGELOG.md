@@ -8,6 +8,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
 - **A roomier Call.md window.** It opens at 1344 × 880, or smaller on smaller screens, leaving a margin around it where space allows.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen. On Linux under Wayland, the desktop chooses where it opens.
+- **The stop countdown ticks.** When the bar says a recording stops in a set time, that time now counts down every second instead of standing still.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when. Reminder cards receive no invitee names.
 - **Summaries name the meeting.** For a call recorded from a calendar meeting, the summary gets the meeting's title, never who was invited.
 - **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.

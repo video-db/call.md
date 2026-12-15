@@ -1254,3 +1254,39 @@ for (const kind of ['limit', 'window-gone']) {
     assert.equal(hits(left, ...arrow), false);
   });
 }
+
+test('the visible stop warning counts down in place and leaves the next message alone', async (t) => {
+  const p = await page(t, 'widget', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload(); // register the page's intervals on the test clock
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { status: 'recording', running: true, visible: true } }));
+  const countdown = p.locator('#msg-text .countdown');
+  for (const kind of ['limit', 'end']) {
+    await p.evaluate((kind) => {
+      const limit = kind === 'limit';
+      window.qa.emit({ type: 'pill', pill: {
+        kind, text: limit ? 'This recording stops at the 1-hour limit.' : 'Meeting over?',
+        stopsAt: Date.now() + 61000, actions: [{ id: limit ? 'extend' : 'keep', label: limit ? 'Keep going' : 'Keep recording' }],
+      } });
+      window.qa.button = document.querySelector('#msg-actions button');
+    }, kind);
+    assert.equal(await countdown.textContent(), ' Stops in 1:01.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 1:00.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:59.');
+    await p.clock.fastForward(61000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:00.');
+    assert.ok(await p.evaluate(() => window.qa.button?.isConnected), 'the action was not rebuilt');
+  }
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'flash', flash: { kind: 'pin', text: 'Pinned a moment' } });
+    window.qa.emit({ type: 'pill', pill: null });
+  });
+  await p.clock.runFor(1250);
+  assert.equal(await p.locator('#msg-text').textContent(), 'Pinned a moment');
+  await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'end', text: 'Meeting over?' } }));
+  await p.clock.runFor(1250);
+  assert.equal(await countdown.count(), 0, 'no automatic stop without a deadline');
+});

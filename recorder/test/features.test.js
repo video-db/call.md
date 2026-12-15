@@ -483,8 +483,8 @@ test('appState does not read or receive the Settings calendar preview, and gets 
     assistantRoutes: () => [], connectedWords: () => null, connectCard: null, agentRows: () => [],
     answerHereState: () => null, assistantsState: () => null, process, windowTip: null,
     meetingsJobRun: null, meetingsRunTrigger: null, meetingsSync: require('../lib/meetings-sync'), meetingsInputs: () => ({}),
-    meetingsSyncState: () => ({}), meetingsResetTime: null, selfNames: () => [], inviteeNames: require('../lib/invitees').inviteeNames,
-    upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['Alex', 'sam@example.com'] }],
+    meetingsSyncState: () => ({}), meetingsResetTime: null, selfNames: () => [], invitees: require('../lib/invitees').invitees,
+    upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One', 'b@example.org', 'Self'] }],
   });
   vm.runInContext(main.match(/function featuresState\([\s\S]*?\n\}/)[0], context);
   vm.runInContext(main.match(/async function appState\([\s\S]*?\n\}/)[0], context);
@@ -492,8 +492,10 @@ test('appState does not read or receive the Settings calendar preview, and gets 
   assert.equal('preview' in app.features.meetings.run, false);
   assert.equal(reads, 0, 'the Settings preview is never read for the app state');
   // The Calls window's Coming up (2.1.0): the meetings ahead, invitees by name only.
-  assert.deepEqual(JSON.parse(JSON.stringify(app.features.meetings.upcoming)), [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['Alex'] }]);
-  assert.equal(context.featuresState(settings, { forSettings: true }).meetings.run.preview[0].title, 'Private fixture');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.features.meetings.upcoming)), [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One'], attendeeCount: 2 }]);
+  const forSettings = context.featuresState(settings, { forSettings: true }).meetings;
+  assert.equal(forSettings.run.preview[0].title, 'Private fixture');
+  assert.equal('upcoming' in forSettings, false);
   assert.equal(reads, 1);
 });
 

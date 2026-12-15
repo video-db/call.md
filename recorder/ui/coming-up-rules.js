@@ -1,8 +1,8 @@
 /* Calendar presentation and the recording window shared by Calls and main. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CallmdCalendar = factory();
-})(typeof self !== 'undefined' ? self : this, () => {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('../lib/invitees'));
+  else root.CallmdCalendar = factory(root.CallmdInvitees);
+})(typeof self !== 'undefined' ? self : this, guests => {
   'use strict';
 
   const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
@@ -20,15 +20,12 @@
     return null;
   }
 
-  function names(attendees) {
-    return Array.isArray(attendees) ? attendees.filter(a => typeof a === 'string' && a.trim() && !a.includes('@')) : [];
-  }
-  function people(attendees, full = false) {
-    const all = names(attendees);
+  function people(attendees, count) {
+    const { attendees: all, attendeeCount } = guests.invitees(attendees);
     const first = all.map(name => name.trim().split(/\s+/)[0]);
     const visible = all.slice(0, 2).map((name, i) =>
-      full || first.indexOf(first[i]) !== first.lastIndexOf(first[i]) ? name : first[i]);
-    const extra = (Array.isArray(attendees) ? attendees.length : 0) - visible.length;
+      first.indexOf(first[i]) !== first.lastIndexOf(first[i]) ? name : first[i]);
+    const extra = Math.max(attendeeCount, Number.isInteger(count) ? count : 0) - visible.length;
     return [visible.join(', '), extra ? '+' + extra : ''].filter(Boolean).join(' ');
   }
 
@@ -60,5 +57,5 @@
     return today.length ? today.slice(0, 3) : remaining.slice(0, 1);
   }
 
-  return { clock, range, tile, names, people, joinable, relative, upcoming };
+  return { clock, range, tile, people, joinable, relative, upcoming };
 });

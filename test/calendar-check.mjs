@@ -6,19 +6,20 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
+const { invitees } = require('../recorder/lib/invitees');
 const { buildReview, renderSharedHtml } = require('../recorder/lib/review');
 const now = new Date(2026, 11, 15, 12, 51).getTime();
 const at = minutes => new Date(now + minutes * 60000).toISOString();
 const meeting = { id: 'one', title: 'Design review', start: at(2), end: at(32), link: 'https://meet.google.com/abc',
-  attendees: ['A One', 'B Two', 'C Three', 'd@example.org'] };
+  ...invitees(['A One', 'B Two', 'C Three', 'd@example.org']) };
 const errors = [];
 let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); assert.deepEqual(errors, []); });
 
-async function page(t, surface, colorScheme, data) {
+async function page(t, surface, colorScheme, data, options = {}) {
   const p = await browser.newPage({ offline: true, colorScheme, reducedMotion: 'reduce', locale: 'en-US',
-    viewport: { width: 900, height: 720 }, deviceScaleFactor: 2 });
+    viewport: { width: 900, height: 720 }, deviceScaleFactor: 2, ...options });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', e => errors.push(e.message));
@@ -74,13 +75,23 @@ const calls = [
   { id: 'c1', title: 'Weekly sync', startedAt: at(-120), durationSec: 1860, app: 'Google Meet', people: ['A One', 'B Two'], state: 'ready' },
   { id: 'c2', title: 'Pricing call with Acme', startedAt: at(-240), durationSec: 1320, app: 'Zoom', people: ['C Three'], state: 'ready' },
 ];
-const later = { id: 'two', title: 'Pilot kickoff with Northwind', start: at(180), end: at(210), link: 'https://zoom.us/j/123', attendees: ['D Four', 'E Five'] };
-const tomorrow = { id: 'three', title: '1:1 with Design', start: at(1209), end: at(1239), attendees: ['F Six'] };
-const run = { state: 'ok', lastSuccess: { at: at(-21), count: 3 } };
+const later = { id: 'two', title: 'Pilot kickoff with Northwind', start: at(180), end: at(210), link: 'https://zoom.us/j/123', ...invitees(['D Four', 'E Five']) };
+const tomorrow = { id: 'three', title: '1:1 with Design', start: at(1209), end: at(1239), ...invitees(['F Six']) };
+const run = { state: 'ok', lastSuccess: { at: at(-21), count: 3, calendar_account: null }, pausedUntil: null, nextAt: null, trigger: null };
 const model = { on: true, run, upcoming: [meeting, later, tomorrow] };
 const data = { calls, account: { signedIn: true }, features: { meetings: model }, platform: 'darwin' };
 
 for (const theme of ['light', 'dark']) {
+  test('Coming up without hover, ' + theme, async t => {
+    const p = await page(t, 'app', theme, data, { hasTouch: true, viewport: { width: 680, height: 440 } });
+    await p.waitForSelector('.cu-row.joinable');
+    assert.ok(await p.evaluate(() => matchMedia('(hover: none)').matches));
+    const act = p.locator('.cu-row.joinable .cu-act');
+    assert.equal(await act.evaluate(b => getComputedStyle(b).opacity), '1');
+    assert.ok(await act.evaluate(b => b.getBoundingClientRect().right < innerWidth));
+    await shot(p, 'A-touch', theme);
+  });
+
   test('Coming up rows, actions and focus, ' + theme, async t => {
     const p = await page(t, 'app', theme, data);
     const state = (changes, extra = {}) => p.evaluate(state => {
@@ -110,6 +121,10 @@ for (const theme of ['light', 'dark']) {
     assert.equal(await first.locator('.cu-pie').evaluate(e => e.style.getPropertyValue('--deg')), '312deg');
     assert.equal(await visible(more), false);
     await save('rest');
+    await state({ upcoming: [meeting, later, { ...tomorrow, start: at(300), end: at(330) }] });
+    assert.equal(await rows.count(), 3);
+    await save('three-today');
+    await state({});
     await first.hover();
     assert.ok(await visible(more));
     assert.ok(await visible(act));
@@ -158,24 +173,35 @@ for (const theme of ['light', 'dark']) {
     await first.hover();
     await save('now-hover');
     const long = { ...meeting, title: 'Quarterly planning with Northwind, Acme and the pilot partners: roadmap, pricing and support',
-      link: 'https://teams.microsoft.com/l/meetup-join', attendees: ['D Four', 'E Five', ...meeting.attendees, 'G Seven', 'H Eight', 'I Nine'] };
+      link: 'https://teams.microsoft.com/l/meetup-join', ...invitees(['D Four', 'E Five', ...meeting.attendees, 'F Six', 'G Seven', 'H Eight', 'I Nine']) };
     await rest();
     await state({ upcoming: [long, later] });
+    assert.match(await first.locator('small').textContent(), /D, E \+7/);
     await save('long');
     await first.hover();
     await save('long-hover');
     await state({}, { namesHidden: true, recording: { active: true } });
     assert.doesNotMatch(await first.textContent(), /A, B|AO/);
     assert.equal(await act.textContent(), 'Stop and record');
+    assert.doesNotMatch(await first.locator('small').textContent(), /\+/);
     await save('names-hidden');
     await state({}, { recording: { active: true, calendar_event: { id: 'one' } } });
     assert.equal(await rows.count(), 1);
     assert.equal(await first.locator('strong').textContent(), later.title);
-    await state({ upcoming: [{ ...meeting, attendees: ['a@example.org'], link: null }] });
+    await state({ upcoming: [{ ...meeting, ...invitees(['a@example.org']), link: null }] });
     assert.doesNotMatch(await first.textContent(), /@/);
     assert.equal(await act.textContent(), 'Record');
+    assert.match(await first.locator('small').textContent(), /\+1/);
     await save('record');
-    await state({ upcoming: [{ ...meeting, title: '<b>Topic</b>', attendees: ['<i>Team</i>'] }] });
+    await act.focus();
+    await p.clock.setFixedTime(now + 32 * 60000);
+    await p.evaluate(() => qa.tick());
+    assert.ok(await act.evaluate(e => e === document.activeElement && e.getAttribute('aria-disabled') === 'true'));
+    await p.keyboard.press('Tab');
+    await p.evaluate(() => qa.tick());
+    assert.equal(await rows.count(), 0);
+    await p.clock.setFixedTime(now);
+    await state({ upcoming: [{ ...meeting, title: '<b>Topic</b>', ...invitees(['<i>Team</i>']) }] });
     assert.equal(await first.locator('b, i').count(), 0);
     assert.equal(await first.locator('strong').textContent(), '<b>Topic</b>');
     await rest();
@@ -203,6 +229,11 @@ for (const theme of ['light', 'dark']) {
     assert.equal(await p.locator('.cu .skeleton').count(), 1);
     assert.equal(await p.locator('.cu .setup').count(), 0);
     await save('loading');
+    const spin = p.locator('.cu-refresh svg');
+    assert.equal(await spin.evaluate(svg => getComputedStyle(svg).animationName), 'none');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await spin.evaluate(svg => getComputedStyle(svg).animationName), 'spin');
+    await p.emulateMedia({ reducedMotion: 'reduce' });
     await state({ run: { ...run, state: 'running' } });
     assert.ok(await p.locator('.cu-refresh.spin').isVisible());
     await save('checking');

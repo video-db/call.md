@@ -30,7 +30,7 @@
  * Meetings also has run, the last meetings run { engine, updatedAt, result: 'ok' | 'no-calendar' | 'failed', state:
  * 'running' | 'ok' | 'no-calendar' | 'failed' | 'paused', count, reason, resetTime?, calendar_account, nextAt, pausedUntil,
  * trigger, preview?, lastSuccess: { at, count, calendar_account } | null } or null, and upcoming: the meetings ahead,
- * { id, title, start, end, link, attendees } (main's upcomingMeetings, app window only).
+ * { id, title, start, end, link, attendees, attendeeCount } (main's upcomingMeetings, app window only).
  * reason with no-calendar: 'no-connector' or 'unreadable' (or null when not known). calendar_account: whose calendar was read.
  * selected: the engine chosen for the feature when it is offered, else the first ready one, else null. Nothing here
  * runs anything or reads a file: main.js gathers the inputs (lib/local-agents.js cards, the connector checks, the

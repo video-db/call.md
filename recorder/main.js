@@ -106,7 +106,7 @@ const summaryEngines = require('./lib/summary-engines');
 const features = require('./lib/features');
 const meetingsSync = require('./lib/meetings-sync');
 const SP = require('./lib/speakers');
-const { inviteeNames } = require('./lib/invitees');
+const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
@@ -3497,7 +3497,11 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
   });
   // The meetings ahead, for the Calls window's Coming up: through upcomingMeetings (another engine's or a paused
   // calendar never shows), the app window's state only, never the floating controls or a card. Titles and names are data.
-  built.meetings.upcoming = upcomingMeetings(s).map(({ id, title, start, end, link, attendees }) => ({ id, title, start, end, link: link || null, attendees: inviteeNames(attendees, selfNames(s)) }));
+  if (!forSettings) {
+    const self = selfNames(s);
+    built.meetings.upcoming = upcomingMeetings(s).map(({ id, title, start, end, link, attendees }) =>
+      ({ id, title, start, end, link: link || null, ...invitees(attendees, self) }));
+  }
   return built;
 }
 
@@ -3651,6 +3655,7 @@ async function appState() {
   return {
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
+    namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
     reminders: signed.signedIn ? { enabled: getSettings().reminders?.enabled !== false, paused: dndActive(), skipped: loadReminders().skipped } : null,
     recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
@@ -3682,6 +3687,10 @@ async function appAction(msg) {
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
+    case 'meetings-refresh': {
+      const { refresh } = refreshMeetings();
+      return { refresh };
+    }
     case 'meeting-join':
     case 'meeting-skip': return meetingAction(msg);
     case 'record': recordAction('app'); break;
@@ -4197,6 +4206,27 @@ function saveFromSettings(patch) {
 }
 
 ipcMain.handle('settings:invoke', (event, msg) => settingsInvoke(event, msg));
+function refreshMeetings() {
+  // Check now (↻): its own one-minute debounce, outside the budget and the cooldown; queued during a recording.
+  const s = getSettings();
+  const job = s.meetings_job || {};
+  const agent = meetingsAgent(s);
+  if (!meetingsJob.allowed(agent)) return {};
+  if (!meetingsConsented(agent)) return { needsConsent: { agent, text: meetingsJob.consentText(agent) } };
+  if (!job.on || meetingsSetup || (job.configured ? job.needsSetup : !meetingsReady(agent))) return {};
+  const i = meetingsInputs(s);
+  const refresh = meetingsSync.manual(i);
+  if (refresh === 'queued-recording') {
+    meetingsQueuedManual = true;
+    armMeetingsTimer();
+  } else if (refresh === 'started') {
+    // The person asked: what blocked automatic checks (a reason that may have changed) is tried again.
+    setSettings({ meetings_sync: { ...meetingsSync.unblock(i.sync), lastManual: Date.now() } });
+    startMeetingsRun(agent, 'manual');
+  }
+  return { refresh };
+}
+
 async function settingsInvoke(event, msg) {
   if (!settingsSender(event) || !msg) return { ok: false };
   if (msg.type === 'load') return settingsData();
@@ -4261,23 +4291,8 @@ async function settingsInvoke(event, msg) {
     return settingsData();
   }
   if (msg.type === 'meetings-refresh' || msg.type === 'meetings-job-now') {
-    // Check now (↻): its own one-minute debounce, outside the budget and the cooldown; queued during a recording.
-    const s = getSettings();
-    const job = s.meetings_job || {};
-    const agent = meetingsAgent(s);
-    if (!meetingsJob.allowed(agent)) return settingsData();
-    if (!meetingsConsented(agent)) return { ...settingsData(), needsConsent: { agent, text: meetingsJob.consentText(agent) } };
-    if (!job.on || meetingsSetup || (job.configured ? job.needsSetup : !meetingsReady(agent))) return settingsData();
-    const i = meetingsInputs(s);
-    const refresh = meetingsSync.manual(i);
-    if (refresh === 'queued-recording') {
-      meetingsQueuedManual = true;
-      armMeetingsTimer();
-    } else if (refresh === 'started') {
-      // The person asked: what blocked automatic checks (a reason that may have changed) is tried again.
-      setSettings({ meetings_sync: { ...meetingsSync.unblock(i.sync), lastManual: Date.now() } });
-      startMeetingsRun(agent, 'manual');
-    }
+    const { refresh, needsConsent } = refreshMeetings();
+    if (needsConsent) return { ...settingsData(), needsConsent };
     return { ...settingsData(), refresh };
   }
   if (msg.type === 'local-agent' || msg.type === 'answer-here-agent') {

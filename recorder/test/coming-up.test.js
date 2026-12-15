@@ -82,3 +82,26 @@ test('meeting actions resolve links in main and share the reminder recording pat
   assert.equal(context.meetingAction({ ...join, id: 'missing' }).ok, false);
   assert.deepEqual(calls, []);
 });
+
+test('Calls can refresh via the app channel and receives only the sync outcome', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const started = [];
+  const context = vm.createContext({
+    meetingsSync: require('../lib/meetings-sync'), meetingsSetup: null,
+    meetingsJob: { allowed: () => true }, meetingsAgent: () => 'codex', meetingsConsented: () => true,
+    getSettings: () => ({ meetings_job: { on: true, configured: true } }),
+    armMeetingsTimer() {}, setSettings() {}, startMeetingsRun: (...args) => started.push(args),
+  });
+  vm.runInContext(main.match(/function refreshMeetings\([\s\S]*?\n\}/)[0], context);
+  vm.runInContext(main.match(/async function appAction\([\s\S]*?\n\}/)[0], context);
+  for (const [input, refresh] of [
+    [{ recording: true }, 'queued-recording'], [{ running: true }, 'cooldown'],
+    [{ sync: { pausedUntil: Date.now() + 60000 } }, 'paused'], [{ sync: {} }, 'started'],
+  ]) {
+    context.meetingsInputs = () => input;
+    const reply = await context.appAction({ type: 'meetings-refresh' });
+    assert.deepEqual({ ...reply }, { refresh });
+  }
+  assert.equal(context.meetingsQueuedManual, true);
+  assert.deepEqual(started, [['codex', 'manual']]);
+});

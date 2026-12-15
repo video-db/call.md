@@ -350,7 +350,9 @@
     pie.setAttribute('aria-hidden', 'true');
     when.append(pie, relative);
     const grow = el('span', 'cu-grow'), wrap = el('span');
-    const act = button('', 'cu-act', () => join(true));
+    const act = button('', 'cu-act', () => {
+      if (act.getAttribute('aria-disabled') !== 'true') join(true);
+    });
     wrap.append(act);
     grow.append(wrap);
     end.append(more, when, grow);
@@ -362,13 +364,14 @@
       const { recording, reminders } = S.state;
       const hidden = S.state.namesHidden ?? recording?.active;
       const guests = hidden ? [] : attendees;
-      const stamp = JSON.stringify([event.title, link, start, event.end, guests]);
+      const count = hidden ? 0 : event.attendeeCount;
+      const stamp = JSON.stringify([event.title, link, start, event.end, guests, count]);
       if (stamp !== details) {
         details = stamp;
-        row.firstChild.replaceWith(meetingLead(calendar.names(guests)));
+        row.firstChild.replaceWith(meetingLead(root.CallmdInvitees.inviteeNames(guests)));
         name.textContent = event.title;
         const app = calendar.tile(link);
-        const line = [calendar.range(start, event.end), calendar.people(guests)].filter(Boolean).join(' · ');
+        const line = [calendar.range(start, event.end), calendar.people(guests, count)].filter(Boolean).join(' · ');
         sub.replaceChildren(...(app ? [glyph(app, true)] : []), el('span', 'cu-details', line));
         more.setAttribute('aria-label', `More for ${event.title}`);
       }
@@ -381,7 +384,9 @@
       const label = recording?.active ? 'Stop and record' : link ? 'Join and record' : 'Record';
       if (act.textContent !== label) act.textContent = label;
       act.setAttribute('aria-label', `${label}: ${event.title}`);
-      act.disabled = !joinable;
+      // Disabling the focused button would send focus back to the document.
+      if (doc.activeElement !== act || joinable) act.disabled = !joinable;
+      act.setAttribute('aria-disabled', String(!joinable));
       row.classList.toggle('joinable', joinable);
       row.classList.toggle('live', start <= now);
       row.classList.toggle('next', next);
@@ -427,10 +432,14 @@
     const events = placeholder ? [] : calendar.upcoming(model.upcoming, now, recording?.calendar_event?.id);
     if (placeholder) meetings.removeAttribute('role');
     else meetings.setAttribute('role', 'list');
-    for (const [id, { row }] of meetingRows) {
+    for (const [id, { row, update }] of meetingRows) {
       if (events.some(event => event.id === id)) continue;
       // Let a keyboard user finish interacting even if this meeting ends on the tick.
-      if (!placeholder && row.matches(':focus-within, :has(.cu-more.open)') && list(model.upcoming).some(e => e.id === id && time(e.end) <= now)) continue;
+      const expired = list(model.upcoming).find(e => e.id === id && time(e.end) <= now);
+      if (!placeholder && expired && row.matches(':focus-within, :has(.cu-more.open)')) {
+        update({ ...expired, start: time(expired.start), end: time(expired.end) }, false, now, tick);
+        continue;
+      }
       if (row.querySelector('.cu-more.open')) closeRowMenu();
       row.remove();
       meetingRows.delete(id);

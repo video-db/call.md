@@ -31,7 +31,7 @@ function harness({ select, platform, capturing } = {}) {
   const calls = [];
   const executions = [];
   const selections = [];
-  const embed = 'https://console.videodb.io/embed?v=allowed-video';
+  const embed = 'https://player.videodb.io/embed?v=allowed-video';
   class Window extends EventEmitter {
     constructor(options) {
       super(); this.options = options; this.visible = false; this.destroyed = false; this.minimized = false; this.sent = [];
@@ -86,7 +86,28 @@ function harness({ select, platform, capturing } = {}) {
     invoke: (msg, sender = event()) => invokes.get('app:invoke')(sender, msg),
     send: (msg, sender = event()) => listeners.get('app')(sender, msg),
     event,
-    addFrame(url = embed) { const frame = { url, executeJavaScript: async source => { executions.push(source); return true; } }; current().webContents.mainFrame.frames.push(frame); return frame; },
+    addFrame(url = embed) {
+      const events = new EventEmitter(), reports = [];
+      class HTMLMediaElement {
+        paused = true;
+        readyState = 0;
+        currentTime = 0;
+        async play() { this.paused = false; events.emit('play', { target: this }); }
+        pause() { this.paused = true; events.emit('pause', { target: this }); }
+      }
+      const frame = {
+        url, events, reports, media: new HTMLMediaElement(),
+        async executeJavaScript(source) {
+          executions.push(url);
+          return vm.runInNewContext(source, {
+            HTMLMediaElement, parent: { postMessage: message => reports.push({ ...message }) },
+            document: { querySelector: () => frame.media, addEventListener: (name, fn) => events.on(name, fn) },
+          });
+        },
+      };
+      current().webContents.mainFrame.frames.push(frame);
+      return frame;
+    },
   };
 }
 
@@ -121,10 +142,10 @@ test('seeking is scoped to the selected call, valid recording time, and the exac
   for (const at of [-1, 60, Infinity, NaN, '3;globalThis.compromised=true']) assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at })).ok, false);
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3 })).ok, false);
   assert.deepEqual(h.executions, []);
-  h.addFrame();
+  const frame = h.addFrame();
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3.5 })).ok, true);
-  assert.equal(h.executions.length, 1);
-  assert.match(h.executions[0], /v\.currentTime = 3\.5;/);
+  assert.equal(frame.media.currentTime, 3.5);
+  assert.equal(frame.media.paused, false);
 });
 
 test('a missing call does not become the selected player target', async () => {
@@ -317,4 +338,34 @@ test('the Dock or taskbar brings the window back as it was left, restored and in
   assert.equal(w.minimized, false); assert.equal(w.visible, true); assert.equal(w.focused, true);
   w.close(); h.controller.reveal();
   assert.equal(h.created.length, 2, 'a closed window opens fresh');
+});
+
+test('compact playback controls are limited to the selected recording and its own frame', async () => {
+  const h = harness(); h.controller.open('call-a');
+  h.addFrame('https://example.com/embed?v=allowed-video');
+  for (const type of ['toggle-playback', 'watch-playback']) {
+    assert.equal((await h.invoke({ type, id: 'call-a' })).ok, false);
+  }
+  const frame = h.addFrame(), { media, reports } = frame;
+  const run = async type => (await h.invoke({ type, id: 'call-a' })).ok;
+  for (const type of ['toggle-playback', 'watch-playback']) {
+    assert.equal((await h.invoke({ type, id: 'call-b' })).ok, false);
+  }
+  frame.media = null;
+  assert.equal(await run('watch-playback'), false);
+  frame.media = media;
+  assert.equal(await run('watch-playback'), true);
+  assert.deepEqual(reports, [{ type: 'playback', paused: true, position: 0, error: false }]);
+  assert.equal(await run('toggle-playback'), true, 'play can start before metadata arrives');
+  assert.equal(reports.at(-1).paused, false);
+  media.currentTime = 8;
+  frame.events.emit('timeupdate', { target: media });
+  assert.equal(reports.at(-1).position, 8);
+  assert.equal(await run('toggle-playback'), true);
+  assert.equal(reports.at(-1).paused, true);
+  media.play = async () => { throw new Error('Unavailable'); };
+  assert.equal(await run('toggle-playback'), false);
+  media.error = {};
+  frame.events.emit('error', { target: media });
+  assert.equal(reports.at(-1).error, true);
 });

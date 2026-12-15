@@ -169,17 +169,39 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         }
         return model;
       }
-      if (msg.type === 'seek') {
+      if (['seek', 'toggle-playback', 'watch-playback'].includes(msg.type)) {
         if (msg.id !== selected) return { ok: false, message: 'Open this call first.' };
         const model = detail(msg.id);
         const at = require('./lib/app-data').seekTime(msg.at, model.durationSec);
-        if (at === null || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
+        if ((msg.type === 'seek' && at === null) || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
         if (!frame) return { ok: false, message: 'The player is still loading. Try the time again.' };
         // VideoDB's embedded player has no public seek-message API. Only its validated frame receives
         // this fixed media operation; no meeting text or renderer script is evaluated in that frame.
-        const ok = await frame.executeJavaScript(`(() => { const v = document.querySelector('video'); if (!v || v.readyState < 1) return false; v.currentTime = ${at}; v.play().catch(() => {}); return true; })()`);
-        return { ok, ...(!ok ? { message: 'The player is still loading. Try the time again.' } : {}) };
+        if (msg.type === 'watch-playback') {
+          // Listen on the document because the player can replace its media element after load.
+          const attached = await frame.executeJavaScript(`(() => {
+            const media = document.querySelector('video, audio');
+            if (!media || media.error) return false;
+            const report = ({ target }) => {
+              if (target instanceof HTMLMediaElement) parent.postMessage({
+                type: 'playback', paused: target.paused, position: target.currentTime, error: Boolean(target.error)
+              }, '*');
+            };
+            for (const event of ['play', 'pause', 'ended', 'timeupdate', 'error']) document.addEventListener(event, report, true);
+            report({ target: media });
+            return true;
+          })()`);
+          return { ok: Boolean(attached) };
+        }
+        const command = msg.type === 'seek' ? `v.currentTime = ${at};` : 'if (!v.paused) { v.pause(); return true; }';
+        const ok = await frame.executeJavaScript(`(() => {
+          const v = document.querySelector('video, audio');
+          if (!v || v.error) return false;
+          ${command}
+          return v.play().then(() => true, error => error.name === 'AbortError');
+        })()`, true);
+        return { ok: Boolean(ok), ...(!ok ? { message: 'Recording unavailable' } : {}) };
       }
       return await action(msg);
     } catch (error) { log('warn', 'app window action failed', { type: msg.type, error: String(error) }); return { ok: false, message: 'Could not open this call. Try again.' }; }

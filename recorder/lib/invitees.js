@@ -5,8 +5,9 @@
 })(typeof self !== 'undefined' ? self : this, () => {
   'use strict';
 
-  // Count address-only guests and names past the six-name limit without passing them to a window.
-  function invitees(list, self = []) {
+  // Count address-only guests and names past the limit (six, for a window) without passing them on. A recording keeps
+  // every name (limit: Infinity); only what a window shows is capped.
+  function invitees(list, self = [], { limit = 6 } = {}) {
     const mine = new Set((self || []).map(v => String(v).trim().toLowerCase()).filter(Boolean));
     const seen = new Set();
     const attendees = [];
@@ -14,13 +15,13 @@
       const name = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
       if (!name || mine.has(name.toLowerCase()) || /^(me|self|you)$/i.test(name) || seen.has(name)) continue;
       seen.add(name);
-      if (!name.includes('@') && attendees.length < 6) attendees.push(name.slice(0, 80));
+      if (!name.includes('@') && attendees.length < limit) attendees.push(name.slice(0, 80));
     }
     return { attendees, attendeeCount: seen.size };
   }
 
-  function inviteeNames(list, self) {
-    return invitees(list, self).attendees;
+  function inviteeNames(list, self, options) {
+    return invitees(list, self, options).attendees;
   }
 
   return { inviteeNames, invitees };

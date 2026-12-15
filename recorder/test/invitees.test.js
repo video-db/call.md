@@ -12,6 +12,17 @@ test('names only: address-only entries, the person themselves and blanks are lef
   assert.deepEqual(inviteeNames(list, ['me@example.com', 'Jordan Lee']), ['Alex Kim', 'Priya']);
   assert.deepEqual(inviteeNames(list.concat(['A', 'B', 'C', 'D', 'E', 'F'])).length, 6, 'at most six');
   assert.deepEqual(inviteeNames(null), []);
+  const many = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8'];
+  assert.equal(inviteeNames(many, [], { limit: Infinity }).length, 8, 'a recording keeps every name; only windows cap at six');
+  const rec = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'recorder.js'), 'utf8');
+  assert.match(rec, /attendees: event \? inviteeNames\(event\.attendees, .*?\{ limit: Infinity \}\)/);
+});
+
+test("a recording started from Coming up is counted as its own source", () => {
+  const A = require('../lib/analytics');
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'analytics.js'), 'utf8');
+  assert.match(src, /const START_SOURCES = \[[^\]]*'coming_up'/);
+  assert.ok(A);
 });
 
 test('the reminder card names invitees only while its window is hidden from screen shares', () => {

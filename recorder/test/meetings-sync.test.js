@@ -116,8 +116,26 @@ test('backoff by patch 6 category: limit, rate limit, offline and timeout, unrea
   assert.equal(Y.nextRun({ ...s, sync: off }, now).blockedBy, 'backoff');
   assert.equal(Y.nextRun({ ...s, sync: { blocked: 'signed out' } }, now).blockedBy, 'blocked');
   assert.equal(Y.nextRun({ ...s, sync: limit }, now).nextAt, new Date(now + 3 * HOUR).toISOString());
-  const u = Y.unblock({ blocked: 'signed out', runs: [1], lastManual: 2, pausedUntil: now + HOUR });
-  assert.deepEqual([u.blocked, u.pausedUntil, u.runs, u.lastManual], [null, 0, [1], 2]);
+  const u = Y.unblock({ blocked: 'signed out', runs: [1], lastManual: 2, backoffUntil: now + HOUR, backoffMs: HOUR }, now);
+  assert.deepEqual([u.blocked, u.backoffUntil, u.runs, u.lastManual], [null, 0, [1], 2]);
+});
+
+test("a usage limit is the provider's: off and on, a sign-in or a setup keep it, and it holds only its own agent", () => {
+  const now = TUE;
+  const paused = Y.afterRun({}, { ok: false, reason: 'limit', resetAt: now + 3 * HOUR, via: 'claude' }, now);
+  assert.equal(paused.pausedVia, 'claude');
+  const kept = Y.unblock(paused, now);
+  assert.deepEqual([kept.pausedUntil, kept.pausedVia, kept.reason], [now + 3 * HOUR, 'claude', 'limit'], 'unblock keeps an active limit');
+  const expired = Y.unblock(paused, now + 4 * HOUR);
+  assert.deepEqual([expired.pausedUntil, expired.pausedVia], [0, null], 'a limit past its reset goes');
+  assert.equal(Y.reserve(kept, 'manual', now + MIN, { agent: 'claude' }).why, 'paused');
+  assert.equal(Y.reserve(kept, 'manual', now + MIN, { agent: 'codex' }).ok, true, "Claude's limit doesn't hold Codex");
+  const s = base({ since: now - 2 * HOUR, lastTry: now - HOUR, sync: kept });
+  assert.equal(Y.nextRun({ ...s, agent: 'claude' }, now).blockedBy, 'paused');
+  assert.equal(Y.nextRun({ ...s, agent: 'codex' }, now).blockedBy, null);
+  assert.equal(Y.manual({ ...s, agent: 'codex' }, now), 'started');
+  assert.equal(Y.manual({ ...s, agent: 'claude' }, now), 'paused');
+  assert.equal(Y.reserve({ pausedUntil: now + HOUR }, 'auto', now, { agent: 'codex' }).why, 'paused', 'a pause saved before, with no agent, holds every one');
 });
 
 test('Check now: started, queued during a recording, paused, or a one-minute debounce', () => {
@@ -139,13 +157,30 @@ test('a usage limit reset clock becomes its next moment', () => {
   assert.equal(Y.resetAt('3:30pm (Not/AZone)', now), null);
 });
 
+test('reset clocks across a clock change: never early, and a skipped time rolls forward', () => {
+  // New York falls back on 1 Nov 2026: 1:30am comes twice (05:30Z, then 06:30Z). The later one, never 55 minutes early.
+  assert.equal(Y.resetAt('1:30am (America/New_York)', Date.UTC(2026, 10, 1, 4, 0)), Date.UTC(2026, 10, 1, 6, 30));
+  // A day crossing it: 9am the next morning is EST, from a moment in EDT.
+  assert.equal(Y.resetAt('9am (America/New_York)', Date.UTC(2026, 9, 31, 14, 0)), Date.UTC(2026, 10, 1, 14, 0));
+  // Springs forward on 14 Mar 2027: 2:30am never happens; it rolls forward to 3:30am EDT, not back to 1:30am.
+  assert.equal(Y.resetAt('2:30am (America/New_York)', Date.UTC(2027, 2, 14, 5, 0)), Date.UTC(2027, 2, 14, 7, 30));
+  assert.equal(Y.resetAt('9am (America/New_York)', Date.UTC(2027, 2, 14, 1, 0)), Date.UTC(2027, 2, 14, 13, 0));
+  // The pause runs to the reset instant itself, a 25-hour day included.
+  const now = Date.UTC(2026, 9, 31, 13, 30);
+  const at = Y.resetAt('9am (America/New_York)', now);
+  assert.ok(at - now > 24 * HOUR);
+  assert.equal(Y.afterRun({}, { ok: false, reason: 'limit', resetAt: at }, now).pausedUntil, at);
+});
 
-test('persisted through real settings: a hold clears after recovery, and nothing deep-merges an old hold back', () => {
+
+test('persisted through real settings: a hold clears after recovery, and nothing deep-merges an old hold back', (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
   const S = require('../lib/settings');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-sync-')), 'settings.json');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-sync-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
   const write = (sync) => assert.equal(S.saveSettingsFile(file, { meetings_sync: Y.full(sync) }).ok, true);
   const read = () => (fs.existsSync(file) ? Y.full(JSON.parse(fs.readFileSync(file, 'utf8')).meetings_sync) : Y.full({}));
   const now = TUE;
@@ -161,7 +196,7 @@ test('persisted through real settings: a hold clears after recovery, and nothing
   assert.deepEqual([read().pausedUntil, read().backoffMs, read().reason], [0, 0, null], 'the pause and its backoff are gone');
 });
 
-test('every paid read is reserved: the automatic budget, a manual cap of one a minute and ten an hour, and the pause', () => {
+test('every paid read is reserved: the automatic budget, a manual cap of one a minute, ten an hour and twenty a day, and the pause', () => {
   let sync = {};
   const take = (kind, t, opts) => {
     const r = Y.reserve(sync, kind, t, opts);
@@ -173,6 +208,15 @@ test('every paid read is reserved: the automatic budget, a manual cap of one a m
   let n = 1;
   for (let i = 1; i < 20; i++) if (take('manual', TUE + i * 61_000) === 'ok') n++;
   assert.equal(n, 10, 'ten an hour, however often asked');
+  // And twenty a day: 44 paid reads a day at most, with the 24 automatic.
+  assert.equal(Y.SYNC.MANUAL_PER_DAY, 20);
+  sync = {};
+  let day = 0;
+  for (let i = 0; i < 40; i++) if (take('manual', TUE + i * 30 * MIN) === 'ok') day++;
+  assert.equal(day, 20, 'twenty a day, however spread');
+  assert.equal(take('manual', TUE + 24 * HOUR + MIN), 'ok', 'a day later, again');
+  const mono = { auto: [], manual: Array.from({ length: 20 }, (_, i) => i * 1000) };
+  assert.equal(Y.reserve({}, 'manual', TUE + 48 * HOUR, { mono, monoNow: 3 * HOUR }).why, 'budget', "a clock moved ahead can't age out today's checks");
   sync = {};
   assert.equal(take('auto', TUE), 'ok');
   assert.equal(take('auto', TUE + 10 * MIN), 'cooldown');

@@ -251,7 +251,7 @@ test('a saved Claude choice and consent cannot start a manual refresh when Claud
   });
   vm.runInContext(main.match(/ipcMain\.handle\('settings:invoke'[\s\S]*?\nasync function featureMessage[\s\S]*?\n\}\n/)[0], context);
   assert.equal((await context.settings({}, { type: 'meetings-job-now' })).on, true);
-  vm.runInContext(main.match(/function runMeetingsJob\(assistant, setup = null\) \{[\s\S]*?\n\}/)[0], context);
+  vm.runInContext(main.match(/function runMeetingsJob\(assistant, setup = null, trigger = null\) \{[\s\S]*?\n\}/)[0], context);
   assert.equal(await context.runMeetingsJob('claude'), false);
   assert.equal(J.allowed('codex'), true);
   assert.equal(J.allowed('other'), false);
@@ -346,8 +346,10 @@ test('setup passes only a safe reset clock to the failure sheet. Timeout and can
   const ui = source('ui/settings-ask.js');
   const log = [];
   let close, timeout, killed = 0;
+  const notes = [];
   const ctx = vm.createContext({
     reserveMeetingsRead: () => ({ ok: true }), AUTO_TRIGGERS: new Set(), meetingsRunTrigger: null, armMeetingsTimer() {},
+    noteMeetingsOutcome: (st, trigger) => notes.push([st.reason, trigger]),
     meetingsJob: { ...J, findProgram: () => 'fixture', runProgram: (file, args, opts, cb) => { close = cb; return {}; }, killTree: () => killed++ },
     AbortController, setTimeout: (cb) => { timeout = cb; }, clearTimeout() {}, meetingsJobRun: null, meetingsVerification: null,
     meetingsJobStop: null, meetingsJobFolder: null, MEETINGS_FOLDER_PREFIX: 'test', claudeMcpCheck: { calendar: 'ready' },
@@ -366,6 +368,7 @@ test('setup passes only a safe reset clock to the failure sheet. Timeout and can
   const explain = (r) => ctx.meetingFailure('Claude Code', r);
   assert.equal(run.result, 'failed');
   assert.equal(run.count, null);
+  assert.deepEqual(notes, [['limit', 'setup']], "a setup's read is recorded: its usage limit pauses the sync too");
   assert.equal(explain(run), 'Claude Code’s usage limit has been reached. Try again after it resets at 3:30pm (Asia/Calcutta).');
   assert.equal(explain({ reason: 'limit' }), 'Claude Code’s usage limit has been reached. Try again after it resets.');
   assert.match(explain({ reason: 'rate limit' }), /too many requests/);

@@ -2079,7 +2079,7 @@ class Recorder {
       event,
       scheduledEnd: event ? Date.parse(event.end) : null,
       // Names only, never addresses or the person themselves, from the moment of capture (lib/invitees.js).
-      attendees: event ? inviteeNames(event.attendees, this.d.selfNames ? this.d.selfNames() : []) : [],
+      attendees: event ? inviteeNames(event.attendees, this.d.selfNames ? this.d.selfNames() : [], { limit: Infinity }) : [], // all of them: only windows cap
       source,
       vdb,
       // Export and summary jobs may finish under a different login.

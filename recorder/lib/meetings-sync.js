@@ -31,6 +31,7 @@ const SYNC = Object.freeze({
   PER_HOUR: 4,
   PER_DAY: 24,
   MANUAL_PER_HOUR: 10, // Check now, setup and turning meetings on: user-driven, but they spend usage too
+  MANUAL_PER_DAY: 20, // so at most 44 paid reads a day in all (24 automatic and 20 asked for)
   BLOCKED_RETRY_MS: MIN, // due but held (recording, setup, a run under way): looked at again, never spun
   STALE_MS: Object.freeze({ window: 15 * MIN, 'after-recording': 15 * MIN, wake: 30 * MIN, network: 30 * MIN }),
   LIMIT_PAUSE_MS: HOUR,
@@ -74,6 +75,7 @@ function full(sync = {}) {
     blocked: typeof sync.blocked === 'string' ? sync.blocked : null,
     reason: typeof sync.reason === 'string' ? sync.reason : null,
     pausedUntil: num(sync.pausedUntil),
+    pausedVia: typeof sync.pausedVia === 'string' ? sync.pausedVia : null, // whose usage limit (an agent id)
     backoffUntil: num(sync.backoffUntil),
     backoffMs: num(sync.backoffMs),
   };
@@ -86,21 +88,27 @@ const clamp = (t, now) => (t > now ? 0 : t);
 /** A run's outcome, as the sync's next state. outcome: { ok, calendar, reason, resetAt }. */
 function afterRun(sync = {}, outcome = {}, now = Date.now()) {
   const f = full(sync);
-  const base = { ...f, blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 };
+  const base = { ...f, blocked: null, reason: null, pausedUntil: 0, pausedVia: null, backoffUntil: 0, backoffMs: 0 };
   if (outcome.ok && outcome.calendar !== false) return base; // any good read clears every hold
   const reason = outcome.ok ? 'no-calendar' : outcome.reason || 'failed';
   if (STOP.has(reason)) return { ...base, blocked: reason, reason };
   if (reason === 'limit') {
     const at = Number(outcome.resetAt);
-    return { ...base, reason, pausedUntil: Number.isFinite(at) && at > now ? Math.min(at, now + 24 * HOUR) : now + SYNC.LIMIT_PAUSE_MS };
+    // The reset instant as given (a day across a clock change can be 25 hours), never more than two days ahead.
+    return { ...base, reason, pausedVia: outcome.via || null, pausedUntil: Number.isFinite(at) && at > now ? Math.min(at, now + 48 * HOUR) : now + SYNC.LIMIT_PAUSE_MS };
   }
   const rule = BACKOFF[reason] || RETRY;
   const ms = f.reason === reason && f.backoffMs ? Math.min(rule.max, f.backoffMs * 2) : rule.first;
-  return { ...base, reason, backoffMs: ms, [rule.pause ? 'pausedUntil' : 'backoffUntil']: now + ms };
+  return { ...base, reason, backoffMs: ms, ...(rule.pause ? { pausedUntil: now + ms, pausedVia: outcome.via || null } : { backoffUntil: now + ms }) };
 }
 
 /** Something that may have changed what held it (a sign-in, a setup, turning it on, Check now): holds go, counts stay. */
-const unblock = (sync = {}) => ({ ...full(sync), blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 });
+const unblock = (sync = {}, now = Date.now()) => {
+  const f = full(sync);
+  // A usage limit is the provider's, not ours to lift: it stays until it resets (or a good read).
+  const paused = f.pausedUntil > now;
+  return { ...f, blocked: null, reason: paused ? f.reason : null, pausedUntil: paused ? f.pausedUntil : 0, pausedVia: paused ? f.pausedVia : null, backoffUntil: 0, backoffMs: 0 };
+};
 
 /** The reads within the last day, oldest first (times clamped to now). */
 const recent = (list, now) => (list || []).filter((t) => t > 0 && t <= now && now - t < 24 * HOUR).sort((x, y) => x - y);
@@ -112,14 +120,17 @@ const recentRuns = (sync, now) => recent(full(sync).runs, now);
  *   from performance.now), so a clock moved forward can't age the budget out within a run of the app.
  * Returns { ok: true, sync } (the state to save first: the read goes only once it is saved) or { ok: false, why }.
  */
-function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = null } = {}) {
+const pausedFor = (f, now, agent) => f.pausedUntil > now && (!f.pausedVia || !agent || f.pausedVia === agent);
+
+function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = null, agent = null } = {}) {
   const f = full(sync);
-  if (f.pausedUntil > now) return { ok: false, why: 'paused' };
+  if (pausedFor(f, now, agent)) return { ok: false, why: 'paused' };
   const monoCount = (list, ms) => (mono && Number.isFinite(monoNow) ? (list || []).filter((t) => monoNow - t < ms).length : 0);
   if (kind === 'manual') {
     const lastHour = recent(f.manual, now).filter((t) => now - t < HOUR).length;
     if ((f.lastManual && now - clamp(f.lastManual, now) < SYNC.MANUAL_DEBOUNCE_MS) || monoCount(mono?.manual, SYNC.MANUAL_DEBOUNCE_MS) > 0) return { ok: false, why: 'cooldown' };
     if (Math.max(lastHour, monoCount(mono?.manual, HOUR)) >= SYNC.MANUAL_PER_HOUR) return { ok: false, why: 'budget' };
+    if (Math.max(recent(f.manual, now).length, monoCount(mono?.manual, 24 * HOUR)) >= SYNC.MANUAL_PER_DAY) return { ok: false, why: 'budget' };
     return { ok: true, sync: { ...f, manual: [...recent(f.manual, now), now], lastManual: now, lastTry: now } };
   }
   if (f.blocked) return { ok: false, why: 'blocked' };
@@ -139,7 +150,7 @@ function gate(s, now) {
   if (s.setup) return 'setup';
   const f = full(s.sync);
   if (f.blocked) return 'blocked';
-  if (f.pausedUntil > now) return 'paused';
+  if (pausedFor(f, now, s.agent)) return 'paused';
   if (f.backoffUntil > now) return 'backoff';
   const lastTry = clamp(s.lastTry || 0, now);
   if (lastTry && now - lastTry < SYNC.COOLDOWN_MS) return 'cooldown';
@@ -208,9 +219,9 @@ function nextRun(s, now = Date.now()) {
 function manual(s, now = Date.now()) {
   if (s.recording) return 'queued-recording';
   const f = full(s.sync);
-  if (f.pausedUntil > now) return 'paused';
+  if (pausedFor(f, now, s.agent)) return 'paused';
   if (s.running) return 'cooldown';
-  const r = reserve(f, 'manual', now);
+  const r = reserve(f, 'manual', now, { agent: s.agent });
   return r.ok ? 'started' : r.why === 'paused' ? 'paused' : 'cooldown';
 }
 
@@ -238,10 +249,14 @@ function resetAt(clock, now = Date.now()) {
     const w = wall(t);
     return Date.UTC(w.year, w.month - 1, w.day, w.hour % 24, w.minute, w.second) - Math.floor(t / 1000) * 1000;
   };
+  // The instant of that wall time: the offsets just before and after it give one instant, or two (a time that comes
+  // twice as clocks go back: the later, never early) or none (a time skipped as clocks go forward: the later, so it
+  // rolls forward past the gap, never back).
   const at = (y, mo, d) => {
-    const guess = Date.UTC(y, mo, d, hour, minute);
-    const first = guess - offsetAt(guess);
-    return guess - offsetAt(first);
+    const wallUtc = Date.UTC(y, mo, d, hour, minute);
+    const candidates = [wallUtc - offsetAt(wallUtc - 12 * HOUR), wallUtc - offsetAt(wallUtc + 12 * HOUR)];
+    const real = candidates.filter((c) => c + offsetAt(c) === wallUtc); // instants that do show that wall time
+    return Math.max(...(real.length ? real : candidates));
   };
   const today = wall(now);
   let t = at(today.year, today.month - 1, today.day);

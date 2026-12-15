@@ -173,7 +173,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       if (['seek', 'toggle-playback', 'watch-playback'].includes(msg.type)) {
         if (msg.id !== selected) return { ok: false, message: 'Open this call first.' };
         const model = detail(msg.id);
-        const at = require('./lib/app-data').seekTime(msg.at, playableDuration(model));
+        const { seekTime } = require('./lib/app-data');
+        const at = seekTime(msg.at, playableDuration(model));
         if (msg.type === 'seek' && (at === null || !model.embed)) return { ok: false, reason: 'stale-seek' };
         if (!model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
@@ -197,10 +198,12 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
           })()`);
           return { ok: Boolean(attached) };
         }
-        // The same URL can still be playing a shorter file than the latest export describes.
-        const command = msg.type === 'seek' ? `
-          // A cold seek must not become the default start position before the file length is known.
-          if (v.readyState === 0) {
+        if (msg.type === 'seek') {
+          // Wait without moving the playhead. The export can change while metadata loads.
+          const loaded = await frame.executeJavaScript(`(async () => {
+            const v = document.querySelector('video, audio');
+            if (!v || v.error) return false;
+            if (v.readyState > 0) return true;
             const ready = await new Promise(resolve => {
               const finish = ok => {
                 clearTimeout(timer);
@@ -214,9 +217,20 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
               v.addEventListener('error', failed);
               if (v.preload === 'none') v.preload = 'metadata';
             });
-            if (!ready || v.error || v !== document.querySelector('video, audio')) return false;
+            return ready && !v.error && v === document.querySelector('video, audio');
+          })()`);
+          if (msg.id !== selected || !sender(event) || !win.webContents.mainFrame.frames.includes(frame)) {
+            return { ok: false, reason: 'stale-seek' };
           }
-          if (Number.isNaN(v.duration)) return false;
+          const current = detail(msg.id);
+          if (current.embed !== model.embed || frame.url !== current.embed || seekTime(at, playableDuration(current)) === null) {
+            return { ok: false, reason: 'stale-seek' };
+          }
+          if (!loaded) return { ok: false, message: 'Recording unavailable' };
+        }
+        // The same URL can still be playing a shorter file than the latest export describes.
+        const command = msg.type === 'seek' ? `
+          if (v.readyState === 0 || Number.isNaN(v.duration)) return false;
           if (Number.isFinite(v.duration) && ${at} >= v.duration) return { duration: v.duration };
           v.currentTime = ${at};
         ` : 'if (!v.paused) { v.pause(); return true; }';

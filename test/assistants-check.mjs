@@ -1427,10 +1427,10 @@ test('the reader keeps the 8 second media limit when the same URL reports a 60 s
   assert.equal(await p.getByRole('slider').getAttribute('max'), '59.9');
 });
 
-// An 8-second mono PCM file. Serve it over the intercepted player origin so
+// A mono PCM file. Serve it over the intercepted player origin so
 // Chromium honours preload="none" and learns the duration from the file.
-function shortRecording() {
-  const wav = Buffer.alloc(44 + 8000 * 2 * 8);
+function shortRecording(seconds) {
+  const wav = Buffer.alloc(44 + 8000 * 2 * seconds);
   wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
   wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
@@ -1438,7 +1438,7 @@ function shortRecording() {
   return wav;
 }
 
-async function coldPlayer(t, lengthSec) {
+async function coldPlayer(t, lengthSec, mediaSec = 8) {
   const p = await page(t, 'app', { account });
   const { harness } = require('../recorder/test/appwin-harness');
   const recording = { status: 'ready', lengthSec };
@@ -1448,7 +1448,7 @@ async function coldPlayer(t, lengthSec) {
   await p.route(h.embed, route => route.fulfill({
     contentType: 'text/html', body: '<audio preload="none" src="/clip.wav"></audio>',
   }));
-  const wav = shortRecording();
+  const wav = shortRecording(mediaSec);
   await p.route('https://player.videodb.io/clip.wav', route => {
     const range = route.request().headers().range;
     if (!range) return route.fulfill({ contentType: 'audio/wav', body: wav });
@@ -1458,20 +1458,20 @@ async function coldPlayer(t, lengthSec) {
   });
   remote.executeJavaScript = source => p.frame({ url: h.embed }).evaluate(source);
   await p.exposeFunction('transport', message => h.invoke(message));
-  await p.evaluate(({ embed, recording }) => {
+  await p.evaluate(() => {
     const model = {
-      title: 'Example', durationSec: 60, recording, embed, embedHosts: ['player.videodb.io'],
+      title: 'Example', embedHosts: ['player.videodb.io'],
       segments: [{ start: 3, text: 'Early' }, { start: 30, text: 'Later' }],
     };
     qa.reply = m => {
-      if (m.type === 'call') return model;
+      if (m.type === 'call') return window.transport(m).then(detail => ({ ...model, ...detail }));
       if (['watch-playback', 'toggle-playback', 'seek'].includes(m.type)) return window.transport(m).then(result => {
         if (m.type !== 'watch-playback') qa.result = result;
         return result;
       });
     };
     qa.emit({ type: 'open', id: 'example' });
-  }, { embed: h.embed, recording });
+  });
   await p.getByRole('button', { name: 'Play recording' }).waitFor();
   const frame = p.frame({ url: h.embed });
   const media = frame.locator('audio');
@@ -1480,7 +1480,7 @@ async function coldPlayer(t, lengthSec) {
     await frame.waitForFunction(() => document.querySelector('audio').played.length > 0);
     return media.evaluate(v => v.played.start(0));
   };
-  return { p, media, firstPlayback };
+  return { p, media, firstPlayback, recording };
 }
 
 for (const lengthSec of [60, null]) {
@@ -1514,4 +1514,23 @@ test('the reader starts plain Play without waiting for metadata first', async t 
   await p.waitForFunction(() => qa.result);
   assert.ok(await p.evaluate(() => qa.result.ok));
   assert.equal(await firstPlayback(), 0);
+});
+
+test('the reader rejects a pending seek when the export shrinks during metadata loading', async t => {
+  const { p, media, firstPlayback, recording } = await coldPlayer(t, 60, 60);
+  const url = 'https://player.videodb.io/clip.wav';
+  const metadata = Promise.withResolvers();
+  await p.route(url, async route => { await metadata.promise; await route.fallback(); });
+  const requested = p.waitForRequest(url);
+  await p.locator('button.bub[data-at="30"]').press('Enter');
+  await requested;
+  recording.lengthSec = 8;
+  metadata.resolve();
+  await p.waitForFunction(() => qa.result);
+  assert.deepEqual(await p.evaluate(() => qa.result), { ok: false, reason: 'stale-seek' });
+  assert.deepEqual(await media.evaluate(v => [v.duration, v.currentTime, v.paused, v.played.length]), [60, 0, true, 0]);
+  await p.locator('span.bub[data-at="30"]').waitFor();
+  assert.equal(await p.getByRole('slider').getAttribute('max'), '7.9');
+  await p.locator('button.bub[data-at="3"]').press('Enter');
+  assert.ok(Math.abs(await firstPlayback() - 3) < 0.1);
 });

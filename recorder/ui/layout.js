@@ -223,7 +223,9 @@
     const x = left ? area.x + SIDE.edge - SIDE.pad : area.x + area.width - SIDE.edge - SIDE.width - SIDE.pad;
     const y = area.y + SIDE.top - SIDE.pad;
     const height = Math.max(SIDE.width, area.height - SIDE.top - SIDE.bottom + 2 * SIDE.pad);
-    return { x: Math.round(x), y: Math.round(y), width, height: Math.round(Math.min(height, area.height)) };
+    // Never past the work area's bottom: on a short screen the window's top inset would otherwise push it a few
+    // pixels below.
+    return { x: Math.round(x), y: Math.round(y), width, height: Math.round(Math.min(height, area.y + area.height - y)) };
   }
 
   /**

@@ -254,15 +254,19 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .button.primary:hover { background: var(--accent-hover); }
 .button.tonal { background: var(--tonal-bg); color: var(--tonal-fg); }
 .button svg, .assistant-mark svg { width: 15px; height: 15px; }
-/* Ask shares the document scroll. It opens above the article in a narrow window. */
-#ask-box { border: 1px solid var(--edge); border-radius: 15px; padding: 19px; margin: 24px auto 0; max-width: 704px; font: 400 14px/1.5 var(--font); animation: appear var(--t-comp) var(--ease-out); }
+/* Keep Ask within reach without scrolling away from the transcript. */
+#ask-box { max-height: calc(100vh - 100px); overflow-y: auto; border: 1px solid var(--edge); border-radius: 15px; padding: 19px; margin: 24px auto 0; max-width: 704px; font: 400 14px/1.5 var(--font); animation: appear var(--t-comp) var(--ease-out); }
 #ask-box :is(.button, .ask-stop) { font-size: 14px; font-weight: 400; }
 #ask-box h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
 #ask-box .info::after { font-size: 14px; max-width: 220px; }
 @media (min-width: 1100px) {
   .detail-content:has(#ask-box:not([hidden])) { display: grid; grid-template-columns: 1fr 314px; gap: 40px; align-items: start; padding-right: 28px; }
-  #ask-box { grid-column: 2; grid-row: 1; width: 100%; }
+  #ask-box { position: sticky; top: 24px; grid-column: 2; grid-row: 1; width: 100%; }
   .call-body { grid-column: 1; grid-row: 1; width: 100%; min-width: 0; }
+}
+@media (max-width: 1099px) {
+  .reading .main { position: relative; }
+  #ask-box { position: absolute; z-index: 2; top: 36px; right: 20px; left: 20px; background: var(--bg); }
 }
 .askin { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 5px 0 12px; border: 1px solid var(--edge); border-radius: 10px; }
 .askin:focus-within { border-color: var(--live); }

@@ -1228,3 +1228,29 @@ test('the reader batches turns and keeps the search field and selection during s
   ]), [true, true, 'Line 4999', 1, 5, 'backward']);
   assert.equal(await p.locator('.transcript-head button').getAttribute('aria-expanded'), 'true');
 });
+
+test('the reader keeps the reading position across Ask and returns focus after More', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.reply = m => m.type === 'call' && {
+      title: 'Example', segments: Array.from({ length: 60 }, (_, i) => ({
+        src: 'me', start: i, text: 'The support team will run the pilot and review the first results at the end of the week.',
+      })),
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  for (const width of [1280, 900]) {
+    await p.setViewportSize({ width, height: 800 });
+    const line = p.locator('.bub').nth(25);
+    await line.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    const y = (await line.boundingBox()).y;
+    await p.locator('#ask-toggle').click();
+    assert.ok(Math.abs((await line.boundingBox()).y - y) < 1);
+    assert.ok((await p.locator('#ask-input').boundingBox()).y > 0);
+    await p.keyboard.press('Escape');
+    assert.ok(Math.abs((await line.boundingBox()).y - y) < 1);
+    await p.locator('#call-more').click();
+    await p.keyboard.press('Escape');
+    assert.ok(await p.locator('#call-more:focus').count());
+  }
+});

@@ -410,12 +410,17 @@
   function toggleAsk(open) {
     const box = $('ask-box'), toggle = $('ask-toggle');
     if (!box || toggle.hidden) return;
+    const content = $('content'), rect = content.getBoundingClientRect();
+    // Widening or narrowing the article can rewrap earlier lines. Hold the visible line in place.
+    const article = $('call-body').getBoundingClientRect();
+    const anchor = content.scrollTop && doc.elementFromPoint(article.left + article.width / 2, rect.top + 60)
+      ?.closest('#call-body :is(.bub, li, p, summary)');
+    const top = anchor && anchor.getBoundingClientRect().top;
     box.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    if (open) {
-      $('content').scrollTop = 0;
-      ($('ask-input').parentElement.hidden ? $('ask-here-toggle') : $('ask-input')).focus();
-    } else toggle.focus();
+    if (anchor) content.scrollTop += anchor.getBoundingClientRect().top - top;
+    const field = $('ask-input').parentElement.hidden ? $('ask-here-toggle') : $('ask-input');
+    (open ? field : toggle).focus({ preventScroll: true });
   }
   async function openCall(id) {
     if (typeof id !== 'string' || !id) { showCalls(); return; }
@@ -712,8 +717,11 @@
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
     else if (e.key === 'Escape') {
       quoteHide();
-      if (rowMenu) closeRowMenu();
-      else if ($('ask-box') && !$('ask-box').hidden) toggleAsk(false);
+      if (rowMenu) {
+        const trigger = doc.querySelector('.row-more.open, #call-more.open');
+        closeRowMenu();
+        trigger?.focus({ preventScroll: true });
+      } else if ($('ask-box') && !$('ask-box').hidden) toggleAsk(false);
       else if (S.view === 'call') showCalls();
     } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.matches('.call-row')) {
       const rows = [...doc.querySelectorAll('.call-row')], next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);

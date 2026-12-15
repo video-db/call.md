@@ -827,8 +827,9 @@
     .levels.live b:nth-child(3) { animation-delay: -.36s; }
   }
   @keyframes mic-activity { 0%, 100% { height: 4px; } 50% { height: 13px; } }
-  /* X11 clips the outer shadow to the input shape. Keep the edge inside it. */
-  .x11-shape :is(#bar, #panel, #tx) { box-shadow: inset 0 0 0 1px rgb(var(--fg) / 0.16); }
+  /* The native window clips the outer shadow to the input shape. Keep the edge inside it. */
+  .shaped :is(#bar, #panel, #tx) { box-shadow: inset 0 0 0 1px rgb(var(--fg) / 0.16); }
+  .win.shaped :is(#tip, #msg-close) { box-shadow: inset 0 0 0 1px rgb(var(--fg) / 0.16); }
 </style>
 </head>
 <body>

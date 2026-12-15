@@ -40,12 +40,12 @@ Every release candidate passes these on real machines before it is published, st
 
 | # | Path | Passes when |
 | --- | --- | --- |
-| G1 | Fresh install, and an update from the live version with Call.md open | It opens on the new version; settings and calls survive |
+| G1 | Fresh install, and an update from the live version with Call.md open. On Ubuntu, where 2.0.10 could not start for normal users, reinstall the new DEB by hand over 2.0.10 instead | It opens on the new version; settings and calls survive (on Ubuntu, after the manual reinstall) |
 | G2 | Sign out and sign in | Back to the signed-in window, on the right account |
-| G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work |
+| G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work (audio only on Ubuntu) |
 | G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, minimise and peek, Stop | Every first click works; nothing grows or jumps; Stop stops once; clicks around the controls reach the app behind |
-| G5 | Settings from the window, ⋮ and the screen button; every tab | Every tab and its controls respond; the window takes clicks after it closes |
-| G6 | The screen button before and during a call | What its label promises happens; the recording has the chosen video |
+| G5 | Settings from the window and from ⋮ (and, on Windows, from the screen button before a call); every tab | Every tab and its controls respond; the window takes clicks after it closes |
+| G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: Settings › Recording (display or Audio only). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
 | G7 | The pop-out transcript: drag, search, Ask, the Call.md window over it, Dock | It keeps its size; no taskbar button; the Call.md window comes in front while in use |
 | G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
 | G9 | A meeting reminder: point at it, move away, Join | It stays while pointed at, goes away after, and Join works first time |
@@ -53,6 +53,8 @@ Every release candidate passes these on real machines before it is published, st
 | G11 | The window, controls, Settings, reminder and pop-out in light and dark, at 100% and 150% on Windows | Crisp, even type; nothing clipped; colours as before |
 
 Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 and Wayland. Screenshot each step beside the previous release's. A difference that the changelog doesn't explain blocks the release until it is fixed or accepted.
+
+When the previous release can't run a step, record that step as unavailable and compare with the last release where it worked, if it is comparable. On Ubuntu, 2.0.10 could not start for normal users, so its steps are unavailable there and the comparison uses the last working Ubuntu release. A path the previous release didn't have, such as Coming up in 2.1.0, is marked **new** and checked against its expected result instead of a baseline.
 
 ## Freeze and build
 

@@ -54,7 +54,8 @@ const linuxPackageName = (version, project = PROJECT) => `${project}-${version}-
 const LINUX_HELPER = path.join('resources', 'install-update'); // inside /opt/Call.md, installed by the package as root's
 const LINUX_PACKAGE = 'call-md';
 const APP_NAME = 'Call.md.app';
-const MAX_FAILURES = 2; // a version that fails to go in this often is left for a newer one
+const MAX_FAILURES = 2; // leave ordinary releases for a newer one after this many failed installs
+const STEP_RETRY_MS = 4 * 60 * 60 * 1000; // one background check interval
 const MAX_SIZE = 800 * 1024 * 1024;
 
 // Swaps the new app in once Call.md has exited, keeping the old one until that has worked
@@ -334,14 +335,21 @@ function createUpdater({
         fs.rmSync(path.join(dir, 'tried'), { force: true });
       }
       if (result && result !== 'installed') {
-        if (result !== 'timeout') counts[name] = (counts[name] || 0) + 1;
+        if (result !== 'timeout') {
+          counts[name] = (counts[name] || 0) + 1;
+          // Only the next signed feed can tell us whether this version is required.
+          if (counts[name] >= MAX_FAILURES) {
+            counts.lastFailedAt ??= {};
+            counts.lastFailedAt[name] = Date.now();
+          }
+        }
         log(`update ${name} did not go in: ${result}`);
         fs.rmSync(path.join(dir, 'result'), { force: true });
       }
-      // Installed, older, or given up on: the folder (with the previous app) goes.
+      // Discard a repeatedly failed install, but keep a fresh retry staged across restarts.
       if (
         !newer(name, version) ||
-        (counts[name] || 0) >= MAX_FAILURES ||
+        (result && counts[name] >= MAX_FAILURES) ||
         result === 'installed'
       )
         fs.rmSync(dir, { recursive: true, force: true });
@@ -494,16 +502,21 @@ function createUpdater({
       let payload = verifiedPayload(await response.json(), publicKey);
       if (!payload || payload.platform !== (WIN ? 'win32' : LINUX ? 'linux' : 'darwin')) throw new Error('the feed is not signed by Call.md');
       const current = { state: 'current', checkedAt: Date.now() };
-      // A copy that missed a stepping stone gets the lowest one it is below, else the newest. A stepping stone that
-      // failed to go in MAX_FAILURES times is passed over, so the copy is not left where it is for ever.
-      const counts = failures();
-      const givenUp = (v) => (counts[v] || 0) >= MAX_FAILURES;
+      // Pick the lowest required step before considering failures. A later release may
+      // need a signing certificate or update key that only this step can introduce.
       const step = (payload.steps || [])
-        .filter((st) => newer(st.below, version) && newer(st.version, version) && !newer(st.version, payload.version) && !givenUp(st.version))
+        .filter((st) => newer(st.below, version) && newer(st.version, version) && !newer(st.version, payload.version))
         .sort((a, b) => (newer(a.version, b.version) ? 1 : -1))[0];
       if (step) payload = { ...payload, version: step.version, files: step.files };
       if (!newer(payload.version, version)) return current;
-      if (givenUp(payload.version)) return current;
+      const counts = failures();
+      if (counts[payload.version] >= MAX_FAILURES) {
+        if (!step) return current;
+        // Count-only records from earlier versions can retry immediately. A clock
+        // correction must not strand a copy with a failure timestamp in the future.
+        const elapsed = current.checkedAt - counts.lastFailedAt?.[payload.version];
+        if (elapsed >= 0 && elapsed < STEP_RETRY_MS) return { state: 'failed' };
+      }
       const file = payload.files[arch];
       if (!file) return current;
       show({ state: 'downloading', version: payload.version });

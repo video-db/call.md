@@ -62,7 +62,7 @@ async function request({ fetch, base, credential }, method, id, body) {
 }
 
 /** Publish the HTML or update the existing link. A failed PATCH must never create a second page. */
-async function publishPage({ title, html, id = null, beforePost, ...client }) {
+async function publishPage({ title, html, collectionId, id = null, beforePost, ...client }) {
   const page = { name: String(title || 'Call').slice(0, MAX_TITLE), content: html };
   if (id) {
     const res = await request(client, 'PATCH', id, page);
@@ -70,7 +70,7 @@ async function publishPage({ title, html, id = null, beforePost, ...client }) {
     return { id, url: `${client.console}/artifact/${id}`, updated: true };
   }
   beforePost?.();
-  const res = await request(client, 'POST', null, { type: 'private', ...page });
+  const res = await request(client, 'POST', null, { type: 'private', collection_id: collectionId, ...page });
   const body = await res.json().catch(() => null);
   if (!validId(body?.id, client.credential)) throw new PageError('VideoDB did not return the page.');
   return { id: body.id, url: `${client.console}/artifact/${body.id}`, updated: false };
@@ -295,7 +295,7 @@ class PageQueue {
         store.writeJson(file, fresh);
         job.posting = true;
       };
-      const page = await publishPage({ ...client, title: info.title, html, beforePost });
+      const page = await publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
       return { ok: true, ...page, step };
     } catch (error) {
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');

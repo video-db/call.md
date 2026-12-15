@@ -3637,7 +3637,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   t.after(() => fs.rmSync(ctx.dataDir, { recursive: true, force: true }));
   const dir = P.meetingDir(ctx.dataDir, meeting);
   const file = path.join(dir, 'info.json');
-  const info = { meeting_id: meeting, page_owner: 'owner-a', title: 'Pricing', started_at: '2026-10-30T10:30:00Z', duration_sec: 60 };
+  const info = { meeting_id: meeting, collection_id: 'c-meeting', page_owner: 'owner-a', title: 'Pricing', started_at: '2026-10-30T10:30:00Z', duration_sec: 60 };
   store.writeJson(file, { ...info, export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } });
   const share = () => ctx.rec.share({ meeting, what: 'page' });
   const [first, duplicate] = await Promise.all([share(), share()]);
@@ -3647,6 +3647,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests[0].url, 'https://api2.director.videodb.io/artifact');
   assert.equal(requests[0].headers['x-access-token'], 'key-123');
   assert.equal(ctx.fetches[0].body.type, 'private');
+  assert.equal(ctx.fetches[0].body.collection_id, 'c-meeting');
   assert.match(first.access, /private/);
   assert.ok(ctx.fetches[0].body.content.includes('<video'));
   assert.ok(!requests[0].body.includes('key-123'));
@@ -3662,6 +3663,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal((await update()).url, first.page.url);
   assert.equal(requests[1].url, requests[0].url + '/first');
   assert.ok(ctx.fetches[1].body.content.includes('The latest summary.'));
+  assert.ok(!Object.hasOwn(ctx.fetches[1].body, 'collection_id'));
   assert.ok(!Object.hasOwn(ctx.fetches[1].body, 'type'), 'updates preserve the sharing settings');
   assert.equal((await update()).url, first.page.url);
   assert.ok((await ctx.rec.unsharePage({ meeting })).ok);

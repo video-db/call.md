@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { test, before, after } from 'node:test';
 
@@ -1295,6 +1296,7 @@ for (const interruption of ['pause', 'sleep']) {
   test(`the limit warning excludes a three-minute ${interruption} from recording time`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');
     const { RecordingClock } = require('../recorder/lib/schedule');
+    const Q = require('../recorder/lib/prompts');
     const p = await page(t, 'widget', {});
     const start = Date.UTC(2026, 0, 1);
     const at = minute => start + minute * 60_000;
@@ -1304,35 +1306,77 @@ for (const interruption of ['pause', 'sleep']) {
     await p.clock.pauseAt(new Date(now));
     await p.reload();
 
-    // Drive the real clock, pause and wake paths without opening capture devices or writing a meeting.
+    // Use main's card routing with its real question stack, without opening Electron.
     const pills = [];
+    const questions = new Q.Questions();
+    const main = fs.readFileSync(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const routing = vm.createContext({ Q, questions, Date, lastRecorderPillAt: 0, renderPill: () => pills.push(questions.current()) });
+    for (const fn of ['setPill', 'updatePill', 'onRecorderPill']) {
+      vm.runInContext(main.match(new RegExp('function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], routing);
+    }
+
+    // Drive the real clock, pause and wake paths without opening capture devices or writing a meeting.
     const m = {
       live: true, clock: new RecordingClock(), limit: { warnedAt: 85 * 60_000, asking: true },
       muted: {}, ends: {}, notices: {}, sockets: {}, wakers: [], captureQueue: Promise.resolve(),
     };
     m.clock.start(start);
     const rec = Object.assign(Object.create(Recorder.prototype), {
-      m, d: { getSettings: () => ({}), ui: { pill: pill => pills.push(pill) } },
+      m, status: 'recording', d: { getSettings: () => ({}), ui: { pill: routing.onRecorderPill } },
       publish() {}, append() {}, syncTranscript() {}, log() {},
     });
-    const check = async (text) => {
-      assert.ok(pills.length, 'the recorder published the new deadline');
+    routing.recorder = rec;
+    const countdown = p.locator('#msg-text .countdown');
+    const flush = async () => {
+      await p.evaluate(state => window.qa.emit({ type: 'state', state }), {
+        status: rec.status, running: !m.paused && !m.sleptAt, elapsedMs: m.clock.elapsedMs(), visible: true,
+      });
       for (const pill of pills.splice(0)) await p.evaluate(pill => window.qa.emit({ type: 'pill', pill }), pill);
-      assert.equal((await p.locator('#msg-text .countdown').allTextContents()).join(''), text);
+    };
+    const check = async (text) => {
+      await flush();
+      assert.equal((await countdown.allTextContents()).join(''), text);
     };
     rec.renderAsk(m);
     await check(' Stops in 5:00.');
+    const card = p.locator('#panel');
+    const cardHeight = async () => {
+      await p.clock.runFor(32); // let the card enter before measuring its rendered bounds
+      await p.evaluate(() => document.fonts.ready);
+      return (await card.boundingBox()).height;
+    };
+    const runningHeight = await cardHeight();
     now = at(86);
     await p.clock.fastForward(60_000);
-    if (interruption === 'pause') await rec.pause();
-    else rec.onSleep();
-    await check('');
+    if (interruption === 'pause') {
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.pause();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+      await check(' Stops in 4:00.');
+      assert.equal(await cardHeight(), runningHeight);
+    } else {
+      rec.onSleep();
+      await check('');
+    }
     now = at(89);
     await p.clock.fastForward(3 * 60_000);
-    if (interruption === 'pause') await rec.resume();
-    else await rec.onWake();
+    if (interruption === 'pause') {
+      await check(' Stops in 4:00.');
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.resume();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+    } else {
+      await rec.onWake();
+    }
     await check(' Stops in 4:00.');
+    assert.equal(await cardHeight(), runningHeight);
     await p.clock.fastForward(60_000);
-    assert.equal(await p.locator('#msg-text .countdown').textContent(), ' Stops in 3:00.');
+    assert.equal(await countdown.textContent(), ' Stops in 3:00.');
   });
 }

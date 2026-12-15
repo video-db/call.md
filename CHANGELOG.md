@@ -2,6 +2,10 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## Unreleased
+
+- **The recording limit countdown stays visible on pause.** The floating bar holds the time left while paused and counts down again when you resume. If the Quit confirmation is open, it stays in front.
+
 ## 2.1.0
 
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.

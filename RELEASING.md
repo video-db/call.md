@@ -36,7 +36,7 @@ git push -u origin release/2.1.0
 
 ## Golden paths
 
-Every release candidate passes these on real machines before it is published, step by step against the previous release. Each PR names the paths it touches in its **Journeys** section and re-runs them on the platforms it changes. A change to native windows, input, display scaling or fonts re-runs them on a real machine before merging, or names the steps it still needs.
+Every release candidate passes these on real machines before it is published, step by step against the previous release. Each PR names the paths it touches in its **Journeys** section and re-runs them on the platforms it changes. A change to native windows, input, display scaling or fonts stays on hold until its paths are re-run on a real machine.
 
 | # | Path | Passes when |
 | --- | --- | --- |
@@ -46,11 +46,12 @@ Every release candidate passes these on real machines before it is published, st
 | G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, minimise and peek, Stop | Every first click works; nothing grows or jumps; Stop stops once; clicks around the controls reach the app behind |
 | G5 | Settings from the window and from ⋮ (and, on Windows, from the screen button before a call); every tab | Every tab and its controls respond; the window takes clicks after it closes |
 | G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: Settings › Recording (display or Audio only). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
-| G7 | The pop-out transcript: drag, search, Ask, the Call.md window over it, Dock | It keeps its size; no taskbar button; the Call.md window comes in front while in use |
+| G7 | The pop-out transcript: drag, search, Ask, the Call.md window over it, Dock | It keeps its size while dragged where its clearance from the controls is unchanged (near the controls it shortens on purpose); search finds matches; Ask takes typing; no taskbar button; the Call.md window comes in front while in use; Dock returns the transcript to the controls |
 | G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
-| G9 | A meeting reminder: point at it, move away, Join | It stays while pointed at, goes away after, and Join works first time |
-| G10 | Quit idle and while recording, then relaunch | Idle quits; recording asks first; the controls and settings come back |
-| G11 | The window, controls, Settings, reminder and pop-out in light and dark, at 100% and 150% on Windows | Crisp, even type; nothing clipped; colours as before |
+| G9 | A calendar reminder before a meeting: Join and record | Join and record works on the first click before the reminder expires, five minutes after the start, even under the pointer |
+| G10 | Where call detection is supported, the card for a detected call: point at it past 30 seconds, then move away | It offers Record, not Join; it stays while pointed at, then goes away after its remaining time |
+| G11 | Quit idle and while recording, then relaunch | Idle quits; recording asks first; the controls and settings come back |
+| G12 | The window, controls, Settings, reminder and pop-out in light and dark, at 100% and 150% on Windows | Crisp, even type; nothing clipped; colours as before |
 
 Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 and Wayland. Screenshot each step beside the previous release's. A difference that the changelog doesn't explain blocks the release until it is fixed or accepted.
 

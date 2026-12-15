@@ -309,9 +309,11 @@ test('a version that fails to go in twice is left alone, and the old app is put 
     make(s).tidy(); // the next launch counts it
   }
   assert.equal(fs.existsSync(dir), false, 'given up on');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
   const after = make(s);
   await after.check();
-  assert.equal(after.status().ready, null, 'not downloaded again');
+  assert.equal(after.status().ready, null, 'an ordinary release stays blocked even a day later');
 });
 
 test('Check for updates reports up to date, a failed check, and a Call.md that cannot update itself', async (t) => {
@@ -410,8 +412,8 @@ test('stepping stones in the feed are signed and checked, and a copy below one i
   fs.mkdirSync(installed);
   const appPath = fakeApp(installed, '2.0.3');
   const steps = { ...good, steps: [{ below: '2.0.5', version: '2.0.5', files: { arm64: file({ url: 'https://artifacts.example/step.zip' }) } }] };
-  const feed2 = feedFor(steps);
-  const go = async (version) => {
+  const go = async (version, payload = steps) => {
+    const feed2 = feedFor(payload);
     const urls = [];
     const u = createUpdater({ version, appPath, updatesDir: path.join(root, 'v-' + version), feedUrl: 'https://feed.example/latest-mac.json', publicKey, arch: 'arm64', bundleId: TEST_ID, fetchImpl: async (url) => (urls.push(String(url)), url.endsWith('.json') ? feed2() : { ok: false, status: 404 }) });
     await u.checkNow();
@@ -422,16 +424,63 @@ test('stepping stones in the feed are signed and checked, and a copy below one i
   assert.deepEqual(await go('2.0.6'), ['https://artifacts.example/call-md.zip'], 'past it: the newest');
   assert.deepEqual(await go('2.0.7'), [], 'up to date');
 
-  // A stepping stone that failed to go in twice is given up on: the copy goes for the newest instead of staying
-  // where it is for ever; when the newest failed twice as well, it waits for the next release.
+  // Older copies recorded only counts. Even if the newest release also failed, retry the required step.
   const failed = (version, counts) => {
     fs.mkdirSync(path.join(root, 'v-' + version), { recursive: true });
     fs.writeFileSync(path.join(root, 'v-' + version, 'failures.json'), JSON.stringify(counts));
   };
   failed('2.0.2', { '2.0.5': 1 });
   assert.deepEqual(await go('2.0.2'), ['https://artifacts.example/step.zip'], 'one failure: the stepping stone again');
-  failed('2.0.3', { '2.0.5': 2 });
-  assert.deepEqual(await go('2.0.3'), ['https://artifacts.example/call-md.zip'], 'the stepping stone failed twice: the newest');
+  failed('2.0.8', { '2.0.9': 2 });
+  const mac = { ...good, version: '2.1.0', steps: [{ below: '2.0.9', version: '2.0.9', files: steps.steps[0].files }] };
+  assert.deepEqual(await go('2.0.8', mac), ['https://artifacts.example/step.zip'], 'two failures: never bypass 2.0.9');
   failed('2.0.1', { '2.0.5': 2, '2.0.7': 2 });
-  assert.deepEqual(await go('2.0.1'), [], 'both failed twice: left for the next release');
+  assert.deepEqual(await go('2.0.1'), ['https://artifacts.example/step.zip'], 'both failed twice: still retry the step');
+});
+
+test('a required step retries after each cooldown, even across restarts, without skipping ahead', async (t) => {
+  const s = await setup(t);
+  const updatesDir = path.join(s.root, 'updates');
+  const dir = path.join(updatesDir, '2.3.11');
+  const { files } = verifiedPayload(await (await fetch(s.base + '/latest-mac.json')).json(), publicKey);
+  const feed = sign({
+    platform: 'darwin', version: '2.3.13', files: { arm64: file() },
+    steps: [
+      { below: '2.3.12', version: '2.3.12', files: { arm64: file() } },
+      { below: '2.3.11', version: '2.3.11', files },
+    ],
+  });
+  const downloads = [];
+  const launch = () => {
+    const updater = make(s, { fetchImpl: async (url, options) => {
+      if (url.endsWith('.json')) return { ok: true, json: async () => feed };
+      downloads.push(url);
+      return url === files.arm64.url ? fetch(url, options) : { ok: false, status: 404 };
+    } });
+    updater.tidy();
+    return updater;
+  };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const cooldown = 4 * 60 * 60 * 1000;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'result'), 'move-old-failed');
+    const updater = launch();
+    if (attempt >= 2) {
+      downloads.length = 0;
+      await updater.check();
+      t.mock.timers.tick(cooldown - 1);
+      await launch().checkNow();
+      assert.deepEqual(downloads, [], 'neither a later step nor the newest is fetched while waiting');
+      t.mock.timers.tick(1);
+    }
+    const retry = launch();
+    await retry.check();
+    assert.deepEqual(retry.status().ready, { version: '2.3.11' });
+  }
+  downloads.length = 0;
+  const staged = launch();
+  await staged.check();
+  assert.deepEqual(staged.status().ready, { version: '2.3.11' });
+  assert.deepEqual(downloads, [], 'a restart keeps the fresh retry without downloading it again');
 });

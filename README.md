@@ -81,7 +81,7 @@ While signed in, use **Ask** on the full bar while recording or paused. It asks 
 
 For answers inside Call.md, turn on **Settings › Assistants › Chat with the meeting** (preview). Choose Claude Code or Codex. In a saved call, choose **Or answer here with Claude Code** or **Or answer here with Codex**. Call.md asks once per assistant before sharing call text with Anthropic or OpenAI under your account.
 
-In **Settings › Assistants › Meeting integration**, turn on **Upcoming meetings** to read your calendar through Claude Code or Codex. Under **Summary after each call**, choose VideoDB, Claude Code or Codex. VideoDB writes summaries by default and steps in if your chosen assistant can’t. It uses your VideoDB credits. See the [guide](docs/guide.md#use-it).
+In **Settings › Assistants › Meeting integration**, turn on **Upcoming meetings** to read your calendar through Claude Code or Codex. Your next meetings then show under **Coming up** at the top of Calls, where you can join and record them. Under **Summary after each call**, choose VideoDB, Claude Code or Codex. VideoDB writes summaries by default and steps in if your chosen assistant can’t. It uses your VideoDB credits. See the [guide](docs/guide.md#use-it).
 
 ## Privacy
 

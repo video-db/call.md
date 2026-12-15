@@ -14,9 +14,10 @@ const { renderCoach, renderMoments, renderSummary, renderTranscript } = require(
 const { CSS } = require('./styles');
 const { SHARED_SCRIPT, STATUS_SCRIPT } = require('./script');
 
-/** The tab bar over the sections: one tab for each section the page has, Recording (the top) first. */
+/** The tab bar over the sections: one tab for each section below the recording. */
 function jumpNav(sections) {
-  const tabs = [{ id: 'top', label: 'Recording' }, ...sections].map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
+  if (!sections.length) return '';
+  const tabs = sections.map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
   return `<nav class="jump" aria-label="On this page"><ul>${tabs.join('')}</ul></nav>`;
 }
 
@@ -39,6 +40,7 @@ function refreshPending(until) {
     const video = document.querySelector('video');
     if (video && !video.paused && !video.ended) return;
     const open = document.querySelector('#transcript details')?.open;
+    const framed = window.parent !== window;
     if (scrollY || open) {
       // Notes can grow above the reader. Save the section's position, not just scrollY.
       const sections = [...document.querySelectorAll('#content > section[id]')];
@@ -47,13 +49,26 @@ function refreshPending(until) {
         ? transcript : sections.findLast(el => el.getBoundingClientRect().top <= 128);
       try {
         const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top, mode: history.scrollRestoration };
-        history.replaceState({ ...history.state, callReadingPosition: place }, '');
-        history.scrollRestoration = 'manual';
+        if (framed) {
+          // A sandboxed srcdoc cannot replace its history entry. Keep only
+          // the scroll coordinates and section id in this browsing context.
+          window.name = 'call-position:' + JSON.stringify(place);
+        } else {
+          history.replaceState({ ...history.state, callReadingPosition: place }, '');
+          history.scrollRestoration = 'manual';
+        }
       } catch {
         return; // A sandbox that denies history cannot restore the reader's place.
       }
     }
-    location.reload();
+    // Reloading srcdoc repeats the same HTML. Only the parent can fetch
+    // the next version, and it needs no meeting data or token from us.
+    if (framed) {
+      if (!scrollY && !open) window.name = '';
+      window.parent.postMessage({ kind: 'artifact:refresh' }, '*');
+    } else {
+      location.reload();
+    }
   }, 20000);
 }
 
@@ -88,6 +103,7 @@ ${renderHeader(snapshot, { shared: true, streamUrl, statusLine })}
 ${statusLine ? '' : jumpNav(sections)}
 ${sections.map((s) => s.html).join('\n')}
 <footer>
+  <a href="#top">Back to top ↑</a>
   <p>Made with Call.md · Powered by VideoDB. Updated ${esc(new Date(model.generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}.</p>
 </footer>
 </main>

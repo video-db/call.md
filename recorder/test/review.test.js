@@ -938,8 +938,10 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   assert.deepEqual(P.sectionsOf(full).map((s) => [s.id, s.label]), [['summary', 'Summary'], ['coach', 'Coach'], ['moments', 'Moments'], ['numbers', 'Numbers'], ['who', 'Who spoke when'], ['transcript', 'Transcript']]);
   const html = R.renderSharedHtml(full);
   const nav = /<nav class="jump" aria-label="On this page"><ul>(.*?)<\/ul><\/nav>/.exec(html)[1];
-  assert.deepEqual([...nav.matchAll(/href="#([a-z]+)"/g)].map((m) => m[1]), ['top', 'summary', 'coach', 'moments', 'numbers', 'who', 'transcript']);
-  assert.match(nav, /^<li><a href="#top" aria-current="true">Recording<\/a><\/li>/, 'Recording is raised before any scroll');
+  assert.deepEqual([...nav.matchAll(/href="#([a-z]+)"/g)].map((m) => m[1]), ['summary', 'coach', 'moments', 'numbers', 'who', 'transcript']);
+  assert.ok(nav.startsWith('<li><a href="#summary" aria-current="true">Summary</a></li>'));
+  assert.ok(html.includes('<a href="#top">Back to top ↑</a>'));
+  assert.equal(P.jumpNav([]), '');
   // Every tab leads to a section on the page, and the sections come in the tabs' order.
   const where = ['top', 'summary', 'coach', 'moments', 'numbers', 'who', 'transcript'].map((id) => html.indexOf(` id="${id}"`));
   assert.ok(where.every((n, i) => n > 0 && (i === 0 || n > where[i - 1])), where.join(' '));
@@ -947,7 +949,7 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   const quiet = R.buildReview(bare({ events: [] }), { now: at(400) });
   assert.deepEqual(P.sectionsOf(quiet).map((s) => s.id), ['coach']);
   // A tab's name is the page's own words, escaped all the same.
-  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><ul><li><a href="#top" aria-current="true">Recording</a></li><li><a href="#x">&lt;b&gt;</a></li></ul></nav>');
+  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><ul><li><a href="#x" aria-current="true">&lt;b&gt;</a></li></ul></nav>');
   // The bar sticks under the app bar; the script raises the tab of the section being read.
   assert.match(html, /\.jump \{ position: sticky; top: 56px;/);
   assert.match(require('../lib/review-page/script').SCRIPT, /function tabSpy\(\)/);
@@ -998,7 +1000,7 @@ test('too little of you to coach: the coach section says so in one line, and kee
   const m = R.buildReview(raw, { now: at(300) });
   const html = R.renderSharedHtml(m);
   assert.match(html, /<section class="coach box box-soft" id="coach" aria-labelledby="coach-h">.*?<p class="coach-none">No coach&#39;s take: you spoke too little in this call for one\.<\/p><\/section>/s);
-  assert.match(html, /<a href="#coach">Coach<\/a>/);
+  assert.match(html, /<a href="#coach" aria-current="true">Coach<\/a>/);
 });
 
 test('the shared page escapes call text and plays HLS without local actions or a local content policy', () => {
@@ -1032,7 +1034,10 @@ test('console reload waits for playback, expires and disappears when both notes 
     const script = html.match(/[(]function refreshPending[\s\S]*?(?=<\/script>)/)[0];
     let now = model.generatedAt, tick, reloads = 0, stopped = false;
     const video = { paused: false };
+    const window = {};
+    window.parent = window;
     require('node:vm').runInNewContext(script, {
+      window,
       Date: { now: () => now }, scrollY: 0, document: { querySelector: selector => selector === 'video' ? video : null }, location: { reload: () => reloads++ },
       setInterval: (fn, ms) => { assert.equal(ms, 20000); tick = fn; },
       clearInterval: () => { stopped = true; },
@@ -1042,6 +1047,11 @@ test('console reload waits for playback, expires and disappears when both notes 
     video.paused = true;
     tick();
     assert.equal(reloads, 1);
+    const messages = [];
+    window.parent = { postMessage: message => messages.push(message.kind) };
+    tick();
+    assert.deepEqual(messages, ['artifact:refresh']);
+    assert.equal(reloads, 1, 'srcdoc asks the console to refetch instead of reloading stale HTML');
     now += 900000;
     tick();
     assert.equal(stopped, true);
@@ -1059,6 +1069,7 @@ test('the waiting page refreshes with only the escaped header and one status, ev
     assert.match(html, /&lt;script&gt;title&lt;\/script&gt;/);
     assert.match(html, uploaded ? /Processing your recording…/ : /Getting your recording ready…/);
     assert.match(html, /location.reload/);
+    assert.ok(html.includes("window.parent.postMessage({ kind: 'artifact:refresh' }"));
     assert.doesNotMatch(html, /<script>title|<video|<iframe|window.Hls|early.m3u8|<nav|<section|private transcript|private notes|54%/);
   }
   raw.info.export = { status: 'failed' };

@@ -16,6 +16,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Recording ends are based on audio, not the transcript.** Call.md decides a meeting may be over from the audio it records and the call app's microphone use, never from the transcript.
 - **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
+- **Call.md's window comes in front of the pop-out transcript.** While you use the Call.md window or Settings, the transcript stays behind it, then returns on top when you switch to another app.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.

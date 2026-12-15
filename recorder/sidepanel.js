@@ -30,6 +30,7 @@ const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the t
 function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, onEdge = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
   let win = null;
   let ready = false;
+  let activeWindow = null;
   let over = false; // Windows: the pointer is on the panel, so the window takes clicks
   let edge = 'right';
   let drag = null; // { offsetX, offsetY } while its header is dragged
@@ -38,6 +39,22 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   let displayId = null; // the display it was last put on
   let typing = false; // a field on it has the keyboard
   let openings = 0; // how often it opened in this run: its notice line shows a different tip each time
+
+  // The transcript keeps its place, but must not cover controls in the active Call.md window.
+  function orderPanel() {
+    if (!win || win.isDestroyed()) return;
+    if (activeWindow && !activeWindow.isDestroyed()) {
+      if (platform === 'darwin') {
+        // A newly shown macOS panel still covers the active window at the same level.
+        win.setAlwaysOnTop(true, 'normal', -1);
+      } else {
+        win.setAlwaysOnTop(false);
+        activeWindow.moveTop();
+      }
+    } else {
+      win.setAlwaysOnTop(true, 'floating');
+    }
+  }
 
   /** Takes the keyboard for a field that was clicked, or gives it back to the app in front. */
   function allowTyping(on) {
@@ -190,6 +207,11 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   });
 
   return {
+    setActiveWindow(next) {
+      if (activeWindow === next) return;
+      activeWindow = next;
+      orderPanel();
+    },
     /** Shows it at its edge (the one saved), with the transcript so far. */
     show(at) {
       const moved = (at === 'left' || at === 'right') && at !== edge;
@@ -197,7 +219,10 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       if (!win || win.isDestroyed()) make();
       else if (!win.isVisible()) place(); // coming back: beside the controls again
       else if (moved) place(screen.getDisplayMatching(win.getBounds()).workArea);
-      if (!win.isVisible()) win.showInactive();
+      if (!win.isVisible()) {
+        win.showInactive();
+        if (activeWindow) orderPanel();
+      }
     },
     /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */
     hide() {

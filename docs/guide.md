@@ -42,6 +42,8 @@ Call.md also comes as an app of its own, with the recorder already inside it. It
 
 The standalone app updates itself from 2.0.5 onwards. For an earlier version, install the latest [download](../README.md#download) by hand. Call.md checks a few minutes after opening and every four hours. It downloads and checks the update in the background. By default it installs when you quit, once recording and processing finish. Use **Settings › About** to change this or **Check for Updates** to check now.
 
+On Linux, Call.md 2.0.10 could not start for normal users, including after an automatic update. If you have 2.0.10, [download the latest Debian package](../README.md#download) and reinstall it manually. The app needs to start before it can update itself.
+
 On a Mac, versions 2.0.5 through 2.0.8 install 2.0.9 first. That version recognises VideoDB’s Apple Developer ID, used from 2.0.10 onwards. If your Mac is already stuck on an older version, install the latest [download](../README.md#download) by hand. If macOS asks again, review Microphone and Screen & System Audio Recording in System Settings.
 
 From 2.1.0 onwards, if a required intermediate update fails to install twice, Call.md waits four hours before trying it again on the next check. Each further failed install starts another four-hour wait. For an ordinary update, Call.md still waits for a newer release after two failed installs.

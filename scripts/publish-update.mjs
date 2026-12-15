@@ -139,6 +139,14 @@ export function publishWindows({ from, folder, out, version, key, base = PUBLISH
   return { exe: shippedExe, zip, files };
 }
 
+export function checkLinuxZip(zip, name) {
+  const listing = execFileSync('/usr/bin/zipinfo', ['-l', zip], { encoding: 'utf8' });
+  const names = execFileSync('/usr/bin/zipinfo', ['-1', zip], { encoding: 'utf8' });
+  if (names !== name + '\n' || !/^-rw-r--r--\s/m.test(listing)) {
+    throw new Error(`Expected a single readable 0644 entry for ${name} in ${zip}`);
+  }
+}
+
 /** The Linux package and its update zip, and latest-linux.json, when dist/ has this version's package; else null. */
 export function publishLinux({ from, folder, out, version, key, base = PUBLISH_BASE, now = new Date(), publicKey = undefined }) {
   const name = linuxPackageName(version, projectOf(base));
@@ -155,11 +163,14 @@ export function publishLinux({ from, folder, out, version, key, base = PUBLISH_B
   if (head.toString('latin1') !== '!<arch>\ndebian-binary') throw new Error(`${name} is not a Debian package`);
   const shippedDeb = path.join(folder, name);
   fs.copyFileSync(deb, shippedDeb);
+  fs.chmodSync(shippedDeb, 0o644);
   checksum(shippedDeb);
   // The zip holds the package alone, at its top, as the updater expects.
   const zip = path.join(folder, name.replace(/\.deb$/, '.zip'));
   fs.rmSync(zip, { force: true });
   execFileSync('/usr/bin/zip', ['-j', '-X', '-q', zip, shippedDeb]);
+  fs.chmodSync(zip, 0o644);
+  checkLinuxZip(zip, name);
   const files = { x64: { url: `${base}/v${version}/${path.basename(zip)}`, sha256: checksum(zip), size: fs.statSync(zip).size } };
   const payload = JSON.stringify({ version, platform: 'linux', releasedAt: now.toISOString(), files, ...withSteps('linux', version) });
   const feed = { payload, signature: crypto.sign(null, Buffer.from(payload, 'utf8'), key).toString('base64') };

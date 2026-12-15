@@ -3176,6 +3176,8 @@ class Recorder {
           this.captureFailed(m, error);
           return;
         }
+        // Distinguish a track change from a full pause in capture diagnostics.
+        this.log('info', turnOn ? 'capture tracks resumed' : 'capture tracks paused', { sides, paused: m.paused });
         for (const s of sides) m.captureOn[s] = turnOn;
       }
     };
@@ -3579,7 +3581,8 @@ class Recorder {
       now,
       startedAt: m.startedAt,
       scheduledEnd: m.scheduledEnd,
-      idleSince: e.idleSince,
+      // A pause must exclude silence even if its idle timestamp is missing.
+      idleSince: e.idleSince ?? (m.paused ? now : null),
       lines: { me: m.lastMeAt, them: m.lastThemAt },
       opened: e.opened,
       deaf: e.deaf,
@@ -3681,10 +3684,11 @@ class Recorder {
         }
         break;
       case 'AUDIO_IDLE': {
+        if (active && m.paused) break;
         const minutes = num(n.minutesIdle);
         m.notices.AUDIO_IDLE = active ? { at: now, minutes } : null;
         const kept = Number.isFinite(m.ends.kept.quiet) && now - m.ends.kept.quiet < S.KEEP_QUIET_MS;
-        if (active && !m.paused && !m.ask && !kept) this.openAsk(m, 'audio', now);
+        if (active && !m.ask && !kept) this.openAsk(m, 'audio', now);
         if (!active && m.ask && m.ask.kind === 'audio') {
           m.ask = null;
           this.renderAsk(m);
@@ -3731,6 +3735,7 @@ class Recorder {
   openAsk(m, kind, now) {
     const before = m.ask;
     m.ask = { kind, at: now };
+    this.log('info', 'recording end question', { kind, previous: before?.kind || null, paused: m.paused });
     if (kind === 'them' || kind === 'overtime') m.ends.asked[kind] = true;
     this.append(m, { t: 'notice', level: 'info', message: `Asked: ${this.askText(m, m.ask)}`, ask: kind });
     this.renderAsk(m);

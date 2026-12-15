@@ -850,6 +850,10 @@ const END_GRACE_MS = 500;
 /** When their side was last heard: final lines (recorder) or words still being spoken (the live transcript). */
 const lastThemHeard = (m) => Math.max(Number(m && m.lastThemAt) || 0, themHeardAt);
 
+function canCountDown() {
+  return recorder.status === 'recording' && Number(getSettings().quiet_stop_minutes) !== 0;
+}
+
 /*
  * The call app letting go of the microphone is not enough on its own: switching headsets mid-call does it too.
  * The countdown starts only once their side has also been quiet a while; if they keep talking, the call card asks
@@ -857,14 +861,14 @@ const lastThemHeard = (m) => Math.max(Number(m && m.lastThemAt) || 0, themHeardA
  */
 function awaitQuietEnd(ms, signal, info) {
   const m = recorder.m;
-  if (!m || !live(recorder.status) || callEnding || endPending || endKept === m.id) return;
+  if (!m || !canCountDown() || callEnding || endPending || endKept === m.id) return;
   const meeting = m.id;
   // Back to waiting after their speech interrupted a countdown: the same end, so the 2-minute ask still counts from it.
   const since = endContext && endContext.meeting === meeting ? endContext.since : Date.now();
   endContext = { meeting, ms, signal, info, since };
   const check = () => {
     const cur = recorder.m;
-    if (!endPending || !cur || cur.id !== meeting || !live(recorder.status)) return cancelQuietEnd();
+    if (!endPending || !cur || cur.id !== meeting || !canCountDown()) return cancelQuietEnd();
     const next = CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(cur) });
     if (next === 'countdown') {
       cancelQuietEnd();
@@ -890,7 +894,7 @@ function cancelQuietEnd() {
 
 function startCallEnding(ms) {
   const m = recorder.m;
-  if (!m || !live(recorder.status) || callEnding || endKept === m.id) return;
+  if (!m || !canCountDown() || callEnding || endKept === m.id) return;
   const meeting = m.id;
   const since = Date.now();
   callEnding = {
@@ -901,7 +905,7 @@ function startCallEnding(ms) {
       pushState();
       const current = recorder.m;
       // Recheck the second signal at zero: speech can return while the countdown is visible.
-      if (current && current.id === meeting && live(recorder.status) && !current.interim?.them &&
+      if (current && current.id === meeting && canCountDown() && !current.interim?.them &&
           CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(current) }) === 'countdown') {
         log('info', 'stopping: the call ended');
         recorder.stop('call_ended').catch(report);
@@ -1028,10 +1032,12 @@ function onRecorderState(snap) {
     if (!live(status)) endDuring('stopped');
     else if (!duringTicker) duringTicker = setInterval(duringStep, DURING_TICK_MS);
     if (prev === 'idle' && status !== 'idle') stopAgentRuns('recording');
-    if (!live(status)) {
+    if (status !== 'recording') {
       cancelQuietEnd();
-      endCallEnding(); // stopped another way: nothing left to count down to
+      endCallEnding(); // a pause also cancels a silence-based stop
       endContext = null;
+    }
+    if (!live(status)) {
       themHeardAt = 0;
       if (confirmingQuit()) setPill('quit', null); // nor a recording to stop and quit: the quit card goes
     }

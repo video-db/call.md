@@ -2479,6 +2479,52 @@ test('a calendar meeting: after its end, "Meeting over?" once the other side is 
   await ctx.rec.shutdown();
 });
 
+test('AUDIO_IDLE only asks, then the quiet question follows the current stop setting', async () => {
+  for (const minutes of [0, 2]) {
+    const ctx = setup(STILL);
+    const m = await started(ctx);
+    const now = Date.now();
+    m.startedAt = m.lastMeAt = now - 5 * MIN;
+    ctx.rec.onCaptureNotice(m, { code: 'AUDIO_IDLE', minutesIdle: 5 });
+    assert.equal(m.ask.kind, 'audio');
+    await ctx.rec.checkEnd(m, now + 1000);
+    assert.equal(m.ask.kind, 'quiet');
+    patchSettings(ctx.settingsFile, { quiet_stop_minutes: minutes });
+    await ctx.rec.checkEnd(m, now + 1000 + 2 * MIN);
+    if (minutes === 0) {
+      assert.equal(ctx.rec.status, 'recording');
+      await ctx.rec.stop();
+    } else {
+      assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
+    }
+  }
+});
+
+test('pause clears a quiet countdown, ignores AUDIO_IDLE and restarts silence timing on resume', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.lastMeAt = Date.now() - 6 * MIN;
+  m.startedAt = m.lastMeAt;
+  await ctx.rec.checkEnd(m, Date.now());
+  assert.equal(m.ask.kind, 'quiet');
+  await ctx.rec.pause();
+  assert.equal(m.ask, null);
+  m.ends.idleSince = null; // even without an idle timestamp, the pause is authoritative
+  ctx.rec.onCaptureNotice(m, { code: 'AUDIO_IDLE', minutesIdle: 5 });
+  assert.ok(!m.notices.AUDIO_IDLE);
+  await ctx.rec.checkEnd(m, Date.now() + 14 * MIN);
+  await ctx.rec.checkEnd(m, Date.now() + 16 * MIN);
+  assert.equal(m.ask, null);
+  assert.equal(ctx.rec.status, 'paused');
+  await ctx.rec.resume();
+  const resumed = m.ends.opened.any;
+  await ctx.rec.checkEnd(m, resumed + 5 * MIN - 1);
+  assert.equal(m.ask, null);
+  await ctx.rec.checkEnd(m, resumed + 5 * MIN);
+  assert.equal(m.ask.kind, 'quiet');
+  await ctx.rec.stop();
+});
+
 test('paused, or both sides muted, for 20 minutes: "Still need this recording?"; no answer ten minutes later, it stops and says why', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx, { title: 'Standup' });

@@ -2117,7 +2117,7 @@ async function openPrivacySettings(kind) {
 }
 
 /** A reminder answered from its question or its notification: record it, or skip it. */
-function answerReminder(eventId, choice) {
+function answerReminder(eventId, choice, source = 'reminder') {
   const pill = questions.get('reminder');
   const open = pill && pill.eventId === eventId ? pill : null;
   if (open) setPill('reminder', null);
@@ -2131,7 +2131,7 @@ function answerReminder(eventId, choice) {
     showControls();
     return;
   }
-  recordMeeting(eventId);
+  recordMeeting(eventId, source);
 }
 
 function recordMeeting(eventId, source = 'reminder') {
@@ -2148,7 +2148,7 @@ function recordMeeting(eventId, source = 'reminder') {
 
 /** Resolve the id again here. The window supplies neither the link nor the recording title. */
 function meetingAction(msg) {
-  const event = upcomingMeetings(getSettings(), { keepStale: true }).find(e => e.id === msg.id); // a row the person sees
+  const event = upcomingMeetings().find(e => e.id === msg.id);
   const now = Date.now();
   if (!event || Date.parse(event.end) <= now) return { ok: false };
   if (msg.type === 'meeting-skip') {
@@ -2162,7 +2162,8 @@ function meetingAction(msg) {
   // Stop and record (another recording runs) records only, as the reminder's switch does; Join and record opens it.
   if (event.link && !recorder.m) openWeb(event.link);
   const reminder = questions.get('reminder');
-  if (reminder?.eventId === event.id && Q.reminderLive(reminder, now)) answerReminder(event.id, 'go');
+  // Counted as the surface clicked: Coming up, even with that meeting's reminder showing.
+  if (reminder?.eventId === event.id && Q.reminderLive(reminder, now)) answerReminder(event.id, 'go', 'coming_up');
   else {
     if (reminder?.eventId === event.id) setPill('reminder', null);
     markHandled(event.id);
@@ -3438,7 +3439,8 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
         return { ...settingsData(), refused: true, refusedReason: "Call.md couldn't save that. Try again." };
       }
       meetingsSetup = null;
-      liftMeetingsHolds(); // set up again: its stops lift (a provider's usage limit stays until it resets)
+      noteMeetingsOutcome(status, 'setup'); // counts once it succeeds: that agent's holds clear, no other's
+      armMeetingsTimer();
       tipDone('meetings');
       if (!s.meetings_job?.on) log('info', 'meetings from the assistant: on', { via: agent });
       return settingsData();
@@ -3498,7 +3500,7 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
     meetingsAgent: selected,
     flags: claudeDirect.claudeFlags(),
     verifying: meetingsVerifying ? features.engineId(meetingsVerifying) : null,
-    run: features.lastRun(s.meetings_job_status, { listed: listed[s.meetings_job_status?.via] ?? null, running: Boolean(meetingsJobRun && !meetingsSetup), sync: { ...meetingsSyncState(s), resetTime: meetingsResetTime }, trigger: meetingsRunTrigger, plannedAt: meetingsSync.nextRun(meetingsInputs(s)).nextAt, on: s.meetings_job?.on === true && !s.meetings_job.needsSetup, since: meetingsJobSince, everyMs: meetingsJob.EVERY_MS, firstMs: meetingsJob.FIRST_MS, selected: features.engineId(selected), events, now: events ? Date.now() : undefined }),
+    run: features.lastRun(s.meetings_job_status, { listed: listed[s.meetings_job_status?.via] ?? null, running: Boolean(meetingsJobRun && !meetingsSetup), sync: { ...meetingsSync.hold(meetingsSyncState(s), selected), resetTime: meetingsResetTime[selected] || null }, trigger: meetingsRunTrigger, plannedAt: meetingsSync.nextRun(meetingsInputs(s)).nextAt, on: s.meetings_job?.on === true && !s.meetings_job.needsSetup, since: meetingsJobSince, everyMs: meetingsJob.EVERY_MS, firstMs: meetingsJob.FIRST_MS, selected: features.engineId(selected), events, now: events ? Date.now() : undefined }),
     urls: {
       update: { codex: localAgents.fixUrl('update', 'codex'), 'claude-code': localAgents.fixUrl('update', 'claude') },
       calendar: { codex: meetingsJob.CALENDAR_PAGES.codex, 'claude-code': meetingsJob.CALENDAR_PAGES.claude },
@@ -3508,7 +3510,7 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
   // calendar never shows), the app window's state only, never the floating controls or a card. Titles and names are data.
   if (!forSettings) {
     const self = selfNames(s);
-    built.meetings.upcoming = upcomingMeetings(s, { keepStale: true }).map(({ id, title, start, end, link, attendees }) =>
+    built.meetings.upcoming = upcomingMeetings(s).map(({ id, title, start, end, link, attendees }) =>
       ({ id, title, start, end, link: link || null, ...invitees(attendees, self) }));
   }
   return built;
@@ -3567,7 +3569,7 @@ function setMeetingsJob(want, a) {
   if (!trySettings({ meetings_job: { ...features.withMeetingsAssistant(job, a.id), on }, ...(on && !job.configured && claudeDirect.claudeHere() ? { local_agent: a.id } : {}) })) return;
   if (on) {
     meetingsJobSince = Date.now(); // the first run a minute after turning it on, as Settings says
-    writeSync(meetingsSync.unblock(meetingsSyncState())); // turning it on lifts stops, not a provider's usage limit
+    writeSync(meetingsSync.unblock(meetingsSyncState(), Date.now(), a.id)); // its stops lift, not its usage limit
     armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000);
     tipDone('meetings');
   }
@@ -4231,7 +4233,7 @@ function refreshMeetings() {
     armMeetingsTimer();
   } else if (refresh === 'started') {
     // The person asked: a stop (a reason that may have changed) is lifted; the read itself is reserved at dispatch.
-    writeSync({ ...i.sync, blocked: null, reason: i.sync.blocked ? null : i.sync.reason });
+    writeSync(meetingsSync.unblock(i.sync, Date.now(), agent, { stopsOnly: true }));
     startMeetingsRun(agent, 'manual');
   }
   return { refresh };
@@ -4504,7 +4506,7 @@ async function featureMessage(event, msg) {
         log(r.ok ? 'info' : 'warn', 'agent sign-in ended', { agent, ok: r.ok, reason: r.reason || null });
         if (r.ok) {
           signedOutByRun[agent] = false;
-          liftMeetingsHolds(); // a stop for 'signed out' no longer holds
+          liftMeetingsHolds(agent); // its stop for 'signed out' no longer holds; no other agent's changes
         }
         await checkLocal(agent, { now: true });
         settingsChanged();
@@ -5043,8 +5045,9 @@ function dropGoogleCalendar() {
 // ------------------------------------------------- meetings from the assistant
 
 /** Saves checked meetings as upcoming.json, which the reminders and call names read. source: 'codex', 'claude', 'skill'. */
-function saveMeetings(events, source) {
-  store.writeJson(L.upcoming, S.upcomingDoc(events, { source }));
+/** The meetings list, from a good read; calendar: false (no calendar now) empties it until a good read replaces it. */
+function saveMeetings(events, source, { calendar = true } = {}) {
+  store.writeJson(L.upcoming, calendar ? S.upcomingDoc(events, { source }) : { ...S.upcomingDoc([], { source }), calendar: false });
   setTimeout(checkReminders, 300);
 }
 
@@ -5115,7 +5118,7 @@ let meetingsTimer = null;
 let meetingsRunTrigger = null; // what started the run under way (logged and shown), or null
 let meetingsQueuedManual = false; // Check now during a recording: it is tried when the recording ends
 let meetingsWasOnline = true;
-let meetingsResetTime = null; // a usage limit's reset clock (patch 6), shown while paused; memory only
+let meetingsResetTime = {}; // each agent's usage limit reset clock (patch 6), shown while paused; memory only
 // This process's paid reads by a monotonic clock, so moving the wall clock forward can't age the budget out.
 const meetingsMono = { auto: [], manual: [] };
 const AUTO_TRIGGERS = new Set(['launch', 'cadence', 'baseline', 'pre-meeting', 'window', 'wake', 'network', 'after-recording']);
@@ -5158,14 +5161,14 @@ function reserveMeetingsRead(kind, agent) {
 }
 /** A finished read, a setup's too: the sync's holds from its reason (lib/meetings-sync.js afterRun), the state whole. */
 function noteMeetingsOutcome(st, trigger) {
-  const reset = st.reason === 'limit' ? meetingsResetTime : null;
-  if (st.reason !== 'limit') meetingsResetTime = null;
+  const reset = st.reason === 'limit' ? meetingsResetTime[st.via] : null;
+  if (st.reason !== 'limit') delete meetingsResetTime[st.via];
   writeSync(meetingsSync.afterRun(meetingsSyncState(), { ok: st.ok !== false, calendar: st.calendar, reason: st.reason, resetAt: meetingsSync.resetAt(reset), via: st.via }));
   log('info', 'meetings sync', { trigger, outcome: st.ok === false ? st.reason || 'failed' : st.calendar === false ? 'no-calendar' : 'ok', count: st.ok !== false && st.calendar ? st.count : null });
 }
-/** Stops lift when what caused them may have changed: a sign-in, a set-up, turning meetings on. A usage limit stays. */
-function liftMeetingsHolds() {
-  writeSync(meetingsSync.unblock(meetingsSyncState()));
+/** An agent's stops lift when what caused them may have changed: its sign-in, turning it on. A usage limit stays. */
+function liftMeetingsHolds(agent) {
+  writeSync(meetingsSync.unblock(meetingsSyncState(), Date.now(), agent));
   armMeetingsTimer();
 }
 /**
@@ -5242,6 +5245,9 @@ function sweepMeetingsFolders() {
 }
 
 let meetingsJobStop = null; // stops the run under way (stopAgentRuns)
+const PROVIDER_LIMITS = new Set(['limit', 'rate limit']);
+/** The agent meetings run with now (on, set up, chosen). */
+const meetingsWorking = (agent, s = getSettings()) => Boolean(s.meetings_job?.on && s.meetings_job.configured && !s.meetings_job.needsSetup && meetingsAgent(s) === agent);
 function runMeetingsJob(assistant, setup = null, trigger = null) {
   if (!meetingsJob.allowed(assistant)) return Promise.resolve(false);
   // A setup fetch needs its own result. The caller waits for the previous job before verifying.
@@ -5250,11 +5256,15 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
     const next = { at: new Date().toISOString(), via: assistant, reason: null, calendar: null, count: null, calendarAccount: null, lastSuccess: null, ...fields };
     if (setup) {
       setup.status = next;
-      if (next.reason !== 'not found') noteMeetingsOutcome(next, 'setup'); // a setup's read counts: its limit pauses too
+      // A trial never changes the working agent. Its own usage limit is the provider's fact and holds that agent;
+      // anything else a setup finds counts only once it succeeds (checkMeetingsSetup).
+      if (PROVIDER_LIMITS.has(next.reason) && !meetingsWorking(assistant)) noteMeetingsOutcome(next, 'setup');
       return;
     }
     const prev = getSettings().meetings_job_status;
     // The last good read, always kept (Updated {time} is its age): this one when it read a calendar, else the one before.
+    // No calendar stays known through later failures (an offline retry) until a good read: calendarMissing.
+    next.calendarMissing = next.ok ? next.calendar === false : prev?.via === assistant && prev.calendarMissing === true;
     if (next.ok && next.calendar) next.lastSuccess = { at: next.at, count: next.count, calendar_account: next.calendarAccount || null };
     else if (prev?.via === assistant) next.lastSuccess = prev.lastSuccess ? { at: prev.lastSuccess.at || prev.lastSuccess.updatedAt, count: prev.lastSuccess.count ?? null, calendar_account: prev.lastSuccess.calendar_account || null } : prev.ok && prev.calendar ? { at: prev.at, count: prev.count, calendar_account: prev.calendarAccount || null } : null;
     setSettings({ meetings_job_status: next });
@@ -5302,7 +5312,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
     const useAnswer = (r) => {
       if (setup && r.resetTime) setup.resetTime = r.resetTime;
       if (!r.ok) {
-        meetingsResetTime = r.resetTime || null; // for the paused tooltip only: kept in memory, never saved or logged
+        meetingsResetTime[assistant] = r.resetTime || null; // for the paused tooltip only: in memory, never saved or logged
         status({ ok: false, reason: r.reason });
         log('warn', 'the meetings run gave an answer that could not be used', { via: assistant, reason: r.reason });
         return resolve(false);
@@ -5315,6 +5325,13 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
           } catch {
             return failed('failed');
           }
+        }
+      } else if (!setup) {
+        // No calendar now: the list kept goes, and stays gone through later failures, until a good read.
+        try {
+          saveMeetings([], assistant, { calendar: false });
+        } catch {
+          log('warn', 'the meetings list could not be cleared'); // upcomingMeetings' status check still hides it
         }
       }
       status({ ok: true, calendar: r.calendar, count: r.events.length, calendarAccount: r.calendarAccount || null });
@@ -5428,16 +5445,16 @@ function markHandled(id, skip = false) {
 
 /**
  * The meetings list everything uses: reminder cards, call naming, the recorder, the Calls window. An engine's list only
- * while it is the one on; and once that engine reports no calendar, the list kept is stale and nothing automatic uses
- * it (keepStale: the Calls window, which shows it as stale, and a row the person clicks there).
+ * while it is the one on. Once that engine reports no calendar the list is gone (saveMeetings writes it empty, marked
+ * calendar: false) until a good read replaces it, whatever fails in between; the status check covers an older list.
  */
-function upcomingMeetings(settings = getSettings(), { keepStale = false } = {}) {
+function upcomingMeetings(settings = getSettings()) {
   const doc = store.readJson(L.upcoming, {});
   if (['codex', 'claude'].includes(doc?.source)) {
     const job = settings.meetings_job;
     if (!job?.on || job.needsSetup || doc.source !== meetingsAgent(settings)) return [];
     const st = settings.meetings_job_status;
-    if (!keepStale && st && st.ok !== false && st.calendar === false && st.via === doc.source) return [];
+    if (doc.calendar === false || (st && st.via === doc.source && (st.calendarMissing === true || (st.ok !== false && st.calendar === false)))) return [];
   }
   return S.normalizeUpcoming(doc);
 }
@@ -5453,8 +5470,11 @@ function checkReminders() {
   const open = questions.get('reminder');
   if (open && !Q.reminderLive(open, now)) setPill('reminder', null);
   const settings = getSettings();
+  const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
+  // and takes back one showing for a meeting no longer in it
+  const still = questions.get('reminder');
+  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) setPill('reminder', null);
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
-  const events = upcomingMeetings(settings); // a stale list (no calendar now) raises no reminder cards
   const handled = new Set(Object.keys(loadReminders().handled));
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;

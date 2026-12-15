@@ -138,9 +138,8 @@ function lastRun(status, { on = false, since = 0, everyMs, firstMs, events, sele
   const at = st && Date.parse(st.at);
   const nextAt = !on ? null : Number.isFinite(at) ? new Date(at + everyMs).toISOString() : since ? new Date(since + firstMs).toISOString() : null;
   // The sync (lib/meetings-sync.js): a run under way, a pause after a limit, and the next planned check.
-  // A usage limit is one agent's: shown for that agent only.
-  const mine = sync && (!sync.pausedVia || !st || sync.pausedVia === st.via);
-  const paused = mine && sync.pausedUntil > (now ?? Date.now()) ? new Date(sync.pausedUntil).toISOString() : null;
+  // sync: the selected agent's holds (lib/meetings-sync.js hold), never another agent's.
+  const paused = sync && sync.pausedUntil > (now ?? Date.now()) ? new Date(sync.pausedUntil).toISOString() : null;
   const syncFields = {
     ...(plannedAt !== undefined ? { nextAt: plannedAt } : {}),
     pausedUntil: paused,
@@ -169,7 +168,8 @@ function lastRun(status, { on = false, since = 0, everyMs, firstMs, events, sele
     // The last good read (Updated {time} is its age), whatever happened since: this one, or the one kept with it.
     lastSuccess: result === 'ok' ? { at: new Date(at).toISOString(), count: Number.isFinite(st.count) ? st.count : null, calendar_account: typeof st.calendarAccount === 'string' ? st.calendarAccount : null, updatedAt: new Date(at).toISOString() }
       : st.lastSuccess ? { at: st.lastSuccess.at || st.lastSuccess.updatedAt || null, count: st.lastSuccess.count ?? null, calendar_account: st.lastSuccess.calendar_account || null, updatedAt: st.lastSuccess.at || st.lastSuccess.updatedAt || null } : null,
-    state: running ? 'running' : paused ? 'paused' : result,
+    // No calendar stays the state through later failures (an offline retry) until a good read (status calendarMissing).
+    state: running ? 'running' : paused ? 'paused' : st.calendarMissing === true && result === 'failed' ? 'no-calendar' : result,
     ...(result === 'failed' && st.resetTime && !paused ? { resetTime: st.resetTime } : {}),
     ...syncFields,
   };

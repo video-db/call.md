@@ -12,6 +12,8 @@
  *   manual           Check now: its own MANUAL_DEBOUNCE_MS, outside the budget and the cooldown
  * Gates: on, not recording, not running, not in setup, not paused or blocked, COOLDOWN_MS since the last try, and the
  * budget (PER_HOUR and PER_DAY automatic runs, rolling).
+ * Holds (a stop, a backoff, a usage limit) are each provider's own (holds[agent]): one agent's never holds, lifts or
+ * clears another's. The budget is shared: it counts paid reads, whoever makes them.
  * Backoff by the run's reason (patch 6's categories), so a limit or an outage costs nothing more.
  * Every run spends the person's own Claude Code or Codex usage, hence the cooldown and the budget.
  */
@@ -63,55 +65,76 @@ function nextWorkStart(t) {
  * The sync's whole state, every field present: settings deep-merge objects, so a write that left one out would keep
  * an old value (a block, a pause) forever. Always written whole (main.js writeSync).
  */
+const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+const text = (v) => (typeof v === 'string' ? v : null);
+/** One provider's holds, every field present. */
+const fullHold = (h = {}) => ({ blocked: text(h.blocked), reason: text(h.reason), pausedUntil: num(h.pausedUntil), backoffUntil: num(h.backoffUntil), backoffMs: num(h.backoffMs) });
+// Each agent's holds stay under its own key, always written (a key left out would keep an old hold through the merge).
+const AGENTS = ['claude', 'codex'];
+const key = (agent) => (typeof agent === 'string' && /^[a-z][a-z_-]{0,19}$/.test(agent) ? agent : 'unknown');
+
 function full(sync = {}) {
-  const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
   const list = (v) => (Array.isArray(v) ? v.filter((t) => Number.isFinite(t) && t > 0) : []);
+  const saved = sync.holds && typeof sync.holds === 'object' ? sync.holds : {};
+  const holds = {};
+  for (const agent of new Set([...AGENTS, ...Object.keys(saved).filter((k) => key(k) === k)])) holds[agent] = fullHold(saved[agent]);
   return {
     runs: list(sync.runs), // automatic reads reserved, for the budget
     manual: list(sync.manual), // user-driven reads reserved, for their own cap
     lastTry: num(sync.lastTry), // the last read reserved
     lastAttempt: num(sync.lastAttempt), // the last automatic check begun (a configured job may check without reading)
     lastManual: num(sync.lastManual),
-    blocked: typeof sync.blocked === 'string' ? sync.blocked : null,
-    reason: typeof sync.reason === 'string' ? sync.reason : null,
-    pausedUntil: num(sync.pausedUntil),
-    pausedVia: typeof sync.pausedVia === 'string' ? sync.pausedVia : null, // whose usage limit (an agent id)
-    backoffUntil: num(sync.backoffUntil),
-    backoffMs: num(sync.backoffMs),
+    holds, // { [agent]: { blocked, reason, pausedUntil, backoffUntil, backoffMs } }
   };
 }
+/** An agent's holds. */
+const hold = (sync, agent) => full(sync).holds[key(agent)] || fullHold();
+const withHold = (f, agent, h) => ({ ...f, holds: { ...f.holds, [key(agent)]: fullHold(h) } });
 
-// A clock moved back leaves times in the future: they are ignored (0), so a cooldown or the budget never stalls on
-// them. A clock moved forward is covered by this process's monotonic count (reserve's mono).
+// A clock moved back leaves the last try in the future: ignored here (0), so a cooldown never stalls on it. The budget
+// still counts such reads (recent), and a clock moved forward is covered by this process's monotonic count (mono).
 const clamp = (t, now) => (t > now ? 0 : t);
 
-/** A run's outcome, as the sync's next state. outcome: { ok, calendar, reason, resetAt }. */
+/** A run's outcome, as the sync's next state: the holds of the agent that ran (outcome.via), no other's. */
 function afterRun(sync = {}, outcome = {}, now = Date.now()) {
   const f = full(sync);
-  const base = { ...f, blocked: null, reason: null, pausedUntil: 0, pausedVia: null, backoffUntil: 0, backoffMs: 0 };
-  if (outcome.ok && outcome.calendar !== false) return base; // any good read clears every hold
+  const was = hold(f, outcome.via);
+  const set = (h) => withHold(f, outcome.via, h);
+  if (outcome.ok && outcome.calendar !== false) return set({}); // a good read clears that agent's holds
   const reason = outcome.ok ? 'no-calendar' : outcome.reason || 'failed';
-  if (STOP.has(reason)) return { ...base, blocked: reason, reason };
+  if (STOP.has(reason)) return set({ blocked: reason, reason });
   if (reason === 'limit') {
     const at = Number(outcome.resetAt);
     // The reset instant as given (a day across a clock change can be 25 hours), never more than two days ahead.
-    return { ...base, reason, pausedVia: outcome.via || null, pausedUntil: Number.isFinite(at) && at > now ? Math.min(at, now + 48 * HOUR) : now + SYNC.LIMIT_PAUSE_MS };
+    return set({ reason, pausedUntil: Number.isFinite(at) && at > now ? Math.min(at, now + 48 * HOUR) : now + SYNC.LIMIT_PAUSE_MS });
   }
   const rule = BACKOFF[reason] || RETRY;
-  const ms = f.reason === reason && f.backoffMs ? Math.min(rule.max, f.backoffMs * 2) : rule.first;
-  return { ...base, reason, backoffMs: ms, ...(rule.pause ? { pausedUntil: now + ms, pausedVia: outcome.via || null } : { backoffUntil: now + ms }) };
+  const ms = was.reason === reason && was.backoffMs ? Math.min(rule.max, was.backoffMs * 2) : rule.first;
+  return set({ reason, backoffMs: ms, ...(rule.pause ? { pausedUntil: now + ms } : { backoffUntil: now + ms }) });
 }
 
-/** Something that may have changed what held it (a sign-in, a setup, turning it on, Check now): holds go, counts stay. */
-const unblock = (sync = {}, now = Date.now()) => {
-  const f = full(sync);
-  // A usage limit is the provider's, not ours to lift: it stays until it resets (or a good read).
-  const paused = f.pausedUntil > now;
-  return { ...f, blocked: null, reason: paused ? f.reason : null, pausedUntil: paused ? f.pausedUntil : 0, pausedVia: paused ? f.pausedVia : null, backoffUntil: 0, backoffMs: 0 };
-};
+/**
+ * Something that may have changed what held an agent (its sign-in, turning it on, Check now): its stops and backoff
+ * go, counts stay. A usage limit is the provider's, not ours to lift: it stays until it resets (or a good read).
+ * agent: that agent only (null: every agent). stopsOnly: the stop only (Check now).
+ */
+function unblock(sync = {}, now = Date.now(), agent = null, { stopsOnly = false } = {}) {
+  let f = full(sync);
+  for (const a of agent ? [key(agent)] : Object.keys(f.holds)) {
+    const h = hold(f, a);
+    const paused = h.pausedUntil > now;
+    f = withHold(f, a, stopsOnly
+      ? { ...h, blocked: null, reason: h.blocked ? null : h.reason }
+      : { blocked: null, reason: paused ? h.reason : null, pausedUntil: paused ? h.pausedUntil : 0, backoffUntil: 0, backoffMs: 0 });
+  }
+  return f;
+}
 
-/** The reads within the last day, oldest first (times clamped to now). */
-const recent = (list, now) => (list || []).filter((t) => t > 0 && t <= now && now - t < 24 * HOUR).sort((x, y) => x - y);
+/**
+ * The reads within the last day, oldest first. A time ahead of the clock (it was moved back, perhaps across a restart)
+ * still counts as recent, so a rollback can't reopen the budget; one more than a day ahead is not a time this Mac kept.
+ */
+const recent = (list, now) => (list || []).filter((t) => t > 0 && Math.abs(now - t) < 24 * HOUR).sort((x, y) => x - y);
 const recentRuns = (sync, now) => recent(full(sync).runs, now);
 
 /**
@@ -120,11 +143,10 @@ const recentRuns = (sync, now) => recent(full(sync).runs, now);
  *   from performance.now), so a clock moved forward can't age the budget out within a run of the app.
  * Returns { ok: true, sync } (the state to save first: the read goes only once it is saved) or { ok: false, why }.
  */
-const pausedFor = (f, now, agent) => f.pausedUntil > now && (!f.pausedVia || !agent || f.pausedVia === agent);
-
 function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = null, agent = null } = {}) {
   const f = full(sync);
-  if (pausedFor(f, now, agent)) return { ok: false, why: 'paused' };
+  const h = hold(f, agent);
+  if (h.pausedUntil > now) return { ok: false, why: 'paused' };
   const monoCount = (list, ms) => (mono && Number.isFinite(monoNow) ? (list || []).filter((t) => monoNow - t < ms).length : 0);
   if (kind === 'manual') {
     const lastHour = recent(f.manual, now).filter((t) => now - t < HOUR).length;
@@ -133,8 +155,8 @@ function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = nul
     if (Math.max(recent(f.manual, now).length, monoCount(mono?.manual, 24 * HOUR)) >= SYNC.MANUAL_PER_DAY) return { ok: false, why: 'budget' };
     return { ok: true, sync: { ...f, manual: [...recent(f.manual, now), now], lastManual: now, lastTry: now } };
   }
-  if (f.blocked) return { ok: false, why: 'blocked' };
-  if (f.backoffUntil > now) return { ok: false, why: 'backoff' };
+  if (h.blocked) return { ok: false, why: 'blocked' };
+  if (h.backoffUntil > now) return { ok: false, why: 'backoff' };
   if (f.lastTry && now - clamp(f.lastTry, now) < SYNC.COOLDOWN_MS) return { ok: false, why: 'cooldown' };
   const runs = recentRuns(f, now);
   if (Math.max(runs.filter((t) => now - t < HOUR).length, monoCount(mono?.auto, HOUR)) >= SYNC.PER_HOUR) return { ok: false, why: 'budget' };
@@ -149,9 +171,10 @@ function gate(s, now) {
   if (s.running) return 'running';
   if (s.setup) return 'setup';
   const f = full(s.sync);
-  if (f.blocked) return 'blocked';
-  if (pausedFor(f, now, s.agent)) return 'paused';
-  if (f.backoffUntil > now) return 'backoff';
+  const h = hold(f, s.agent);
+  if (h.blocked) return 'blocked';
+  if (h.pausedUntil > now) return 'paused';
+  if (h.backoffUntil > now) return 'backoff';
   const lastTry = clamp(s.lastTry || 0, now);
   if (lastTry && now - lastTry < SYNC.COOLDOWN_MS) return 'cooldown';
   const runs = recentRuns(f, now);
@@ -163,13 +186,14 @@ function gate(s, now) {
 /** The time the gates allow an automatic run again (ignoring off, recording, running, setup and blocked). */
 function gateOpens(s, now) {
   const f = full(s.sync);
+  const h = hold(f, s.agent); // this agent's holds only
   const runs = recentRuns(f, now);
   const hour = runs.filter((t) => now - t < HOUR);
   const lastTry = clamp(s.lastTry || 0, now);
   return Math.max(
     now,
-    f.pausedUntil,
-    f.backoffUntil,
+    h.pausedUntil,
+    h.backoffUntil,
     lastTry ? lastTry + SYNC.COOLDOWN_MS : 0,
     hour.length >= SYNC.PER_HOUR ? hour[hour.length - SYNC.PER_HOUR] + HOUR : 0,
     runs.length >= SYNC.PER_DAY ? runs[runs.length - SYNC.PER_DAY] + 24 * HOUR : 0,
@@ -219,14 +243,14 @@ function nextRun(s, now = Date.now()) {
 function manual(s, now = Date.now()) {
   if (s.recording) return 'queued-recording';
   const f = full(s.sync);
-  if (pausedFor(f, now, s.agent)) return 'paused';
+  if (hold(f, s.agent).pausedUntil > now) return 'paused';
   if (s.running) return 'cooldown';
   const r = reserve(f, 'manual', now, { agent: s.agent });
   return r.ok ? 'started' : r.why === 'paused' ? 'paused' : 'cooldown';
 }
 
 
-module.exports = { SYNC, BACKOFF, STOP, isWork, nextWorkStart, full, afterRun, unblock, reserve, gate, nextRun, manual };
+module.exports = { SYNC, BACKOFF, STOP, isWork, nextWorkStart, full, hold, afterRun, unblock, reserve, gate, nextRun, manual };
 
 /**
  * When a usage limit resets, from patch 6's reset clock ("3:30pm" or "3:30pm (Asia/Calcutta)"): the next such moment
@@ -249,12 +273,13 @@ function resetAt(clock, now = Date.now()) {
     const w = wall(t);
     return Date.UTC(w.year, w.month - 1, w.day, w.hour % 24, w.minute, w.second) - Math.floor(t / 1000) * 1000;
   };
-  // The instant of that wall time: the offsets just before and after it give one instant, or two (a time that comes
+  // The instant of that wall time: the offsets well before and after it give one instant, or two (a time that comes
   // twice as clocks go back: the later, never early) or none (a time skipped as clocks go forward: the later, so it
   // rolls forward past the gap, never back).
   const at = (y, mo, d) => {
     const wallUtc = Date.UTC(y, mo, d, hour, minute);
-    const candidates = [wallUtc - offsetAt(wallUtc - 12 * HOUR), wallUtc - offsetAt(wallUtc + 12 * HOUR)];
+    // A day and more each side: a probe nearer can land past the change already (Auckland's 2am is 14:00Z the day before).
+    const candidates = [wallUtc - offsetAt(wallUtc - 26 * HOUR), wallUtc - offsetAt(wallUtc + 26 * HOUR)];
     const real = candidates.filter((c) => c + offsetAt(c) === wallUtc); // instants that do show that wall time
     return Math.max(...(real.length ? real : candidates));
   };

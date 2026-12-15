@@ -216,7 +216,8 @@ test('the setup reads only after consent, retries a missing calendar, and enable
   let calendar = false;
   let recording = false;
   const context = vm.createContext({
-    liftMeetingsHolds() {}, writeSync: () => true, reserveMeetingsRead: () => ({ ok: true }),
+    liftMeetingsHolds() {}, writeSync: () => true, reserveMeetingsRead: () => ({ ok: true }), noteMeetingsOutcome() {},
+    PROVIDER_LIMITS: new Set(['limit', 'rate limit']), meetingsWorking: () => false, meetingsResetTime: {}, armMeetingsTimer() {},
     features: F, settingsSender: () => true, getSettings: () => settings,
     meetingsVerification: null, meetingsJobRun: null, meetingsSetup: null,
     localChecks: { claude: { signedIn: 'in' } },
@@ -487,7 +488,7 @@ test('appState does not read or receive the Settings calendar preview, and gets 
     assistantRoutes: () => [], connectedWords: () => null, connectCard: null, agentRows: () => [],
     answerHereState: () => null, assistantsState: () => null, process, windowTip: null,
     meetingsJobRun: null, meetingsRunTrigger: null, meetingsSync: require('../lib/meetings-sync'), meetingsInputs: () => ({}),
-    meetingsSyncState: () => ({}), meetingsResetTime: null, selfNames: () => [], invitees: require('../lib/invitees').invitees,
+    meetingsSyncState: () => ({}), meetingsResetTime: {}, selfNames: () => [], invitees: require('../lib/invitees').invitees,
     upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One', 'b@example.org', 'Self'] }],
   });
   vm.runInContext(main.match(/function featuresState\([\s\S]*?\n\}/)[0], context);

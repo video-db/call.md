@@ -89,64 +89,77 @@ test('budget: at most 4 automatic runs an hour and 24 a day, and the next check 
   assert.deepEqual([r.ok, r.sync.runs], [true, [TUE - HOUR, TUE]], 'older than a day drops off');
 });
 
+const H = (sync, agent) => Y.hold(sync, agent); // an agent's holds ('unknown' when none is named)
+const held = (h, agent = 'unknown') => ({ holds: { [agent]: h } });
+
 test('backoff by patch 6 category: limit, rate limit, offline and timeout, unreadable, and the stops', () => {
   const now = TUE;
   const limit = Y.afterRun({}, { ok: false, reason: 'limit', resetAt: now + 3 * HOUR }, now);
-  assert.equal(limit.pausedUntil, now + 3 * HOUR);
-  assert.equal(Y.afterRun({}, { ok: false, reason: 'limit' }, now).pausedUntil, now + HOUR, 'no reset time: an hour');
+  assert.equal(H(limit).pausedUntil, now + 3 * HOUR);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'limit' }, now)).pausedUntil, now + HOUR, 'no reset time: an hour');
   let rate = Y.afterRun({}, { ok: false, reason: 'rate limit' }, now);
-  assert.deepEqual([rate.pausedUntil, rate.backoffMs], [now + 15 * MIN, 15 * MIN]);
+  assert.deepEqual([H(rate).pausedUntil, H(rate).backoffMs], [now + 15 * MIN, 15 * MIN]);
   rate = Y.afterRun(rate, { ok: false, reason: 'rate limit' }, now);
-  assert.equal(rate.backoffMs, 30 * MIN, 'doubling');
-  let off = { backoffMs: 2 * HOUR, reason: 'offline' };
-  off = Y.afterRun(off, { ok: false, reason: 'offline' }, now);
-  assert.deepEqual([off.backoffMs, off.backoffUntil], [2 * HOUR, now + 2 * HOUR], 'capped at 2 h');
-  assert.equal(Y.afterRun({}, { ok: false, reason: 'took too long' }, now).backoffMs, 15 * MIN);
-  let bad = Y.afterRun({}, { ok: false, reason: 'invalid output' }, now);
-  assert.equal(bad.backoffMs, 30 * MIN);
-  bad = Y.afterRun({ ...bad, backoffMs: 4 * HOUR }, { ok: false, reason: 'invalid output' }, now);
-  assert.equal(bad.backoffMs, 4 * HOUR, 'capped at 4 h');
-  for (const reason of ['signed out', 'not found', 'calendar unavailable']) assert.equal(Y.afterRun({}, { ok: false, reason }, now).blocked, reason);
-  assert.equal(Y.afterRun({}, { ok: true, calendar: false }, now).blocked, 'no-calendar');
+  assert.equal(H(rate).backoffMs, 30 * MIN, 'doubling');
+  const off = Y.afterRun(held({ backoffMs: 2 * HOUR, reason: 'offline' }), { ok: false, reason: 'offline' }, now);
+  assert.deepEqual([H(off).backoffMs, H(off).backoffUntil], [2 * HOUR, now + 2 * HOUR], 'capped at 2 h');
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'took too long' }, now)).backoffMs, 15 * MIN);
+  const bad = Y.afterRun({}, { ok: false, reason: 'invalid output' }, now);
+  assert.equal(H(bad).backoffMs, 30 * MIN);
+  assert.equal(H(Y.afterRun(held({ ...H(bad), backoffMs: 4 * HOUR }), { ok: false, reason: 'invalid output' }, now)).backoffMs, 4 * HOUR, 'capped at 4 h');
+  for (const reason of ['signed out', 'not found', 'calendar unavailable']) assert.equal(H(Y.afterRun({}, { ok: false, reason }, now)).blocked, reason);
+  assert.equal(H(Y.afterRun({}, { ok: true, calendar: false }, now)).blocked, 'no-calendar');
   const cleared = Y.afterRun({ ...rate, runs: [now - MIN], lastTry: now - MIN }, { ok: true, calendar: true }, now);
-  assert.deepEqual([cleared.runs, cleared.lastTry, cleared.blocked, cleared.reason, cleared.pausedUntil, cleared.backoffUntil, cleared.backoffMs], [[now - MIN], now - MIN, null, null, 0, 0, 0], 'a good read clears every hold, keeps the budget');
+  assert.deepEqual([cleared.runs, cleared.lastTry, H(cleared)], [[now - MIN], now - MIN, { blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 }], 'a good read clears the holds, keeps the budget');
   // The gates follow them.
   const s = base({ since: now - 2 * HOUR, lastTry: now - HOUR });
   assert.equal(Y.nextRun({ ...s, sync: limit }, now).blockedBy, 'paused');
   assert.equal(Y.nextRun({ ...s, sync: off }, now).blockedBy, 'backoff');
-  assert.equal(Y.nextRun({ ...s, sync: { blocked: 'signed out' } }, now).blockedBy, 'blocked');
+  assert.equal(Y.nextRun({ ...s, sync: held({ blocked: 'signed out' }) }, now).blockedBy, 'blocked');
   assert.equal(Y.nextRun({ ...s, sync: limit }, now).nextAt, new Date(now + 3 * HOUR).toISOString());
-  const u = Y.unblock({ blocked: 'signed out', runs: [1], lastManual: 2, backoffUntil: now + HOUR, backoffMs: HOUR }, now);
-  assert.deepEqual([u.blocked, u.backoffUntil, u.runs, u.lastManual], [null, 0, [1], 2]);
+  const u = Y.unblock({ ...held({ blocked: 'signed out', backoffUntil: now + HOUR, backoffMs: HOUR }), runs: [1], lastManual: 2 }, now);
+  assert.deepEqual([H(u).blocked, H(u).backoffUntil, u.runs, u.lastManual], [null, 0, [1], 2]);
 });
 
-test("a usage limit is the provider's: off and on, a sign-in or a setup keep it, and it holds only its own agent", () => {
+test("holds are each provider's own: one agent's limit, stop or success never touches another's", () => {
   const now = TUE;
-  const paused = Y.afterRun({}, { ok: false, reason: 'limit', resetAt: now + 3 * HOUR, via: 'claude' }, now);
-  assert.equal(paused.pausedVia, 'claude');
-  const kept = Y.unblock(paused, now);
-  assert.deepEqual([kept.pausedUntil, kept.pausedVia, kept.reason], [now + 3 * HOUR, 'claude', 'limit'], 'unblock keeps an active limit');
-  const expired = Y.unblock(paused, now + 4 * HOUR);
-  assert.deepEqual([expired.pausedUntil, expired.pausedVia], [0, null], 'a limit past its reset goes');
-  assert.equal(Y.reserve(kept, 'manual', now + MIN, { agent: 'claude' }).why, 'paused');
-  assert.equal(Y.reserve(kept, 'manual', now + MIN, { agent: 'codex' }).ok, true, "Claude's limit doesn't hold Codex");
-  const s = base({ since: now - 2 * HOUR, lastTry: now - HOUR, sync: kept });
+  // Claude hits its limit; then Codex is set up and reads well.
+  let sync = Y.afterRun({}, { ok: false, reason: 'limit', resetAt: now + 3 * HOUR, via: 'claude' }, now);
+  sync = Y.afterRun(sync, { ok: true, calendar: true, via: 'codex' }, now + MIN);
+  assert.equal(H(sync, 'claude').pausedUntil, now + 3 * HOUR, "Codex's good read leaves Claude's limit");
+  // Codex finds no calendar: Claude isn't stopped.
+  sync = Y.afterRun(sync, { ok: true, calendar: false, via: 'codex' }, now + 2 * MIN);
+  assert.equal(H(sync, 'codex').blocked, 'no-calendar');
+  assert.equal(H(sync, 'claude').blocked, null);
+  // Unblocking one agent (its sign-in, turning it on) lifts its stops only, and never a limit.
+  const lifted = Y.unblock(sync, now + 3 * MIN, 'codex');
+  assert.equal(H(lifted, 'codex').blocked, null);
+  assert.equal(H(lifted, 'claude').pausedUntil, now + 3 * HOUR);
+  assert.deepEqual([H(Y.unblock(sync, now, 'claude'), 'claude').pausedUntil, H(Y.unblock(sync, now + 4 * HOUR, 'claude'), 'claude').pausedUntil], [now + 3 * HOUR, 0], 'a limit goes only past its reset');
+  // Every gate reads only the agent asked about.
+  const s = base({ since: now - 2 * HOUR, lastTry: now - HOUR, sync });
   assert.equal(Y.nextRun({ ...s, agent: 'claude' }, now).blockedBy, 'paused');
-  assert.equal(Y.nextRun({ ...s, agent: 'codex' }, now).blockedBy, null);
-  assert.equal(Y.manual({ ...s, agent: 'codex' }, now), 'started');
+  assert.equal(Y.nextRun({ ...s, agent: 'claude' }, now).nextAt, new Date(now + 3 * HOUR).toISOString());
+  const codexOn = { ...s, agent: 'codex', sync: lifted };
+  assert.deepEqual([Y.nextRun(codexOn, now).blockedBy, Y.nextRun(codexOn, now).nextAt <= new Date(now + 30 * MIN).toISOString()], [null, true], "Claude's limit doesn't delay Codex's next check");
+  assert.equal(Y.manual(codexOn, now), 'started');
   assert.equal(Y.manual({ ...s, agent: 'claude' }, now), 'paused');
-  assert.equal(Y.reserve({ pausedUntil: now + HOUR }, 'auto', now, { agent: 'codex' }).why, 'paused', 'a pause saved before, with no agent, holds every one');
+  assert.equal(Y.reserve(sync, 'manual', now + MIN, { agent: 'claude' }).why, 'paused');
+  assert.equal(Y.reserve(lifted, 'auto', now, { agent: 'codex' }).ok, true);
+  // Written whole: every agent's holds are always there, so a merge can't keep an old one.
+  assert.deepEqual(Object.keys(Y.full({}).holds).sort(), ['claude', 'codex']);
+  assert.deepEqual(Object.keys(Y.full({ holds: { 'not a key!': {}, claude: {} } }).holds).sort(), ['claude', 'codex']);
 });
 
 test('Check now: started, queued during a recording, paused, or a one-minute debounce', () => {
   const s = base();
   assert.equal(Y.manual(s, TUE), 'started');
   assert.equal(Y.manual({ ...s, recording: true }, TUE), 'queued-recording');
-  assert.equal(Y.manual({ ...s, sync: { pausedUntil: TUE + MIN } }, TUE), 'paused');
+  assert.equal(Y.manual({ ...s, sync: held({ pausedUntil: TUE + MIN }) }, TUE), 'paused');
   assert.equal(Y.manual({ ...s, sync: { lastManual: TUE - 30_000 } }, TUE), 'cooldown');
   assert.equal(Y.manual({ ...s, sync: { lastManual: TUE - 61_000 } }, TUE), 'started');
   assert.equal(Y.manual({ ...s, running: true }, TUE), 'cooldown');
-  assert.equal(Y.manual({ ...s, sync: { blocked: 'no-calendar' } }, TUE), 'started', 'the person asked: a stop is tried again');
+  assert.equal(Y.manual({ ...s, sync: held({ blocked: 'no-calendar' }) }, TUE), 'started', 'the person asked: a stop is tried again');
 });
 
 test('a usage limit reset clock becomes its next moment', () => {
@@ -169,7 +182,10 @@ test('reset clocks across a clock change: never early, and a skipped time rolls 
   const now = Date.UTC(2026, 9, 31, 13, 30);
   const at = Y.resetAt('9am (America/New_York)', now);
   assert.ok(at - now > 24 * HOUR);
-  assert.equal(Y.afterRun({}, { ok: false, reason: 'limit', resetAt: at }, now).pausedUntil, at);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'limit', resetAt: at }, now)).pausedUntil, at);
+  // Auckland springs forward on 27 Sep 2026 at 14:00Z the day before: 2:30am is skipped, so 3:30am NZDT (14:30Z).
+  assert.equal(Y.resetAt('2:30am (Pacific/Auckland)', Date.parse('2026-09-26T10:00Z')), Date.parse('2026-09-26T14:30Z'));
+  assert.equal(Y.resetAt('9am (Pacific/Auckland)', Date.parse('2026-09-26T10:00Z')), Date.parse('2026-09-26T20:00Z'));
 });
 
 
@@ -191,9 +207,9 @@ test('persisted through real settings: a hold clears after recovery, and nothing
   write(Y.afterRun(read(), { ok: true, calendar: true }, now)); // a good read
   assert.deepEqual([plan().blockedBy, typeof plan().nextAt], [null, 'string'], 'recovered: planned again');
   write(Y.afterRun(read(), { ok: false, reason: 'rate limit' }, now));
-  assert.ok(read().pausedUntil > now);
+  assert.ok(H(read()).pausedUntil > now);
   write(Y.afterRun(read(), { ok: true, calendar: true }, now));
-  assert.deepEqual([read().pausedUntil, read().backoffMs, read().reason], [0, 0, null], 'the pause and its backoff are gone');
+  assert.deepEqual([H(read()).pausedUntil, H(read()).backoffMs, H(read()).reason], [0, 0, null], 'the pause and its backoff are gone');
 });
 
 test('every paid read is reserved: the automatic budget, a manual cap of one a minute, ten an hour and twenty a day, and the pause', () => {
@@ -228,8 +244,23 @@ test('every paid read is reserved: the automatic budget, a manual cap of one a m
 test("clocks: a clock moved back never stalls checks, and one moved forward can't age out this run's budget", () => {
   const future = base({ since: TUE - 2 * HOUR, lastTry: TUE + 5 * HOUR });
   assert.equal(Y.gate(future, TUE), null, 'a try in the future is ignored: no five-hour stall');
-  assert.equal(Y.nextRun({ ...future, sync: { runs: [TUE + HOUR, TUE + 2 * HOUR, TUE + 3 * HOUR, TUE + 4 * HOUR] } }, TUE).blockedBy, null, 'nor future reads in the budget');
+  assert.equal(Y.nextRun({ ...future, sync: { runs: [TUE + 30 * HOUR, TUE + 31 * HOUR, TUE + 32 * HOUR, TUE + 33 * HOUR] } }, TUE).blockedBy, null, 'reads more than a day ahead were never this clock');
   const mono = { auto: [1000, 2000, 3000, 4000], manual: [] };
   // The wall clock jumped two days ahead: the saved history ages out, the monotonic one doesn't.
   assert.equal(Y.reserve({ runs: [TUE, TUE + MIN, TUE + 2 * MIN, TUE + 3 * MIN] }, 'auto', TUE + 48 * HOUR, { mono, monoNow: 5000 }).why, 'budget');
+});
+
+test('a restart with the clock moved back two hours: the day spent before stays spent (no 21st, 25th or 45th read)', () => {
+  // Before the restart: 20 manual reads and 24 automatic ones over the day up to T. After it: no monotonic history,
+  // and the clock reads T - 2 h, so the last two hours' reads look ahead of it.
+  const T = TUE + 10 * HOUR;
+  const manual = Array.from({ length: 20 }, (_, i) => T - i * 61 * MIN);
+  const runs = Array.from({ length: 24 }, (_, i) => T - i * 55 * MIN);
+  const sync = { manual, runs, lastTry: T, lastManual: T };
+  const back = T - 2 * HOUR;
+  assert.equal(Y.reserve(sync, 'manual', back, { mono: { auto: [], manual: [] }, monoNow: 0 }).why, 'budget', 'no 21st manual read');
+  assert.equal(Y.reserve(sync, 'auto', back, { mono: { auto: [], manual: [] }, monoNow: 0 }).why, 'budget', 'no 25th automatic read');
+  assert.equal(Y.gate(base({ since: back - HOUR, lastTry: T, sync }), back), 'budget');
+  // And it reopens as those reads age out, by the clock as it is now.
+  assert.equal(Y.reserve(sync, 'manual', T + 24 * HOUR, {}).ok, true);
 });

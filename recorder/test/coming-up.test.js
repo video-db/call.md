@@ -60,6 +60,7 @@ test('short names disambiguate duplicates and count addresses without displaying
 test('meeting actions resolve links in main and share the reminder recording path', async () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const calls = [];
+  const sources = [];
   const e = { ...event('one', 2), link: 'https://meet.google.com/abc' };
   const context = vm.createContext({
     Calendar, Date: { now: () => now, parse: Date.parse }, Q: require('../lib/prompts'), appWindow: null,
@@ -68,7 +69,7 @@ test('meeting actions resolve links in main and share the reminder recording pat
     upcomingMeetings: () => [e], openWeb: async link => { calls.push(link); return true; },
     markHandled: (id, skip) => calls.push(skip ? 'skip' : 'handled'),
     recorder: { stop: () => calls.push('stop') }, act: async () => {},
-    startWhenIdle: opts => calls.push(opts.eventId), auth: { status: () => ({ signedIn: true }) },
+    startWhenIdle: opts => { calls.push(opts.eventId); sources.push(opts.source); }, auth: { status: () => ({ signedIn: true }) },
     startSignIn: () => calls.push('sign-in'),
   });
   for (const fn of ['meetingAction', 'recordMeeting', 'answerReminder']) {
@@ -83,6 +84,7 @@ test('meeting actions resolve links in main and share the reminder recording pat
   context.meetingAction(join);
   assert.deepEqual(calls.splice(0), [e.link, e.id]);
   assert.equal(context.questions.size, 0);
+  assert.deepEqual(sources.splice(0), ['coming_up'], 'counted as the surface clicked, even with its reminder showing');
   context.recorder.m = { event: { id: 'other' } };
   await context.meetingAction(join);
   assert.deepEqual(calls.splice(0), ['handled', 'stop', e.id], 'Stop and record records only, as the reminder switch does: no link');
@@ -118,7 +120,7 @@ test('Calls can refresh via the app channel and receives only the sync outcome',
   vm.runInContext(main.match(/async function appAction\([\s\S]*?\n\}/)[0], context);
   for (const [input, refresh] of [
     [{ recording: true }, 'queued-recording'], [{ running: true }, 'cooldown'],
-    [{ sync: { pausedUntil: Date.now() + 60000 } }, 'paused'], [{ sync: {} }, 'started'],
+    [{ agent: 'codex', sync: { holds: { codex: { pausedUntil: Date.now() + 60000 } } } }, 'paused'], [{ sync: {} }, 'started'],
   ]) {
     context.meetingsInputs = () => input;
     const reply = await context.appAction({ type: 'meetings-refresh' });

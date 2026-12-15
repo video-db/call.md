@@ -210,6 +210,21 @@ test('Connect: the logo carries the state, and only a confirmed connection says 
   assert.equal(await marks.first().getAttribute('data-tip'), 'Connected', 'no tick in the words');
 });
 
+test('Connect ⋯ reopens after Escape, a second click, an outside click or an action', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes({ saved: { claude: 'setup' } }) });
+  await p.locator('#nav-connect').click();
+  const more = p.getByRole('button', { name: 'More for Claude' });
+  const again = p.getByRole('menuitem', { name: 'Connect again' });
+  for (const close of [() => p.keyboard.press('Escape'), () => more.click(), () => p.locator('.connect .lede').click(), () => again.click()]) {
+    await more.click();
+    assert.ok(await again.isVisible(), 'the menu opens on the first click');
+    await close();
+    assert.equal(await again.count(), 0);
+  }
+  await more.click();
+  assert.ok(await again.isVisible());
+});
+
 test('Connect explanations are accessible without expanding the rows', async (t) => {
   const connectCard = cardView({ card: { id: 'chatgpt', topic: 'call' } });
   const p = await page(t, 'app', { account: { ...account, email: 'qa@example.com' }, routes: routes(), agents: [codex], connectCard });

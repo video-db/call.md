@@ -4029,10 +4029,10 @@ const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestr
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
   if (appWindow) appWindow.refresh();
-  // Minimise the bar while recording, switched off during one: the full bar at once. Switched on: from the next.
+  // Minimise the bar while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
   const minimise = minimiseOn();
-  if (minimiseWas === true && !minimise && barSmall && live(lastStatus)) {
-    barSmall = false;
+  if (minimiseWas !== null && minimise !== minimiseWas && live(lastStatus) && barSmall !== minimise) {
+    barSmall = minimise && !qaFullBar;
     pushState();
   }
   minimiseWas = minimise;

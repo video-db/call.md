@@ -73,7 +73,8 @@
   #tab-assistants .row { opacity: 1; }
   #tab-assistants input:disabled { opacity: .45; }
   .asst { display: flex; align-items: center; gap: 14px; min-height: 48px; border-radius: 10px; padding: 6px 10px; margin: 0 -10px; cursor: pointer; }
-  .asst + .row { border-top: 1px solid var(--win-hair); margin-top: 6px; }
+  /* The divider under the apps, only when an app row shows: with none, the card starts at its first row. */
+  #ask-default:has(.asst:not([hidden])) .asst + .row { border-top: 1px solid var(--win-hair); margin-top: 6px; }
   .asst:hover { background: var(--fill); }
   .asst:has(.nm[aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
   /* On the tinted row the usual track fill disappears: a slightly stronger one keeps App | Web one visible control. */

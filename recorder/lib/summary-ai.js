@@ -35,11 +35,12 @@ function summarySources(segments, maxChars = 150_000) {
 }
 
 /**
- * The meeting's title for the summary, only when it came from the calendar (a recording named after its meeting): so
- * the summary names the meeting right. The title only: invitees' names never leave for a summary.
+ * The meeting's title for the summary, only when the title itself came from the calendar (title_source 'calendar'): so
+ * the summary names the meeting right. A title the person gave stays private even when the call was matched to a
+ * calendar meeting (calendar_event). The title only: invitees' names never leave for a summary.
  */
 function summaryTitleFrom(info) {
-  if (!info || !(info.calendar_event || info.title_source === 'calendar')) return '';
+  if (!info || info.title_source !== 'calendar') return '';
   return clean(info.title, 200);
 }
 

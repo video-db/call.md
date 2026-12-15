@@ -160,6 +160,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-rows .skeleton { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 10px; }
 .cu-rows .skeleton::before, .cu-rows .skeleton::after { content: ''; background: var(--win-fill-2); border-radius: 14px; width: 28px; height: 28px; }
 .cu-rows .skeleton::after { width: 34%; height: 10px; }
+.cu-row.joinable .cu-act[aria-disabled="true"] { color: var(--faint); cursor: default; }
 .cu-act:focus-visible { outline-offset: -2px; }
 .cu-act.tipped:is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; }
 .row-menu.calendar { width: max-content; }

@@ -172,8 +172,34 @@ for (const theme of ['light', 'dark']) {
     await p.keyboard.press('Tab');
     assert.ok(await act.evaluate(e => e === document.activeElement));
     await save('keyboard');
-    await act.click();
-    assert.deepEqual(await last(), { type: 'meeting-join', id: 'one', record: true });
+    // Hold the reply until both clicks arrive, then let main report the transition.
+    await p.evaluate(() => {
+      const invoke = window.callmd.invoke;
+      window.callmd.invoke = async (channel, msg) => {
+        const result = await invoke(channel, msg);
+        if (msg.type === 'meeting-join' && msg.record) await new Promise(resolve => { qa.finishJoin = resolve; });
+        return result;
+      };
+    });
+    await act.dblclick();
+    const requests = () => p.evaluate(() => qa.sent.filter(m => m.type === 'meeting-join'));
+    assert.deepEqual(await requests(), [{ type: 'meeting-join', id: 'one', record: true }]);
+    assert.ok(await act.isDisabled());
+    await state({}, { recording: { status: 'starting', calendar_event: { id: meeting.id } } });
+    assert.equal(await first.locator('strong').textContent(), meeting.title);
+    await p.evaluate(() => qa.finishJoin());
+    for (const status of ['starting', 'stopping']) {
+      await state({}, { recording: { status, active: status === 'stopping' } });
+      assert.equal(await act.getAttribute('aria-disabled'), 'true');
+      assert.ok(await visible(act));
+      await act.evaluate(b => b.click());
+      assert.equal((await requests()).length, 1);
+      await save(status);
+    }
+    for (const status of ['recording', 'idle']) {
+      await state({}, { recording: { status, active: status === 'recording' } });
+      assert.ok(await act.isEnabled());
+    }
     await more.click();
     await save('menu');
     await p.evaluate(() => { qa.focus = document.activeElement; });

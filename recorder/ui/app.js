@@ -335,6 +335,7 @@
     return lead;
   }
 
+  let joiningMeeting = false;
   function meetingRow(id) {
     const row = el('div', 'cu-row');
     row.setAttribute('role', 'listitem');
@@ -351,8 +352,16 @@
     pie.setAttribute('aria-hidden', 'true');
     when.append(pie, relative);
     const grow = el('span', 'cu-grow'), wrap = el('span');
-    const act = button('', 'cu-act', () => {
-      if (act.getAttribute('aria-disabled') !== 'true') join(true);
+    const act = button('', 'cu-act', async e => {
+      if (e.detail > 1 || joiningMeeting || act.getAttribute('aria-disabled') === 'true') return;
+      // Cover the gap before main reports starting or stopping.
+      joiningMeeting = true;
+      renderComingUp();
+      try { await join(true); }
+      finally {
+        joiningMeeting = false;
+        if (S.view === 'calls') renderComingUp();
+      }
     });
     wrap.append(act);
     grow.append(wrap);
@@ -382,12 +391,13 @@
       if (!skipped && reminders?.enabled !== false && !reminders?.paused) items.push(['Skip reminder', () => action({ type: 'meeting-skip', id })]);
       more.hidden = !items.length;
       const joinable = calendar.joinable(event, now, reminders) && !skipped;
+      const disabled = !joinable || joiningMeeting || recording?.status === 'starting' || recording?.status === 'stopping';
       const label = recording?.active ? 'Stop and record' : link ? 'Join and record' : 'Record';
       if (act.textContent !== label) act.textContent = label;
       act.setAttribute('aria-label', `${label}: ${event.title}`);
       // Disabling the focused button would send focus back to the document.
-      if (doc.activeElement !== act || joinable) act.disabled = !joinable;
-      act.setAttribute('aria-disabled', String(!joinable));
+      if (doc.activeElement !== act || !disabled) act.disabled = disabled;
+      act.setAttribute('aria-disabled', String(disabled));
       row.classList.toggle('joinable', joinable);
       row.classList.toggle('live', start <= now);
       row.classList.toggle('next', next);
@@ -431,7 +441,8 @@
     refresh.setAttribute('aria-description', refresh.dataset.tip);
     const placeholder = loading && !run.lastSuccess ? meetingSkeleton : connect ? setup : null;
     const now = Date.now();
-    const events = placeholder ? [] : calendar.upcoming(model.upcoming, now, recording?.calendar_event?.id);
+    const recordedId = recording?.status === 'starting' ? null : recording?.calendar_event?.id;
+    const events = placeholder ? [] : calendar.upcoming(model.upcoming, now, recordedId);
     if (placeholder) meetings.removeAttribute('role');
     else meetings.setAttribute('role', 'list');
     for (const [id, { row, update }] of meetingRows) {

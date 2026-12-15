@@ -1310,7 +1310,8 @@ for (const anchored of [false, true]) {
       window.qa.emit({ type: 'cards', cards: [{ ...item, id: 'upper' }, lower] });
     });
     await p.clock.runFor(300);
-    await p.mouse.move(150, 78);
+    // Only screen-relative snapshots model a stationary cursor while the native window moves.
+    await p.evaluate(() => window.qa.emit({ type: 'pointer', x: 150, y: 78 }));
     await p.evaluate(() => {
       window.qa.emit({ type: 'cards', cards: [lower] });
       window.qa.emit({ type: 'pointer', x: 150, y: 78 });

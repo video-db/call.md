@@ -94,16 +94,28 @@ test('knownCallApp: only the call apps and browsers of the card\'s table, with m
 test('holdMs and quietsApp: a call app, a browser or the camera asks at once; another app on the microphone waits 30 s, and its unanswered card keeps it quiet', () => {
   const sig = (app, camera = false) => ({ kind: 'detected', app, camera, microphone: !camera });
   for (const s of [sig('us.zoom.xos'), sig('Zoom.exe'), sig('com.google.Chrome.helper'), sig(null, true), sig('com.electron.wispr-flow', true), { kind: 'ended' }]) assert.equal(C.holdMs(s), 0, JSON.stringify(s));
-  for (const s of [sig('com.electron.wispr-flow'), sig('Wispr Flow.exe'), sig('com.loom.desktop'), sig(null)]) assert.equal(C.holdMs(s), C.HOLD_MS, JSON.stringify(s));
+  for (const s of [sig('com.example.voicenotes'), sig('Voice Notes.exe'), sig('com.loom.desktop'), sig(null)]) assert.equal(C.holdMs(s), C.HOLD_MS, JSON.stringify(s));
   assert.equal(C.HOLD_MS, 30_000);
-  assert.equal(C.quietsApp({ kind: 'detected', app: 'com.electron.wispr-flow' }), true);
+  assert.equal(C.quietsApp({ kind: 'detected', app: 'com.example.voicenotes' }), true);
   assert.equal(C.quietsApp({ kind: 'detected', app: null }), false, 'a card that names no app (the camera alone; always so on Windows) silences nothing');
   assert.equal(C.quietsApp({ kind: 'detected', app: 'us.zoom.xos' }), false);
-  assert.equal(C.quietsApp({ kind: 'calendar', app: 'com.electron.wispr-flow' }), false);
+  assert.equal(C.quietsApp({ kind: 'calendar', app: 'com.example.voicenotes' }), false);
 });
 
 const step = (signal, extra = {}) => C.meetingStep(signal, { settings: {}, cards: [], dismissed: new Map(), dnd: false, status: 'idle', info: { busy: false, recording: false }, events: [], now: NOW, ...extra });
 const soon = [{ id: 'e1', title: 'Weekly sync', start: new Date(NOW + 2 * 60_000).toISOString(), end: new Date(NOW + 32 * 60_000).toISOString(), link: 'https://zoom.us/j/1' }];
+
+test('recognized voice input never offers or automatically starts a recording', () => {
+  for (const app of ['com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper', 'com.apple.inputmethod.ironwood']) {
+    const signal = detected(app);
+    assert.equal(C.dictationApp(app), true);
+    assert.equal(C.holdMs(signal), 0);
+    assert.equal(C.detectedCard(signal, ctx()), null);
+    assert.equal(step(signal, { settings: { call_action: 'record' } }).act, 'none');
+  }
+  assert.equal(step({ kind: 'detected', camera: true, guess: 'com.electron.wispr-flow' }).act, 'none');
+  assert.equal(C.holdMs(detected('com.electron.wispr-flow-other')), 30_000);
+});
 
 test('a detected call: a card, or a recording at once with Record automatically; nothing while paused', () => {
   const asked = step(detected('us.zoom.xos'));

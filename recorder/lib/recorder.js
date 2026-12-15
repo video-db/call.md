@@ -43,7 +43,7 @@ const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const consent = require('./consent');
-const { knownCallApp } = require('./callcard');
+const { dictationApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
 
 const SIDES = ['me', 'them'];
@@ -3631,6 +3631,12 @@ class Recorder {
    */
   onMeetingSignal(m, signal) {
     if (!signal || (signal.kind !== 'detected' && signal.kind !== 'ended')) return;
+    // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
+    if (signal.kind === 'detected') this.dictating = dictationApp(signal.app);
+    if (this.dictating) {
+      if (signal.kind === 'ended') this.dictating = false;
+      return;
+    }
     this.meeting = signal.kind === 'detected' ? { ...signal, active: true } : { ...(this.meeting || {}), ...signal, active: false };
     this.log('info', signal.kind === 'detected' ? 'meeting detected' : 'meeting ended', signal.kind === 'detected' ? { app: signal.app, camera: signal.camera, microphone: signal.microphone } : {});
     const rec = this.m && this.m.dir ? this.m : null;

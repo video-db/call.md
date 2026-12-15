@@ -8,6 +8,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when.
 - **Required updates try again.** If an intermediate version fails to install twice, Call.md waits four hours and tries it again on the next check. If your Mac is already stuck on 2.0.8 or earlier, install the latest [download](README.md#download) by hand.
+- **Safer dependencies.** Call.md now uses `tar` 8.1.8 and `ws` 8.23.2, which fix published security advisories in the versions it used before.
 
 ## 2.0.10
 

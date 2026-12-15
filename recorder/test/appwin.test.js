@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing } = {}) {
+function harness({ select, platform, capturing, recording } = {}) {
   const created = [];
   const views = [];
   const settingsEvents = [];
@@ -67,13 +67,13 @@ function harness({ select, platform, capturing } = {}) {
     screen: { getDisplayNearestPoint: () => ({ workArea: { width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
   };
   const context = { module: { exports: {} }, __dirname: path.join(__dirname, '..'), process: platform ? Object.create(process, { platform: { value: platform } }) : process,
-    require(id) { if (id === 'electron') return electron; if (id === './windows') return windows; if (id === './lib/app-data') return appData; return require(id); },
+    require(id) { if (id === 'electron') return electron; if (id === './windows') return windows; if (id === './lib/app-data') return appData; if (id === './ui/call-format') return require('../ui/call-format'); return require(id); },
     setInterval(fn) { const timer = { fn, unref() {} }; timers.add(timer); return timer; }, clearInterval(timer) { timers.delete(timer); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
   const controller = context.module.exports.createAppWindow({
     state: () => { calls.push('state'); return { calls: [] }; },
-    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
+    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, recording, embed }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
@@ -146,6 +146,21 @@ test('seeking is scoped to the selected call, valid recording time, and the exac
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3.5 })).ok, true);
   assert.equal(frame.media.currentTime, 3.5);
   assert.equal(frame.media.paused, false);
+});
+
+test('seeks stop at the playable export even with a longer transcript', async () => {
+  const recording = { partial: true, lengthSec: 8 };
+  const h = harness({ recording }); h.controller.open('call-a');
+  const { media } = h.addFrame();
+  const seek = async at => (await h.invoke({ type: 'seek', id: 'call-a', at })).ok;
+  assert.equal(await seek(7.9), true);
+  assert.equal(await seek(8), false);
+  assert.equal(await seek(30), false);
+  assert.equal(media.currentTime, 7.9);
+  recording.lengthSec = 60;
+  recording.partial = false;
+  assert.equal(await seek(30), true);
+  assert.equal(media.currentTime, 30);
 });
 
 test('a missing call does not become the selected player target', async () => {

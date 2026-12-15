@@ -3,7 +3,7 @@
 /* The app window only renders data supplied by main. Titles, transcripts, summary replies and account
  * details are text, never markup. Refreshes update the surrounding text without replacing the player. */
 (function (root) {
-  const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
+  const { list, text, time, sec, percent, clock, stamp, duration, playableDuration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
   // Calls group as the prototype: Today, Yesterday, Earlier this week (from Monday), Earlier.
   const dayStart = (value) => { const d = new Date(value); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -148,12 +148,12 @@
   }
   function seek(at, source = null) {
     if (!S.model || sec(at) === null) return;
-    if (!S.transport) return;
+    if (!S.transport || at >= S.playableSec) return;
     seen(at, source);
     return S.transport('seek', at);
   }
   function seekTarget(cls, at, label = '') {
-    const playable = S.playerUrl && at < S.model.durationSec;
+    const playable = S.playerUrl && at < S.playableSec;
     const row = playable ? button('', cls, () => seek(at, row)) : el('span', cls);
     if (!playable) { row.tabIndex = 0; row.setAttribute('role', 'group'); }
     row.setAttribute('aria-label', (playable ? 'Play from ' : '') + clock(at) + label);
@@ -501,7 +501,8 @@
     }
     if (!safeEmbed(m) || S.failedUrl === m.embed) metadata.append(el('span', '', duration(m.durationSec)));
     head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
-    const previousPlayer = S.playerUrl;
+    const previousPlayer = S.playerUrl, previousLength = S.playableSec;
+    S.playableSec = playableDuration(m);
     page.rail.render(ctx, metadata);
     const summary = $('call-summary'), waiting = summary.querySelector('.processing');
     summary.replaceChildren();
@@ -515,7 +516,7 @@
     $('call-coach').replaceChildren(coach);
     page.coach.render(ctx, coach);
     // Preserve search, selection and focus when processing updates only the summary or recording.
-    if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl) {
+    if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl || previousLength !== S.playableSec) {
       S.transcriptStamp = stamp;
       page.transcript.render(ctx, transcript);
     }

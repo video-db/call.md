@@ -1270,3 +1270,42 @@ test('the reader distinguishes invited people from speakers on a listen-only cal
   assert.equal(await p.locator('.invitees b').count(), 0);
   assert.doesNotMatch(await p.locator('#people').textContent(), /You/);
 });
+
+test('the reader bounds a 60 second transcript to its 8 second recording and follows a fuller export', async t => {
+  const p = await openRecording(t, false);
+  await p.evaluate(() => {
+    qa.attached = true;
+    Object.assign(qa.model.recording, { partial: true, lengthSec: 8 });
+    qa.model.segments = [{ start: 4, end: 5, text: 'Recorded' }, { start: 30, end: 31, text: 'Transcript only' }];
+    qa.model.pins.push({ at: 8, text: 'End' }, { at: 30, text: 'Later' });
+    qa.model.coach = { strengths: [{ at: 30, point: 'Example' }] };
+    qa.model.summaryData.summary.overview[0].at = 30;
+    qa.emit({ type: 'refresh' });
+  });
+  const slider = p.getByRole('slider');
+  await slider.waitFor();
+  assert.equal(await slider.getAttribute('max'), '7.9');
+  assert.equal(await p.locator('.listen .length').textContent(), '0:08');
+  assert.deepEqual(await p.locator('.pin-mark').evaluateAll(marks => marks.map(m => m.style.left)), ['50%']);
+  assert.equal(await p.locator('.bars i').nth(72).evaluate(bar => bar.style.height), '18px');
+  assert.equal(await p.locator('button.pin-row').count(), 1);
+  assert.equal(await p.locator('button.time-chip, button.ctip').count(), 0);
+  assert.equal(await p.locator('button.bub').count(), 1);
+  const later = p.locator('.bub').last();
+  await later.focus();
+  assert.equal(await later.getAttribute('aria-label'), '0:30, Them: Transcript only');
+  await p.waitForFunction(() => getComputedStyle(document.querySelector('.bub:focus .at')).opacity === '1');
+  await p.keyboard.press('Enter');
+  assert.equal(await p.evaluate(() => qa.sent.some(m => m.type === 'seek')), false);
+  await p.evaluate(() => {
+    Object.assign(qa.model.recording, { partial: false, lengthSec: 60 });
+    qa.emit({ type: 'refresh' });
+  });
+  await p.locator('button.bub').nth(1).waitFor();
+  assert.equal(await slider.getAttribute('max'), '59.9');
+  assert.equal(await p.locator('.listen .info').count(), 0);
+  assert.equal(await p.locator('.pin-mark').count(), 3);
+  assert.equal(await p.locator('button.time-chip, button.ctip').count(), 2);
+  await later.click();
+  assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 30);
+});

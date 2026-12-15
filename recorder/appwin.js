@@ -3,6 +3,7 @@
 const path = require('path');
 const { BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
 const windows = require('./windows');
+const { playableDuration } = require('./ui/call-format');
 
 const VIEWS = new Set(['calls', 'connect', 'settings']);
 
@@ -172,7 +173,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       if (['seek', 'toggle-playback', 'watch-playback'].includes(msg.type)) {
         if (msg.id !== selected) return { ok: false, message: 'Open this call first.' };
         const model = detail(msg.id);
-        const at = require('./lib/app-data').seekTime(msg.at, model.durationSec);
+        const at = require('./lib/app-data').seekTime(msg.at, playableDuration(model));
         if ((msg.type === 'seek' && at === null) || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
         if (!frame) return { ok: false, message: 'The player is still loading. Try the time again.' };

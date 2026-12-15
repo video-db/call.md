@@ -182,7 +182,8 @@
     const inset = margin + edge; // from the bar's side to the screen's
     const x = dock.h === 'left' ? area.x + inset + bw / 2 : dock.h === 'right' ? area.x + area.width - inset - bw / 2 : area.x + area.width / 2;
     const bottom = dock.v === 'top' ? area.y + inset + bh + margin : area.y + area.height - edge;
-    return { x: Math.round(x), bottom: Math.round(bottom) };
+    // place rounds the side inset upwards at half points. Round odd widths towards the dock.
+    return { x: dock.h === 'left' ? Math.floor(x) : Math.round(x), bottom: Math.round(bottom) };
   }
 
   /**

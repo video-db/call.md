@@ -72,7 +72,7 @@
   }
   .bar.state-paused { --outline: var(--m3-amber); }
   /* On Windows even a translucent shadow would catch input. */
-  :is(.win, .shaped) .bar { --shadow: 0 0 transparent; }
+  .win .bar { --shadow: 0 0 transparent; }
   .channels { display: flex; gap: 2px; }
   .ch, .hide-btn, #bar .more-btn, #bar .people-btn {
     position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px;
@@ -85,11 +85,15 @@
   .ch.ai .count:empty { display: none; }
   .ch.ai .count.fresh { animation: count-in 0.32s cubic-bezier(0.34, 1.3, 0.64, 1); }
   @keyframes count-in { from { opacity: 0; transform: scale(0.4); } }
-  /* A coach tip arrives: one teal pulse along the bar's top edge, about 600 ms (widget-messages.js glowBar). */
-  .bar::before { content: ""; position: absolute; left: 14%; right: 14%; top: -1px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--coach), transparent); box-shadow: 0 0 14px 2px color-mix(in srgb, var(--coach) 55%, transparent); opacity: 0; pointer-events: none; }
-  .bar[data-glow]::before { animation: edge-glow 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); }
-  @keyframes edge-glow { 30% { opacity: 1; } 100% { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { .bar[data-glow]::before, .ch.ai .count.fresh { animation: none; } }
+  /* A translucent pixel outside the surface can intercept a click on Windows. */
+  .bar::before { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--coach); opacity: 0; pointer-events: none; }
+  .bar[data-glow]::before { animation: edge-glow 600ms var(--ease-out); }
+  @keyframes edge-glow { 30% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) {
+    .bar[data-glow]::before { animation: edge-fade 200ms; }
+    .ch.ai .count.fresh { animation: none; }
+  }
+  @keyframes edge-fade { from { opacity: 1; } }
   .hide-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
   .ch svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   /* The microphone while your voice is heard: a very faint, slow wave behind it, in place of a ring. Low contrast,

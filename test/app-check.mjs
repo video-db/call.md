@@ -1343,7 +1343,7 @@ try {
         card: !panel.hidden && panel.classList.contains('show') && panel.dataset.kind === 'nudge' && !panel.classList.contains('more-open') ? document.getElementById('msg-text').textContent : null,
         count: count.textContent,
         countShown: getComputedStyle(count).display !== 'none',
-        countTeal: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--coach)'),
+        countPrimary: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--m3-primary)') && getComputedStyle(count).color === probe('color', 'var(--m3-on-primary)'),
         ok: probe('color', 'var(--ok)'),
         list: !more.hidden && panel.classList.contains('more-open') ? [...more.querySelectorAll('.mh, .tli')].map((e) => e.textContent) : null,
         listUnseen: [...more.querySelectorAll('.tli.unseen')].length,
@@ -1374,9 +1374,9 @@ try {
   );
   check(
     'UI-TX08',
-    'the coach button shows 1 on a teal badge for the tip not seen yet, its row has the unseen dot, and the bar\'s top edge pulsed once',
-    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countTeal && row.unseen && tipped.glows === 1,
-    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, teal: tipped.countTeal, unseen: row && row.unseen, glows: tipped.glows })
+    'the coach button shows 1 on a primary badge for the tip not seen yet, its row has the unseen dot, and the bar\'s inner edge pulsed once',
+    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countPrimary && row.unseen && tipped.glows === 1,
+    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, primary: tipped.countPrimary, unseen: row && row.unseen, glows: tipped.glows })
   );
   // Pointing at the coach button lists the tips; a click on one goes to its row and sees it; the button's click is as before.
   await pointAt('#ai-btn', 300);
@@ -1905,7 +1905,7 @@ try {
       return { stop: shown('stop'), status: shown('status'), compact: shown('compact'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
     });
     await move(-12);
-    await wait(350);
+    await wait(150);
     const early = await size();
     const open = await until(async () => (await size()) === 'peek', 2200);
     await until(async () => (await size()) === 'peek' ? true : null, 1000);

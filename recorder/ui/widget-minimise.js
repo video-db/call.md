@@ -7,7 +7,6 @@ const quickStop = $('quick-stop');
 const quickTime = $('quick-time');
 const compact = $('compact');
 const expandBtn = $('expand');
-let suppressCompactClick = false;
 let restoreTimer = null;
 let sizeMode = 'full';
 let changing = false;
@@ -209,7 +208,6 @@ function trackPeek(e) {
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
 document.addEventListener('pointerdown', () => {
-  suppressCompactClick = false;
   pressing = true;
   holdPeek();
 }, true);
@@ -234,7 +232,7 @@ bar.addEventListener('dblclick', e => {
   if (!e.target.closest('button, .flagged')) toggleCompact();
 });
 quickStop.addEventListener('click', () => {
-  if (!suppressCompactClick && inRecording(state)) stopBtn.click();
+  if (inRecording(state)) stopBtn.click();
 });
 quickStop.addEventListener('keydown', e => {
   if (e.key === 'Enter') {

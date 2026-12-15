@@ -25,3 +25,15 @@ test('X11 keeps the controls and excludes the rounded corners and margin', () =>
   assert.ok(hits(16, 36) && hits(255, 36) && hits(136, 16));
   assert.ok(!hits(16, 16) && !hits(255, 55) && !hits(15, 36) && !hits(256, 36));
 });
+
+test('odd and even bars keep both dock insets with room reserved for cards', () => {
+  const area = { x: -1440, y: 0, width: 1440, height: 900 };
+  for (const width of [234, 235, 236]) for (const h of ['left', 'right']) {
+    const bar = { width, height: Layout.BAR_HEIGHT };
+    const anchor = Layout.dockAnchor({ dock: { h, v: 'bottom' }, area, bar });
+    const layout = Layout.place({ anchor, area, bar, panel: { width: 500, height: 200 } });
+    const r = Layout.barRect(layout, bar);
+    assert.equal(h === 'left' ? r.left - area.x : area.x + area.width - r.left - width, 24);
+    assert.equal(area.height - r.top - r.height, 24);
+  }
+});

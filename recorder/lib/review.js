@@ -1,6 +1,5 @@
 'use strict';
 
-const { inviteeNames } = require('./invitees');
 
 /**
  * The call review: after a meeting, the coach's take on the whole call as
@@ -199,6 +198,24 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
   }
   if (videoId) links.push({ id: 'chatgpt', name: 'ChatGPT', href: `${CHATGPT_OPEN}?q=${encodeURIComponent(askPrompt.chatgpt(m.title, videoId, servers))}` });
   return links;
+}
+
+// The metadata block Call.md writes at the top of summary.md (lib/export-md.js renderSummaryMarkdown): its title, then
+// Date, Time, Duration, Description, Attendees and Recording lines. Attendees are the calendar's invitees, so the
+// block never reaches a page; a summary written by hand (no such block) is kept as it is.
+const SUMMARY_META = /^\*\*(?:Date|Time|Duration|Description|Attendees|Recording):\*\*/;
+function withoutSummaryMeta(text) {
+  const lines = String(text).split('\n');
+  let i = 0;
+  const blanks = () => { while (i < lines.length && !lines[i].trim()) i++; };
+  blanks();
+  if (/^# /.test(lines[i] || '')) {
+    i++;
+    blanks();
+  }
+  if (!SUMMARY_META.test(lines[i] || '')) return String(text);
+  while (i < lines.length && SUMMARY_META.test(lines[i])) i++;
+  return lines.slice(i).join('\n');
 }
 
 /** The written summary from summary.md (Overview onward), or null while it is the placeholder. */
@@ -420,7 +437,8 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   const ai = coachStatus === 'ready' && coachFile.review && typeof coachFile.review === 'object' ? coachFile.review : null;
 
   const summaryFile = raw.summaryData && typeof raw.summaryData === 'object' ? raw.summaryData : null;
-  const summaryText = summaryBody(raw.summary) || (raw.summary && !SUMMARY.hasSummaryPlaceholder(raw.summary) ? raw.summary.trim() : null);
+  // A short one falls back to the whole file, but never its metadata block (which lists the invitees).
+  const summaryText = summaryBody(raw.summary) || (raw.summary && !SUMMARY.hasSummaryPlaceholder(raw.summary) ? withoutSummaryMeta(raw.summary).trim() || null : null);
   const summaryStatus = summaryText ? 'ready' : summaryFile?.status || 'none';
   const model = {
     title: clip(info.title, 200) || 'Meeting',
@@ -828,8 +846,9 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  // The public page names invitees by name only, never by address and never the person themselves (lib/invitees.js).
-  renderSharedHtml: (model, { streamUrl, self = [] } = {}) => page().renderSharedHtml({ ...model, attendees: inviteeNames(model.attendees, self) }, safeUrl(streamUrl)),
+  // The public page never names the calendar's invitees: anyone with the link can open it. They stay on this computer
+  // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
+  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

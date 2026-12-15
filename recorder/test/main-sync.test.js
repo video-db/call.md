@@ -389,7 +389,7 @@ test('a restart with the clock moved back two hours: today\'s spent reads still 
   assert.equal(Y.nextRun(h.context.meetingsInputs(), Date.now()).blockedBy, 'budget');
 });
 
-test('the person themselves, by their calendar account too: left out of the call, the reminder card and the public page', () => {
+test('the person themselves, by their calendar account too: left out of the call, and the public page names no invitees', () => {
   const SP = require('../lib/speakers');
   const context = vm.createContext({
     SP,
@@ -407,15 +407,15 @@ test('the person themselves, by their calendar account too: left out of the call
   let seen = null;
   page.renderSharedHtml = (m) => { seen = m; return ''; };
   try {
-    R.renderSharedHtml({ title: 'x', attendees: list, pending: {}, generatedAt: Date.now() }, { streamUrl: null, self });
+    R.renderSharedHtml({ title: 'x', attendees: list, pending: {}, generatedAt: Date.now() }, { streamUrl: null });
   } finally {
     page.renderSharedHtml = real;
   }
-  assert.deepEqual(seen.attendees, ['Alex Kim'], 'the published page');
+  assert.deepEqual(seen.attendees, [], 'the published page: no invitee at all');
   // One resolver feeds all of them.
   assert.match(main, /upcomingEvents: \(\) => upcomingMeetings\(\),\s*selfNames: \(\) => selfNames\(\),/);
   const rec = fs.readFileSync(path.join(__dirname, '..', 'lib', 'recorder.js'), 'utf8');
-  assert.match(rec, /self: \(\) => \(deps\.selfNames \? deps\.selfNames\(\) : \[\]\)/);
+  assert.doesNotMatch(rec, /self: \(\) => \(deps\.selfNames/, 'the page queue needs no self names: it sends no invitees');
 });
 
 test('a stale list is used by nothing: cards, call naming, a detected call, the Calls window and a click there', () => {

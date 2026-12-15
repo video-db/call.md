@@ -4551,3 +4551,50 @@ for (const method of ['oauth', 'key']) {
     });
   }
 }
+
+test('the published page never names the calendar invitees: processing at Stop and ready, published and updated, Speaker names off or on, any summary', async (t) => {
+  const md = require('../lib/export-md');
+  const invitees = ['Zed Invitee', 'Yara Guest', 'guest@example.org'];
+  const absent = /Zed|Invitee|Yara|Guest|guest@example\.org/;
+  const t0 = Date.parse('2026-12-10T09:00:00Z');
+  const meta = { title: 'Pricing review', startedAt: t0, durationSec: 60, attendees: invitees };
+  const summaries = {
+    'a short generated summary': md.renderSummaryMarkdown(meta, { overview: 'OK' }),
+    'a long generated summary': md.renderSummaryMarkdown(meta, { overview: 'The team agreed to ship on Friday after the release review.', keyPoints: [{ topic: 'Plan', points: ['Ship on Friday'] }], decisions: ['Ship on Friday'], actionItems: ['Check the release on Thursday'] }),
+    'a hand-written summary': 'We agreed to ship on Friday.',
+  };
+  for (const named of [false, true]) {
+    for (const [kind, summary] of Object.entries(summaries)) {
+      const label = `Speaker names ${named ? 'on' : 'off'}, ${kind}`;
+      const ctx = setup({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ id: 'page1' }) }) });
+      t.after(() => fs.rmSync(ctx.dataDir, { recursive: true, force: true }));
+      const meeting = '2026-12-10-0900-pricing-review';
+      const dir = P.meetingDir(ctx.dataDir, meeting);
+      const file = path.join(dir, 'info.json');
+      // As Stop leaves it: the invitees saved with the call, the generated summary.md, the transcript.
+      store.writeJson(file, { meeting_id: meeting, page_owner: 'owner-a', title: meta.title, title_source: 'calendar', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 60000).toISOString(), duration_sec: 60, status: 'processing', attendees: invitees, export: { status: 'pending' } });
+      const line = (who, text, s) => ({ t: 'transcript', ts: t0 + (s + 4) * 1000, src: who ? 'them' : 'me', ...(who ? { who } : {}), text, start: t0 + s * 1000, end: t0 + (s + 4) * 1000 });
+      for (const e of [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }, line(null, 'Shall we start?', 1), line('1A', 'The release is almost ready.', 6), ...(named ? [{ t: 'speaker', ts: t0, who: '1A', name: 'Priya', by: 'ai' }] : []), { t: 'ended', ts: t0 + 60000, duration_sec: 60 }]) store.appendJsonLine(path.join(dir, 'events.jsonl'), e);
+      fs.writeFileSync(path.join(dir, 'summary.md'), md.renderSummaryMarkdown(meta));
+      // The processing page at Stop, then the ready page updated in place with the summary.
+      assert.equal((await ctx.rec.share({ meeting, what: 'page' })).ok, true, label);
+      store.writeJson(file, { ...store.readJson(file), status: 'done', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } });
+      fs.writeFileSync(path.join(dir, 'summary.md'), summary);
+      await ctx.rec.pages.update(meeting, { immediate: true });
+      const sent = ctx.fetches.filter((f) => f.body && typeof f.body.content === 'string');
+      assert.equal(sent.length, 2, `${label}: published, then updated`);
+      for (const { body } of sent) {
+        assert.doesNotMatch(body.content, absent, `${label}: no invitee on the page`);
+        assert.equal(body.name, 'Pricing review', `${label}: the page title is the meeting's title only`);
+      }
+      const ready = sent[1].body.content;
+      assert.match(ready, /The release is almost ready\./, `${label}: the transcript is there`);
+      assert.doesNotMatch(ready, /Attendees/, `${label}: no metadata block from summary.md`);
+      if (kind === 'a hand-written summary') assert.match(ready, /We agreed to ship on Friday\./, `${label}: a summary written by hand is kept`);
+      if (kind === 'a long generated summary') assert.match(ready, /Check the release on Thursday/, label);
+      if (named) assert.match(ready, /<span class="lane-name" title="Priya">Priya<\/span>/, `${label}: speaker names from the transcript stay`);
+      else assert.doesNotMatch(ready, /Priya/, label);
+      await ctx.rec.shutdown();
+    }
+  }
+});

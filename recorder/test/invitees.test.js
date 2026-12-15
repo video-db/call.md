@@ -38,19 +38,19 @@ test('the reminder card is never sent invitee names: hiding it from screen share
   assert.match(main, /function applyContentProtection\(\) \{[\s\S]*?syncCalendarCard\(\);[\s\S]*?\n\}/, 'turning the setting re-sends the card');
 });
 
-test('the public call page names invitees the same way, and keeps the recorded time', () => {
+test('the public call page names no invitees at all: anyone with the link can open it', () => {
   const R = require('../lib/review');
-  const model = { title: 'Pricing', attendees: ['Alex Kim', 'sam@example.com', 'Me', 'Owner Name'], pending: {}, generatedAt: Date.now() };
+  const model = { title: 'Pricing', attendees: ['Invitee Sentinel One', 'sentinel@example.org', 'Me'], pending: {}, generatedAt: Date.now() };
   let seen = null;
   const page = require('../lib/review-page/index.js');
   const real = page.renderSharedHtml;
   page.renderSharedHtml = (m) => { seen = m; return ''; };
   try {
-    R.renderSharedHtml(model, { streamUrl: null, self: ['Owner Name'] });
+    R.renderSharedHtml(model, { streamUrl: null });
   } finally {
     page.renderSharedHtml = real;
   }
-  assert.deepEqual(seen.attendees, ['Alex Kim']);
+  assert.deepEqual(seen.attendees, []);
   const pages = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'pages.js'), 'utf8');
-  assert.match(pages, /R\.renderSharedHtml\(model, \{ streamUrl: info\.export\.stream_url, self \}\)/);
+  assert.match(pages, /R\.renderSharedHtml\(model, \{ streamUrl: info\.export\.stream_url \}\)/);
 });

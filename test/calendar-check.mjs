@@ -52,22 +52,20 @@ async function shot(p, name, theme, clip) {
 }
 
 for (const theme of ['light', 'dark']) {
-  test('Call page lists names only, ' + theme, async t => {
+  test('the public call page names no invitees, ' + theme, async t => {
     const p = await page(t, null, theme);
     const info = { meeting_id: 'review', title: meeting.title, started_at: at(-6), ended_at: at(-1), duration_sec: 300 };
     const show = async attendees => {
       const model = buildReview({ info: { ...info, attendees }, events: [], summary: '' }, { now, claudeApp: false });
       await p.setContent(renderSharedHtml(model));
     };
-    await show(['A One', '<b>Team</b>', 'b@example.org', 'Team <team@example.org>', 'Me']);
-    const line = await p.textContent('.when');
-    assert.match(line, /With: .*A One.*<b>Team<\/b>/);
-    assert.doesNotMatch(line, /@|\bMe\b/);
-    await show(['A One', 'B Two', 'c@example.org']);
+    for (const attendees of [['A One', '<b>Team</b>', 'b@example.org', 'Team <team@example.org>', 'Me'], ['A One', 'B Two', 'c@example.org'], ['b@example.org']]) {
+      await show(attendees);
+      const page = await p.content();
+      assert.doesNotMatch(await p.textContent('.when'), /With:/);
+      assert.doesNotMatch(page, /A One|B Two|Team|example\.org/, 'anyone with the link: no invitee, by name or address');
+    }
     await shot(p, '3-page', theme);
-    await show(['b@example.org']);
-    assert.doesNotMatch(await p.textContent('.when'), /With:|@/);
-    await shot(p, '3-page-no-names', theme);
   });
 }
 

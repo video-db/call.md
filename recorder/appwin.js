@@ -99,7 +99,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       return;
     }
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    win = new BrowserWindow({ width: Math.min(1120, area.width), height: Math.min(780, area.height), minWidth: 680, minHeight: 440,
+    // Roomier by default (was 1120 x 780): a call's page reads calmer with space around it. Never larger than the screen.
+    win = new BrowserWindow({ width: Math.min(1344, area.width), height: Math.min(880, area.height), minWidth: 680, minHeight: 440,
       title: 'Call.md', backgroundColor: windowColour(), show: false, acceptFirstMouse: true, webPreferences: windows.webPreferences(),
       // Mac: no separate title bar; the window's controls sit in the sidebar's top row, which drags the window (app.css).
       // The sidebar is the system's translucent sidebar material: the window is clear and the page paints only its

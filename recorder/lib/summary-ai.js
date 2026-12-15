@@ -94,11 +94,20 @@ function summaryMarkdown(meta, summary) {
  */
 const normalizeSummaryText = (text) => String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 
+// The Overview heading Call.md writes, on a line of its own (never "## Overview" inside other text).
+const OVERVIEW = /^## Overview[ \t]*$/m;
+
+/**
+ * Whether summary.md is still the placeholder: everything from its Overview heading to the end is the placeholder
+ * line and, at most, the export footer. Anything more (notes added below, a second Overview) makes it the person's.
+ */
 function hasSummaryPlaceholder(text) {
   if (!text) return true;
   text = normalizeSummaryText(text);
-  const body = text.split(/^## Overview\s*$/m)[1];
-  return body !== undefined && body.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim() === SUMMARY_PLACEHOLDER;
+  const at = text.search(OVERVIEW);
+  if (at < 0) return false;
+  const rest = text.slice(at).replace(/^## Overview[ \t]*(\n|$)/, '');
+  return rest.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim() === SUMMARY_PLACEHOLDER;
 }
 function summaryBodyHash(text) {
   text = normalizeSummaryText(text);
@@ -110,8 +119,11 @@ function summaryBodyHash(text) {
 function mergeSummaryMarkdown(current, generated) {
   if (!hasSummaryPlaceholder(current)) return null;
   if (!current) return generated;
+  // At that same heading: the header above it is kept, the placeholder from it on (nothing else, as checked) replaced.
   const kept = normalizeSummaryText(current);
-  return kept.slice(0, kept.indexOf('## Overview')) + normalizeSummaryText(generated).slice(normalizeSummaryText(generated).indexOf('## Overview'));
+  const written = normalizeSummaryText(generated);
+  const from = written.search(OVERVIEW);
+  return kept.slice(0, kept.search(OVERVIEW)) + (from >= 0 ? written.slice(from) : written);
 }
 
 module.exports = { MAX_SUMMARY_PROMPT, SUMMARY_MODEL, SUMMARY_MAX_TOKENS, SUMMARY_JSON, summaryPromptFrom, summaryTitleFrom, summarySources, summaryPrompt, parseSummary, summaryMarkdown, hasSummaryPlaceholder, mergeSummaryMarkdown, summaryBodyHash, normalizeSummaryText };

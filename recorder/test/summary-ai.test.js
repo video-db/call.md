@@ -390,3 +390,37 @@ test('a placeholder summary.md saved with Windows line ends or a byte-order mark
   assert.equal(S.mergeSummaryMarkdown(crlf, generated), S.mergeSummaryMarkdown(placeholder, generated), 'merged the same, LF');
   assert.equal(S.mergeSummaryMarkdown('My own notes\r\n', generated), null, 'a summary written by hand is never replaced');
 });
+
+test('notes added below a placeholder are the person\'s: kept, with no provider call, before or during generation, LF or CRLF', async t => {
+  const notes = (placeholder) => `${placeholder}\n## Overview\n\nMy own notes sentinel: call the vendor.\n`;
+  for (const [label, save] of [['LF', (s) => s], ['CRLF', (s) => s.replace(/\n/g, '\r\n')]]) {
+    // Before: the notes are there when the job starts.
+    const before = fixture(t);
+    const file = path.join(before.dir, 'summary.md');
+    const edited = save(notes(fs.readFileSync(file, 'utf8')));
+    fs.writeFileSync(file, edited);
+    assert.equal(S.hasSummaryPlaceholder(edited), false, `${label}: notes below the footer make it the person's`);
+    assert.equal(S.mergeSummaryMarkdown(edited, md.renderSummaryMarkdown({ title: 'Release', startedAt: 0, durationSec: 60 }, { overview: 'Ship Friday.' })), null, label);
+    await before.rec.summarizeMeeting(before.id);
+    assert.equal(before.state().reason, 'existing', label);
+    assert.equal(before.calls(), 0, `${label}: no provider call`);
+    assert.equal(fs.readFileSync(file, 'utf8'), edited, `${label}: the file is untouched`);
+    // During: the notes arrive while the summary is being written.
+    let finish;
+    const during = fixture(t, { generate: () => new Promise((resolve) => { finish = resolve; }) });
+    const job = during.rec.summarizeMeeting(during.id);
+    while (!finish) await new Promise((resolve) => setImmediate(resolve));
+    const duringFile = path.join(during.dir, 'summary.md');
+    const late = save(notes(fs.readFileSync(duringFile, 'utf8')));
+    fs.writeFileSync(duringFile, late);
+    finish(reply);
+    await job;
+    assert.equal(during.state().reason, 'existing', label);
+    assert.equal(fs.readFileSync(duringFile, 'utf8'), late, `${label}: the notes are kept`);
+  }
+  // The plain placeholder, with or without its footer, is still one; a second Overview is not.
+  const placeholder = md.renderSummaryMarkdown({ title: 'Release', startedAt: 0, durationSec: 60 });
+  assert.equal(S.hasSummaryPlaceholder(placeholder), true);
+  assert.equal(S.hasSummaryPlaceholder(placeholder.replace(/\n---\n[^\n]*\n$/, '\n')), true, 'without the footer');
+  assert.equal(S.hasSummaryPlaceholder(placeholder.replace('## Overview', '## Overview\n\n## Overview')), false, 'a second Overview heading');
+});

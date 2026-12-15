@@ -391,6 +391,7 @@ test('a placeholder summary.md saved with Windows line ends or a byte-order mark
   assert.equal(S.mergeSummaryMarkdown('My own notes\r\n', generated), null, 'a summary written by hand is never replaced');
 });
 
+// The reported regression: an Overview with notes appended after the placeholder's export footer, saved with CRLF.
 test('notes added below a placeholder are the person\'s: kept, with no provider call, before or during generation, LF or CRLF', async t => {
   const notes = (placeholder) => `${placeholder}\n## Overview\n\nMy own notes sentinel: call the vendor.\n`;
   for (const [label, save] of [['LF', (s) => s], ['CRLF', (s) => s.replace(/\n/g, '\r\n')]]) {

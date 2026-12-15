@@ -3063,6 +3063,7 @@ class Recorder {
 
   // A changed set of tracks invalidates the aggregate idle interval. Wait for capture to raise it again.
   resetEndSignals(m) {
+    m.ends.micDetected = false;
     m.ends.endedAt = null;
     m.notices.AUDIO_IDLE = null;
     if (m.ask?.kind === 'quiet' || m.ask?.kind === 'scheduled') {
@@ -3226,7 +3227,6 @@ class Recorder {
   onCaptureExit(m, info) {
     if (this.m !== m || !m.live || m.stopping || m.closed || m.captureDown) return;
     m.captureDown = true;
-    m.ends.micDetected = false;
     this.resetEndSignals(m);
     this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE);
     this.log('error', 'capture process ended', { code: info && info.code, signal: info && info.signal });
@@ -3594,6 +3594,7 @@ class Recorder {
     // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
     if (signal.kind === 'detected') this.dictating = dictationApp(signal.app);
     if (this.dictating) {
+      if (m) m.ends.micDetected = false;
       if (signal.kind === 'ended') this.dictating = false;
       return;
     }
@@ -3612,15 +3613,15 @@ class Recorder {
     const recording = Boolean(rec && rec.live && !rec.stopping);
     const now = Date.now();
     if (recording) {
+      const listening = !rec.paused && !rec.sleptAt && !rec.captureDown;
       if (signal.kind === 'detected') {
         rec.ends.endedAt = null;
-        rec.ends.micDetected = signal.microphone === true;
+        rec.ends.micDetected = listening && signal.microphone === true;
       } else {
-        // Linux without PipeWire and macOS 13 see only the camera. Linux proves mic support
-        // with a positive microphone detection in this capture, never a process or socket guess.
-        const reliable = this.d.platform === 'win32' || (this.d.platform === 'darwin' && this.d.macMajor >= 14) ||
-          (this.d.platform === 'linux' && rec.ends.micDetected);
-        if (!reliable || rec.paused || rec.sleptAt || rec.captureDown) return;
+        // An end names no app. Only a live mic detection can authorize it, and only once.
+        const paired = rec.ends.micDetected;
+        rec.ends.micDetected = false;
+        if (!paired || !listening || (this.d.platform === 'darwin' && !(this.d.macMajor >= 14))) return;
         rec.ends.endedAt = now;
       }
     }

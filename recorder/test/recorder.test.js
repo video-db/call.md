@@ -12,6 +12,7 @@ const store = require('../lib/store');
 const { BILLING_URL } = require('../lib/credits');
 const P = require('../lib/paths');
 const S = require('../lib/schedule');
+const { meetingStep } = require('../lib/callcard');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, authError, httpError, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -2335,6 +2336,7 @@ test('15 Dec: a debounced browser release with sound offers Stop but never asks 
 test('active AUDIO_IDLE asks once, regardless of delayed captions, and clears only on sound', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx);
+  detect(m);
   release(m);
   silence(m);
   const ask = m.ask;
@@ -2401,6 +2403,7 @@ test('zero rechecks capture signals, pauses, Keep and the current setting', asyn
     const ctx = setup(STILL);
     patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
     const m = await started(ctx);
+    detect(m);
     release(m);
     silence(m);
     const deadline = lastPill(ctx).stopsAt;
@@ -2411,6 +2414,61 @@ test('zero rechecks capture signals, pauses, Keep and the current setting', asyn
     assert.ok(!lastPill(ctx)?.stopsAt);
     await ctx.rec.shutdown();
   }
+});
+
+for (const platform of ['win32', 'darwin', 'linux']) {
+  for (const source of ['camera-only', 'unpaired']) {
+    test(`${platform}: ${source} end cannot arm a quiet stop`, async () => {
+      const ctx = setup({ ...STILL, platform, arch: 'x64' });
+      patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+      const m = await started(ctx);
+      if (source === 'camera-only') m.capture.client.emit('meeting-detected', { camera: true, microphone: false });
+      release(m);
+      silence(m);
+      assert.equal(m.ask.kind, 'quiet');
+      assert.equal(lastPill(ctx).stopsAt, undefined);
+      await ctx.rec.checkEnd(m, m.ask.at + MIN);
+      assert.equal(ctx.rec.status, 'recording');
+      await ctx.rec.shutdown();
+    });
+  }
+}
+
+test('Stop when the call ends cannot use a known app from before this recording as mic evidence', async () => {
+  const ctx = setup(STILL);
+  patchSettings(ctx.settingsFile, { stop_on_call_end: true });
+  ctx.rec.onMeetingSignal(null, { kind: 'detected', app: 'us.zoom.xos', microphone: true });
+  const m = await started(ctx);
+  const actions = [];
+  ctx.rec.d.ui.meeting = (signal, info) => {
+    if (signal.kind === 'ended') actions.push(meetingStep(signal, { settings: ctx.rec.d.getSettings(), info }).act);
+  };
+  release(m);
+  assert.equal(m.callApp, 'us.zoom.xos');
+  m.capture.client.emit('meeting-detected', { camera: true, microphone: false });
+  release(m);
+  assert.deepEqual(actions, []);
+  detect(m);
+  release(m);
+  release(m);
+  assert.deepEqual(actions, ['stop'], 'a fresh mic detection authorizes exactly one end');
+  await ctx.rec.shutdown();
+});
+
+test('a mic detection expires across pause, wake or a later camera-only detection', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  for (const reset of [
+    async () => { await ctx.rec.pause(); await ctx.rec.resume(); },
+    async () => { ctx.rec.onSleep(); await ctx.rec.onWake(); },
+    () => m.capture.client.emit('meeting-detected', { camera: true, microphone: false }),
+  ]) {
+    detect(m);
+    await reset();
+    release(m);
+    assert.equal(m.ends.endedAt, null);
+  }
+  await ctx.rec.shutdown();
 });
 
 test('camera-only platforms and a missing computer audio track stay ask-only', async () => {
@@ -2439,6 +2497,7 @@ test('pause discards both signals, including an idle notice while paused and a s
   const ctx = setup(STILL);
   patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
   const m = await started(ctx);
+  detect(m);
   release(m);
   silence(m);
   await ctx.rec.pause();
@@ -2471,6 +2530,7 @@ test('a calendar end waits for a signal, then asks again at 30 minutes even with
   m.scheduledEnd = Date.now() - MIN;
   await ctx.rec.checkEnd(m, Date.now());
   assert.equal(m.ask, null);
+  detect(m);
   release(m);
   assert.equal(m.ask.kind, 'scheduled');
   await ctx.rec.checkEnd(m, m.ask.at + 2 * MIN);
@@ -3278,6 +3338,7 @@ test('dictation and its unnamed end stay out of idle detection and live calls', 
   ctx.rec.onMeetingSignal(m, flow);
   ctx.rec.onMeetingSignal(m, end);
   assert.equal(m.callApp, zoom.app);
+  ctx.rec.onMeetingSignal(m, end); // A duplicate end cannot reuse the earlier call's mic detection.
   assert.deepEqual(told, ['detected']);
   ctx.rec.onMeetingSignal(m, flow);
   ctx.rec.onMeetingSignal(m, zoom);

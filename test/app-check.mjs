@@ -3345,6 +3345,8 @@ try {
     const rec = await until(async () => ((await st3()).status === 'recording' ? await st3() : null), 10000);
     const gone = await until(async () => ((await cardText()).length === 0 ? true : null), 3000);
     check('UI-K02', 'Record on the card records, named for the call, and the card goes', Boolean(rec) && Boolean(gone) && /Zoom call/.test(JSON.stringify(rec)), JSON.stringify(rec && { status: rec.status, title: rec.title || (rec.meeting && rec.meeting.title) }));
+    // The idle watcher cannot supply the recording's microphone detection.
+    meeting('meeting-detected', { camera: false, microphone: true, app: 'us.zoom.xos' });
     await wait(500);
     meeting('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
     const ended = await until(async () => (await cardText()).some((t) => t.startsWith('The Zoom call ended|') && t.endsWith('|Stop')), 6000);

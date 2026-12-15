@@ -33,7 +33,7 @@ function iconOf(kind) {
   return el;
 }
 
-/** Only a calendar card's "in 3 min": no "now" or "2 min ago". */
+/** A card's short note beside its title, if it has one. The calendar card has none: its time range says when. */
 function whenOf(c) {
   return c.when || '';
 }

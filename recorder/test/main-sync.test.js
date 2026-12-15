@@ -1,0 +1,432 @@
+'use strict';
+
+// Main's sync wiring (main.js), run for real in a VM: the sync block, verifyMeetings and runMeetingsJob as written,
+// against a fake Claude Code or Codex (its answer sent when the test says), the real settings writer on a temporary
+// settings.json (lib/settings.js saveSettingsFile and loadSettings, deep merge included) and timers the test fires.
+// Reservations fail closed, the trigger goes with the run to dispatch, a verification under way is busy, a queued
+// Check now goes through its own cap once what held it settles, a usage limit outlives lifted stops, and every run
+// re-arms the one timer.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const Y = require('../lib/meetings-sync');
+const J = require('../lib/meetings-job');
+
+const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to));
+const asVars = (code) => code.replace(/^const /gm, 'var ').replace(/^let /gm, 'var ');
+const answer = (fields) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, ...fields });
+const calendar = { calendar: true, calendar_account: 'calendar.owner@example.com', events: [] };
+// A limit that resets three hours from now, whatever the clock says (never a minute away).
+const resetClock = (ms = 3 * 3600e3) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Calcutta', hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(new Date(Date.now() + ms)).map((p) => [p.type, p.value]));
+  return `${parts.hour}:${parts.minute}${parts.dayPeriod.toLowerCase()} (Asia/Calcutta)`;
+};
+const limited = () => `You've hit your 5-hour limit · resets ${resetClock()}`;
+const tick = () => new Promise((r) => setImmediate(r));
+const SETTINGS = require('../lib/settings');
+const folders = [];
+test.after(() => folders.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+
+function harness({ saves = true, configured = false, agent = 'claude', sync = {}, status = null } = {}) {
+  // settings.json, written and read as main does: every change merged in by the real writer.
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'callmd-sync-'));
+  folders.push(dir);
+  const file = path.join(dir, 'settings.json');
+  const write = (patch) => {
+    const r = SETTINGS.saveSettingsFile(file, patch);
+    if (r.ok) settings = SETTINGS.loadSettings(file);
+    return r.ok;
+  };
+  let settings = null;
+  write({
+    meetings_job: { on: true, assistant: agent, configured, account: configured ? 'acct' : null, needsSetup: false },
+    meetings_sync: Y.full(sync),
+    reminders: { enabled: true, lead_minutes: 2 },
+    ...(status ? { meetings_job_status: status } : {}),
+  });
+  const timers = [];
+  const provider = []; // the fake assistant's runs under way: each waits for the test's answer
+  const logs = [];
+  const files = {}; // the data folder: upcoming.json
+  const pills = [];
+  let verifying = null; // a verification's checks, held until the test lets them finish
+  const fake = { saves: true, saveFails: false, recording: false, holdVerify: false, codexAnswer: '' };
+  fake.saves = saves;
+  const context = vm.createContext({
+    Date, Math, performance, Set, Map, Promise, AbortController, JSON, Number, String, Boolean, Array, Object,
+    setTimeout: (fn, ms) => { const t = { fn, ms, cleared: false, unref() {} }; timers.push(t); return t; },
+    clearTimeout: (t) => { if (t) t.cleared = true; },
+    meetingsSync: Y, features: require('../lib/features'), S: require('../lib/schedule'), Q: require('../lib/prompts'),
+    getSettings: () => settings,
+    trySettings: (patch) => fake.saves && write(patch),
+    setSettings: (patch) => { write(patch); return settings; },
+    log: (level, message, fields) => logs.push({ level, message, ...fields }),
+    settingsChanged() {}, tipDone() {},
+    settingsData: () => ({ features: { meetings: {} } }),
+    meetingsAgent: (s = settings) => s.meetings_job?.assistant || 'claude', meetingsConsented: () => true, meetingsReady: () => true,
+    localChecks: { claude: { signedIn: 'in' }, codex: { signedIn: 'in' } },
+    meetingsJob: {
+      ...J,
+      allowed: () => true,
+      usesAcp: () => false, // Codex by its command line here, so the test answers it the same way
+      findProgram: (id) => `/fake/${id}`,
+      runProgram: (cmd, args, opts, done) => { provider.push(done); return { stdin: { end() {} } }; },
+      killTree() {},
+    },
+    claudeMcpCheck: { calendar: 'ready' },
+    store: {
+      readJson: (file, fallback) => (file in files ? JSON.parse(files[file]) : fallback),
+      writeJson: (file, doc) => { if (fake.saveFails) throw new Error('disk full'); files[file] = JSON.stringify(doc); },
+    },
+    L: { upcoming: 'upcoming.json' },
+    fs: { mkdtempSync: () => '/fake/run', writeFileSync() {}, readFileSync: () => fake.codexAnswer, promises: { rm: async () => {} } },
+    os: { tmpdir: () => '/fake' }, path, MEETINGS_FOLDER_PREFIX: 'callmd-meetings-', meetingsJobFolder: null,
+    get recorder() { return fake.recording ? { m: {} } : { m: null, status: 'idle' }; },
+    meetingsJobRun: null, meetingsSetup: null, meetingsJobSince: Date.now() - 2 * 3600e3,
+    // verifyMeetings' own checks: the sign-in and the connector (held when the test says).
+    localFile: (id) => `/fake/${id}`,
+    checkLocal: () => (fake.holdVerify ? (verifying = verifying || deferred()).promise : Promise.resolve()),
+    checkClaudeMcp: () => Promise.resolve(),
+    checkChatGPT: () => Promise.resolve(),
+    appWindow: null,
+    net: { online: true },
+    // Reminders: the card showing, as the questions slot.
+    questions: new Map(), setPill: (slot, v) => { pills.push([slot, v]); if (v) context.questions.set(slot, v); else context.questions.delete(slot); },
+    loadReminders: () => ({ handled: {} }), markHandled() {}, dndActive: () => false,
+  });
+  vm.runInContext(asVars(between('let meetingsTimer = null;', '/** Network back:')), context);
+  vm.runInContext(asVars(between('let meetingsVerifying = null;', 'function verifyMeetings(')), context);
+  for (const fn of ['verifyMeetings', 'checkMeetingsSetup', 'upcomingMeetings', 'saveMeetings', 'checkReminders']) vm.runInContext(main.match(new RegExp('(async )?function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], context);
+  vm.runInContext(asVars(between('let meetingsJobStop = null;', 'function stopAgentRuns')), context);
+  context.meetingsAccount = () => 'acct';
+  const syncNow = () => Y.full(settings.meetings_sync);
+  const h = {
+    context, timers, provider, logs, fake, files, pills,
+    // The sync's own timer (not a reminder look), live: never more than one.
+    live: () => timers.filter((t) => !t.cleared && t.fn !== context.checkReminders),
+    file, get settings() { return settings; },
+    patch: (p) => assert.ok(write(p)), // through the real writer, as any change in main
+    sync: syncNow,
+    hold: (a) => Y.hold(syncNow(), a),
+    // Spent budget and debounce set aside (holds kept), as if enough time had passed for the next read.
+    fresh() {
+      write({ meetings_sync: { ...syncNow(), runs: [], manual: [], lastTry: 0, lastManual: 0, lastAttempt: 0 } });
+      context.meetingsMono.auto = [];
+      context.meetingsMono.manual = [];
+    },
+    // The fake assistant answers its oldest run under way.
+    async reply(doc, error = null) {
+      const done = provider.shift();
+      fake.codexAnswer = typeof doc === 'string' ? doc : JSON.stringify(doc.structured_output || {});
+      done(error, typeof doc === 'string' ? doc : answer(doc), '');
+      for (let i = 0; i < 4; i++) await tick();
+    },
+    async verified() {
+      verifying.resolve();
+      verifying = null;
+      for (let i = 0; i < 4; i++) await tick();
+    },
+    // Settings' setup sheet: the account check, then Continue (the read), answered as the test says.
+    async setup(id, doc, error = null) {
+      await context.checkMeetingsSetup(id);
+      const pending = context.checkMeetingsSetup(id, { fetch: true });
+      for (let i = 0; i < 6 && !provider.length; i++) await tick();
+      await h.reply(doc, error);
+      return pending;
+    },
+  };
+  return h;
+}
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('fail closed: a reservation or an attempt that cannot be saved starts no read', async () => {
+  const h = harness({ saves: false });
+  h.context.startMeetingsRun('claude', 'cadence');
+  assert.equal(await h.context.runMeetingsJob('claude'), false);
+  assert.equal(h.provider.length, 0, 'the assistant never ran');
+  assert.equal(h.context.meetingsMono.auto.length + h.context.meetingsMono.manual.length, 0);
+  assert.equal(h.context.meetingsRunTrigger, null, 'nothing is shown running');
+  assert.ok(h.logs.some((l) => l.message === 'meetings read held' && l.why === 'unsaved'));
+});
+
+test('an automatic run reads for real: reserved as automatic, saved, logged by trigger and count, then the one timer re-armed', async () => {
+  const h = harness();
+  h.context.armMeetingsTimer();
+  h.context.startMeetingsRun('claude', 'cadence');
+  assert.equal(h.provider.length, 1);
+  assert.equal(h.context.meetingsRunTrigger, 'cadence', 'shown while it runs');
+  assert.deepEqual([h.sync().runs.length, h.sync().manual.length], [1, 0]);
+  await h.reply(answer({ structured_output: calendar }));
+  assert.equal(JSON.parse(h.files['upcoming.json']).events.length, 0, 'the list saved');
+  assert.equal(h.settings.meetings_job_status.ok, true);
+  const line = h.logs.find((l) => l.message === 'meetings sync');
+  assert.deepEqual([line.trigger, line.outcome, line.count], ['cadence', 'ok', 0]);
+  assert.doesNotMatch(JSON.stringify(h.logs), /calendar\.owner|example\.com/, 'no account in the logs');
+  assert.equal(h.context.meetingsRunTrigger, null, 'cleared once it settles');
+  assert.equal(h.live().length, 1, 'one timer: each re-arm cancels the one before');
+  assert.ok(h.timers.length > 1);
+});
+
+test('the trigger goes with the run: a direct call is asked-for, even after a stale automatic trigger', async () => {
+  const h = harness();
+  h.context.meetingsRunTrigger = 'cadence'; // left from an earlier run
+  h.context.runMeetingsJob('claude');
+  assert.deepEqual([h.sync().runs.length, h.sync().manual.length], [0, 1], "Settings' own call spends the manual cap");
+  await h.reply(answer({ structured_output: calendar }));
+  assert.equal(h.logs.find((l) => l.message === 'meetings sync').trigger, 'manual');
+});
+
+test('a verification under way is busy, and its run keeps the trigger it was started with', async () => {
+  const h = harness({ configured: true });
+  h.fake.holdVerify = true;
+  h.context.startMeetingsRun('claude', 'cadence');
+  assert.equal(h.context.meetingsVerifying, 'claude');
+  const i = h.context.meetingsInputs();
+  assert.equal(i.running, true, 'verifying counts as running');
+  assert.equal(Y.manual(i, Date.now()), 'cooldown', 'Check now waits for it');
+  h.patch({ meetings_sync: Y.full({ ...h.sync(), lastAttempt: 0, lastTry: 0 }) });
+  h.context.meetingsJobTick('window');
+  assert.equal(h.provider.length, 0, 'no second run while it verifies');
+  await h.verified();
+  assert.equal(h.provider.length, 1);
+  assert.deepEqual([h.sync().runs.length, h.sync().manual.length], [1, 0], 'reserved as automatic at dispatch');
+  await h.reply(answer({ structured_output: calendar }));
+  assert.equal(h.logs.find((l) => l.message === 'meetings sync').trigger, 'cadence');
+  assert.equal(h.context.meetingsVerifying, null);
+});
+
+test('a save that fails is a failed read: backed off, and logged without its error', async () => {
+  const h = harness();
+  h.fake.saveFails = true;
+  h.context.startMeetingsRun('claude', 'cadence');
+  await h.reply(answer({ structured_output: { ...calendar, events: [] } }));
+  assert.equal(h.settings.meetings_job_status.reason, 'failed');
+  assert.ok(h.hold('claude').backoffUntil > Date.now());
+  assert.doesNotMatch(JSON.stringify(h.logs), /disk full/);
+});
+
+test('a Check now queued at its cap goes through the cap when the recording ends, and reads nothing', async () => {
+  const h = harness();
+  const now = Date.now();
+  h.patch({ meetings_sync: Y.full({ manual: Array.from({ length: 10 }, (_, k) => now - (k + 2) * 60_000), lastManual: now - 2 * 60_000 }) });
+  h.fake.recording = true;
+  h.context.meetingsQueuedManual = true;
+  h.context.meetingsJobTick();
+  assert.equal(h.context.meetingsQueuedManual, true, 'held while recording');
+  assert.equal(h.live()[0].ms, Y.SYNC.BLOCKED_RETRY_MS, 'looked at again in a minute, never spun');
+  h.fake.recording = false;
+  h.context.meetingsJobTick('after-recording');
+  await tick();
+  assert.equal(h.context.meetingsQueuedManual, false);
+  assert.equal(h.provider.length, 0, 'ten this hour: refused at dispatch');
+  assert.ok(h.logs.some((l) => l.message === 'meetings read held' && l.why === 'budget' && l.trigger === 'manual'));
+});
+
+test('a Check now queued behind a run goes as soon as that run settles, not only after a recording', async () => {
+  const h = harness();
+  h.context.startMeetingsRun('claude', 'cadence');
+  h.context.meetingsQueuedManual = true;
+  await h.reply(answer({ structured_output: calendar }));
+  const [timer] = h.live();
+  assert.equal(timer.ms, 1000, 'the settle re-arms at once for the queued check');
+  timer.fn();
+  await tick();
+  assert.equal(h.context.meetingsQueuedManual, false);
+  assert.equal(h.provider.length, 1);
+  assert.equal(h.sync().manual.length, 1, 'through the manual cap');
+});
+
+test('a run that Settings starts directly re-arms the timer when it settles', async () => {
+  const h = harness();
+  h.context.runMeetingsJob('claude');
+  const before = h.timers.length;
+  await h.reply(answer({ structured_output: calendar }));
+  const armed = h.timers.slice(before).filter((t) => t.fn !== h.context.checkReminders);
+  assert.ok(armed.length >= 1, 'armed by the run itself, not only by startMeetingsRun');
+  assert.equal(h.live().length, 1);
+});
+
+const limitAnswer = () => ({ is_error: true, result: limited() });
+const soon = () => ({ id: 'e1', title: 'Fixture', start: new Date(Date.now() + 5 * 60e3).toISOString(), end: new Date(Date.now() + 35 * 60e3).toISOString(), link: null, attendees: [] });
+
+test('switching agent during a limit: Codex set up and working, Claude still paused until its reset', async () => {
+  const h = harness({ configured: true, agent: 'claude', sync: { holds: { codex: { blocked: 'not found', reason: 'not found' } } } });
+  h.context.runMeetingsJob('claude');
+  await h.reply(limitAnswer(), new Error('limit'));
+  const until = h.hold('claude').pausedUntil;
+  assert.ok(until > Date.now());
+  h.fresh();
+  await h.setup('codex', { structured_output: calendar });
+  assert.equal(h.settings.meetings_job.assistant, 'codex', 'set up: Codex is the working agent');
+  assert.equal(h.hold('claude').pausedUntil, until, "Codex's good setup leaves Claude's limit");
+  assert.deepEqual(h.hold('codex'), { blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 }, "and counts for Codex once it succeeds: its old stop is gone");
+  // The plan as it would be with no Claude hold at all: whatever the hour, cadence or gates, a fixed clock or not.
+  const now = Date.now();
+  const without = (i) => ({ ...i, sync: { ...i.sync, holds: { ...i.sync.holds, claude: {} } } });
+  const codexIn = h.context.meetingsInputs();
+  const codex = Y.nextRun(codexIn, now);
+  assert.notEqual(codex.blockedBy, 'paused');
+  assert.equal(codex.nextAt, Y.nextRun(without(codexIn), now).nextAt, "Codex's next check owes nothing to Claude's reset");
+  assert.equal(h.context.reserveMeetingsRead('manual', 'codex').why, 'cooldown', 'only the shared one-a-minute debounce, not a pause');
+  h.patch({ meetings_job: { assistant: 'claude' } });
+  const claudeIn = h.context.meetingsInputs();
+  const claude = Y.nextRun(claudeIn, now);
+  const free = Date.parse(Y.nextRun(without(claudeIn), now).nextAt);
+  assert.equal(claude.blockedBy, 'paused', 'back to Claude: paused');
+  assert.equal(claude.nextAt, new Date(Math.max(until, free)).toISOString(), 'its next check: the later of its reset and the cadence and gates');
+});
+
+test('cancelling a failed second setup leaves the working agent exactly as it was', async () => {
+  const h = harness({ configured: true, agent: 'claude' });
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { ...calendar, events: [soon()] } });
+  const working = JSON.stringify([h.hold('claude'), h.settings.meetings_job]);
+  assert.equal(h.context.upcomingMeetings().length, 1);
+  // A Codex trial finds no calendar, then Cancel.
+  h.fresh();
+  await h.setup('codex', { structured_output: { calendar: false, calendar_account: null, events: [] } });
+  h.context.cancelMeetingsSetup();
+  assert.equal(JSON.stringify([h.hold('claude'), h.settings.meetings_job]), working, "Claude's holds and job unchanged");
+  assert.equal(h.hold('codex').blocked, null, 'a failed trial counts for nothing');
+  assert.equal(h.context.upcomingMeetings().length, 1, "Claude's meetings kept");
+  const dayLater = Y.nextRun(h.context.meetingsInputs(), Date.now() + 24 * 3600e3);
+  assert.equal(dayLater.blockedBy, null);
+  assert.ok(dayLater.nextAt, 'still planned a day later');
+  // Claude set up again (the working agent) hits its usage limit, then Cancel: the limit is the provider's fact, so it
+  // holds Claude, and no other read goes before it resets; its calendar, job and meetings stay as they were.
+  h.fresh();
+  const out = await h.setup('claude', limitAnswer(), new Error('limit'));
+  assert.equal(out.features.meetings.run.reason, 'limit');
+  h.context.cancelMeetingsSetup();
+  const until = h.hold('claude').pausedUntil;
+  assert.ok(until > Date.now(), "a re-setup's limit is kept");
+  assert.equal(h.hold('claude').blocked, null);
+  assert.equal(h.context.upcomingMeetings().length, 1);
+  assert.equal(h.settings.meetings_job.assistant, 'claude');
+  assert.equal(h.context.meetingsSync.reserve(h.sync(), 'manual', Date.now() + 61_000, { agent: 'claude' }).why, 'paused', 'no read at +61 s, before the reset');
+  assert.equal(h.context.reserveMeetingsRead('manual', 'claude').why, 'paused');
+  // A trial agent's own limit is the provider's fact: it holds that agent, never the working one.
+  const other = harness({ configured: true, agent: 'codex' });
+  await other.setup('claude', limitAnswer(), new Error('limit'));
+  other.context.cancelMeetingsSetup();
+  assert.ok(other.hold('claude').pausedUntil > Date.now());
+  assert.equal(other.hold('codex').pausedUntil, 0);
+  assert.equal(other.settings.meetings_job.assistant, 'codex');
+});
+
+test('Set up again after a disconnect shows the new calendar at once, the same provider or another (real settings writer)', async () => {
+  for (const [before, after] of [['codex', 'codex'], ['claude', 'codex']]) {
+    const h = harness({ configured: true, agent: before });
+    h.context.claudeMcpCheck.calendar = null; // a disconnected Claude calendar has no connector either
+    h.context.runMeetingsJob(before);
+    await h.reply({ structured_output: { calendar: false, calendar_account: null, events: [] } });
+    assert.equal(h.settings.meetings_job_status.calendarMissing, true);
+    assert.equal(h.context.upcomingMeetings().length, 0);
+    // Set up again (or with the other provider): one meeting.
+    h.fresh();
+    await h.setup(after, { structured_output: { ...calendar, events: [soon()] } });
+    const saved = JSON.parse(fs.readFileSync(h.file, 'utf8')).meetings_job_status;
+    assert.deepEqual([saved.ok, saved.calendar, saved.count, saved.calendarMissing, saved.via], [true, true, 1, false, after], `${before} → ${after}: saved as found`);
+    assert.equal(typeof saved.lastSuccess?.at, 'string', 'and the last success is this read');
+    assert.equal(h.context.upcomingMeetings().length, 1, `${before} → ${after}: shown at once, not after the next read`);
+    assert.ok(h.context.meetingsInputs().lastSuccessAt > Date.now() - 60e3, 'the sync sees the read');
+    assert.equal(h.context.features.lastRun(h.settings.meetings_job_status).state, 'ok');
+  }
+});
+
+test('disconnect, then an offline retry: the stale list stays gone, its reminder goes, and a manual recording is named by time', async () => {
+  const h = harness();
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { ...calendar, events: [soon()] } });
+  assert.equal(h.context.upcomingMeetings().length, 1);
+  h.context.questions.set('reminder', { eventId: 'e1', expiresAt: Date.now() + 10 * 60e3 });
+  // The calendar is disconnected (its connector gone too).
+  h.context.claudeMcpCheck.calendar = null;
+  h.fresh();
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { calendar: false, calendar_account: null, events: [] } });
+  assert.equal(h.context.upcomingMeetings().length, 0);
+  const saved = JSON.parse(h.files['upcoming.json']);
+  assert.deepEqual([saved.calendar, saved.events.length], [false, 0], 'the list itself is emptied, until a good read');
+  h.context.checkReminders();
+  assert.equal(h.context.questions.has('reminder'), false, 'the reminder showing for it is taken back');
+  // Check now, offline: the last attempt is a failure now, and the list must not come back.
+  h.fresh();
+  h.context.runMeetingsJob('claude');
+  await h.reply('', Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }));
+  assert.equal(h.settings.meetings_job_status.ok, false);
+  assert.equal(h.context.upcomingMeetings().length, 0, 'still gone after a failure');
+  assert.equal(h.settings.meetings_job_status.calendarMissing, true);
+  assert.equal(h.context.features.lastRun(h.settings.meetings_job_status).state, 'no-calendar', 'Calls shows Connect your calendar, not stale rows');
+  // A recording started by hand now (lib/recorder.js startOnce) finds no meeting: named by time.
+  assert.equal(h.context.S.matchEvent(h.context.upcomingMeetings(), Date.now()), null);
+  // A good read brings the list back.
+  h.fresh();
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { ...calendar, events: [soon()] } });
+  assert.equal(h.context.upcomingMeetings().length, 1);
+  assert.equal(h.settings.meetings_job_status.calendarMissing, false);
+  assert.doesNotMatch(main, /keepStale/, 'no surface shows or clicks a stale meeting');
+});
+
+test('a restart with the clock moved back two hours: today\'s spent reads still count, so nothing more goes', async () => {
+  const ahead = Date.now() + 2 * 3600e3; // the clock before the restart
+  const sync = { manual: Array.from({ length: 20 }, (_, i) => ahead - i * 61 * 60e3), runs: Array.from({ length: 24 }, (_, i) => ahead - i * 55 * 60e3), lastTry: ahead, lastManual: ahead };
+  const h = harness({ sync });
+  assert.equal(await h.context.runMeetingsJob('claude'), false);
+  h.context.startMeetingsRun('claude', 'cadence');
+  await tick();
+  assert.equal(h.provider.length, 0, 'no 21st manual or 25th automatic read');
+  assert.deepEqual(h.logs.filter((l) => l.message === 'meetings read held').map((l) => l.why), ['budget', 'budget']);
+  assert.equal(Y.nextRun(h.context.meetingsInputs(), Date.now()).blockedBy, 'budget');
+});
+
+test('the person themselves, by their calendar account too: left out of the call, the reminder card and the public page', () => {
+  const SP = require('../lib/speakers');
+  const context = vm.createContext({
+    SP,
+    auth: { status: () => ({ email: 'vdb.person@example.com', name: 'VDB Person' }) },
+    getSettings: () => ({ meetings_job_status: { lastSuccess: { calendar_account: 'calendar.owner@example.org' } } }),
+  });
+  vm.runInContext(main.match(/function selfNames\([\s\S]*?\n\}/)[0], context);
+  const self = context.selfNames();
+  const { inviteeNames } = require('../lib/invitees');
+  const list = ['Calendar Owner', 'Vdb Person', 'Alex Kim', 'calendar.owner@example.org'];
+  assert.deepEqual(inviteeNames(list, self), ['Alex Kim'], 'the capture and the reminder card');
+  const R = require('../lib/review');
+  const page = require('../lib/review-page/index.js');
+  const real = page.renderSharedHtml;
+  let seen = null;
+  page.renderSharedHtml = (m) => { seen = m; return ''; };
+  try {
+    R.renderSharedHtml({ title: 'x', attendees: list, pending: {}, generatedAt: Date.now() }, { streamUrl: null, self });
+  } finally {
+    page.renderSharedHtml = real;
+  }
+  assert.deepEqual(seen.attendees, ['Alex Kim'], 'the published page');
+  // One resolver feeds all of them.
+  assert.match(main, /upcomingEvents: \(\) => upcomingMeetings\(\),\s*selfNames: \(\) => selfNames\(\),/);
+  const rec = fs.readFileSync(path.join(__dirname, '..', 'lib', 'recorder.js'), 'utf8');
+  assert.match(rec, /self: \(\) => \(deps\.selfNames \? deps\.selfNames\(\) : \[\]\)/);
+});
+
+test('a stale list is used by nothing: cards, call naming, a detected call, the Calls window and a click there', () => {
+  const doc = { source: 'claude', events: [{ id: 'e1', title: 'x', start: new Date(Date.now() + 3600e3).toISOString(), end: new Date(Date.now() + 7200e3).toISOString(), attendees: [] }] };
+  const context = vm.createContext({ store: { readJson: () => doc }, L: { upcoming: 'upcoming.json' }, S: require('../lib/schedule'), meetingsAgent: () => 'claude', getSettings: () => ({}) });
+  vm.runInContext(main.match(/function upcomingMeetings\([\s\S]*?\n\}/)[0], context);
+  const on = { meetings_job: { on: true, assistant: 'claude' } };
+  assert.equal(context.upcomingMeetings({ ...on, meetings_job_status: { ok: true, calendar: true, via: 'claude' } }).length, 1);
+  assert.equal(context.upcomingMeetings({ ...on, meetings_job_status: { ok: true, calendar: false, via: 'claude' } }).length, 0, 'no calendar now');
+  assert.equal(context.upcomingMeetings({ ...on, meetings_job_status: { ok: false, reason: 'offline', calendarMissing: true, via: 'claude' } }).length, 0, 'nor after a later failure');
+  doc.calendar = false;
+  assert.equal(context.upcomingMeetings({ ...on }).length, 0, 'a list emptied for no calendar');
+  for (const use of [/const events = upcomingMeetings\(settings\);/, /upcomingEvents: \(\) => upcomingMeetings\(\),/, /events: signal\.kind === 'detected' \? upcomingMeetings\(\) : \[\]/, /built\.meetings\.upcoming = upcomingMeetings\(s\)\./, /const event = upcomingMeetings\(\)\.find\(e => e\.id === msg\.id\);/]) assert.match(main, use);
+});

@@ -263,6 +263,18 @@
   const meetingModel = () => data?.features?.meetings;
   const engineNames = { 'claude-code': 'Claude Code', codex: 'Codex' };
   let flow = null;
+  let setupRequested = false;
+  // The Calls window can request setup before Settings has received its first model.
+  function showRequestedSetup() {
+    if (!setupRequested || !meetingModel()) return;
+    setupRequested = false;
+    if (!sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
+  }
+  window.callmd.on('settings', msg => {
+    if (msg?.type !== 'focus' || msg.field !== 'meetings-setup') return;
+    setupRequested = true;
+    showRequestedSetup();
+  });
 
   function drawMeetings(model) {
     if (!model) return;
@@ -285,6 +297,7 @@
       ? `Updated ${time(last.updatedAt)} · ${last.count} meeting${last.count === 1 ? '' : 's'} · via ${e ? e.name : 'your assistant'}${account ? ' (' + account + ')' : ''}`
       : '';
     if (flow?.page === 'choose') drawChoices();
+    showRequestedSetup();
   }
 
   const invokeMeetings = (m) => window.callmd.invoke('settings', { feature: 'meetings', ...m });

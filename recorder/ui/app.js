@@ -66,6 +66,8 @@
   const invoke = (message) => root.callmd.invoke('app', message);
   const send = (message) => root.callmd.send('app', message);
   const paths = {
+    refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4.5V11h-6.5'],
+    calendar: ['M7 5h10q3.5 0 3.5 3.5V17q0 3.5-3.5 3.5H7q-3.5 0-3.5-3.5V8.5Q3.5 5 7 5Z', 'M3.5 10h17M8.5 3v4M15.5 3v4'],
     calls: ['M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'],
     link: ['M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7', 'M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'],
     search: ['M21 21l-4.5-4.5', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0'],
@@ -133,7 +135,9 @@
   async function action(message) {
     try {
       const reply = await invoke(message);
-      if (reply && reply.message) notice(reply.message);
+      if (reply?.refresh === 'queued-recording') notice('Checks after this recording');
+      else if (reply?.refresh === 'cooldown') notice('Checked a moment ago');
+      else if (reply && reply.message) notice(reply.message);
       else if (reply && reply.ok === false) notice('That action couldn’t be completed. Please try again.');
       await refreshState();
     } catch { notice('That action couldn’t be completed. Please try again.'); }
@@ -285,9 +289,196 @@
     if (info.letter) box.textContent = info.letter; else box.append(icon('video'));
     box.title = info.name || 'Call'; box.setAttribute('aria-hidden', 'true'); return box;
   }
+  const calendar = root.CallmdCalendar;
+  const pieWindow = 15 * 60_000;
+  const comingUp = el('section', 'cu');
+  comingUp.setAttribute('aria-label', 'Coming up');
+  const heading = el('h2', 'day cu-head');
+  const checking = el('span', 'cu-checking', 'Checking your calendar…');
+  checking.setAttribute('role', 'status');
+  const refresh = button('', 'icon-button cu-refresh tipped', () => action({ type: 'meetings-refresh' }));
+  refresh.setAttribute('aria-label', 'Check your calendar now');
+  refresh.append(icon('refresh'));
+  heading.append(el('span', '', 'Coming up'), checking, refresh);
+  const meetings = el('div', 'cu-rows');
+  comingUp.append(heading, meetings);
+  const setup = el('div', 'cu-row setup');
+  const setupTitle = el('span', 'row-title');
+  setupTitle.append(el('strong', '', 'Connect your calendar'));
+  const configure = button('Set up', 'cu-act always tipped', () => action({ type: 'settings', tab: 'assistants', focus: 'meetings-setup' }));
+  configure.dataset.tip = 'Names your calls and shows your meetings here';
+  const setupEnd = el('span', 'cu-end');
+  setupEnd.append(configure);
+  setup.append(meetingLead([]), setupTitle, setupEnd);
+  const meetingSkeleton = el('div', 'skeleton');
+  meetingSkeleton.setAttribute('aria-hidden', 'true');
+
+  function checkTip(run) {
+    const stamp = value => Number.isFinite(time(value)) ? calendar.clock.format(time(value)) : '';
+    if (run.state === 'paused') return run.resetTime ? `Checks again after ${stamp(run.resetTime) || run.resetTime}` : 'Checks again later';
+    if (run.state === 'no-calendar') return 'No calendar found. Settings › Meeting integration';
+    const updated = stamp(run.lastSuccess?.at || (run.state === 'ok' && run.updatedAt));
+    const next = stamp(run.nextAt);
+    return [run.state === 'failed' && 'The last check didn’t finish', updated && `Updated ${updated}`, next && `Next check ${next}`]
+      .filter(Boolean).join(' · ') || 'Check your calendar now';
+  }
+
+  function meetingLead(names) {
+    const tint = name => ['sand', 'clay', 'sage', 'dusk', 'stone'][[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 5];
+    const lead = el('span', names.length > 1 ? 'cu-lead' : 'cu-lead one');
+    lead.setAttribute('aria-hidden', 'true');
+    if (names[1]) lead.append(el('span', 'av back ' + tint(names[1])));
+    const front = el('span', 'av ' + (names[0] ? tint(names[0]) : 'stone'));
+    if (names[0]) front.textContent = names[0].trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
+    else front.append(icon('calendar'));
+    lead.append(front);
+    return lead;
+  }
+
+  let joiningMeeting = false;
+  function meetingRow(id) {
+    const row = el('div', 'cu-row');
+    row.setAttribute('role', 'listitem');
+    const title = el('span', 'row-title'), name = el('strong'), sub = el('small');
+    title.append(name, sub);
+    const end = el('span', 'cu-end');
+    const join = record => action({ type: 'meeting-join', id, record });
+    let items;
+    const more = button('', 'cu-more', () => openMenu(more, items));
+    more.setAttribute('aria-haspopup', 'menu');
+    more.append(icon('more'));
+    const when = el('span', 'cu-when'), pie = el('span', 'cu-pie'), relative = el('span');
+    when.setAttribute('role', 'time');
+    pie.setAttribute('aria-hidden', 'true');
+    when.append(pie, relative);
+    const grow = el('span', 'cu-grow'), wrap = el('span');
+    const act = button('', 'cu-act', async e => {
+      if (e.detail > 1 || joiningMeeting || act.getAttribute('aria-disabled') === 'true') return;
+      // Cover the gap before main reports starting or stopping.
+      joiningMeeting = true;
+      renderComingUp();
+      try { await join(true); }
+      finally {
+        joiningMeeting = false;
+        if (S.view === 'calls') renderComingUp();
+      }
+    });
+    wrap.append(act);
+    grow.append(wrap);
+    end.append(more, when, grow);
+    row.append(meetingLead([]), title, end);
+
+    let details, lastStart, wasNext;
+    function update(event, next, now, tick) {
+      const { start, link, attendees } = event;
+      const { recording, reminders } = S.state;
+      const hidden = S.state.namesHidden ?? recording?.active;
+      const guests = hidden ? [] : attendees;
+      const count = hidden ? 0 : event.attendeeCount;
+      const stamp = JSON.stringify([event.title, link, start, event.end, guests, count]);
+      if (stamp !== details) {
+        details = stamp;
+        row.firstChild.replaceWith(meetingLead(root.CallmdInvitees.inviteeNames(guests)));
+        name.textContent = event.title;
+        const app = calendar.tile(link);
+        const line = [calendar.range(start, event.end), calendar.people(guests, count)].filter(Boolean).join(' · ');
+        sub.replaceChildren(...(app ? [glyph(app, true)] : []), el('span', 'cu-details', line));
+        more.setAttribute('aria-label', `More for ${event.title}`);
+      }
+      const skipped = list(reminders?.skipped).includes(id);
+      items = [];
+      if (link) items.push(['Join without recording', () => join(false)]);
+      if (!skipped && reminders?.enabled !== false && !reminders?.paused) items.push(['Skip reminder', () => action({ type: 'meeting-skip', id })]);
+      more.hidden = !items.length;
+      const joinable = calendar.joinable(event, now, reminders) && !skipped;
+      const disabled = !joinable || joiningMeeting || recording?.status === 'starting' || recording?.status === 'stopping';
+      const label = recording?.active ? 'Stop and record' : link ? 'Join and record' : 'Record';
+      if (act.textContent !== label) act.textContent = label;
+      act.setAttribute('aria-label', `${label}: ${event.title}`);
+      // Disabling the focused button would send focus back to the document.
+      if (doc.activeElement !== act || !disabled) act.disabled = disabled;
+      act.setAttribute('aria-disabled', String(disabled));
+      row.classList.toggle('joinable', joinable);
+      row.classList.toggle('live', start <= now);
+      row.classList.toggle('next', next);
+      // Main also sends recording state every few seconds. Only the clock advances the pie.
+      if (!tick && lastStart === start && wasNext === next && (start <= now) === (relative.textContent === 'Now')) return;
+      lastStart = start;
+      wasNext = next;
+      const words = calendar.relative(start, now);
+      if (relative.textContent !== words) relative.textContent = words;
+      when.setAttribute('aria-label', next ? 'next, ' + words : words);
+      when.title = start <= now ? 'Started ' + calendar.clock.format(start) : '';
+      const remaining = start - now;
+      pie.hidden = !next || remaining <= 0 || remaining > pieWindow || dayStart(start) !== dayStart(now);
+      if (!pie.hidden) pie.style.setProperty('--deg', 360 * (1 - remaining / pieWindow) + 'deg');
+    }
+    return { row, update };
+  }
+
+  // Retain the controls across clock ticks, list refreshes and changes to calendar metadata.
+  const meetingRows = new Map();
+  function renderComingUp(tick = false) {
+    const { account, features, recording } = S.state;
+    const model = features?.meetings;
+    if (!account?.signedIn || !model || (!model.on && model.configured) || S.query) {
+      if (comingUp.querySelector('.cu-more.open')) closeRowMenu();
+      comingUp.remove();
+      meetingRows.clear();
+      meetings.replaceChildren();
+      return;
+    }
+    if (!comingUp.isConnected) $('content').prepend(comingUp);
+    const run = model.run || {};
+    const loading = run.state === 'running';
+    const connect = !model.on || run.state === 'no-calendar';
+    checking.hidden = !loading;
+    refresh.hidden = !loading && connect && !run.lastSuccess;
+    refresh.disabled = run.state === 'paused';
+    refresh.classList.toggle('spin', loading);
+    refresh.classList.toggle('lost', run.state === 'no-calendar' && !!run.lastSuccess);
+    refresh.dataset.tip = checkTip(run);
+    refresh.setAttribute('aria-description', refresh.dataset.tip);
+    const placeholder = loading && !run.lastSuccess ? meetingSkeleton : connect ? setup : null;
+    const now = Date.now();
+    const recordedId = recording?.status === 'starting' ? null : recording?.calendar_event?.id;
+    const events = placeholder ? [] : calendar.upcoming(model.upcoming, now, recordedId);
+    if (placeholder) meetings.removeAttribute('role');
+    else meetings.setAttribute('role', 'list');
+    for (const [id, { row, update }] of meetingRows) {
+      if (events.some(event => event.id === id)) continue;
+      // Let a keyboard user finish interacting even if this meeting ends on the tick.
+      const expired = list(model.upcoming).find(e => e.id === id && time(e.end) <= now);
+      if (!placeholder && expired && row.matches(':focus-within, :has(.cu-more.open)')) {
+        update({ ...expired, start: time(expired.start), end: time(expired.end) }, false, now, tick);
+        continue;
+      }
+      if (row.querySelector('.cu-more.open')) closeRowMenu();
+      row.remove();
+      meetingRows.delete(id);
+    }
+    if (placeholder) {
+      if (meetings.firstChild !== placeholder) meetings.replaceChildren(placeholder);
+      return;
+    }
+    setup.remove();
+    meetingSkeleton.remove();
+    events.forEach((event, i) => {
+      if (!meetingRows.has(event.id)) meetingRows.set(event.id, meetingRow(event.id));
+      const { row, update } = meetingRows.get(event.id);
+      update(event, i === 0, now, tick);
+      const before = meetings.children[i] || null;
+      if (!row.isConnected) meetings.insertBefore(row, before);
+      else if (before !== row) meetings.moveBefore(row, before);
+    });
+  }
+  setInterval(() => {
+    if (S.view === 'calls' && comingUp.isConnected) renderComingUp(true);
+  }, 30_000);
+
   // A row's ⋯ menu: Open and Show files.
   let rowMenu = null;
-  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open').forEach((b) => b.classList.remove('open')); }
+  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open, .cu-more.open').forEach((b) => b.classList.remove('open')); }
   function openRowMenu(more, id) { openMenu(more, [['Open', () => openCall(id)], ['Show files', () => action({ type: 'open-folder', id })]]); }
   /** A ⋯ menu under its button: [label, run] items; a second click, Esc or a click elsewhere closes it. */
   function openMenu(more, items) {
@@ -298,7 +489,12 @@
     }
     const r = more.getBoundingClientRect();
     menu.style.left = `${Math.max(8, r.right - 150)}px`; menu.style.top = `${r.bottom + 4}px`;
-    doc.body.append(menu); more.classList.add('open'); rowMenu = menu; menu.firstChild.focus();
+    doc.body.append(menu);
+    if (more.matches('.cu-more')) {
+      menu.classList.add('calendar');
+      menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+    }
+    more.classList.add('open'); rowMenu = menu; menu.firstChild.focus();
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
@@ -306,11 +502,18 @@
     const visible = visibleCalls(S.state.calls, S.query), content = $('content');
     const fresh = (id) => S.justReady.has(id);
     const stamp = JSON.stringify([visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
-    if (S.listStamp === stamp && content.classList.contains('list-content')) return;
+    if (!content.classList.contains('list-content')) {
+      content.className = 'content list-content';
+      content.replaceChildren();
+      S.listStamp = '';
+    }
+    renderComingUp();
+    if (S.listStamp === stamp) return;
     const scroll = content.scrollTop;
     const active = doc.activeElement && doc.activeElement.dataset.callId;
-    closeRowMenu();
-    content.className = 'content list-content'; content.replaceChildren(); S.listStamp = stamp;
+    if (!content.querySelector('.cu-more.open')) closeRowMenu();
+    for (const child of [...content.children]) if (child !== comingUp) child.remove();
+    S.listStamp = stamp;
     if (!S.state.calls.length) content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', true));
     else if (!visible.length) {
       const box = el('div', 'no-match'), q = el('b', '', `“${S.query.trim()}”`);
@@ -728,13 +931,13 @@
   $('copy-link').addEventListener('click', () => { if (S.selected) action({ type: 'copy-link', id: S.selected }); });
   $('copy-summary').addEventListener('click', () => { if (S.selected) action({ type: 'copy-summary', id: S.selected }); });
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });
-  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more')) closeRowMenu(); });
+  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more, .cu-more')) closeRowMenu(); });
   $('content').addEventListener('scroll', closeRowMenu);
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings… catches it first.
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
-    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) closeRowMenu(); else if (S.view === 'call') showCalls(); }
+    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) { doc.querySelector('.cu-more.open')?.focus({ preventScroll: true }); closeRowMenu(); } else if (S.view === 'call') showCalls(); }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
       const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;

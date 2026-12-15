@@ -188,12 +188,12 @@ test('meetings: the last run, and when the next one is due', () => {
   const every = 4 * 3600e3;
   const opts = { on: true, since: 0, everyMs: every, firstMs: 60e3 };
   assert.equal(F.lastRun(null, { ...opts, on: false }), null);
-  assert.deepEqual(F.lastRun(null, { ...opts, since: Date.parse('2026-12-14T10:00:00Z') }), { engine: null, updatedAt: null, result: null, count: null, reason: null, nextAt: '2026-12-14T10:01:00.000Z' }, 'on, not run yet: only when');
+  assert.deepEqual(F.lastRun(null, { ...opts, since: Date.parse('2026-12-14T10:00:00Z') }), { engine: null, updatedAt: null, result: null, state: null, count: null, reason: null, lastSuccess: null, nextAt: '2026-12-14T10:01:00.000Z', pausedUntil: null, trigger: null }, 'on, not run yet: only when');
   const at = '2026-12-14T10:00:00.000Z';
-  assert.deepEqual(F.lastRun({ at, ok: true, calendar: true, count: 3, via: 'claude' }, opts), { engine: 'claude-code', updatedAt: at, result: 'ok', count: 3, reason: null, calendar_account: null, nextAt: '2026-12-14T14:00:00.000Z' });
+  assert.deepEqual(F.lastRun({ at, ok: true, calendar: true, count: 3, via: 'claude' }, opts), { engine: 'claude-code', updatedAt: at, result: 'ok', count: 3, reason: null, calendar_account: null, nextAt: '2026-12-14T14:00:00.000Z', lastSuccess: { at, count: 3, calendar_account: null, updatedAt: at }, state: 'ok', pausedUntil: null, trigger: null });
   assert.deepEqual(F.lastRun({ at, ok: true, calendar: false, count: 0, via: 'codex' }, opts).result, 'no-calendar');
   assert.deepEqual([F.lastRun({ at, ok: true, calendar: true, count: 0, via: 'codex' }, opts).result, F.lastRun({ at, ok: true, calendar: true, count: 0, via: 'codex' }, opts).count], ['ok', 0], 'a calendar with no meetings ahead: ok, 0');
-  assert.deepEqual(F.lastRun({ at, ok: false, reason: 'signed out', via: 'codex' }, { ...opts, on: false }), { engine: 'codex', updatedAt: at, result: 'failed', count: null, reason: 'signed out', calendar_account: null, nextAt: null });
+  assert.deepEqual(F.lastRun({ at, ok: false, reason: 'signed out', via: 'codex' }, { ...opts, on: false }), { engine: 'codex', updatedAt: at, result: 'failed', count: null, reason: 'signed out', calendar_account: null, nextAt: null, lastSuccess: null, state: 'failed', pausedUntil: null, trigger: null });
   assert.equal(F.lastRun({ at, ok: true, via: 'skill' }, opts) && F.lastRun({ at, ok: true, via: 'skill' }, opts).updatedAt, null, "the plugin's own runs are not this job's");
 });
 
@@ -216,6 +216,8 @@ test('the setup reads only after consent, retries a missing calendar, and enable
   let calendar = false;
   let recording = false;
   const context = vm.createContext({
+    liftMeetingsHolds() {}, writeSync: () => true, reserveMeetingsRead: () => ({ ok: true }), noteMeetingsOutcome() {},
+    PROVIDER_LIMITS: new Set(['limit', 'rate limit']), meetingsResetTime: {}, armMeetingsTimer() {},
     features: F, settingsSender: () => true, getSettings: () => settings,
     meetingsVerification: null, meetingsJobRun: null, meetingsSetup: null,
     localChecks: { claude: { signedIn: 'in' } },
@@ -327,11 +329,13 @@ test('meetings on with a signed-out engine: Continue chooses it and turns meetin
     const cards = { codex: { state: codex }, claude: { state: claude } };
     const verified = [];
     const context = vm.createContext({
+    writeSync: (sync) => { settings = { ...settings, meetings_sync: sync }; return true; },
       features: F, Date, setTimeout: () => ({ unref() {} }), clearTimeout() {},
       featuresState: () => F.build({ settings, meetingsAgent: context.meetingsAgent(settings), agents: { codex: { card: cards.codex }, 'claude-code': { card: cards.claude } }, flags: on, urls }),
       meetingsJob: { ...J, assistants: () => [{ id: 'claude', found: cards.claude.state !== 'not-found', allowed: true }, { id: 'codex', found: cards.codex.state !== 'not-found', allowed: true }] },
       localIds: () => ['claude', 'codex'], localCard: (id) => cards[id],
       meetingsConsented: (id) => id !== 'claude' || Boolean((settings.meetings_consent || {}).claude),
+      meetingsSync: require('../lib/meetings-sync'), meetingsSyncState: () => settings.meetings_sync || {}, armMeetingsTimer() {},
       claudeDirect: { claudeHere: () => true }, tipDone() {}, meetingsJobTick() {}, meetingsJobSince: 0, meetingsFirstTimer: null,
       verifyMeetings: (a) => verified.push(a),
       getSettings: () => settings, settingsData: () => ({}), settingsSender: () => true,
@@ -417,6 +421,7 @@ test('configured account checks pause on mismatch and back off while the account
   let checks = 0;
   let reads = 0;
   const context = vm.createContext({
+    writeSync: (sync) => { settings = { ...settings, meetings_sync: sync }; return true; }, liftMeetingsHolds() {}, AUTO_TRIGGERS: new Set(['launch', 'cadence', 'baseline', 'pre-meeting', 'window', 'wake', 'network', 'after-recording']), meetingsMono: { auto: [], manual: [] },
     features: F, meetingsJob: J, meetingsJobSince: 1, meetingsJobRun: null, meetingsVerifying: null,
     meetingsVerification: null, meetingsNextVerification: 0, meetingsSetup: null, recorder: null,
     meetingsAgent: () => 'codex', meetingsReady: () => true, meetingsConsented: () => true,
@@ -424,26 +429,33 @@ test('configured account checks pause on mismatch and back off while the account
     checkLocal() {}, checkChatGPT: () => { checks++; }, settingsChanged() {}, appWindow: null,
     getSettings: () => settings, trySettings: (patch) => { settings = { ...settings, ...patch }; return true; },
     runMeetingsJob: () => { reads++; },
+    meetingsSync: require('../lib/meetings-sync'), upcomingMeetings: () => [], net: { online: true }, log() {},
+    setSettings: (patch) => { settings = { ...settings, ...patch }; },
+    meetingsTimer: null, meetingsRunTrigger: null, meetingsQueuedManual: false, meetingsWasRecording: false, meetingsWasOnline: true, setTimeout, clearTimeout, Date, Math,
   });
-  for (const name of ['verifyMeetings', 'meetingsJobTick']) {
+  for (const name of ['verifyMeetings', 'meetingsJobTick', 'meetingsInputs', 'startMeetingsRun', 'armMeetingsTimer']) {
     vm.runInContext(main.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))[0], context);
   }
-  const tick = async () => { context.meetingsJobTick(); await context.meetingsVerification; };
+  vm.runInContext(main.match(/const meetingsSyncState = [^\n]*\n/)[0].replace('const ', 'var '), context);
+  vm.runInContext(main.match(/const writeSync = [^\n]*\n/)[0].replace('const ', 'var '), context);
+  vm.runInContext(main.match(/const meetingsReadyOrConfigured = [^\n]*\n/)[0].replace('const ', 'var '), context);
+  const tick = async () => { context.meetingsJobTick(); await context.meetingsVerification; clearTimeout(context.meetingsTimer); };
   await tick();
   await tick();
-  assert.equal(checks, 1, 'unknown account backs off instead of checking every tick');
+  assert.equal(checks, 1, 'unknown account: the sync waits its cooldown instead of checking every tick');
   assert.equal(reads, 0);
   assert.equal(settings.meetings_job.needsSetup, undefined);
   account = 'changed@example.com';
-  context.meetingsNextVerification = 0;
+  settings.meetings_sync = {}; // the sync's cooldown has passed
   await tick();
   assert.equal(settings.meetings_job.needsSetup, true);
   assert.equal(F.build({ settings }).meetings.needsSetup, true);
   assert.equal(reads, 0);
-  context.meetingsNextVerification = 0;
+  settings.meetings_sync = {}; // the sync's cooldown has passed
   await tick();
   assert.equal(checks, 2, 'a known mismatch waits for setup, even after backoff expires');
   settings.meetings_job = { ...settings.meetings_job, needsSetup: false, account };
+  settings.meetings_sync = {};
   await tick();
   assert.equal(reads, 1, 'setup can resume reads from the verified account');
 
@@ -454,7 +466,7 @@ test('configured account checks pause on mismatch and back off while the account
   assert.equal(reads, 1);
 });
 
-test('appState does not read or receive the Settings calendar preview', async () => {
+test('appState does not read or receive the Settings calendar preview, and gets the meetings ahead for Coming up', async () => {
   const vm = require('node:vm');
   const J = require('../lib/meetings-job');
   const S = require('../lib/schedule');
@@ -475,13 +487,20 @@ test('appState does not read or receive the Settings calendar preview', async ()
     appData: { listCalls: () => [] }, DATA: '/fake', auth: null, recorder: null, SERVERS: {},
     assistantRoutes: () => [], connectedWords: () => null, connectCard: null, agentRows: () => [],
     answerHereState: () => null, assistantsState: () => null, process, windowTip: null,
+    meetingsJobRun: null, meetingsRunTrigger: null, meetingsSync: require('../lib/meetings-sync'), meetingsInputs: () => ({}),
+    meetingsSyncState: () => ({}), meetingsResetTime: {}, selfNames: () => [], invitees: require('../lib/invitees').invitees,
+    upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One', 'b@example.org', 'Self'] }],
   });
   vm.runInContext(main.match(/function featuresState\([\s\S]*?\n\}/)[0], context);
   vm.runInContext(main.match(/async function appState\([\s\S]*?\n\}/)[0], context);
   const app = await context.appState();
   assert.equal('preview' in app.features.meetings.run, false);
-  assert.equal(reads, 0);
-  assert.equal(context.featuresState(settings, { forSettings: true }).meetings.run.preview[0].title, 'Private fixture');
+  assert.equal(reads, 0, 'the Settings preview is never read for the app state');
+  // The Calls window's Coming up (2.1.0): the meetings ahead, invitees by name only.
+  assert.deepEqual(JSON.parse(JSON.stringify(app.features.meetings.upcoming)), [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One'], attendeeCount: 2 }]);
+  const forSettings = context.featuresState(settings, { forSettings: true }).meetings;
+  assert.equal(forSettings.run.preview[0].title, 'Private fixture');
+  assert.equal('upcoming' in forSettings, false);
   assert.equal(reads, 1);
 });
 

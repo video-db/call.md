@@ -476,13 +476,18 @@
     if (S.view === 'calls' && comingUp.isConnected) renderComingUp(true);
   }, 30_000);
 
-  // A row's ⋯ menu: Open and Show files.
+  // Calls, Coming up and Connect share one menu. Remember which button to reset on close.
   let rowMenu = null;
-  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open, .cu-more.open').forEach((b) => b.classList.remove('open')); }
+  function closeRowMenu() {
+    if (!rowMenu) return;
+    rowMenu.more.classList.remove('open');
+    rowMenu.menu.remove();
+    rowMenu = null;
+  }
   function openRowMenu(more, id) { openMenu(more, [['Open', () => openCall(id)], ['Show files', () => action({ type: 'open-folder', id })]]); }
   /** A ⋯ menu under its button: [label, run] items; a second click, Esc or a click elsewhere closes it. */
   function openMenu(more, items) {
-    const wasOpen = more.classList.contains('open'); closeRowMenu(); if (wasOpen) return;
+    const wasOpen = rowMenu?.more === more; closeRowMenu(); if (wasOpen) return;
     const menu = el('div', 'row-menu'); menu.setAttribute('role', 'menu');
     for (const [label, run] of items) {
       const item = button(label, '', () => { closeRowMenu(); run(); }); item.setAttribute('role', 'menuitem'); menu.append(item);
@@ -494,7 +499,7 @@
       menu.classList.add('calendar');
       menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
     }
-    more.classList.add('open'); rowMenu = menu; menu.firstChild.focus();
+    more.classList.add('open'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
@@ -931,13 +936,13 @@
   $('copy-link').addEventListener('click', () => { if (S.selected) action({ type: 'copy-link', id: S.selected }); });
   $('copy-summary').addEventListener('click', () => { if (S.selected) action({ type: 'copy-summary', id: S.selected }); });
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });
-  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more, .cu-more')) closeRowMenu(); });
+  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu(); });
   $('content').addEventListener('scroll', closeRowMenu);
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings… catches it first.
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
-    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) { doc.querySelector('.cu-more.open')?.focus({ preventScroll: true }); closeRowMenu(); } else if (S.view === 'call') showCalls(); }
+    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); } else if (S.view === 'call') showCalls(); }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
       const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;

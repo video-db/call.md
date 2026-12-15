@@ -15,7 +15,7 @@
  * rebuilt, so a click never makes it snap shut and open again.
  */
 
-const SCREEN_OPEN_MS = 340; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.32 s)
+const SCREEN_OPEN_MS = 440; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.42 s)
 const SCREEN_TIP_MS = 600; // the tooltip waits until the icon has opened under the pointer
 const SCREEN_LIST_LEAVE_MS = 1500; // the list of windows goes this long after the pointer leaves it, as the ⋮ list does
 let screenPointed = false; // the pointer is on the screen button (widget-input.js hoverTo)

@@ -61,14 +61,14 @@ function applyLayout(l) {
   }
   const cardOffset = stackOffset(barH, GAP);
   for (const [el, side, offset] of [
-    [bar, place.barSide, `${MARGIN}px`],
+    [barFrame, place.barSide, `${MARGIN}px`],
     [txBox, panelSideFor(txBox), cardOffset],
     [panel, panelSideFor(panel), cardOffset],
   ]) {
     el.dataset.h = place.h;
     el.style.left = place.h === 'center' ? '50%' : place.h === 'left' ? `${side}px` : 'auto';
     el.style.right = place.h === 'right' ? `${side}px` : 'auto';
-    if (el === bar && place.barTop != null) {
+    if (el === barFrame && place.barTop != null) {
       el.style.top = String(place.barTop) + 'px';
       el.style.bottom = 'auto';
       continue;

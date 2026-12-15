@@ -2,7 +2,7 @@
 
 // The compact toolbar uses the same protected window, placement and recording actions as the bar.
 const RESTORE_MS = 2000;
-const { MORPH, FADE_MS } = window.CallmdPeek;
+const { MORPH } = window.CallmdPeek;
 const expandBtn = $('expand');
 let restoreTimer = null;
 let sizeMode = 'full';
@@ -60,7 +60,7 @@ function compactState(before) {
     }, RESTORE_MS);
   } else if (before.minimised && !state.minimised) {
     // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
-    // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-fade.
+    // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-reveal.
     clearTimeout(restoreTimer);
     resumeSmall = false;
     if (sizeMode !== 'full' || changing) {
@@ -110,6 +110,15 @@ function renderCompact(now) {
   }
 }
 
+// Keep the full layout as the positioning reference even while only Stop and Expand are visible.
+function updateReveal() {
+  if (stopBtn.hidden) return;
+  const b = bar.getBoundingClientRect();
+  const insets = window.CallmdLayout.revealInsets({ left: b.left, right: b.right, width: b.width, layoutWidth: bar.offsetWidth }, stopBtn.getBoundingClientRect());
+  barFrame.style.setProperty('--small-left', insets.left + 'px');
+  barFrame.style.setProperty('--small-right', insets.right + 'px');
+}
+
 async function changeSize(next) {
   if (sizeMode === next && !changing) return;
   // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
@@ -117,43 +126,32 @@ async function changeSize(next) {
   changing = true;
   holdPeek();
   tipHide(true);
-  const old = bar.getBoundingClientRect();
-  const reduce = REDUCED.matches;
-  const fade = (el, from, to) => el.animate([{ opacity: from }, { opacity: to }], FADE_MS).finished;
-  const extras = [...bar.children].filter(el => el !== expandBtn && el !== stopBtn);
   const shrinking = next === 'small';
-  // Becoming the pill: the transcript fades with the bar's own controls while its window starts to open (main.js
-  // pillTranscript), so the two cross over in one motion rather than one after the other.
-  const popping = shrinking && sizeMode === 'full';
-  if (popping) {
+  const animate = !REDUCED.matches && inRecording(state) && (compactActive() !== shrinking);
+  // Only a permanent size change moves the transcript to or from its side panel.
+  if (shrinking && sizeMode === 'full') {
     send({ type: 'pill-tx', small: true });
     if (txOn) txBox.classList.remove('show');
   }
-  if (reduce) await fade(bar, 1, 0);
-  else if (shrinking) await Promise.all(extras.map(el => fade(el, 1, 0)));
-
-  // Stop may have arrived during the fade, before the bar began to narrow.
-  if (!inRecording(state)) next = 'full';
-  // The pill has no room for the transcript: it moves to its own window (above), and back with the full bar, where
-  // the window fades as the transcript fades in. A peek in between says nothing, so the window never flickers.
-  if (next === 'full' && (sizeMode !== 'full' || popping)) send({ type: 'pill-tx', small: false });
+  if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
+  if (shrinking && sizeMode === 'full') peek.coolDown();
   sizeMode = next;
+  if (animate) bar.dataset.changing = '';
   bar.dataset.size = next;
-  bar.dataset.dock = place.dock || 'center';
-  if (next === 'full') {
+  if (!shrinking) {
     minuteLabel = '';
     bar.setAttribute('aria-label', 'Call.md controls');
   }
+  for (const el of bar.children) {
+    if (el !== expandBtn && el !== stopBtn) el.inert = shrinking;
+  }
   render();
-  const target = bar.getBoundingClientRect();
-  if (reduce) await fade(bar, 0, 1);
-  else {
-    bar.dataset.changing = '';
-    const frame = r => ({ width: r.width + 'px', height: r.height + 'px' });
-    if (!shrinking) {
-      for (const el of extras) el.animate([{ opacity: 0 }, { opacity: 1 }], { delay: MORPH - FADE_MS, duration: FADE_MS, fill: 'backwards' });
-    }
-    await bar.animate([frame(old), frame(target)], { duration: MORPH, easing: 'cubic-bezier(.22,.8,.25,1)' }).finished;
+  updateReveal();
+  if (animate) {
+    const frames = shrinking ? [0, 1] : [1, 0];
+    await barFrame.animate(frames.map(value => ({ '--fold': String(value) })), {
+      duration: MORPH, easing: 'cubic-bezier(.2,.8,.2,1)',
+    }).finished;
     delete bar.dataset.changing;
   }
   changing = false;
@@ -188,7 +186,7 @@ function settle() {
 
 // The bar and, while it shows, the transcript above it: reading the transcript keeps a peek open.
 function peekRect() {
-  const b = bar.getBoundingClientRect();
+  const b = visibleBarRect();
   if (!txOn || txBox.hidden) return b;
   const t = txBox.getBoundingClientRect();
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
@@ -197,8 +195,15 @@ function trackPeek(e) {
   if (sizeMode === 'full') return;
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
+  if (compactActive() && !window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY)) return peek.leave();
   peek.move(e.clientX, e.clientY, peekRect());
 }
+// The window can close under a stationary pointer. Refresh both peek and pass-through.
+new ResizeObserver(() => {
+  if (!pointer || press) return;
+  reportHit(document.elementFromPoint(pointer.clientX, pointer.clientY));
+  if (compactActive()) trackPeek(pointer);
+}).observe(surface);
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
 document.addEventListener('pointerdown', () => {

@@ -312,6 +312,7 @@ let nativeHit = document.documentElement.classList.contains('win');
 let overControls = null;
 let lastHitSent = 0;
 let hoverEl = null;
+let pointer = null;
 // Hover, drawn from the pointer itself: while the window lets clicks through, :hover does not follow reliably.
 function hoverTo(el) {
   if (el === hoverEl) return;
@@ -333,8 +334,13 @@ function hitTest(e) {
   // The coach button pointed at: its list of tips.
   coachHover(Boolean(t && t.closest && t.closest('#ai-btn')), onPanel);
   tipTo(t && t.closest && !txResize ? t.closest('#bar [data-tip], #panel [data-tip], #tx [data-tip]') : null);
-  if (nativeHit) return; // native hit testing
-  const over = Boolean(t && t.closest && (t.closest('#bar') || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
+  if (e) pointer = { clientX: e.clientX, clientY: e.clientY };
+  reportHit(t);
+}
+function reportHit(t) {
+  if (nativeHit || !pointer) return;
+  const onBar = t?.closest('#bar') && window.CallmdLayout.containsBar(visibleBarRect(), pointer.clientX, pointer.clientY);
+  const over = Boolean(t && t.closest && (onBar || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
   const now = Date.now();
   if (over === overControls && !(over && now - lastHitSent > 500)) return;
   overControls = over;
@@ -343,6 +349,7 @@ function hitTest(e) {
 }
 document.addEventListener('mousemove', hitTest, { passive: true });
 document.addEventListener('mouseleave', () => {
+  pointer = null;
   hoverTo(null);
   txView.hover(false);
   tipTo(null);

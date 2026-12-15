@@ -175,6 +175,25 @@
   const DOCK_H = ['center', 'left', 'right']; // the centre first: it wins a tie
   const isDock = (d) => Boolean(d) && DOCK_H.includes(d.h) && (d.v === 'top' || d.v === 'bottom');
 
+  function containsBar(rect, x, y) {
+    const radius = rect.height / 2;
+    const cx = clamp(x, rect.left + radius, rect.right - radius);
+    return Math.hypot(x - cx, y - rect.top - radius) <= radius;
+  }
+
+  // The full layout stays still. Only the window around Stop changes.
+  function revealInsets(bar, stop) {
+    const z = bar.width / bar.layoutWidth || 1;
+    return { left: Math.round((stop.left - bar.left) / z) - 31, right: Math.round((bar.right - stop.right) / z) - 4 };
+  }
+
+  // Side docks already track the outer edge through dockAnchor. Keep the saved centre untouched.
+  function screenAnchor(anchor, area, bar) {
+    const at = anchor.dock ? dockAnchor({ dock: anchor.dock, area, bar }) : anchor;
+    if (anchor.dock && anchor.dock.h !== 'center') return at;
+    return { ...at, x: at.x + (bar.nameWidth || 0) / 2 };
+  }
+
   /** The anchor that puts the bar at a dock ({ h: 'left' | 'center' | 'right', v: 'top' | 'bottom' }) on a work area. */
   function dockAnchor({ dock, area, bar, margin = MARGIN, edge = EDGE }) {
     const bw = Math.max(1, Number(bar && bar.width) || 1);
@@ -327,5 +346,5 @@
     return { display, bounds: fitPanel(a, bounds, controls.bar), preferred: { width, height } };
   }
 
-  return { BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
+  return { containsBar, revealInsets, screenAnchor, BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
 });

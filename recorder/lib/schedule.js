@@ -247,6 +247,11 @@ class RecordingClock {
     if (this.segmentStart === null) this.segmentStart = now;
   }
 
+  // A duration on the recording clock has no wall-clock deadline until capture resumes.
+  deadline(elapsedMs) {
+    return this.segmentStart === null ? null : this.segmentStart + elapsedMs - this.accumulatedMs;
+  }
+
   elapsedMs(now = Date.now()) {
     return this.accumulatedMs + (this.segmentStart === null ? 0 : Math.max(0, now - this.segmentStart));
   }

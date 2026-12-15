@@ -4,6 +4,16 @@ Ask a maintainer to apply exactly one type label from `feature`, `fix`, `improve
 
 CHANGELOG line under Unreleased (or explain why no user-facing line is needed)
 
+## Journeys
+
+Which golden paths in [RELEASING.md](../RELEASING.md#golden-paths) this touches, on which platforms, and which were re-run (on a real machine for native windows, input, scaling or fonts):
+
+```
+Journeys: G4, G7
+Platforms: Windows changes; Mac and Linux unchanged by design
+Re-run: G4 and G7 on a real Windows PC at 150%
+```
+
 ## Compatibility and verification
 
 - What happens to existing calls, settings, integrations and updates? Include migration steps for breaking changes.

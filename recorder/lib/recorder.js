@@ -2973,6 +2973,7 @@ class Recorder {
     if (m.paused) return { ok: false, status: 'paused', message: 'Already paused.' };
     m.paused = true;
     m.clock.pause();
+    if (m.limit.asking) this.renderAsk(m);
     m.lastCaptureAction = 'pause';
     this.updateMutedSpans(m);
     this.noteListening(m);
@@ -2991,6 +2992,7 @@ class Recorder {
     if (!m.paused) return { ok: false, status: this.status, message: 'Already recording.' };
     m.paused = false;
     m.clock.resume();
+    if (m.limit.asking) this.renderAsk(m);
     m.lastCaptureAction = 'resume';
     this.updateMutedSpans(m);
     this.noteListening(m);
@@ -3204,6 +3206,7 @@ class Recorder {
         this.append(m, pausedNow ? { t: 'window', state: 'off', frozen: true, reason: 'capture' } : { t: 'window', state: 'on', reason: 'capture' });
       }
     }
+    if (m.limit.asking) this.renderAsk(m);
     this.updateMutedSpans(m, now);
     this.noteListening(m, now);
     const text =
@@ -3493,7 +3496,6 @@ class Recorder {
       });
     } else if (what === 'clear') {
       m.limit.warnedAt = null;
-      m.limit.stopsAt = null;
       if (m.limit.asking) {
         m.limit.asking = false;
         this.renderAsk(m);
@@ -3512,7 +3514,6 @@ class Recorder {
     if (!m || !m.live || m.stopping) return this.notRecording();
     m.limit.extraMs += S.EXTEND_MS;
     m.limit.warnedAt = null;
-    m.limit.stopsAt = null;
     m.limit.asking = false;
     const limitMs = this.limitMs(m);
     this.append(m, { t: 'limit', limit_sec: Math.round(limitMs / 1000) });
@@ -3797,13 +3798,14 @@ class Recorder {
   }
 
   limitPill(m) {
-    // When it stops, on the wall clock (the recording's clock as it stood at the warning; a pause moves it on).
-    const left = Number.isFinite(m.limit.warnedAt) ? S.limitStopAt(this.limitMs(m), m.limit.warnedAt) - m.clock.elapsedMs(Date.now()) : null;
-    if (Number.isFinite(left) && !m.limit.stopsAt) m.limit.stopsAt = Date.now() + Math.max(0, left);
+    const limitMs = this.limitMs(m);
+    const stopAfter = Number.isFinite(m.limit.warnedAt) ? S.limitStopAt(limitMs, m.limit.warnedAt) : null;
+    const stopsAt = stopAfter === null ? null : m.clock.deadline(stopAfter);
     return {
       kind: 'limit',
-      text: `This recording stops at the ${S.limitName(this.limitMs(m))}.`,
-      ...(m.limit.stopsAt ? { stopsAt: m.limit.stopsAt } : {}),
+      text: `This recording stops at the ${S.limitName(limitMs)}.`,
+      ...(stopsAt ? { stopsAt } : {}),
+      ...(!stopsAt && m.paused && stopAfter !== null ? { remainingMs: Math.max(0, stopAfter - m.clock.elapsedMs()) } : {}),
       actions: [{ id: 'extend', label: 'Keep going', primary: true }],
       closable: true,
     };
@@ -3865,6 +3867,7 @@ class Recorder {
     if (!m || !m.live || m.stopping || m.sleptAt) return;
     m.sleptAt = now;
     m.clock.pause(now);
+    if (m.limit.asking) this.renderAsk(m);
     this.log('info', 'the computer went to sleep during a recording');
   }
 
@@ -3902,6 +3905,7 @@ class Recorder {
         },
       });
     }
+    if (m.limit.asking) this.renderAsk(m);
     if (slept === null || slept > 10_000) for (const kind of KINDS) this.dropSocket(m, kind, 'after sleep');
     for (const wake of [...m.wakers]) wake();
     return null;

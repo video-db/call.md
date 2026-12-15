@@ -730,7 +730,7 @@ function setPill(slot, pill) {
   renderPill(Boolean(pill));
 }
 
-/** Rewords an open question in place (a reminder once the recording before it stops). */
+/** Refreshes an open question in place without moving it to the front. */
 function updatePill(slot, pill) {
   if (questions.update(slot, pill)) renderPill(false);
 }
@@ -746,7 +746,15 @@ function onRecorderPill(p) {
     if (!auth || !auth.pending) setPill('signin', null);
     return;
   }
-  setPill('recorder', Q.decoratePill(p));
+  const pill = Q.decoratePill(p);
+  const previous = questions.get('recorder');
+  // A running or frozen limit countdown is the same question. Leave newer cards above it.
+  if (pill.kind === 'limit' && previous?.kind === 'limit' && previous.text === pill.text &&
+      (previous.stopsAt !== pill.stopsAt || previous.remainingMs !== pill.remainingMs)) {
+    updatePill('recorder', pill);
+    return;
+  }
+  setPill('recorder', pill);
 }
 
 /** The controls on screen, with whatever question is open. */

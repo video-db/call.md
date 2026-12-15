@@ -97,11 +97,9 @@ function fillMessage(m, { isPill }) {
   // "Opening Claude in 4…": the number counts down in place (opensIn), so the words don't rise in again each second.
   if (Number(m.opensAt) > 0) msgTag.append(el('span', 'countdown', opensIn(m.opensAt)));
   msgText.textContent = line;
-  // A question that stops the recording if nobody answers counts down to it (fillMessage runs on every render).
-  if (Number(m.stopsAt) > 0) {
-    const left = Math.max(0, Math.ceil((m.stopsAt - Date.now()) / 1000));
-    msgText.append(el('span', 'countdown', ` Stops in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.`));
-  }
+  // Fill the warning once. Only its clock changes while the question stays on screen.
+  const remainingMs = Number(m.stopsAt) > 0 ? m.stopsAt - Date.now() : m.remainingMs;
+  if (Number.isFinite(remainingMs)) msgText.append(el('span', 'countdown', stopsIn(remainingMs)));
   const actionChars = (m.actions || []).reduce((n, a) => n + String(a.label || '').length, 0);
   // Buttons get a row of their own below the words whenever the × is there too, so the × stays in the corner and
   // never sits beside a button; without the ×, a short question keeps its buttons on its line.
@@ -135,9 +133,21 @@ function fillMessage(m, { isPill }) {
 function opensIn(at, now = Date.now()) {
   return ` ${Math.max(1, Math.ceil((at - now) / 1000))}…`;
 }
+function stopsIn(remainingMs) {
+  const left = Math.max(0, Math.ceil(remainingMs / 1000));
+  return ` Stops in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.`;
+}
 setInterval(() => {
-  const n = msgTag.querySelector('.countdown');
-  if (n && pill && Number(pill.opensAt) > 0) n.textContent = opensIn(pill.opensAt);
+  if (!pill || filledWith !== pill || panelMode !== 'msg') return;
+  if (Number(pill.opensAt) > 0) {
+    const n = msgTag.querySelector('.countdown');
+    if (n) n.textContent = opensIn(pill.opensAt);
+  }
+  if (Number(pill.stopsAt) > 0) {
+    const n = msgText.querySelector('.countdown');
+    const text = stopsIn(pill.stopsAt - Date.now());
+    if (n && n.textContent !== text) n.textContent = text;
+  }
 }, 250);
 
 /**

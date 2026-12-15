@@ -11,6 +11,8 @@ import { SIGNING_HOME, SIGNING_NAME, NOTARY_PROFILE, signingIdentity } from './l
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey } from './lib/analytics-key.mjs';
 import { compareVersions } from './lib/common.mjs';
+import { readRelease, versionProblems } from './lib/release-version.mjs';
+export { changelogTop, versionProblems } from './lib/release-version.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -24,23 +26,6 @@ export { SIGNING_HOME, compareVersions };
 /** The first version whose updater reads call.md. */
 export const FIRST_ON_CALL_MD = '2.0.4';
 export const FEEDS = { mac: 'latest-mac.json', win: 'latest-win.json', linux: 'latest-linux.json' };
-
-/** The first "## " heading of a changelog, without the hashes. */
-export function changelogTop(text) {
-  const line = String(text).split('\n').find((l) => l.startsWith('## '));
-  return line ? line.slice(3).trim() : '';
-}
-
-/** The release's own facts, read from the checkout: each is a problem when it is not what a release needs. */
-export function versionProblems({ plugin, marketplace, changelog }) {
-  const problems = [];
-  const version = plugin.version;
-  const listed = (marketplace.plugins || []).map((p) => p.version);
-  if (!listed.length || listed.some((v) => v !== version)) problems.push(`marketplace.json says ${listed.join(', ') || 'nothing'}, plugin.json says ${version}`);
-  const top = changelogTop(changelog);
-  if (top !== version) problems.push(`CHANGELOG's first section is "${top}", not "${version}"`);
-  return problems;
-}
 
 export function releaseConfigProblems(release) {
   const problems = [];
@@ -80,10 +65,10 @@ async function main() {
   (dirty ? fail : ok)(dirty ? `uncommitted changes:\n${dirty}` : 'working tree clean');
 
   const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
-  const plugin = JSON.parse(read('.claude-plugin/plugin.json'));
-  const version = plugin.version;
-  const vp = versionProblems({ plugin, marketplace: JSON.parse(read('.claude-plugin/marketplace.json')), changelog: read('CHANGELOG.md') });
-  if (vp.length) vp.forEach(fail); else ok(`version ${version} in plugin.json, marketplace.json and the CHANGELOG`);
+  const files = readRelease(ROOT);
+  const version = files.plugin.version;
+  const vp = versionProblems(files);
+  if (vp.length) vp.forEach(fail); else ok(`version ${version} in manifests, lockfile, README and CHANGELOG`);
   const rp = releaseConfigProblems(JSON.parse(read('recorder/lib/release.json')));
   if (rp.length) rp.forEach(fail); else ok('release.json: production, Sign in with VideoDB, capture pinned for Windows and Linux');
 

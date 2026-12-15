@@ -4,7 +4,7 @@ Call.md 2.0 is a meeting recorder: a Claude Code plugin (`.claude-plugin/`, `ski
 
 ## Before you change anything
 
-Contributions come as pull requests against `main`, as [CONTRIBUTING.md](CONTRIBUTING.md) says. The maintainers keep their release process and test-machine notes in their own pages. Say in the pull request what a person will see differently, and why.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). Send product changes to the active release branch. Send process-only changes to `main`. Apply one release type label and describe the user-visible change in the changelog.
 
 ## Rules that hold in this repository
 

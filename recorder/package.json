@@ -1,6 +1,6 @@
 {
   "name": "call-md-recorder",
-  "version": "0.1.0",
+  "version": "2.0.10",
   "private": true,
   "description": "Call.md recorder: floating controls that record a meeting's audio and screen through VideoDB.",
   "main": "main.js",

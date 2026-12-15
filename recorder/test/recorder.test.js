@@ -2298,8 +2298,21 @@ test('the length limit counts recording time: paused time is left out, and a sto
   await ctx2.rec.shutdown();
 });
 
+test('default silence question has no countdown and leaves the recording running', async () => {
+  const ctx = setup(STILL);
+  const m = await talkedMeeting(ctx);
+  const last = Math.max(m.lastMeAt, m.lastThemAt);
+  await ctx.rec.tick(last + 5 * MIN);
+  assert.equal(lastPill(ctx).text, 'Meeting over?');
+  assert.equal(lastPill(ctx).stopsAt, undefined);
+  await ctx.rec.tick(last + 12 * MIN);
+  assert.equal(ctx.rec.status, 'recording');
+  await ctx.rec.stop();
+});
+
 test('nobody heard for five minutes: "Meeting over?" on the controls and in a notification; unanswered and still quiet two minutes later, it stops and says why (REC-94)', async () => {
   const ctx = setup(STILL);
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 2 });
   const m = await talkedMeeting(ctx);
   const quietFrom = Math.max(m.lastMeAt, m.lastThemAt);
   await ctx.rec.tick(quietFrom + 4 * MIN);
@@ -2331,6 +2344,7 @@ test('nobody heard for five minutes: "Meeting over?" on the controls and in a no
 
 test('before anyone is heard, "Meeting over?" waits for 15 quiet minutes and the stop for 5 more; waiting for people to join never stops a recording at 7 minutes', async () => {
   const ctx = setup(STILL);
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 2 });
   const m = await started(ctx, { title: 'Office hours' });
   await runTo(ctx, m, 1, 14);
   assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'nobody has joined yet: no question');
@@ -2351,6 +2365,7 @@ test('before anyone is heard, "Meeting over?" waits for 15 quiet minutes and the
 
   // Someone joins and speaks at minute 12: from then on, five quiet minutes ask and two more stop.
   const ctx2 = setup(STILL);
+  patchSettings(ctx2.settingsFile, { quiet_stop_minutes: 2 });
   const m2 = await started(ctx2);
   await runTo(ctx2, m2, 1, 11);
   m2.lastThemAt = later(m2, 12);

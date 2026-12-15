@@ -1,5 +1,6 @@
 'use strict';
 
+const { quietStopMsFor } = require('./schedule');
 const { inviteeNames } = require('./invitees');
 const { range } = require('../ui/coming-up-rules');
 
@@ -266,7 +267,7 @@ function meetingStep(signal, ctx) {
     if (info.recording && settings.stop_on_call_end === true && knownCallApp(info.app)) return { ...step, act: 'stop' };
     // A call app's call ended: no card; the bar counts down "Stopping in 9…" with Keep recording beside it (main.js).
     // "Meeting over?" set to Never (quiet_stop_minutes 0): never stopped by itself; the card asks instead.
-    if (info.recording && settings.detect_calls !== false && knownCallApp(info.app) && Number(settings.quiet_stop_minutes) !== 0) return { ...step, act: 'countdown', ms: ENDING_MS };
+    if (info.recording && settings.detect_calls !== false && knownCallApp(info.app) && quietStopMsFor(settings.quiet_stop_minutes) > 0) return { ...step, act: 'countdown', ms: ENDING_MS };
     if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, now }) };
     return { ...step, act: 'none' };
   }

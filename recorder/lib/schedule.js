@@ -7,9 +7,9 @@
  *
  * A recording nobody stops ends by these rules:
  *   1. Nobody heard for 5 minutes: "Meeting over?" (Stop / Keep recording).
- *      No answer and still quiet 2 minutes later: it stops and is saved.
- *      Before anyone has been heard in the recording (people still joining),
- *      it waits 15 minutes of silence to ask, and stops 5 minutes after that.
+ *      By default it only asks. With a timer selected in Settings, it stops
+ *      after that delay if still quiet and unanswered. Before the first words
+ *      it waits 15 minutes to ask and allows at least 5 minutes to answer.
  *      Keep recording: no new question for 10 minutes.
  *   2. The other side was heard, then quiet for 15 minutes while you keep
  *      talking: asked once. This never stops anything by itself.
@@ -30,11 +30,11 @@ const REMINDER_LEAD_MS = 2 * 60 * 1000; // spec: two minutes before the start
 const LATE_REMINDER_MS = 5 * 60 * 1000; // still offer to record a meeting that began up to 5 min ago
 
 const QUIET_ASK_MS = 5 * 60_000; // 1: nobody heard this long asks "Meeting over?"
-const QUIET_STOP_MS = 2 * 60_000; // 1: unanswered and still quiet this much longer: stop
+const DEFAULT_QUIET_STOP_MIN = 0; // Never: ask only
+const QUIET_STOP_MS = DEFAULT_QUIET_STOP_MIN * 60_000;
 const WAITING_ASK_MS = 15 * 60_000; // 1, before anyone was heard in this recording: silence this long asks
 const WAITING_STOP_MS = 5 * 60_000; // 1, before anyone was heard: unanswered and still quiet this much longer: stop
 const QUIET_STOP_CHOICES_MIN = Object.freeze([1, 2, 5, 10, 0]); // 1: Settings' choices for QUIET_STOP_MS; 0: never (it only asks)
-const DEFAULT_QUIET_STOP_MIN = 2;
 const KEEP_QUIET_MS = 10 * 60_000; // 1 and 3: after Keep recording, no new "Meeting over?" this long
 const THEM_QUIET_MS = 15 * 60_000; // 2: the other side quiet this long while you talk
 const END_SILENCE_MS = 2 * 60_000; // 3: after the scheduled end, the other side quiet this long

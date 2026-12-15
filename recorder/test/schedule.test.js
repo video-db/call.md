@@ -14,6 +14,7 @@ function rules(o) {
   const ms = (v) => (v === null || v === undefined ? v : at(v));
   return S.endRules({
     now: at(o.now),
+    quietStopMs: o.quietStopMs,
     startedAt: 0,
     scheduledEnd: ms(o.scheduledEnd ?? null),
     idleSince: ms(o.idleSince ?? null),
@@ -31,8 +32,8 @@ test('rule 1: nobody heard for 5 minutes asks "Meeting over?"; unanswered and st
   assert.equal(rules({ now: 4.9, me: 0, them: 0 }), null);
   assert.deepEqual(rules({ now: 5, me: 0, them: 0 }), { ask: 'quiet' });
   assert.deepEqual(rules({ now: 12, me: 7, them: 3 }), { ask: 'quiet' }, 'from the last line of either side');
-  assert.equal(rules({ now: 6.9, me: 0, ask: ['quiet', 5] }), null);
-  assert.deepEqual(rules({ now: 7, me: 0, ask: ['quiet', 5] }), { stop: 'ended' });
+  assert.equal(rules({ now: 6.9, me: 0, ask: ['quiet', 5], quietStopMs: at(2) }), null);
+  assert.deepEqual(rules({ now: 7, me: 0, ask: ['quiet', 5], quietStopMs: at(2) }), { stop: 'ended' });
   assert.deepEqual(rules({ now: 6, me: 0, them: 5.5, ask: ['quiet', 5] }), { close: true }, 'someone spoke: the meeting is not over');
   assert.deepEqual(rules({ now: 5, me: 0, opened: 5, ask: ['quiet', 5] }), { close: true }, 'an unmute or a resume answers it too');
 });
@@ -42,14 +43,14 @@ test('rule 1 before anyone is heard: 15 quiet minutes ask "Meeting over?"; unans
   assert.equal(rules({ now: 7 }), null);
   assert.equal(rules({ now: 14.9 }), null);
   assert.deepEqual(rules({ now: 15 }), { ask: 'quiet' });
-  assert.equal(rules({ now: 19.9, ask: ['quiet', 15] }), null);
-  assert.deepEqual(rules({ now: 20, ask: ['quiet', 15] }), { stop: 'ended', waiting: true });
+  assert.equal(rules({ now: 19.9, ask: ['quiet', 15], quietStopMs: at(2) }), null);
+  assert.deepEqual(rules({ now: 20, ask: ['quiet', 15], quietStopMs: at(2) }), { stop: 'ended', waiting: true });
   assert.deepEqual(rules({ now: 16, them: 15.5, ask: ['quiet', 15] }), { close: true }, 'someone spoke: the meeting started');
   assert.deepEqual(rules({ now: 16, opened: 16, ask: ['quiet', 15] }), { close: true }, 'an unmute or a resume answers it too');
   // Once anyone is heard, the five-minute rule applies from their last line.
   assert.equal(rules({ now: 11.9, them: 7 }), null);
   assert.deepEqual(rules({ now: 12, them: 7 }), { ask: 'quiet' });
-  assert.deepEqual(rules({ now: 14, them: 7, ask: ['quiet', 12] }), { stop: 'ended' });
+  assert.deepEqual(rules({ now: 14, them: 7, ask: ['quiet', 12], quietStopMs: at(2) }), { stop: 'ended' });
   // Keep recording while waiting: no question for ten minutes, then fifteen quiet minutes from the Keep.
   assert.equal(rules({ now: 20.9, kept: 6 }), null);
   assert.deepEqual(rules({ now: 21, kept: 6 }), { ask: 'quiet' });
@@ -175,7 +176,7 @@ test('lengths and limits read the way people say them', () => {
 
 test('the waits behind the rules', () => {
   assert.equal(S.QUIET_ASK_MS, at(5));
-  assert.equal(S.QUIET_STOP_MS, at(2));
+  assert.equal(S.QUIET_STOP_MS, 0);
   assert.equal(S.WAITING_ASK_MS, at(15));
   assert.equal(S.WAITING_STOP_MS, at(5));
   assert.equal(S.KEEP_QUIET_MS, at(10));
@@ -199,7 +200,10 @@ test('the quiet stop follows Settings: an unanswered "Meeting over?" stops after
   const at = 1_000_000;
   const base = { startedAt: 0, lines: { me: 10, them: 20 }, opened: {}, deaf: {}, kept: {}, asked: {} };
   const ask = { kind: 'quiet', at };
-  // 2 minutes (the default): not at 1:59, stopped at 2:00.
+  assert.equal(S.endRules({ ...base, now: at + 3_600_000, ask }), null);
+  assert.equal(S.endRules({ ...base, lines: {}, now: at + 3_600_000, ask }), null);
+  assert.equal(S.askStopsAt(ask), null);
+  // 2 minutes selected: not at 1:59, stopped at 2:00.
   assert.equal(S.endRules({ ...base, now: at + 119_000, ask, quietStopMs: S.quietStopMsFor(2) }), null);
   assert.deepEqual(S.endRules({ ...base, now: at + 120_000, ask, quietStopMs: S.quietStopMsFor(2) }), { stop: 'ended' });
   // 10 minutes.
@@ -207,7 +211,7 @@ test('the quiet stop follows Settings: an unanswered "Meeting over?" stops after
   // Never: it only asks.
   assert.equal(S.endRules({ ...base, now: at + 3_600_000, ask, quietStopMs: S.quietStopMsFor(0) }), null);
   // An unknown choice is the default.
-  assert.equal(S.quietStopMsFor(7), 2 * 60_000);
+  assert.equal(S.quietStopMsFor(7), 0);
   // When it stops, for the countdown: before anyone was heard it waits at least five minutes.
   assert.equal(S.askStopsAt(ask, { lines: { me: 10 }, quietStopMs: 120_000 }), at + 120_000);
   assert.equal(S.askStopsAt(ask, { lines: {}, quietStopMs: 120_000 }), at + 5 * 60_000);

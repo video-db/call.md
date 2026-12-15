@@ -844,7 +844,7 @@ const END_GRACE_MS = 500;
 const lastThemHeard = (m) => Math.max(Number(m && m.lastThemAt) || 0, themHeardAt);
 
 function canCountDown() {
-  return recorder.status === 'recording' && Number(getSettings().quiet_stop_minutes) !== 0;
+  return recorder.status === 'recording' && S.quietStopMsFor(getSettings().quiet_stop_minutes) > 0;
 }
 
 /*

@@ -493,7 +493,7 @@ function apply(data, { initial = false } = {}) {
   $('notice').checked = s.recording_notice !== false;
   $('invite-note').value = s.invite_note === 'never' ? 'never' : 'ask';
   $('limit').value = String(s.max_recording_minutes || 90);
-  $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 2);
+  $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 0);
   $('screen-default').value = s.screen_default === 'off' ? 'off' : 'display';
   $('quality').value = s.video_quality === '1080p' ? '1080p' : '720p';
   // Both are about the screen: gone where Call.md records no screen (data.window says why in its own row).

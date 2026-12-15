@@ -122,10 +122,8 @@ function renderCompact(now) {
 }
 
 // Keep the full layout as the positioning reference even while only Stop and Expand are visible.
-function updateReveal() {
-  if (stopBtn.hidden) return;
-  const b = bar.getBoundingClientRect();
-  const insets = window.CallmdLayout.revealInsets({ left: b.left, right: b.right, width: b.width, layoutWidth: bar.offsetWidth }, stopBtn.getBoundingClientRect());
+function updateReveal(b, stop) {
+  const insets = window.CallmdLayout.revealInsets({ left: b.left, right: b.right, width: b.width, layoutWidth: bar.offsetWidth }, stop);
   barFrame.style.setProperty('--small-left', insets.left + 'px');
   barFrame.style.setProperty('--small-right', insets.right + 'px');
 }
@@ -134,7 +132,6 @@ function updateReveal() {
 // layout changes until the full bar is back. The clock, warnings and audio levels stay live.
 function freezeLayout() {
   fitBar();
-  rememberStopPosition();
   clearTimeout(chScreen.widenTimer);
   frozenWidths = bar.getAnimations({ subtree: true }).filter(a =>
     a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
@@ -189,6 +186,7 @@ function changeSize(next) {
   if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
   if (shrinking && sizeMode === 'full') peek.coolDown();
   if (shrinking) freezeLayout();
+  else if (compactActive() && inRecording(state)) holdStopPosition(true);
   sizeMode = next;
   if (animate) bar.dataset.changing = '';
   bar.dataset.size = next;
@@ -201,7 +199,6 @@ function changeSize(next) {
   }
   if (!animate) return finishReveal();
   render();
-  updateReveal();
   // Separate keyframes at the same offset give the clip its easing and the waves a linear clock.
   const from = shrinking ? '0' : '1', to = shrinking ? '1' : '0';
   reveal = barFrame.animate([
@@ -221,7 +218,6 @@ function finishReveal() {
   changing = false;
   if (!compactActive() && frozenWidths) releaseLayout();
   render();
-  updateReveal();
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
   pendingSettle = false;
@@ -258,10 +254,15 @@ function peekRect() {
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
 }
 function trackPeek(e) {
+  const over = e.type !== 'mouseleave' && window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY);
+  if (!changing && !press) {
+    if (compactActive()) holdStopPosition(over);
+    else if (sizeMode === 'full' && !over) holdStopPosition(false);
+  }
   if (sizeMode === 'full') return;
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
-  if (compactActive() && !window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY)) return peek.leave();
+  if (compactActive() && !over) return peek.leave();
   peek.move(e.clientX, e.clientY, peekRect());
 }
 // The window can close under a stationary pointer. Refresh both peek and pass-through.

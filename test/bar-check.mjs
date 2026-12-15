@@ -683,6 +683,11 @@ for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from th
       [5099, null, '1:24:59', ''], [5100, null, '1:25:00', '5 min'], [5399, null, '1:29:59', '1 min'],
     ]) {
       const sample = await page.evaluate(async state => {
+        if (sizeMode === 'full' && !changing) {
+          // A clock event between paints must reach the very next shape report.
+          await new Promise(requestAnimationFrame);
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
         emit({ type: 'state', state });
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const b = visibleBarRect(), r = stopBtn.getBoundingClientRect();
@@ -758,17 +763,21 @@ test('restoring audio elsewhere retires the frozen speaker and cancels queued ac
 
 test('a hover reveal keeps the original Stop under the pointer through the final frame', async t => {
   const page = await fixture(t, 'light', 1.5);
-  for (const [h, width] of [['right', 752], ['left', 752], ['center', 752], ['right', 440], ['left', 440], ['center', 440]]) {
+  for (const [h, width] of [['right', 752], ['left', 752], ['center', 752], ['right', 440], ['left', 440], ['center', 440], ['right', 403], ['left', 414], ['center', 330]]) {
     await page.mouse.move(0, 0);
     await page.setViewportSize({ width, height: 150 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await show(page, 'idle', { minimised: false });
     await page.evaluate(h => applyLayout({ h, barSide: 24 }), h);
-    await show(page, 'recording', { elapsedMs: 3599000, limitMs: 5400000 });
+    await show(page, 'recording', {
+      elapsedMs: 3599000, limitMs: 5400000, names: width < 440,
+      people: [{ key: 'a', label: 'Speaker 1' }], muted: { them: width < 440 },
+    });
     await page.evaluate(() => chooseCompact(true));
     const original = await page.locator('#stop').boundingBox();
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     for (const elapsedMs of [3600000, 5100000]) await page.evaluate(elapsedMs => emit({ type: 'state', state: { elapsedMs } }), elapsedMs);
+    await page.waitForFunction(() => !settleBar);
     const point = await center(page, '#left');
     if (h === 'right' && width === 752) await shot(page, 'right-dock-small');
     await page.evaluate(() => {
@@ -793,12 +802,13 @@ test('a hover reveal keeps the original Stop under the pointer through the final
       assert.ok(f.x <= original.x + .01 && f.right >= original.x + original.width - .01, note);
       assert.ok(f.x <= point[0] && f.right >= point[0], note);
       assert.ok(f.visible, note);
-      if (width === 752) assert.ok(f.leftmost >= 0 && f.rightmost <= width, note);
+      assert.ok(f.leftmost >= 0 && f.rightmost <= width, note);
+      assert.equal(f.x, frames[0].x, note);
     }
     assert.ok(last.leftmost >= 0 && last.rightmost <= width, JSON.stringify(last));
     assert.ok(Math.abs(last.x - frames.at(-2).x) < .5);
-    if (width === 440) assert.ok(Math.abs(frames[0].x - last.x) > 1, 'the work area should force a slide');
     if (h === 'right' && width === 752) await shot(page, 'right-dock-peek');
+    if (width < 440) await shot(page, 'narrow-' + width + '-peek');
     await page.mouse.click(...point);
     assert.deepEqual(await page.evaluate(() => sent.splice(0).filter(m => ['stop', 'option-action'].includes(m.type)).map(m => m.type)), ['stop']);
   }
@@ -815,12 +825,12 @@ test('narrow displays use spare margins, then compact the screen, Ask and People
   const name = await page.locator('#screen-name').evaluate(el => el.offsetWidth + 8);
   const tips = await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]);
   for (const [step, width] of [full.width + name + 6, full.width + 4, full.width - 5, full.width - (ask.width - 30) - 5].entries()) {
-    await page.setViewportSize({ width: Math.ceil(width), height: 590 });
+    await page.setViewportSize({ width: Math.ceil(width) + 16, height: 590 });
     await page.waitForFunction(step => [bar.hasAttribute('data-icon-screen'), bar.hasAttribute('data-icon-ask'), bar.hasAttribute('data-menu-people')].filter(Boolean).length === step, step);
     await page.mouse.move(...await center(page, '#ch-screen'));
     await page.waitForFunction(open => chScreen.classList.contains('shows-name') === open, step === 0);
     const b = await page.locator('#bar').boundingBox();
-    assert.ok(b.x >= -.01 && b.x + b.width <= Math.ceil(width) + .01, JSON.stringify({ b, width }));
+    assert.ok(b.x >= 7.99 && b.x + b.width <= Math.ceil(width) + 8.01, JSON.stringify({ b, width }));
     assert.equal(Math.abs((await page.locator('#ch-screen').boundingBox()).width - screen.width) < .01, step > 0);
     assert.equal((await page.locator('#ask').boundingBox()).width === 30, step >= 2);
     assert.equal((await page.locator('#ask .bot').boundingBox()).width, 19);
@@ -845,32 +855,194 @@ test('narrow displays use spare margins, then compact the screen, Ask and People
   assert.equal(await row.count(), 0);
 });
 
-test('a narrow work area inside the larger native window retains Stop when optional controls compact', async t => {
+async function narrowPill(page, dock, width, workLeft, names, muted = !names) {
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await show(page, 'idle', { minimised: false });
+  await page.setViewportSize({ width: width + workLeft, height: 590 });
+  await page.evaluate(({ dock, workLeft }) => {
+    emit({ type: 'shape' });
+    applyLayout({ h: dock, dock, barSide: 24, workLeft, workRight: innerWidth });
+  }, { dock, workLeft });
+  await show(page, 'recording', {
+    elapsedMs: 3599000, limitMs: 5400000, running: false, names, storageLeftMs: null,
+    people: names ? [{ key: 'a', label: 'Speaker 1', sec: 10 }] : [], muted: { them: muted },
+  });
+  await page.evaluate(() => chooseCompact(true));
+}
+
+async function growPill(page) {
+  for (const elapsedMs of [3600000, 5100000]) {
+    await page.evaluate(elapsedMs => emit({ type: 'state', state: { elapsedMs } }), elapsedMs);
+  }
+}
+
+async function barActions(page) {
+  return page.evaluate(() => sent.splice(0).filter(m => ['stop', 'main', 'mute', 'option-action', 'screen-pause'].includes(m.type)));
+}
+
+for (const scale of [1, 1.5]) test('a stationary square click 620 ms after a narrow peek still stops at ' + scale, async t => {
+  const page = await fixture(t, 'light', scale, 'Win32');
+  for (const names of [true, false]) for (const offset of [0, 312]) {
+    await narrowPill(page, 'right', 440, offset, names);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await growPill(page);
+    const point = await center(page, '#stop .ico-sq');
+    const hit = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.id, point);
+    const note = JSON.stringify({ scale, names, offset, point });
+    assert.equal(await hit(), 'stop', note);
+    await page.mouse.move(...point);
+    await page.waitForFunction(() => sizeMode === 'peek' && !changing);
+    await page.waitForTimeout(620);
+    assert.equal(await hit(), 'stop', note);
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.deepEqual(await barActions(page), [{ type: 'stop' }], note);
+  }
+});
+
+test('the square, digits and badge keep the same hit through a real narrow hover reveal', async t => {
+  const page = await fixture(t, 'dark', 1.5, 'Win32');
+  for (const h of ['right', 'center', 'left']) for (const names of [true, false]) for (const width of [330, 403, 440]) {
+    await narrowPill(page, h, width, 752 - width, names);
+    await page.evaluate(() => peek.reset('small')); // skip only the post-shrink cooldown
+    const origin = await page.locator('#stop').boundingBox();
+    const held = width !== 403;
+    if (held) await page.mouse.move(...await center(page, '#stop .ico-sq'));
+    await growPill(page);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const small = await page.locator('#stop').boundingBox();
+    const note = JSON.stringify({ h, names, width, origin, small });
+    if (held) {
+      const edge = r => h === 'right' ? r.x + r.width : r.x;
+      assert.ok(Math.abs(edge(small) - edge(origin)) < .02, note);
+    }
+    const points = await Promise.all(['#stop .ico-sq', '#time', '#left'].map(id => center(page, id)));
+    await page.mouse.move(...points[0]);
+    await page.waitForFunction(() => sizeMode === 'peek' && changing);
+    await page.evaluate(() => reveal.pause());
+    for (const ms of [100, 200, 320, 420]) {
+      if (ms === 420) {
+        await page.evaluate(() => reveal.finish());
+        await page.waitForFunction(() => !changing);
+      } else await page.evaluate(t => { reveal.currentTime = t; }, ms);
+      const r = await page.locator('#stop').boundingBox();
+      assert.ok(Math.abs(r.x - small.x) < .02 && r.width === small.width, note);
+      for (const point of points) {
+        await page.mouse.click(...point);
+        assert.deepEqual(await barActions(page), [{ type: 'stop' }], JSON.stringify({ note, ms, point }));
+      }
+    }
+  }
+});
+
+test('work areas from 330 to 800 DIP fit the full controls around the small Stop', async t => {
   const page = await fixture(t);
-  await page.setViewportSize({ width: 752, height: 150 });
-  const errors = await page.evaluate(() => {
+  await page.setViewportSize({ width: 840, height: 590 });
+  await show(page, 'idle');
+  const failures = await page.evaluate(() => {
     const failures = [];
     const set = state => emit({ type: 'state', state });
-    for (const dock of ['left', 'center', 'right']) for (const names of [false, true]) {
-      for (let width = 403; width < 480; width += 4) {
+    const widths = [403, 414, ...Array.from({ length: 48 }, (_, i) => 330 + i * 10)];
+    for (const dock of ['left', 'center', 'right']) for (const names of [false, true]) for (const them of [true, false]) {
+      for (const width of widths) {
+        const workLeft = dock === 'left' ? 0 : innerWidth - width;
+        const workRight = workLeft + width;
         set({ status: 'idle', minimised: false });
-        applyLayout({ h: 'left', barSide: 24, dock, workLeft: 0, workRight: width });
-        set({ status: 'recording', visible: true, signedIn: true, names, people: [{ key: 'a', label: 'Speaker 1' }],
-          askUntil: Date.now() + 60000, screen: { available: true, display: 1, state: 'recording', label: 'Display 1' },
-          elapsedMs: 3599000, limitMs: 5400000 });
+        applyLayout({ h: 'left', barSide: 24, dock, workLeft, workRight });
+        set({ status: 'recording', names, people: [{ key: 'a', label: 'Speaker 1' }], muted: { them },
+          elapsedMs: 3599000, limitMs: 5400000, storageLeftMs: null });
         chooseCompact(true);
         const original = stopBtn.getBoundingClientRect();
-        set({ elapsedMs: 5100000 });
+        const check = step => {
+          const b = bar.getBoundingClientRect(), r = stopBtn.getBoundingClientRect();
+          const core = [chMe, aiBtn, mainBtn, stopBtn, moreBtn];
+          if (them) core.push(speakerBtn);
+          if (b.left < workLeft - .02 || b.right > workRight + .02 ||
+              r.left > original.left + .02 || r.right < original.right - .02 ||
+              core.some(btn => btn.getBoundingClientRect().width < 30)) {
+            failures.push({ step, dock, width, names, them, x: b.x, end: b.right, from: original.x, to: r.x });
+          }
+          return r;
+        };
+        for (const [elapsedMs, storageLeftMs] of [[3600000, null], [3600000, 120000], [3600000, null], [5100000, null]]) {
+          set({ elapsedMs, storageLeftMs });
+          check([elapsedMs, storageLeftMs]);
+        }
         const small = stopBtn.getBoundingClientRect();
         changeSize('peek');
-        const full = stopBtn.getBoundingClientRect();
-        const b = visibleBarRect();
-        if (b.left < -.01 || b.right > width + .01 || [small, full].some(r => r.left > original.left + .01 || r.right < original.right - .01)) {
-          failures.push({ dock, width, names });
-        }
+        const full = check('peek');
+        if (Math.abs(small.x - full.x) > .02 || small.width !== full.width) failures.push({ dock, width, names, them, small: small.x, full: full.x });
+        if (failures.length > 6) return failures;
       }
     }
     return failures;
   });
-  assert.deepEqual(errors, []);
+  assert.deepEqual(failures, []);
+});
+
+test('the smallest bar keeps audio and Stop live and moves every optional action into Options', async t => {
+  const page = await fixture(t, 'light', 1.5);
+  for (const h of ['left', 'center', 'right']) {
+    await narrowPill(page, h, 330, 422, true, true);
+    await growPill(page);
+    await page.locator('#expand').press('Enter');
+    assert.equal((await page.locator('#left').boundingBox()).width, 6);
+    const stop = page.locator('#stop');
+    assert.match(await stop.getAttribute('data-tip'), /Stop · 5 min left/);
+    assert.match(await stop.getAttribute('aria-label'), /5 minutes left/);
+    if (h === 'right') await shot(page, 'narrow-dot');
+    await page.mouse.click(...await center(page, '#speaker'));
+    await page.mouse.click(...await center(page, '#stop'));
+    assert.deepEqual(await barActions(page), [{ type: 'mute', side: 'them', muted: false }, { type: 'stop' }]);
+    const menu = async () => {
+      if (await page.evaluate(() => compactActive())) await page.locator('#expand').press('Enter');
+      await page.locator('#more-btn').click();
+    };
+    const item = name => page.getByRole('menuitem', { name });
+    await menu();
+    if (h === 'right') await shot(page, 'narrow-actions');
+    await item(/People on this call/).click();
+    await page.locator('.ppl-panel').waitFor();
+    await page.evaluate(() => closeMore());
+    await menu();
+    const ask = item(await page.locator('#ask').getAttribute('aria-label'));
+    assert.equal(await ask.innerText(), 'Ask');
+    assert.ok(await ask.locator('.bot').isVisible());
+    await ask.click();
+    assert.deepEqual(await barActions(page), [{ type: 'option-action', id: 'ask' }]);
+    for (const paused of [true, false]) {
+      await menu();
+      const screen = item(await page.locator('#ch-screen').getAttribute('aria-label'));
+      assert.equal(await screen.innerText(), await page.locator('#ch-screen').getAttribute('data-tip'));
+      await screen.click();
+      assert.deepEqual(await barActions(page), [{ type: 'screen-pause', paused }]);
+      await page.evaluate(() => emit({ type: 'state', state: { screen: { ...state.screen, state: 'paused' } } }));
+    }
+    await menu();
+    await item('Hide controls').click();
+    assert.deepEqual(await barActions(page), [{ type: 'option-action', id: 'hide' }]);
+  }
+});
+
+test('a moving small bar stops its 240 ms slide on pointer arrival', async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await narrowPill(page, 'right', 440, 312, false);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const duration = await page.evaluate(() => {
+    emit({ type: 'state', state: { elapsedMs: 5100000 } });
+    settleBar.pause();
+    settleBar.currentTime = 120;
+    return settleBar.effect.getTiming().duration;
+  });
+  assert.equal(duration, 240);
+  const small = await page.locator('#stop').boundingBox();
+  await page.mouse.move(...await center(page, '#stop .ico-sq'));
+  assert.ok(await page.evaluate(() => !settleBar));
+  await page.waitForFunction(() => sizeMode === 'peek' && !changing);
+  const full = await page.locator('#stop').boundingBox();
+  assert.ok(Math.abs(full.x - small.x) < .02 && Math.abs(full.width - small.width) < .02, JSON.stringify({ full, small }));
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.deepEqual(await barActions(page), [{ type: 'stop' }]);
 });

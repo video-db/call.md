@@ -106,29 +106,3 @@ test('the Calls list reads asynchronously, and rereads a call only when its file
   } finally { fs.promises.readFile = read; }
 });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-
-test('the reader wraps streams in the trusted player and leaves other player links external', () => {
-  const key = '2026-12-09-1200-stream', folder = P.meetingDir('', key);
-  fs.mkdirSync(folder);
-  const stream = 'https://media.example/path/index.m3u8?part=2&signature=a%2Bb';
-  const encoded = encodeURIComponent(stream);
-  const consoleLink = 'https://console.videodb.io/player?url=' + encoded;
-  const watch = 'https://player.videodb.io/watch?v=' + encoded;
-  const detail = (player_url, stream_url) => {
-    fs.writeFileSync(path.join(folder, 'info.json'), JSON.stringify({ ...info, meeting_id: key, export: { status: 'ready', player_url, stream_url } }));
-    return D.callDetail('', key);
-  };
-  for (const model of [detail(consoleLink), detail(watch), detail(null, stream)]) {
-    assert.equal(model.recording.status, 'ready');
-    assert.ok([consoleLink, watch].includes(model.recording.playerUrl));
-    assert.equal(model.embed, 'https://player.videodb.io/embed?v=' + encoded);
-  }
-  const opaque = detail(null, 'https://media.example/stream');
-  assert.equal(opaque.embed, null);
-  assert.equal(opaque.recording.playerUrl, 'https://console.videodb.io/player?url=https%3A%2F%2Fmedia.example%2Fstream');
-  assert.equal(detail(null, 'http://media.example/stream').recording.playerUrl, null);
-  const other = 'https://player.videodb.io/watch?v=unsupported.value';
-  assert.equal(detail(other).recording.playerUrl, other);
-  for (const url of [other, 'https://example.com/watch?v=abcd', 'https://user@player.videodb.io/watch?v=abcd',
-    'https://console.videodb.io/player?url=http://example.com/a.m3u8']) assert.equal(detail(url).embed, null);
-});

@@ -289,6 +289,13 @@ for (const el of [bar, panel]) {
   el.addEventListener('pointermove', onMove);
   el.addEventListener('pointerup', onUp);
   el.addEventListener('pointercancel', onUp);
+  // A lost capture can leave the release outside the window. Normal releases already cleared press.
+  el.addEventListener('lostpointercapture', e => {
+    if (press?.el !== e.target || press.id !== e.pointerId) return;
+    onUp(e);
+    pressing = false;
+    holdPeek();
+  });
 }
 for (const el of [bar, panel, txBox]) {
   el.addEventListener('contextmenu', (e) => {

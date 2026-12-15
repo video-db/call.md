@@ -124,6 +124,25 @@ async function drag(page, selector, dx) {
   await page.mouse.up();
 }
 
+test('losing capture ends the drag once and leaves the next click available', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.evaluate(() => chooseCompact(true));
+  await page.waitForFunction(() => !changing);
+  const r = await page.locator('#quick-stop').boundingBox();
+  const x = r.x + r.width / 2, y = r.y + r.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 8, y);
+  await page.evaluate(() => press.el.releasePointerCapture(press.id));
+  await page.mouse.move(x, 10);
+  await page.mouse.up();
+  assert.deepEqual(await actions(page), ['start', 'move', 'end']);
+  assert.ok(await page.evaluate(() => !press && !pressing));
+  await page.mouse.click(x, y);
+  assert.deepEqual(await actions(page), ['stop']);
+});
+
 async function actions(page) {
   return page.evaluate(() => sent.splice(0).filter(m => ['stop', 'mute', 'drag'].includes(m.type)).map(m => m.phase || m.type));
 }
@@ -161,6 +180,13 @@ for (const scale of [1, 1.5]) test('Windows margins stay transparent during a co
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
+    // A paused alpha probe and colour transitions must not leak into the next gallery image.
+    await page.evaluate(() => { delete bar.dataset.glow; });
+    await page.waitForTimeout(700);
+    const fills = await page.evaluate(() => [bar, mainBtn, chMe].map(el => getComputedStyle(el).backgroundColor));
+    assert.deepEqual(fills, colorScheme === 'dark'
+      ? ['rgb(42, 33, 30)', 'rgb(131, 45, 12)', 'rgb(87, 58, 48)']
+      : ['rgb(248, 239, 235)', 'rgb(255, 219, 207)', 'rgb(244, 224, 216)']);
     const box = await page.locator('#bar').boundingBox();
     await shot(page, 'win-renderer-' + colorScheme + '-' + scale * 100);
     await page.evaluate(() => {

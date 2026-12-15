@@ -86,6 +86,7 @@ const chips = (s, f) => s.locator(`.feat[data-feature="${f}"] .engine`);
 const open = async (p, id) => {
   await p.evaluate((id) => window.qa.emit({ type: 'open', id }), id);
   await p.waitForFunction((id) => window.callmdSelectedCall() === id && document.querySelector('#ask-input'), id);
+  await p.locator('#ask-toggle').click();
 };
 const question = async (p) => {
   await p.locator('#ask-here').fill('Example question');
@@ -169,7 +170,7 @@ test('Settings, Connect and Ask distinguish a config entry from a set-up account
   const accountRoutes = routes({ found: { chatgpt: 'account' } });
   await s.evaluate((routes) => { window.qa.data.ask = { routes }; window.qa.emit({ type: 'changed' }); }, accountRoutes);
   await p.evaluate((routes) => window.qa.emit({ type: 'state', state: { ...window.qa.data, routes, askDefault: null } }), accountRoutes);
-  assert.equal(await p.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
+  assert.equal(await p.locator('#ask-heading').innerText(), 'Ask about this call');
   await p.locator('#ask-input').fill('Which dates?');
   await p.locator('#ask-input').press('Enter');
   assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, question: 'Which dates?' });
@@ -473,7 +474,7 @@ test('Chat with Claude Code on a call page: named, asked once in its own words, 
     };
   });
   await open(p, 'first');
-  assert.equal(await p.locator('#ask-here-toggle').innerText(), 'Or answer here with Claude Code');
+  assert.equal(await p.locator('#ask-here-toggle').innerText(), 'Answer here with Claude Code');
   await p.locator('#ask-here-toggle').click();
   assert.equal(await p.locator('#ask-here').getAttribute('placeholder'), 'Ask Claude Code about this call');
   await question(p);
@@ -1081,4 +1082,199 @@ test('the pill moves the live transcript to its own window, and back with the fu
     assert.deepEqual(await pops(), [true, false], 'the full bar takes it back');
     await p.close();
   }
+});
+
+test('the reader keeps the focused transcript line in place when the summary arrives', async (t) => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    const model = qa.model = {
+      title: '<b>Call</b>', durationSec: 120, summaryData: { status: 'pending' },
+      segments: Array.from({ length: 60 }, (_, i) => ({ src: 'me', start: i * 2, end: i * 2 + 1, text: 'Example' })),
+      coach: { strengths: [{ at: 4, point: 'A clear outcome.' }], improvements: [{ point: 'Confirm the next step.' }] },
+    };
+    qa.reply = m => m.type === 'call' && model;
+    qa.emit({ type: 'open', id: 'first' });
+  });
+  await p.locator('#call-summary .processing').waitFor();
+  assert.equal(await p.locator('.call-title b').count(), 0);
+  assert.ok(await p.locator('#ask-box').isHidden());
+  await p.locator('#coach summary').click();
+  assert.deepEqual(await p.locator('#coach h3:visible').allTextContents(), ['What went well', 'For your next call']);
+  const line = p.locator('#transcript-lines .bub').nth(24);
+  await line.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await line.focus();
+  await p.keyboard.press('Tab');
+  const focused = p.locator('#transcript-lines .bub:focus-visible');
+  await p.waitForFunction(() => getComputedStyle(document.querySelector('.bub:focus-visible .at')).opacity === '1');
+  assert.match(await focused.getAttribute('aria-label'), /0:50, You: Example/);
+  const top = (await focused.boundingBox()).y;
+  await p.evaluate(() => {
+    qa.model.summaryData = { status: 'ready', summary: { overview: [{ text: 'Outcome' }], actionItems: [{ text: 'Next step' }] } };
+    qa.emit({ type: 'refresh' });
+  });
+  await p.getByRole('checkbox', { name: 'Done: Next step' }).waitFor();
+  assert.ok(Math.abs((await focused.boundingBox()).y - top) < 1);
+  assert.equal(await p.locator('#coach .ctip:visible').count(), 2);
+  assert.equal(await p.locator('#call-body').evaluate(el => getComputedStyle(el).overflowY), 'visible');
+});
+
+test('the reader explains a missing summary and only requests another on an explicit click', async t => {
+  const p = await page(t, 'app', { account });
+  for (const [status, detail, reason] of [
+    ['failed', { message: 'The connection closed.' }, 'The connection closed.'],
+    ['failed', { reason: 'interrupted' }, 'Call.md closed before the summary finished.'],
+    ['pending', {}, 'The summary is taking longer than expected.'],
+  ]) {
+    await p.evaluate(({ status, detail }) => {
+      qa.sent = [];
+      qa.reply = m => m.type === 'call' && { title: 'Call', summaryData: { status, ...detail }, summaryTimedOut: status === 'pending' };
+      qa.emit({ type: 'open', id: 'example' });
+    }, { status, detail });
+    await p.getByText(reason, { exact: true }).waitFor();
+    const retries = () => p.evaluate(() => qa.sent.filter(m => m.type === 'retry-summary'));
+    assert.deepEqual(await retries(), []);
+    await p.getByRole('button', { name: 'Try again' }).click();
+    assert.deepEqual(await retries(), [{ type: 'retry-summary', id: 'example' }]);
+  }
+});
+
+async function openRecording(t, video) {
+  const p = await page(t, 'app', { account });
+  await p.route('https://player.videodb.io/**', route => route.fulfill({ contentType: 'text/html', body: '<video></video>' }));
+  await p.evaluate(video => {
+    qa.model = {
+      title: 'Example', durationSec: 60, video, embedHosts: ['player.videodb.io'],
+      embed: 'https://player.videodb.io/embed?v=abcd', recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=abcd' },
+      segments: [{ start: 4, text: 'Example' }], pins: [{ at: 4, text: 'Moment' }],
+      summaryData: { status: 'ready', summary: { overview: [{ text: 'Outcome', at: 4 }] } },
+    };
+    qa.reply = m => {
+      if (m.type === 'call') return qa.model;
+      if (m.type === 'watch-playback') return { ok: Boolean(qa.attached) };
+      if (m.type === 'toggle-playback') return { ok: false };
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  }, video);
+  await p.waitForFunction(() => qa.sent.some(m => m.type === 'watch-playback'));
+  await p.getByText('Loading recording').waitFor();
+  return p;
+}
+
+test('the reader waits for media, expands the same frame, follows playback and scrubs', async t => {
+  const p = await openRecording(t, true);
+  await p.evaluate(() => { qa.attached = true; });
+  await p.locator('.thumbnail').click();
+  await p.locator('.expand[aria-expanded=true]').waitFor();
+  await p.locator('#player-slot').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const frame = p.frame({ url: /player\.videodb\.io/ });
+  assert.equal(await p.locator('.expand').getAttribute('aria-expanded'), 'true');
+  await p.locator('.expand').click();
+  await p.locator('.expand[aria-expanded=false]').waitFor();
+  assert.equal(await p.locator('.expand').getAttribute('aria-expanded'), 'false');
+  assert.equal(frame, p.frame({ url: /player\.videodb\.io/ }));
+  await frame.evaluate(() => parent.postMessage({ type: 'playback', paused: false, position: 12 }, '*'));
+  await p.getByRole('button', { name: 'Pause recording' }).waitFor();
+  const slider = p.getByRole('slider');
+  assert.equal(await slider.inputValue(), '12');
+  await slider.press('ArrowRight');
+  assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 12.1);
+});
+
+test('the reader offers an external player without dead seeks on attachment and playback errors', async t => {
+  for (const attached of [false, true]) {
+    const p = await openRecording(t, false);
+    if (attached) {
+      await p.evaluate(() => { qa.attached = true; });
+      await p.getByRole('button', { name: 'Play recording' }).click();
+    } else {
+      await p.clock.install();
+      await p.evaluate(() => qa.emit({ type: 'open', id: 'example' }));
+      await p.waitForFunction(() => qa.sent.filter(m => m.type === 'watch-playback').length >= 2);
+      await p.clock.fastForward(8500);
+    }
+    await p.getByRole('button', { name: 'Open recording' }).click();
+    assert.ok(await p.evaluate(() => qa.sent.some(m => m.type === 'open-player')));
+    assert.equal(await p.locator('iframe, .listen, button.bub, button.pin-row, button.time-chip').count(), 0);
+    assert.equal(await p.locator('.bub, .pin-row, .time-chip').count(), 3);
+    await p.close();
+  }
+});
+
+test('the reader batches turns and keeps the search field and selection during speaker updates', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.model = { title: 'Call', segments: Array.from({ length: 5000 }, (_, i) => ({
+      text: 'Line ' + i, start: i, name: 'Speaker A',
+    })) };
+    qa.reply = m => m.type === 'call' && qa.model;
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  const rows = p.locator('#transcript-lines .bub');
+  await rows.first().waitFor();
+  const firstBatch = await rows.count();
+  assert.ok(firstBatch > 0 && firstBatch < 200);
+  await rows.last().scrollIntoViewIfNeeded();
+  await rows.nth(firstBatch).waitFor();
+  assert.equal(await p.locator('.turn').count(), 1);
+  await p.locator('.transcript-head button').click();
+  const input = p.locator('#transcript-search');
+  await input.fill('Line');
+  assert.equal(await rows.count(), firstBatch);
+  await input.fill('Line 4999');
+  assert.equal(await rows.count(), 1);
+  await input.evaluate(el => {
+    qa.field = el;
+    el.setSelectionRange(1, 5, 'backward');
+    qa.model.segments[4999].name = 'Speaker B';
+    qa.model.segments.push({ start: 5000, text: 'Line 4999 continued' });
+    qa.emit({ type: 'refresh' });
+  });
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.first().locator('.who').textContent(), 'Speaker B');
+  assert.deepEqual(await input.evaluate(el => [
+    el === qa.field, el === document.activeElement, el.value, el.selectionStart, el.selectionEnd, el.selectionDirection,
+  ]), [true, true, 'Line 4999', 1, 5, 'backward']);
+  assert.equal(await p.locator('.transcript-head button').getAttribute('aria-expanded'), 'true');
+});
+
+test('the reader keeps the reading position across Ask and returns focus after More', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.reply = m => m.type === 'call' && {
+      title: 'Example', segments: Array.from({ length: 60 }, (_, i) => ({
+        src: 'me', start: i, text: 'The support team will run the pilot and review the first results at the end of the week.',
+      })),
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  for (const width of [1280, 900]) {
+    await p.setViewportSize({ width, height: 800 });
+    const line = p.locator('.bub').nth(25);
+    await line.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    const y = (await line.boundingBox()).y;
+    await p.locator('#ask-toggle').click();
+    assert.ok(Math.abs((await line.boundingBox()).y - y) < 1);
+    assert.ok((await p.locator('#ask-input').boundingBox()).y > 0);
+    await p.keyboard.press('Escape');
+    assert.ok(Math.abs((await line.boundingBox()).y - y) < 1);
+    await p.locator('#call-more').click();
+    await p.keyboard.press('Escape');
+    assert.ok(await p.locator('#call-more:focus').count());
+  }
+});
+
+test('the reader distinguishes invited people from speakers on a listen-only call', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.reply = m => m.type === 'call' && {
+      title: 'Example', attendees: ['<b>Guest</b>'], people: [{ label: 'Speaker A', sec: 20 }],
+      metrics: { heardSec: { me: 0, them: 20 } }, segments: [{ src: 'them', start: 0, text: 'Example' }],
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  await p.locator('#people summary').click();
+  assert.equal(await p.locator('.talk-list').textContent(), 'Speaker A 100%');
+  assert.equal(await p.locator('.invitees').textContent(), 'Invited<b>Guest</b>');
+  assert.equal(await p.locator('.invitees b').count(), 0);
+  assert.doesNotMatch(await p.locator('#people').textContent(), /You/);
 });

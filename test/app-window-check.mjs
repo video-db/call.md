@@ -135,25 +135,26 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     const give = (patch) => p.evaluate(([state, patch]) => { window.qa.state = { ...state, ...patch }; window.qa.emit({ type: 'state', state: window.qa.state }); }, [state, patch]);
     await p.evaluate(([model, id]) => { window.qa.model = { ...model, embed: null }; window.qa.emit({ type: 'open', id }); }, [model, id]);
     await give({});
+    await p.locator('#ask-toggle').click();
     await p.locator('#ask-box .askbox').waitFor();
-    const rail = p.locator('#call-rail');
-    const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
+    const rail = p.locator('#call-body');
+    const railShot = async (name) => { if (!shots) return; await sleep(400); await (name.startsWith('ask-') ? p.locator('#ask-box') : rail).screenshot({ path: path.join(shots, `${name}.png`) }); };
     const look = () => p.evaluate(() => {
       const $ = (id) => document.getElementById(id), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
       return { today: seen($('ask-input')), toggle: seen($('ask-here-toggle')) ? $('ask-here-toggle').textContent : null, here: seen($('ask-here')), disabled: $('ask-here').disabled, placeholder: $('ask-here').placeholder,
-        suggestions: [...document.querySelectorAll('#ask-box .sugg button')].map((b) => b.disabled), foot: document.querySelector('#ask-box .askfoot').innerText };
+        suggestions: [...document.querySelectorAll('#ask-box .sugg button')].map((b) => b.disabled), foot: document.querySelector('#ask-box .askfoot').dataset.tip };
     });
-    const FOOT = 'Opens a new chat in Claude · change in Settings › Assistants';
+    const FOOT = 'New chat in Claude · Settings › Assistants';
     // Off: Ask as today, with no way to answer here.
     assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
-    // On: Ask stays Claude; "Or answer here with Codex" under the suggestions opens a field of its own.
+    // On: Ask stays Claude; "Answer here with Codex" under the suggestions opens a field of its own.
     await give({ answerHere: on });
     const ids = await p.evaluate(() => ['ask-here-toggle', 'ask-here-form', 'ask-here', 'ask-here-stop', 'ask-here-consent', 'ask-here-consent-ok', 'ask-here-consent-cancel', 'ask-here-answer', 'ask-here-q', 'ask-here-body', 'ask-here-meta', 'ask-here-fix', 'ask-here-copy', 'ask-here-open'].filter((id) => !document.querySelector(`#ask-box #${id}`)));
     assert.deepEqual(ids, [], 'every id ui/ask-here.js uses is in the Ask box');
     assert.equal(await p.locator('#ask-here-consent-text').count(), 1, 'one consent block, worded by main for the engine asking');
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.deepEqual(await look(), { today: true, toggle: 'Answer here with Codex', here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
     await p.locator('#ask-here-toggle').click();
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.deepEqual(await look(), { today: true, toggle: 'Answer here with Codex', here: true, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
     assert.equal(await p.locator('#ask-here-answer').isHidden(), true, 'no answer until a question');
     assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true, 'Ask needs a question');
     // First use, every Claude flag off: main asks for Codex's consent first. Not now sends nothing; Answer with Codex
@@ -217,44 +218,38 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'ask' && m.assistant === 'claude' && m.id === id && m.question === 'What did we decide, and who owns it?'), id), 'Open in Claude asks there');
     // A recording runs: the box waits for the call to end.
     await give({ answerHere: on, recording: { active: true, status: 'recording', elapsedSec: 754 } });
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: true, placeholder: 'Available after the call', suggestions: [false, false, false], foot: FOOT });
+    assert.deepEqual(await look(), { today: true, toggle: 'Answer here with Codex', here: true, disabled: true, placeholder: 'Available after the call', suggestions: [false, false, false], foot: FOOT });
     assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-recording-${scheme}`); }
     // Off again: Ask as today, and no field or answer left on the page.
     await give({});
     assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
     assert.equal(await p.locator('#ask-here-answer').isHidden(), true);
-    // Who spoke with eight speakers: compact (one bar, the top three and "+5 more"); a click opens every row by share,
-    // another closes it; opening the call again starts compact. Two speakers: the compact form only, nothing to open.
-    const openWith = async (m, line) => {
+    // The names open Who spoke for any number of speakers.
+    const openWith = async (m) => {
       await p.evaluate(([m, id]) => { window.qa.model = { ...m, embed: null }; window.qa.emit({ type: 'open', id }); }, [m, id]);
-      await p.waitForFunction((line) => document.querySelector('#rail-rest .talk-line')?.textContent === line, line);
+      await p.locator('#people summary').waitFor();
     };
-    const talk = () => p.evaluate(() => {
-      const head = document.querySelector('#rail-rest .talk-sum'), list = document.getElementById('talk-list'), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
-      return { button: head.tagName === 'BUTTON', expanded: head.getAttribute('aria-expanded'), chevron: seen(head.querySelector('.talk-chev')), segments: head.querySelectorAll('.talk-seg').length,
-        you: Boolean(head.querySelector('.talk-seg.me')),
-        list: seen(list), rows: list ? [...list.querySelectorAll('.talk-row .name')].map((n) => n.textContent) : [], height: Math.round(head.getBoundingClientRect().height) };
-    });
+    const names = p.locator('#people summary'), shares = p.locator('#people .talk-list');
     const speakers = [['Speaker A', 4], ['Speaker B', 4], ['Sarah', 36], ['Speaker D', 13], ['Bobby', 26], ['F', 4], ['Arjun', 5]];
     const many = { ...model, talkShareKnown: true, metrics: { heardSec: { me: 8, them: 92 }, talkRatio: { me: 0.08, them: 0.92 } }, people: speakers.map(([label, sec]) => ({ label, sec })) };
     const BY_SHARE = ['Sarah', 'Bobby', 'Speaker D', 'You', 'Arjun', 'Speaker A', 'Speaker B', 'F'];
-    await openWith(many, 'Sarah 36% · Bobby 26% · Speaker D 13% · +5 more');
-    const compact = await talk();
-    assert.deepEqual({ ...compact, height: undefined }, { button: true, expanded: 'false', chevron: true, segments: 8, you: true, list: false, rows: BY_SHARE, height: undefined }, 'Who spoke opens compact');
-    assert.ok(compact.height <= 48, `the compact form is short: ${compact.height}px`);
+    await openWith(many);
+    assert.ok(await shares.isHidden());
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-compact-${scheme}`); }
-    await p.locator('#rail-rest .talk-sum').click();
-    assert.deepEqual(await talk().then(({ expanded, list }) => ({ expanded, list })), { expanded: 'true', list: true }, 'a click opens the rows, by share');
+    await names.click();
+    assert.deepEqual((await shares.locator('span').allTextContents()).slice(0, 8).map(t => t.replace(/ \d+%$/, '')), BY_SHARE);
+    assert.match(await shares.innerText(), /36%/);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-open-${scheme}`); }
-    await p.locator('#rail-rest .talk-sum').click();
-    assert.deepEqual(await talk().then(({ expanded, list }) => ({ expanded, list })), { expanded: 'false', list: false }, 'another click closes them');
-    await p.locator('#rail-rest .talk-sum').click();
-    await openWith({ ...many, title: 'Design review again' }, 'Sarah 36% · Bobby 26% · Speaker D 13% · +5 more');
-    assert.equal((await talk()).expanded, 'false', 'opening the call again starts compact');
+    await names.click();
+    assert.ok(await shares.isHidden());
+    await names.click();
+    await openWith(many);
+    assert.ok(await shares.isHidden(), 'opening the call again starts compact');
     const two = { ...model, talkShareKnown: true, metrics: { heardSec: { me: 58, them: 42 }, talkRatio: { me: 0.58, them: 0.42 } }, people: [{ label: 'Taylor', sec: 42 }] };
-    await openWith(two, 'You 58% · Taylor 42%');
-    assert.deepEqual(await talk().then(({ button, chevron, segments, list }) => ({ button, chevron, segments, list })), { button: false, chevron: false, segments: 2, list: false }, 'two speakers: compact only');
+    await openWith(two);
+    await names.click();
+    assert.deepEqual((await shares.locator('span').allTextContents()).slice(0, 2), ['You 58%', two.people[0].label + ' 42%']);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`who-spoke-two-${scheme}`); }
     assert.deepEqual(pageErrors, []);
   } finally {
@@ -493,28 +488,15 @@ try {
   assert.match(await page.locator('#quote').innerText(), /^You · 00:00\s+“Let’s ship the small version\.”$/, 'a time shows who said it, when, and the words');
   let vt = await lastTransition();
   assert.ok(vt.ran && ['vt-title', 'vt-glyph', 'vt-page', 'vt-bar'].every(n => vt.before.includes(n)) && ['vt-title', 'vt-page', 'vt-bar'].every(n => vt.after.includes(n)) && !vt.left.length, `a row opens its call through a View Transition: ${JSON.stringify(vt)}`);
-  const thumbOn = () => page.evaluate(() => {
-    const thumb = document.querySelector('.tab-thumb'), on = document.querySelector('[role=tab][aria-selected=true]');
-    return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
-  });
-  assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
-  // The call page as approved: named processing steps while the recording processes, the reading time, jump
-  // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
-  await page.waitForFunction(() => /Processing the (audio|video)…[\s\S]*42%[\s\S]*step 3 of 3/.test(document.querySelector('.steps')?.innerText || ''));
-  assert.match(await page.locator('.steps').innerText(), /Transcript saved[\s\S]*Summary written[\s\S]*Processing the (audio|video)…/);
+  await page.locator('#player-slot .processing').filter({ hasText: /processing.*42%/i }).waitFor();
   await shot('call-processing-dark');
-  assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
-  assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
+  assert.equal(await page.locator('.steps, .read, .jump, .beta, [role=tab]').count(), 0);
+  assert.equal(await page.locator('#call-body').evaluate(el => getComputedStyle(el).overflowY), 'visible');
   assert.equal(await page.locator('.owner').count(), 1);
   assert.equal(await page.locator('.owner').innerText(), 'Taylor', 'the owner comes only from "Owner: …"');
-  await page.locator('[data-jump="keyPoints"]').click();
-  await page.waitForFunction(() => {
-    const body = document.getElementById('call-body'), heading = document.getElementById('summary-keyPoints');
-    const atTop = Math.abs(heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8) < 3, atEnd = Math.abs(body.scrollTop - (body.scrollHeight - body.clientHeight)) < 2;
-    return document.activeElement === heading && body.scrollTop > 0 && (atTop || atEnd);
-  });
-  await page.locator('[data-jump="decisions"]').click();
-  await page.waitForFunction(() => document.activeElement === document.getElementById('summary-decisions'));
+  await page.locator('#summary-keyPoints summary').click();
+  assert.equal(await page.locator('#summary-keyPoints li:visible').count(), 12);
+  await page.locator('#summary-keyPoints summary').click();
   const ticks = path.join(dir, 'actions.json');
   const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
@@ -529,15 +511,18 @@ try {
   assert.equal(await page.locator('#copy-link').isHidden(), true, 'no Copy link before the recording has a link');
   const clipboard = process.platform === 'darwin' ? { read: () => spawnSync('pbpaste').stdout.toString(), write: (t) => spawnSync('pbcopy', { input: t }) } : null;
   const clipBefore = clipboard && clipboard.read();
-  await page.locator('#copy-summary').click();
+  await page.locator('#call-more').click();
+  await page.getByRole('menuitem', { name: 'Copy summary' }).click();
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
-  assert.match(await page.locator('#call-rail').innerText(), /Pinned moments[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
-  assert.equal(await page.locator('#call-rail img').count(), 0, 'a pin\'s words are text');
+  await page.locator('#pinned summary').click();
+  assert.match(await page.locator('#pinned').innerText(), /Pinned moments[\s\S]*Agreed\. <img src=x onerror=alert\(1\)>[\s\S]*0:01/i);
+  assert.equal(await page.locator('#pinned img').count(), 0, 'a pin is text');
   assert.equal(await page.locator('#pin-track').isHidden(), true, 'no track without the player');
   // A sole ready assistant still needs a choice. Preserve the suggestion through it.
-  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
-  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude or ChatGPT');
+  await page.locator('#ask-toggle').click();
+  assert.equal(await page.locator('#ask-heading').innerText(), 'Ask about this call');
+  assert.equal(await page.locator('.askfoot').getAttribute('data-tip'), 'New chat in Claude or ChatGPT');
   // The bridge is frozen, so what main received is read from its log: an ask with a question of the person's own
   // (own: true, only for a non-empty question), never the question itself.
   const logFile = path.join(data, 'logs', 'recorder.log');
@@ -551,8 +536,9 @@ try {
   await chooser.waitFor({ state: 'detached' });
   await page.locator('#nav-calls').click();
   await page.locator('.call-row').first().click();
-  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask Claude about this call');
-  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude · change in Settings › Assistants');
+  await page.locator('#ask-toggle').click();
+  assert.equal(await page.locator('#ask-heading').innerText(), 'Ask Claude');
+  assert.equal(await page.locator('.askfoot').getAttribute('data-tip'), 'New chat in Claude · Settings › Assistants');
   for (let i = 0; i < 50 && ownAsks().length < 1; i++) await sleep(100);
   assert.equal(ownAsks().length, 1, 'the suggestion asked its question about this call');
   assert.match(ownAsks()[0], /"assistant":"claude"/);
@@ -565,20 +551,16 @@ try {
   assert.equal(ownAsks().length, 2, 'a typed question is asked too');
   assert.equal(await page.locator('#ask-input').inputValue(), '', 'the box empties once asked');
   await shot('call-summary-dark');
-  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
-  vt = await lastTransition();
-  assert.ok(vt.ran && vt.before.includes('vt-tab') && vt.after.includes('vt-tab') && !vt.left.length, `a tab's content changes through a View Transition: ${JSON.stringify(vt)}`);
-  await page.waitForFunction(() => document.querySelector('.tab-thumb').getAnimations().length === 0);
-  assert.ok(await thumbOn(), 'the underline slid under Transcript');
+  await page.locator('#ask-toggle').click();
+  await page.locator('#call-transcript').scrollIntoViewIfNeeded();
   assert.match(await page.locator('#transcript-lines').innerText(), /<img src=x/);
   assert.equal(await page.locator('#transcript-lines img').count(), 0, 'transcript is escaped');
-  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'lines as bubbles under each speaker');
+  assert.deepEqual(await page.locator('#transcript-lines .turn .who').allInnerTexts(), ['You', await page.locator('.owner').innerText()], 'lines by speaker');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
   await shot('call-transcript-dark');
-  await page.getByRole('tab', { name: /^Coach/ }).click();
-  await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();
+  await page.locator('#coach summary').click();
+  await page.locator('#coach .quiet').first().waitFor();
   await shot('call-coach-dark');
-  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
   await page.locator('#back').click();
   vt = await lastTransition();
   assert.ok(vt.ran && vt.before.includes('vt-title') && vt.after.includes('vt-title') && vt.after.includes('vt-glyph') && !vt.left.length, `back to Calls reverses the transition into the row: ${JSON.stringify(vt)}`);
@@ -807,12 +789,14 @@ try {
   await page.locator('#recording-player').waitFor();
   await shot('call-light');
   await shot('call-summary-light');
-  for (const name of ['Transcript', 'Coach']) { await page.getByRole('tab', { name: new RegExp(`^${name}`) }).click(); await shot(`call-${name.toLowerCase()}-light`); }
-  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+  await page.locator('#call-transcript').scrollIntoViewIfNeeded(); await shot('call-transcript-light');
+  await page.locator('#coach summary').click(); await shot('call-coach-light');
+  await page.locator('#coach summary').click();
+  await page.evaluate(() => { document.getElementById('content').scrollTop = 0; });
   // The summary being written (the recorder settles a stale one as the call opens, so it is marked after that).
   fs.writeFileSync(path.join(dir, 'summary.md'), `# Design review\n\n## Overview\n\n${SUMMARY_PLACEHOLDER}\n`);
   write(path.join(dir, 'summary.json'), { status: 'pending', at: Date.now() });
-  await page.waitForFunction(() => /Writing the summary…\s*step 2 of \d/.test(document.querySelector('.steps')?.innerText || '') && document.querySelector('.skeleton'));
+  await page.locator('#call-summary .processing').filter({ hasText: 'Summary processing' }).waitFor();
   await shot('call-processing-light');
   fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
   write(path.join(dir, 'summary.json'), summaryJson);
@@ -996,7 +980,7 @@ try {
     const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
     await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   }
-  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
+  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page View Transitions, sidebar highlight), source quotes, transcript escaping, disclosures, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing, key points, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the reader, time chips and pins seek, transcript rows, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
 } finally {
   if (browser) await browser.close().catch(() => {});
   api.close();

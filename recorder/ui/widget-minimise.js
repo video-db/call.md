@@ -65,6 +65,12 @@ function compactState(before) {
     resumeSmall = false;
     peek.reset('full');
     changeSize('full');
+  } else if (!before.minimised && state.minimised && inRecording(before) && sizeMode === 'full') {
+    // Minimise the bar while recording, switched on in Settings during this recording: the pill now, as a recording
+    // that started with it on becomes the pill (renderCompact waits while a list, card or picker needs the bar).
+    clearTimeout(restoreTimer);
+    resumeSmall = true;
+    render();
   } else if (state.captions && (!before.captions || (before.txPopped && !state.txPopped))) {
     // An explicit request for the transcript also reveals its controls.
     if (state.minimised) chooseCompact(false);

@@ -199,10 +199,28 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         }
         // The same URL can still be playing a shorter file than the latest export describes.
         const command = msg.type === 'seek' ? `
+          // A cold seek must not become the default start position before the file length is known.
+          if (v.readyState === 0) {
+            const ready = await new Promise(resolve => {
+              const finish = ok => {
+                clearTimeout(timer);
+                v.removeEventListener('loadedmetadata', loaded);
+                v.removeEventListener('error', failed);
+                resolve(ok);
+              };
+              const loaded = () => finish(true), failed = () => finish(false);
+              const timer = setTimeout(failed, 5000);
+              v.addEventListener('loadedmetadata', loaded);
+              v.addEventListener('error', failed);
+              if (v.preload === 'none') v.preload = 'metadata';
+            });
+            if (!ready || v.error || v !== document.querySelector('video, audio')) return false;
+          }
+          if (Number.isNaN(v.duration)) return false;
           if (Number.isFinite(v.duration) && ${at} >= v.duration) return { duration: v.duration };
           v.currentTime = ${at};
         ` : 'if (!v.paused) { v.pause(); return true; }';
-        const result = await frame.executeJavaScript(`(() => {
+        const result = await frame.executeJavaScript(`(async () => {
           const v = document.querySelector('video, audio');
           if (!v || v.error) return false;
           ${command}

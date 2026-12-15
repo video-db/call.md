@@ -1426,3 +1426,92 @@ test('the reader keeps the 8 second media limit when the same URL reports a 60 s
   await p.locator('button.bub').nth(1).waitFor();
   assert.equal(await p.getByRole('slider').getAttribute('max'), '59.9');
 });
+
+// An 8-second mono PCM file. Serve it over the intercepted player origin so
+// Chromium honours preload="none" and learns the duration from the file.
+function shortRecording() {
+  const wav = Buffer.alloc(44 + 8000 * 2 * 8);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  return wav;
+}
+
+async function coldPlayer(t, lengthSec) {
+  const p = await page(t, 'app', { account });
+  const { harness } = require('../recorder/test/appwin-harness');
+  const recording = { status: 'ready', lengthSec };
+  const h = harness({ recording });
+  h.controller.open('example');
+  const remote = h.addFrame();
+  await p.route(h.embed, route => route.fulfill({
+    contentType: 'text/html', body: '<audio preload="none" src="/clip.wav"></audio>',
+  }));
+  const wav = shortRecording();
+  await p.route('https://player.videodb.io/clip.wav', route => {
+    const range = route.request().headers().range;
+    if (!range) return route.fulfill({ contentType: 'audio/wav', body: wav });
+    const start = Number(range.match(/^bytes=(\d+)-/)[1]);
+    return route.fulfill({ status: 206, contentType: 'audio/wav', body: wav.subarray(start),
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${wav.length - 1}/${wav.length}` } });
+  });
+  remote.executeJavaScript = source => p.frame({ url: h.embed }).evaluate(source);
+  await p.exposeFunction('transport', message => h.invoke(message));
+  await p.evaluate(({ embed, recording }) => {
+    const model = {
+      title: 'Example', durationSec: 60, recording, embed, embedHosts: ['player.videodb.io'],
+      segments: [{ start: 3, text: 'Early' }, { start: 30, text: 'Later' }],
+    };
+    qa.reply = m => {
+      if (m.type === 'call') return model;
+      if (['watch-playback', 'toggle-playback', 'seek'].includes(m.type)) return window.transport(m).then(result => {
+        if (m.type !== 'watch-playback') qa.result = result;
+        return result;
+      });
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  }, { embed: h.embed, recording });
+  await p.getByRole('button', { name: 'Play recording' }).waitFor();
+  const frame = p.frame({ url: h.embed });
+  const media = frame.locator('audio');
+  assert.deepEqual(await media.evaluate(v => [v.preload, v.readyState, Number.isNaN(v.duration)]), ['none', 0, true]);
+  const firstPlayback = async () => {
+    await frame.waitForFunction(() => document.querySelector('audio').played.length > 0);
+    return media.evaluate(v => v.played.start(0));
+  };
+  return { p, media, firstPlayback };
+}
+
+for (const lengthSec of [60, null]) {
+  const reported = lengthSec ? 'a 60 second export' : 'no export length';
+  test('the reader rejects a cold 30 second seek on 8 second media with ' + reported, async t => {
+    const { p, media } = await coldPlayer(t, lengthSec);
+    await p.locator('button.bub[data-at="30"]').press('Enter');
+    await p.waitForFunction(() => qa.result);
+    assert.deepEqual(await p.evaluate(() => qa.result), { ok: false, reason: 'stale-seek', duration: 8 });
+    assert.deepEqual(await media.evaluate(v => [v.currentTime, v.paused, v.ended, v.played.length]), [0, true, false, 0]);
+    await p.locator('span.bub[data-at="30"]').waitFor();
+    assert.equal(await p.getByRole('slider').getAttribute('max'), '7.9');
+    assert.equal(await p.getByRole('slider').inputValue(), '0');
+    await p.keyboard.press('Enter');
+    assert.equal(await p.evaluate(() => qa.sent.filter(m => m.type === 'seek').length), 1);
+  });
+}
+
+test('the reader plays a cold 3 second seek when the export has no length', async t => {
+  const { p, firstPlayback } = await coldPlayer(t, null);
+  await p.locator('button.bub[data-at="3"]').press('Enter');
+  await p.waitForFunction(() => qa.result);
+  assert.ok(await p.evaluate(() => qa.result.ok));
+  assert.ok(Math.abs(await firstPlayback() - 3) < 0.1);
+  assert.equal(await p.getByRole('slider').getAttribute('max'), '7.9');
+});
+
+test('the reader starts plain Play without waiting for metadata first', async t => {
+  const { p, firstPlayback } = await coldPlayer(t, null);
+  await p.getByRole('button', { name: 'Play recording' }).press('Enter');
+  await p.waitForFunction(() => qa.result);
+  assert.ok(await p.evaluate(() => qa.result.ok));
+  assert.equal(await firstPlayback(), 0);
+});

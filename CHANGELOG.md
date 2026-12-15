@@ -15,6 +15,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Silence no longer stops a recording by default.** By default, five quiet minutes prompt “Meeting over?” An optional timer in Settings › Recording starts only after Call.md also detects the end of a recognized call, and sound returning cancels it. If you used the old 2-minute timer, select it again; other timer choices stay as they were.
 - **Recording ends are based on audio, not the transcript.** Call.md decides a meeting may be over from the audio it records and the call app's microphone use, never from the transcript.
 - **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
+- **The Screen button on Windows tells you where to change the source.** Before a call, its hint says whether you’ll record your display or audio only and points to Settings.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.

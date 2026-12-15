@@ -34,11 +34,11 @@ A few tests of the root suite depend on the computer they run on; compare with a
 
 ## Submitting Changes
 
-1. Fork the repo and create a feature branch
+1. Fork the repo and branch from the active `release/X.Y.Z` branch for a product change, or from `main` for release tooling and maintenance
 2. Make your changes with clear commit messages
 3. Run both test suites, and update the docs that describe what you changed in the same PR
 4. Check that a change made on one system also works on the others: Call.md runs on macOS, Windows and Linux
-5. Open a Pull Request against `main`
+5. Open a PR against the same base. Request one type label from the [release guide](RELEASING.md) and add a product-language line under `## Unreleased` for a user-visible change. If no release branch exists, agree on the scope with a maintainer first.
 
 Never commit credentials, recordings or build output (`dist/`). Read [AGENTS.md](AGENTS.md) for the rules that hold in this repository, and the [Code of Conduct](CODE_OF_CONDUCT.md).
 

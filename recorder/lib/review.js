@@ -207,8 +207,8 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
 const ATTENDEES_LINE = (line) => /^attendees\s*:/i.test(line.replace(/[*_]/g, '').trim());
 function summaryText(text) {
   if (!text) return null;
-  let body = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  if (SUMMARY.hasSummaryPlaceholder(body)) return null; // checked once normalised: a placeholder saved with CRLF is one too
+  let body = SUMMARY.normalizeSummaryText(text);
+  if (SUMMARY.hasSummaryPlaceholder(body)) return null; // a placeholder saved with CRLF or a byte-order mark is one too
   const at = body.search(/^## /m);
   if (at >= 0) {
     body = body.slice(at);

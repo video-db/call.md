@@ -365,3 +365,28 @@ test('Codex chosen: the person\'s Codex writes the summary; whenever it can\'t, 
   await none.rec.summarizeMeeting(none.id);
   assert.deepEqual([none.state().engine, none.state().fallback_reason], ['videodb', 'not found']);
 });
+
+test('a placeholder summary.md saved with Windows line ends or a byte-order mark: the automatic summary still writes it, with LF line ends', async t => {
+  for (const [label, save] of [['Windows line ends', (s) => s.replace(/\n/g, '\r\n')], ['a byte-order mark and Windows line ends', (s) => '﻿' + s.replace(/\n/g, '\r\n')], ['old Mac line ends', (s) => s.replace(/\n/g, '\r')]]) {
+    const ctx = fixture(t);
+    const file = path.join(ctx.dir, 'summary.md');
+    const placeholder = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, save(placeholder));
+    assert.equal(S.hasSummaryPlaceholder(fs.readFileSync(file, 'utf8')), true, `${label}: still the placeholder`);
+    await ctx.rec.summarizeMeeting(ctx.id);
+    assert.equal(ctx.state().status, 'ready', `${label}: not skipped as a summary written by hand`);
+    assert.equal(ctx.calls(), 1, label);
+    const written = fs.readFileSync(file, 'utf8');
+    assert.match(written, /Ship Friday/, `${label}: the summary is in place`);
+    assert.match(written, /^# Release\n/, `${label}: the header kept`);
+    assert.doesNotMatch(written, /\r|﻿/, `${label}: written back with LF line ends, as Call.md writes`);
+    assert.equal(ctx.state().markdown_hash, S.summaryBodyHash(written), `${label}: the saved hash matches the file`);
+  }
+  // The pure parts: the check, the merge and the hash read every line-end style alike.
+  const placeholder = md.renderSummaryMarkdown({ title: 'Release', startedAt: Date.parse('2026-12-10T09:00:00Z'), durationSec: 60 });
+  const crlf = placeholder.replace(/\n/g, '\r\n');
+  assert.equal(S.summaryBodyHash(crlf), S.summaryBodyHash(placeholder));
+  const generated = md.renderSummaryMarkdown({ title: 'Release', startedAt: Date.parse('2026-12-10T09:00:00Z'), durationSec: 60 }, { overview: 'Ship Friday.' });
+  assert.equal(S.mergeSummaryMarkdown(crlf, generated), S.mergeSummaryMarkdown(placeholder, generated), 'merged the same, LF');
+  assert.equal(S.mergeSummaryMarkdown('My own notes\r\n', generated), null, 'a summary written by hand is never replaced');
+});

@@ -8,7 +8,7 @@
 //      runtime/ and callmd.json.
 //   3. electron-builder packs Electron for Windows (checked against Electron's SHASUMS256.txt) with
 //      the Call.md icon and version, puts the app folder in resources/app, and makes a one-click
-//      installer into %LOCALAPPDATA%\Programs\Call.md that needs no administrator.
+//      installer into %LOCALAPPDATA%\Programs\call-md that needs no administrator.
 //
 // The installer is not code-signed (no Windows certificate yet), so SmartScreen warns the first time.
 //
@@ -134,6 +134,12 @@ export function installerConfig({ version, electron, electronDist, icon, appSour
     win: { target: [{ target: 'nsis', arch: [ARCH] }], icon, executableName: MAC_APP_NAME, artifactName: installerName(version) },
     nsis: {
       oneClick: true,
+      installerIcon: icon,
+      installerHeaderIcon: icon,
+      uninstallerIcon: icon,
+      uninstallDisplayName: MAC_APP_NAME,
+      uninstallUrlHelp: 'https://github.com/video-db/call.md/blob/main/docs/guide.md',
+      uninstallUrlInfoAbout: 'https://github.com/video-db/call.md#readme',
       perMachine: false,
       allowElevation: false,
       runAfterFinish: true,
@@ -179,9 +185,12 @@ async function main(args) {
     fs.mkdirSync(path.join(project, 'placeholder'), { recursive: true });
     fs.writeFileSync(path.join(project, 'placeholder', 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB', main: 'boot.js' }, null, 2)}\n`);
     fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB' }, null, 2)}\n`);
-    // The Call.md icon (the Mac app's), at 256 px: electron-builder makes the .ico from it.
-    const icon = path.join(project, 'icon.png');
-    run('sips', ['-s', 'format', 'png', '-Z', '256', APP_ICON, '--out', icon]);
+    const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
+    if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
+    // NSIS needs an actual multi-resolution ICO for the progress window. Reuse the pinned builder's converter.
+    const { runIconsTool } = require(path.join(BUILDER_TOOLS, 'node_modules/app-builder-lib/out/toolsets/icons.js'));
+    await runIconsTool({ inputFile: APP_ICON, outputFormat: 'ico', outDir: project });
+    const icon = path.join(project, 'icon.ico');
     // afterPack: resources/app becomes the app folder built in step 2.
     fs.writeFileSync(
       path.join(project, 'after-pack.cjs'),
@@ -189,8 +198,6 @@ async function main(args) {
     );
     const configFile = path.join(project, 'builder.json');
     fs.writeFileSync(configFile, `${JSON.stringify(installerConfig({ version: PLUGIN_VERSION, electron, electronDist, icon, appSource: configFile }), null, 2)}\n`);
-    const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
-    if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
     run(process.execPath, [builder, '--win', 'nsis', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
     const built = path.join(project, 'out', installerName(PLUGIN_VERSION));
     if (!fs.existsSync(built)) throw new Error(`electron-builder made no ${installerName(PLUGIN_VERSION)}`);

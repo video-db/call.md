@@ -103,10 +103,23 @@ test('Windows: the installer and its update zip carry the artifacts publisher\'s
   const { installerName, installerConfig, WINDOWS_APP_ID } = await import('../scripts/build-windows.mjs');
   const { publishWindows } = await import('../scripts/publish-update.mjs');
   assert.equal(installerName('2.0.2'), 'call.md-2.0.2-win-x64.exe');
-  const c = installerConfig({ version: '2.0.2', electron: '42.11.18', electronDist: '/x', icon: '/i.png', appSource: '/w/builder.json' });
+  const c = installerConfig({ version: '2.0.2', electron: '42.11.18', electronDist: '/x', icon: '/i.ico', appSource: '/w/builder.json' });
   // The Start Menu shortcut's ID is the one main.js sets, so Windows shows Call.md's notifications; no administrator needed.
   assert.equal(c.appId, WINDOWS_APP_ID);
   assert.equal(c.nsis.perMachine, false);
+  assert.equal(c.appId, 'io.videodb.callmd');
+  assert.equal(c.productName, 'Call.md');
+  assert.equal(c.win.executableName, 'Call.md');
+  assert.equal(c.nsis.allowElevation, false);
+  assert.equal(c.nsis.createDesktopShortcut, false);
+  assert.equal(c.nsis.createStartMenuShortcut, true);
+  assert.equal(c.nsis.shortcutName, 'Call.md');
+  assert.equal(c.nsis.runAfterFinish, true);
+  assert.equal(c.nsis.deleteAppDataOnUninstall, false);
+  assert.equal(c.nsis.uninstallDisplayName, 'Call.md');
+  for (const icon of [c.win.icon, c.nsis.installerIcon, c.nsis.installerHeaderIcon, c.nsis.uninstallerIcon]) assert.equal(icon, '/i.ico');
+  assert.equal(c.nsis.uninstallUrlInfoAbout, 'https://github.com/video-db/call.md#readme');
+  assert.equal(c.nsis.uninstallUrlHelp, 'https://github.com/video-db/call.md/blob/main/docs/guide.md');
   assert.equal(c.nsis.oneClick, true);
   assert.equal(c.asar, false);
   // Uninstalling removes the Call.md skill from Claude Code and Codex: only a regular file that says Call.md wrote it,

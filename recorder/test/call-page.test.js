@@ -101,3 +101,12 @@ test('reader speech bars use only the portion of each interval inside the record
   assert.deepEqual(Rail.speechBars([], 60, 2), [0, 0]);
   assert.deepEqual(Rail.speechBars(lines, 0, 2), [0, 0]);
 });
+
+test('the reader finds the latest transcript line at a seek position, including ties', () => {
+  const index = [{ start: 1 }, { start: 5 }, { start: 5 }, { start: 9 }];
+  assert.equal(Transcript.lineAt([], 0), null);
+  assert.equal(Transcript.lineAt(index, 0), null);
+  assert.equal(Transcript.lineAt(index, 5), index[2]);
+  assert.equal(Transcript.lineAt(index, 8), index[2]);
+  assert.equal(Transcript.lineAt(index, 10), index[3]);
+});

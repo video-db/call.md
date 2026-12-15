@@ -6,21 +6,41 @@
   const { list, text, sec, clock } = F;
 
   const speaker = (line) => line.src === 'me' ? 'You' : text(line.name) || 'Them';
-  /**
-   * The lines that match a search (in the speaker's name or the words), grouped into turns: one speaker's lines in a
-   * row share a name. [{ src, name, start, lines: [{ start, text }] }].
-   */
-  function transcriptTurns(segments, query = '') {
-    const q = text(query).trim().toLocaleLowerCase(), turns = [];
-    for (const line of list(segments)) {
-      if (!line || sec(line.start) === null || !text(line.text)) continue;
+  const BATCH = 80;
+  function indexLines(segments) {
+    return list(segments).filter(line => line && sec(line.start) !== null && text(line.text)).map(line => {
       const name = speaker(line);
-      if (q && !`${name} ${line.text}`.toLocaleLowerCase().includes(q)) continue;
-      const last = turns[turns.length - 1], src = line.src === 'me' ? 'me' : 'them';
-      if (last && last.src === src && last.name === name) last.lines.push({ start: line.start, text: line.text });
-      else turns.push({ src, name, start: line.start, lines: [{ start: line.start, text: line.text }] });
+      return { start: line.start, text: line.text, src: line.src === 'me' ? 'me' : 'them', name,
+        search: (name + ' ' + line.text).toLocaleLowerCase() };
+    }).sort((a, b) => a.start - b.start);
+  }
+  function lineAt(index, at) {
+    let lo = 0, hi = index.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (index[mid].start <= at + 0.01) lo = mid + 1;
+      else hi = mid;
+    }
+    return index[lo - 1] || null;
+  }
+  function matching(index, query) {
+    const q = text(query).trim().toLocaleLowerCase();
+    return q ? index.filter(line => line.search.includes(q)) : index;
+  }
+  const sameTurn = (a, b) => a && a.src === b.src && a.name === b.name;
+  function groupTurns(lines) {
+    const turns = [];
+    for (const line of lines) {
+      const last = turns.at(-1);
+      if (sameTurn(last, line)) last.lines.push(line);
+      else turns.push({ src: line.src, name: line.name, start: line.start, lines: [line] });
     }
     return turns;
+  }
+  function transcriptTurns(segments, query = '') {
+    return groupTurns(matching(indexLines(segments), query)).map(turn => ({
+      ...turn, lines: turn.lines.map(({ start, text }) => ({ start, text })),
+    }));
   }
   function highlighted(ctx, value, query) {
     const { doc, el } = ctx, fragment = doc.createDocumentFragment(), source = text(value), q = query.trim().toLocaleLowerCase();
@@ -31,28 +51,60 @@
     }
     fragment.append(doc.createTextNode(source.slice(from))); return fragment;
   }
-  function fill(ctx) {
-    const { doc, el, S } = ctx, pane = doc.getElementById('transcript-lines'); if (!pane) return; pane.replaceChildren();
-    const query = S.transcriptQuery;
-    for (const turn of transcriptTurns(S.model.segments, query)) {
-      const box = el('div', 'turn');
-      for (const [index, line] of turn.lines.entries()) {
-        const row = ctx.seekTarget('bub', line.start, ', ' + turn.name + ': ' + line.text);
-        row.dataset.at = String(line.start);
-        const name = el('span', 'who'), words = el('span'), at = el('span', 'at');
-        if (!index) name.append(highlighted(ctx, turn.name, query));
-        words.append(highlighted(ctx, line.text, query));
-        if (row.matches('button')) at.append(ctx.icon('play'));
-        at.append(clock(line.start));
-        row.append(name, words, at); box.append(row);
+  function dispose(state) {
+    state.transcriptObserver?.disconnect();
+    state.transcriptObserver = state.transcript = null;
+  }
+  function fill(ctx, limit = BATCH) {
+    const { doc, el, S } = ctx, pane = doc.getElementById('transcript-lines');
+    S.transcriptObserver?.disconnect();
+    pane.replaceChildren();
+    const query = S.transcriptQuery, view = S.transcript;
+    view.rows.clear();
+    const matches = matching(view.index, query);
+    if (!matches.length) { pane.append(el('p', 'quiet', 'No matching lines.')); return; }
+
+    // One batch ahead of the viewport. The button also works without scrolling.
+    const more = ctx.button('Show more lines', 'link', () => append(BATCH, true));
+    const observer = S.transcriptObserver = new IntersectionObserver(entries => {
+      if (more.isConnected && entries.some(entry => entry.isIntersecting)) append(BATCH);
+    }, { root: doc.getElementById('content'), rootMargin: '500px' });
+    function append(count, focus = false) {
+      observer.disconnect();
+      focus ||= doc.activeElement === more;
+      more.remove();
+      const start = view.rows.size;
+      let previous = matches[start - 1], first;
+      for (const turn of groupTurns(matches.slice(start, start + count))) {
+        const box = sameTurn(previous, turn) ? pane.lastElementChild : el('div', 'turn');
+        for (const line of turn.lines) {
+          const row = ctx.seekTarget('bub', line.start, ', ' + turn.name + ': ' + line.text);
+          first ||= row;
+          view.rows.set(line, row);
+          row.dataset.at = String(line.start);
+          const name = el('span', 'who'), words = el('span'), at = el('span', 'at');
+          if (!sameTurn(previous, line)) name.append(highlighted(ctx, turn.name, query));
+          words.append(highlighted(ctx, line.text, query));
+          if (row.matches('button')) at.append(ctx.icon('play'));
+          at.append(clock(line.start));
+          row.append(name, words, at); box.append(row);
+          previous = line;
+        }
+        if (!box.parentNode) pane.append(box);
       }
-      pane.append(box);
+      if (view.rows.size < matches.length) { pane.append(more); observer.observe(more); }
+      if (focus) first?.focus();
     }
-    if (!pane.childElementCount) pane.append(el('p', 'quiet', 'No matching lines.'));
+    append(limit);
   }
   function render(ctx, pane) {
     const { el, S } = ctx;
-    if (!list(S.model.segments).length) { pane.append(el('p', 'quiet', 'No speech was transcribed in this call.')); return; }
+    const limit = Math.max(BATCH, S.transcript?.rows.size || 0);
+    S.transcript = { index: indexLines(S.model.segments), rows: new Map() };
+    // Keep the native search field, selection and expanded state across speaker and segment updates.
+    if (pane.querySelector('#transcript-lines')) { fill(ctx, limit); return; }
+    pane.replaceChildren();
+    if (!S.transcript.index.length) { pane.append(el('p', 'quiet', 'No speech was transcribed in this call.')); return; }
     const head = el('div', 'transcript-head'), search = el('label', 'search transcript-search'), input = el('input');
     const toggle = ctx.button('', 'icon-button', () => {
       search.hidden = !search.hidden;
@@ -71,7 +123,7 @@
     pane.append(head, search, lines); input.addEventListener('input', () => { S.transcriptQuery = input.value; fill(ctx); }); fill(ctx);
   }
 
-  const api = { transcriptTurns, render };
+  const api = { transcriptTurns, render, dispose, lineAt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).transcript = api;
 })(typeof window !== 'undefined' ? window : null);

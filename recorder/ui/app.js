@@ -172,15 +172,12 @@
   function seen(at, source) {
     if (source) lightUp(source.closest('.ctip, li, p, .pin-row, .bub'));
     if (source && source.matches('.bub')) return;
-    let line = null;
-    for (const node of doc.querySelectorAll('#transcript-lines .bub')) if (Number(node.dataset.at) <= at + 0.01) line = node;
+    const line = S.transcript?.rows.get(lineAt(at));
     lightUp(line);
   }
   /** The transcript line a time comes from: who said it and when, for the quote shown over a time. */
   function lineAt(at) {
-    let found = null;
-    for (const line of list(S.model && S.model.segments)) if (sec(line.start) !== null && line.start <= at + 0.01) found = line;
-    return found;
+    return S.transcript ? page.transcript.lineAt(S.transcript.index, at) : null;
   }
   function quoteShow(target, quote, at) {
     const box = $('quote'), line = sec(at) !== null ? lineAt(at) : null; box.replaceChildren();
@@ -212,7 +209,7 @@
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
   function go(view) {
     const was = S.view; S.view = view;
-    if (was === 'call') { S.playerEvents?.abort(); closeRowMenu(); }
+    if (was === 'call') { S.playerEvents?.abort(); page.transcript.dispose(S); closeRowMenu(); }
     if (was !== view) send({ type: 'view', view });
   }
   function header() {
@@ -438,7 +435,7 @@
       const model = await invoke({ type: 'call', id, open: initial });
       if (request !== S.load || S.selected !== id || S.view !== 'call') return;
       if (!model || model.error || model.ok === false) {
-        S.model = null; S.detailStamp = ''; S.playerUrl = null; S.playerEvents?.abort(); callTools();
+        S.model = null; S.detailStamp = ''; S.playerUrl = null; S.playerEvents?.abort(); page.transcript.dispose(S); callTools();
         $('content').replaceChildren(empty('This call couldn’t be opened', model && model.message || 'Go back to Calls and try again.'));
         return;
       }
@@ -515,7 +512,6 @@
     // Preserve search, selection and focus when processing updates only the summary or recording.
     if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl) {
       S.transcriptStamp = stamp;
-      transcript.replaceChildren();
       page.transcript.render(ctx, transcript);
     }
     for (const id of expanded) if ($(id)) $(id).open = true;

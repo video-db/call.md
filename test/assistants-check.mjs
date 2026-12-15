@@ -1191,3 +1191,40 @@ test('the reader offers an external player without dead seeks on attachment and 
     await p.close();
   }
 });
+
+test('the reader batches turns and keeps the search field and selection during speaker updates', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.model = { title: 'Call', segments: Array.from({ length: 5000 }, (_, i) => ({
+      text: 'Line ' + i, start: i, name: 'Speaker A',
+    })) };
+    qa.reply = m => m.type === 'call' && qa.model;
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  const rows = p.locator('#transcript-lines .bub');
+  await rows.first().waitFor();
+  const firstBatch = await rows.count();
+  assert.ok(firstBatch > 0 && firstBatch < 200);
+  await rows.last().scrollIntoViewIfNeeded();
+  await rows.nth(firstBatch).waitFor();
+  assert.equal(await p.locator('.turn').count(), 1);
+  await p.locator('.transcript-head button').click();
+  const input = p.locator('#transcript-search');
+  await input.fill('Line');
+  assert.equal(await rows.count(), firstBatch);
+  await input.fill('Line 4999');
+  assert.equal(await rows.count(), 1);
+  await input.evaluate(el => {
+    qa.field = el;
+    el.setSelectionRange(1, 5, 'backward');
+    qa.model.segments[4999].name = 'Speaker B';
+    qa.model.segments.push({ start: 5000, text: 'Line 4999 continued' });
+    qa.emit({ type: 'refresh' });
+  });
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.first().locator('.who').textContent(), 'Speaker B');
+  assert.deepEqual(await input.evaluate(el => [
+    el === qa.field, el === document.activeElement, el.value, el.selectionStart, el.selectionEnd, el.selectionDirection,
+  ]), [true, true, 'Line 4999', 1, 5, 'backward']);
+  assert.equal(await p.locator('.transcript-head button').getAttribute('aria-expanded'), 'true');
+});

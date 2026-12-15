@@ -27,7 +27,10 @@
  * the setup read, and only a successful read updates the saved consent and selected account.
  * needsSetup marks a changed account whose scheduled sync is paused until setup succeeds.
  * Chat and meetings also have missing: the engines not installed, each with its official install command (INSTALL).
- * Meetings also has run, the last meetings run { engine, updatedAt, result: 'ok' | 'no-calendar' | 'failed', count, reason, calendar_account, nextAt, preview?, lastSuccess? } or null.
+ * Meetings also has run, the last meetings run { engine, updatedAt, result: 'ok' | 'no-calendar' | 'failed', state:
+ * 'running' | 'ok' | 'no-calendar' | 'failed' | 'paused', count, reason, resetTime?, calendar_account, nextAt, pausedUntil,
+ * trigger, preview?, lastSuccess: { at, count, calendar_account } | null } or null, and upcoming: the meetings ahead,
+ * { id, title, start, end, link, attendees } (main's upcomingMeetings, app window only).
  * reason with no-calendar: 'no-connector' or 'unreadable' (or null when not known). calendar_account: whose calendar was read.
  * selected: the engine chosen for the feature when it is offered, else the first ready one, else null. Nothing here
  * runs anything or reads a file: main.js gathers the inputs (lib/local-agents.js cards, the connector checks, the
@@ -130,11 +133,22 @@ function build({ settings = {}, agents = {}, calendar = {}, last = {}, meetingsA
  * nextAt: when the next one is due while meetings are on (every EVERY_MS after the last; FIRST_MS after turning on).
  * events and now are supplied only for the Settings preview, from the selected engine's saved calendar.
  */
-function lastRun(status, { on = false, since = 0, everyMs, firstMs, events, selected, now, listed = null } = {}) {
+function lastRun(status, { on = false, since = 0, everyMs, firstMs, events, selected, now, listed = null, running = false, sync = null, trigger = null, plannedAt } = {}) {
   const st = status && status.via !== 'skill' ? status : null;
   const at = st && Date.parse(st.at);
   const nextAt = !on ? null : Number.isFinite(at) ? new Date(at + everyMs).toISOString() : since ? new Date(since + firstMs).toISOString() : null;
-  if (!st || !Number.isFinite(at)) return on && nextAt ? { engine: null, updatedAt: null, result: null, count: null, reason: null, nextAt } : null;
+  // The sync (lib/meetings-sync.js): a run under way, a pause after a limit, and the next planned check.
+  const paused = sync && sync.pausedUntil > (now ?? Date.now()) ? new Date(sync.pausedUntil).toISOString() : null;
+  const syncFields = {
+    ...(plannedAt !== undefined ? { nextAt: plannedAt } : {}),
+    pausedUntil: paused,
+    ...(paused && sync.resetTime ? { resetTime: sync.resetTime } : {}),
+    trigger: running ? trigger : null,
+  };
+  if (!st || !Number.isFinite(at)) {
+    if (running) return { engine: null, updatedAt: null, result: null, state: 'running', count: null, reason: null, lastSuccess: null, nextAt, ...syncFields };
+    return on && nextAt ? { engine: null, updatedAt: null, result: null, state: null, count: null, reason: null, lastSuccess: null, nextAt, ...syncFields } : null;
+  }
   const result = st.ok === false ? 'failed' : st.calendar === false ? 'no-calendar' : 'ok';
   const engine = engineId(st.via);
   const ahead = result === 'ok' && engine && engine === selected && Array.isArray(events)
@@ -150,7 +164,12 @@ function lastRun(status, { on = false, since = 0, everyMs, firstMs, events, sele
     calendar_account: result === 'ok' && typeof st.calendarAccount === 'string' ? st.calendarAccount : null,
     nextAt,
     ...(ahead ? { preview: ahead.slice(0, 3).map(previewMeeting) } : {}),
-    ...(st.lastSuccess ? { lastSuccess: st.lastSuccess } : {}),
+    // The last good read (Updated {time} is its age), whatever happened since: this one, or the one kept with it.
+    lastSuccess: result === 'ok' ? { at: new Date(at).toISOString(), count: Number.isFinite(st.count) ? st.count : null, calendar_account: typeof st.calendarAccount === 'string' ? st.calendarAccount : null, updatedAt: new Date(at).toISOString() }
+      : st.lastSuccess ? { at: st.lastSuccess.at || st.lastSuccess.updatedAt || null, count: st.lastSuccess.count ?? null, calendar_account: st.lastSuccess.calendar_account || null, updatedAt: st.lastSuccess.at || st.lastSuccess.updatedAt || null } : null,
+    state: running ? 'running' : paused ? 'paused' : result,
+    ...(result === 'failed' && st.resetTime && !paused ? { resetTime: st.resetTime } : {}),
+    ...syncFields,
   };
 }
 

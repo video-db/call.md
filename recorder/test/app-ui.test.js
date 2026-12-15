@@ -125,3 +125,11 @@ test('the processing steps are named from real state, the running ones say which
   assert.equal(Summary.stepItems({ ...ready, recording: { status: 'pending' }, video: false }).at(-1).label, 'Processing the audio…', 'no percentage without one reported');
   assert.equal(Summary.stepItems({ hasSpeech: false }).at(0).label, 'No speech was transcribed');
 });
+
+test('the reader only embeds a single slug or secure HLS stream on the approved origin', () => {
+  const embed = 'https://player.videodb.io/embed?v=';
+  const safe = value => UI.safeEmbed({ embed: embed + value, embedHosts: ['player.videodb.io'] });
+  const value = encodeURIComponent('https://media.example/track.m3u8?part=2&token=example');
+  assert.equal(safe(value), embed + value);
+  for (const bad of ['abcd&v=efgh', 'abcd#data', 'http://media.example/a.m3u8', 'https://user@media.example/a.m3u8', 'https://media.example/path', 'javascript:alert(1)']) assert.equal(safe(bad), null);
+});

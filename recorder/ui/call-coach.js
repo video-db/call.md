@@ -33,7 +33,7 @@
   }
 
   function render(ctx, pane) {
-    const { el, button, S } = ctx, m = S.model, c = m.coach;
+    const { el, S } = ctx, m = S.model, c = m.coach;
     if (m.pending?.coach) { pane.append(el('p', 'quiet', 'Coach processing')); return; }
     if (c?.headline) pane.append(el('p', '', c.headline));
     if (c?.summary) pane.append(el('p', '', c.summary));
@@ -42,12 +42,11 @@
     if (m.coachStatus === 'failed' || m.coachTimedOut) pane.append(el('p', 'quiet', 'Speech patterns only'));
     if (!c && !numbers.length) pane.append(el('p', 'quiet', 'No coaching notes'));
     for (const card of coachCards(c)) {
-      const row = card.at === null ? el('p', 'ctip') : button('', 'ctip', () => ctx.seek(card.at, row));
       const words = el('span', '', card.text);
       if (card.more) words.append(' ', el('span', 'try', card.more));
+      const row = card.at === null ? el('p', 'ctip') : ctx.seekTarget('ctip', card.at, '. ' + words.textContent);
       row.append(words);
       if (card.at !== null) {
-        row.setAttribute('aria-label', `${card.label}. Play from ${clock(card.at)}. ${words.textContent}`);
         row.append(el('span', 'at', clock(card.at)));
       }
       pane.append(row);

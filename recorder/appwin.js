@@ -180,23 +180,26 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         // this fixed media operation; no meeting text or renderer script is evaluated in that frame.
         if (msg.type === 'watch-playback') {
           // Listen on the document because the player can replace its media element after load.
-          await frame.executeJavaScript(`(() => {
+          const attached = await frame.executeJavaScript(`(() => {
+            const media = document.querySelector('video, audio');
+            if (!media || media.error) return false;
             const report = ({ target }) => {
               if (target instanceof HTMLMediaElement) parent.postMessage({
-                type: 'playback', paused: target.paused, position: target.currentTime
+                type: 'playback', paused: target.paused, position: target.currentTime, error: Boolean(target.error)
               }, '*');
             };
-            for (const event of ['play', 'pause', 'ended', 'timeupdate']) document.addEventListener(event, report, true);
-            report({ target: document.querySelector('video, audio') });
+            for (const event of ['play', 'pause', 'ended', 'timeupdate', 'error']) document.addEventListener(event, report, true);
+            report({ target: media });
+            return true;
           })()`);
-          return { ok: true };
+          return { ok: Boolean(attached) };
         }
         const command = msg.type === 'seek' ? `v.currentTime = ${at};` : 'if (!v.paused) { v.pause(); return true; }';
         const ok = await frame.executeJavaScript(`(() => {
           const v = document.querySelector('video, audio');
-          if (!v || v.readyState < 1) return false;
+          if (!v || v.error) return false;
           ${command}
-          return v.play().then(() => true, () => false);
+          return v.play().then(() => true, error => error.name === 'AbortError');
         })()`, true);
         return { ok: Boolean(ok), ...(!ok ? { message: 'Recording unavailable' } : {}) };
       }

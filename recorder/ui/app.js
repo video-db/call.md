@@ -52,7 +52,12 @@
     try {
       const u = new URL(model.embed);
       if (u.protocol !== 'https:' || u.username || u.password || u.pathname !== '/embed' || u.host !== 'player.videodb.io' || !list(model.embedHosts).includes(u.host)) return null;
-      if (!/^[A-Za-z0-9_-]{4,64}$/.test(u.searchParams.get('v') || '')) return null;
+      if (u.hash || u.searchParams.size !== 1) return null;
+      const value = u.searchParams.get('v');
+      if (!/^[A-Za-z0-9_-]{4,64}$/.test(value || '')) {
+        const stream = new URL(value);
+        if (stream.protocol !== 'https:' || stream.username || stream.password || !/\.m3u8$/i.test(stream.pathname)) return null;
+      }
       return u.href;
     } catch { return null; }
   }
@@ -141,14 +146,23 @@
       await refreshState();
     } catch { notice('That action couldn’t be completed. Please try again.'); }
   }
-  async function seek(at, source = null) {
+  function seek(at, source = null) {
     if (!S.model || sec(at) === null) return;
-    if (!safeEmbed(S.model)) { notice('The recording isn’t ready to play yet.'); return; }
+    if (!S.transport) return;
     seen(at, source);
-    try {
-      const reply = await invoke({ type: 'seek', id: S.selected, at });
-      if (reply && reply.ok === false) notice(reply.message || 'The player isn’t ready yet. Press play and try again.');
-    } catch { notice('The player isn’t ready yet. Press play and try again.'); }
+    return S.transport('seek', at);
+  }
+  function seekTarget(cls, at, label = '') {
+    const playable = S.playerUrl && at < S.model.durationSec;
+    const row = playable ? button('', cls, () => seek(at, row)) : el('span', cls);
+    if (!playable) { row.tabIndex = 0; row.setAttribute('role', 'group'); }
+    row.setAttribute('aria-label', (playable ? 'Play from ' : '') + clock(at) + label);
+    return row;
+  }
+  function playerFailed() {
+    S.failedUrl = S.playerUrl;
+    S.detailStamp = '';
+    renderCall();
   }
   function lightUp(node) {
     if (!node) return;
@@ -185,8 +199,8 @@
   function quoteHide(target) { $('quote').hidden = true; if (target) target.removeAttribute('aria-describedby'); }
   function chip(at, quote) {
     if (sec(at) === null) return null;
-    const b = button(clock(at), 'time-chip', () => seek(at, b));
-    b.setAttribute('aria-label', `Play from ${clock(at)}`);
+    const b = seekTarget('time-chip', at);
+    b.textContent = clock(at);
     if (quote) {
       b.addEventListener('pointerenter', () => quoteShow(b, quote, at));
       b.addEventListener('pointerleave', () => quoteHide(b));
@@ -387,7 +401,7 @@
     const status = el('span', 'sr'); status.id = 'summary-status'; status.setAttribute('role', 'status');
     body.prepend(status); $('content').replaceChildren(ask, body);
     $('content').scrollTop = 0;
-    S.playerUrl = null; S.detailStamp = ''; S.transcriptStamp = null;
+    S.playerUrl = S.failedUrl = null; S.detailStamp = ''; S.transcriptStamp = null;
   }
   function disclosure(id, label, symbol) {
     const box = el('details', 'disclosure'), head = el('summary');
@@ -483,8 +497,9 @@
       const d = new Date(date);
       metadata.append(el('span', '', d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })));
     }
-    if (!safeEmbed(m)) metadata.append(el('span', '', duration(m.durationSec)));
+    if (!safeEmbed(m) || S.failedUrl === m.embed) metadata.append(el('span', '', duration(m.durationSec)));
     head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
+    const previousPlayer = S.playerUrl;
     page.rail.render(ctx, metadata);
     const summary = $('call-summary'), waiting = summary.querySelector('.processing');
     summary.replaceChildren();
@@ -498,7 +513,7 @@
     $('call-coach').replaceChildren(coach);
     page.coach.render(ctx, coach);
     // Preserve search, selection and focus when processing updates only the summary or recording.
-    if (stamp !== S.transcriptStamp) {
+    if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl) {
       S.transcriptStamp = stamp;
       transcript.replaceChildren();
       page.transcript.render(ctx, transcript);
@@ -508,7 +523,7 @@
     content.scrollTop = scroll + (reading ? transcript.getBoundingClientRect().top - top : 0);
     restoreFocus();
   }
-  const ctx = { doc, S, RM, el, button, icon, chip, seek, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, chip, seek, seekTarget, playerFailed, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {

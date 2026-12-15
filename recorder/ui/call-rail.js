@@ -105,20 +105,46 @@
   }
 
   function mountPlayer(ctx, slot, url) {
-    const { el, button, S, icon, invoke, notice } = ctx, id = S.selected;
+    const { el, button, S, icon, invoke } = ctx, id = S.selected, { signal } = S.playerEvents;
     const frame = el('iframe', 'player'); frame.title = 'Call recording'; frame.id = 'recording-player';
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
     frame.setAttribute('allow', 'autoplay; fullscreen'); frame.referrerPolicy = 'no-referrer'; frame.allowFullscreen = true;
-    frame.addEventListener('load', () => invoke({ type: 'watch-playback', id }).catch(() => {}));
+    const loading = el('div', 'processing');
+    loading.setAttribute('role', 'status');
+    loading.append(el('span', 'spinner'), 'Loading recording');
+    slot.append(loading);
+    let retry, deadline;
+    function fallback() {
+      if (!signal.aborted) ctx.playerFailed();
+    }
+    function clearWatch() { clearTimeout(retry); clearTimeout(deadline); }
+    signal.addEventListener('abort', clearWatch, { once: true });
+    // The frame can finish loading before its player has mounted the media element.
+    async function attach() {
+      const reply = await invoke({ type: 'watch-playback', id }).catch(() => null);
+      if (signal.aborted) return;
+      if (!reply?.ok) { retry = setTimeout(attach, 350); return; }
+      clearWatch();
+      loading.remove();
+      controls.hidden = false;
+      if (S.model.video) slot.querySelector('.screen').hidden = false;
+    }
+    deadline = setTimeout(fallback, 8000);
+    frame.addEventListener('load', attach, { once: true });
     frame.src = url;
     const controls = el('div', 'listen'), track = el('div', 'track'), bars = el('div', 'bars'), marks = el('div');
     marks.id = 'pin-track';
-    const play = button('', 'play-toggle', async () => {
+    controls.hidden = true;
+    S.transport = async (type, at) => {
+      if (loading.isConnected) { ctx.notice('Loading recording'); return; }
+      const timeout = setTimeout(fallback, 10000);
       try {
-        const result = await invoke({ type: 'toggle-playback', id });
-        if (!result?.ok) notice('Recording unavailable');
-      } catch { notice('Recording unavailable'); }
-    });
+        const result = await invoke({ type, id, at });
+        if (!result?.ok) fallback();
+      } catch { fallback(); }
+      finally { clearTimeout(timeout); }
+    };
+    const play = button('', 'play-toggle', () => S.transport('toggle-playback'));
     function playing(on) {
       play.classList.toggle('playing', on);
       play.setAttribute('aria-label', on ? 'Pause recording' : 'Play recording');
@@ -133,12 +159,15 @@
     track.append(bars, range, marks);
     controls.append(play, track, el('span', 'length'));
     slot.append(controls);
-    if (S.model.video) videoFrame(ctx, slot, frame, controls);
-    else { frame.inert = true; frame.classList.add('audio-only'); slot.prepend(frame); }
+    if (S.model.video) {
+      videoFrame(ctx, slot, frame, controls);
+      slot.querySelector('.screen').hidden = true;
+    } else { frame.inert = true; frame.classList.add('audio-only'); slot.prepend(frame); }
     // A message may only update this frame's transport display. It never issues an app action.
     const origin = new URL(url).origin;
     root.addEventListener('message', e => {
       if (e.source !== frame.contentWindow || e.origin !== origin || e.data?.type !== 'playback') return;
+      if (e.data.error === true) { fallback(); return; }
       const { paused, position } = e.data;
       if (typeof paused !== 'boolean' || sec(position) === null) return;
       if (play.classList.contains('playing') === paused) playing(!paused);
@@ -151,9 +180,10 @@
   }
 
   function renderPlayer(ctx) {
-    const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = ctx.safeEmbed(m), recording = m.recording || {};
+    const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = m.embed === S.failedUrl ? null : ctx.safeEmbed(m), recording = m.recording || {};
     if (url && url === S.playerUrl && slot.querySelector('iframe') && Boolean(slot.querySelector('.screen')) === Boolean(m.video)) return;
     S.playerEvents?.abort();
+    S.transport = null;
     S.playerUrl = url; slot.replaceChildren(); slot.classList.remove('expanded');
     if (url) {
       S.playerEvents = new AbortController();
@@ -200,11 +230,11 @@
   }
   /** Pinned moments, each a row that plays it: the pin, the time and the words. */
   function renderPins(ctx, box) {
-    const { el, button, S } = ctx, pins = pinList(S.model.pins);
+    const { el, S } = ctx, pins = pinList(S.model.pins);
     if (!pins.length) return;
     const section = ctx.disclosure('pinned', 'Pinned moments', 'pin'); box.append(section);
     for (const pin of pins) {
-      const row = button('', 'pin-row', () => ctx.seek(pin.at, row)); row.setAttribute('aria-label', `Play from ${clock(pin.at)}: ${pin.text}`);
+      const row = ctx.seekTarget('pin-row', pin.at, ': ' + pin.text);
       row.append(el('span', 'said', pin.text), el('span', 'at', clock(pin.at)));
       section.append(row);
     }

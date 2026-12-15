@@ -1129,3 +1129,65 @@ test('the reader explains a missing summary and only requests another on an expl
     assert.deepEqual(await retries(), [{ type: 'retry-summary', id: 'example' }]);
   }
 });
+
+async function openRecording(t, video) {
+  const p = await page(t, 'app', { account });
+  await p.route('https://player.videodb.io/**', route => route.fulfill({ contentType: 'text/html', body: '<video></video>' }));
+  await p.evaluate(video => {
+    qa.model = {
+      title: 'Example', durationSec: 60, video, embedHosts: ['player.videodb.io'],
+      embed: 'https://player.videodb.io/embed?v=abcd', recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=abcd' },
+      segments: [{ start: 4, text: 'Example' }], pins: [{ at: 4, text: 'Moment' }],
+      summaryData: { status: 'ready', summary: { overview: [{ text: 'Outcome', at: 4 }] } },
+    };
+    qa.reply = m => {
+      if (m.type === 'call') return qa.model;
+      if (m.type === 'watch-playback') return { ok: Boolean(qa.attached) };
+      if (m.type === 'toggle-playback') return { ok: false };
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  }, video);
+  await p.waitForFunction(() => qa.sent.some(m => m.type === 'watch-playback'));
+  await p.getByText('Loading recording').waitFor();
+  return p;
+}
+
+test('the reader waits for media, expands the same frame, follows playback and scrubs', async t => {
+  const p = await openRecording(t, true);
+  await p.evaluate(() => { qa.attached = true; });
+  await p.locator('.thumbnail').click();
+  await p.locator('.expand[aria-expanded=true]').waitFor();
+  await p.locator('#player-slot').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const frame = p.frame({ url: /player\.videodb\.io/ });
+  assert.equal(await p.locator('.expand').getAttribute('aria-expanded'), 'true');
+  await p.locator('.expand').click();
+  await p.locator('.expand[aria-expanded=false]').waitFor();
+  assert.equal(await p.locator('.expand').getAttribute('aria-expanded'), 'false');
+  assert.equal(frame, p.frame({ url: /player\.videodb\.io/ }));
+  await frame.evaluate(() => parent.postMessage({ type: 'playback', paused: false, position: 12 }, '*'));
+  await p.getByRole('button', { name: 'Pause recording' }).waitFor();
+  const slider = p.getByRole('slider');
+  assert.equal(await slider.inputValue(), '12');
+  await slider.press('ArrowRight');
+  assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 12.1);
+});
+
+test('the reader offers an external player without dead seeks on attachment and playback errors', async t => {
+  for (const attached of [false, true]) {
+    const p = await openRecording(t, false);
+    if (attached) {
+      await p.evaluate(() => { qa.attached = true; });
+      await p.getByRole('button', { name: 'Play recording' }).click();
+    } else {
+      await p.clock.install();
+      await p.evaluate(() => qa.emit({ type: 'open', id: 'example' }));
+      await p.waitForFunction(() => qa.sent.filter(m => m.type === 'watch-playback').length >= 2);
+      await p.clock.fastForward(8500);
+    }
+    await p.getByRole('button', { name: 'Open recording' }).click();
+    assert.ok(await p.evaluate(() => qa.sent.some(m => m.type === 'open-player')));
+    assert.equal(await p.locator('iframe, .listen, button.bub, button.pin-row, button.time-chip').count(), 0);
+    assert.equal(await p.locator('.bub, .pin-row, .time-chip').count(), 3);
+    await p.close();
+  }
+});

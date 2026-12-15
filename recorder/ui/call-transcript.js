@@ -32,18 +32,18 @@
     fragment.append(doc.createTextNode(source.slice(from))); return fragment;
   }
   function fill(ctx) {
-    const { doc, el, button, S } = ctx, pane = doc.getElementById('transcript-lines'); if (!pane) return; pane.replaceChildren();
+    const { doc, el, S } = ctx, pane = doc.getElementById('transcript-lines'); if (!pane) return; pane.replaceChildren();
     const query = S.transcriptQuery;
     for (const turn of transcriptTurns(S.model.segments, query)) {
       const box = el('div', 'turn');
       for (const [index, line] of turn.lines.entries()) {
-        const row = button('', 'bub', () => ctx.seek(line.start, row));
+        const row = ctx.seekTarget('bub', line.start, ', ' + turn.name + ': ' + line.text);
         row.dataset.at = String(line.start);
         const name = el('span', 'who'), words = el('span'), at = el('span', 'at');
         if (!index) name.append(highlighted(ctx, turn.name, query));
         words.append(highlighted(ctx, line.text, query));
-        at.append(ctx.icon('play'), clock(line.start));
-        row.setAttribute('aria-label', `Play from ${clock(line.start)}, ${turn.name}: ${line.text}`);
+        if (row.matches('button')) at.append(ctx.icon('play'));
+        at.append(clock(line.start));
         row.append(name, words, at); box.append(row);
       }
       pane.append(box);

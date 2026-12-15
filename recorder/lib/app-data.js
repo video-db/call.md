@@ -107,6 +107,15 @@ function setTick(dataDir, id, item, done) {
   return { ok: true };
 }
 
+// Keep the desktop frame on the CSP-approved player even for older console links.
+// The browser review continues to use its own embed policy.
+function streamUrl(value) {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' && !u.username && !u.password && /\.m3u8$/i.test(u.pathname) ? u.href : null;
+  } catch { return null; }
+}
+
 function callDetail(dataDir, id, options = {}) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
@@ -116,7 +125,20 @@ function callDetail(dataDir, id, options = {}) {
   }).join('|') + JSON.stringify(options);
   const cached = detailCache.get(found.dir);
   if (cached && cached.stamp === stamp && now < cached.until) return cached.model;
-  const model = R.buildReview(R.loadMeeting(found.dir), options);
+  const raw = R.loadMeeting(found.dir), exp = raw.info.export;
+  let stream = null;
+  if (exp?.status === 'ready') {
+    const link = R.playerLink(exp.player_url, options.servers);
+    const u = link && new URL(link);
+    if (u?.host === 'console.videodb.io' && u.pathname === '/player') stream = streamUrl(u.searchParams.get('url'));
+    if (u?.host === 'player.videodb.io' && u.pathname === '/watch') stream = streamUrl(u.searchParams.get('v'));
+    if (!link || u.host === 'player.videodb.io' || u.host === 'console.videodb.io') {
+      if (!stream && !R.embedUrl(link, options.servers)) stream = streamUrl(exp.stream_url);
+      if (!link) exp.player_url = stream ? require('./videodb').playerUrlFor(stream) : null;
+    }
+  }
+  const model = R.buildReview(raw, options);
+  if (stream) model.embed = 'https://player.videodb.io/embed?v=' + encodeURIComponent(stream);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
   model.summaryData = store.readJson(path.join(found.dir, 'summary.json'), null);

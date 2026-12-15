@@ -37,6 +37,7 @@
   /* The ✕, as macOS shows it: on hover, at the top left corner. */
   .x { position: absolute; left: -7px; top: -7px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--x); color: var(--x-ink); box-shadow: 0 0 0 0.5px var(--edge), 0 1px 3px rgba(0, 0, 0, 0.15); display: grid; place-items: center; opacity: 0; transition: opacity 0.12s ease; cursor: pointer; }
   .x svg { width: 8px; height: 8px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+  .win :is(.card, .x) { box-shadow: inset 0 0 0 1px var(--edge); }
   .card:hover .x { opacity: 1; }
   @media (prefers-reduced-motion: reduce) { .card, .card.out { animation: none; } .x { transition: none; } }
 </style>

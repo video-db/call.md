@@ -90,6 +90,7 @@ function render() {
       el.classList.add('out');
       setTimeout(() => {
         el.remove();
+        shape();
         size(); // The fading card occupied space until now.
       }, 200);
     }
@@ -108,6 +109,27 @@ function render() {
   }
   for (const id of [...left.keys()]) if (!keep.has(id)) left.delete(id);
   size();
+  shape();
+}
+
+// The native window clips both drawing and input. Follow the slide and the exposed close
+// button while they animate, then stop until a card, hover or window size changes.
+let shapeFrame = 0;
+function shape() {
+  if (!document.documentElement.classList.contains('win') || shapeFrame) return;
+  shapeFrame = requestAnimationFrame(() => {
+    shapeFrame = 0;
+    const parts = [];
+    for (const el of stack.querySelectorAll('.card, .x')) {
+      if (el.getAnimations().some(a => a.playState === 'running')) shape();
+      const style = getComputedStyle(el);
+      if (style.opacity === '0' || el.offsetWidth === 0) continue;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const radius = el.classList.contains('x') ? width / 2 : parseFloat(style.borderTopLeftRadius);
+      parts.push({ x, y, width, height, radius });
+    }
+    send({ type: 'shape', parts });
+  });
 }
 
 function size() {
@@ -139,6 +161,13 @@ function hoverAt(x, y) {
 
 stack.addEventListener('mouseleave', () => { hovered = false; });
 if (document.documentElement.classList.contains('win')) {
+  new ResizeObserver(shape).observe(stack);
+  window.addEventListener('resize', shape);
+  // With reduced motion the close button appears immediately, without transition events.
+  stack.addEventListener('pointerover', shape);
+  stack.addEventListener('pointerout', shape);
+  stack.addEventListener('transitionrun', shape);
+  stack.addEventListener('transitionend', shape);
   stack.addEventListener('pointerover', e => hoverAt(e.clientX, e.clientY));
   stack.addEventListener('pointermove', e => hoverAt(e.clientX, e.clientY));
   stack.addEventListener('pointerleave', () => { hovered = false; });

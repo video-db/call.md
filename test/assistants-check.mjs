@@ -1270,6 +1270,33 @@ test('Windows reminders resume expiry after leaving, moving or replacing the car
   assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
 });
 
+test('Windows shapes the exposed close button on entry, switching cards and exit with reduced motion', async t => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['first', 'second'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' },
+  })) }));
+  const cards = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const buttons = await p.locator('.x').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const { widgetRects } = require('../recorder/windows');
+  for (const index of [-1, 0, 1, -1]) {
+    if (index === -1) await p.mouse.move(3, 3);
+    else await p.mouse.move(150, cards[index].top + 20);
+    await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape'));
+    const parts = await p.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return window.qa.sent.findLast(m => m.type === 'shape').parts;
+    });
+    const region = widgetRects(parts, p.viewportSize(), 'win32');
+    const hit = (x, y) => region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    for (const [i, b] of buttons.entries()) assert.equal(hit(b.x + 4, b.y + 9), i === index);
+    assert.equal(hit(150, (cards[0].bottom + cards[1].top) / 2), false);
+  }
+});
+
 test('Windows reminders count down in the gap between cards and pause on re-entry', async (t) => {
   const p = await page(t, 'card', {});
   await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));

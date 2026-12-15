@@ -4,7 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
-- **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last check is more than 15 minutes old. ↻ asks for a check now. With no calendar connected, choose Set up.
+- **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
 - **A roomier Call.md window.** It opens at 1344 × 880, or smaller to fit your screen.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen. On Linux under Wayland, the desktop chooses where it opens.

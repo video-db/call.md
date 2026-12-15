@@ -444,7 +444,7 @@ function accelText(accel) {
 
 const BOTTOM_GAP = 8; // between the window and the dock or taskbar
 let anchor = null; // where the bar is: { x: centre, bottom: lower edge plus the margin } in screen points
-let parts = { bar: { width: 240, height: 50 }, panel: null };
+let parts = { bar: { width: 240, height: Layout.BAR_HEIGHT }, panel: null };
 let layout = null;
 let dragging = false;
 let dragPanel = null;

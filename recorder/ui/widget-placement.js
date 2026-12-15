@@ -49,7 +49,7 @@ function applyLayout(l) {
   const flip = lastH !== null && lastH !== place.h;
   lastH = place.h;
   if (flip) for (const el of [panel, txBox]) el.classList.add('no-slide');
-  const barH = Math.ceil(bar.getBoundingClientRect().height) || 46;
+  const barH = Math.ceil(bar.getBoundingClientRect().height) || window.CallmdLayout.BAR_HEIGHT;
   const below = place.v === 'below';
   // The old stack follows the same grip until it fades. A stationary copy would
   // cover the bar as soon as the pointer moved another gap towards the edge.

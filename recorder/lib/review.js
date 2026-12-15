@@ -1,6 +1,5 @@
 'use strict';
 
-const { inviteeNames } = require('./invitees');
 
 /**
  * The call review: after a meeting, the coach's take on the whole call as
@@ -201,16 +200,21 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
   return links;
 }
 
-/** The written summary from summary.md (Overview onward), or null while it is the placeholder. */
-function summaryBody(text) {
-  if (!text || text.includes(SUMMARY_PLACEHOLDER)) return null;
-  const at = text.search(/^## /m);
-  if (at < 0) return null;
-  let body = text.slice(at);
-  const foot = body.search(/^---\s*$/m);
-  if (foot >= 0) body = body.slice(0, foot);
-  body = body.trim();
-  return body.length > 20 ? body : null;
+// summary.md for a page. Call.md writes a metadata block at its top (lib/export-md.js renderSummaryMarkdown), whose
+// Attendees line lists the calendar's invitees. Fail closed: the summary is the body from its first section (## ...) to
+// the footer, however short; with no section, the text as written. Either way no Attendees line is ever kept, whatever
+// else is or isn't around it, so an edited, re-saved or partial block can't bring invitees onto a page.
+const ATTENDEES_LINE = (line) => /^attendees\s*:/i.test(line.replace(/[*_]/g, '').trim());
+function summaryText(text) {
+  if (!text || SUMMARY.hasSummaryPlaceholder(text)) return null;
+  let body = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const at = body.search(/^## /m);
+  if (at >= 0) {
+    body = body.slice(at);
+    const foot = body.search(/^---\s*$/m);
+    if (foot >= 0) body = body.slice(0, foot);
+  }
+  return body.split('\n').filter((line) => !ATTENDEES_LINE(line)).join('\n').trim() || null;
 }
 
 const NEXT_STEPS = /\b(next steps?|follow[- ]?up|action items?|by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|next week|end of (?:the )?(?:day|week))|i'?ll send|we'?ll send|i will send|send (?:you|it|that|over)|set up (?:a |another )?(?:call|meeting|time)|schedule (?:a|another|the)|circle back|owner|deadline)\b/i;
@@ -420,8 +424,8 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   const ai = coachStatus === 'ready' && coachFile.review && typeof coachFile.review === 'object' ? coachFile.review : null;
 
   const summaryFile = raw.summaryData && typeof raw.summaryData === 'object' ? raw.summaryData : null;
-  const summaryText = summaryBody(raw.summary) || (raw.summary && !SUMMARY.hasSummaryPlaceholder(raw.summary) ? raw.summary.trim() : null);
-  const summaryStatus = summaryText ? 'ready' : summaryFile?.status || 'none';
+  const summary = summaryText(raw.summary); // never summary.md's metadata block, which lists the invitees
+  const summaryStatus = summary ? 'ready' : summaryFile?.status || 'none';
   const model = {
     title: clip(info.title, 200) || 'Meeting',
     meetingId: info.meeting_id || null,
@@ -457,7 +461,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     windowApp: firstApp,
     windowAway: windowAwaySpans,
     windowChanges: windowMoves,
-    summary: summaryText,
+    summary,
     summaryStatus,
     summaryDetails: summaryFile?.status === 'ready' && summaryFile.markdown_hash === SUMMARY.summaryBodyHash(raw.summary) ? summaryFile.summary : null,
     summaryFailure: summaryStatus === 'failed' ? { reason: summaryFile.reason || 'error' } : null,
@@ -828,8 +832,9 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  // The public page names invitees by name only, never by address and never the person themselves (lib/invitees.js).
-  renderSharedHtml: (model, { streamUrl, self = [] } = {}) => page().renderSharedHtml({ ...model, attendees: inviteeNames(model.attendees, self) }, safeUrl(streamUrl)),
+  // The public page never names the calendar's invitees: anyone with the link can open it. They stay on this computer
+  // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
+  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

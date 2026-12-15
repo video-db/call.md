@@ -268,9 +268,11 @@ test('the README says where meetings and the app live, and when a recording stop
   assert.match(files, /the app from the disk image is `\/Applications\/Call\.md\.app`/);
   assert.match(files, /The plugin's own app is `~\/Applications\/Call\.md\.app`/);
   assert.match(files, /Times in `transcript\.md` count from the start of the meeting\. Times on the call's page, in summary references and in `coach-review\.md` are positions in the recording/);
+  assert.match(readme, /This notice only asks\. The separate “Meeting over\?” question can replace it/);
+  assert.match(readme, /A pause cancels either question and restarts the silence timer on resume/);
   const limits = readme.slice(readme.indexOf('## When a recording stops by itself'), readme.indexOf('## Where files live'));
   for (const rule of [
-    /Nobody heard for 5 minutes:\*\* it asks "Meeting over\?", with a countdown on the card\. Without an answer, and still quiet 2 minutes later, it stops \(Settings, Recording: 1, 2, 5 or 10 minutes, or Never, where it only asks\)\. Keep recording means no new question for 10 minutes\. Before anyone has spoken, it waits 15 minutes to ask, and stops 5 minutes later without an answer/,
+    /Nobody heard for 5 minutes:\*\* it asks "Meeting over\?", with a countdown on the card\. Without an answer, and still quiet 2 minutes later, it stops \(Settings, Recording: 1, 2, 5 or 10 minutes, or Never, where it only asks\)\. Keep recording means no new question for 10 minutes\. Before anyone has spoken, it waits 15 minutes to ask and allows at least 5 minutes to answer\. Never still applies/,
     /The other side silent for 15 minutes while you talk:\*\* it asks once, and never stops for this/,
     /A calendar meeting's end time has passed:\*\* it asks "Meeting over\?" once the other side has been quiet for 2 minutes, and once more 30 minutes after the end/,
     /Paused, or both sides muted, for 20 minutes:\*\* it asks "Still need this recording\?"\. Without an answer, it stops 10 minutes later/,

@@ -3326,7 +3326,7 @@ try {
   // the card offers to stop.
   {
     const settings3 = path.join(data3, 'settings.json');
-    fs.writeFileSync(settings3, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings3, 'utf8')), detect_calls: true }));
+    fs.writeFileSync(settings3, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings3, 'utf8')), detect_calls: true, quiet_stop_minutes: 1 }));
     let n = 0;
     const meeting = (event, payload = {}) => fs.writeFileSync(path.join(data3, 'qa-meeting-event.json'), JSON.stringify({ n: ++n, event, payload }));
     let cardPage = null;

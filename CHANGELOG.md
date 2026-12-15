@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **Silence no longer stops a recording by default.** “Meeting over?” now only asks. If you used the old 2-minute timer, select it again in Settings › Recording. Other timer choices stay as they were.
+
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
 
 - **Windows floating controls take the first click.** You can open the ⋮ menu even when the pointer is already resting on the bar. Clicks in the transparent space still reach the window behind it.

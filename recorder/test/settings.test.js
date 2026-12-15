@@ -12,6 +12,24 @@ const S = require('../lib/settings');
 
 const opts = { languages: [{ code: 'auto' }, { code: 'hi' }], maxPrompt: 2000, defaultPrompt: 'Default prompt.' };
 
+test('quiet stop defaults to Never and migrates an unmarked two once, preserving later choices', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.equal(S.loadSettings(file).quiet_stop_minutes, 0);
+  for (const minutes of [0, 1, 5, 10, 2]) {
+    fs.writeFileSync(file, JSON.stringify({ quiet_stop_minutes: minutes, max_recording_minutes: 120 }));
+    assert.equal(S.loadSettings(file).quiet_stop_minutes, minutes === 2 ? 0 : minutes);
+  }
+  S.patchSettings(file, { coaching: false });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(saved.quiet_stop_minutes, 0);
+  assert.equal(saved.max_recording_minutes, 120);
+  S.patchSettings(file, S.sanitizePatch({ quiet_stop_minutes: 2 }, opts));
+  S.patchSettings(file, { coaching: true });
+  assert.equal(S.loadSettings(file).quiet_stop_minutes, 2);
+});
+
 test('the controls stay out of screen shares unless the user turns them on', () => {
   assert.equal(S.CONTROLS_IN_SCREEN_SHARE, false);
   assert.equal(S.DEFAULT_SETTINGS.controls_in_screen_share, false);

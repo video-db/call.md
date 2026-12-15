@@ -272,7 +272,11 @@ test('the README says where meetings and the app live, and when a recording stop
   assert.match(readme, /A pause cancels either question and restarts the silence timer on resume/);
   const limits = readme.slice(readme.indexOf('## When a recording stops by itself'), readme.indexOf('## Where files live'));
   for (const rule of [
-    /Nobody heard for 5 minutes:\*\* it asks "Meeting over\?", with a countdown on the card\. Without an answer, and still quiet 2 minutes later, it stops \(Settings, Recording: 1, 2, 5 or 10 minutes, or Never, where it only asks\)\. Keep recording means no new question for 10 minutes\. Before anyone has spoken, it waits 15 minutes to ask and allows at least 5 minutes to answer\. Never still applies/,
+    /Nobody heard for 5 minutes:\*\* “Meeting over\?” only asks by default/,
+    /choose Never \(the default\) or a timer of 1, 2, 5 or 10 minutes/,
+    /Before the first words, it waits 15 minutes to ask and allows at least 5 minutes to answer/,
+    /Keep recording prevents another question for 10 minutes/,
+    /Upgrading changes that value to Never\. Select 2 minutes again to restore it/,
     /The other side silent for 15 minutes while you talk:\*\* it asks once, and never stops for this/,
     /A calendar meeting's end time has passed:\*\* it asks "Meeting over\?" once the other side has been quiet for 2 minutes, and once more 30 minutes after the end/,
     /Paused, or both sides muted, for 20 minutes:\*\* it asks "Still need this recording\?"\. Without an answer, it stops 10 minutes later/,

@@ -208,6 +208,12 @@ function readSaved(file, { read = (f) => fs.readFileSync(f, 'utf8'), tries = 3 }
 /** The settings from what was saved: the defaults under it, and earlier versions' values brought up to date. */
 function fromSaved(saved) {
   const merged = mergeDeep(DEFAULT_SETTINGS, saved);
+  // Before 2.1.0 every save wrote 2 even when the timer was never chosen.
+  // A deliberate 2 looked identical. Preserve all other valid delays and new choices.
+  const minutes = Number(saved.quiet_stop_minutes);
+  if (!QUIET_STOP_CHOICES_MIN.includes(minutes) || (minutes === 2 && saved.quiet_stop_chosen !== true)) {
+    merged.quiet_stop_minutes = DEFAULT_QUIET_STOP_MIN;
+  }
   // Every save writes the whole settings, so a sounds value saved before 2.0.5 is the old default, not a choice:
   // only a choice made in Settings (sounds_chosen) overrides the default.
   if (saved.sounds_chosen !== true) merged.sounds = DEFAULT_SETTINGS.sounds;
@@ -255,6 +261,7 @@ function saveSettingsFile(file, patch, { read, write = writeJson } = {}) {
       return { ok: false, settings: null, recovered: false, error };
     }
     const next = mergeDeep(fromSaved(saved), patch);
+    if (patch?.quiet_stop_minutes !== undefined) next.quiet_stop_chosen = true;
     write(file, next);
     return { ok: true, settings: next, recovered, error: null };
   } catch (error) {

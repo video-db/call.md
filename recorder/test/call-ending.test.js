@@ -17,12 +17,12 @@ function harness() {
   const timers = new Map();
   const stopped = [];
   const cards = [];
-  const settings = {};
+  const settings = { quiet_stop_minutes: 2 };
   const recorder = { status: 'recording', m: { id: 'call-a', lastThemAt: now - 30_000, interim: {} }, stop: async (reason) => stopped.push(reason) };
   const context = vm.createContext({
     quitting: false, heldCall: null, getSettings: () => settings, callCards: [], notNow: new Map(),
     dndActive: () => false, upcomingMeetings: () => [], dropCard() {},
-    recorder, CC, Date: { now: () => now },
+    recorder, CC, S: require('../lib/schedule'), Date: { now: () => now },
     live: (status) => status === 'recording' || status === 'paused',
     setTimeout: (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, at: now + ms }); return id; },
     clearTimeout: (id) => timers.delete(id),

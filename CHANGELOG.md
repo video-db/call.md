@@ -2,6 +2,10 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## Unreleased
+
+- **A calmer meeting page.** A call's page in the Call.md window now reads top to bottom in one scroll: the outcome first, then decisions and action items, then the transcript. Times show when you point at a line, the video opens in place from its thumbnail, and Ask opens from the top bar.
+
 ## 2.0.10
 
 - **Every call gets a VideoDB page at Stop.** By default it opens in your browser while the recording processes. Anyone with the link can see the title, date and length, then the player, transcript and notes as they become ready. Call.md still publishes the page if you choose Call.md app or turn off automatic opening. In Recent Calls you can copy the link or take the page down.

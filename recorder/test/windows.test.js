@@ -50,3 +50,12 @@ test('a floating window stays on top on every desktop, and on a Mac leaves Missi
   windows.floatOnTop(win, 'win32');
   assert.deepStrictEqual(win.calls.map((c) => c[0]), ['setAlwaysOnTop', 'setVisibleOnAllWorkspaces']);
 });
+
+test('the Windows bar never waits for a pointer move to take clicks', () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const calls = [];
+    const win = { setIgnoreMouseEvents: (...args) => calls.push(args) };
+    for (const over of [false, true, false]) windows.widgetHit(win, over, platform);
+    assert.deepStrictEqual(calls, platform === 'win32' ? [] : [[true, { forward: true }], [false, { forward: true }], [true, { forward: true }]]);
+  }
+});

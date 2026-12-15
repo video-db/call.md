@@ -60,9 +60,8 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     // On top, on every desktop, and not among the windows in Mission Control, as the floating controls.
     windows.floatOnTop(win, platform);
     win.setContentProtection(contentProtected());
-    // Windows: as the floating controls, the card lets clicks through and takes them while the pointer is on it
-    // (card.js 'hit'). A window that just takes clicks stopped taking them after a Remote Desktop reconnect or a
-    // lock (seen on a test machine); the controls, which work this way, kept working.
+    // Windows: the card lets clicks through and takes them while the pointer is on it
+    // (card.js 'hit'). A window that just takes clicks stopped taking them after a reconnect or lock.
     if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
     windows.lockNavigation(win); // as every Call.md window: no navigating away, no new windows
     win.loadFile(path.join(__dirname, 'ui', 'card.html'));
@@ -125,7 +124,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
-    /** Windows: the card's window while it forwards the pointer (main.js rearmClickThrough re-arms it with the controls), else null. */
+    /** Windows: the card's window while it forwards the pointer (main.js rearmClickThrough re-arms it), else null. */
     forwardingWindow() {
       return platform === 'win32' && win && !win.isDestroyed() && !overCard ? win : null;
     },

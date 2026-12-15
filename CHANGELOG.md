@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **Windows floating controls take the first click.** You can open the ⋮ menu even when the pointer is already resting on the bar. Clicks in the transparent space still reach the window behind it.
+
 - **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.
 - **Minimise the bar takes effect mid-call.** Turning on Minimise the bar while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
 - **Dictation no longer looks like a call.** Wispr Flow and other recognized voice input apps no longer trigger a recording offer or stop a call when dictation ends.

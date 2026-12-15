@@ -78,7 +78,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     displayId = screen.getDisplayMatching(win.getBounds()).id;
     windows.floatOnTop(win, platform);
     win.setContentProtection(contentProtected());
-    // Windows: as the controls and the call card, it lets clicks through and takes them while the pointer is on it
+    // Windows: as the call card, it lets clicks through and takes them while the pointer is on it
     // (sidepanel.js 'hit'): a window that just takes clicks stopped taking them after a Remote Desktop reconnect.
     if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
     windows.lockNavigation(win);
@@ -234,7 +234,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
-    /** Windows: its window while it forwards the pointer (main.js rearmClickThrough re-arms it with the controls), else null. */
+    /** Windows: its window while it forwards the pointer (main.js rearmClickThrough re-arms it), else null. */
     forwardingWindow() {
       return platform === 'win32' && win && !win.isDestroyed() && !over ? win : null;
     },

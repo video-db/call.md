@@ -78,9 +78,12 @@ const placedByCompositor = (platform = process.platform, env = process.env) => p
 /**
  * Where a new window opens: its size capped to the work area of the display it's meant for, and centred on that same
  * display, so it never opens sized for one screen but placed on another. Without a position (Wayland), size only.
+ * `fill` keeps a margin: at most that share of the work area, but never under the window's minimum size unless the work
+ * area itself is smaller.
  */
-function openBounds(area, width, height, { position = true } = {}) {
-  const w = Math.min(width, area.width), h = Math.min(height, area.height);
+function openBounds(area, width, height, { position = true, fill = 1, minWidth = 0, minHeight = 0 } = {}) {
+  const fit = (max, room, min) => Math.min(room, Math.max(Math.min(max, Math.round(room * fill)), min));
+  const w = fit(width, area.width, minWidth), h = fit(height, area.height, minHeight);
   if (!position) return { width: w, height: h };
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }

@@ -329,12 +329,12 @@ test('the app window opens sized and centred on the display the pointer is on, n
   assert.ok(o.x >= external.x && o.x + o.width <= external.x + external.width, 'inside the external display');
 });
 
-test('a small display gets a window that fits it, centred on it', () => {
+test('a small display gets a window that fits it with a margin, centred on it', () => {
   const small = { x: 1920, y: 0, width: 1024, height: 700 };
   const screenApi = { getCursorScreenPoint: () => ({ x: 2000, y: 100 }), getDisplayNearestPoint: () => ({ workArea: small }), getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1050 } }) };
   const h = harness({ screenApi, platform: 'win32' }); h.controller.open();
   const o = h.created[0].options;
-  assert.deepEqual([o.x, o.y, o.width, o.height], [1920, 0, 1024, 700]);
+  assert.deepEqual([o.x, o.y, o.width, o.height], [1997, 53, 870, 595]);
 });
 
 test('under Wayland the compositor places the window: sized for the primary display, with no position', () => {
@@ -342,12 +342,21 @@ test('under Wayland the compositor places the window: sized for the primary disp
   const h = harness({ screenApi, platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland' } }); h.controller.open();
   const o = h.created[0].options;
   assert.equal('x' in o, false); assert.equal('y' in o, false);
-  assert.deepEqual([o.width, o.height], [1280, 720]);
+  assert.deepEqual([o.width, o.height], [1088, 612]);
 });
 
 test('openBounds and placedByCompositor', () => {
   assert.deepEqual(windows.openBounds({ x: 10, y: 20, width: 2000, height: 1000 }, 1344, 880), { x: 338, y: 80, width: 1344, height: 880 });
   assert.deepEqual(windows.openBounds({ x: 0, y: 0, width: 800, height: 600 }, 1344, 880, { position: false }), { width: 800, height: 600 });
+  const app = (width, height) => { const b = windows.openBounds({ x: 0, y: 0, width, height }, 1344, 880, { fill: 0.85, minWidth: 680, minHeight: 440 }); return [b.width, b.height]; };
+  assert.deepEqual(app(1280, 672), [1088, 571], 'Windows laptop at 150%: a visible margin, not the whole work area');
+  assert.deepEqual(app(1366, 728), [1161, 619]);
+  assert.deepEqual(app(1440, 860), [1224, 731]);
+  assert.deepEqual(app(1512, 944), [1285, 802], 'MacBook');
+  assert.deepEqual(app(1920, 1040), [1344, 880], 'large screens keep the full size');
+  assert.deepEqual(app(2560, 1400), [1344, 880]);
+  assert.deepEqual(app(760, 480), [680, 440], 'never under the minimum size while the screen has room');
+  assert.deepEqual(app(600, 400), [600, 400], 'a screen smaller than the minimum gets the whole work area');
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'wayland' }), true);
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11' }), false);
   assert.equal(windows.placedByCompositor('darwin', { XDG_SESSION_TYPE: 'wayland' }), false);

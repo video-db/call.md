@@ -99,11 +99,13 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       return;
     }
     // On the display the pointer is on, sized and centred on that same display. Under Wayland the compositor places
-    // it, so it is sized for the primary display and given no position. Roomier by default: 1344 x 880, never larger
-    // than the screen.
+    // it, so it is sized for the primary display and given no position. Roomier by default: 1344 x 880, but at most
+    // 85% of the screen's width and height, so a laptop (a 1280 x 672 work area at 150% on Windows) still sees the
+    // desktop around it; 90% left only ~34 px above and below and still read as full screen.
     const compositor = windows.placedByCompositor(process.platform, process.env);
     const area = compositor ? screen.getPrimaryDisplay().workArea : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    win = new BrowserWindow({ ...windows.openBounds(area, 1344, 880, { position: !compositor }), minWidth: 680, minHeight: 440,
+    const minWidth = 680, minHeight = 440;
+    win = new BrowserWindow({ ...windows.openBounds(area, 1344, 880, { position: !compositor, fill: 0.85, minWidth, minHeight }), minWidth, minHeight,
       title: 'Call.md', backgroundColor: windowColour(), show: false, acceptFirstMouse: true, webPreferences: windows.webPreferences(),
       // Mac: no separate title bar; the window's controls sit in the sidebar's top row, which drags the window (app.css).
       // The sidebar is the system's translucent sidebar material: the window is clear and the page paints only its

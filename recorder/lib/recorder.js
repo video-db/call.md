@@ -26,6 +26,7 @@ const credits = require('./credits');
 const { NudgeEngine, computeMetrics, mutedSpansFrom, tipResolved, words } = require('./coach');
 const AI = require('./coach-ai');
 const SUMMARY = require('./summary-ai');
+const { inviteeNames } = require('./invitees');
 const summaryEngines = require('./summary-engines');
 const claudeDirect = require('./claude-direct');
 const SP = require('./speakers');
@@ -461,7 +462,7 @@ class Recorder {
     this.openWhenReady = new Set();
     this.pages = new Pages.PageQueue({
       dir: id => P.meetingDir(deps.dataDir, id),
-      auth: deps.auth, fetch: deps.fetch, timing: this.t,
+      auth: deps.auth, fetch: deps.fetch, timing: this.t, self: () => (deps.selfNames ? deps.selfNames() : []),
       changed: (id, result) => this.pageChanged(id, result),
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A public page may already exist.'),
     });
@@ -835,7 +836,8 @@ class Recorder {
     if (currentKey !== vdb.apiKey) vdb = this.newClient(currentKey);
     if (collectionId !== settings.collection_id) this.d.patchSettings({ collection_id: collectionId });
 
-    const upcoming = S.normalizeUpcoming(store.readJson(this.paths.upcoming, {}));
+    // Only meetings main allows (another engine's, a paused or a stopped list never names a call or its people).
+    const upcoming = this.d.upcomingEvents ? this.d.upcomingEvents() : S.normalizeUpcoming(store.readJson(this.paths.upcoming, {}));
     const event = (opts.eventId && upcoming.find((e) => e.id === opts.eventId)) || S.matchEvent(upcoming, Date.now());
     const title = clean(opts.title) || (event && event.title) || `Meeting at ${hhmm(new Date())}`;
     const m = this.newMeeting({ title, event, source: opts.source || 'cli', vdb, collectionId });
@@ -2076,7 +2078,8 @@ class Recorder {
       title,
       event,
       scheduledEnd: event ? Date.parse(event.end) : null,
-      attendees: event && Array.isArray(event.attendees) ? event.attendees : [],
+      // Names only, never addresses or the person themselves, from the moment of capture (lib/invitees.js).
+      attendees: event ? inviteeNames(event.attendees, this.d.selfNames ? this.d.selfNames() : []) : [],
       source,
       vdb,
       // Export and summary jobs may finish under a different login.

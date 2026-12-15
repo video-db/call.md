@@ -245,7 +245,8 @@ function usesAcp(platform = process.platform) {
  */
 function acpReason(reason) {
   if (reason === 'busy' || reason === 'recording' || reason === 'cancelled') return null;
-  return { timeout: 'took too long', 'signed out': 'signed out', 'not found': 'not found' }[reason] || 'failed';
+  // A limit and an outage keep their own category, so the sync pauses or backs off as for Claude (lib/meetings-sync.js).
+  return { timeout: 'took too long', 'signed out': 'signed out', 'not found': 'not found', limit: 'limit', offline: 'offline' }[reason] || 'failed';
 }
 
 // Manual refresh and scheduled runs share the same gate, even with an older saved choice.

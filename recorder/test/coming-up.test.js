@@ -71,14 +71,21 @@ test('meeting actions resolve links in main and share the reminder recording pat
   assert.equal(context.questions.size, 0);
   context.recorder.m = { event: { id: 'other' } };
   await context.meetingAction(join);
-  assert.deepEqual(calls.splice(0), [e.link, 'handled', 'stop', e.id]);
+  assert.deepEqual(calls.splice(0), ['handled', 'stop', e.id], 'Stop and record records only, as the reminder switch does: no link');
   reminder();
   context.meetingAction({ type: 'meeting-skip', id: e.id });
   assert.equal(context.questions.size, 0);
   assert.deepEqual(calls.splice(0), ['skip']);
   context.auth.status = () => ({ signedIn: false });
+  context.recorder.m = null; // nothing recording: Join and record opens the link, then asks to sign in
   context.meetingAction(join);
   assert.deepEqual(calls.splice(0), [e.link, 'handled', 'sign-in']);
+  // A start under way: a second click neither cancels it nor opens the link again.
+  context.auth.status = () => ({ signedIn: true });
+  context.recorder.status = 'starting';
+  assert.deepEqual(JSON.parse(JSON.stringify(context.meetingAction(join))), { ok: false, busy: true });
+  assert.deepEqual(calls.splice(0), []);
+  context.recorder.status = 'idle';
   assert.equal(context.meetingAction({ ...join, id: 'missing' }).ok, false);
   assert.deepEqual(calls, []);
 });
@@ -87,6 +94,7 @@ test('Calls can refresh via the app channel and receives only the sync outcome',
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const started = [];
   const context = vm.createContext({
+    writeSync: (sync) => { context.lastSync = sync; return true; }, liftMeetingsHolds() {},
     meetingsSync: require('../lib/meetings-sync'), meetingsSetup: null,
     meetingsJob: { allowed: () => true }, meetingsAgent: () => 'codex', meetingsConsented: () => true,
     getSettings: () => ({ meetings_job: { on: true, configured: true } }),

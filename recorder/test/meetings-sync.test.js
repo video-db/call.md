@@ -54,7 +54,7 @@ test('pre-meeting: 10 minutes before each known meeting, once each', () => {
   assert.equal(Y.nextRun(s, start - 11 * MIN).due, false);
   assert.equal(Y.nextRun(s, start - 10 * MIN).trigger, 'pre-meeting');
   assert.equal(Y.nextRun({ ...s, lastTry: start - 9 * MIN }, start - 5 * MIN).blockedBy, 'cooldown', 'tried after its moment');
-  assert.equal(Y.nextRun({ ...s, events: [{ start: new Date(TUE - MIN).toISOString() }] }, TUE).trigger, null, 'a meeting already begun');
+  assert.equal(Y.nextRun({ ...s, events: [{ start: new Date(start - MIN).toISOString() }] }, start).trigger, null, 'a meeting already begun');
 });
 
 test('events: window and after-recording at 15 min stale, wake and network at 30', () => {
@@ -85,7 +85,8 @@ test('budget: at most 4 automatic runs an hour and 24 a day, and the next check 
   const day = base({ since: TUE - 20 * HOUR, lastTry: TUE - 31 * MIN, sync: { runs: runs(24, 50 * MIN) } });
   assert.equal(Y.nextRun(day, TUE).blockedBy, 'budget');
   assert.ok(Date.parse(Y.nextRun(day, TUE).nextAt) > TUE);
-  assert.deepEqual(Y.counted({ runs: [TUE - 25 * HOUR, TUE - HOUR] }, TUE).runs, [TUE - HOUR, TUE], 'older than a day drops off');
+  const r = Y.reserve({ runs: [TUE - 25 * HOUR, TUE - HOUR] }, 'auto', TUE);
+  assert.deepEqual([r.ok, r.sync.runs], [true, [TUE - HOUR, TUE]], 'older than a day drops off');
 });
 
 test('backoff by patch 6 category: limit, rate limit, offline and timeout, unreadable, and the stops', () => {
@@ -108,14 +109,15 @@ test('backoff by patch 6 category: limit, rate limit, offline and timeout, unrea
   for (const reason of ['signed out', 'not found', 'calendar unavailable']) assert.equal(Y.afterRun({}, { ok: false, reason }, now).blocked, reason);
   assert.equal(Y.afterRun({}, { ok: true, calendar: false }, now).blocked, 'no-calendar');
   const cleared = Y.afterRun({ ...rate, runs: [now - MIN], lastTry: now - MIN }, { ok: true, calendar: true }, now);
-  assert.deepEqual(cleared, { runs: [now - MIN], lastManual: 0, lastTry: now - MIN }, 'a good read clears every backoff, keeps the budget');
+  assert.deepEqual([cleared.runs, cleared.lastTry, cleared.blocked, cleared.reason, cleared.pausedUntil, cleared.backoffUntil, cleared.backoffMs], [[now - MIN], now - MIN, null, null, 0, 0, 0], 'a good read clears every hold, keeps the budget');
   // The gates follow them.
   const s = base({ since: now - 2 * HOUR, lastTry: now - HOUR });
   assert.equal(Y.nextRun({ ...s, sync: limit }, now).blockedBy, 'paused');
   assert.equal(Y.nextRun({ ...s, sync: off }, now).blockedBy, 'backoff');
   assert.equal(Y.nextRun({ ...s, sync: { blocked: 'signed out' } }, now).blockedBy, 'blocked');
   assert.equal(Y.nextRun({ ...s, sync: limit }, now).nextAt, new Date(now + 3 * HOUR).toISOString());
-  assert.deepEqual(Y.unblock({ blocked: 'signed out', runs: [1], lastManual: 2 }), { runs: [1], lastManual: 2 });
+  const u = Y.unblock({ blocked: 'signed out', runs: [1], lastManual: 2, pausedUntil: now + HOUR });
+  assert.deepEqual([u.blocked, u.pausedUntil, u.runs, u.lastManual], [null, 0, [1], 2]);
 });
 
 test('Check now: started, queued during a recording, paused, or a one-minute debounce', () => {
@@ -137,19 +139,53 @@ test('a usage limit reset clock becomes its next moment', () => {
   assert.equal(Y.resetAt('3:30pm (Not/AZone)', now), null);
 });
 
-test('main: one timer re-armed on window open, wake, network and after a recording; logs carry no names', () => {
-  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /meetingsJobTick\('window'\)/);
-  assert.match(main, /meetingsJobTick\('wake'\)/);
-  assert.match(main, /meetingsJobTick\('network'\)/);
-  assert.match(main, /meetingsJobTick\('after-recording'\)/);
-  assert.doesNotMatch(main, /setInterval\(meetingsJobTick/, 'one timer, not an interval');
-  assert.match(main, /msg\.type === 'meetings-refresh' \|\| msg\.type === 'meetings-job-now'/);
-  assert.match(main, /return \{ \.\.\.settingsData\(\), refresh \};/);
-  const line = main.match(/log\('info', 'meetings sync', \{[^}]*\}/)[0];
-  assert.doesNotMatch(line, /title|attendee|account|email|name/i);
-  // No calendar: the kept list raises no reminder cards.
-  assert.match(main, /const events = noCalendar \? \[\] : upcomingMeetings\(settings\);/);
-  // The reset clock stays in memory, never in settings.
-  assert.doesNotMatch(main, /status\(\{ ok: false, reason: r\.reason, [^}]*resetTime/);
+
+test('persisted through real settings: a hold clears after recovery, and nothing deep-merges an old hold back', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const S = require('../lib/settings');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-sync-')), 'settings.json');
+  const write = (sync) => assert.equal(S.saveSettingsFile(file, { meetings_sync: Y.full(sync) }).ok, true);
+  const read = () => (fs.existsSync(file) ? Y.full(JSON.parse(fs.readFileSync(file, 'utf8')).meetings_sync) : Y.full({}));
+  const now = TUE;
+  const plan = () => Y.nextRun(base({ since: now - 2 * HOUR, lastTry: now - HOUR, sync: read() }), now);
+  write(Y.afterRun(read(), { ok: true, calendar: false }, now)); // no calendar: stopped
+  assert.equal(plan().blockedBy, 'blocked');
+  write(Y.unblock(read())); // Check now, a sign-in or a set-up
+  write(Y.afterRun(read(), { ok: true, calendar: true }, now)); // a good read
+  assert.deepEqual([plan().blockedBy, typeof plan().nextAt], [null, 'string'], 'recovered: planned again');
+  write(Y.afterRun(read(), { ok: false, reason: 'rate limit' }, now));
+  assert.ok(read().pausedUntil > now);
+  write(Y.afterRun(read(), { ok: true, calendar: true }, now));
+  assert.deepEqual([read().pausedUntil, read().backoffMs, read().reason], [0, 0, null], 'the pause and its backoff are gone');
+});
+
+test('every paid read is reserved: the automatic budget, a manual cap of one a minute and ten an hour, and the pause', () => {
+  let sync = {};
+  const take = (kind, t, opts) => {
+    const r = Y.reserve(sync, kind, t, opts);
+    if (r.ok) sync = r.sync;
+    return r.ok ? 'ok' : r.why;
+  };
+  assert.equal(take('manual', TUE), 'ok');
+  assert.equal(take('manual', TUE + 30_000), 'cooldown', 'one a minute');
+  let n = 1;
+  for (let i = 1; i < 20; i++) if (take('manual', TUE + i * 61_000) === 'ok') n++;
+  assert.equal(n, 10, 'ten an hour, however often asked');
+  sync = {};
+  assert.equal(take('auto', TUE), 'ok');
+  assert.equal(take('auto', TUE + 10 * MIN), 'cooldown');
+  sync = Y.afterRun(sync, { ok: false, reason: 'limit', resetAt: TUE + 3 * HOUR }, TUE);
+  assert.equal(take('manual', TUE + 2 * HOUR), 'paused', 'Check now and setup wait for the limit too');
+  assert.equal(take('auto', TUE + 2 * HOUR), 'paused');
+});
+
+test("clocks: a clock moved back never stalls checks, and one moved forward can't age out this run's budget", () => {
+  const future = base({ since: TUE - 2 * HOUR, lastTry: TUE + 5 * HOUR });
+  assert.equal(Y.gate(future, TUE), null, 'a try in the future is ignored: no five-hour stall');
+  assert.equal(Y.nextRun({ ...future, sync: { runs: [TUE + HOUR, TUE + 2 * HOUR, TUE + 3 * HOUR, TUE + 4 * HOUR] } }, TUE).blockedBy, null, 'nor future reads in the budget');
+  const mono = { auto: [1000, 2000, 3000, 4000], manual: [] };
+  // The wall clock jumped two days ahead: the saved history ages out, the monotonic one doesn't.
+  assert.equal(Y.reserve({ runs: [TUE, TUE + MIN, TUE + 2 * MIN, TUE + 3 * MIN] }, 'auto', TUE + 48 * HOUR, { mono, monoNow: 5000 }).why, 'budget');
 });

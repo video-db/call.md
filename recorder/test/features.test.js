@@ -216,6 +216,7 @@ test('the setup reads only after consent, retries a missing calendar, and enable
   let calendar = false;
   let recording = false;
   const context = vm.createContext({
+    liftMeetingsHolds() {}, writeSync: () => true, reserveMeetingsRead: () => ({ ok: true }),
     features: F, settingsSender: () => true, getSettings: () => settings,
     meetingsVerification: null, meetingsJobRun: null, meetingsSetup: null,
     localChecks: { claude: { signedIn: 'in' } },
@@ -327,6 +328,7 @@ test('meetings on with a signed-out engine: Continue chooses it and turns meetin
     const cards = { codex: { state: codex }, claude: { state: claude } };
     const verified = [];
     const context = vm.createContext({
+    writeSync: (sync) => { settings = { ...settings, meetings_sync: sync }; return true; },
       features: F, Date, setTimeout: () => ({ unref() {} }), clearTimeout() {},
       featuresState: () => F.build({ settings, meetingsAgent: context.meetingsAgent(settings), agents: { codex: { card: cards.codex }, 'claude-code': { card: cards.claude } }, flags: on, urls }),
       meetingsJob: { ...J, assistants: () => [{ id: 'claude', found: cards.claude.state !== 'not-found', allowed: true }, { id: 'codex', found: cards.codex.state !== 'not-found', allowed: true }] },
@@ -418,6 +420,7 @@ test('configured account checks pause on mismatch and back off while the account
   let checks = 0;
   let reads = 0;
   const context = vm.createContext({
+    writeSync: (sync) => { settings = { ...settings, meetings_sync: sync }; return true; }, liftMeetingsHolds() {}, AUTO_TRIGGERS: new Set(['launch', 'cadence', 'baseline', 'pre-meeting', 'window', 'wake', 'network', 'after-recording']), meetingsMono: { auto: [], manual: [] },
     features: F, meetingsJob: J, meetingsJobSince: 1, meetingsJobRun: null, meetingsVerifying: null,
     meetingsVerification: null, meetingsNextVerification: 0, meetingsSetup: null, recorder: null,
     meetingsAgent: () => 'codex', meetingsReady: () => true, meetingsConsented: () => true,
@@ -433,6 +436,7 @@ test('configured account checks pause on mismatch and back off while the account
     vm.runInContext(main.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))[0], context);
   }
   vm.runInContext(main.match(/const meetingsSyncState = [^\n]*\n/)[0].replace('const ', 'var '), context);
+  vm.runInContext(main.match(/const writeSync = [^\n]*\n/)[0].replace('const ', 'var '), context);
   vm.runInContext(main.match(/const meetingsReadyOrConfigured = [^\n]*\n/)[0].replace('const ', 'var '), context);
   const tick = async () => { context.meetingsJobTick(); await context.meetingsVerification; clearTimeout(context.meetingsTimer); };
   await tick();

@@ -1069,6 +1069,7 @@ function onRecorderState(snap) {
     if (reminder && live(prev) !== live(status) && reminder.event) updatePill('reminder', { ...Q.reminderPill(reminder.event, Date.now(), { busy: live(status) }), event: reminder.event });
     // "While recording": the controls go a few seconds after the recording is saved.
     if (status === 'idle' && prev !== 'idle') {
+      setImmediate(() => meetingsJobTick('after-recording')); // the end of a recording, wired directly (not polled)
       hideWhenIdle();
       guideSignIn();
       tipSoon(15_000); // after the Saved card
@@ -2132,16 +2133,16 @@ function answerReminder(eventId, choice) {
   recordMeeting(eventId);
 }
 
-function recordMeeting(eventId) {
+function recordMeeting(eventId, source = 'reminder') {
   if (!auth.status().signedIn) {
     startSignIn({ from: 'record_button' });
     return;
   }
   if (recorder.m || recorder.startPromise) {
-    act(recorder.stop('user'), 'stop the recording').then(() => startWhenIdle({ eventId, source: 'reminder' }));
+    act(recorder.stop('user'), 'stop the recording').then(() => startWhenIdle({ eventId, source }));
     return;
   }
-  startWhenIdle({ eventId, source: 'reminder' });
+  startWhenIdle({ eventId, source });
 }
 
 /** Resolve the id again here. The window supplies neither the link nor the recording title. */
@@ -2155,13 +2156,16 @@ function meetingAction(msg) {
   }
   if (msg.record === false) return event.link ? openWeb(event.link).then(ok => ({ ok })) : { ok: false };
   if (msg.record !== true || !Calendar.joinable(event, now) || recorder.m?.event?.id === event.id) return { ok: false };
-  if (event.link) openWeb(event.link);
+  // A start or a stop under way: a second click neither cancels it nor opens the link again.
+  if (recorder.startPromise || recorder.pending || ['starting', 'stopping', 'signin'].includes(recorder.status)) return { ok: false, busy: true };
+  // Stop and record (another recording runs) records only, as the reminder's switch does; Join and record opens it.
+  if (event.link && !recorder.m) openWeb(event.link);
   const reminder = questions.get('reminder');
   if (reminder?.eventId === event.id && Q.reminderLive(reminder, now)) answerReminder(event.id, 'go');
   else {
     if (reminder?.eventId === event.id) setPill('reminder', null);
     markHandled(event.id);
-    recordMeeting(event.id);
+    recordMeeting(event.id, 'coming_up'); // from the Calls window's Coming up, not a reminder
   }
   return { ok: true };
 }
@@ -3430,6 +3434,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
         return { ...settingsData(), refused: true, refusedReason: "Call.md couldn't save that. Try again." };
       }
       meetingsSetup = null;
+      liftMeetingsHolds(); // set up again: no earlier hold stands
       tipDone('meetings');
       if (!s.meetings_job?.on) log('info', 'meetings from the assistant: on', { via: agent });
       return settingsData();
@@ -3558,7 +3563,7 @@ function setMeetingsJob(want, a) {
   if (!trySettings({ meetings_job: { ...features.withMeetingsAssistant(job, a.id), on }, ...(on && !job.configured && claudeDirect.claudeHere() ? { local_agent: a.id } : {}) })) return;
   if (on) {
     meetingsJobSince = Date.now(); // the first run a minute after turning it on, as Settings says
-    setSettings({ meetings_sync: meetingsSync.unblock(meetingsSyncState()) }); // turning it on starts afresh
+    writeSync(meetingsSync.unblock(meetingsSyncState())); // turning it on starts afresh
     armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000);
     tipDone('meetings');
   }
@@ -4207,7 +4212,7 @@ function saveFromSettings(patch) {
 
 ipcMain.handle('settings:invoke', (event, msg) => settingsInvoke(event, msg));
 function refreshMeetings() {
-  // Check now (↻): its own one-minute debounce, outside the budget and the cooldown; queued during a recording.
+  // Check now (↻): its own cap (one a minute, ten an hour) and the pause, at dispatch; queued during a recording.
   const s = getSettings();
   const job = s.meetings_job || {};
   const agent = meetingsAgent(s);
@@ -4220,8 +4225,8 @@ function refreshMeetings() {
     meetingsQueuedManual = true;
     armMeetingsTimer();
   } else if (refresh === 'started') {
-    // The person asked: what blocked automatic checks (a reason that may have changed) is tried again.
-    setSettings({ meetings_sync: { ...meetingsSync.unblock(i.sync), lastManual: Date.now() } });
+    // The person asked: a stop (a reason that may have changed) is lifted; the read itself is reserved at dispatch.
+    writeSync({ ...i.sync, blocked: null, reason: i.sync.blocked ? null : i.sync.reason });
     startMeetingsRun(agent, 'manual');
   }
   return { refresh };
@@ -4492,7 +4497,10 @@ async function featureMessage(event, msg) {
       const signIn = agentSignIn.start(agent, localFile(agent), { kill: meetingsJob.killTree }).then(async (r) => {
         if (r.reason === 'replaced') return false; // a newer sign-in took its place and reports for both
         log(r.ok ? 'info' : 'warn', 'agent sign-in ended', { agent, ok: r.ok, reason: r.reason || null });
-        if (r.ok) signedOutByRun[agent] = false;
+        if (r.ok) {
+          signedOutByRun[agent] = false;
+          liftMeetingsHolds(); // a stop for 'signed out' no longer holds
+        }
         await checkLocal(agent, { now: true });
         settingsChanged();
         if (appWindow) appWindow.refresh();
@@ -5100,17 +5108,22 @@ let meetingsJobRun = null;
 // limit or a budget survives a restart; it holds times and a reason only, never a title or an account.
 let meetingsTimer = null;
 let meetingsRunTrigger = null; // what started the run under way (logged and shown), or null
-let meetingsQueuedManual = false; // Check now during a recording: it runs when the recording ends
-let meetingsWasRecording = false;
+let meetingsQueuedManual = false; // Check now during a recording: it is tried when the recording ends
 let meetingsWasOnline = true;
 let meetingsResetTime = null; // a usage limit's reset clock (patch 6), shown while paused; memory only
-const meetingsSyncState = (s = getSettings()) => s.meetings_sync || {};
+// This process's paid reads by a monotonic clock, so moving the wall clock forward can't age the budget out.
+const meetingsMono = { auto: [], manual: [] };
+const AUTO_TRIGGERS = new Set(['launch', 'cadence', 'baseline', 'pre-meeting', 'window', 'wake', 'network', 'after-recording']);
+const meetingsSyncState = (s = getSettings()) => meetingsSync.full(s.meetings_sync || {});
+/** The sync's state, written whole (settings deep-merge objects: a field left out would keep an old hold forever). */
+const writeSync = (sync) => trySettings({ meetings_sync: meetingsSync.full(sync) });
 function meetingsInputs(s = getSettings(), event = null) {
   const job = s.meetings_job || {};
   const agent = meetingsAgent(s);
   const st = s.meetings_job_status?.via === agent ? s.meetings_job_status : null;
   const at = st ? Date.parse(st.at) : NaN;
   const success = st?.lastSuccess?.at ? Date.parse(st.lastSuccess.at) : NaN;
+  const sync = meetingsSyncState(s);
   return {
     agent,
     on: job.on === true && meetingsConsented(agent, s) && (job.configured ? !job.needsSetup : true),
@@ -5118,41 +5131,61 @@ function meetingsInputs(s = getSettings(), event = null) {
     running: Boolean(meetingsJobRun),
     setup: Boolean(meetingsSetup),
     since: meetingsJobSince,
-    // The last try: a finished run, or a check that started one (a configured job may skip its read).
-    lastTry: Math.max(Number.isFinite(at) ? at : 0, meetingsSyncState(s).lastTry || 0),
+    // The last try: a finished run, or a reserved read (a configured job may skip its read after checking).
+    lastTry: Math.max(Number.isFinite(at) ? at : 0, sync.lastTry || 0, sync.lastAttempt || 0),
     lastSuccessAt: Number.isFinite(success) ? success : 0,
     events: upcomingMeetings(s),
-    sync: meetingsSyncState(s),
+    sync,
     event,
   };
 }
-/** A finished run (not setup's): the sync's backoff or pause from its reason (lib/meetings-sync.js afterRun). */
+/**
+ * Every paid read is reserved here, when it is sent (timer, events, Check now, setup, turning meetings on): the sync's
+ * gates and budget, and nothing goes unless the reservation was saved first (fail closed). kind: 'auto' for the
+ * timer's and events' triggers, else 'manual' (its own cap: one a minute, ten an hour).
+ */
+function reserveMeetingsRead(kind) {
+  const r = meetingsSync.reserve(meetingsSyncState(), kind, Date.now(), { mono: meetingsMono, monoNow: performance.now() });
+  if (!r.ok) return r;
+  if (!writeSync(r.sync)) return { ok: false, why: 'unsaved' };
+  meetingsMono[kind].push(performance.now());
+  return r;
+}
+/** A finished run (not setup's): the sync's holds from its reason (lib/meetings-sync.js afterRun), the state whole. */
 function noteMeetingsOutcome(st) {
   const reset = st.reason === 'limit' ? meetingsResetTime : null;
   if (st.reason !== 'limit') meetingsResetTime = null;
-  const sync = meetingsSync.afterRun(meetingsSyncState(), { ok: st.ok !== false, calendar: st.calendar, reason: st.reason, resetAt: meetingsSync.resetAt(reset) });
-  setSettings({ meetings_sync: sync });
+  writeSync(meetingsSync.afterRun(meetingsSyncState(), { ok: st.ok !== false, calendar: st.calendar, reason: st.reason, resetAt: meetingsSync.resetAt(reset) }));
   log('info', 'meetings sync', { trigger: meetingsRunTrigger, outcome: st.ok === false ? st.reason || 'failed' : st.calendar === false ? 'no-calendar' : 'ok', count: st.ok !== false && st.calendar ? st.count : null });
 }
-/** Starts a run for a trigger: automatic runs count in the budget; a configured job is verified first, as before. */
+/** Holds lift when what caused them may have changed: a sign-in, a set-up, turning meetings on. */
+function liftMeetingsHolds() {
+  writeSync(meetingsSync.unblock(meetingsSyncState()));
+  armMeetingsTimer();
+}
+/** Starts a run for a trigger; a configured job is verified first, as before. The read itself is reserved at dispatch. */
 function startMeetingsRun(agent, trigger) {
   const s = getSettings();
-  if (trigger !== 'manual') setSettings({ meetings_sync: { ...meetingsSync.counted(meetingsSyncState(s)), lastTry: Date.now() } });
   meetingsRunTrigger = trigger;
+  // An automatic check begun counts for the cooldown even when it ends before reading (an account still unknown).
+  if (AUTO_TRIGGERS.has(trigger) && !writeSync({ ...meetingsSyncState(s), lastAttempt: Date.now() })) return;
   const job = s.meetings_job || {};
   const run = job.configured ? verifyMeetings(agent) : meetingsReady(agent) ? runMeetingsJob(agent) : Promise.resolve(false);
   Promise.resolve(run).catch(() => {}).finally(() => armMeetingsTimer());
   settingsChanged();
 }
-/** The sync's one timer: re-armed after each check, on window open, wake and network change, and after a recording. */
+/**
+ * The sync's one timer: re-armed whenever any run settles (runMeetingsJob), on window open, wake, network change, the
+ * end of a recording and a change of holds. Due but held (a recording, a setup, a run under way): looked at again in
+ * a minute, never spun.
+ */
 function armMeetingsTimer(delay = null) {
   clearTimeout(meetingsTimer);
   let ms = delay;
   if (ms === null) {
     const plan = meetingsSync.nextRun(meetingsInputs());
     const at = plan.nextAt ? Date.parse(plan.nextAt) - Date.now() : 5 * 60 * 1000;
-    // At least every 5 minutes (wall-clock changes, a meeting added to the list); every minute while recording.
-    ms = Math.max(1000, Math.min(at, meetingsInputs().recording || meetingsQueuedManual ? 60 * 1000 : 5 * 60 * 1000));
+    ms = at > 1000 ? Math.min(at, 5 * 60 * 1000) : meetingsSync.SYNC.BLOCKED_RETRY_MS;
   }
   meetingsTimer = setTimeout(() => meetingsJobTick(), ms);
   meetingsTimer.unref?.();
@@ -5161,30 +5194,27 @@ function armMeetingsTimer(delay = null) {
 function meetingsJobTick(event = null) {
   try {
     const i = meetingsInputs(getSettings(), event);
-    // A recording just ended: a check queued by Check now runs, and the after-recording trigger is considered.
-    if (meetingsWasRecording && !i.recording) {
-      meetingsWasRecording = false;
-      if (meetingsQueuedManual && !i.running && !i.setup) {
-        meetingsQueuedManual = false;
-        if (i.on) return startMeetingsRun(i.agent, 'manual');
-      }
-      if (!event) return meetingsJobTick('after-recording');
+    // A recording ended: a check queued by Check now is tried (reserve decides), before the after-recording trigger.
+    if (event === 'after-recording' && meetingsQueuedManual && !i.recording && !i.running && !i.setup) {
+      meetingsQueuedManual = false;
+      if (i.on) return startMeetingsRun(i.agent, 'manual');
     }
-    if (i.recording) meetingsWasRecording = true;
-    const online = net.online !== false;
-    if (online && !meetingsWasOnline && !event) {
-      meetingsWasOnline = true;
-      return meetingsJobTick('network');
-    }
-    meetingsWasOnline = online;
     if (!meetingsJob.allowed(i.agent) || !meetingsReadyOrConfigured(i.agent)) return;
     const plan = meetingsSync.nextRun(i);
     if (plan.due) return startMeetingsRun(i.agent, plan.trigger);
   } finally {
-    if (!meetingsJobRun) armMeetingsTimer();
+    armMeetingsTimer();
   }
 }
 const meetingsReadyOrConfigured = (agent, s = getSettings()) => ((s.meetings_job || {}).configured ? true : meetingsReady(agent));
+/** Network back: a cheap look at net.online every 15 s (no read), so an outage between checks is seen. */
+function watchMeetingsNetwork() {
+  setInterval(() => {
+    const online = net.online !== false;
+    if (online && !meetingsWasOnline) meetingsJobTick('network');
+    meetingsWasOnline = online;
+  }, 15 * 1000).unref();
+}
 
 /**
  * One run: the person's own assistant reads its connected calendar (read only) and answers in a fixed shape; the
@@ -5218,6 +5248,14 @@ function runMeetingsJob(assistant, setup = null) {
   };
   if (!meetingsJob.findProgram(assistant)) {
     status({ ok: false, reason: 'not found' });
+    return Promise.resolve(false);
+  }
+  // The paid read: reserved first, whoever asked (fail closed when it can't be saved).
+  const kind = !setup && AUTO_TRIGGERS.has(meetingsRunTrigger) ? 'auto' : 'manual';
+  const held = reserveMeetingsRead(kind);
+  if (!held.ok) {
+    log('info', 'meetings read held', { trigger: meetingsRunTrigger, why: held.why });
+    if (setup) setup.status = { at: new Date().toISOString(), via: assistant, ok: false, reason: held.why === 'paused' ? 'limit' : 'busy' };
     return Promise.resolve(false);
   }
   const stop = new AbortController();
@@ -5345,6 +5383,7 @@ function runMeetingsJob(assistant, setup = null) {
     if (meetingsJobStop === stop) meetingsJobStop = null;
     meetingsJobRun = null;
     settingsChanged();
+    armMeetingsTimer(); // every run, whoever started it (setup, Check now, turning on), re-arms the one timer
   });
   return meetingsJobRun;
 }
@@ -6055,6 +6094,10 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
+    // the person's own names, so a call never copies stale or self entries and the public page never names them.
+    upcomingEvents: () => upcomingMeetings(),
+    selfNames: () => selfNames(),
     codexText: codexSummaryText, // Summary › Codex (lib/recorder.js summarizeMeeting)
     // How many displays are connected: a remembered display beyond them is unplugged.
     displayCount: () => {
@@ -6196,6 +6239,7 @@ async function boot() {
   acp.onPathChecked(() => settingsChanged()); // Windows: the short path of a Codex path with a space, once known
   meetingsJobSince = Date.now();
   armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000); // the sync's one timer (meetingsJobTick re-arms it)
+  watchMeetingsNetwork();
   setTimeout(sweepMeetingsFolders, 30 * 1000).unref(); // after launch has settled
 
   // Sleep stops the clock; on waking the recorder reopens connections that rarely survive a sleep,

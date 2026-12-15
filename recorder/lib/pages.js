@@ -129,7 +129,8 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, warnUncertain, timing }) {
+  constructor({ dir, auth, fetch, changed, warnUncertain, timing, self = null }) {
+    this.self = self; // the person's own names (main's one resolver), kept off the public page
     this.dir = dir;
     this.auth = auth;
     this.fetch = fetch;
@@ -284,7 +285,7 @@ class PageQueue {
       }
       // Never the person's own entry on the public page: their account and the calendar's owner.
       const me = this.auth.status() || {};
-      const self = [me.email, me.name, info.calendar_account].filter(Boolean);
+      const self = [...(this.self ? this.self() : []), me.email, me.name].filter(Boolean);
       const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url, self });
       // A crash after dispatch may leave an untracked page. Only server-side
       // idempotency can make a retry safe when the POST response was lost.

@@ -30,6 +30,8 @@ const SYNC = Object.freeze({
   WORK_DAYS: Object.freeze([1, 2, 3, 4, 5]), // Monday to Friday
   PER_HOUR: 4,
   PER_DAY: 24,
+  MANUAL_PER_HOUR: 10, // Check now, setup and turning meetings on: user-driven, but they spend usage too
+  BLOCKED_RETRY_MS: MIN, // due but held (recording, setup, a run under way): looked at again, never spun
   STALE_MS: Object.freeze({ window: 15 * MIN, 'after-recording': 15 * MIN, wake: 30 * MIN, network: 30 * MIN }),
   LIMIT_PAUSE_MS: HOUR,
 });
@@ -56,40 +58,92 @@ function nextWorkStart(t) {
   return t + SYNC.BASELINE_MS;
 }
 
-/** A run's outcome, as the sync's next state. sync: the state before; outcome: { ok, calendar, reason, resetAt }. */
+/**
+ * The sync's whole state, every field present: settings deep-merge objects, so a write that left one out would keep
+ * an old value (a block, a pause) forever. Always written whole (main.js writeSync).
+ */
+function full(sync = {}) {
+  const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const list = (v) => (Array.isArray(v) ? v.filter((t) => Number.isFinite(t) && t > 0) : []);
+  return {
+    runs: list(sync.runs), // automatic reads reserved, for the budget
+    manual: list(sync.manual), // user-driven reads reserved, for their own cap
+    lastTry: num(sync.lastTry), // the last read reserved
+    lastAttempt: num(sync.lastAttempt), // the last automatic check begun (a configured job may check without reading)
+    lastManual: num(sync.lastManual),
+    blocked: typeof sync.blocked === 'string' ? sync.blocked : null,
+    reason: typeof sync.reason === 'string' ? sync.reason : null,
+    pausedUntil: num(sync.pausedUntil),
+    backoffUntil: num(sync.backoffUntil),
+    backoffMs: num(sync.backoffMs),
+  };
+}
+
+// A clock moved back leaves times in the future: they are ignored (0), so a cooldown or the budget never stalls on
+// them. A clock moved forward is covered by this process's monotonic count (reserve's mono).
+const clamp = (t, now) => (t > now ? 0 : t);
+
+/** A run's outcome, as the sync's next state. outcome: { ok, calendar, reason, resetAt }. */
 function afterRun(sync = {}, outcome = {}, now = Date.now()) {
-  const base = { runs: sync.runs || [], lastManual: sync.lastManual || 0, ...(sync.lastTry ? { lastTry: sync.lastTry } : {}) };
-  if (outcome.ok && outcome.calendar !== false) return base; // any good read clears every backoff
+  const f = full(sync);
+  const base = { ...f, blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 };
+  if (outcome.ok && outcome.calendar !== false) return base; // any good read clears every hold
   const reason = outcome.ok ? 'no-calendar' : outcome.reason || 'failed';
   if (STOP.has(reason)) return { ...base, blocked: reason, reason };
   if (reason === 'limit') {
     const at = Number(outcome.resetAt);
-    const until = Number.isFinite(at) && at > now ? at : now + SYNC.LIMIT_PAUSE_MS;
-    return { ...base, pausedUntil: until, reason, ...(outcome.resetTime ? { resetTime: outcome.resetTime } : {}) };
+    return { ...base, reason, pausedUntil: Number.isFinite(at) && at > now ? Math.min(at, now + 24 * HOUR) : now + SYNC.LIMIT_PAUSE_MS };
   }
   const rule = BACKOFF[reason] || RETRY;
-  const ms = sync.reason === reason && sync.backoffMs ? Math.min(rule.max, sync.backoffMs * 2) : rule.first;
+  const ms = f.reason === reason && f.backoffMs ? Math.min(rule.max, f.backoffMs * 2) : rule.first;
   return { ...base, reason, backoffMs: ms, [rule.pause ? 'pausedUntil' : 'backoffUntil']: now + ms };
 }
 
-/** Something the person did that may change what blocked it: a manual check, a sign-in, a set-up. */
-const unblock = (sync = {}) => ({ runs: sync.runs || [], lastManual: sync.lastManual || 0, ...(sync.lastTry ? { lastTry: sync.lastTry } : {}) });
+/** Something that may have changed what held it (a sign-in, a setup, turning it on, Check now): holds go, counts stay. */
+const unblock = (sync = {}) => ({ ...full(sync), blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 });
 
-/** The automatic runs within the last day, oldest first. */
-const recentRuns = (sync, now) => (sync.runs || []).filter((t) => now - t < 24 * HOUR);
+/** The reads within the last day, oldest first (times clamped to now). */
+const recent = (list, now) => (list || []).filter((t) => t > 0 && t <= now && now - t < 24 * HOUR).sort((x, y) => x - y);
+const recentRuns = (sync, now) => recent(full(sync).runs, now);
 
-/** Why an automatic run can't start now, or null. */
+/**
+ * Whether a paid read may start now, checked when it is sent (every path: timer, events, Check now, setup, turning on).
+ *   kind: 'auto' | 'manual'; mono: reads this process made, by a monotonic clock ({ auto: [ms], manual: [ms] }, ms
+ *   from performance.now), so a clock moved forward can't age the budget out within a run of the app.
+ * Returns { ok: true, sync } (the state to save first: the read goes only once it is saved) or { ok: false, why }.
+ */
+function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = null } = {}) {
+  const f = full(sync);
+  if (f.pausedUntil > now) return { ok: false, why: 'paused' };
+  const monoCount = (list, ms) => (mono && Number.isFinite(monoNow) ? (list || []).filter((t) => monoNow - t < ms).length : 0);
+  if (kind === 'manual') {
+    const lastHour = recent(f.manual, now).filter((t) => now - t < HOUR).length;
+    if ((f.lastManual && now - clamp(f.lastManual, now) < SYNC.MANUAL_DEBOUNCE_MS) || monoCount(mono?.manual, SYNC.MANUAL_DEBOUNCE_MS) > 0) return { ok: false, why: 'cooldown' };
+    if (Math.max(lastHour, monoCount(mono?.manual, HOUR)) >= SYNC.MANUAL_PER_HOUR) return { ok: false, why: 'budget' };
+    return { ok: true, sync: { ...f, manual: [...recent(f.manual, now), now], lastManual: now, lastTry: now } };
+  }
+  if (f.blocked) return { ok: false, why: 'blocked' };
+  if (f.backoffUntil > now) return { ok: false, why: 'backoff' };
+  if (f.lastTry && now - clamp(f.lastTry, now) < SYNC.COOLDOWN_MS) return { ok: false, why: 'cooldown' };
+  const runs = recentRuns(f, now);
+  if (Math.max(runs.filter((t) => now - t < HOUR).length, monoCount(mono?.auto, HOUR)) >= SYNC.PER_HOUR) return { ok: false, why: 'budget' };
+  if (Math.max(runs.length, monoCount(mono?.auto, 24 * HOUR)) >= SYNC.PER_DAY) return { ok: false, why: 'budget' };
+  return { ok: true, sync: { ...f, runs: [...runs, now], lastTry: now } };
+}
+
+/** Why an automatic run can't start now, or null (the plan; reserve decides at dispatch). */
 function gate(s, now) {
   if (!s.on) return 'off';
   if (s.recording) return 'recording';
   if (s.running) return 'running';
   if (s.setup) return 'setup';
-  const sync = s.sync || {};
-  if (sync.blocked) return 'blocked';
-  if (sync.pausedUntil > now) return 'paused';
-  if (sync.backoffUntil > now) return 'backoff';
-  if (s.lastTry && now - s.lastTry < SYNC.COOLDOWN_MS) return 'cooldown';
-  const runs = recentRuns(sync, now);
+  const f = full(s.sync);
+  if (f.blocked) return 'blocked';
+  if (f.pausedUntil > now) return 'paused';
+  if (f.backoffUntil > now) return 'backoff';
+  const lastTry = clamp(s.lastTry || 0, now);
+  if (lastTry && now - lastTry < SYNC.COOLDOWN_MS) return 'cooldown';
+  const runs = recentRuns(f, now);
   if (runs.filter((t) => now - t < HOUR).length >= SYNC.PER_HOUR) return 'budget';
   if (runs.length >= SYNC.PER_DAY) return 'budget';
   return null;
@@ -97,14 +151,15 @@ function gate(s, now) {
 
 /** The time the gates allow an automatic run again (ignoring off, recording, running, setup and blocked). */
 function gateOpens(s, now) {
-  const sync = s.sync || {};
-  const runs = recentRuns(sync, now);
+  const f = full(s.sync);
+  const runs = recentRuns(f, now);
   const hour = runs.filter((t) => now - t < HOUR);
+  const lastTry = clamp(s.lastTry || 0, now);
   return Math.max(
     now,
-    sync.pausedUntil || 0,
-    sync.backoffUntil || 0,
-    s.lastTry ? s.lastTry + SYNC.COOLDOWN_MS : 0,
+    f.pausedUntil,
+    f.backoffUntil,
+    lastTry ? lastTry + SYNC.COOLDOWN_MS : 0,
     hour.length >= SYNC.PER_HOUR ? hour[hour.length - SYNC.PER_HOUR] + HOUR : 0,
     runs.length >= SYNC.PER_DAY ? runs[runs.length - SYNC.PER_DAY] + 24 * HOUR : 0,
   );
@@ -112,6 +167,7 @@ function gateOpens(s, now) {
 
 /** The timed triggers' next due time from s (ignoring gates): { at, trigger }. */
 function timed(s, now) {
+  s = { ...s, lastTry: clamp(s.lastTry || 0, now) };
   const candidates = [];
   // A minute after launch or turning meetings on (since), whenever that came after the last try.
   if (!s.lastTry || (s.since && s.since > s.lastTry)) candidates.push({ at: (s.since || now) + SYNC.FIRST_MS, trigger: 'launch' });
@@ -148,19 +204,18 @@ function nextRun(s, now = Date.now()) {
   return { due: false, trigger: null, nextAt, blockedBy: null };
 }
 
-/** Check now: 'started' | 'queued-recording' | 'paused' | 'cooldown' (or 'running' when one is under way). */
+/** Check now: 'started' | 'queued-recording' | 'paused' | 'cooldown' (the final word is reserve's, at dispatch). */
 function manual(s, now = Date.now()) {
   if (s.recording) return 'queued-recording';
-  const sync = s.sync || {};
-  if (sync.pausedUntil > now) return 'paused';
-  if (s.running || (sync.lastManual && now - sync.lastManual < SYNC.MANUAL_DEBOUNCE_MS)) return 'cooldown';
-  return 'started';
+  const f = full(s.sync);
+  if (f.pausedUntil > now) return 'paused';
+  if (s.running) return 'cooldown';
+  const r = reserve(f, 'manual', now);
+  return r.ok ? 'started' : r.why === 'paused' ? 'paused' : 'cooldown';
 }
 
-/** An automatic run starts now: counted in the budget. */
-const counted = (sync = {}, now = Date.now()) => ({ ...sync, runs: [...recentRuns(sync, now), now] });
 
-module.exports = { SYNC, BACKOFF, STOP, isWork, nextWorkStart, afterRun, unblock, gate, nextRun, manual, counted };
+module.exports = { SYNC, BACKOFF, STOP, isWork, nextWorkStart, full, afterRun, unblock, reserve, gate, nextRun, manual };
 
 /**
  * When a usage limit resets, from patch 6's reset clock ("3:30pm" or "3:30pm (Asia/Calcutta)"): the next such moment
@@ -171,17 +226,26 @@ function resetAt(clock, now = Date.now()) {
   if (!m) return null;
   const hour = (Number(m[1]) % 12) + (m[3] === 'pm' ? 12 : 0);
   const minute = Number(m[2] || 0);
-  let parts;
+  let fmt;
   try {
-    parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: m[4] || undefined, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
-      .formatToParts(new Date(now)).filter((p) => p.type !== 'literal').map((p) => [p.type, Number(p.value)]));
+    fmt = new Intl.DateTimeFormat('en-US', { timeZone: m[4] || undefined, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
   } catch {
     return null;
   }
-  const wallNow = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
-  const offset = wallNow - Math.floor(now / 1000) * 1000;
-  let at = Date.UTC(parts.year, parts.month - 1, parts.day, hour, minute) - offset;
-  if (at <= now) at += 24 * HOUR;
-  return at;
+  const wall = (t) => Object.fromEntries(fmt.formatToParts(new Date(t)).filter((p) => p.type !== 'literal').map((p) => [p.type, Number(p.value)]));
+  // The zone's offset at a moment, so a day across a clock change gets its own offset (never today's).
+  const offsetAt = (t) => {
+    const w = wall(t);
+    return Date.UTC(w.year, w.month - 1, w.day, w.hour % 24, w.minute, w.second) - Math.floor(t / 1000) * 1000;
+  };
+  const at = (y, mo, d) => {
+    const guess = Date.UTC(y, mo, d, hour, minute);
+    const first = guess - offsetAt(guess);
+    return guess - offsetAt(first);
+  };
+  const today = wall(now);
+  let t = at(today.year, today.month - 1, today.day);
+  if (t <= now) t = at(today.year, today.month - 1, today.day + 1);
+  return t;
 }
 module.exports.resetAt = resetAt;

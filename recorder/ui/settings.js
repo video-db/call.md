@@ -618,7 +618,7 @@ window.callmd.on('settings', (msg) => {
 });
 
 // The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
-const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary', 'summary-prompt', 'minimise-bar']);
+const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'minimise-bar']);
 function focusRow(id) {
   const control = $(id);
   const tab = control && control.closest('[role="tabpanel"]');

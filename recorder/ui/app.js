@@ -3,7 +3,7 @@
 /* The app window only renders data supplied by main. Titles, transcripts, summary replies and account
  * details are text, never markup. Refreshes update the surrounding text without replacing the player. */
 (function (root) {
-  const { list, text, time, sec, percent, clock, stamp, duration, playableDuration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
+  const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
   // Calls group as the prototype: Today, Yesterday, Earlier this week (from Monday), Earlier.
   const dayStart = (value) => { const d = new Date(value); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -152,23 +152,16 @@
   }
   function seek(at, source = null) {
     if (!S.model || sec(at) === null) return;
-    if (!S.transport || at >= S.playableSec) return;
+    if (!S.transport) return;
     seen(at, source);
     return S.transport('seek', at);
   }
   function seekTarget(cls, at, label = '') {
-    const playable = S.playerUrl && at < S.playableSec;
+    const playable = S.playerUrl && at < S.model.durationSec;
     const row = playable ? button('', cls, () => seek(at, row)) : el('span', cls);
     if (!playable) { row.tabIndex = 0; row.setAttribute('role', 'group'); }
     row.setAttribute('aria-label', (playable ? 'Play from ' : '') + clock(at) + label);
     return row;
-  }
-  function mediaDurationChanged(duration) {
-    if (sec(duration) === null || S.mediaDuration === duration) return;
-    S.mediaDuration = duration;
-    if (playableDuration(S.model, duration) === S.playableSec) return;
-    S.detailStamp = '';
-    renderCall();
   }
   function playerFailed() {
     S.failedUrl = S.playerUrl;
@@ -220,7 +213,7 @@
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
   function go(view) {
     const was = S.view; S.view = view;
-    if (was === 'call') { S.summaryIssue = null; S.playerEvents?.abort(); page.transcript.dispose(S); closeRowMenu(); }
+    if (was === 'call') { S.playerEvents?.abort(); page.transcript.dispose(S); closeRowMenu(); }
     if (was !== view) send({ type: 'view', view });
   }
   function header() {
@@ -685,11 +678,6 @@
   function keepFocus(container) {
     const focused = doc.activeElement;
     if (!container || !container.contains(focused) || focused.tagName === 'INPUT') return () => {};
-    // The same segment can switch between readable text and a seek button.
-    const segment = focused.dataset.segment;
-    if (segment !== undefined) return () => {
-      container.querySelector('.bub[data-segment="' + segment + '"]')?.focus({ preventScroll: true });
-    };
     const key = node => [node.tagName, node.getAttribute('aria-label'), node.textContent].join('|');
     const wanted = key(focused);
     const matches = () => [...container.querySelectorAll('button, summary, [tabindex]')].filter(node => key(node) === wanted);
@@ -716,16 +704,11 @@
     }
     if (!safeEmbed(m) || S.failedUrl === m.embed) metadata.append(el('span', '', duration(m.durationSec)));
     head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
-    const previousPlayer = S.playerUrl, previousLength = S.playableSec;
+    const previousPlayer = S.playerUrl;
     page.rail.render(ctx, metadata);
     const summary = $('call-summary'), waiting = summary.querySelector('.processing');
-    // Keep the retry response and its focused button alive through unrelated refreshes.
-    const issue = page.summary.summaryState(m).kind === 'failed' && JSON.stringify([m.summaryData, m.summaryTimedOut]);
-    if (!issue || issue !== S.summaryIssue || !summary.childElementCount) {
-      summary.replaceChildren();
-      page.summary.render(ctx, summary);
-      S.summaryIssue = issue;
-    }
+    summary.replaceChildren();
+    page.summary.render(ctx, summary);
     if (summary.querySelector('.processing')) $('summary-status').textContent = '';
     if (waiting && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind)) {
       summary.animate([{ opacity: 0 }, { opacity: 1 }], parseFloat(getComputedStyle(summary).getPropertyValue('--t-comp')));
@@ -735,7 +718,7 @@
     $('call-coach').replaceChildren(coach);
     page.coach.render(ctx, coach);
     // Preserve search, selection and focus when processing updates only the summary or recording.
-    if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl || previousLength !== S.playableSec) {
+    if (stamp !== S.transcriptStamp || previousPlayer !== S.playerUrl) {
       S.transcriptStamp = stamp;
       page.transcript.render(ctx, transcript);
     }
@@ -744,7 +727,7 @@
     content.scrollTop = scroll + (reading ? transcript.getBoundingClientRect().top - top : 0);
     restoreFocus();
   }
-  const ctx = { doc, S, RM, el, button, icon, chip, seek, seekTarget, playerFailed, mediaDurationChanged, refreshCall, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, chip, seek, seekTarget, playerFailed, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {
@@ -888,11 +871,6 @@
   if (doc.fonts) doc.fonts.ready.then(() => placeGlide(glideAt, false));
   function receiveState(state) {
     if (!state || typeof state !== 'object') return;
-    if (S.summaryIssue && S.model && state.features?.summary?.on === true && S.state.features?.summary?.on !== true) {
-      const summary = $('call-summary');
-      summary.replaceChildren();
-      page.summary.render(ctx, summary);
-    }
     S.state = { ...state, calls: list(state.calls), routes: list(state.routes) }; S.stateAt = Date.now();
     const ids = new Set(S.state.calls.map((c) => c && c.id));
     if (S.knownIds) for (const id of ids) if (!S.knownIds.has(id)) S.arrived.set(id, Date.now());

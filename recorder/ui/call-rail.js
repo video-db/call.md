@@ -342,19 +342,32 @@
   function render(ctx, metadata) {
     renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx);
     const { el, doc, S } = ctx, m = S.model;
-    const names = [...new Set([...list(m.people).map(p => text(p?.label)), ...list(m.attendees).map(text)].filter(n => n && n !== 'Them'))];
-    const known = names.filter(n => !/^Speaker [A-Z]+$/.test(n));
-    const label = known.length === names.length && names.length <= 3 ? ['You', ...names].join(', ') : `You and ${names.length} other${names.length === 1 ? '' : 's'}`;
-    const rows = talkSummary(talkRows(m)).byShare;
-    if (rows.length || m.mutedNote || names.length !== known.length || names.length > 3) {
+    const invited = [...new Set(list(m.attendees).map(text).filter(Boolean))];
+    const rows = talkSummary(talkRows(m)).byShare.filter(row => row.percent > 0);
+    const names = new Set();
+    if (list(m.segments).some(line => line?.src === 'me') || m.metrics?.heardSec?.me > 0) names.add('You');
+    for (const p of list(m.people)) if (text(p?.label)) names.add(p.label);
+    for (const row of rows) names.add(row.name);
+    if (names.size || invited.length || m.mutedNote) {
+      const speakers = [...names];
+      const compact = speakers.length <= 3 && speakers.every(name => !/^Speaker [A-Z]+/.test(name) && name !== 'Them');
+      const label = !names.size ? (invited.length ? 'Invited' : 'Who spoke') : compact ? speakers.join(', ') : 'Who spoke';
       const people = el('details', 'people'), head = el('summary', '', label), listBox = el('div', 'talk-list');
       people.id = 'people'; head.append(ctx.icon('back'));
       listBox.setAttribute('aria-label', 'Who spoke');
-      for (const row of rows) listBox.append(el('span', '', `${row.name} ${row.percent}%`));
+      for (const row of rows) listBox.append(el('span', '', row.name + ' ' + row.percent + '%'));
       for (const name of names) if (!rows.some(row => row.name === name)) listBox.append(el('span', '', name));
       if (m.mutedNote) listBox.append(el('span', '', m.mutedNote));
-      people.append(head, listBox); metadata.append(people);
-    } else metadata.append(el('span', '', label));
+      people.append(head);
+      if (listBox.childElementCount) people.append(listBox);
+      if (invited.length) {
+        const guests = el('div', 'invitees');
+        if (names.size) guests.append(el('strong', '', 'Invited'));
+        guests.append(invited.join(', '));
+        people.append(guests);
+      }
+      metadata.append(people);
+    }
     const pins = doc.getElementById('call-pins'); pins.replaceChildren();
     renderPins(ctx, pins);
   }

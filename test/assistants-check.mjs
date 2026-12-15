@@ -1254,3 +1254,19 @@ test('the reader keeps the reading position across Ask and returns focus after M
     assert.ok(await p.locator('#call-more:focus').count());
   }
 });
+
+test('the reader distinguishes invited people from speakers on a listen-only call', async t => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    qa.reply = m => m.type === 'call' && {
+      title: 'Example', attendees: ['<b>Guest</b>'], people: [{ label: 'Speaker A', sec: 20 }],
+      metrics: { heardSec: { me: 0, them: 20 } }, segments: [{ src: 'them', start: 0, text: 'Example' }],
+    };
+    qa.emit({ type: 'open', id: 'example' });
+  });
+  await p.locator('#people summary').click();
+  assert.equal(await p.locator('.talk-list').textContent(), 'Speaker A 100%');
+  assert.equal(await p.locator('.invitees').textContent(), 'Invited<b>Guest</b>');
+  assert.equal(await p.locator('.invitees b').count(), 0);
+  assert.doesNotMatch(await p.locator('#people').textContent(), /You/);
+});

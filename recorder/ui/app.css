@@ -163,7 +163,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .people summary { gap: 5px; }
 .people summary .icon { transform: rotate(-90deg); }
 .people[open] summary .icon { transform: rotate(90deg); }
-.talk-list { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0 0 14px; }
+.talk-list, .invitees { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0 0 14px; }
 .processing { gap: 8px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .processing .spinner { margin: 0; width: 16px; height: 16px; }

@@ -20,17 +20,18 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function fixture(t, colorScheme = 'light', deviceScaleFactor = 1) {
+async function fixture(t, colorScheme = 'light', deviceScaleFactor = 1, platform) {
   const page = await browser.newPage({ colorScheme, deviceScaleFactor, reducedMotion: 'reduce', offline: true, viewport: { width: 560, height: 120 } });
   t.after(() => page.close());
   page.setDefaultTimeout(3000);
   page.on('pageerror', e => errors.push(e.message));
-  await page.addInitScript(() => {
+  await page.addInitScript(os => {
+    if (os) Object.defineProperty(navigator, 'platform', { value: os });
     const handlers = [];
     window.sent = [];
     window.emit = msg => handlers.forEach(fn => fn(msg));
     window.callmd = { on: (_, fn) => handlers.push(fn), send: (_, msg) => sent.push(msg) };
-  });
+  }, platform);
   await page.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
   await page.evaluate(() => document.fonts.ready.then(() => true));
   return page;
@@ -151,7 +152,7 @@ test('losing capture ends the drag once and leaves the next click available', as
 });
 
 async function actions(page) {
-  return page.evaluate(() => sent.splice(0).filter(m => ['stop', 'mute', 'drag'].includes(m.type)).map(m => m.phase || m.type));
+  return page.evaluate(() => sent.splice(0).filter(m => ['main', 'stop', 'mute', 'drag'].includes(m.type)).map(m => m.phase || m.type));
 }
 
 test('a moved press never activates audio or Stop, and never blocks keyboard input', async t => {
@@ -184,9 +185,13 @@ test('a moved press never activates audio or Stop, and never blocks keyboard inp
 });
 
 for (const scale of [1, 1.5]) test('Windows margins stay transparent during a coach tip at ' + scale, async t => {
-  const page = await fixture(t, 'light', scale);
-  await page.evaluate(() => document.documentElement.classList.add('win'));
+  const page = await fixture(t, 'light', scale, 'Win32');
   await show(page, 'recording');
+  const part = await page.evaluate(() => {
+    emit({ type: 'shape' });
+    return sent.find(m => m.type === 'shape').parts[0];
+  });
+  assert.deepEqual(part, { ...await page.locator('#bar-surface').boundingBox(), radius: 20 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -397,13 +402,7 @@ test('Expand during shrink always restores Pause focus without stopping', async 
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const key of ['click', 'Enter', 'Space']) {
     await page.mouse.move(0, 0);
-    await page.evaluate(() => chooseCompact(true));
-    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
-    await page.evaluate(() => {
-      window.motion = barFrame.getAnimations().find(a => a.effect.getTiming().duration === 420);
-      motion.pause();
-      motion.currentTime = 160;
-    });
+    await holdReveal(page, true, 315);
     const pad = page.locator('#expand');
     if (key === 'click') {
       const r = await pad.boundingBox();
@@ -489,4 +488,162 @@ test('Saving cannot send another Stop from the keyboard', async t => {
   await page.keyboard.press('Enter');
   await page.keyboard.press('Space');
   assert.deepEqual(await actions(page), ['stop']);
+});
+
+async function holdReveal(page, small, ms) {
+  await page.evaluate(({ small, ms }) => {
+    if (small) emit({ type: 'toggle-minimise' });
+    else changeSize('peek');
+    window.motion = barFrame.getAnimations()[0];
+    motion.pause();
+    motion.currentTime = ms;
+  }, { small, ms });
+}
+
+async function center(page, selector) {
+  const r = await page.locator(selector).boundingBox();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+}
+
+test('Stop interrupts either reveal immediately and every Saving frame has a shaped surface', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    emit({ type: 'shape' });
+    const sendAction = window.callmd.send;
+    window.callmd.send = (channel, msg) => {
+      sendAction(channel, msg);
+      if (msg.type === 'stop') emit({ type: 'state', state: { status: 'stopping' } });
+    };
+  });
+  for (const small of [true, false]) for (const ms of [90, 210, 390]) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await show(page, 'recording', { minimised: false });
+    if (!small) await page.evaluate(() => chooseCompact(true));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await holdReveal(page, small, ms);
+    await page.mouse.click(...await center(page, '#stop'));
+    const result = await page.evaluate(async () => {
+      const frames = [];
+      const start = performance.now();
+      do {
+        const b = visibleBarRect(), s = statusEl.getBoundingClientRect();
+        frames.push(!changing && sizeMode === 'full' && statusEl.textContent === 'Saving' &&
+          s.width > 0 && s.left >= b.left && s.right <= b.right && b.width === bar.getBoundingClientRect().width);
+        await new Promise(requestAnimationFrame);
+      } while (performance.now() - start < 500);
+      const messages = sent.splice(0);
+      const parts = messages.filter(m => m.type === 'shape').map(m => m.parts[0]);
+      return {
+        stops: messages.filter(m => m.type === 'stop').length,
+        visible: frames.every(Boolean),
+        shaped: parts.every(p => p?.height === 40 && p.width > 0 && p.radius === 20),
+        final: parts.at(-1)?.width === visibleBarRect().width,
+      };
+    });
+    assert.deepEqual(result, { stops: 1, visible: true, shaped: true, final: true }, JSON.stringify({ small, ms, result }));
+  }
+});
+
+test('peek shields the original Expand pad until full and waves use elapsed time', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await holdReveal(page, true, 0);
+  const wave = async (ms, expected) => {
+    const values = await page.evaluate(time => {
+      motion.currentTime = time;
+      const level = expandBtn.querySelector('.levels');
+      return [Number(getComputedStyle(expandBtn).opacity), new DOMMatrix(getComputedStyle(level).transform).a];
+    }, ms);
+    assert.ok(Math.abs(values[0] - expected) < .001 && Math.abs(values[1] - (.2 + .8 * expected)) < .001, JSON.stringify({ ms, expected, values }));
+  };
+  await wave(210, 0);
+  await wave(315, .5);
+  await wave(420, 1);
+  await page.evaluate(() => motion.finish());
+  await page.waitForFunction(() => !changing);
+  const point = await center(page, '#expand');
+  await holdReveal(page, false, 0);
+  await wave(0, 1);
+  for (const ms of [10, 100, 147, 200, 400]) {
+    await wave(ms, Math.max(0, 1 - ms / 147));
+    await page.mouse.click(...point);
+    assert.equal(await page.evaluate(() => pendingClick), null);
+  }
+  await wave(420, 0);
+  await page.evaluate(() => motion.finish());
+  await page.waitForFunction(() => !changing);
+  assert.deepEqual(await actions(page), []);
+  await page.mouse.click(...point);
+  assert.deepEqual(await actions(page), ['main']);
+});
+
+test('shrinking from an open or opening screen name holds Stop until the reveal finishes', async t => {
+  const page = await fixture(t);
+  for (const h of ['left', 'center']) for (const label of ['Display 1', 'Built-in Retina Display']) for (const midway of [false, true]) {
+    await page.mouse.move(0, 0);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await show(page, 'recording', { minimised: false, screen: { available: true, display: 1, state: 'recording', label } });
+    await page.evaluate(h => applyLayout({ h, barSide: 24 }), h);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.mouse.move(...await center(page, '#ch-screen'));
+    await page.waitForFunction(() => chScreen.getBoundingClientRect().width > 30);
+    if (!midway) await page.waitForFunction(() => !chScreen.style.width);
+    const initial = await page.evaluate(() => {
+      const name = chScreen.getBoundingClientRect().width;
+      const x = stopBtn.getBoundingClientRect().x;
+      emit({ type: 'toggle-minimise' });
+      window.drift = [];
+      const check = () => {
+        if (!changing && !compactActive()) return;
+        if (stopBtn.getBoundingClientRect().x !== x || chScreen.getBoundingClientRect().width !== name) drift.push([stopBtn.getBoundingClientRect().x, chScreen.getBoundingClientRect().width]);
+        requestAnimationFrame(check);
+      };
+      check();
+      return { name, x, hover: chScreen.classList.contains('is-hover') };
+    });
+    assert.equal(initial.hover, false);
+    await page.waitForFunction(() => !changing && compactActive());
+    const point = await center(page, '#stop');
+    await page.mouse.move(...point);
+    await page.waitForTimeout(120);
+    await page.mouse.click(...point);
+    assert.deepEqual(await actions(page), ['stop']);
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => !changing);
+    assert.deepEqual(await page.evaluate(() => drift.slice(0, 3)), [], JSON.stringify({ h, label, midway, initial }));
+    await page.waitForFunction(() => chScreen.getBoundingClientRect().width === 30);
+  }
+});
+
+test('Ask, the speaker, people and the badge cannot shift a folded Stop', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording', { askUntil: 0 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const start = await page.locator('#stop').boundingBox();
+  await page.evaluate(() => {
+    chooseCompact(true);
+    emit({ type: 'state', state: { muted: { them: true }, askUntil: Date.now() + 60000, limitMs: 964000, names: true, people: [{}] } });
+  });
+  await page.waitForFunction(() => !changing);
+  assert.deepEqual(await page.locator('#stop').boundingBox(), start);
+  assert.ok(await page.evaluate(() => expandBtn.classList.contains('warning')));
+  await holdReveal(page, false, 390);
+  assert.deepEqual(await page.locator('#stop').boundingBox(), start);
+  await page.evaluate(() => motion.finish());
+  await page.waitForFunction(() => !changing && !speakerBtn.hidden && !peopleBtn.hidden && !leftEl.hidden && bar.classList.contains('can-ask'));
+});
+
+test('revealing under a stationary pointer restores the open screen name', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.mouse.move(...await center(page, '#ch-screen'));
+  await page.waitForFunction(() => chScreen.classList.contains('shows-name'));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => emit({ type: 'toggle-minimise' }));
+  await page.waitForFunction(() => compactActive() && !changing);
+  await page.evaluate(() => emit({ type: 'toggle-minimise' }));
+  await page.waitForFunction(() => !changing);
+  assert.ok(await page.evaluate(() => screenPointed && chScreen.matches('.is-hover.shows-name')));
 });

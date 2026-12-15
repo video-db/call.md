@@ -145,8 +145,10 @@ function renderStop(v, now) {
   const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
   const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
   const badge = minutes ? minutes + ' min' : '';
-  if (leftEl.textContent !== badge) leftEl.textContent = badge;
-  leftEl.hidden = !badge;
+  if (!frozenWidths || (badge && !leftEl.hidden)) {
+    if (leftEl.textContent !== badge) leftEl.textContent = badge;
+    leftEl.hidden = !badge;
+  }
   const key = (state.keys || {}).stop;
   const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
@@ -197,7 +199,7 @@ function renderBar(now) {
   const v = view();
   const muted = state.muted || {};
   const isLive = v === 'recording' || v === 'paused';
-  const canAsk = isLive && (Number(state.askUntil) || 0) > now;
+  const canAsk = frozenWidths ? bar.classList.contains('can-ask') : isLive && (Number(state.askUntil) || 0) > now;
   const cls = `bar state-${v}${canAsk ? ' can-ask' : ''}`;
   if (bar.className !== cls) bar.className = cls;
   // The words on Record: the count, then "Starting…", while it counts in, and still as it folds once the start begins.
@@ -220,7 +222,7 @@ function renderBar(now) {
   setTip(mainBtn, mainTitle(v));
   // The assistant Ask opens: its mark in place of the bot once one is chosen, and its name in the tooltip.
   const askWith = state.askDefault === 'chatgpt' || state.askDefault === 'claude' ? state.askDefault : null;
-  if (askMarkOf !== askWith) {
+  if (!frozenWidths && askMarkOf !== askWith) {
     askMarkOf = askWith;
     askMark.innerHTML = askWith ? MARKS[askWith] : '';
     askMark.hidden = !askWith;
@@ -269,11 +271,11 @@ function renderBar(now) {
   );
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
-  speakerBtn.hidden = !spkOff;
+  if (!frozenWidths) speakerBtn.hidden = !spkOff;
   expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];
-  peopleBtn.hidden = people.length === 0;
+  if (!frozenWidths) peopleBtn.hidden = people.length === 0;
   const count = people.length ? String(people.length) : '';
   if (peopleCount.textContent !== count) peopleCount.textContent = count;
   setTip(peopleBtn, people.length === 1 ? '1 person on this call' : `${people.length} people on this call`);
@@ -288,5 +290,5 @@ function renderBar(now) {
     moreOpen = false;
     moreKey = null;
   }
-  renderScreen(v); // the screen button before a call, the screen icon during one (widget-screen.js)
+  if (!frozenWidths) renderScreen(v); // the screen button before a call, the screen icon during one (widget-screen.js)
 }

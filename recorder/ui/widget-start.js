@@ -40,7 +40,7 @@ let refreshShape = null;
 const shapeId = document.documentElement.classList.contains('win') ? crypto.randomUUID() : undefined;
 send({ type: 'ready', shapeId });
 
-// Position changes and transforms can move a card without resizing it.
+// Shaped windows. Position changes and transforms can move a card without resizing it.
 // Electron clips drawing as well as input, so include the tooltip while it is visible.
 function watchShape() {
   if (document.documentElement.classList.contains('shaped')) return;

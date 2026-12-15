@@ -169,9 +169,7 @@
             const reply = await ctx.invoke({ type: 'retry-summary', id: S.selected });
             if (reply?.reason === 'disabled') {
               const settings = ctx.button('Settings', 'small button', () => ctx.action({ type: 'settings', focus: 'summary' }));
-              const line = el('span', '', 'Summaries are off in ');
-              line.append(settings);
-              note.replaceChildren(line);
+              note.replaceChildren(el('span', '', reply.message), settings);
               settings.focus({ preventScroll: true });
             } else if (!reply?.ok) ctx.notice(reply?.message || 'The summary couldn’t be started.');
           } catch { ctx.notice('The summary couldn’t be started.'); }

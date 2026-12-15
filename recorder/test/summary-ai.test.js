@@ -355,7 +355,7 @@ test('a call reader retry reports summaries turned off and opens the summary swi
   const result = await action({ type: 'retry-summary', id: ctx.id });
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'disabled');
-  assert.equal(result.message, 'Summaries are off in Settings');
+  assert.equal(result.message, 'Summaries are off');
   assert.equal(ctx.rec.summaryJobs.size, 0);
   assert.equal(ctx.calls(), 0);
   await action({ type: 'settings', focus: 'summary' });

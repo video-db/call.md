@@ -1315,13 +1315,16 @@ test('the reader points a disabled summary retry to Summary after each call', as
   await p.evaluate(() => {
     qa.reply = m => {
       if (m.type === 'call') return { title: 'Example', summaryData: { status: 'failed' } };
-      if (m.type === 'retry-summary') return { ok: false, reason: 'disabled', message: 'Summaries are off in Settings' };
+      if (m.type === 'retry-summary') return { ok: false, reason: 'disabled', message: 'Summaries are off' };
     };
     qa.emit({ type: 'open', id: 'example' });
   });
   await p.getByRole('button', { name: 'Try again' }).click();
-  await p.getByText('Summaries are off in Settings').waitFor();
-  await p.locator('#call-summary').getByRole('button', { name: 'Settings' }).click();
+  const issue = p.locator('#call-summary .summary-issue');
+  await issue.getByText('Summaries are off', { exact: true }).waitFor();
+  assert.deepEqual(await issue.locator(':scope > *').allTextContents(), ['Summaries are off', 'Settings']);
+  assert.equal(await issue.locator('button:focus').textContent(), 'Settings');
+  await p.keyboard.press('Enter');
   const target = await p.evaluate(() => qa.sent.find(m => m.type === 'settings'));
   assert.equal(target.focus, 'summary');
   const data = card(settings({ routes: routes() }), { summary: { on: false } });

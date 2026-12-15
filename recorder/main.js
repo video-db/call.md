@@ -3667,7 +3667,7 @@ async function appAction(msg) {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
       const result = recorder.startSummary(msg.id, { retryOnly: true });
-      if (result.reason === 'disabled') return { ...result, message: 'Summaries are off in Settings' };
+      if (result.reason === 'disabled') return { ...result, message: 'Summaries are off' };
       return result;
     }
     case 'open-folder': {

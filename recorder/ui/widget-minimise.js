@@ -11,7 +11,8 @@ let suppressCompactClick = false;
 let restoreTimer = null;
 let sizeMode = 'full';
 let changing = false;
-let pendingClick = null;
+let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
+let pendingSize = null; // a size asked for during a size change (the setting, a hold): applied after the click
 let pressing = false;
 let minuteLabel = '';
 let resumeSmall = false;
@@ -112,7 +113,8 @@ function renderCompact(now) {
 
 async function changeSize(next) {
   if (sizeMode === next && !changing) return;
-  if (changing) return afterMorph(() => changeSize(next));
+  // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
+  if (changing) { pendingSize = next; return; }
   changing = true;
   holdPeek();
   tipHide(true);
@@ -157,9 +159,11 @@ async function changeSize(next) {
   }
   changing = false;
   render();
-  const click = pendingClick;
+  const click = pendingClick, size = pendingSize;
   pendingClick = null;
+  pendingSize = null;
   if (click) click();
+  if (size && !changing) changeSize(size); // a click that began its own change wins; it reconciles again from state
 }
 
 // The bar and, while it shows, the transcript above it: reading the transcript keeps a peek open.

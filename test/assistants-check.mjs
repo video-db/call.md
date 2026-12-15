@@ -1154,3 +1154,31 @@ test('Minimise switched off during the shrink fade ends on the full bar', async 
   await p.waitForTimeout(1500);
   assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
 });
+
+// A Stop clicked during the shrink fade must still stop once, even when Minimise turns off before the fade ends (its
+// size change waits behind the click, never in its place). Real mouse input, both motion settings.
+for (const motion of ['reduce', 'no-preference']) {
+  test(`Stop clicked during the shrink fade stops once, with Minimise turned off mid-fade (${motion})`, async (t) => {
+    const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+    t.after(() => p.close());
+    await p.addInitScript(() => {
+      const h = [];
+      window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+      window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+    });
+    await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec(false);
+    await p.waitForTimeout(2300);
+    const box = await p.locator('#stop').boundingBox();
+    await rec(true); // the shrink's fade begins
+    await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // Stop, during the fade
+    await rec(false); // Minimise off before the fade ends
+    await p.waitForTimeout(1500);
+    const stops = await p.evaluate(() => window.qa.sent.filter((m) => m && m.type === 'stop').length);
+    assert.equal(stops, 1, 'exactly one stop');
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'ends on the full bar');
+  });
+}

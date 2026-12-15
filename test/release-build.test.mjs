@@ -99,6 +99,17 @@ test('published files carry the artifacts publisher\'s names, {project}-{version
   assert.equal(publishedName(FEED_BASE, '2.0.1', 'x64', 'dmg'), 'call.md-2.0.1-mac-x64.dmg');
 });
 
+test('Windows setup waits silently for updates and only requests an atomic idle quit', async () => {
+  const { UNINSTALL_NSH } = await import('../scripts/build-windows.mjs');
+  const dir = path.dirname(UNINSTALL_NSH);
+  const setup = fs.readFileSync(path.join(dir, 'setup.nsh'), 'utf8');
+  assert.match(setup, /\$\{If\} \$\{Silent\}\s+!insertmacro checkRecorder "-WaitOnly"\s+\$\{Else\}/);
+  assert.match(setup, /\$0 != 13[\s\S]*?"Continue" 8[\s\S]*?\$\{Loop\}/);
+  if (process.platform === 'win32') {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('windows-setup.ps1', import.meta.url))]);
+  }
+});
+
 test('Windows: the installer and its update zip carry the artifacts publisher\'s win names, and latest-win.json is signed for win32 [RB-08]', async () => {
   const { installerName, installerConfig, WINDOWS_APP_ID } = await import('../scripts/build-windows.mjs');
   const { publishWindows } = await import('../scripts/publish-update.mjs');

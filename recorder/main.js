@@ -5504,6 +5504,7 @@ function routes() {
     ...(process.env.CALL_MD_DEV === '1' ? { 'POST /qa-full-bar': (b) => ({ ok: true, on: (qaFullBar = b.on === true) }) } : {}),
     'GET /status': () => ({
       ...recorder.publish(),
+      atomic_idle_quit: true, // Older versions could quit even if a recording started after the reply.
       widget_visible: widgetShown(),
       widget_bounds: widget && !widget.isDestroyed() ? widget.getBounds() : null,
       content_protected: contentProtected,
@@ -5552,6 +5553,12 @@ function routes() {
       if (b && b.when_idle) {
         const busy = busyWith();
         if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${busy.map((k) => BUSY_WORDS[k] || k).join(', ')}, so it keeps running for now.` };
+        // Leave time for the HTTP reply. A recording can start in that gap.
+        // Recheck and close the start gate in one turn, without going through app.quit().
+        setTimeout(() => {
+          if (!busyWith().length) beginQuit(b.installer ? 'installer' : 'quit');
+        }, 100);
+        return { ok: true };
       }
       // A recording still processing: Call.md closes once it is ready, as Quit in the menu does.
       if (!recorder.m && recordingNotReady()) {
@@ -5811,6 +5818,7 @@ function exitNow() {
 function beginQuit(why) {
   if (quitting) return;
   quitting = true;
+  if (recorder) recorder.quitting = true; // Recorder.start refuses even a reentrant start during shutdown.
   stopAgentRuns('quit');
   dropHeldCall();
   shutdownAndExit(why);

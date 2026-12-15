@@ -6,7 +6,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
 
-- **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks before closing it, and never closes it while you record.
+- **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
 
 - **Windows floating controls take the first click.** You can open the ⋮ menu even when the pointer is already resting on the bar. Clicks in the transparent space still reach the window behind it.
 

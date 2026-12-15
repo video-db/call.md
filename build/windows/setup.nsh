@@ -38,22 +38,28 @@ Caption "Call.md"
 !macro prepare
   InitPluginsDir
   File /oname=$PLUGINSDIR\close.ps1 "${CALL_MD_DIR}/close.ps1"
-  !ifdef BUILD_UNINSTALLER
-    ${IfNot} ${Silent}
+  ${If} ${Silent}
+    !insertmacro checkRecorder "-WaitOnly"
+  ${Else}
+    !ifdef BUILD_UNINSTALLER
       !insertmacro prompt "Uninstall Call.md?" "Your calls stay in your Call.md folder." "Uninstall" 8
-    ${EndIf}
-    !insertmacro checkRecorder "-Quit"
-  !else
-    ${If} ${Silent}
-      !insertmacro checkRecorder "-Quit"
-    ${Else}
-      !insertmacro checkRecorder ""
-      ${If} $0 == 10
-        !insertmacro prompt "Call.md is open" "Quit Call.md to continue." "Quit and install" 8
+    !endif
+    ${Do}
+      !ifdef BUILD_UNINSTALLER
         !insertmacro checkRecorder "-Quit"
+      !else
+        !insertmacro checkRecorder ""
+        ${If} $0 == 10
+          !insertmacro prompt "Call.md is open" "Quit Call.md to continue." "Quit and install" 8
+          !insertmacro checkRecorder "-Quit"
+        ${EndIf}
+      !endif
+      ${If} $0 != 13
+        ${ExitDo}
       ${EndIf}
-    ${EndIf}
-  !endif
+      !insertmacro prompt "Call.md is open" "Quit Call.md, then choose Continue." "Continue" 8
+    ${Loop}
+  ${EndIf}
   ${If} $0 != 0
     ${IfNot} ${Silent}
       ${If} $0 == 11

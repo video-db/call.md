@@ -15,7 +15,7 @@
  */
 
 const path = require('path');
-const { BrowserWindow, screen, ipcMain } = require('electron');
+const { BrowserWindow, screen, ipcMain, systemPreferences } = require('electron');
 const windows = require('./windows');
 const Layout = require('./ui/layout');
 
@@ -23,7 +23,7 @@ const QUESTION_LIMIT = 4000; // longer than this is not a question typed in the 
 
 const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the transcript back (ui/sidepanel.css)
 
-function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, placements = [], onPlace = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
+function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, placements = [], raiseBar = () => {}, onPlace = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
   let win = null;
   let ready = false;
   let over = false; // Windows: the pointer is on the panel, so the window takes clicks
@@ -52,8 +52,8 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   const compositor = windows.placedByCompositor(platform);
   let placed = null;
 
-  function remember(display, bounds) {
-    placed = { display: { id: display.id, workArea: { ...display.workArea } }, bounds };
+  function remember(display, bounds, preferred) {
+    placed = { display: { id: display.id, workArea: { ...display.workArea } }, bounds, preferred };
   }
 
   function restore() {
@@ -63,7 +63,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       return { width, height };
     }
     const next = Layout.restorePanel(screen.getAllDisplays(), fallback, placements, edge, avoid());
-    remember(next.display, next.bounds);
+    remember(next.display, next.bounds, next.preferred);
     return placed.bounds;
   }
 
@@ -72,15 +72,46 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     const bounds = Layout.fitPanel(display.workArea, {
       ...drag.size, x: x - drag.offsetX, y: y - drag.offsetY,
     }, avoid().bar);
-    applyBounds(display, bounds);
+    applyBounds(display, bounds, drag.size);
   }
 
-  function applyBounds(display, bounds) {
-    const previous = placed?.bounds;
-    remember(display, bounds);
-    if (previous && ['x', 'y', 'width', 'height'].every(k => previous[k] === bounds[k])) return;
-    // setPosition reads the last rounded native size back on Windows. At fractional DPI that can grow every move.
-    win.setBounds(bounds);
+  // Very short work areas may have no clear space even at the compact floor. Stop on the bar stays above it.
+  function keepBarAbove() {
+    const b = placed.bounds;
+    if (b.height > Layout.SIDE.floor) return;
+    const bar = avoid().bar;
+    if (bar && b.x < bar.x + bar.width && b.x + b.width > bar.x && b.y < bar.y + bar.height && b.y + b.height > bar.y) raiseBar();
+  }
+
+  let growth = null;
+  function cancelGrowth() {
+    if (growth) clearInterval(growth.timer);
+    growth = null;
+  }
+
+  function applyBounds(display, bounds, preferred) {
+    const previous = growth?.frame || placed.bounds;
+    const same = ['x', 'y', 'width', 'height'].every(k => placed.bounds[k] === bounds[k]);
+    remember(display, bounds, preferred);
+    if (same) return keepBarAbove();
+    cancelGrowth();
+    // setPosition reuses a rounded native size. Always supply dimensions, including during a drag.
+    if (!drag && bounds.height > previous.height && !systemPreferences.getAnimationSettings().prefersReducedMotion) {
+      // Grow inside the final clear rectangle. Move out of the bar's way immediately.
+      const started = Date.now();
+      const y = Math.max(bounds.y, Math.min(previous.y, bounds.y + bounds.height - previous.height));
+      const tick = () => {
+        const t = Math.min(1, (Date.now() - started) / 160);
+        const remaining = (1 - t) ** 3;
+        growth.frame = { ...bounds, y: bounds.y + Math.round((y - bounds.y) * remaining),
+          height: bounds.height - Math.round((bounds.height - previous.height) * remaining) };
+        win.setBounds(growth.frame);
+        if (t === 1) cancelGrowth();
+      };
+      growth = { timer: setInterval(tick, 16) };
+      tick();
+    } else win.setBounds(bounds);
+    keepBarAbove();
   }
 
   function make() {
@@ -123,6 +154,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     win.on('blur', () => allowTyping(false));
     win.on('closed', () => {
       if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
+      cancelGrowth();
       const byItself = !docking;
       win = null;
       ready = false;
@@ -187,14 +219,18 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
         if (compositor) break;
         if (msg.phase === 'start') {
           // Capture the requested logical size once. Never feed native pixel rounding back into the drag.
-          const { width, height } = placed.bounds;
+          if (growth) {
+            cancelGrowth();
+            win.setBounds(placed.bounds);
+          }
+          const { width, height } = placed.preferred;
           drag = { offsetX: Number(msg.offsetX) || 0, offsetY: Number(msg.offsetY) || 0, size: { width, height } };
         } else if (drag && msg.phase === 'move' && Number.isFinite(msg.screenX) && Number.isFinite(msg.screenY)) {
           movePanel(msg.screenX, msg.screenY);
         } else if (drag && msg.phase === 'end') {
           if (Number.isFinite(msg.screenX) && Number.isFinite(msg.screenY)) movePanel(msg.screenX, msg.screenY);
           drag = null;
-          const saved = Layout.panelPlacement(placed.display, placed.bounds);
+          const saved = Layout.panelPlacement(placed.display, { ...placed.bounds, ...placed.preferred });
           placements = [saved, ...placements.filter(p => p.id !== saved.id)].slice(0, 16);
           onPlace(placements);
         }
@@ -211,10 +247,14 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       if (at === 'left' || at === 'right') edge = at;
       if (!win || win.isDestroyed()) make();
       else if (!win.isVisible() && !compositor) win.setBounds(restore());
-      if (!win.isVisible()) win.showInactive();
+      if (!win.isVisible()) {
+        win.showInactive();
+        if (!compositor) keepBarAbove();
+      }
     },
     /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */
     hide() {
+      cancelGrowth();
       drag = null;
       allowTyping(false);
       if (win && !win.isDestroyed() && win.isVisible()) win.hide();
@@ -222,6 +262,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     /** Closed: the transcript is back on the controls. */
     destroy({ fade = false } = {}) {
       if (!win || win.isDestroyed()) return;
+      cancelGrowth();
       docking = true;
       if (!fade || !ready || !win.isVisible()) return win.destroy();
       // Fades as the transcript comes back above the bar (the bar's FADE_MS), then goes; a new pop makes a new window.
@@ -240,9 +281,10 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       const own = displays.find(d => d.id === placed.display.id);
       if (!own || ['x', 'y', 'width', 'height'].some(k => own.workArea[k] !== placed.display.workArea[k])) {
         const next = Layout.restorePanel(displays, screen.getDisplayMatching(area()), placements, edge, avoid());
-        applyBounds(next.display, next.bounds);
+        applyBounds(next.display, next.bounds, next.preferred);
       } else {
-        applyBounds(own, Layout.fitPanel(own.workArea, placed.bounds, avoid().bar));
+        const wanted = { ...placed.bounds, ...placed.preferred };
+        applyBounds(own, Layout.fitPanel(own.workArea, wanted, avoid().bar), placed.preferred);
       }
     },
     visible: () => Boolean(win && !win.isDestroyed() && win.isVisible()),

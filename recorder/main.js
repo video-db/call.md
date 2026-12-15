@@ -1087,7 +1087,7 @@ function syncSidePanel(state) {
 
 /**
  * The pill: with the live transcript on, it moves to its side panel, and back to the bar when the bar is full again.
- * Only a pop the pill made is undone, and only while the person hasn't moved the panel to the other edge; a panel
+ * Only a pop the pill made is undone, and only while the person hasn't moved the panel; a panel
  * they popped out or moved themselves stays.
  */
 let txPoppedForPill = false;
@@ -6117,6 +6117,7 @@ async function boot() {
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
     placements: getSettings().transcript.placements,
+    raiseBar: () => { if (widget && !widget.isDestroyed() && widget.isVisible()) widget.moveTop(); },
     onPlace: (placements) => {
       txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
       setSettings({ transcript: { placements } });

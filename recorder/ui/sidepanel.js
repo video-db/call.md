@@ -37,6 +37,9 @@ const view = window.CallmdTxView.create(box, {
   flashMs: 2400,
 });
 
+// The tools and notice can change height when the controls move past this window.
+window.addEventListener('resize', view.settle);
+
 // ----- The keyboard: taken when a field is clicked (main.js makes the window take it), given back when left.
 let typingInto = null;
 const keys = {

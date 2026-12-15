@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const L = require('../ui/layout');
 
-function harness({ displays, area, avoid = () => ({}), session = 'x11', ...callbacks }) {
+function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, ...callbacks }) {
   const platformOf = () => callbacks.platform || 'darwin';
   const listeners = new Map();
   const created = [];
@@ -58,7 +58,7 @@ function harness({ displays, area, avoid = () => ({}), session = 'x11', ...callb
     blur() { this.focused = false; }
     isFocused() { return this.focused; }
   }
-  const electron = { BrowserWindow: Window, screen, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
+  const electron = { BrowserWindow: Window, screen, systemPreferences: { getAnimationSettings: () => ({ prefersReducedMotion: !clock }) }, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
   const context = {
     module: { exports: {} },
     __dirname: path.join(__dirname, '..'),
@@ -73,6 +73,7 @@ function harness({ displays, area, avoid = () => ({}), session = 'x11', ...callb
       return require(id);
     },
     setTimeout,
+    ...clock,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'sidepanel.js'), 'utf8'), context);
   const panel = context.module.exports.createSidePanel({ area, avoid, platform: 'darwin', ...callbacks });
@@ -165,6 +166,81 @@ for (const platform of ['win32', 'darwin', 'linux']) {
     assert.deepEqual(h.win().getBounds(), nudged);
   });
 }
+
+for (const [width, height, short] of [[911, 464, 197], [853, 632, 281]]) {
+  test(`a bar crossing ${width}×${height} only shortens the panel temporarily, including across a drop and Dock`, () => {
+    const workArea = { x: 0, y: 0, width, height };
+    const display = { id: 1, bounds: workArea, workArea };
+    const centre = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
+    const corner = { ...centre, x: 12, y: height - 62 };
+    let bar = corner;
+    let saved;
+    const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), onPlace: p => { saved = p; } });
+    const full = L.sidePanel({ area: workArea, edge: 'right' }).height;
+    const size = () => h.win().getBounds().height;
+    h.panel.show('right');
+    assert.equal(size(), full);
+    bar = centre;
+    h.panel.replace();
+    assert.equal(size(), short);
+    bar = corner;
+    h.panel.replace();
+    assert.equal(size(), full, 'the original height returns as soon as there is space');
+    bar = centre;
+    h.panel.replace();
+    h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 22 });
+    h.send({ type: 'drag', phase: 'move', screenX: 410, screenY: 33 });
+    h.send({ type: 'drag', phase: 'end' });
+    assert.equal(size(), short);
+    assert.equal(saved[0].height, full);
+    h.panel.destroy();
+    bar = corner;
+    h.panel.show();
+    assert.equal(size(), full, 'Dock and reopen use the preferred size');
+    const b = h.win().getBounds();
+    assert.ok(b.x >= corner.x + corner.width + L.SIDE.clear || b.y + b.height <= corner.y - L.SIDE.clear);
+  });
+}
+
+test('when even the floor cannot clear the bar, keep the controls above it and ease back when clear', () => {
+  const workArea = { x: 0, y: 0, width: 800, height: 420 };
+  const display = { id: 1, bounds: workArea, workArea };
+  const middle = { x: 206, y: 185, width: 389, height: 50 };
+  let bar = middle;
+  let raised = 0;
+  let now = 0;
+  let tick = null;
+  const clock = {
+    Date: { now: () => now },
+    setInterval(fn) { tick = fn; return 1; },
+    clearInterval() { tick = null; },
+  };
+  const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), clock, raiseBar: () => raised++ });
+  h.panel.show();
+  const size = () => h.win().getBounds().height;
+  assert.equal(size(), 196);
+  assert.equal(raised, 1);
+  bar = null;
+  h.panel.replace();
+  assert.equal(size(), 196);
+  now = 80;
+  tick();
+  assert.ok(size() > 196 && size() < 400);
+  now = 160;
+  tick();
+  assert.equal(size(), 400);
+  assert.equal(tick, null);
+  bar = middle;
+  h.panel.replace();
+  assert.equal(size(), 196);
+  bar = null;
+  h.panel.replace();
+  assert.ok(tick);
+  h.panel.hide();
+  assert.equal(tick, null);
+  h.panel.show();
+  assert.equal(size(), 400);
+});
 
 test('Wayland delegates placement to the compositor without reading or saving a position', () => {
   const h = harness({

@@ -1209,6 +1209,54 @@ for (const motion of ['reduce', 'no-preference']) {
   }
 }
 
+for (const [width, height] of [[911, 464], [853, 632], [800, 420], [1200, 800]]) {
+  test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
+    const L = require('../recorder/ui/layout');
+    const area = { x: 0, y: 0, width, height };
+    const bar = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
+    const panel = L.fitPanel(area, L.sidePanel({ area, edge: 'right' }), bar);
+    const p = await page(t, 'sidepanel', {});
+    await p.setViewportSize({ width: panel.width, height: panel.height });
+    await p.evaluate(() => {
+      const emit = window.qa.emit;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 12000 } });
+      emit({ type: 'caption', caption: { uid: 1, src: 'me', text: 'When can we share the notes?', final: true, at: 4000 } });
+      emit({ type: 'caption', caption: { uid: 2, src: 'them', text: 'I can send them this afternoon.', final: true, at: 6000 } });
+    });
+    await p.waitForSelector('.ut');
+    assert.equal(await p.locator('.ut').count(), 2);
+    const tip = await p.locator('#band-t').textContent();
+    assert.match(tip, /^Tip/);
+    assert.equal(await p.locator('#band').isVisible(), panel.height >= 272);
+    assert.equal(await p.locator('.chips').isVisible(), panel.height >= 350);
+    const clickCentre = async id => {
+      const r = await p.locator('#' + id).boundingBox();
+      await p.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    };
+    await clickCentre('stop');
+    assert.equal(await p.evaluate(() => window.qa.sent.filter(m => m.type === 'stop').length), 1);
+    await clickCentre('ask');
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'typing')));
+    await p.evaluate(() => window.qa.emit({ type: 'typing-ready' }));
+    await p.keyboard.type('What changed?');
+    await clickCentre('send');
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'ask' && m.question === 'What changed?')));
+    assert.ok((await p.locator('.mid').boundingBox()).height >= 60);
+    if (panel.height <= 281) {
+      const mid = await p.locator('.mid').boundingBox();
+      for (const row of await p.locator('.ut').all()) {
+        const line = await row.boundingBox();
+        assert.ok(line.y >= mid.y && line.y + line.height <= mid.y + mid.height);
+      }
+      await p.setViewportSize({ width: panel.width, height: 400 });
+      assert.ok(await p.locator('.chips').isVisible());
+      assert.ok(await p.locator('#band').isVisible());
+      assert.equal(await p.locator('#band-t').textContent(), tip, 'the notice was not dismissed');
+    }
+  });
+}
+
 for (const kind of ['limit', 'window-gone']) {
   test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');

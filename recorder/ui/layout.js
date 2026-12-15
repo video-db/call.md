@@ -214,7 +214,7 @@
    * screen, from just under its top to above the bar's row at the bottom. Its window has a little transparent room
    * round the panel for its shadow.
    */
-  const SIDE = Object.freeze({ width: 400, edge: 12, top: 12, bottom: 80, pad: 10, min: 240, clear: 8 });
+  const SIDE = Object.freeze({ width: 400, edge: 12, top: 12, bottom: 80, pad: 10, min: 240, clear: 8, floor: 196 });
 
   /** The side panel's window on a display's work area, against its left or right edge. */
   function sidePanel({ area, edge }) {
@@ -286,7 +286,7 @@
     const left = area.x + inset, top = area.y + inset;
     const right = area.x + area.width - inset, bottom = area.y + area.height - inset;
     const width = Math.min(Math.round(proposed.width), right - left);
-    let height = Math.min(Math.round(proposed.height), bottom - top);
+    let height = Math.max(SIDE.floor, Math.min(Math.round(proposed.height), bottom - top));
     let x = clamp(Math.round(proposed.x), left, right - width);
     let y = clamp(Math.round(proposed.y), top, bottom - height);
     if (bar) {
@@ -300,8 +300,8 @@
           const space = clearStretch({ x, y: top, width, height: bottom - top },
             [{ ...bar, x: bar.x - SIDE.clear, width: bar.width + 2 * SIDE.clear }]);
           const start = Math.ceil(space.y), end = Math.floor(space.y + space.height);
-          height = Math.min(height, Math.max(1, end - start));
-          y = clamp(y, start, end - height);
+          height = Math.min(height, Math.max(SIDE.floor, end - start));
+          y = clamp(clamp(y, start, end - height), top, bottom - height);
         }
       }
     }
@@ -321,7 +321,8 @@
       x: a.x + saved.x * a.width, y: a.y + saved.y * a.height,
       width: saved.width, height: saved.height,
     } : sidePanelPlace({ area: a, edge, ...controls }).bounds;
-    return { display, bounds: fitPanel(a, bounds, controls.bar) };
+    const { width, height } = saved || sidePanel({ area: a, edge });
+    return { display, bounds: fitPanel(a, bounds, controls.bar), preferred: { width, height } };
   }
 
   return { MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };

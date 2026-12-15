@@ -57,7 +57,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   window_support: null, // { supported: false, key } when this runtime's recorder cannot record a window (an older binary)
   recording_notice: true, // "Let people know you're recording" with Copy, when a recording starts (consent.js)
   invite_note: DEFAULT_INVITE_NOTE, // a calendar meeting: Claude may offer a line for the invite, 'ask' each time or 'never'
-  quiet_stop_minutes: DEFAULT_QUIET_STOP_MIN, // an unanswered "Meeting over?" stops the recording this much later (schedule.js); 0: never
+  quiet_stop_minutes: DEFAULT_QUIET_STOP_MIN, // 0: ask only. A timer requires both capture silence and a call end.
   max_recording_minutes: DEFAULT_RECORDING_LIMIT_MIN, // a recording stops at this length (schedule.js), unless Keep going
   widget: { visible: true, anchor: null, show: 'always' }, // show: 'always', or 'recording' (the bar only while a recording runs)
   // The live transcript: its height on the controls in px, as last resized (null: about five lines); popped: in its

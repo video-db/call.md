@@ -17,7 +17,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md now checks your calendar when you open the window and before each meeting, and ↻ checks it at once. With no calendar connected, choose Set up.
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when.
-- **Pausing cancels a pending call-end countdown.** Silence during a pause does not count toward a quiet stop. Choosing Never also prevents a pending silence countdown from stopping the recording.
+- Call.md now decides a meeting may be over from the audio it records, not the transcript.
 - **Required updates try again.** If an intermediate version fails to install twice, Call.md waits four hours and tries it again on the next check. If your Mac is already stuck on 2.0.8 or earlier, install the latest [download](README.md#download) by hand.
 - **Safer dependencies.** Call.md now uses `tar` 8.1.8 and `ws` 8.23.2, which fix published security advisories in the versions it used before.
 - **Linux startup fixed.** Call.md 2.0.10 could not start for normal users on Linux. If you installed or updated to 2.0.10 on Linux, you must [download the latest Debian package](README.md#download) and reinstall it manually. The app cannot update itself while it cannot start.

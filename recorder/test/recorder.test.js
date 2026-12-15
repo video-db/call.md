@@ -112,6 +112,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
       return { ok: true, json: async () => ({}) };
     },
     platform,
+    macMajor: 14,
     arch,
     timing: { ...FAST, pageDebounceMs: 15, ...(timing || {}) },
     meetingWatch,
@@ -2214,13 +2215,8 @@ const lastNote = (ctx, re) => ctx.notes.filter((n) => re.test(n.body || '')).pop
 // The fake connections answer no pings, so the check for silent connections would drop them in the quiet minutes these tests skip over.
 const STILL = { timing: { silentSocketMs: Infinity } };
 
-/** Checks once a minute from minute `from` to minute `to` of the recording (the recorder checks every few seconds). talk: both sides speak at each. */
-async function runTo(ctx, m, from, to, { talk = false } = {}) {
+async function runTo(ctx, m, from, to) {
   for (let t = from; t <= to && ctx.rec.m === m; t += 1) {
-    if (talk) {
-      m.lastMeAt = later(m, t);
-      m.lastThemAt = later(m, t);
-    }
     await ctx.rec.tick(later(m, t));
   }
 }
@@ -2231,9 +2227,9 @@ test('the length limit: 90 minutes unless Settings says otherwise; five minutes 
   assert.equal(ctx.rec.snapshot().meeting.limit_sec, 90 * 60, 'the default is 90 minutes');
   patchSettings(ctx.settingsFile, { max_recording_minutes: 60 });
   assert.equal(ctx.rec.snapshot().meeting.limit_sec, 60 * 60, 'a Settings choice applies to the recording under way');
-  await runTo(ctx, m, 1, 54, { talk: true });
+  await runTo(ctx, m, 1, 54);
   assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'limit').length, 0, 'not yet');
-  await runTo(ctx, m, 55, 55, { talk: true });
+  await runTo(ctx, m, 55, 55);
   const warn = lastPill(ctx);
   assert.equal(warn.kind, 'limit');
   assert.equal(warn.text, 'This recording stops at the 1-hour limit.');
@@ -2250,14 +2246,14 @@ test('the length limit: 90 minutes unless Settings says otherwise; five minutes 
   assert.equal(flashed(ctx, /^30 more minutes\. It stops at 90 minutes\.$/).length, 1);
   assert.equal(ctx.rec.snapshot().meeting.limit_sec, 90 * 60);
   assert.equal(ctx.rec.snapshot().meeting.stops_at_sec, null);
-  await runTo(ctx, m, 56, 60, { talk: true });
+  await runTo(ctx, m, 56, 60);
   assert.equal(ctx.rec.status, 'recording', 'no stop at the old limit');
-  await runTo(ctx, m, 61, 85, { talk: true });
+  await runTo(ctx, m, 61, 85);
   assert.equal(lastPill(ctx).text, 'This recording stops at the 90-minute limit.');
   assert.equal(ctx.rec.extendLimit().limit_sec, 120 * 60, 'Keep going on the controls, a second time');
-  await runTo(ctx, m, 86, 115, { talk: true });
+  await runTo(ctx, m, 86, 115);
   assert.equal(lastPill(ctx).text, 'This recording stops at the 2-hour limit.');
-  await runTo(ctx, m, 116, 120, { talk: true });
+  await runTo(ctx, m, 116, 120);
   assert.equal(ctx.rec.status, 'idle');
   assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'limit');
   assert.deepEqual(eventsOf(m).filter((e) => e.t === 'limit').map((e) => e.limit_sec), [90 * 60, 120 * 60]);
@@ -2271,273 +2267,218 @@ test('the length limit counts recording time: paused time is left out, and a sto
   const m = await started(ctx);
   m.clock.pause(m.startedAt);
   m.clock.resume(later(m, 30)); // thirty minutes paused at the start
-  await runTo(ctx, m, 30, 114, { talk: true });
+  await runTo(ctx, m, 30, 114);
   assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'limit').length, 0, '84 minutes of recording so far');
-  await runTo(ctx, m, 115, 115, { talk: true });
+  await runTo(ctx, m, 115, 115);
   assert.equal(lastPill(ctx).kind, 'limit', 'at 85 minutes of recording');
   // The x on the warning: it goes, and the stop still comes.
   ctx.rec.dismissAsk();
   assert.equal(lastPill(ctx), null);
-  await runTo(ctx, m, 116, 119, { talk: true });
+  await runTo(ctx, m, 116, 119);
   assert.equal(ctx.rec.status, 'recording');
-  await runTo(ctx, m, 120, 120, { talk: true });
+  await runTo(ctx, m, 120, 120);
   assert.equal(ctx.rec.status, 'idle');
   await ctx.rec.shutdown();
 
   // A shorter choice made in Settings past the new limit: the warning first, the stop five minutes later.
   const ctx2 = setup(STILL);
   const m2 = await started(ctx2);
-  await runTo(ctx2, m2, 1, 70, { talk: true });
+  await runTo(ctx2, m2, 1, 70);
   patchSettings(ctx2.settingsFile, { max_recording_minutes: 60 });
-  await runTo(ctx2, m2, 71, 71, { talk: true });
+  await runTo(ctx2, m2, 71, 71);
   assert.equal(lastPill(ctx2).kind, 'limit');
-  await runTo(ctx2, m2, 72, 75, { talk: true });
+  await runTo(ctx2, m2, 72, 75);
   assert.equal(ctx2.rec.status, 'recording');
-  await runTo(ctx2, m2, 76, 76, { talk: true });
+  await runTo(ctx2, m2, 76, 76);
   assert.equal(ctx2.rec.status, 'idle');
   await ctx2.rec.shutdown();
 });
 
-test('default silence question has no countdown and leaves the recording running', async () => {
+const silence = (m, active = true) => m.capture.client.emit('recording-notice', { code: 'AUDIO_IDLE', minutesIdle: 5, active });
+const detect = (m, microphone = true) => m.capture.client.emit('meeting-detected', { app: 'com.google.Chrome', microphone, camera: !microphone });
+const release = (m) => m.capture.client.emit('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
+
+test('15 Dec: a track pause and AUDIO_IDLE without a call end cannot stop a recording', async () => {
   const ctx = setup(STILL);
-  const m = await talkedMeeting(ctx);
-  const last = Math.max(m.lastMeAt, m.lastThemAt);
-  await ctx.rec.tick(last + 5 * MIN);
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 2 });
+  const m = await started(ctx);
+  detect(m);
+  await ctx.rec.setMuted('me', true);
+  await runTo(ctx, m, 1, 28);
+  assert.equal(m.ask, null, 'no silence notice yet');
+  silence(m);
   assert.equal(lastPill(ctx).text, 'Meeting over?');
   assert.equal(lastPill(ctx).stopsAt, undefined);
-  await ctx.rec.tick(last + 12 * MIN);
+  await ctx.rec.checkEnd(m, m.ask.at + 2 * MIN);
   assert.equal(ctx.rec.status, 'recording');
-  await ctx.rec.stop();
-});
-
-test('nobody heard for five minutes: "Meeting over?" on the controls and in a notification; unanswered and still quiet two minutes later, it stops and says why (REC-94)', async () => {
-  const ctx = setup(STILL);
-  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 2 });
-  const m = await talkedMeeting(ctx);
-  const quietFrom = Math.max(m.lastMeAt, m.lastThemAt);
-  await ctx.rec.tick(quietFrom + 4 * MIN);
-  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'not yet');
-  await ctx.rec.tick(quietFrom + 5 * MIN);
-  const ask = lastPill(ctx);
-  assert.equal(ask.kind, 'end');
-  assert.equal(ask.text, 'Meeting over?');
-  assert.deepEqual(ask.actions.map((a) => [a.id, a.label]), [['stop', 'Stop'], ['keep', 'Keep recording']]);
-  assert.equal(lastNote(ctx, /looks over/).body, `"${m.title}" looks over. Stop recording?`);
-  await ctx.rec.tick(quietFrom + 6 * MIN);
-  assert.equal(ctx.rec.status, 'recording');
-  await ctx.rec.tick(quietFrom + 7 * MIN);
-  assert.equal(ctx.rec.status, 'idle');
-  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
-  assert.deepEqual(ctx.reviews, [], 'not opened by itself after a stop nobody asked for');
-  assert.equal(flashed(ctx, /^Stopped because the meeting went quiet\. Everything is saved\.$/).length, 1);
-  const note = lastNote(ctx, /went quiet/);
-  assert.equal(note.title, 'Call.md');
-  assert.match(note.body, /went quiet, so Call\.md stopped recording\. Click to open your call\./);
-  note.onClick();
-  await until(() => ctx.reviews.length, 1000, 'open while processing');
-  ctx.state.exported = true;
-  await ctx.rec.checkExport(m.id);
-  await until(() => ctx.reviews.length, 1000, 'notification open');
-  assert.deepEqual(ctx.reviews, ['https://console.videodb.io/artifact/example']);
+  silence(m, false);
+  assert.equal(m.ask, null);
   await ctx.rec.shutdown();
 });
 
-test('before anyone is heard, "Meeting over?" waits for 15 quiet minutes and the stop for 5 more; waiting for people to join never stops a recording at 7 minutes', async () => {
+test('15 Dec: a debounced browser release with sound offers Stop but never asks about silence or stops', async () => {
   const ctx = setup(STILL);
-  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 2 });
-  const m = await started(ctx, { title: 'Office hours' });
-  await runTo(ctx, m, 1, 14);
-  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'nobody has joined yet: no question');
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+  const cards = [];
+  ctx.rec.d.ui.meeting = (signal) => cards.push(signal.kind);
+  const m = await started(ctx);
+  detect(m);
+  await runTo(ctx, m, 1, 17);
+  release(m);
+  await ctx.rec.checkEnd(m, later(m, 18));
+  assert.deepEqual(cards, ['detected', 'ended']);
+  assert.equal(m.ask, null);
   assert.equal(ctx.rec.status, 'recording');
-  await runTo(ctx, m, 15, 15);
-  assert.equal(lastPill(ctx).text, 'Meeting over?');
-  assert.equal(lastNote(ctx, /looks over/).body, '"Office hours" looks over. Stop recording?');
-  await runTo(ctx, m, 16, 19);
-  assert.equal(ctx.rec.status, 'recording');
-  await runTo(ctx, m, 20, 20);
-  assert.equal(ctx.rec.status, 'idle');
-  assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
-  assert.equal(flashed(ctx, /^Stopped because nobody spoke in this recording\.$/).length, 1);
-  const note = lastNote(ctx, /Nobody spoke/);
-  assert.equal(note.title, 'Call.md');
-  assert.match(note.body, /^Nobody spoke in "Office hours", so Call\.md stopped recording\./);
   await ctx.rec.shutdown();
-
-  // Someone joins and speaks at minute 12: from then on, five quiet minutes ask and two more stop.
-  const ctx2 = setup(STILL);
-  patchSettings(ctx2.settingsFile, { quiet_stop_minutes: 2 });
-  const m2 = await started(ctx2);
-  await runTo(ctx2, m2, 1, 11);
-  m2.lastThemAt = later(m2, 12);
-  await runTo(ctx2, m2, 12, 16);
-  assert.equal(ctx2.ui.pills.filter((p) => p && p.kind === 'end').length, 0);
-  await runTo(ctx2, m2, 17, 17);
-  assert.equal(lastPill(ctx2).text, 'Meeting over?');
-  await runTo(ctx2, m2, 18, 19);
-  assert.equal(ctx2.rec.status, 'idle');
-  assert.equal(flashed(ctx2, /^Stopped because the meeting went quiet\. Everything is saved\.$/).length, 1);
-  await ctx2.rec.shutdown();
 });
 
-test('Keep recording: no new question for ten minutes; someone speaking takes "Meeting over?" away at once', async () => {
+test('active AUDIO_IDLE asks once, regardless of delayed captions, and clears only on sound', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx);
-  m.lastMeAt = m.startedAt; // a first word at the start
-  await ctx.rec.tick(later(m, 5));
-  assert.equal(lastPill(ctx).text, 'Meeting over?');
-  ctx.rec.keepGoing(later(m, 6));
-  assert.equal(lastPill(ctx), null);
-  await ctx.rec.tick(later(m, 15));
-  assert.equal(lastPill(ctx), null, 'still quiet, but not asked again yet');
-  await ctx.rec.tick(later(m, 16));
-  assert.equal(lastPill(ctx).text, 'Meeting over?', 'asked again ten minutes after Keep recording');
-  await ctx.rec.tick(later(m, 17));
-  assert.equal(ctx.rec.status, 'recording');
-  await ctx.rec.shutdown();
-
-  // A line answers the question: it goes at once, without waiting for the next check.
-  const ctx2 = setup(STILL);
-  const m2 = await started(ctx2);
-  m2.startedAt -= 6 * MIN; // six quiet minutes so far, after a first word
-  m2.lastMeAt = m2.startedAt;
-  await ctx2.rec.tick(Date.now());
-  assert.equal(lastPill(ctx2).text, 'Meeting over?');
-  say(m2, 'them', 'Sorry, I was on mute. One more thing.', 360, 3);
-  await tick(20);
-  assert.equal(lastPill(ctx2), null);
-  await ctx2.rec.shutdown();
-});
-
-test('a side whose live transcript is not running is never taken for quiet; a reconnect of a few seconds does not count', async () => {
-  const ctx = setup(STILL);
-  const m = await started(ctx);
-  m.lastMeAt = m.startedAt; // a first word at the start
-  m.transcribing.them = false; // the other side's live transcript stays down
-  await runTo(ctx, m, 1, 9);
-  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'nobody can tell whether they talk');
-  m.transcribing.them = true;
-  await runTo(ctx, m, 10, 13);
-  assert.equal(ctx.ui.pills.filter((p) => p && p.kind === 'end').length, 0, 'silence counts from when it came back');
-  await runTo(ctx, m, 14, 14);
-  assert.equal(lastPill(ctx).text, 'Meeting over?');
-  await ctx.rec.shutdown();
-
-  // A connection that drops at a check and is back by the next one: still five quiet minutes.
-  const ctx2 = setup(STILL);
-  const m2 = await started(ctx2);
-  m2.lastMeAt = m2.startedAt;
-  await runTo(ctx2, m2, 1, 3);
-  m2.transcribing.me = false;
-  await ctx2.rec.tick(later(m2, 3) + 30_000);
-  m2.transcribing.me = true;
-  await runTo(ctx2, m2, 4, 5);
-  assert.equal(lastPill(ctx2).text, 'Meeting over?');
-  await ctx2.rec.shutdown();
-
-  // A side that is not captured at all (no audio stream: a missing macOS permission) is never heard, like a muted one.
-  const ctx3 = setup(STILL);
-  ctx3.state.rtstreams = [ctx3.state.stream('rts-mic', 'mic:default')];
-  const m3 = await started(ctx3);
-  await until(() => m3.transcribing.me, 1000, 'the microphone transcript');
-  assert.equal(m3.streams.them, undefined);
-  m3.lastMeAt = m3.startedAt;
-  await runTo(ctx3, m3, 1, 5);
-  assert.equal(lastPill(ctx3).text, 'Meeting over?');
-  await ctx3.rec.shutdown();
-});
-
-test('the other side quiet for 15 minutes while you talk: asked once, and it never stops anything', async () => {
-  const ctx = setup(STILL);
-  const m = await started(ctx, { title: 'Pitch' });
-  m.startedAt -= 20 * MIN;
-  m.lastThemAt = Date.now() - 16 * MIN;
-  m.lastMeAt = Date.now() - 30_000;
-  await ctx.rec.tick(Date.now());
-  const ask = lastPill(ctx);
-  assert.equal(ask.text, 'The other side has been quiet for 15 minutes. Still in the meeting?');
-  assert.deepEqual(ask.actions.map((a) => a.label), ['Stop', 'Keep recording']);
-  assert.equal(lastNote(ctx, /quiet for 15 minutes/).body, 'The other side of "Pitch" has been quiet for 15 minutes. Still in the meeting?');
-  ctx.rec.keepGoing();
-  // You keep talking for half an hour; they stay quiet.
-  for (let t = 1; t <= 30; t += 1) {
-    m.lastMeAt = Date.now() + t * MIN;
-    await ctx.rec.tick(Date.now() + t * MIN);
-  }
-  assert.equal(ctx.ui.pills.filter((p) => p && /quiet for 15 minutes/.test(p.text)).length, 1, 'asked once');
-  assert.equal(ctx.rec.status, 'recording', 'and it never stops the recording');
+  release(m);
+  silence(m);
+  const ask = m.ask;
+  silence(m);
+  m.sockets.them.push({ channel: 'transcript', data: { text: 'Late', is_final: false } });
+  assert.equal(m.ask, ask);
+  say(m, 'them', 'Late line', 100, 3);
+  await ctx.rec.checkEnd(m, ask.at + 60 * MIN);
+  assert.equal(m.ask, ask);
+  assert.equal(lastPill(ctx).stopsAt, undefined, 'Never is the default');
+  assert.equal(ctx.notes.filter((n) => /looks over/.test(n.body)).length, 1);
+  ctx.rec.keepGoing(ask.at);
+  await ctx.rec.checkEnd(m, ask.at + 9 * MIN);
+  assert.equal(m.ask, null);
+  await ctx.rec.checkEnd(m, ask.at + 10 * MIN);
+  assert.equal(m.ask.kind, 'quiet');
+  silence(m, false);
+  assert.equal(m.ask, null);
   await ctx.rec.shutdown();
 });
 
-test('a calendar meeting: after its end, "Meeting over?" once the other side is quiet; 30 minutes after it, asked once even while people talk', async () => {
-  const ctx = setup(STILL);
-  patchSettings(ctx.settingsFile, { max_recording_minutes: 180 });
-  const m = await started(ctx, { title: 'Design review' });
-  m.scheduledEnd = later(m, 30);
-  m.lastThemAt = later(m, 27);
-  m.lastMeAt = later(m, 31);
-  await ctx.rec.tick(later(m, 31));
-  assert.equal(lastPill(ctx).text, 'Meeting over?', 'the other side has been quiet since before the end');
-  ctx.rec.keepGoing(later(m, 31));
-  // Everyone talks well past the end.
-  await runTo(ctx, m, 32, 59, { talk: true });
-  assert.equal(lastPill(ctx), null);
-  await runTo(ctx, m, 60, 60, { talk: true });
-  const ask = lastPill(ctx);
-  assert.match(ask.text, /^This meeting was scheduled to end at \d{1,2}:\d{2} (AM|PM)\. Keep recording\?$/);
-  assert.match(lastNote(ctx, /scheduled to end/).body, /^"Design review" was scheduled to end at \d{1,2}:\d{2} (AM|PM) and is still recording\.$/);
-  // Unanswered, it goes after two minutes, is not asked again, and never stops the recording.
-  await runTo(ctx, m, 61, 62, { talk: true });
-  assert.equal(lastPill(ctx), null);
-  await runTo(ctx, m, 63, 100, { talk: true });
-  assert.equal(ctx.ui.pills.filter((p) => p && /scheduled to end/.test(p.text)).length, 1);
-  assert.equal(ctx.rec.status, 'recording');
-  await ctx.rec.shutdown();
-});
-
-test('AUDIO_IDLE only asks, then the quiet question follows the current stop setting', async () => {
-  for (const minutes of [0, 2]) {
+test('a selected timer stops only after both signals, with no transcript required', async () => {
+  for (const idleFirst of [true, false]) {
     const ctx = setup(STILL);
+    patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
     const m = await started(ctx);
-    const now = Date.now();
-    m.startedAt = m.lastMeAt = now - 5 * MIN;
-    ctx.rec.onCaptureNotice(m, { code: 'AUDIO_IDLE', minutesIdle: 5 });
-    assert.equal(m.ask.kind, 'audio');
-    await ctx.rec.checkEnd(m, now + 1000);
-    assert.equal(m.ask.kind, 'quiet');
-    patchSettings(ctx.settingsFile, { quiet_stop_minutes: minutes });
-    await ctx.rec.checkEnd(m, now + 1000 + 2 * MIN);
-    if (minutes === 0) {
-      assert.equal(ctx.rec.status, 'recording');
-      await ctx.rec.stop();
-    } else {
-      assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
-    }
+    detect(m);
+    if (idleFirst) silence(m);
+    release(m);
+    if (!idleFirst) silence(m);
+    const deadline = lastPill(ctx).stopsAt;
+    assert.equal(deadline, Math.max(m.ask.at, m.ends.endedAt) + MIN);
+    await ctx.rec.checkEnd(m, deadline - 1);
+    assert.equal(ctx.rec.status, 'recording');
+    await ctx.rec.checkEnd(m, deadline);
+    assert.equal(ctx.rec.status, 'idle');
+    assert.equal(eventsOf(m).find((e) => e.t === 'ended').reason, 'ended');
+    assert.ok(lastNote(ctx, /went quiet/));
+    await ctx.rec.shutdown();
   }
 });
 
-test('pause clears a quiet countdown, ignores AUDIO_IDLE and restarts silence timing on resume', async () => {
+test('enabling a timer after a long unanswered question allows the full selected delay', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx);
-  m.lastMeAt = Date.now() - 6 * MIN;
-  m.startedAt = m.lastMeAt;
-  await ctx.rec.checkEnd(m, Date.now());
-  assert.equal(m.ask.kind, 'quiet');
+  detect(m);
+  release(m);
+  silence(m);
+  const now = m.ask.at + 10 * MIN;
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+  await ctx.rec.checkEnd(m, now);
+  assert.equal(lastPill(ctx).stopsAt, now + MIN);
+  await ctx.rec.shutdown();
+});
+
+test('zero rechecks capture signals, pauses, Keep and the current setting', async () => {
+  for (const cancel of [
+    (ctx, m) => silence(m, false),
+    (ctx, m) => detect(m),
+    (ctx) => ctx.rec.pause(),
+    (ctx) => ctx.rec.keepGoing(),
+    (ctx) => patchSettings(ctx.settingsFile, { quiet_stop_minutes: 0 }),
+  ]) {
+    const ctx = setup(STILL);
+    patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+    const m = await started(ctx);
+    release(m);
+    silence(m);
+    const deadline = lastPill(ctx).stopsAt;
+    assert.ok(deadline);
+    await cancel(ctx, m);
+    await ctx.rec.checkEnd(m, deadline);
+    assert.equal(ctx.rec.m, m);
+    assert.ok(!lastPill(ctx)?.stopsAt);
+    await ctx.rec.shutdown();
+  }
+});
+
+test('camera-only platforms and a missing computer audio track stay ask-only', async () => {
+  for (const mode of ['mac13', 'linux-camera', 'mic-only', 'linux-mic', 'windows']) {
+    const platform = mode.startsWith('linux') ? 'linux' : mode === 'windows' ? 'win32' : 'darwin';
+    const ctx = setup({ ...STILL, platform, arch: 'x64' });
+    if (mode === 'mac13') ctx.rec.d.macMajor = 13;
+    patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+    const m = await started(ctx);
+    if (mode === 'mic-only') ctx.rec.leaveOut(m, { them: true });
+    detect(m, mode !== 'mac13' && mode !== 'linux-camera');
+    release(m);
+    silence(m);
+    assert.equal(m.ask.kind, 'quiet', mode);
+    const eligible = mode === 'linux-mic' || mode === 'windows';
+    assert.equal(Boolean(lastPill(ctx).stopsAt), eligible, mode);
+    if (!eligible) {
+      await ctx.rec.checkEnd(m, m.ask.at + MIN);
+      assert.equal(ctx.rec.status, 'recording', mode);
+    }
+    await ctx.rec.shutdown();
+  }
+});
+
+test('pause discards both signals, including an idle notice while paused and a stale release', async () => {
+  const ctx = setup(STILL);
+  patchSettings(ctx.settingsFile, { quiet_stop_minutes: 1 });
+  const m = await started(ctx);
+  release(m);
+  silence(m);
   await ctx.rec.pause();
+  silence(m);
   assert.equal(m.ask, null);
-  m.ends.idleSince = null; // even without an idle timestamp, the pause is authoritative
-  ctx.rec.onCaptureNotice(m, { code: 'AUDIO_IDLE', minutesIdle: 5 });
-  assert.ok(!m.notices.AUDIO_IDLE);
-  await ctx.rec.checkEnd(m, Date.now() + 14 * MIN);
-  await ctx.rec.checkEnd(m, Date.now() + 16 * MIN);
-  assert.equal(m.ask, null);
-  assert.equal(ctx.rec.status, 'paused');
   await ctx.rec.resume();
-  const resumed = m.ends.opened.any;
-  await ctx.rec.checkEnd(m, resumed + 5 * MIN - 1);
+  ctx.rec.onMeetingSignal(null, { kind: 'ended' });
+  ctx.rec.onMeetingSignal({}, { kind: 'ended' });
+  silence(m);
+  assert.equal(lastPill(ctx).stopsAt, undefined);
+  await ctx.rec.shutdown();
+});
+
+test('the overtime reminder still comes once while the audio question remains open', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.scheduledEnd = Date.now() - MIN;
+  silence(m);
+  const ask = m.ask;
+  await ctx.rec.checkEnd(m, m.scheduledEnd + 30 * MIN);
+  await ctx.rec.checkEnd(m, m.scheduledEnd + 31 * MIN);
+  assert.equal(m.ask, ask);
+  assert.equal(ctx.notes.filter((n) => /was scheduled to end/.test(n.body)).length, 1);
+  await ctx.rec.shutdown();
+});
+
+test('a calendar end waits for a signal, then asks again at 30 minutes even with sound', async () => {
+  const ctx = setup(STILL);
+  const m = await started(ctx);
+  m.scheduledEnd = Date.now() - MIN;
+  await ctx.rec.checkEnd(m, Date.now());
   assert.equal(m.ask, null);
-  await ctx.rec.checkEnd(m, resumed + 5 * MIN);
-  assert.equal(m.ask.kind, 'quiet');
-  await ctx.rec.stop();
+  release(m);
+  assert.equal(m.ask.kind, 'scheduled');
+  await ctx.rec.checkEnd(m, m.ask.at + 2 * MIN);
+  assert.equal(m.ask, null);
+  await ctx.rec.checkEnd(m, m.scheduledEnd + 30 * MIN);
+  assert.equal(m.ask.kind, 'overtime');
+  assert.equal(lastPill(ctx).stopsAt, undefined);
+  await ctx.rec.shutdown();
 });
 
 test('paused, or both sides muted, for 20 minutes: "Still need this recording?"; no answer ten minutes later, it stops and says why', async () => {
@@ -2613,7 +2554,7 @@ test('asleep for 15 minutes or more: the recording stops on waking and says why;
 test('an old "looks over" notification never stops a recording; it only asks again for the meeting it was about, while the question is open (REC-70, UI-31)', async () => {
   const ctx = setup(STILL);
   const m1 = await started(ctx, { title: 'First call' });
-  m1.lastMeAt = m1.startedAt;
+  silence(m1);
   await ctx.rec.tick(later(m1, 5));
   const note = lastNote(ctx, /looks over/);
   const shown = ctx.ui.pills.length;
@@ -2639,8 +2580,6 @@ test('unmuting after a long break with both sides muted does not ask "Meeting ov
   const ctx = setup();
   const m = await started(ctx);
   m.startedAt -= 15 * 60_000;
-  m.lastAnyAt = Date.now() - 12 * 60_000;
-  m.lastMeAt = m.lastAnyAt;
   await ctx.rec.setMuted('me', true);
   await ctx.rec.setMuted('them', true);
   await ctx.rec.tick();
@@ -3231,8 +3170,8 @@ test("the recorder's notices (capture 0.3.4): a silent microphone, no sound, the
   assert.equal(m.notices.MIC_SILENT, null);
 
   notice('AUDIO_IDLE', { minutesIdle: 5 });
-  assert.equal(m.ask.kind, 'audio');
-  assert.equal(lastPill(ctx).text, 'No sound for 5 minutes. Is the meeting over?');
+  assert.equal(m.ask.kind, 'quiet');
+  assert.equal(lastPill(ctx).text, 'Meeting over?');
   assert.deepEqual(lastPill(ctx).actions.map((a) => a.id), ['stop', 'keep']);
   notice('AUDIO_IDLE', { active: false });
   assert.equal(m.ask, null, 'sound again: the question goes');

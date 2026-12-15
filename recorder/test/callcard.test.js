@@ -135,19 +135,20 @@ test("a calendar reminder's card for the same meeting: no second card, and Recor
   assert.deepEqual([auto.act, auto.card.eventId, auto.card.recordTitle], ['record', 'e1', 'Weekly sync']);
 });
 
-test('a call that ends: its card goes, "Not now" for a call app ends, and a call app\'s recording counts down on the bar or stops', () => {
+test('a call that ends: its card goes, "Not now" for a call app ends, and a call app\'s recording offers Stop or stops by request', () => {
   const dismissed = new Map([['us.zoom.xos', NOW + 1000], ['com.electron.wispr-flow', NOW + 1000], ['com.example.old', NOW - 1]]);
   const idle = step({ kind: 'ended' }, { dismissed });
   assert.deepEqual([idle.act, idle.drop, idle.forget], ['none', 'detected', ['us.zoom.xos', 'com.example.old']]);
   const info = { busy: true, recording: true, title: 'Weekly sync', startedAt: NOW - 5 * 60_000, app: 'us.zoom.xos' };
   const settings = { quiet_stop_minutes: 2 };
   const ended = step({ kind: 'ended' }, { status: 'recording', info, settings });
-  assert.deepEqual([ended.act, ended.ms, ended.card, ended.drop], ['countdown', 10_000, undefined, 'detected'], 'no card: the bar counts down 10 s');
-  assert.equal(C.ENDING_MS, 10_000);
-  for (const app of ['com.google.Chrome.helper', 'Zoom.exe', 'msteams_8wekyb3d8bbwe']) assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, app } }).act, 'countdown', app);
+  assert.deepEqual([ended.act, ended.card.kind, ended.drop], ['card', 'ended', 'detected']);
+  for (const app of ['com.google.Chrome.helper', 'Zoom.exe', 'msteams_8wekyb3d8bbwe']) {
+    assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, app } }).act, 'card', app);
+  }
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when the call ends: at once');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { detect_calls: false } }).act, 'none');
-  // The call is back: the countdown's card slot is dropped (main.js ends the countdown with it).
+  // The call is back: the end card is dropped (main.js ends the countdown with it).
   assert.equal(step(detected('us.zoom.xos'), { status: 'recording', info }).drop, 'ended');
   // Not a call app's recording: the signal names no app, so it may not be this recording's call; the card asks.
   const other = step({ kind: 'ended' }, { status: 'recording', info: { ...info, app: null } });
@@ -208,16 +209,7 @@ test('Stop when the call ends stops only a recording of a call app: another app 
   }
 });
 
-test('a call app letting go counts down only once their side is quiet; still talking, the card asks', () => {
-  const since = 1_000_000;
-  assert.strictEqual(C.endReadiness({ now: since, since, lastThemAt: null }), 'countdown'); // never heard: at once
-  assert.strictEqual(C.endReadiness({ now: since, since, lastThemAt: since - 5_000 }), 'wait'); // spoke 5 s before
-  assert.strictEqual(C.endReadiness({ now: since + 15_000, since, lastThemAt: since - 5_000 }), 'countdown');
-  assert.strictEqual(C.endReadiness({ now: since + 60_000, since, lastThemAt: since + 55_000 }), 'wait');
-  assert.strictEqual(C.endReadiness({ now: since + C.END_WAIT_MS, since, lastThemAt: since + C.END_WAIT_MS - 1_000 }), 'ask');
-});
-
-test('with cards paused, a call that comes back still ends the countdown about its end', () => {
+test('with cards paused, a call that comes back still clears the end card', () => {
   const step = C.meetingStep({ kind: 'detected', app: 'us.zoom.xos', microphone: true }, { settings: {}, dnd: true, info: { recording: true, busy: true, app: 'us.zoom.xos' }, now: 1_000 });
   assert.equal(step.act, 'none');
   assert.equal(step.drop, 'ended');
@@ -226,7 +218,7 @@ test('with cards paused, a call that comes back still ends the countdown about i
 test('"Meeting over?" set to Never: a call app ending never counts down; the card asks instead', () => {
   const info = { busy: true, recording: true, title: 'Standup', startedAt: NOW - 5 * 60_000, app: 'us.zoom.xos' };
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings: {}, info }).act, 'card');
-  assert.equal(step({ kind: 'ended' }, { status: 'recording', settings: { quiet_stop_minutes: 2 }, info }).act, 'countdown');
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', settings: { quiet_stop_minutes: 2 }, info }).act, 'card');
   const never = step({ kind: 'ended' }, { status: 'recording', settings: { quiet_stop_minutes: 0 }, info });
   assert.deepEqual([never.act, never.card.kind], ['card', 'ended']);
 });

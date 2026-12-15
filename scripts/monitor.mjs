@@ -228,7 +228,7 @@ function flush() {
 const STOPPED_BECAUSE = {
   interrupted: ' Call.md closed during the meeting; everything up to then is saved.',
   limit: ' It stopped at the longest recording length set in Call.md Settings; everything up to then is saved.',
-  ended: ' It stopped by itself because nobody was heard for a while and nobody answered "Meeting over?".',
+  ended: ' The selected timer expired while the recording was still quiet and the call had ended.',
   idle: ' It stopped by itself because it stayed paused, or with both sides muted, and nobody answered "Still need this recording?".',
   slept: ' It stopped because the computer was asleep for a long time; everything before that is saved.',
   failed: ' It stopped because of a problem; everything up to then is saved.',

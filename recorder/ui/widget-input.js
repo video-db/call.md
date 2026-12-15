@@ -236,6 +236,10 @@ function clearDragClick() {
   draggedPointer = null;
 }
 document.addEventListener('pointerdown', clearDragClick, true);
+// Capture can be lost long before the finger or mouse lifts. Only release starts the grace period.
+document.addEventListener('pointerup', e => {
+  if (draggedPointer === e.pointerId) dragExpiry = setTimeout(clearDragClick, 400);
+});
 // Ignore only the click generated on release, before the morph can queue it for replay.
 document.addEventListener('click', e => {
   if (!e.detail || draggedPointer !== e.pointerId) return;
@@ -275,12 +279,8 @@ function onUp(e) {
     // already released
   }
   // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
-  if (moved) {
-    if (el !== bar && el !== panel) {
-      draggedPointer = e.pointerId;
-      dragExpiry = setTimeout(clearDragClick, 400);
-    }
-    if (!draggable) return;
+  if ((moved || e.type === 'lostpointercapture') && el !== bar && el !== panel) draggedPointer = e.pointerId;
+  if (moved && draggable) {
     send({ type: 'drag', phase: 'end', still: REDUCED.matches });
   }
 }

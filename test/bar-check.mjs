@@ -224,3 +224,27 @@ test('full Stop during expansion replays once per activation', async t => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
   }
 });
+
+test('a delayed physical release after lost capture cannot activate the pressed control', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording', { muted: { them: true } });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const id of ['stop', 'status']) for (const [dx, delay] of [[1, 50], [8, 550]]) {
+    const button = page.locator('#' + id);
+    const r = await button.boundingBox();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y);
+    await page.evaluate(() => press.el.releasePointerCapture(press.id));
+    await page.mouse.move(x + 9, y);
+    await page.waitForFunction(() => !press && !pressing);
+    await page.waitForTimeout(delay);
+    await page.mouse.up();
+    assert.deepEqual(await actions(page), id === 'stop' || dx < 4 ? [] : ['start', 'move', 'end']);
+    await page.locator('#stop').press('Space');
+    assert.deepEqual(await actions(page), ['stop']);
+    await button.click();
+    assert.deepEqual(await actions(page), [id === 'stop' ? 'stop' : 'mute']);
+  }
+});

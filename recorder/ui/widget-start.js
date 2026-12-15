@@ -16,17 +16,21 @@ function reportSize() {
   // The transcript's wanted height, not the one the room allows now: a window too short for it then grows.
   const t = txOn ? { width: txBox.offsetWidth, height: Math.max(txBox.offsetHeight, txWant) } : null;
   const ph = (p ? Math.ceil(p.height) : 0) + (t ? Math.ceil(t.height) + (p ? GAP : 0) : 0);
-  const size = { type: 'size', bar: { width: Math.ceil(b.width), height: Math.ceil(b.height) }, panel: p || t ? { width: Math.ceil(Math.max(pw, t ? t.width : 0)), height: ph } : null };
+  const nameWidth = chScreen.classList.contains('live') ? Math.max(0, Math.round(chScreen.getBoundingClientRect().width - 30)) : 0;
+  const size = { type: 'size', bar: { width: Math.ceil(b.width), height: Math.ceil(b.height), nameWidth }, panel: p || t ? { width: Math.ceil(Math.max(pw, t ? t.width : 0)), height: ph } : null };
   const key = JSON.stringify(size);
   if (key === lastSize) return;
   lastSize = key;
   send(size);
 }
 const sizes = new ResizeObserver(() => {
+  updateReveal();
   reportSize();
   if (tipOn) tipSync(); // the bar's buttons slide as others fold in and out: the tooltip stays on its own
 });
 sizes.observe(bar);
+sizes.observe(stopBtn);
+sizes.observe(chScreen);
 sizes.observe(panel);
 sizes.observe(txBox);
 
@@ -43,7 +47,7 @@ function watchShape() {
   nativeHit = true;
   document.documentElement.classList.add('shaped');
   // The banner's round close button straddles the panel's top-left corner.
-  const elements = [bar, panel, txBox, msgClose, tipEl];
+  const elements = [surface, panel, txBox, msgClose, tipEl];
   // Crossing the shape's edge can leave the window without another mousemove.
   document.addEventListener('mouseenter', trackPeek);
   panel.addEventListener('pointerleave', () => panel.classList.remove('pointer-in'));
@@ -55,6 +59,7 @@ function watchShape() {
   function report() {
     cancelAnimationFrame(frame);
     frame = 0;
+    if (changing) schedule();
     const parts = [];
     for (const el of elements) {
       if (el.hidden) continue;
@@ -62,12 +67,12 @@ function watchShape() {
       if (el.getAnimations().some((a) => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)) schedule();
       const style = getComputedStyle(el);
       if (style.opacity === '0') continue;
-      const { x, y, width, height } = el.getBoundingClientRect();
+      const { x, y, width, height } = el === surface ? visibleBarRect() : el.getBoundingClientRect();
       if (!width || !height) continue;
       const r = style.borderTopLeftRadius;
       const radius = r.endsWith('%') ? Math.min(width, height) * parseFloat(r) / 100 : parseFloat(r);
       const part = { x, y, width, height, radius };
-      if (shapeId && el === bar) part.surface = true;
+      if (shapeId && el === surface) part.surface = true;
       parts.push(part);
       if (el === tipEl) {
         // Only half of the tooltip's rotated 8 px square extends beyond its box.
@@ -88,11 +93,12 @@ function watchShape() {
     send({ type: 'shape', parts, moving, shapeId });
   }
   const moved = new MutationObserver(schedule);
-  const resized = new ResizeObserver(report);
+  const resized = new ResizeObserver(schedule);
   for (const el of elements) {
     moved.observe(el, { attributes: true });
     resized.observe(el);
   }
+  moved.observe(barFrame, { attributes: true, subtree: true, attributeFilter: ['style', 'data-changing', 'data-size'] });
   // Both a new display and a replacement question can keep the same DIP bounds.
   refreshShape = () => {
     last = '';

@@ -493,8 +493,7 @@ function savedAnchor() {
 
 /** Where the bar goes now: a bar snapped to a place keeps that corner of its screen as it grows or narrows. */
 function placedAnchor() {
-  if (!anchor || !anchor.dock) return anchor;
-  return Layout.dockAnchor({ dock: anchor.dock, area: workAreaFor(anchor), bar: parts.bar });
+  return anchor && Layout.screenAnchor(anchor, workAreaFor(anchor), parts.bar);
 }
 
 function workAreaFor(a) {
@@ -2781,6 +2780,7 @@ ipcMain.on('widget', (event, msg) => {
       break;
     case 'size': {
       const bar = { width: clampInt(msg.bar && msg.bar.width, 40, 720), height: clampInt(msg.bar && msg.bar.height, 20, 120) };
+      if (msg.bar?.nameWidth) bar.nameWidth = clampInt(msg.bar.nameWidth, 0, Math.min(180, bar.width));
       // The live transcript (up to 45% of the screen, resized on the controls) and the panel beyond it (the ⋮ list
       // with its People group is about 640): up to 2400 px high, for the tallest screens. layout.js keeps the window
       // on the screen, uses the real height to choose the side the panel opens on, and a taller panel scrolls.

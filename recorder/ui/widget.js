@@ -15,6 +15,9 @@
 
 const $ = (id) => document.getElementById(id);
 const bar = $('bar');
+const barFrame = $('bar-frame');
+const surface = $('bar-surface');
+const visibleBarRect = () => surface.getBoundingClientRect();
 const mainBtn = $('main');
 const aiBtn = $('ai-btn');
 const aiCount = $('ai-count'); // the coach's tips not seen yet

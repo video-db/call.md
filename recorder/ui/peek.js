@@ -7,42 +7,56 @@
 })(typeof self !== 'undefined' ? self : this, () => {
   // REST: a still pointer on the pill peeks after a quarter second, quick enough to feel immediate. A pass-over never
   // peeks: any move of 4 px or more (SLOP) restarts the wait, so only a pointer that stops on the pill opens it.
-  const REST = 250, SLOP = 4, MARGIN = 16, LEAVE = 2500, COOL = 1000, MORPH = 420, FADE_MS = 120;
+  const REST = 250, SLOP = 4, MARGIN = 16, LEAVE = 1200, MORPH = 420, COOL = 600;
   function create(change, clock = window) {
-    let mode = 'full', busy = false, point = null, origin = null, timer = null, cooling = false;
+    let mode = 'full', busy = false, point = null, origin = null, timer = null, cooling = null, rested = false;
     function cancel() {
       clock.clearTimeout(timer);
       timer = origin = null;
+      rested = false;
     }
     function reset(next) {
       cancel();
       mode = next;
-      cooling = false;
+      clock.clearTimeout(cooling);
+      cooling = null;
       point = null;
     }
+    // Rest and cooling are independent. Either can finish first without needing another mousemove.
+    function open() {
+      if (cooling !== null || !rested || busy || mode !== 'small') return;
+      reset('peek');
+      change(mode);
+    }
+    function coolDown() {
+      clock.clearTimeout(cooling);
+      cooling = clock.setTimeout(() => {
+        cooling = null;
+        open();
+      }, MORPH + COOL);
+    }
     function consider() {
-      if (busy || cooling || mode === 'full' || !point) return;
+      if (busy || mode === 'full' || !point) return;
       const { x, y, distance } = point;
       if (mode === 'peek') {
         if (distance <= MARGIN) cancel();
         else if (!timer) timer = clock.setTimeout(() => {
           reset('small');
-          cooling = true;
+          coolDown();
           change(mode);
-          timer = clock.setTimeout(() => reset('small'), FADE_MS + MORPH + COOL);
         }, LEAVE);
       } else if (distance > 0) cancel();
       else if (!origin || Math.hypot(x - origin.x, y - origin.y) >= SLOP) {
         cancel();
         origin = point;
         timer = clock.setTimeout(() => {
-          reset('peek');
-          change(mode);
+          rested = true;
+          open();
         }, REST);
       }
     }
     return {
-      reset,
+      reset, coolDown,
       leave() {
         point = { distance: Infinity };
         consider();
@@ -55,11 +69,10 @@
       hold(on) {
         if (busy === on) return;
         busy = on;
-        if (cooling) return;
         if (on) cancel();
         else consider();
       },
     };
   }
-  return { create, MORPH, FADE_MS };
+  return { create, MORPH };
 });

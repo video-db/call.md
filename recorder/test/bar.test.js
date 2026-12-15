@@ -37,3 +37,29 @@ test('odd and even bars keep both dock insets with room reserved for cards', () 
     assert.equal(area.height - r.top - r.height, 24);
   }
 });
+
+test('the reveal leaves 31 px for Expand and 4 px after Stop, including scaled bounds', () => {
+  for (const z of [1, 1.5]) {
+    const bar = { left: 12, right: 12 + 350 * z, width: 350 * z, layoutWidth: 350 };
+    assert.deepEqual(Layout.revealInsets(bar, { left: 12 + 180 * z, right: 12 + 260 * z }), { left: 149, right: 86 });
+  }
+  const rect = { left: 149, right: 264, height: 40, top: 0 };
+  assert.equal(Layout.containsBar(rect, 150, 1), false);
+  assert.equal(Layout.containsBar(rect, 150, 20), true);
+  assert.equal(Layout.containsBar(rect, 265, 20), false);
+});
+
+test('opening and closing the display name keeps the same outside edge at every dock', () => {
+  const area = { x: 0, y: 0, width: 1440, height: 900 };
+  for (const h of ['center', 'left', 'right']) {
+    const anchor = { x: 720, bottom: 860, dock: { h, v: 'bottom' } };
+    const edges = [0, 26, 58, 26, 0].map(nameWidth => {
+      const bar = { width: 350 + nameWidth, height: 40, nameWidth };
+      const at = Layout.screenAnchor(anchor, area, bar);
+      const layout = Layout.place({ anchor: at, area, bar, panel: { width: 720, height: 700 } });
+      const r = Layout.barRect(layout, bar);
+      return h === 'right' ? r.left + r.width : r.left;
+    });
+    assert.equal(new Set(edges).size, 1);
+  }
+});

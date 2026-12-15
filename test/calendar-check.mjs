@@ -135,9 +135,22 @@ for (const theme of ['light', 'dark']) {
     await checkCue(muted, false);
     await p.clock.setFixedTime(now + 60000);
     await p.evaluate(() => qa.tick());
-    await checkCue(ember, true);
+    await checkCue(muted, true);
     await save('fifteen');
     await p.clock.setFixedTime(now);
+    for (const lead_minutes of [1, 2, 5]) {
+      const reminders = { enabled: true, lead_minutes };
+      await state({ upcoming: [{ ...meeting, start: at(lead_minutes + 1) }] }, { reminders });
+      await checkCue(muted, true);
+      assert.ok(await act.isDisabled());
+      await state({ upcoming: [{ ...meeting, start: at(lead_minutes) }] }, { reminders });
+      await checkCue(ember, true);
+      assert.ok(await act.isEnabled());
+      if (lead_minutes === 5) await save('five-minute-lead');
+    }
+    await state({}, { reminders: { enabled: false, lead_minutes: 1 } });
+    await checkCue(ember, true);
+    assert.ok(await act.isEnabled());
     await state({ upcoming: [meeting, later, { ...tomorrow, start: at(300), end: at(330) }] });
     assert.equal(await rows.count(), 3);
     await save('three-today');

@@ -381,7 +381,7 @@
       if (link) items.push(['Join without recording', () => join(false)]);
       if (!skipped && reminders?.enabled !== false && !reminders?.paused) items.push(['Skip reminder', () => action({ type: 'meeting-skip', id })]);
       more.hidden = !items.length;
-      const joinable = calendar.joinable(event, now) && !skipped;
+      const joinable = calendar.joinable(event, now, reminders) && !skipped;
       const label = recording?.active ? 'Stop and record' : link ? 'Join and record' : 'Record';
       if (act.textContent !== label) act.textContent = label;
       act.setAttribute('aria-label', `${label}: ${event.title}`);

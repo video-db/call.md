@@ -4,7 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
-- **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. From two minutes before a meeting, join and record it from its row. Call.md now checks your calendar when you open the window and before each meeting, and ↻ checks it at once. With no calendar connected, choose Set up.
+- **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md now checks your calendar when you open the window and before each meeting, and ↻ checks it at once. With no calendar connected, choose Set up.
 
 ## 2.0.10
 

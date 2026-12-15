@@ -50,7 +50,7 @@ Use a second device (a phone in the call, or a YouTube video playing) as "Them".
 | C12 | Start a recording in a Zoom or Google Meet call, click Copy on "Let people know you're recording", then paste in the meeting chat | The toast shows right after the start, before any coach tip. The chat gets exactly "I'm recording this call and my screen with Call.md for notes." (the main display is recorded by default; with Audio only, "I'm recording this call with Call.md for notes.") and the toast says Copied, then goes. Start again and do nothing: it goes by itself after 10 seconds |
 | C13 | In a Google Meet call with someone else talking, present your screen in Meet, keep presenting for two minutes while they talk, then stop presenting | Their words keep showing the whole time. recorder.log (in the data folder's logs) has "capture" lines from the capture program around the moment you started presenting; note any error or warn lines and send them with the meeting time |
 | C14 | During a call, mute the headset's own microphone (not Call.md's button) for a minute | "Microphone: Silent. Check the input…" on the controls, and an amber dot on the mic button until sound comes back. Not shown while muted in Call.md or paused |
-| C15 | Record with no sound at all for several minutes | "No sound for N minutes. Is the meeting over?" with Stop and Keep recording. It never stops the recording by itself, and goes when someone speaks |
+| C15 | Record for five minutes without sound, then play audio | “Meeting over?” offers Stop and Keep recording. The question disappears when sound returns |
 | C16 | Record with only a few GB free | "Your disk is almost full: about N minutes of recording left" once, and the bar shows "N min left". When the disk is full: "Recording stopped: the disk is full. What was recorded is kept." and the call's page says the recording stopped early |
 | C17 | Start a recording with almost no free space | "Recording did not start. Not enough disk space to record. Free some space, then try again." Nothing records |
 | C18 | Stop, and watch the menu while the recording processes | "Processing the last recording: N% · about N min left" when the recorder estimates it; the call's page says "Processing: N% · about N min left" |
@@ -70,12 +70,13 @@ Use a second device (a phone in the call, or a YouTube video playing) as "Them".
 
 | # | Do | Expect |
 |---|---|---|
-| D1 | Record, say a few words, then stay silent with no audio playing for 5 minutes | "Meeting over?" on the controls; with no answer, the recording stops 2 minutes later and says why |
-| D1b | Start a recording and say nothing, with no audio playing | After 15 minutes, "Meeting over?"; with no answer, it stops 5 minutes later |
+| D1 | Leave Settings › Recording at Never (default) and Stop when the call ends off. Record a call, leave it, then stay silent for at least seven minutes | Capture reports five minutes without sound (`AUDIO_IDLE`). “Meeting over?” only asks. No timer or stop, even after `meeting-ended` |
+| D1b | On macOS 14 or later, record both sides with a one-minute timer selected and immediate stop off. Stay silent while the call holds the mic for six minutes, then leave the call | `AUDIO_IDLE` alone only asks. After `meeting-ended` the timer runs for one minute. Only if both still hold at zero does the recording stop |
+| D1c | Repeat D1b and play audio or rejoin the call before zero. Restore Never after testing | The timer cancels. The recording continues even if the transcript is late |
 | D2 | Record, pause, and wait 20 minutes | "Still need this recording?"; with no answer, it stops 10 minutes later and says why |
 | D3 | In Settings, set the longest length to 1 hour; record for 55 minutes (talk now and then) | A question with Keep going; click it, and the recording runs 30 more minutes. In a Claude session following the meeting, a line says it stops in five minutes; "keep recording" there adds 30 minutes too |
 | D4 | Record, close the lid for 15 minutes or more, then open it | The recording has stopped, with a message that the computer was asleep; everything before is saved |
-| D5 | Record a calendar meeting past its end time | Call.md asks whether the meeting is over |
+| D5 | Record a calendar meeting past its end time | A call end or five minutes without sound prompts a question. Another comes 30 minutes after the scheduled end |
 
 ## E. After the meeting
 

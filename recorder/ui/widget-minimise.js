@@ -19,7 +19,7 @@ const peek = window.CallmdPeek.create(changeSize);
 
 const compactActive = () => sizeMode === 'small';
 const inRecording = s => s.status === 'recording' || s.status === 'paused';
-const canMinimise = () => inRecording(state) && !Number.isFinite(state.endingLeftMs) && !isPicker(pill);
+const canMinimise = () => inRecording(state) && !isPicker(pill);
 
 function afterMorph(action) {
   if (changing) pendingClick = action;
@@ -83,7 +83,7 @@ function holdPeek() {
 }
 
 function renderCompact(now) {
-  const needsBar = Number.isFinite(state.endingLeftMs) || isPicker(pill) || moreOpen;
+  const needsBar = isPicker(pill) || moreOpen;
   if (needsBar && sizeMode !== 'full' && !changing) {
     resumeSmall = state.minimised;
     peek.reset('full');

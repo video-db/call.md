@@ -161,7 +161,6 @@ const TIMING = Object.freeze({
   clipWaitMs: 120_000, // a clip of a mixed recording is waited for this long, then the reply says it is still being made
   clipPollMs: 3000,
   sleepSettleMs: 30_000, // a tick this long after "going to sleep" means the wake was missed
-  deafAfterMs: 60_000, // a side's live transcript off this long: its silence no longer counts as quiet
   windowAnswerMs: 30_000, // "The window closed" unanswered this long: it goes, as Keep audio only (the slashed screen button says so)
   windowPickMs: 2 * 60_000, // the window picker unanswered this long: a start goes ahead with audio only, any other pick is left as it was
 });
@@ -2151,20 +2150,15 @@ class Recorder {
       notices: {}, // the capture program's notices now active, by code (onCaptureNotice)
       oneSidedHinted: false,
       creditsTold: false,
-      lastThemAt: null,
-      lastMeAt: null,
-      lastAnyAt: null,
       lastCoachAt: 0,
       // A recording nobody stops (schedule.js endRules): the question open on the controls, and what it needs to know.
       ask: null, // { kind, at }
       ends: {
         idleSince: null, // paused or both sides muted since
-        opened: { any: null, them: null }, // the last resume or unmute
-        deaf: { me: null, them: null }, // the last moment a side was unmuted but its live transcript had been off a while
-        offSince: { me: null, them: null }, // when a side's live transcript went off while unmuted
-        mutedAt: null, // the last moment the other side was muted
-        kept: { quiet: null, scheduled: null, idle: null },
-        asked: { them: false, overtime: false },
+        endedAt: null, // receipt of the latest trusted meeting-ended, cleared when the call returns
+        micDetection: null, // latest live mic detection, even when capture could not name the app
+        kept: { quiet: null, idle: null },
+        asked: { scheduled: false, overtime: false },
       },
       limit: { extraMs: 0, warnedAt: null, asking: false }, // the longest length: Keep going adds to it
       shownAsk: null, // what the controls show now, so a question is sent once
@@ -2682,13 +2676,7 @@ class Recorder {
     }
     if (line && line.who && SP.see(m.people, line.who)) this.publish();
     if (caption && !m.paused && this.d.ui.caption) this.d.ui.caption(caption);
-    if (!line || !this.addLine(m, line)) return;
-    const now = Date.now();
-    m.lastAnyAt = now;
-    if (line.src === 'them') m.lastThemAt = now;
-    else m.lastMeAt = now;
-    // Someone spoke: a "Meeting over?" that this answers goes away at once.
-    this.closeAnswered(m, now);
+    if (line) this.addLine(m, line);
   }
 
   /**
@@ -2813,11 +2801,6 @@ class Recorder {
         for (const l of lines) {
           if (this.addLine(m, { t: 'transcript', ts: Date.now(), src: gap.side, text: l.text, start: l.start, end: l.end, backfill: true }, 1.5)) {
             added += 1;
-            // Words spoken while the connection was down count as heard, at the time they were spoken.
-            const spoken = Math.min(Date.now(), Number(l.end) || Number(l.start) || 0);
-            if (spoken > (m.lastAnyAt || 0)) m.lastAnyAt = spoken;
-            if (gap.side === 'them' && spoken > (m.lastThemAt || 0)) m.lastThemAt = spoken;
-            if (gap.side === 'me' && spoken > (m.lastMeAt || 0)) m.lastMeAt = spoken;
           }
         }
         gap.filled = true;
@@ -3010,7 +2993,7 @@ class Recorder {
     m.clock.resume();
     m.lastCaptureAction = 'resume';
     this.updateMutedSpans(m);
-    this.noteListening(m, Date.now(), { opened: ['me', 'them'] });
+    this.noteListening(m);
     this.append(m, { t: 'resumed' });
     this.setStatus('recording');
     if (m.muted.me && m.muted.them) this.flashBothMuted();
@@ -3055,8 +3038,7 @@ class Recorder {
     m.lastCaptureSide = side;
     this.updateMutedSpans(m);
     this.append(m, { t: 'muted', src: side, muted: want });
-    // Unmuting starts the quiet timer again, as resuming does, so a long muted break is not "the meeting is over".
-    this.noteListening(m, Date.now(), { opened: want ? [] : [side] });
+    this.noteListening(m);
     this.publish();
     if (want && m.muted.me && m.muted.them && !m.paused) this.flashBothMuted();
     if (want) this.syncTranscript(m, side);
@@ -3079,32 +3061,27 @@ class Recorder {
     this.d.ui.flash({ kind: 'hint', tag: 'Muted', text: 'Both sides muted. Nothing is recorded.', ms: 8000 });
   }
 
-  /**
-   * After a pause, resume, mute or unmute: since when nothing is recorded
-   * (paused, or both sides muted), and from when silence counts again
-   * (opened: the sides heard again). A question this answers goes away.
-   */
-  noteListening(m, now = Date.now(), { opened = [] } = {}) {
-    const e = m.ends;
-    const idle = m.paused || (m.muted.me && m.muted.them);
-    if (idle && e.idleSince === null) e.idleSince = now;
-    if (!idle) e.idleSince = null;
-    if (opened.length && !idle) {
-      e.opened.any = now;
-      if (opened.includes('them')) e.opened.them = now;
+  // A changed set of tracks invalidates the aggregate idle interval. Wait for capture to raise it again.
+  resetEndSignals(m) {
+    m.ends.micDetection = null;
+    m.ends.endedAt = null;
+    m.notices.AUDIO_IDLE = null;
+    if (m.ask?.kind === 'quiet' || m.ask?.kind === 'scheduled') {
+      m.ask = null;
+      this.renderAsk(m);
     }
-    // A side heard again starts its live transcript again: that start is not an outage.
-    for (const side of opened) e.offSince[side] = null;
-    this.closeAnswered(m, now);
   }
 
-  /** A question that a line, a resume or an unmute just answered goes away at once. */
-  closeAnswered(m, now = Date.now()) {
-    if (!m.ask) return;
-    this.checkEnd(m, now, { closeOnly: true }).catch((error) => this.log('warn', 'could not close the question', { error: String(error) }));
+  noteListening(m, now = Date.now()) {
+    this.resetEndSignals(m);
+    const idle = m.paused || (m.muted.me && m.muted.them);
+    m.ends.idleSince = idle ? m.ends.idleSince ?? now : null;
+    if ((!idle && m.ask?.kind === 'idle') || (idle && m.ask?.kind === 'overtime')) {
+      m.ask = null;
+      this.renderAsk(m);
+    }
   }
 
-  /** Keeps m.mutedSpans current: open while a side is muted or the meeting is paused (the coach leaves those stretches out). */
   /**
    * A side the capture left out because its macOS permission is off: it counts as muted from the start (so the
    * coach leaves it out of talk share), it cannot be turned on during this call, and a question says which side
@@ -3250,6 +3227,7 @@ class Recorder {
   onCaptureExit(m, info) {
     if (this.m !== m || !m.live || m.stopping || m.closed || m.captureDown) return;
     m.captureDown = true;
+    this.resetEndSignals(m);
     this.notice(m, 'error', MIX.CAPTURE_DOWN_NOTICE);
     this.log('error', 'capture process ended', { code: info && info.code, signal: info && info.signal });
     this.restartCapture(m).catch((error) => this.log('error', 'capture restart failed', { error: String(error) }));
@@ -3388,7 +3366,6 @@ class Recorder {
       return;
     }
     if (await this.checkLimit(m, now)) return;
-    this.hearing(m, now);
     if (await this.checkEnd(m, now)) return;
 
     const oneSideMuted = m.muted.me || m.muted.them; // talk ratios mean nothing then
@@ -3546,72 +3523,50 @@ class Recorder {
     return { ok: true, limit_sec: Math.round(limitMs / 1000) };
   }
 
-  /**
-   * What the live transcript can hear now. Silence only counts on a side
-   * whose live transcript runs: a captured side whose transcript has been
-   * off for a minute or more (no credits, a connection that stays down, a
-   * transcript that would not start) is never taken for a quiet side. A
-   * reconnect of a few seconds does not count. A side that is not captured
-   * at all (no audio stream) is never heard, like a muted one.
-   */
-  hearing(m, now) {
-    if (m.paused) return;
-    const e = m.ends;
-    for (const side of SIDES) {
-      const off = !m.muted[side] && Boolean(m.streams[side]) && !m.transcribing[side];
-      if (!off) {
-        e.offSince[side] = null;
-        continue;
-      }
-      if (e.offSince[side] === null) e.offSince[side] = now;
-      if (now - e.offSince[side] >= this.t.deafAfterMs) e.deaf[side] = now;
-    }
-    if (m.muted.them) e.mutedAt = now;
+  // Capture excludes paused tracks from AUDIO_IDLE. A one-sided interval may ask but cannot stop.
+  endSignals(m) {
+    const audioIdle = Boolean(m.notices.AUDIO_IDLE && !m.paused && !m.captureDown && !m.sleptAt);
+    const both = SIDES.every((side) => !m.absent[side] && !m.muted[side] && m.captureOn[side]);
+    return {
+      audioIdle,
+      endedAt: both ? m.ends.endedAt : null,
+      quietStopMs: S.quietStopMsFor(this.d.getSettings().quiet_stop_minutes),
+    };
   }
 
-  /**
-   * Rules 1 to 4 (schedule.js endRules): open, close or answer the
-   * question, or stop. closeOnly: right after a line, a resume or an unmute,
-   * only a question that no longer applies goes. True when it stopped.
-   */
-  async checkEnd(m, now, { closeOnly = false } = {}) {
+  // Run on binary transitions and every tick. The pill and the final check use the same live signals.
+  async checkEnd(m, now) {
     if (this.m !== m || !m.live || m.stopping) return false;
-    const e = m.ends;
+    const signals = this.endSignals(m);
+    // Time spent on Never cannot spend a timer selected while the question is already open.
+    if (m.ask?.kind === 'quiet' && m.ask.delay !== signals.quietStopMs) {
+      m.ask.delay = signals.quietStopMs;
+      m.ask.timerSince = now;
+    }
     const decision = S.endRules({
-      now,
-      startedAt: m.startedAt,
-      scheduledEnd: m.scheduledEnd,
-      // A pause must exclude silence even if its idle timestamp is missing.
-      idleSince: e.idleSince ?? (m.paused ? now : null),
-      lines: { me: m.lastMeAt, them: m.lastThemAt },
-      opened: e.opened,
-      deaf: e.deaf,
-      mutedAt: e.mutedAt,
-      ask: m.ask,
-      kept: e.kept,
-      asked: e.asked,
-      quietStopMs: S.quietStopMsFor(this.d.getSettings().quiet_stop_minutes),
+      now, scheduledEnd: m.scheduledEnd, ask: m.ask, kept: m.ends.kept, asked: m.ends.asked,
+      idleSince: m.ends.idleSince ?? (m.paused ? now : null),
+      ...signals,
     });
-    if (!decision) return false;
+    if (!decision) {
+      if (m.ask?.kind === 'quiet') this.renderAsk(m);
+      return false;
+    }
     if (decision.close) {
-      if (decision.kept) e.kept[decision.kept] = now;
       m.ask = null;
       this.renderAsk(m);
       return false;
     }
-    if (closeOnly) return false;
-    if (decision.ask) {
-      this.openAsk(m, decision.ask, now);
+    if (decision.remind) {
+      m.ends.asked.overtime = true;
+      const ask = m.ask;
+      this.d.notify({ title: 'Call.md', body: this.askNotice(m, { kind: 'overtime' }), onClick: () => this.showAsk(m, ask) });
+      this.renderAsk(m);
       return false;
     }
-    if (decision.stop === 'ended' && decision.waiting) {
-      const title = clean(m.title, 80);
-      this.notice(m, 'info', 'Stopped because nobody spoke in this recording.');
-      await this.stop('ended', {
-        auto: true,
-        text: { flash: 'Stopped because nobody spoke in this recording.', body: `Nobody spoke in "${title}", so Call.md stopped recording.` },
-      });
-      return true;
+    if (decision.ask) {
+      this.openAsk(m, decision.ask, now, signals.quietStopMs);
+      return false;
     }
     if (decision.stop === 'ended') {
       this.notice(m, 'info', 'Stopped after the meeting went quiet.');
@@ -3630,13 +3585,16 @@ class Recorder {
   /**
    * Capture 0.3.5's meeting signals (capture.js meetingSignal): another app's call started or ended. Kept and
    * logged, with the app's id (never a window title); in a recording, also in events.jsonl; and passed to the
-   * call card (main.js), which only asks.
+   * call card (main.js), which handles the explicit stop-on-end setting.
    */
   onMeetingSignal(m, signal) {
     if (!signal || (signal.kind !== 'detected' && signal.kind !== 'ended')) return;
+    // Events from the idle watcher or a previous recording cannot arm a live recording.
+    if (m !== this.m && (m || this.m?.live)) return;
     // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
     if (signal.kind === 'detected') this.dictating = dictationApp(signal.app);
     if (this.dictating) {
+      if (m) m.ends.micDetection = null;
       if (signal.kind === 'ended') this.dictating = false;
       return;
     }
@@ -3652,18 +3610,40 @@ class Recorder {
       // The app whose call this recording is. A call app stays it when dictation or a voice note takes the microphone.
       if (signal.kind === 'detected' && signal.app && (knownCallApp(signal.app) || !knownCallApp(rec.callApp))) rec.callApp = signal.app;
     }
-    // The call card (main.js): asks to record a call that starts, or to stop when the recorded call ends.
-    if (this.d.ui.meeting) {
-      const busy = Boolean(this.m || this.pending || this.startPromise || this.stopPromise);
-      this.d.ui.meeting(signal, { busy, recording: Boolean(rec && rec.live && !rec.stopping), title: rec ? rec.title : null, startedAt: rec ? rec.startedAt : null, app: rec ? rec.callApp || null : null });
+    const recording = Boolean(rec && rec.live && !rec.stopping);
+    let micApp = null;
+    const now = Date.now();
+    if (recording) {
+      const listening = !rec.paused && !rec.sleptAt && !rec.captureDown;
+      if (signal.kind === 'detected') {
+        rec.ends.endedAt = null;
+        rec.ends.micDetection = listening && signal.microphone === true ? signal : null;
+      } else {
+        // An end names no app. Only a live mic detection can authorize it, and only once.
+        const paired = rec.ends.micDetection;
+        rec.ends.micDetection = null;
+        if (!paired || !listening || (this.d.platform === 'darwin' && !(this.d.macMajor >= 14))) return;
+        // The recording label can outlive its call. Only the app that held the mic can arm a stop.
+        micApp = paired.app || null;
+        rec.ends.endedAt = knownCallApp(micApp) ? now : null;
+      }
+    }
+    const busy = Boolean(this.m || this.pending || this.startPromise || this.stopPromise);
+    const shown = this.d.ui.meeting?.(signal, {
+      busy, recording, title: rec?.title || null, startedAt: rec?.startedAt || null,
+      app: rec?.callApp || null, micApp, askOnly: Boolean(rec?.absent.them || rec?.absent.me),
+    });
+    if (recording) {
+      // An end card after the calendar end is already the first question.
+      if (shown && signal.kind === 'ended' && Number.isFinite(rec.scheduledEnd) && now >= rec.scheduledEnd) rec.ends.asked.scheduled = true;
+      this.checkEnd(rec, now).catch((error) => this.log('warn', 'meeting end check failed', { error: String(error) }));
     }
   }
 
   /**
    * A notice from the capture program (capture 0.3.4), by code: MIC_SILENT
    * (the microphone sends silence: a card, and a dot on the mic button while
-   * it lasts), AUDIO_IDLE (no sound at all: "Is the meeting over?", which
-   * never stops by itself), LOW_STORAGE (the disk is filling up: a card, and
+   * it lasts), AUDIO_IDLE (the quiet question), LOW_STORAGE (a card and
    * the minutes left on the bar) and STORAGE_STOPPED (the disk is full: the
    * capture program stopped, so the recording stops and what was recorded is
    * sent). active false clears one. Unknown codes are left alone.
@@ -3683,18 +3663,11 @@ class Recorder {
           this.warn(m, `Silent. Check the input in ${where}.`, 'Microphone', 15000);
         }
         break;
-      case 'AUDIO_IDLE': {
-        if (active && m.paused) break;
-        const minutes = num(n.minutesIdle);
-        m.notices.AUDIO_IDLE = active ? { at: now, minutes } : null;
-        const kept = Number.isFinite(m.ends.kept.quiet) && now - m.ends.kept.quiet < S.KEEP_QUIET_MS;
-        if (active && !m.ask && !kept) this.openAsk(m, 'audio', now);
-        if (!active && m.ask && m.ask.kind === 'audio') {
-          m.ask = null;
-          this.renderAsk(m);
-        }
+      case 'AUDIO_IDLE':
+        if (active && (m.paused || m.sleptAt || m.captureDown)) break;
+        m.notices.AUDIO_IDLE = active ? { at: now } : null;
+        this.checkEnd(m, now).catch((error) => this.log('warn', 'audio idle check failed', { error: String(error) }));
         break;
-      }
       case 'LOW_STORAGE': {
         const minutes = num(n.minutesLeft);
         m.notices.LOW_STORAGE = active ? { at: now, minutes } : null;
@@ -3732,14 +3705,15 @@ class Recorder {
   }
 
   /** Opens one of the end rules' questions, and says it in a notification too. */
-  openAsk(m, kind, now) {
+  openAsk(m, kind, now, delay) {
     const before = m.ask;
     m.ask = { kind, at: now };
+    if (kind === 'quiet') m.ask.delay = delay;
     this.log('info', 'recording end question', { kind, previous: before?.kind || null, paused: m.paused });
-    if (kind === 'them' || kind === 'overtime') m.ends.asked[kind] = true;
+    if (kind === 'scheduled' || kind === 'overtime') m.ends.asked[kind] = true;
+    if (kind === 'quiet' && Number.isFinite(m.scheduledEnd) && now >= m.scheduledEnd) m.ends.asked.scheduled = true;
     this.append(m, { t: 'notice', level: 'info', message: `Asked: ${this.askText(m, m.ask)}`, ask: kind });
     this.renderAsk(m);
-    // "Meeting over?" again in other words (rule 3 becoming rule 1): no second notification.
     if (before && this.askText(m, before) === this.askText(m, m.ask)) return;
     const ask = m.ask;
     // A click on the notification, maybe much later, only shows the question again while it is open; it never stops anything.
@@ -3748,18 +3722,12 @@ class Recorder {
 
   askText(m, ask) {
     switch (ask.kind) {
-      case 'them':
-        return 'The other side has been quiet for 15 minutes. Still in the meeting?';
+      case 'scheduled':
       case 'overtime':
         return `This meeting was scheduled to end at ${hhmm(new Date(m.scheduledEnd))}. Keep recording?`;
       case 'idle': {
         const minutes = Math.max(1, Math.round((ask.at - (m.ends.idleSince || ask.at)) / 60_000));
         return `${m.paused ? 'Paused' : 'Both sides muted'} for ${S.lengthText(minutes * 60_000)}. Still need this recording?`;
-      }
-      case 'audio': {
-        const n = m.notices && m.notices.AUDIO_IDLE;
-        const minutes = n && Number.isFinite(n.minutes) ? Math.max(1, Math.round(n.minutes + (ask.at - n.at) / 60_000)) : null;
-        return minutes ? `No sound for ${S.lengthText(minutes * 60_000)}. Is the meeting over?` : 'No sound for a while. Is the meeting over?';
       }
       default:
         return 'Meeting over?';
@@ -3769,8 +3737,7 @@ class Recorder {
   askNotice(m, ask) {
     const title = clean(m.title, 80);
     switch (ask.kind) {
-      case 'them':
-        return `The other side of "${title}" has been quiet for 15 minutes. Still in the meeting?`;
+      case 'scheduled':
       case 'overtime':
         return `"${title}" was scheduled to end at ${hhmm(new Date(m.scheduledEnd))} and is still recording.`;
       case 'idle':
@@ -3816,7 +3783,7 @@ class Recorder {
 
   askPill(m, ask) {
     // A question that stops the recording if nobody answers says when (the controls count down).
-    const stopsAt = S.askStopsAt(ask, { lines: { me: m.lastMeAt, them: m.lastThemAt }, quietStopMs: S.quietStopMsFor(this.d.getSettings().quiet_stop_minutes) });
+    const stopsAt = S.askStopsAt(ask, this.endSignals(m));
     return {
       kind: 'end',
       ask: ask.kind,
@@ -3860,6 +3827,8 @@ class Recorder {
   keepGoing(now = Date.now()) {
     const m = this.m;
     if (!m || !m.live || m.stopping) return;
+    m.ends.endedAt = null;
+    if (!m.ask) m.ends.kept.quiet = now;
     if (m.ask) {
       if (m.ask.kind === 'idle') m.ends.kept.idle = now;
       else m.ends.kept.quiet = now;
@@ -3914,6 +3883,7 @@ class Recorder {
     // The same wake, told twice (the system, then a tick): once is enough.
     if (slept === null && m.wokeAt && now - m.wokeAt < this.t.sleepSettleMs) return null;
     m.wokeAt = now;
+    this.resetEndSignals(m);
     // Nothing is captured while the computer sleeps: clip times leave the stretch out, as they do a pause.
     if (slept !== null && !m.paused) this.append(m, { t: 'slept', from: m.sleptAt, to: now });
     m.sleptAt = null;

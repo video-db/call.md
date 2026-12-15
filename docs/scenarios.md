@@ -152,7 +152,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 | Another app holds the VideoDB recorder (only one runs per person on a Mac) | The app is named from the running capture program's path: "Record.md is using the VideoDB recorder. Quit Record.md, then record." When no app can be told: "Another VideoDB recorder is already using the microphone. Quit Record.md, Pair Programmer or any other VideoDB recorder, then try again." | `recorder-owner.test.js`, `recorder.test.js`, `recording-file.test.js` |
 | Setup was skipped and macOS never asked for the microphone | The round button and the shortcut ask for it from Call.md itself before the recording starts, so the prompt names Call.md | `main.js` (askForMediaAccess), Mac check B1 |
 | The recorder's notices (capture 0.3.4): the microphone sends only silence | A toast to check the input in System Settings, Sound, and that the headset is connected, and an amber dot on the mic button while it lasts. Not while muted or paused | `recorder.test.js`, Mac check C14 |
-| The recorder's notices: no sound at all for a while | "No sound for N minutes. Is the meeting over?" with Stop and Keep recording. It only asks; Call.md's own quiet rule can still take its place, and it goes when sound comes back | `recorder.test.js`, Mac check C15 |
+| No sound on any unpaused audio source for five minutes | “Meeting over?” with Stop and Keep recording. Sound returning clears the question | `recorder.test.js`, Mac check C15 |
 | The recorder's notices: the disk nearly full | "Your disk is almost full: about N minutes of recording left. Free some space to keep recording.", and "N min left" on the bar | `recorder.test.js`, Mac check C16 |
 | The recorder's notices: the disk full | The recording stops: "Recording stopped: the disk is full. What was recorded is kept." Unknown notice codes are left alone | `recorder.test.js`, Mac check C16 |
 | Not enough disk space at the start | "Recording did not start. Not enough disk space to record. Free some space, then try again." Nothing starts | `capture.test.js`, `recorder.test.js`, Mac check C17 |
@@ -167,16 +167,14 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 
 ## When a recording stops by itself
 
-A forgotten recording should not run all day. Call.md asks first, and stops by itself only when nobody answers. Everything recorded until then is saved, and the controls and a notification say why.
+Call.md uses capture signals to decide when a meeting may be over. The controls and a notification explain an automatic stop.
 
 | When | What the user sees | Tested in |
 |---|---|---|
-| Nobody heard for 5 minutes | “Meeting over?” asks on the controls and in a notification. Never is the default, with no countdown. An unanswered question stops a still-quiet recording only with a 1, 2, 5 or 10 minute timer selected in Settings › Recording | `schedule.test.js`, `recorder.test.js` |
+| Capture reports no sound | Never by default. An optional timer starts only once both AUDIO_IDLE and a trusted meeting-ended signal are present for this recording. Both must still hold at expiry. Microphone-only recordings, macOS 13 and Linux without PipeWire only ask | `schedule.test.js`, `recorder.test.js` |
 | Upgrading from the old 2-minute default | An old 2 becomes Never, including a deliberate choice saved without a marker. Selecting 2 again keeps it. Other valid choices stay unchanged | `settings.test.js` |
-| Keep recording is chosen, or someone speaks | No new question for 10 minutes; someone speaking takes "Meeting over?" away at once | `schedule.test.js`, `recorder.test.js` |
-| Nobody has spoken yet in the recording | “Meeting over?” after 15 quiet minutes. By default it only asks. With a timer, it waits at least 5 minutes for an answer before stopping | `schedule.test.js`, `recorder.test.js` |
-| The other side quiet for 15 minutes while you keep talking | Asked once; it never stops anything | `schedule.test.js` |
-| A calendar meeting's end time has passed | "Meeting over?" once the other side is quiet for 2 minutes; 30 minutes after the end, asked once even while people talk; neither stops | `schedule.test.js`, `recorder.test.js` |
+| Keep recording is chosen | No new quiet question for 10 minutes. A new call cancels the pending stop | `schedule.test.js`, `recorder.test.js` |
+| A calendar meeting runs over | A call end or audio idle prompts the first question. Ask again 30 minutes past the scheduled end, even with sound | `schedule.test.js`, `recorder.test.js` |
 | Paused, or both sides muted, for 20 minutes | "Still need this recording?"; unanswered 10 minutes later, it stops | `schedule.test.js` |
 | Unmuting after a long break with both sides muted | No "Meeting over?" at once | `recorder.test.js` |
 | The computer asleep for 15 minutes or more | It stops on waking and says why; a shorter sleep only pauses the clock | `recorder.test.js` |
@@ -224,7 +222,7 @@ A forgotten recording should not run all day. Call.md asks first, and stops by i
 | The card goes unanswered, or Not now in its ⋮ menu | Not asked again during that call; for an app that is not a call app, not for 3 hours. A card that names no app (the camera alone) goes quiet only with Not now, until that call ends | `callcard.test.js` |
 | Don't ask for <app> in the card's ⋮ menu | That app's calls are never asked about, its helpers' included (a helper is named and muted as its app); Settings, General, Don't ask for lists it and a click takes it off | `callcard.test.js`, `settings.test.js` |
 | A calendar meeting at its reminder time | A card with the meeting's title and time and Join and record (or Record without a link; Stop and record while another recording runs) | `callcard.test.js` |
-| The call ends while it records | By default a card offers Stop and Keep recording. With a timer selected for “Meeting over?” and a recognized call app, once their side has been quiet for 20 seconds (at once if they were never heard), the bar counts down from 10 seconds with Keep recording, which goes at zero; the recording stops half a second later, so a Keep clicked just before zero still keeps it. Pausing or detecting the call again cancels the wait or countdown. New words from their side, even before the transcript is final, restart the wait; the timeout checks quiet again before stopping. Keep recording cancels it too. Choosing Never for “Meeting over?” prevents the countdown. With Stop when the call ends explicitly enabled, the recording stops immediately. Any other recording gets the card "The call ended" with Stop | `callcard.test.js`, `call-ending.test.js`, app check UI-K03c; real-call checks pending |
+| The call ends while it records | Each call end requires a fresh microphone detection during this recording. If the app that held the microphone is unknown, the card only asks and no quiet timer starts, even when an earlier call named the recording. After capture’s 15-second delay the card offers Stop. A returning call clears it. Only the explicit Stop when the call ends setting stops a recognized call immediately | `recorder.test.js`, `callcard.test.js`, `call-ending.test.js`, app check UI-K03 and UI-K04 |
 | Linux | No call watch and no call card | `settings.test.js` |
 
 ## Settings
@@ -237,7 +235,7 @@ A forgotten recording should not run all day. Call.md asks first, and stops by i
 | General, Theme | System (the default), Light or Dark, for the calls window, Settings, the controls and the call card; saves at once | `settings.test.js`, app check |
 | General, Sounds when recording starts and stops | On by default: a short soft tone as a recording starts and as it stops. A value saved by an earlier version counts as its old default; a choice made in Settings is kept | `settings.test.js` |
 | General, When a call starts in another app | Ask to record (the default: the call card), Record automatically (the card's Record without the card, also when a calendar reminder shows for the same meeting) or Do nothing (no call watch) | `settings.test.js`, `callcard.test.js` |
-| General, Stop when the call ends | Off by default; on, a recording of a call app's call (the apps and browsers the card knows) stops as soon as the call app lets go of the microphone, instead of the bar counting down; a recording of anything else still gets the card | `settings.test.js`, `callcard.test.js` |
+| General, Stop when the call ends | Off by default. When enabled, a trusted call-end signal stops a recognized call immediately. With only microphone audio or camera-only detection, no automatic stop | `settings.test.js`, `callcard.test.js` |
 | General, Pause cards and reminders | Off, For 1 hour or Until tomorrow: no call cards, reminders or automatic recordings until then; the hint says until when. A reminder still due when the pause ends shows then. Opened again, Settings shows the choice that is on | `settings.test.js`, `prompts.test.js`, app check UI-S30 |
 | Recording, Screen | Main display (the default) or Audio only: what a recording records when nothing is chosen with the screen button. Shown only where Call.md records the screen | `settings.test.js`, `window.test.js`, Mac check F8 |
 | Recording, Video quality | 720p (the recorder's default) or 1080p, for slides and code that stay readable. A recorder that refuses 1080p records 720p and nothing else changes | `settings.test.js`, `recorder.test.js`, Mac check F7 |

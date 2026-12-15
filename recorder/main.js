@@ -828,98 +828,6 @@ function syncCalendarCard() {
   dropCard((c) => c.kind === 'calendar' && c.id !== card.id);
 }
 
-/*
- * Call ended, for a recording of a call app's call (CC.meetingStep's countdown): no card; the bar's time slot counts
- * down "Stopping in 9…" with Keep recording beside it, and at zero the recording stops. Keep recording ends the
- * countdown and that end never starts it again; the call coming back (detected again) ends it too.
- */
-let callEnding = null; // { meeting, until, timer } while the bar counts down
-let endKept = null; // the recording whose call end Keep recording answered
-let endPending = null; // { meeting, since, timer } while the end waits for their side to go quiet
-let endContext = null; // { meeting, ms, signal, info, since } of the call end being handled, so speech can send it back to waiting
-let themHeardAt = 0; // the last words from their side, interim ones too (caption)
-// The stop comes this long after the bar shows zero, where Keep recording goes from the bar: a Keep clicked just before
-// then reaches here before the stop, and none can be clicked after it.
-const END_GRACE_MS = 500;
-/** When their side was last heard: final lines (recorder) or words still being spoken (the live transcript). */
-const lastThemHeard = (m) => Math.max(Number(m && m.lastThemAt) || 0, themHeardAt);
-
-function canCountDown() {
-  return recorder.status === 'recording' && S.quietStopMsFor(getSettings().quiet_stop_minutes) > 0;
-}
-
-/*
- * The call app letting go of the microphone is not enough on its own: switching headsets mid-call does it too.
- * The countdown starts only once their side has also been quiet a while; if they keep talking, the call card asks
- * instead (CC.endReadiness).
- */
-function awaitQuietEnd(ms, signal, info) {
-  const m = recorder.m;
-  if (!m || !canCountDown() || callEnding || endPending || endKept === m.id) return;
-  const meeting = m.id;
-  // Back to waiting after their speech interrupted a countdown: the same end, so the 2-minute ask still counts from it.
-  const since = endContext && endContext.meeting === meeting ? endContext.since : Date.now();
-  endContext = { meeting, ms, signal, info, since };
-  const check = () => {
-    const cur = recorder.m;
-    if (!endPending || !cur || cur.id !== meeting || !canCountDown()) return cancelQuietEnd();
-    const next = CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(cur) });
-    if (next === 'countdown') {
-      cancelQuietEnd();
-      return startCallEnding(ms);
-    }
-    if (next === 'ask') {
-      cancelQuietEnd();
-      log('info', 'the call app let go but they are still talking: asking instead of counting down');
-      return putCard(CC.endedCard(signal, { ...(info || {}), recording: true, now: Date.now() }));
-    }
-    endPending.timer = setTimeout(check, 1000);
-  };
-  endPending = { meeting, since, timer: null };
-  log('info', 'the call app let go: waiting for their side to go quiet before counting down');
-  check();
-}
-
-function cancelQuietEnd() {
-  if (!endPending) return;
-  clearTimeout(endPending.timer);
-  endPending = null;
-}
-
-function startCallEnding(ms) {
-  const m = recorder.m;
-  if (!m || !canCountDown() || callEnding || endKept === m.id) return;
-  const meeting = m.id;
-  const since = Date.now();
-  callEnding = {
-    meeting,
-    until: Date.now() + ms,
-    timer: setTimeout(() => {
-      callEnding = null;
-      pushState();
-      const current = recorder.m;
-      // Recheck the second signal at zero: speech can return while the countdown is visible.
-      if (current && current.id === meeting && canCountDown() && !current.interim?.them &&
-          CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(current) }) === 'countdown') {
-        log('info', 'stopping: the call ended');
-        recorder.stop('call_ended').catch(report);
-      }
-    }, ms + END_GRACE_MS),
-  };
-  log('info', 'the call ended: counting down to stop', { ms });
-  showControls(); // the countdown is on the bar: a hidden bar would stop the recording unseen
-  pushState();
-}
-
-/** The countdown ends without stopping. kept: Keep recording, so this call's end does not count down again. */
-function endCallEnding({ kept = false } = {}) {
-  if (!callEnding) return;
-  clearTimeout(callEnding.timer);
-  if (kept) endKept = callEnding.meeting;
-  callEnding = null;
-  pushState();
-}
-
 /** A meeting signal from the capture program (recorder.js onMeetingSignal). */
 function onMeeting(signal, info) {
   if (quitting) return; // nothing is asked or recorded once Call.md is quitting
@@ -962,14 +870,8 @@ function onMeeting(signal, info) {
     events: signal.kind === 'detected' ? upcomingMeetings() : [],
     now,
   });
-  if (step.drop === 'ended') {
-    // The call is back: the card or the countdown about its end goes, and a later end may count down again.
-    dropCard('ended');
-    cancelQuietEnd();
-    endCallEnding();
-    endContext = null;
-    endKept = null;
-  } else if (step.drop === 'detected') dropCard((c) => c.kind === 'detected');
+  if (step.drop === 'ended') dropCard('ended');
+  else if (step.drop === 'detected') dropCard((c) => c.kind === 'detected');
   for (const key of step.forget || []) notNow.delete(key);
   if (step.act === 'record') {
     log('info', 'recording a detected call automatically', { app: signal.app || null });
@@ -977,10 +879,9 @@ function onMeeting(signal, info) {
   } else if (step.act === 'stop') {
     log('info', 'stopping: the call ended');
     recorder.stop('call_ended').catch(report);
-  } else if (step.act === 'countdown') {
-    awaitQuietEnd(step.ms, signal, info);
   } else if (step.act === 'card') {
     putCard(step.card);
+    return true;
   }
 }
 
@@ -1002,6 +903,7 @@ function cardMenu(card, id) {
   if (id === 'settings') return openSettings({ tab: 'general', focus: 'detect-calls' });
   if (card.kind === 'calendar' && id === 'skip') return answerReminder(card.eventId, 'skip');
   dropCard(card.id);
+  if (card.kind === 'ended' && id === 'keep') recorder.keepGoing();
   if (id === 'not-now') notNow.set(card.app || 'unknown', Date.now() + CC.DISMISS_MS);
   else if (id === 'mute' && card.app) saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
 }
@@ -1026,15 +928,8 @@ function onRecorderState(snap) {
     if (!live(status)) endDuring('stopped');
     else if (!duringTicker) duringTicker = setInterval(duringStep, DURING_TICK_MS);
     if (prev === 'idle' && status !== 'idle') stopAgentRuns('recording');
-    if (status !== 'recording') {
-      cancelQuietEnd();
-      endCallEnding(); // a pause also cancels a silence-based stop
-      endContext = null;
-    }
-    if (!live(status)) {
-      themHeardAt = 0;
-      if (confirmingQuit()) setPill('quit', null); // nor a recording to stop and quit: the quit card goes
-    }
+    if (status !== 'recording') dropCard('ended');
+    if (!live(status) && confirmingQuit()) setPill('quit', null);
     if (status === 'recording' && !live(prev) && widget && !widget.isVisible()) setWidgetVisible(true);
     if (live(status) !== live(prev)) {
       tipCallTimes(live(status)); // a minute into the call, then every few minutes
@@ -1153,15 +1048,6 @@ let txState = null; // the state txModel last followed (pushState)
 function caption(c) {
   if (!c || !c.text) return;
   const m = recorder && recorder.m;
-  if (m && c.src === 'them' && String(c.text).trim()) {
-    // Interim words count too; waiting for the final transcript could stop a person mid-sentence. A countdown on
-    // screen goes back to waiting for their side to be quiet (a chime or a video after the call only delays it).
-    themHeardAt = Date.now();
-    if (callEnding && endContext && endContext.meeting === m.id) {
-      endCallEnding();
-      awaitQuietEnd(endContext.ms, endContext.signal, endContext.info);
-    }
-  }
   const line = CAP.addCaption(txModel, c, Date.now(), m && m.clock ? m.clock.elapsedMs(Date.now()) : 0);
   const msg = { type: 'caption', caption: line ? { ...c, uid: line.uid, at: line.at } : c };
   sendWidget(msg);
@@ -1432,8 +1318,6 @@ function pushState() {
     micSilent: Boolean(m && m.notices && m.notices.MIC_SILENT && !m.muted.me),
     options: optionsState(), // the ⋯ list on the controls // the recorder hears silence from the microphone: a dot on its button
     storageLeftMs: m ? recorder.storageLeftMs(m) : null, // the disk nearly full: the bar says the minutes left
-    // The call ended: how long until the recording stops, counted down on the bar with Keep recording beside it.
-    endingLeftMs: callEnding && m && callEnding.meeting === m.id ? Math.max(0, callEnding.until - Date.now()) : null,
     // The screen icon: whether it shows, on or off, the app's name and the window's state, never a title.
     screen: recorder.screenView(),
     transcript: Boolean(m && m.transcriptLive),
@@ -2199,7 +2083,7 @@ function onPillAction(id, slot) {
   } else if (id === 'skip') {
     answerReminder(pill.eventId, 'skip');
   } else if (id === 'stop') {
-    act(recorder.stop('ended'), 'stop the recording');
+    act(recorder.stop('user'), 'stop the recording');
   } else if (id === 'keep') {
     ui('controls', 'keep_going');
     recorder.keepGoing();
@@ -2620,7 +2504,6 @@ function trackControlNow(msg) {
   const side = msg.side === 'me' || msg.side === 'them' ? msg.side : null;
   const action = {
     stop: 'stop',
-    'keep-recording': 'keep_recording',
     menu: 'menu_open',
     screen: 'screen_open',
     'screen-pause': msg.paused === true ? 'screen_pause' : 'screen_resume',
@@ -2663,9 +2546,6 @@ ipcMain.on('widget', (event, msg) => {
     }
     case 'stop':
       stopAction();
-      break;
-    case 'keep-recording':
-      endCallEnding({ kept: true });
       break;
     case 'pin':
       pinMoment(msg.uid);
@@ -6175,6 +6055,7 @@ async function boot() {
     pageChanged: () => refreshTray(true),
     fetch: (url, init) => net.fetch(url, init),
     platform: RECORD_PLATFORM,
+    macMajor: IS_MAC ? Number(process.getSystemVersion().split('.')[0]) : null,
     arch: RECORD_ARCH,
     runtimeKey: RUNTIME_KEY,
     windowRecording: WINDOW_ON,

@@ -30,6 +30,17 @@ test('quiet stop defaults to Never and migrates an unmarked two once, preserving
   assert.equal(S.loadSettings(file).quiet_stop_minutes, 2);
 });
 
+test('Settings explains both quiet stop conditions on hover and keyboard focus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../ui/settings.html'), 'utf8');
+  const tip = "Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks.";
+  assert.ok(html.includes('<label for="quiet-stop">Stop after a call ends</label>'));
+  const info = html.match(/<button [^>]*id="quiet-stop-info"[^>]*>/)[0];
+  assert.ok(info.includes('class="info"'));
+  assert.ok(info.includes(`data-tip="${tip}"`));
+  assert.ok(info.includes(`aria-label="${tip}"`));
+  assert.match(html, /<select id="quiet-stop" aria-describedby="quiet-stop-info">.*<option value="0" selected>Never<\/option>/);
+});
+
 test('the controls stay out of screen shares unless the user turns them on', () => {
   assert.equal(S.CONTROLS_IN_SCREEN_SHARE, false);
   assert.equal(S.DEFAULT_SETTINGS.controls_in_screen_share, false);

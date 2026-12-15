@@ -9,107 +9,48 @@ const S = require('../lib/schedule');
 
 const MIN = 60_000;
 const at = (minutes) => minutes * MIN;
-/** endRules with times in minutes. */
 function rules(o) {
-  const ms = (v) => (v === null || v === undefined ? v : at(v));
+  const ms = (v) => Number.isFinite(v) ? at(v) : null;
   return S.endRules({
-    now: at(o.now),
-    quietStopMs: o.quietStopMs,
-    startedAt: 0,
-    scheduledEnd: ms(o.scheduledEnd ?? null),
-    idleSince: ms(o.idleSince ?? null),
-    lines: { me: ms(o.me ?? null), them: ms(o.them ?? null) },
-    opened: { any: ms(o.opened ?? null), them: ms(o.openedThem ?? null) },
-    deaf: { me: ms(o.deafMe ?? null), them: ms(o.deafThem ?? null) },
-    mutedAt: ms(o.themMuted ?? null),
+    now: at(o.now), scheduledEnd: ms(o.scheduledEnd), idleSince: ms(o.idleSince),
+    audioIdle: o.audioIdle, endedAt: ms(o.endedAt), quietStopMs: ms(o.timer),
     ask: o.ask ? { kind: o.ask[0], at: at(o.ask[1]) } : null,
-    kept: { quiet: ms(o.kept ?? null), scheduled: ms(o.keptScheduled ?? null), idle: ms(o.keptIdle ?? null) },
-    asked: { them: Boolean(o.askedThem), overtime: Boolean(o.askedOvertime) },
+    kept: { quiet: ms(o.kept), idle: ms(o.keptIdle) }, asked: o.asked,
   });
 }
 
-test('rule 1: nobody heard for 5 minutes asks "Meeting over?"; unanswered and still quiet 2 minutes later, it stops', () => {
-  assert.equal(rules({ now: 4.9, me: 0, them: 0 }), null);
-  assert.deepEqual(rules({ now: 5, me: 0, them: 0 }), { ask: 'quiet' });
-  assert.deepEqual(rules({ now: 12, me: 7, them: 3 }), { ask: 'quiet' }, 'from the last line of either side');
-  assert.equal(rules({ now: 6.9, me: 0, ask: ['quiet', 5], quietStopMs: at(2) }), null);
-  assert.deepEqual(rules({ now: 7, me: 0, ask: ['quiet', 5], quietStopMs: at(2) }), { stop: 'ended' });
-  assert.deepEqual(rules({ now: 6, me: 0, them: 5.5, ask: ['quiet', 5] }), { close: true }, 'someone spoke: the meeting is not over');
-  assert.deepEqual(rules({ now: 5, me: 0, opened: 5, ask: ['quiet', 5] }), { close: true }, 'an unmute or a resume answers it too');
+test('only active capture silence asks, even at the first sample and after long gaps', () => {
+  assert.equal(rules({ now: 60 }), null);
+  assert.deepEqual(rules({ now: 5, audioIdle: true }), { ask: 'quiet' });
+  assert.deepEqual(rules({ now: 6, ask: ['quiet', 5] }), { close: true });
+  assert.equal(rules({ now: 15, audioIdle: true, kept: 6 }), null);
+  assert.deepEqual(rules({ now: 16, audioIdle: true, kept: 6 }), { ask: 'quiet' });
 });
 
-test('rule 1 before anyone is heard: 15 quiet minutes ask "Meeting over?"; unanswered and still quiet 5 minutes later, it stops; waiting for people to join never stops it at 7 minutes', () => {
-  assert.equal(rules({ now: 5 }), null, 'people may still be joining');
-  assert.equal(rules({ now: 7 }), null);
-  assert.equal(rules({ now: 14.9 }), null);
-  assert.deepEqual(rules({ now: 15 }), { ask: 'quiet' });
-  assert.equal(rules({ now: 19.9, ask: ['quiet', 15], quietStopMs: at(2) }), null);
-  assert.deepEqual(rules({ now: 20, ask: ['quiet', 15], quietStopMs: at(2) }), { stop: 'ended', waiting: true });
-  assert.deepEqual(rules({ now: 16, them: 15.5, ask: ['quiet', 15] }), { close: true }, 'someone spoke: the meeting started');
-  assert.deepEqual(rules({ now: 16, opened: 16, ask: ['quiet', 15] }), { close: true }, 'an unmute or a resume answers it too');
-  // Once anyone is heard, the five-minute rule applies from their last line.
-  assert.equal(rules({ now: 11.9, them: 7 }), null);
-  assert.deepEqual(rules({ now: 12, them: 7 }), { ask: 'quiet' });
-  assert.deepEqual(rules({ now: 14, them: 7, ask: ['quiet', 12], quietStopMs: at(2) }), { stop: 'ended' });
-  // Keep recording while waiting: no question for ten minutes, then fifteen quiet minutes from the Keep.
-  assert.equal(rules({ now: 20.9, kept: 6 }), null);
-  assert.deepEqual(rules({ now: 21, kept: 6 }), { ask: 'quiet' });
+test('a selected timer starts with the later signal and requires both through zero', () => {
+  const both = { now: 10, audioIdle: true, endedAt: 8, timer: 2, ask: ['quiet', 5] };
+  assert.equal(rules({ ...both, now: 9.99 }), null);
+  assert.deepEqual(rules(both), { stop: 'ended' });
+  assert.equal(rules({ ...both, endedAt: null }), null);
+  assert.deepEqual(rules({ ...both, audioIdle: false }), { close: true });
+  assert.equal(rules({ ...both, timer: 0 }), null);
+  assert.equal(rules({ ...both, timer: 10 }), null);
+  assert.equal(rules({ ...both, endedAt: 4, now: 6.99 }), null);
+  assert.deepEqual(rules({ ...both, endedAt: 4, now: 7 }), { stop: 'ended' });
 });
 
-test('rule 1: Keep recording means no new question for 10 minutes', () => {
-  assert.equal(rules({ now: 10, kept: 6, me: 1 }), null);
-  assert.equal(rules({ now: 15.9, kept: 6, me: 1 }), null);
-  assert.deepEqual(rules({ now: 16, kept: 6, me: 1 }), { ask: 'quiet' });
-  assert.equal(rules({ now: 16, kept: 6, me: 12 }), null, 'someone spoke since: five quiet minutes from then');
-  assert.deepEqual(rules({ now: 17, kept: 6, me: 12 }), { ask: 'quiet' });
-  // Keep recording holds back every question that only asks, for those ten minutes.
-  assert.equal(rules({ now: 40, kept: 35, me: 39.5, them: 10 }), null);
-  assert.deepEqual(rules({ now: 45, kept: 35, me: 44.5, them: 10 }), { ask: 'them' });
-});
-
-test('rule 1: a muted side counts as quiet; a side the live transcript cannot hear does not; unmuting starts the count again', () => {
-  assert.deepEqual(rules({ now: 6, me: 1, them: null }), { ask: 'quiet' }, 'you spoke, then muted; the other side quiet: nobody heard');
-  assert.equal(rules({ now: 9, me: 0, deafThem: 9 }), null, 'the other side cannot be heard: nobody knows whether they talk');
-  assert.deepEqual(rules({ now: 14, me: 0, deafThem: 9 }), { ask: 'quiet' }, 'five minutes after it could hear again');
-  assert.equal(rules({ now: 15, me: 0, opened: 11 }), null);
-  assert.deepEqual(rules({ now: 16, me: 0, opened: 11 }), { ask: 'quiet' });
-});
-
-test('rule 2: the other side quiet for 15 minutes while you keep talking is asked once, and never stops anything', () => {
-  const talking = { me: 29.5, them: 14 };
-  assert.equal(rules({ now: 28.9, ...talking }), null);
-  assert.deepEqual(rules({ now: 29, ...talking }), { ask: 'them' });
-  assert.equal(rules({ now: 29, ...talking, askedThem: true }), null, 'once');
-  assert.equal(rules({ now: 29, me: 29.5, them: null }), null, 'only when the other side was heard earlier in this recording');
-  assert.equal(rules({ now: 29, ...talking, themMuted: 28.9 }), null, 'muted on purpose');
-  assert.equal(rules({ now: 29, ...talking, deafThem: 20 }), null, 'their live transcript was down');
-  assert.deepEqual(rules({ now: 29, me: 20, them: 14 }), { ask: 'quiet' }, 'when you are quiet too, rule 1 asks instead');
-  // Open: it goes when they speak, or after two minutes; it never stops the recording.
-  assert.deepEqual(rules({ now: 30, me: 29.9, them: 29.5, ask: ['them', 29] }), { close: true });
-  assert.equal(rules({ now: 30.9, me: 30.8, them: 14, ask: ['them', 29] }), null);
-  assert.deepEqual(rules({ now: 31, me: 30.9, them: 14, ask: ['them', 29] }), { close: true });
-});
-
-test('rule 3: after the scheduled end, the other side quiet 2 minutes asks; 30 minutes after it, asked once even while people talk; neither stops', () => {
-  const meeting = { scheduledEnd: 30 };
-  assert.equal(rules({ ...meeting, now: 29.5, me: 29.4, them: 20 }), null, 'not before the end');
-  assert.deepEqual(rules({ ...meeting, now: 30, me: 29.9, them: 27 }), { ask: 'scheduled' });
-  assert.equal(rules({ ...meeting, now: 31, me: 30.9, them: 29.5 }), null, 'two quiet minutes from their last line');
-  assert.deepEqual(rules({ ...meeting, now: 31.5, me: 31.4, them: 29.5 }), { ask: 'scheduled' });
-  assert.equal(rules({ ...meeting, now: 33, me: 32.9, them: 20, themMuted: 32.9 }), null, 'their side muted is quiet on purpose');
-  // Open: they speak, or two minutes pass (then ten minutes before it asks again); it never stops.
-  assert.deepEqual(rules({ ...meeting, now: 32, me: 31.9, them: 31.5, ask: ['scheduled', 31] }), { close: true });
-  assert.deepEqual(rules({ ...meeting, now: 33, me: 32.9, them: 27, ask: ['scheduled', 31] }), { close: true, kept: 'scheduled' });
-  assert.equal(rules({ ...meeting, now: 42.9, me: 42.8, them: 35, keptScheduled: 33 }), null);
-  assert.deepEqual(rules({ ...meeting, now: 43, me: 42.9, them: 35, keptScheduled: 33 }), { ask: 'scheduled' });
-  // Thirty minutes over, with everyone still talking: asked once, gone after two minutes.
-  const talking = { me: 59.9, them: 59.9 };
-  assert.equal(rules({ ...meeting, now: 59.9, ...talking }), null);
-  assert.deepEqual(rules({ ...meeting, now: 60, ...talking }), { ask: 'overtime' });
-  assert.equal(rules({ ...meeting, now: 60, ...talking, askedOvertime: true }), null);
-  assert.equal(rules({ ...meeting, now: 61.9, me: 61.8, them: 61.8, ask: ['overtime', 60], askedOvertime: true }), null);
-  assert.deepEqual(rules({ ...meeting, now: 62, me: 61.9, them: 61.9, ask: ['overtime', 60], askedOvertime: true }), { close: true });
-  assert.equal(rules({ now: 90, me: 89.9, them: 89.9 }), null, 'no calendar meeting: no overtime question');
+test('a calendar end is not enough until a capture signal or the 30-minute follow-up', () => {
+  const past = { scheduledEnd: 30, now: 31 };
+  assert.equal(rules(past), null);
+  assert.equal(rules({ ...past, endedAt: 29 }), null);
+  assert.deepEqual(rules({ ...past, endedAt: 31 }), { ask: 'scheduled' });
+  assert.deepEqual(rules({ ...past, audioIdle: true }), { ask: 'quiet' });
+  assert.deepEqual(rules({ ...past, endedAt: 31, now: 33, ask: ['scheduled', 31] }), { close: true });
+  assert.equal(rules({ ...past, endedAt: 31, asked: { scheduled: true } }), null);
+  assert.equal(rules({ ...past, now: 59.9 }), null);
+  assert.deepEqual(rules({ ...past, now: 60 }), { ask: 'overtime' });
+  assert.equal(rules({ ...past, now: 61, asked: { overtime: true } }), null);
+  assert.deepEqual(rules({ ...past, now: 62, ask: ['overtime', 60] }), { close: true });
 });
 
 test('rule 4: paused or both sides muted for 20 minutes asks "Still need this recording?"; unanswered 10 minutes later, it stops', () => {
@@ -125,13 +66,6 @@ test('rule 4: paused or both sides muted for 20 minutes asks "Still need this re
   assert.equal(rules({ now: 25, idleSince: 10, me: 1, them: 1, scheduledEnd: 5 }), null);
   assert.deepEqual(rules({ now: 12, idleSince: 10, ask: ['quiet', 6] }), { close: true });
   assert.deepEqual(rules({ now: 12, idleSince: 10, ask: ['overtime', 6] }), { close: true });
-});
-
-test('a question that can stop the recording takes the place of one that only asks', () => {
-  assert.deepEqual(rules({ scheduledEnd: 30, now: 36, me: 31, them: 25, ask: ['scheduled', 34.5] }), { ask: 'quiet' });
-  assert.deepEqual(rules({ now: 20, me: 19.9, them: 2, ask: ['overtime', 19], scheduledEnd: 0, keptScheduled: 19 }), { ask: 'them' });
-  assert.equal(rules({ now: 7.5, me: 1, them: 1, ask: ['quiet', 6] }), null, 'the same question stays');
-  assert.deepEqual(S.ASK_RANK, { overtime: 1, them: 2, scheduled: 3, audio: 3.5, quiet: 4, idle: 5 });
 });
 
 test('rule 6: the longest length is a Settings choice of 1 hour, 90 minutes, 2 hours or 3 hours, 90 minutes by default', () => {
@@ -175,13 +109,8 @@ test('lengths and limits read the way people say them', () => {
 });
 
 test('the waits behind the rules', () => {
-  assert.equal(S.QUIET_ASK_MS, at(5));
   assert.equal(S.QUIET_STOP_MS, 0);
-  assert.equal(S.WAITING_ASK_MS, at(15));
-  assert.equal(S.WAITING_STOP_MS, at(5));
   assert.equal(S.KEEP_QUIET_MS, at(10));
-  assert.equal(S.THEM_QUIET_MS, at(15));
-  assert.equal(S.END_SILENCE_MS, at(2));
   assert.equal(S.OVERTIME_MS, at(30));
   assert.equal(S.IDLE_ASK_MS, at(20));
   assert.equal(S.IDLE_STOP_MS, at(10));
@@ -190,36 +119,16 @@ test('the waits behind the rules', () => {
   assert.equal(S.EXTEND_MS, at(30));
 });
 
-test("the recorder's no-sound question only asks: it goes when someone speaks, a question that can stop takes its place, and it never stops by itself", () => {
-  assert.equal(rules({ now: 4.9, me: 0, them: 0, ask: ['audio', 3] }), null, 'unanswered, it stays a question');
-  assert.deepEqual(rules({ now: 4, me: 3.5, them: 1, ask: ['audio', 3] }), { close: true }, 'someone spoke');
-  assert.deepEqual(rules({ now: 6, me: 0, them: 0, ask: ['audio', 3] }), { ask: 'quiet' }, "Call.md's own quiet rule takes over");
-});
-
-test('the quiet stop follows Settings: an unanswered "Meeting over?" stops after the chosen minutes, or never', () => {
-  const at = 1_000_000;
-  const base = { startedAt: 0, lines: { me: 10, them: 20 }, opened: {}, deaf: {}, kept: {}, asked: {} };
-  const ask = { kind: 'quiet', at };
-  assert.equal(S.endRules({ ...base, now: at + 3_600_000, ask }), null);
-  assert.equal(S.endRules({ ...base, lines: {}, now: at + 3_600_000, ask }), null);
-  assert.equal(S.askStopsAt(ask), null);
-  // 2 minutes selected: not at 1:59, stopped at 2:00.
-  assert.equal(S.endRules({ ...base, now: at + 119_000, ask, quietStopMs: S.quietStopMsFor(2) }), null);
-  assert.deepEqual(S.endRules({ ...base, now: at + 120_000, ask, quietStopMs: S.quietStopMsFor(2) }), { stop: 'ended' });
-  // 10 minutes.
-  assert.equal(S.endRules({ ...base, now: at + 300_000, ask, quietStopMs: S.quietStopMsFor(10) }), null);
-  // Never: it only asks.
-  assert.equal(S.endRules({ ...base, now: at + 3_600_000, ask, quietStopMs: S.quietStopMsFor(0) }), null);
-  // An unknown choice is the default.
+test('the displayed deadline requires a selected timer and the same evidence as the stop', () => {
+  const ask = { kind: 'quiet', at: at(5) };
+  const options = { endedAt: at(7), audioIdle: true, quietStopMs: S.quietStopMsFor(2) };
+  assert.equal(S.askStopsAt(ask, options), at(9));
+  for (const override of [{ endedAt: null }, { audioIdle: false }, { quietStopMs: 0 }]) {
+    assert.equal(S.askStopsAt(ask, { ...options, ...override }), null);
+  }
   assert.equal(S.quietStopMsFor(7), 0);
-  // When it stops, for the countdown: before anyone was heard it waits at least five minutes.
-  assert.equal(S.askStopsAt(ask, { lines: { me: 10 }, quietStopMs: 120_000 }), at + 120_000);
-  assert.equal(S.askStopsAt(ask, { lines: {}, quietStopMs: 120_000 }), at + 5 * 60_000);
-  assert.equal(S.askStopsAt(ask, { lines: { me: 10 }, quietStopMs: 0 }), null);
-  assert.equal(S.askStopsAt({ kind: 'idle', at }, {}), at + S.IDLE_STOP_MS);
-  assert.equal(S.askStopsAt({ kind: 'them', at }, {}), null, 'a question that only asks has no countdown');
+  assert.equal(S.askStopsAt({ kind: 'idle', at: 0 }), S.IDLE_STOP_MS);
 });
-
 
 test('a calendar\'s titles and attendees are clean single lines: no control or bidi characters, capped (they name calls and videos)', () => {
   const now = Date.parse('2026-12-11T09:00:00Z');

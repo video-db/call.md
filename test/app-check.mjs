@@ -1798,7 +1798,7 @@ try {
         state,
         n,
         label: label.textContent,
-        time: document.querySelector('#status .tv')?.textContent || '',
+        time: document.querySelector('#time')?.textContent || '',
         width: main.getBoundingClientRect().width,
         dMid: n ? mid(count.getBoundingClientRect()) - mid(main.getBoundingClientRect()) : null,
         labelVisible: Number(getComputedStyle(label).opacity) > 0,
@@ -1828,8 +1828,8 @@ try {
   );
   const firstLive = frames.find((f) => f.state === 'recording');
   check('UI-MN10', 'the time shows from the first frame of the recording, with no "Listening…" before it', Boolean(firstLive) && /^0?0:0\d$/.test(firstLive.time), JSON.stringify(firstLive));
-  // Recording, Stop is only as wide as its square and its word: narrower than Record, the same width frame after frame
-  // once it has grown, its word inside it and the bar inside its window.
+  // Recording, Stop is only as wide as its square and its time: narrower than Record, the same width frame after frame
+  // once it has grown, its time inside it and the bar inside its window.
   await wait(500);
   const stopView = await w.evaluate(
     () =>
@@ -1839,7 +1839,7 @@ try {
         const end = performance.now() + 600;
         const look = () => {
           const s = stop.getBoundingClientRect();
-          const l = stop.querySelector('.stop-label').getBoundingClientRect();
+          const l = stop.querySelector('#time').getBoundingClientRect();
           const b = document.getElementById('bar').getBoundingClientRect();
           seen.push({ width: s.width, inside: l.left >= s.left && l.right <= s.right && stop.scrollWidth <= stop.clientWidth, barIn: b.left >= 0 && b.right <= innerWidth });
           if (performance.now() < end) requestAnimationFrame(look);
@@ -1850,7 +1850,7 @@ try {
   );
   check(
     'UI-W46',
-    'while recording Stop is narrower than Record and keeps one width, with "Stop" inside it and the bar inside its window',
+    'while recording Stop is narrower than Record and keeps one width, with the time inside it and the bar inside its window',
     stopView.state === 'recording' && stopView.widths.length === 1 && stopView.widths[0] < recordWidth && stopView.inside && stopView.barIn,
     JSON.stringify({ recordWidth, ...stopView })
   );
@@ -1874,8 +1874,8 @@ try {
     await wait(350);
     await move(-45); await wait(100); await move(25); await move(110); await wait(750);
     const wave = await w.evaluate(() => {
-      const levels = document.querySelector('#compact .levels');
-      const stop = document.getElementById('quick-stop');
+      const levels = document.querySelector('#expand .levels');
+      const stop = document.getElementById('stop');
       return levels.children.length === 3 && levels.getBoundingClientRect().right < stop.getBoundingClientRect().left;
     });
     check('UI-MN09', 'the three microphone bars sit before the Stop and time button, outside its click target', wave);
@@ -1902,7 +1902,7 @@ try {
       const shown = (id) => { const el = document.getElementById(id); return Boolean(el) && el.checkVisibility(); };
       const kids = [...bar.children].filter((el) => el.checkVisibility());
       const last = kids[kids.length - 1].getBoundingClientRect(), first = kids[0].getBoundingClientRect(), r = bar.getBoundingClientRect();
-      return { stop: shown('stop'), status: shown('status'), compact: shown('compact'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
+      return { stop: shown('stop'), time: shown('time'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
     });
     await move(-12);
     await wait(150);
@@ -1912,7 +1912,7 @@ try {
     const peeked = await fullBar();
     await shotBar('peek');
     check('UI-MN02', 'resting on the pill opens the normal full bar: its own Stop and time, no pill control, no extra space at either end',
-      early === 'small' && open && peeked.stop && peeked.status && !peeked.compact && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
+      early === 'small' && open && peeked.stop && peeked.time && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
     // A recording notice or a Saved card from the previous call deliberately holds a peek open.
     // Start measuring the leave delay only once the card has finished and the pointer is on the bar.
     await until(() => w.evaluate(() => document.getElementById('panel').hidden), 20000);
@@ -1942,11 +1942,11 @@ try {
     // Stop from the pill (the bar is the pill again after Expand).
     const doubleClickGap = () => w.evaluate(() => document.getElementById('bar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
     const small = await until(async () => (await size()) === 'small', 3000);
-    await w.click('#quick-stop', { force: true, timeout: 3000 });
+    await w.click('#stop', { force: true, timeout: 3000 });
     const stopped = await idle();
     const expanded = await until(async () => (await size()) === 'full', 3000);
     check('UI-MN06', 'Stop from the pill expands the bar',
-      small && stopped && expanded && await w.isVisible('#main') && !await w.isVisible('#compact'));
+      small && stopped && expanded && await w.isVisible('#main') && !await w.isVisible('#expand'));
 
     await w.click('#more-btn', { force: true });
     const menu = await until(() => w.evaluate(() => {

@@ -87,6 +87,7 @@ const CC = require('./lib/callcard');
 const { frontApp } = require('./lib/frontapp');
 const { createCardWindow } = require('./cardwin');
 const { createSidePanel } = require('./sidepanel');
+const Calendar = require('./ui/coming-up-rules');
 const SideRules = require('./ui/sidepanel-rules');
 const { createAppWindow } = require('./appwin');
 const appData = require('./lib/app-data');
@@ -2107,10 +2108,22 @@ function answerReminder(eventId, choice) {
   const pill = questions.get('reminder');
   const open = pill && pill.eventId === eventId ? pill : null;
   if (open) setPill('reminder', null);
-  if (choice === 'skip') return;
+  if (choice === 'skip') {
+    markHandled(eventId, true);
+    appWindow?.refresh();
+    return;
+  }
   // A notification answered after its meeting's late window: just show the controls.
   if (!open || !Q.reminderLive(open, Date.now())) {
     showControls();
+    return;
+  }
+  recordMeeting(eventId);
+}
+
+function recordMeeting(eventId) {
+  if (!auth.status().signedIn) {
+    startSignIn({ from: 'record_button' });
     return;
   }
   if (recorder.m || recorder.startPromise) {
@@ -2118,6 +2131,28 @@ function answerReminder(eventId, choice) {
     return;
   }
   startWhenIdle({ eventId, source: 'reminder' });
+}
+
+/** Resolve the id again here. The window supplies neither the link nor the recording title. */
+function meetingAction(msg) {
+  const event = upcomingMeetings().find(e => e.id === msg.id);
+  const now = Date.now();
+  if (!event || Date.parse(event.end) <= now) return { ok: false };
+  if (msg.type === 'meeting-skip') {
+    answerReminder(event.id, 'skip');
+    return { ok: true };
+  }
+  if (msg.record === false) return event.link ? openWeb(event.link).then(ok => ({ ok })) : { ok: false };
+  if (msg.record !== true || !Calendar.joinable(event, now) || recorder.m?.event?.id === event.id) return { ok: false };
+  if (event.link) openWeb(event.link);
+  const reminder = questions.get('reminder');
+  if (reminder?.eventId === event.id && Q.reminderLive(reminder, now)) answerReminder(event.id, 'go');
+  else {
+    if (reminder?.eventId === event.id) setPill('reminder', null);
+    markHandled(event.id);
+    recordMeeting(event.id);
+  }
+  return { ok: true };
 }
 
 function onPillAction(id, slot) {
@@ -3602,7 +3637,8 @@ async function appState() {
   return {
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
-    recording: { active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    reminders: signed.signedIn ? { enabled: getSettings().reminders?.enabled !== false, paused: dndActive(), skipped: loadReminders().skipped } : null,
+    recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
@@ -3632,6 +3668,8 @@ async function appAction(msg) {
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
+    case 'meeting-join':
+    case 'meeting-skip': return meetingAction(msg);
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
@@ -5202,16 +5240,19 @@ function stopAgentRuns(why) {
   if (meetingsJobStop) meetingsJobStop.abort(why);
 }
 
-function loadHandled() {
+// A reminder is handled as soon as it appears. Only an explicit skip hides the row action.
+function loadReminders() {
   const raw = store.readJson(path.join(DATA, 'reminders.json'), {}) || {};
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  return Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
+  const handled = Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
+  const skipped = Array.isArray(raw.skipped) ? raw.skipped.filter(id => Object.hasOwn(handled, id)) : [];
+  return { handled, skipped };
 }
 
-function markHandled(id) {
-  const handled = loadHandled();
-  handled[id] = Date.now();
-  store.writeJson(path.join(DATA, 'reminders.json'), { handled });
+function markHandled(id, skip = false) {
+  const { handled, skipped } = loadReminders();
+  if (skip && !skipped.includes(id)) skipped.push(id);
+  store.writeJson(path.join(DATA, 'reminders.json'), { handled: { ...handled, [id]: Date.now() }, skipped });
 }
 
 function upcomingMeetings(settings = getSettings()) {
@@ -5236,7 +5277,7 @@ function checkReminders() {
   const settings = getSettings();
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
   const events = upcomingMeetings(settings);
-  const handled = new Set(Object.keys(loadHandled()));
+  const handled = new Set(Object.keys(loadReminders().handled));
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;
   const m = recorder.m;

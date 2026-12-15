@@ -69,3 +69,164 @@ for (const theme of ['light', 'dark']) {
     await shot(p, '3-page-no-names', theme);
   });
 }
+
+const calls = [
+  { id: 'c1', title: 'Weekly sync', startedAt: at(-120), durationSec: 1860, app: 'Google Meet', people: ['A One', 'B Two'], state: 'ready' },
+  { id: 'c2', title: 'Pricing call with Acme', startedAt: at(-240), durationSec: 1320, app: 'Zoom', people: ['C Three'], state: 'ready' },
+];
+const later = { id: 'two', title: 'Pilot kickoff with Northwind', start: at(180), end: at(210), link: 'https://zoom.us/j/123', attendees: ['D Four', 'E Five'] };
+const tomorrow = { id: 'three', title: '1:1 with Design', start: at(1209), end: at(1239), attendees: ['F Six'] };
+const run = { state: 'ok', lastSuccess: { at: at(-21), count: 3 } };
+const model = { on: true, run, upcoming: [meeting, later, tomorrow] };
+const data = { calls, account: { signedIn: true }, features: { meetings: model }, platform: 'darwin' };
+
+for (const theme of ['light', 'dark']) {
+  test('Coming up rows, actions and focus, ' + theme, async t => {
+    const p = await page(t, 'app', theme, data);
+    const state = (changes, extra = {}) => p.evaluate(state => {
+      qa.data = state;
+      qa.emit({ type: 'state', state });
+    }, { ...data, ...extra, features: { meetings: { ...model, ...changes } } });
+    const rows = p.locator('.cu-rows [role=listitem]');
+    const first = rows.first(), more = first.locator('.cu-more'), act = first.locator('.cu-act');
+    const rest = () => p.mouse.move(0, 0);
+    const save = async name => {
+      const clip = await p.evaluate(() => {
+        const c = document.querySelector('#content').getBoundingClientRect();
+        const bottom = document.querySelectorAll('.call-row')[1]?.getBoundingClientRect().bottom;
+        return { x: c.x, y: c.y, width: c.width, height: bottom ? bottom - c.y + 14 : c.height };
+      });
+      await shot(p, 'A-' + name, theme, clip);
+    };
+    const visible = locator => locator.evaluate(async e => {
+      await Promise.all(e.getAnimations().map(a => a.finished));
+      return e.getBoundingClientRect().width > 0 && getComputedStyle(e).opacity === '1';
+    });
+    const last = () => p.evaluate(() => qa.sent.at(-1));
+    await first.waitFor();
+    assert.equal(await rows.count(), 2);
+    assert.equal(await first.locator('.cu-when').textContent(), 'in 2 min');
+    assert.match(await first.locator('small').textContent(), /A, B \+2/);
+    assert.equal(await first.locator('.cu-pie').evaluate(e => e.style.getPropertyValue('--deg')), '312deg');
+    assert.equal(await visible(more), false);
+    await save('rest');
+    await first.hover();
+    assert.ok(await visible(more));
+    assert.ok(await visible(act));
+    assert.equal(await act.getAttribute('aria-label'), 'Join and record: Design review');
+    await save('hover');
+    await rows.last().hover();
+    assert.ok(await visible(rows.last().locator('.cu-more')));
+    assert.equal(await rows.last().locator('.cu-act').isDisabled(), true);
+    await save('hover-later');
+    await rest();
+    const refresh = p.locator('.cu-refresh');
+    await refresh.focus();
+    await p.keyboard.press('Tab');
+    assert.ok(await more.evaluate(e => e === document.activeElement));
+    await p.keyboard.press('Tab');
+    assert.ok(await act.evaluate(e => e === document.activeElement));
+    await save('keyboard');
+    await act.click();
+    assert.deepEqual(await last(), { type: 'meeting-join', id: 'one', record: true });
+    await more.click();
+    await save('menu');
+    await p.evaluate(() => { qa.focus = document.activeElement; });
+    await p.clock.setFixedTime(now + 60000);
+    await p.evaluate(() => qa.tick());
+    assert.equal(await first.locator('.cu-when').textContent(), 'in 1 min');
+    assert.ok(await p.evaluate(() => qa.focus === document.activeElement && qa.focus.matches('[role=menuitem]')));
+    await p.getByText('Join without recording').click();
+    assert.deepEqual(await last(), { type: 'meeting-join', id: 'one', record: false });
+    await more.click();
+    await p.getByText('Skip reminder').click();
+    assert.equal((await last()).type, 'meeting-skip');
+    await p.clock.setFixedTime(now);
+    await state({}, { reminders: { skipped: ['one'] } });
+    assert.ok(await act.isDisabled());
+    await save('skipped');
+    await state({}, { reminders: { paused: true } });
+    await more.click();
+    assert.equal(await p.getByText('Skip reminder').count(), 0);
+    await p.keyboard.press('Escape');
+    await p.evaluate(() => document.activeElement.blur());
+    await rest();
+    await state({ upcoming: [{ ...meeting, start: at(-5), end: at(25) }, later] });
+    assert.equal(await first.locator('.cu-when').textContent(), 'Now');
+    assert.match(await first.locator('.cu-when').getAttribute('title'), /^Started /);
+    await save('now');
+    await first.hover();
+    await save('now-hover');
+    const long = { ...meeting, title: 'Quarterly planning with Northwind, Acme and the pilot partners: roadmap, pricing and support',
+      link: 'https://teams.microsoft.com/l/meetup-join', attendees: ['D Four', 'E Five', ...meeting.attendees, 'G Seven', 'H Eight', 'I Nine'] };
+    await rest();
+    await state({ upcoming: [long, later] });
+    await save('long');
+    await first.hover();
+    await save('long-hover');
+    await state({}, { namesHidden: true, recording: { active: true } });
+    assert.doesNotMatch(await first.textContent(), /A, B|AO/);
+    assert.equal(await act.textContent(), 'Stop and record');
+    await save('names-hidden');
+    await state({}, { recording: { active: true, calendar_event: { id: 'one' } } });
+    assert.equal(await rows.count(), 1);
+    assert.equal(await first.locator('strong').textContent(), later.title);
+    await state({ upcoming: [{ ...meeting, attendees: ['a@example.org'], link: null }] });
+    assert.doesNotMatch(await first.textContent(), /@/);
+    assert.equal(await act.textContent(), 'Record');
+    await save('record');
+    await state({ upcoming: [{ ...meeting, title: '<b>Topic</b>', attendees: ['<i>Team</i>'] }] });
+    assert.equal(await first.locator('b, i').count(), 0);
+    assert.equal(await first.locator('strong').textContent(), '<b>Topic</b>');
+    await rest();
+    await state({ upcoming: [tomorrow] });
+    assert.equal(await first.locator('.cu-when').textContent(), 'Tomorrow');
+    await save('tomorrow');
+    await state({ upcoming: [{ ...tomorrow, start: at(3000), end: at(3030) }] });
+    await save('weekday');
+    await state({}, { calls: [] });
+    await save('empty-calls');
+    await p.fill('#call-search', 'abc');
+    assert.equal(await rows.count(), 0);
+    await p.fill('#call-search', '');
+    await state({}, { account: { signedIn: false } });
+    assert.equal(await p.locator('.cu').count(), 0);
+    await save('signed-out');
+    await state({ on: false, configured: true });
+    assert.equal(await p.locator('.cu').count(), 0);
+    await state({ on: false, configured: false, run: null });
+    await save('nocal');
+    await p.getByText('Set up', { exact: true }).click();
+    assert.equal((await last()).focus, 'meetings-setup');
+    await rest();
+    await state({ run: { state: 'running' }, upcoming: undefined });
+    assert.equal(await p.locator('.cu .skeleton').count(), 1);
+    assert.equal(await p.locator('.cu .setup').count(), 0);
+    await save('loading');
+    await state({ run: { ...run, state: 'running' } });
+    assert.ok(await p.locator('.cu-refresh.spin').isVisible());
+    await save('checking');
+    await state({ run: { ...run, nextAt: at(9) } });
+    await refresh.hover();
+    assert.match(await refresh.getAttribute('data-tip'), /Updated .*Next check/);
+    await save('tooltip');
+    for (const [status, tip] of [['paused', 'Checks again after'], ['failed', 'didn’t finish'], ['no-calendar', 'No calendar found']]) {
+      await state({ run: { ...run, state: status, resetTime: '3:30 PM' } });
+      assert.ok((await refresh.getAttribute('data-tip')).includes(tip));
+      assert.equal(await refresh.isDisabled(), status === 'paused');
+      await save(status);
+    }
+    await state({ upcoming: [] });
+    await rest();
+    await save('empty-calendar');
+    await state({});
+    for (const [refreshState, message] of [['queued-recording', 'Checks after this recording'], ['cooldown', 'Checked a moment ago']]) {
+      await p.evaluate(value => { qa.refresh = value; }, refreshState);
+      await refresh.click();
+      assert.equal((await last()).type, 'meetings-refresh');
+      await rest();
+      await p.getByText(message).waitFor();
+      await shot(p, 'A-' + refreshState, theme);
+    }
+  });
+}

@@ -1,0 +1,84 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const Calendar = require('../ui/coming-up-rules');
+const now = new Date(2026, 11, 15, 12).getTime();
+const at = minutes => now + minutes * 60000;
+const event = (id, minutes) => ({ id, start: new Date(at(minutes)).toISOString(), end: new Date(at(minutes + 30)).toISOString() });
+
+test('relative times use local calendar days and never show zero minutes', () => {
+  assert.equal(Calendar.relative(now, now), 'Now');
+  assert.equal(Calendar.relative(now + 1, now), 'in 1 min');
+  assert.equal(Calendar.relative(at(59), now), 'in 59 min');
+  assert.equal(Calendar.relative(at(60), now), 'in 1 h');
+  assert.equal(Calendar.relative(at(180), now), 'in 3 h');
+  assert.equal(Calendar.relative(at(720), now), 'Tomorrow');
+  assert.equal(Calendar.relative(at(2880), now), new Date(at(2880)).toLocaleDateString(undefined, { weekday: 'long' }));
+});
+
+test('the two-minute window includes the start and excludes the end', () => {
+  const e = event('a', 2);
+  assert.equal(Calendar.joinable(e, now - 1), false);
+  for (const time of [now, at(2), at(32) - 1]) assert.equal(Calendar.joinable(e, time), true);
+  assert.equal(Calendar.joinable(e, at(32)), false);
+});
+
+test('show up to three today, including overlaps, or one on a later day', () => {
+  const events = [40, -30, -5, 10, 2, 1, 1440, 2880].map(m => event(String(m), m));
+  assert.deepEqual(Calendar.upcoming(events, now, '1').map(e => e.id), ['-5', '2', '10']);
+  assert.deepEqual(Calendar.upcoming(events, at(90)).map(e => e.id), ['1440']);
+  assert.deepEqual(Calendar.upcoming(undefined, now), []);
+});
+
+test('short names disambiguate duplicates and count addresses without displaying them', () => {
+  assert.equal(Calendar.people(['A One', 'B Two', 'C Three']), 'A, B +1');
+  assert.equal(Calendar.people(['A One', 'A Two', 'a@example.org']), 'A One, A Two +1');
+  assert.equal(Calendar.people(['a@example.org', 'B Two']), 'B +1');
+  assert.equal(Calendar.people(['a@example.org']), '+1');
+  assert.equal(Calendar.people(undefined), '');
+  assert.equal(Calendar.tile('https://teams.microsoft.com/l/meetup-join'), 'teams');
+  assert.equal(Calendar.tile('https://zoom.us.example.org'), null);
+});
+
+test('meeting actions resolve links in main and share the reminder recording path', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const calls = [];
+  const e = { ...event('one', 2), link: 'https://meet.google.com/abc' };
+  const context = vm.createContext({
+    Calendar, Date: { now: () => now, parse: Date.parse }, Q: require('../lib/prompts'), appWindow: null,
+    questions: new Map(), setPill: key => context.questions.delete(key),
+    upcomingMeetings: () => [e], openWeb: async link => { calls.push(link); return true; },
+    markHandled: (id, skip) => calls.push(skip ? 'skip' : 'handled'),
+    recorder: { stop: () => calls.push('stop') }, act: async () => {},
+    startWhenIdle: opts => calls.push(opts.eventId), auth: { status: () => ({ signedIn: true }) },
+    startSignIn: () => calls.push('sign-in'),
+  });
+  for (const fn of ['meetingAction', 'recordMeeting', 'answerReminder']) {
+    vm.runInContext(main.match(new RegExp('function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], context);
+  }
+  const join = { type: 'meeting-join', id: e.id, record: true, link: 'https://example.org' };
+  const reminder = () => context.questions.set('reminder', { eventId: e.id, expiresAt: at(7) });
+  reminder();
+  await context.meetingAction({ ...join, record: false });
+  assert.deepEqual(calls.splice(0), [e.link]);
+  assert.ok(context.questions.has('reminder'));
+  context.meetingAction(join);
+  assert.deepEqual(calls.splice(0), [e.link, e.id]);
+  assert.equal(context.questions.size, 0);
+  context.recorder.m = { event: { id: 'other' } };
+  await context.meetingAction(join);
+  assert.deepEqual(calls.splice(0), [e.link, 'handled', 'stop', e.id]);
+  reminder();
+  context.meetingAction({ type: 'meeting-skip', id: e.id });
+  assert.equal(context.questions.size, 0);
+  assert.deepEqual(calls.splice(0), ['skip']);
+  context.auth.status = () => ({ signedIn: false });
+  context.meetingAction(join);
+  assert.deepEqual(calls.splice(0), [e.link, 'handled', 'sign-in']);
+  assert.equal(context.meetingAction({ ...join, id: 'missing' }).ok, false);
+  assert.deepEqual(calls, []);
+});

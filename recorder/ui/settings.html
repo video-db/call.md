@@ -248,6 +248,8 @@
   button.primary { background: var(--accent); box-shadow: none; color: #fff; font-weight: 600; }
   button.primary:not(:disabled):hover,
   #meetings-sheet button.primary:not(:disabled):hover { background: var(--accent-hover); }
+  /* Continue before an app is chosen: faded like the window's other unavailable controls, so it never looks clickable. */
+  #meetings-sheet button.primary:disabled { opacity: .45; cursor: default; }
   .seg button { height: auto; padding: 0 11px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-weight: 500; }
   .seg button[aria-pressed="true"] { background: var(--pick); box-shadow: var(--win-shadow); color: var(--text); }
   /* Every segmented control slides: one thumb moves to the picked segment, as the tabs' line does (settings.js

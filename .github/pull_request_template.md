@@ -1,6 +1,6 @@
 ## What changes for users?
 
-Ask a maintainer to apply exactly one type label from `feature`, `fix`, `breaking`, `docs` or `chore`
+Ask a maintainer to apply exactly one type label from `feature`, `fix`, `improvement`, `breaking`, `docs` or `chore`
 
 CHANGELOG line under Unreleased (or explain why no user-facing line is needed)
 

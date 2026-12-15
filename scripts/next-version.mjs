@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
-const types = ['breaking', 'feature', 'fix', 'docs', 'chore'];
+const bumpIndex = { breaking: 0, feature: 1, fix: 2, improvement: 2 };
+const types = [...Object.keys(bumpIndex), 'docs', 'chore'];
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -16,10 +17,10 @@ export function decision(base, pulls) {
   });
   // One PR owns the capability. Supporting implementation PRs belong to the same scope.
   if (changes.filter(c => c.type === 'feature').length > 1) throw Error('Split the features into separate releases');
-  const highest = types.slice(0, 3).find(type => changes.some(c => c.type === type));
+  const highest = Object.keys(bumpIndex).find(type => changes.some(c => c.type === type));
   const parts = base.split('.').map(BigInt);
   if (highest) {
-    const index = types.indexOf(highest);
+    const index = bumpIndex[highest];
     parts[index]++;
     parts.fill(0n, index + 1);
   }
@@ -61,7 +62,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const args = process.argv.slice(2);
     if (args.length && (args.length !== 2 || args[0] !== '--plan' || !types.includes(args[1]))) {
-      throw Error('Usage: node scripts/next-version.mjs [--plan feature|fix|breaking|docs|chore]');
+      throw Error('Usage: node scripts/next-version.mjs [--plan ' + types.join('|') + ']');
     }
     const { base, changes, next, highest } = nextVersion(args[1]);
     console.log(next ? next + ' (' + highest + ' since v' + base + ')' : 'No product release since v' + base);

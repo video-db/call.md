@@ -17,9 +17,17 @@ test('one feature per release, highest impact wins and maintenance alone does no
   assert.equal(plan('fix', 'breaking', 'feature').next, '3.0.0');
   assert.throws(() => plan('feature', 'feature'), /Split/);
   assert.throws(() => decision('02.0.10', []), /stable/);
-  for (const labels of [[], ['invalid'], ['fix', 'docs']]) {
+  for (const labels of [[], ['invalid'], ['fix', 'docs'], ['fix', 'improvement']]) {
     assert.throws(() => decision('2.0.10', [{ number: 42, labels }]), /#42/);
   }
+});
+
+test('improvements share the patch bump and leave room for one feature', () => {
+  assert.equal(plan('improvement').next, '2.0.11');
+  assert.equal(plan('improvement', 'fix', 'improvement').next, '2.0.11');
+  assert.equal(plan('improvement', 'feature', 'fix', 'improvement').next, '2.1.0');
+  assert.equal(plan('improvement', 'breaking').next, '3.0.0');
+  assert.throws(() => plan('feature', 'improvement', 'feature'), /Split/);
 });
 
 test('use the tagged history, including nested PRs and excluding unrelated merges', () => {
@@ -38,6 +46,7 @@ test('use the tagged history, including nested PRs and excluding unrelated merge
     return args.includes('--first-parent') ? 'release' : 'release\nnested';
   };
   assert.equal(nextVersion(undefined, run).next, '2.1.0');
+  assert.equal(nextVersion('improvement', run).next, '2.1.0');
   assert.equal(nextVersion('breaking', run).next, '3.0.0');
   assert.throws(() => nextVersion('feature', run), /Split/);
   assert.throws(() => nextVersion(undefined, () => ''), /No reachable/);

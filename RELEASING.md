@@ -1,6 +1,6 @@
 # Releasing Call.md
 
-Ship at most **one new capability per release**, along with compatible fixes. A fixes-only release is a patch. Use the public [Call.md repository](https://github.com/video-db/call.md) for every branch, PR and tag. Only the release owner publishes.
+Ship at most **one new capability per release**. A release can include one `feature` PR and any number of `fix` and `improvement` PRs. Fixes and improvements alone produce a PATCH release. Use the public [Call.md repository](https://github.com/video-db/call.md) for every branch, PR and tag. Only the release owner publishes.
 
 ## Choose a version
 
@@ -11,6 +11,7 @@ Apply exactly one type label per PR. Other labels are fine. Use stable [Semantic
 | `breaking` | MAJOR | 3.0.0 removes a plugin command, changes a required CLI argument or MCP response incompatibly, or makes a previously supported saved call, settings file or update path unusable without manual migration. |
 | `feature` | MINOR | 2.1.0 adds one optional plugin skill, CLI flag, MCP tool or app setting while preserving existing behavior and data. |
 | `fix` | PATCH | 2.0.11 restores expected behavior such as saving a recording, reading an existing setting or upgrading from a supported version. |
+| `improvement` | PATCH | 2.0.11 polishes an existing capability, such as cleaning up the in-app meeting page. An improvement does not count toward the one-feature limit. |
 | `docs`, `chore` | No release alone | Documentation, tests and release tooling with no change to the product. |
 
 One feature PR owns the capability. Split unrelated features across releases. If that feature itself breaks compatibility, label it `breaking` and count it as the one feature during review. Document migration and recovery before merging. A seamless data migration or a compatible updater bridge can preserve compatibility. Review the user-visible change when selecting its label.
@@ -18,7 +19,7 @@ One feature PR owns the capability. Split unrelated features across releases. If
 ## Plan and merge
 
 1. Start from current public `main` with Node 22.12+, Git and authenticated GitHub CLI. Use a complete clone. Fetch the release tags and check that the latest stable tag matches the last published version.
-2. Plan the first change with `--plan feature`, `--plan fix` or `--plan breaking`. Create `release/X.Y.Z` from public main using the result. Here is the feature workflow after 2.0.10.
+2. Plan the first change with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` from public main using the result. Here is the feature workflow after 2.0.10.
 
 ```sh
 git fetch origin main --tags
@@ -29,7 +30,7 @@ git switch -c release/2.1.0 origin/main
 git push -u origin release/2.1.0
 ```
 
-3. Branch from that release branch for each feature or fix. Target it with the PR. Add one bullet under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), creating the section above the latest version when needed. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and PR numbers out of release notes.
+3. Branch from that release branch for each feature, fix or improvement. Target it with the PR. Add one bullet under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), creating the section above the latest version when needed. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and PR numbers out of release notes.
 4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Route maintenance-only PRs directly to `main` when appropriate. Bring any required maintenance into the release branch before the final comparison.
 5. Run `node scripts/next-version.mjs` on the updated release branch **without** a plan. It reads merged PRs with `gh`, matches merge SHAs in the reachable tag-to-HEAD range and explains each label. It rejects missing or conflicting types, multiple feature PRs and unmatched first-parent commits. Use PRs for all changes. Do not rebase-merge or cherry-pick away their merge history. If the result changes, agree on the new scope and move the release work to the correctly named branch before freezing. Never discard an existing branch or its PRs.
 
@@ -47,7 +48,7 @@ node --test test/*.test.mjs
 
 The bump computes the actual version again. It updates the plugin and marketplace manifests, recorder package and lockfile, README downloads and Ubuntu command, then promotes Unreleased to the numbered heading. It refuses an empty release or inconsistent starting versions. Review the notes and the entire diff. Submit the bump as a `chore` PR into the release branch.
 
-Open one `chore` PR from the release branch into `main`. Check the included PRs, computed version and changelog again. **Merge with a merge commit** to keep the feature and fix PRs visible. After approval and merge, fetch main and tags again. Use a clean checkout of the merged `origin/main`, record its full SHA and run `node scripts/next-version.mjs` and `node scripts/release-preflight.mjs`. Stop if the version, scope, release label history or checkout differs. Only build from that main commit.
+Open one `chore` PR from the release branch into `main`. Check the included PRs, computed version and changelog again. **Merge with a merge commit** to keep the individual product PRs visible. After approval and merge, fetch main and tags again. Use a clean checkout of the merged `origin/main`, record its full SHA and run `node scripts/next-version.mjs` and `node scripts/release-preflight.mjs`. Stop if the version, scope, release label history or checkout differs. Only build from that main commit.
 
 ## Verify one attempt
 

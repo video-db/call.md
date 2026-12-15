@@ -229,26 +229,45 @@ panel.addEventListener('click', (e) => {
 
 // Drag the bar or the panel with pointer capture; a press that barely moves is a click.
 let press = null;
+let draggedPointer = null;
+let dragExpiry;
+function clearDragClick() {
+  clearTimeout(dragExpiry);
+  draggedPointer = null;
+}
+document.addEventListener('pointerdown', clearDragClick, true);
+// Ignore only the click generated on release, before the morph can queue it for replay.
+document.addEventListener('click', e => {
+  if (!e.detail || draggedPointer !== e.pointerId) return;
+  clearDragClick();
+  e.stopImmediatePropagation();
+}, true);
+
 function onDown(e) {
-  if (e.button !== 0 || (e.target.closest('button, input, .pick-list, .flagged') && !e.target.closest('#quick-stop'))) return;
-  const grip = e.target.closest('#quick-stop') || e.currentTarget;
+  if (e.button !== 0 || press) return;
+  const control = e.target.closest('#stop, #quick-stop, .flagged');
+  if (!control && e.target.closest('button, input, .pick-list')) return;
+  const grip = control || e.currentTarget;
+  const draggable = grip !== stopBtn;
   grip.setPointerCapture(e.pointerId);
   // Where the pointer is in the window, so the window follows it exactly.
-  press = { el: grip, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+  press = { el: grip, id: e.pointerId, draggable, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
 }
 function onMove(e) {
-  if (!press) return;
+  if (!press || press.id !== e.pointerId) return;
   const dx = e.screenX - press.x;
   const dy = e.screenY - press.y;
   if (!press.moved && Math.hypot(dx, dy) < 4) return;
-  if (!press.moved) send({ type: 'drag', phase: 'start' });
+  if (press.draggable && !press.moved) send({ type: 'drag', phase: 'start' });
   press.moved = true;
+  if (!press.draggable) return;
   tipHide(true);
   send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY, offsetX: press.offsetX, offsetY: press.offsetY });
 }
 function onUp(e) {
-  if (!press) return;
-  const { el, moved } = press;
+  if (!press || press.id !== e.pointerId) return;
+  if (e.type === 'pointerup' && !press.moved) onMove(e);
+  const { el, moved, draggable } = press;
   press = null;
   try {
     el.releasePointerCapture(e.pointerId);
@@ -257,7 +276,11 @@ function onUp(e) {
   }
   // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
   if (moved) {
-    suppressCompactClick = el === quickStop;
+    if (el !== bar && el !== panel) {
+      draggedPointer = e.pointerId;
+      dragExpiry = setTimeout(clearDragClick, 400);
+    }
+    if (!draggable) return;
     send({ type: 'drag', phase: 'end', still: REDUCED.matches });
   }
 }

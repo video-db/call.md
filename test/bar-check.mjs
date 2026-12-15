@@ -115,3 +115,86 @@ test('the X11 report follows the actual surface', async t => {
   });
   assert.deepEqual(part, { ...await page.locator('#bar').boundingBox(), radius: 20 });
 });
+
+async function drag(page, selector, dx) {
+  const r = await page.locator(selector).boundingBox();
+  await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width / 2 + dx, r.y + r.height / 2);
+  await page.mouse.up();
+}
+
+async function actions(page) {
+  return page.evaluate(() => sent.splice(0).filter(m => ['stop', 'mute', 'drag'].includes(m.type)).map(m => m.phase || m.type));
+}
+
+test('a moved press never activates audio or Stop, and never blocks keyboard input', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording', { muted: { them: true } });
+  await drag(page, '#status', 10);
+  assert.deepEqual(await actions(page), ['start', 'move', 'end']);
+  await page.locator('#status').click();
+  assert.deepEqual(await actions(page), ['mute']);
+  for (const distance of [4, 22]) {
+    await drag(page, '#stop', distance);
+    assert.deepEqual(await actions(page), []);
+  }
+  await page.locator('#stop').click();
+  assert.deepEqual(await actions(page), ['stop']);
+  await page.evaluate(() => chooseCompact(true));
+  await page.waitForFunction(() => !changing);
+  const small = page.locator('#quick-stop');
+  await drag(page, '#quick-stop', 10);
+  await small.press('Space');
+  assert.deepEqual(await actions(page), ['start', 'move', 'end', 'stop']);
+  await small.click();
+  assert.deepEqual(await actions(page), ['stop']);
+  await small.press('Enter');
+  await page.waitForFunction(() => !changing && document.activeElement === stopBtn);
+  assert.deepEqual(await actions(page), []);
+});
+
+for (const scale of [1, 1.5]) test('Windows margins stay transparent during a coach tip at ' + scale, async t => {
+  const page = await fixture(t, 'light', scale);
+  await page.evaluate(() => document.documentElement.classList.add('win'));
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    const box = await page.locator('#bar').boundingBox();
+    await shot(page, 'win-renderer-' + colorScheme + '-' + scale * 100);
+    await page.evaluate(() => {
+      glowBar();
+      const pulse = document.getAnimations().find(a => a.animationName === 'edge-glow');
+      pulse.pause();
+      pulse.currentTime = 140;
+    });
+    const png = await page.screenshot({ omitBackground: true });
+    const samples = await page.evaluate(async ({ data, box, scale }) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const alpha = (x, y) => ctx.getImageData(Math.floor(x * scale), Math.floor(y * scale), 1, 1).data[3];
+      const x = box.x + box.width / 2, y = box.y + 20;
+      return [2, 10, 14].flatMap(d => [alpha(x, box.y - d), alpha(x, box.y + 40 + d), alpha(box.x - d, y), alpha(box.x + box.width + d, y)]);
+    }, { data: png.toString('base64'), box, scale });
+    assert.deepEqual(samples, Array(12).fill(0));
+  }
+});
+
+test('full Stop during expansion replays once per activation', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  for (const key of ['click', 'Enter', 'Space']) {
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => !changing);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
+    if (key === 'click') await page.evaluate(() => stopBtn.click());
+    else await page.locator('#stop').press(key);
+    await page.waitForFunction(() => !changing);
+    assert.deepEqual(await actions(page), ['stop']);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+  }
+});

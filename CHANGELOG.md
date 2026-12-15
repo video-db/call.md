@@ -9,6 +9,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A roomier Call.md window.** It opens at 1344 × 880, or smaller on smaller screens, leaving a margin around it where space allows.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen. On Linux under Wayland, the desktop chooses where it opens.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when. Reminder cards receive no invitee names.
+- **Windows reminders go away after you point at them.** A reminder stays while the pointer is on it, then goes away as usual once you move away.
 - **Summaries name the meeting.** For a call recorded from a calendar meeting, the summary gets the meeting's title, never who was invited.
 - **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.
 - **Silence no longer stops a recording by default.** By default, five quiet minutes prompt “Meeting over?” An optional timer in Settings › Recording starts only after Call.md also detects the end of a recognized call, and sound returning cancels it. If you used the old 2-minute timer, select it again; other timer choices stay as they were.

@@ -603,23 +603,17 @@ function selfNames(s = getSettings()) {
   return [a.email, a.name, owner, ...SP.myNamesFrom(a.email), ...SP.myNamesFrom(owner)].filter((v) => typeof v === 'string' && v.trim());
 }
 
-// Windows can drop the card and side panel's shared mouse hook after a lock or display change.
+// Windows can drop the side panel's mouse hook after a lock or display change.
 const CLICK_HOOK_REARM_MS = 30_000;
 function rearmClickThrough(why = 'timer') {
   if (!IS_WIN) return;
-  // Electron keeps one hook for the whole app and removes it only when no window forwards the pointer,
-  // so every forwarding window (the call card, the side panel) goes off together, then on together.
-  const windows = [];
-  // Leave the bar alone. Even setIgnoreMouseEvents(false) can clear WS_EX_LAYERED
-  // on a window layered by Chromium, making the transparent area take clicks.
-  const card = cardWin && cardWin.forwardingWindow();
-  if (card) windows.push(card);
+  if (why !== 'timer') cardWin?.refreshHover();
+  // Only the transcript forwards motion. Changing the bar or card here can clear WS_EX_LAYERED.
   const side = sidePanel && sidePanel.forwardingWindow();
-  if (side) windows.push(side);
-  if (!windows.length) return;
-  for (const w of windows) w.setIgnoreMouseEvents(true); // forwarding off: the hook goes once none forwards
-  for (const w of windows) w.setIgnoreMouseEvents(true, { forward: true }); // forwarding on: a new hook
-  if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: windows.length, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
+  if (!side) return;
+  side.setIgnoreMouseEvents(true);
+  side.setIgnoreMouseEvents(true, { forward: true });
+  if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: 1, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
 }
 
 function createWidget() {

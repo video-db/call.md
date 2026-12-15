@@ -10,9 +10,8 @@ document.documentElement.classList.toggle('win', /Win/.test(navigator.platform))
 const stack = document.getElementById('stack');
 let cards = [];
 let icon = '';
-const left = new Map(); // card id -> ms left
+const left = new Map(); // Each card starts timing at insertion, even after a long gap between ticks.
 let hovered = false;
-let last = Date.now();
 
 function send(msg) {
   window.callmd.send('card', msg);
@@ -102,7 +101,7 @@ function render() {
       el.style.animation = 'none';
       was.replaceWith(el);
     } else stack.appendChild(el);
-    if (c.ttlMs && !left.has(c.id)) left.set(c.id, c.ttlMs);
+    if (c.ttlMs && !left.has(c.id)) left.set(c.id, { ms: c.ttlMs, last: Date.now() });
   }
   for (const id of [...left.keys()]) if (!keep.has(id)) left.delete(id);
   size();
@@ -118,12 +117,12 @@ function size() {
 // The countdown: held while the pointer is on the cards; a card that ran out is put away by main.
 setInterval(() => {
   const now = Date.now();
-  const dt = now - last;
-  last = now;
   for (const c of cards) {
-    if (!c.ttlMs || !left.has(c.id)) continue;
-    if (!hovered) left.set(c.id, left.get(c.id) - dt);
-    if (left.get(c.id) <= 0) {
+    const timer = left.get(c.id);
+    if (!c.ttlMs || !timer) continue;
+    if (!hovered) timer.ms -= Math.max(0, now - timer.last);
+    timer.last = now;
+    if (timer.ms <= 0) {
       left.delete(c.id);
       send({ type: 'expired', card: c.id });
     }
@@ -131,18 +130,24 @@ setInterval(() => {
 }, 100);
 
 
-stack.addEventListener('mouseenter', () => {
-  hovered = true;
-  send({ type: 'hit', over: true }); // Windows: the window takes clicks while the pointer is on a card (cardwin.js)
-});
-stack.addEventListener('mouseleave', () => {
-  hovered = false;
-  send({ type: 'hit', over: false });
-});
+stack.addEventListener('mouseenter', () => { hovered = true; });
+stack.addEventListener('mouseleave', () => { hovered = false; });
+if (document.documentElement.classList.contains('win')) {
+  stack.addEventListener('pointerleave', () => { hovered = false; });
+  window.addEventListener('blur', () => { hovered = false; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hovered = false;
+  });
+}
 
 window.callmd.on('card', (msg) => {
+  if (msg?.type === 'pointer') {
+    hovered = !document.hidden && Boolean(document.elementFromPoint(msg.x, msg.y)?.closest('.card:not(.out)'));
+    return;
+  }
   if (!msg || msg.type !== 'cards') return;
   cards = Array.isArray(msg.cards) ? msg.cards : [];
+  if (!cards.length) hovered = false;
   if (typeof msg.icon === 'string') icon = msg.icon;
   render();
 });

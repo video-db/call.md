@@ -21,7 +21,6 @@ const WIDTH = 344 + PAD.left + PAD.right;
 function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, contentProtected = () => true, platform = process.platform }) {
   let win = null;
   let ready = false;
-  let overCard = false; // Windows: the pointer is on a card, so the window takes clicks
   let cards = [];
   let height = 0;
   let icon = '';
@@ -60,21 +59,30 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     // On top, on every desktop, and not among the windows in Mission Control, as the floating controls.
     windows.floatOnTop(win, platform);
     win.setContentProtection(contentProtected());
-    // Windows: the card lets clicks through and takes them while the pointer is on it
-    // (card.js 'hit'). A window that just takes clicks stopped taking them after a reconnect or lock.
-    if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
+    // Keep Windows' native hit testing. Toggling mouse forwarding on entry can swallow the leave.
+    if (platform === 'win32') {
+      for (const event of ['show', 'move', 'resize']) win.on(event, refreshHover);
+    }
     windows.lockNavigation(win); // as every Call.md window: no navigating away, no new windows
     win.loadFile(path.join(__dirname, 'ui', 'card.html'));
     win.on('closed', () => {
       win = null;
       ready = false;
-      overCard = false;
     });
+  }
+
+  // A card can move under or away from a stationary pointer without a mouse event.
+  function refreshHover() {
+    if (platform !== 'win32' || !ready || !cards.length || !win || win.isDestroyed() || !win.isVisible()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    win.webContents.send('card', { type: 'pointer', x: cursor.x - bounds.x, y: cursor.y - bounds.y });
   }
 
   function push() {
     if (!win || win.isDestroyed() || !ready) return;
     win.webContents.send('card', { type: 'cards', cards, icon });
+    refreshHover();
   }
 
   ipcMain.on('card', (event, msg) => {
@@ -84,9 +92,6 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     if (msg.type === 'ready') {
       ready = true;
       push();
-    } else if (msg.type === 'hit') {
-      overCard = msg.over === true;
-      if (platform === 'win32') win.setIgnoreMouseEvents(!overCard, { forward: true });
     } else if (msg.type === 'size') {
       const h = Math.max(0, Math.min(600, Math.round(Number(msg.height) || 0)));
       if (h !== height) {
@@ -124,10 +129,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
-    /** Windows: the card's window while it forwards the pointer (main.js rearmClickThrough re-arms it), else null. */
-    forwardingWindow() {
-      return platform === 'win32' && win && !win.isDestroyed() && !overCard ? win : null;
-    },
+    refreshHover,
     destroy() {
       if (win && !win.isDestroyed()) win.destroy();
       win = null;

@@ -1209,6 +1209,67 @@ for (const motion of ['reduce', 'no-preference']) {
   }
 }
 
+test('a new reminder gets its full timeout after a gap in timer ticks', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => {
+    const card = id => ({ id, title: 'Meeting', action: { id: 'record', label: 'Record' }, ttlMs: 30000 });
+    const show = ids => window.qa.emit({ type: 'cards', cards: ids.map(card) });
+    show(['old']);
+    const clock = Date.now;
+    Date.now = () => clock() + 35000;
+    show(['old', 'new']);
+  });
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(29800);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old', 'new']);
+});
+
+test('Windows reminders resume expiry after leaving, moving or replacing the card', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  const show = id => p.evaluate(id => {
+    const cards = id ? [{ id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000 }] : [];
+    window.qa.emit({ type: 'cards', cards });
+  }, id);
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await show('first');
+  const box = await p.locator('.act').boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await p.mouse.move(point.x, point.y);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), []);
+  await p.mouse.move(2, 300);
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first']);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+
+  await show(null);
+  await p.clock.runFor(250);
+  await show('second');
+  const move = pos => p.evaluate(pos => window.qa.emit({ type: 'pointer', ...pos }), pos);
+  await move(point);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), ['first'], 'a stationary pointer holds a newly placed card');
+  await move({ x: -30, y: -10 });
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second']);
+  await move(point);
+  await show(null);
+  await show('third');
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
+});
+
 for (const kind of ['limit', 'window-gone']) {
   test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');

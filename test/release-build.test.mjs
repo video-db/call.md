@@ -126,7 +126,7 @@ test('Windows: the installer and its update zip carry the artifacts publisher\'s
 
 test('Linux: the package and its update zip carry the artifacts publisher\'s linux names, the package carries the update helper, and latest-linux.json is signed for linux [RB-09]', async () => {
   const { packageName, packageConfig, LINUX_APP_ID } = await import('../scripts/build-linux.mjs');
-  const { publishLinux } = await import('../scripts/publish-update.mjs');
+  const { publishLinux, checkLinuxZip } = await import('../scripts/publish-update.mjs');
   assert.equal(packageName('2.0.2'), 'call.md-2.0.2-linux-x64.deb');
   const c = packageConfig({ version: '2.0.2', electron: '42.11.18', appSource: '/w/builder.json' });
   assert.equal(c.appId, LINUX_APP_ID);
@@ -143,8 +143,24 @@ test('Linux: the package and its update zip carry the artifacts publisher\'s lin
   assert.equal(publishLinux({ from, folder, out, version: '2.0.2', key: privateKey, publicKey }), null, 'no package, no Linux release');
   fs.writeFileSync(path.join(from, 'call.md-2.0.2-linux-x64.deb'), 'not a package');
   assert.throws(() => publishLinux({ from, folder, out, version: '2.0.2', key: privateKey, publicKey }), /not a Debian package/);
-  fs.writeFileSync(path.join(from, 'call.md-2.0.2-linux-x64.deb'), '!<arch>\ndebian-binary   rest');
-  const r = publishLinux({ from, folder, out, version: '2.0.2', key: privateKey, publicKey });
+  const name = packageName('2.0.2');
+  const source = path.join(from, name);
+  const mask = process.umask(0o077);
+  let r;
+  try {
+    fs.writeFileSync(source, '!<arch>\ndebian-binary   rest');
+    fs.chmodSync(source, 0o600);
+    const bad = path.join(root, 'private.zip');
+    execFileSync('/usr/bin/zip', ['-j', '-X', '-q', bad, source]);
+    assert.throws(() => checkLinuxZip(bad, name), /0644/);
+    r = publishLinux({ from, folder, out, version: '2.0.2', key: privateKey, publicKey });
+    assert.equal(fs.statSync(source).mode & 0o777, 0o600);
+    for (const file of [r.deb, r.zip]) assert.equal(fs.statSync(file).mode & 0o777, 0o644);
+    assert.match(execFileSync('/usr/bin/zipinfo', ['-l', r.zip], { encoding: 'utf8' }), /^-rw-r--r-- .+linux-x64\.deb$/m);
+    assert.deepEqual(execFileSync('/usr/bin/unzip', ['-p', r.zip, name]), fs.readFileSync(source));
+  } finally {
+    process.umask(mask);
+  }
   assert.ok(fs.existsSync(path.join(folder, 'call.md-2.0.2-linux-x64.deb.sha256')));
   const feed = JSON.parse(fs.readFileSync(path.join(out, 'latest-linux.json'), 'utf8'));
   const payload = verifiedPayload(feed, publicKey);
@@ -262,4 +278,64 @@ test('release.json names the analytics server address only: https or null, never
   assert.deepEqual(Object.keys(release.analytics), ['server_url']);
   const url = release.analytics.server_url;
   assert.ok(url === null || /^https:\/\//.test(url), String(url));
+});
+
+test('Linux staging under umask 077 preserves executables and makes the whole app accessible [RB-34]', async (t) => {
+  const { installLinuxApp, checkLinuxPackage } = await import('../scripts/build-linux.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rb34-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const src = path.join(root, 'source');
+  const pkg = path.join(root, 'package');
+  const out = path.join(pkg, 'opt', 'Call.md');
+  const app = path.join(out, 'resources/app');
+  const mask = process.umask(0o077);
+  try {
+    fs.mkdirSync(path.join(src, 'runtime/bin'), { recursive: true });
+    fs.mkdirSync(path.join(out, 'resources'), { recursive: true });
+    for (const file of ['package.json', 'callmd.json', 'runtime/bin/data']) fs.writeFileSync(path.join(src, file), '{}');
+    fs.writeFileSync(path.join(src, 'runtime/bin/capture'), '', { mode: 0o755 });
+    fs.writeFileSync(path.join(out, 'call-md'), '', { mode: 0o755 });
+    fs.writeFileSync(path.join(out, 'resources/install-update'), '');
+    fs.symlinkSync(path.join(src, 'callmd.json'), path.join(src, 'link'));
+    installLinuxApp(src, out);
+    assert.equal(process.umask(), 0o077);
+  } finally {
+    process.umask(mask);
+  }
+  const mode = file => fs.statSync(file).mode & 0o7777;
+  assert.equal(mode(path.join(src, 'callmd.json')), 0o600, 'a symlink never changes the private source');
+  assert.ok(fs.lstatSync(path.join(app, 'link')).isSymbolicLink());
+  for (const file of ['', 'resources', 'resources/app', 'resources/app/runtime', 'resources/app/runtime/bin',
+    'call-md', 'resources/install-update', 'resources/app/runtime/bin/capture']) {
+    assert.equal(mode(path.join(out, file)), 0o755, file);
+  }
+  for (const file of ['package.json', 'callmd.json', 'runtime/bin/data']) assert.equal(mode(path.join(app, file)), 0o644, file);
+
+  if (process.platform === 'linux' && fs.existsSync('/usr/bin/dpkg-deb')) {
+    const deb = path.join(root, 'fixture.deb');
+    fs.mkdirSync(path.join(pkg, 'DEBIAN'));
+    fs.chmodSync(path.join(pkg, 'DEBIAN'), 0o755);
+    fs.writeFileSync(path.join(pkg, 'DEBIAN/control'), 'Package: mode-test\nVersion: 1\nArchitecture: all\nMaintainer: Test\nDescription: test\n');
+    const pack = () => execFileSync('/usr/bin/dpkg-deb', ['--build', pkg, deb]);
+    pack();
+    checkLinuxPackage(deb);
+    fs.chmodSync(path.join(app, 'runtime/bin/data'), 0o600);
+    pack();
+    assert.throws(() => checkLinuxPackage(deb), /Inaccessible.*runtime\/bin\/data/);
+  }
+});
+
+test('Linux checks every data.tar entry under the app, including directories and paths with spaces [RB-35]', async () => {
+  const { checkLinuxPackage } = await import('../scripts/build-linux.mjs');
+  const entry = (mode, name) => `${mode} root/root 0 2026-01-01 12:00 ./opt/Call.md/${name}`;
+  const good = [
+    entry('drwxr-xr-x', ''), entry('-rwxr-xr-x', 'call-md'), entry('-rwxr-xr-x', 'resources/install-update'),
+    entry('-rw-r--r--', 'resources/app/callmd.json'), entry('-rw-r--r--', 'resources/app/package.json'),
+  ];
+  const check = rows => checkLinuxPackage('fixture.deb', () => rows.join('\n'));
+  check(good);
+  assert.throws(() => check([]), /listing missing/);
+  for (const mode of ['-rw-------', 'drwx------', 'drwxr-xr--', 'drwxr-x--x', '-rwxr-xr--']) {
+    assert.throws(() => check([...good, entry(mode, 'resources/app/runtime/nested path')]), /Inaccessible.*nested path/);
+  }
 });

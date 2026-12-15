@@ -72,6 +72,46 @@ async function linuxRuntime(work, run, log) {
   return runtime;
 }
 
+// Only change the staged copy. In particular, never follow npm links out of the package.
+export function installLinuxApp(appDir, appOutDir) {
+  const dest = path.join(appOutDir, 'resources', 'app');
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.cpSync(appDir, dest, { recursive: true, verbatimSymlinks: true });
+  const helper = path.join(appOutDir, 'resources', 'install-update');
+  function normalize(file) {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+      fs.chmodSync(file, 0o755);
+      for (const name of fs.readdirSync(file)) normalize(path.join(file, name));
+    } else if (stat.isFile()) {
+      fs.chmodSync(file, file === helper || (stat.mode & 0o111) ? 0o755 : 0o644);
+    } else {
+      throw new Error(`Unexpected file in Linux package: ${file}`);
+    }
+  }
+  normalize(appOutDir);
+}
+
+// dpkg-deb --contents lists data.tar without extracting the package as the build user.
+export function checkLinuxPackage(deb, run = runner(() => {})) {
+  const listing = run('dpkg-deb', ['--contents', deb], { env: { ...process.env, LC_ALL: 'C' } });
+  const required = new Set(['call-md', 'resources/install-update', 'resources/app/package.json', 'resources/app/callmd.json']);
+  for (const line of listing.split('\n')) {
+    const match = line.match(/\s(?:\.\/|\/)?opt\/Call\.md(?:\/(.*))?$/);
+    if (!match) continue;
+    const name = match[1] || '';
+    const mode = line.slice(0, 10);
+    const executable = mode[0] === 'd' || /[xs]/.test(mode[3] + mode[6]) ||
+      name === 'call-md' || name === 'resources/install-update';
+    if (mode[7] !== 'r' || (executable && mode[9] !== 'x')) {
+      throw new Error(`Inaccessible Linux package entry: ${line}`);
+    }
+    required.delete(name);
+  }
+  if (required.size) throw new Error(`Linux package listing missing: ${[...required].join(', ')}`);
+}
+
 export function packageConfig({ version, electron, appSource }) {
   return {
     appId: LINUX_APP_ID,
@@ -92,7 +132,7 @@ export function packageConfig({ version, electron, appSource }) {
       synopsis: 'Record and take notes on your meetings',
       artifactName: packageName(version),
     },
-    deb: { fpm: [`${UPDATE_POLICY}=/usr/share/polkit-1/actions/io.videodb.callmd.update.policy`], depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libpipewire-0.3-0', 'libpulse0'] },
+    deb: { fpm: [`${path.join(path.dirname(appSource), path.basename(UPDATE_POLICY))}=/usr/share/polkit-1/actions/io.videodb.callmd.update.policy`], depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libpipewire-0.3-0', 'libpulse0'] },
   };
 }
 
@@ -128,17 +168,27 @@ async function main(args) {
     const meta = { name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: { name: 'VideoDB', email: 'support@videodb.io' }, homepage: 'https://videodb.io' };
     fs.writeFileSync(path.join(project, 'placeholder', 'package.json'), `${JSON.stringify({ ...meta, main: 'boot.js' }, null, 2)}\n`);
     fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(meta, null, 2)}\n`);
+    const policy = path.join(project, path.basename(UPDATE_POLICY));
+    fs.copyFileSync(UPDATE_POLICY, policy);
+    fs.chmodSync(policy, 0o644);
     fs.writeFileSync(
       path.join(project, 'after-pack.cjs'),
-      `const fs = require('fs');\nconst path = require('path');\nexports.default = async (context) => {\n  const dest = path.join(context.appOutDir, 'resources', 'app');\n  fs.rmSync(dest, { recursive: true, force: true });\n  fs.cpSync(${JSON.stringify(appDir)}, dest, { recursive: true });\n  fs.chmodSync(path.join(context.appOutDir, 'resources', 'install-update'), 0o755);\n};\n`,
+      `exports.default = async ({ appOutDir }) => {
+  const { installLinuxApp } = await import(${JSON.stringify(import.meta.url)});
+  installLinuxApp(${JSON.stringify(appDir)}, appOutDir);
+};
+`,
     );
     const configFile = path.join(project, 'builder.json');
     fs.writeFileSync(configFile, `${JSON.stringify(packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile }), null, 2)}\n`);
     const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
     if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
-    run(process.execPath, [builder, '--linux', 'deb', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
+    // The packager also creates desktop files and parent directories outside appOutDir.
+    // Limit the public umask to that child, leaving the private work tree and key alone.
+    run('/bin/sh', ['-c', 'umask 022; exec "$@"', 'builder', process.execPath, builder, '--linux', 'deb', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
     const built = path.join(project, 'out', packageName(PLUGIN_VERSION));
     if (!fs.existsSync(built)) throw new Error(`electron-builder made no ${packageName(PLUGIN_VERSION)}`);
+    checkLinuxPackage(built, run);
     const unpacked = path.join(project, 'out', 'linux-unpacked');
     for (const part of ['call-md', 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/package.json', 'resources/install-update']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Linux app has no ${part}`);
@@ -147,6 +197,7 @@ async function main(args) {
     const deb = path.join(out, packageName(PLUGIN_VERSION));
     fs.rmSync(deb, { force: true });
     fs.copyFileSync(built, deb);
+    fs.chmodSync(deb, 0o644);
     say(`\nBuilt ${deb}`);
     say(`  size    ${(fs.statSync(deb).size / (1024 * 1024)).toFixed(1)} MB`);
     say(`  sha256  ${sha256Of(deb)}`);

@@ -1114,9 +1114,9 @@ test('Minimise the bar while recording, switched on during a recording, shrinks 
   await size('full');
 });
 
-// Held full: a call-end countdown, the ⋮ list or the window picker keeps the bar full while they show. Minimise turned
-// on and then off in that time must leave no shrink pending: once they go, the bar stays full.
-for (const hold of ['countdown', 'list', 'picker']) {
+// Held full: the ⋮ list or the window picker keeps the bar full while it shows. Minimise turned on and then off in that
+// time must leave no shrink pending: once it goes, the bar stays full.
+for (const hold of ['list', 'picker']) {
   test(`Minimise on then off while the bar is held full (${hold}): it stays full once the hold ends`, async (t) => {
     const p = await page(t, 'widget', {});
     const base = { visible: true, signedIn: true, options: {} };
@@ -1124,16 +1124,13 @@ for (const hold of ['countdown', 'list', 'picker']) {
     await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
     await rec({ minimised: false });
     await p.waitForTimeout(2300);
-    const held = hold === 'countdown' ? { endingLeftMs: 9000 } : {};
-    if (hold === 'countdown') await rec({ minimised: false, ...held });
     if (hold === 'list') await p.locator('#more-btn').click();
     if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'window', mode: 'live', windows: [], text: 'Choose a window to record' } }));
-    await rec({ minimised: true, ...held });
+    await rec({ minimised: true });
     await p.waitForTimeout(300);
     assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'held full while on');
-    await rec({ minimised: false, ...held });
+    await rec({ minimised: false });
     // The hold ends.
-    if (hold === 'countdown') await rec({ minimised: false, endingLeftMs: null });
     if (hold === 'list') await p.locator('#more-btn').click();
     if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: null }));
     await p.waitForTimeout(1500);

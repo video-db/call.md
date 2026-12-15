@@ -1372,3 +1372,57 @@ test('the reader clears the summaries-off notice for a new summary or another ca
   await p.evaluate(() => qa.emit({ type: 'open', id: 'another' }));
   await p.getByRole('button', { name: 'Try again' }).waitFor();
 });
+
+async function partialPlayer(t, lengthSec) {
+  const p = await openRecording(t, false);
+  await p.evaluate(lengthSec => {
+    qa.attached = true;
+    qa.model.recording.lengthSec = lengthSec;
+    qa.model.segments = [{ start: 3, text: 'Early' }, { start: 30, text: 'Later' }];
+    qa.emit({ type: 'refresh' });
+  }, lengthSec);
+  await p.getByRole('slider').waitFor();
+  return p;
+}
+
+test('the reader keeps the frame after a stale 30 second seek when the export shrinks from 60 to 8 seconds', async t => {
+  const p = await partialPlayer(t, 60);
+  const frame = p.frame({ url: /player\.videodb\.io/ });
+  await p.evaluate(() => {
+    const reply = qa.reply;
+    qa.reply = m => {
+      if (m.type !== 'seek') return reply(m);
+      if (m.at < 8) return { ok: true };
+      // Main has the shorter export before the reader has received its next refresh.
+      qa.model.recording.lengthSec = 8;
+      return { ok: false, reason: 'stale-seek' };
+    };
+  });
+  await p.locator('button.bub').last().click();
+  await p.locator('.track input[max="7.9"]').waitFor();
+  assert.equal(frame, p.frame({ url: /player\.videodb\.io/ }));
+  assert.equal(await p.locator('button.bub').count(), 1);
+  assert.equal(await p.locator('span.bub').getAttribute('data-at'), '30');
+  await p.locator('button.bub').click();
+  assert.deepEqual(await p.evaluate(() => qa.sent.filter(m => m.type === 'seek').map(m => m.at)), [30, 3]);
+});
+
+test('the reader keeps the 8 second media limit when the same URL reports a 60 second export', async t => {
+  const p = await partialPlayer(t, 8);
+  const frame = p.frame({ url: /player\.videodb\.io/ });
+  const report = duration => frame.evaluate(duration => parent.postMessage({ type: 'playback', position: 4, paused: false, duration }, '*'), duration);
+  await report(8);
+  await p.getByRole('button', { name: 'Pause recording' }).waitFor();
+  await p.evaluate(() => {
+    qa.model.recording.lengthSec = 60;
+    qa.model.title = 'Updated export';
+    qa.emit({ type: 'refresh' });
+  });
+  await p.getByText('Updated export').waitFor();
+  assert.equal(frame, p.frame({ url: /player\.videodb\.io/ }));
+  assert.equal(await p.getByRole('slider').getAttribute('max'), '7.9');
+  assert.equal(await p.locator('span.bub').getAttribute('data-at'), '30');
+  await report(60);
+  await p.locator('button.bub').nth(1).waitFor();
+  assert.equal(await p.getByRole('slider').getAttribute('max'), '59.9');
+});

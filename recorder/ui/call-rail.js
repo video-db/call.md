@@ -140,7 +140,11 @@
       const timeout = setTimeout(fallback, 10000);
       try {
         const result = await invoke({ type, id, at });
-        if (!result?.ok) fallback();
+        if (signal.aborted) return;
+        if (result?.reason === 'stale-seek') {
+          ctx.mediaDurationChanged(result.duration);
+          ctx.refreshCall();
+        } else if (!result?.ok) fallback();
       } catch { fallback(); }
       finally { clearTimeout(timeout); }
     };
@@ -170,6 +174,7 @@
       if (e.data.error === true) { fallback(); return; }
       const { paused, position } = e.data;
       if (typeof paused !== 'boolean' || sec(position) === null) return;
+      ctx.mediaDurationChanged(e.data.duration);
       if (play.classList.contains('playing') === paused) playing(!paused);
       if (!range.matches(':active') && S.playableSec > 0) {
         range.value = String(position);
@@ -183,6 +188,7 @@
     const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = m.embed === S.failedUrl ? null : ctx.safeEmbed(m), recording = m.recording || {};
     if (url && url === S.playerUrl && slot.querySelector('iframe') && Boolean(slot.querySelector('.screen')) === Boolean(m.video)) return;
     S.playerEvents?.abort();
+    S.mediaDuration = null;
     S.transport = null;
     S.playerUrl = url; slot.replaceChildren(); slot.classList.remove('expanded');
     if (url) {
@@ -344,8 +350,10 @@
     open.className = instead ? 'button small' : 'link';
   }
   function render(ctx, metadata) {
-    renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx);
     const { el, doc, S } = ctx, m = S.model;
+    renderPlayer(ctx);
+    S.playableSec = F.playableDuration(m, S.mediaDuration);
+    renderTrack(ctx); renderAsk(ctx);
     const invited = [...new Set(list(m.attendees).map(text).filter(Boolean))];
     const rows = talkSummary(talkRows(m)).byShare.filter(row => row.percent > 0);
     const names = new Set();

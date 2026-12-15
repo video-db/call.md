@@ -174,7 +174,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         if (msg.id !== selected) return { ok: false, message: 'Open this call first.' };
         const model = detail(msg.id);
         const at = require('./lib/app-data').seekTime(msg.at, playableDuration(model));
-        if ((msg.type === 'seek' && at === null) || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
+        if (msg.type === 'seek' && (at === null || !model.embed)) return { ok: false, reason: 'stale-seek' };
+        if (!model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
         if (!frame) return { ok: false, message: 'The player is still loading. Try the time again.' };
         // VideoDB's embedded player has no public seek-message API. Only its validated frame receives
@@ -186,23 +187,29 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
             if (!media || media.error) return false;
             const report = ({ target }) => {
               if (target instanceof HTMLMediaElement) parent.postMessage({
-                type: 'playback', paused: target.paused, position: target.currentTime, error: Boolean(target.error)
+                type: 'playback', paused: target.paused, position: target.currentTime, error: Boolean(target.error),
+                duration: Number.isFinite(target.duration) ? target.duration : null
               }, '*');
             };
-            for (const event of ['play', 'pause', 'ended', 'timeupdate', 'error']) document.addEventListener(event, report, true);
+            for (const event of ['loadedmetadata', 'durationchange', 'play', 'pause', 'ended', 'timeupdate', 'error']) document.addEventListener(event, report, true);
             report({ target: media });
             return true;
           })()`);
           return { ok: Boolean(attached) };
         }
-        const command = msg.type === 'seek' ? `v.currentTime = ${at};` : 'if (!v.paused) { v.pause(); return true; }';
-        const ok = await frame.executeJavaScript(`(() => {
+        // The same URL can still be playing a shorter file than the latest export describes.
+        const command = msg.type === 'seek' ? `
+          if (Number.isFinite(v.duration) && ${at} >= v.duration) return { duration: v.duration };
+          v.currentTime = ${at};
+        ` : 'if (!v.paused) { v.pause(); return true; }';
+        const result = await frame.executeJavaScript(`(() => {
           const v = document.querySelector('video, audio');
           if (!v || v.error) return false;
           ${command}
           return v.play().then(() => true, error => error.name === 'AbortError');
         })()`, true);
-        return { ok: Boolean(ok), ...(!ok ? { message: 'Recording unavailable' } : {}) };
+        if (Number.isFinite(result?.duration)) return { ok: false, reason: 'stale-seek', duration: result.duration };
+        return result === true ? { ok: true } : { ok: false, message: 'Recording unavailable' };
       }
       return await action(msg);
     } catch (error) { log('warn', 'app window action failed', { type: msg.type, error: String(error) }); return { ok: false, message: 'Could not open this call. Try again.' }; }

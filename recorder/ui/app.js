@@ -159,6 +159,13 @@
     row.setAttribute('aria-label', (playable ? 'Play from ' : '') + clock(at) + label);
     return row;
   }
+  function mediaDurationChanged(duration) {
+    if (sec(duration) === null || S.mediaDuration === duration) return;
+    S.mediaDuration = duration;
+    if (playableDuration(S.model, duration) === S.playableSec) return;
+    S.detailStamp = '';
+    renderCall();
+  }
   function playerFailed() {
     S.failedUrl = S.playerUrl;
     S.detailStamp = '';
@@ -507,7 +514,6 @@
     if (!safeEmbed(m) || S.failedUrl === m.embed) metadata.append(el('span', '', duration(m.durationSec)));
     head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
     const previousPlayer = S.playerUrl, previousLength = S.playableSec;
-    S.playableSec = playableDuration(m);
     page.rail.render(ctx, metadata);
     const summary = $('call-summary'), waiting = summary.querySelector('.processing');
     // Keep the retry response and its focused button alive through unrelated refreshes.
@@ -535,7 +541,7 @@
     content.scrollTop = scroll + (reading ? transcript.getBoundingClientRect().top - top : 0);
     restoreFocus();
   }
-  const ctx = { doc, S, RM, el, button, icon, chip, seek, seekTarget, playerFailed, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, chip, seek, seekTarget, playerFailed, mediaDurationChanged, refreshCall, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {

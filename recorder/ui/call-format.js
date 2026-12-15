@@ -9,10 +9,9 @@
   const time = (value) => finite(value) ? value : typeof value === 'string' ? Date.parse(value) : NaN;
   const sec = (value) => finite(value) && value >= 0 ? value : null;
   // An export can stop before the transcript. Both the reader and the IPC seek guard use this limit.
-  function playableDuration({ durationSec, recording }) {
-    const call = sec(durationSec), media = sec(recording?.lengthSec);
-    if (media === null) return call ?? 0;
-    return call === null ? media : Math.min(call, media);
+  function playableDuration({ durationSec, recording }, mediaDuration) {
+    const limits = [durationSec, recording?.lengthSec, mediaDuration].filter(value => sec(value) !== null);
+    return limits.length ? Math.min(...limits) : 0;
   }
   const percent = (value) => finite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null;
   /** A position in the recording, as the player shows it: "4:58", "1:02:05". */

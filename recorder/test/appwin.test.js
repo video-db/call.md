@@ -370,7 +370,7 @@ test('compact playback controls are limited to the selected recording and its ow
   assert.equal(await run('watch-playback'), false);
   frame.media = media;
   assert.equal(await run('watch-playback'), true);
-  assert.deepEqual(reports, [{ type: 'playback', paused: true, position: 0, error: false }]);
+  assert.deepEqual(reports, [{ type: 'playback', paused: true, position: 0, error: false, duration: null }]);
   assert.equal(await run('toggle-playback'), true, 'play can start before metadata arrives');
   assert.equal(reports.at(-1).paused, false);
   media.currentTime = 8;
@@ -383,4 +383,29 @@ test('compact playback controls are limited to the selected recording and its ow
   media.error = {};
   frame.events.emit('error', { target: media });
   assert.equal(reports.at(-1).error, true);
+});
+
+test('the player rejects stale seeks against both the latest export and the frame duration', async () => {
+  const recording = { lengthSec: 60 };
+  const h = harness({ recording }); h.controller.open('call-a');
+  const { media, reports, events } = h.addFrame();
+  const seek = at => h.invoke({ type: 'seek', id: 'call-a', at });
+  media.duration = 60;
+  await h.invoke({ type: 'watch-playback', id: 'call-a' });
+  assert.equal(reports.at(-1).duration, 60);
+  recording.lengthSec = 8;
+  assert.equal((await seek(30)).reason, 'stale-seek');
+  assert.equal((await seek(3)).ok, true);
+  assert.equal(media.currentTime, 3);
+  media.duration = 8;
+  events.emit('durationchange', { target: media });
+  assert.equal(reports.at(-1).duration, 8);
+  recording.lengthSec = 60;
+  const rejected = await seek(30);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.reason, 'stale-seek');
+  assert.equal(rejected.duration, 8);
+  assert.equal(media.currentTime, 3);
+  assert.equal((await seek(8)).ok, false);
+  assert.equal((await seek(7.9)).ok, true);
 });

@@ -932,7 +932,7 @@ function onMeeting(signal, info) {
       .then((guess) => onMeeting({ ...signal, guess, guessed: true }, info));
     return;
   }
-  // Not a known call app (dictation, a recorder…): the card waits until it has held the microphone a while.
+  // Not a known call app (a recorder, a voice assistant…): the card waits until it has held the microphone a while.
   const hold = signal.held ? 0 : CC.holdMs(signal);
   if (hold) {
     clearTimeout(heldCall);

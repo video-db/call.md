@@ -39,6 +39,19 @@ const APPS = [
   [['com.microsoft.edgemac', 'msedge.exe'], { name: 'Microsoft Edge', kind: 'meeting', color: '#0c59a4', browser: true }],
   [['com.brave.browser', 'brave.exe'], { name: 'Brave', kind: 'meeting', color: '#fb542b', browser: true }],
 ];
+// macOS bundle identifiers and Windows executable names, as reported by capture.
+const DICTATION = new Set([
+  'com.electron.wispr-flow',
+  'wispr flow.exe',
+  'com.superduper.superwhisper',
+  'com.goodsnooze.macwhisper',
+  'com.apple.inputmethod.ironwood', // DictationIM
+]);
+
+function dictationApp(appId) {
+  return typeof appId === 'string' && DICTATION.has(appId.toLowerCase());
+}
+
 const BY_ID = new Map(APPS.flatMap(([ids, info]) => ids.map((id) => [id, info])));
 
 /**
@@ -112,6 +125,7 @@ function detectedCard(signal, ctx) {
   const app = baseApp(signal.app);
   const guess = app ? null : baseApp(signal.guess);
   const named = app || guess;
+  if (dictationApp(named)) return null;
   const key = named || 'unknown';
   if (named && (ctx.muted || []).some((id) => baseApp(id) === named)) return null;
   const until = ctx.dismissed && ctx.dismissed.get(key);
@@ -193,13 +207,12 @@ function knownCallApp(appId) {
   return Boolean(base) && BY_ID.has(base);
 }
 
-// Another app on the microphone may be dictation (Wispr Flow), a recorder or a voice assistant: its card waits this
-// long, so a burst of dictation never brings one up, and an unanswered card keeps it quiet for DISMISS_MS.
+// Other unknown apps must hold the microphone this long before the card appears.
 const HOLD_MS = 30_000;
 
 /** How long a detected call waits before its card: none for a known call app or the camera, else HOLD_MS. */
 function holdMs(signal) {
-  if (!signal || signal.kind !== 'detected' || signal.camera || knownCallApp(signal.app)) return 0;
+  if (!signal || signal.kind !== 'detected' || signal.camera || dictationApp(signal.app) || knownCallApp(signal.app)) return 0;
   return HOLD_MS;
 }
 
@@ -271,4 +284,4 @@ function endReadiness({ now, since, lastThemAt }) {
   return 'wait';
 }
 
-module.exports = { endReadiness, END_QUIET_MS, END_WAIT_MS, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, ENDING_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };
+module.exports = { dictationApp, endReadiness, END_QUIET_MS, END_WAIT_MS, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, ENDING_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };

@@ -200,6 +200,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .disclosure[open] { padding-bottom: 12px; }
 .disclosure[open] > :not(summary) { animation: appear var(--t-comp) var(--ease-out); }
 .disclosure p { margin: 6px 0 10px; }
+#coach h3 { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
 .ctip .try { display: block; color: var(--muted); }
 #call-transcript { border-top: 1px solid var(--edge); margin-top: 27px; padding-top: 24px; }
 .transcript-head { justify-content: space-between; margin-bottom: 10px; }

@@ -41,7 +41,12 @@
     if (numbers.length) pane.append(el('p', 'quiet', numbers.map(n => `${n.label} ${n.value}`).join(' · ')));
     if (m.coachStatus === 'failed' || m.coachTimedOut) pane.append(el('p', 'quiet', 'Speech patterns only'));
     if (!c && !numbers.length) pane.append(el('p', 'quiet', 'No coaching notes'));
+    let group;
     for (const card of coachCards(c)) {
+      if (group !== card.label) {
+        group = card.label;
+        pane.append(el('h3', '', group === 'Moment' ? 'Moments' : group));
+      }
       const words = el('span', '', card.text);
       if (card.more) words.append(' ', el('span', 'try', card.more));
       const row = card.at === null ? el('p', 'ctip') : ctx.seekTarget('ctip', card.at, '. ' + words.textContent);

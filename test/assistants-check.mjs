@@ -1082,7 +1082,7 @@ test('the reader keeps the focused transcript line in place when the summary arr
     const model = qa.model = {
       title: '<b>Call</b>', durationSec: 120, summaryData: { status: 'pending' },
       segments: Array.from({ length: 60 }, (_, i) => ({ src: 'me', start: i * 2, end: i * 2 + 1, text: 'Example' })),
-      coach: { strengths: [{ at: 4, point: 'A clear outcome.' }] },
+      coach: { strengths: [{ at: 4, point: 'A clear outcome.' }], improvements: [{ point: 'Confirm the next step.' }] },
     };
     qa.reply = m => m.type === 'call' && model;
     qa.emit({ type: 'open', id: 'first' });
@@ -1091,7 +1091,7 @@ test('the reader keeps the focused transcript line in place when the summary arr
   assert.equal(await p.locator('.call-title b').count(), 0);
   assert.ok(await p.locator('#ask-box').isHidden());
   await p.locator('#coach summary').click();
-  assert.equal(await p.locator('#coach .ctip:visible').count(), 1);
+  assert.deepEqual(await p.locator('#coach h3:visible').allTextContents(), ['What went well', 'For your next call']);
   const line = p.locator('#transcript-lines .bub').nth(24);
   await line.evaluate(el => el.scrollIntoView({ block: 'center' }));
   await line.focus();
@@ -1106,7 +1106,7 @@ test('the reader keeps the focused transcript line in place when the summary arr
   });
   await p.getByRole('checkbox', { name: 'Done: Next step' }).waitFor();
   assert.ok(Math.abs((await focused.boundingBox()).y - top) < 1);
-  assert.equal(await p.locator('#coach .ctip:visible').count(), 1);
+  assert.equal(await p.locator('#coach .ctip:visible').count(), 2);
   assert.equal(await p.locator('#call-body').evaluate(el => getComputedStyle(el).overflowY), 'visible');
 });
 

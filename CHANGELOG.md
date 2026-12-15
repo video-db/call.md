@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen.
 - **Silence no longer stops a recording by default.** “Meeting over?” now only asks. If you used the old 2-minute timer, select it again in Settings › Recording. Other timer choices stay as they were.
 
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.

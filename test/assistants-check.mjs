@@ -1254,3 +1254,85 @@ for (const kind of ['limit', 'window-gone']) {
     assert.equal(hits(left, ...arrow), false);
   });
 }
+
+test('the visible stop warning counts down in place and leaves the next message alone', async (t) => {
+  const p = await page(t, 'widget', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload(); // register the page's intervals on the test clock
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { status: 'recording', running: true, visible: true } }));
+  const countdown = p.locator('#msg-text .countdown');
+  for (const kind of ['limit', 'end']) {
+    await p.evaluate((kind) => {
+      const limit = kind === 'limit';
+      window.qa.emit({ type: 'pill', pill: {
+        kind, text: limit ? 'This recording stops at the 1-hour limit.' : 'Meeting over?',
+        stopsAt: Date.now() + 61000, actions: [{ id: limit ? 'extend' : 'keep', label: limit ? 'Keep going' : 'Keep recording' }],
+      } });
+      window.qa.button = document.querySelector('#msg-actions button');
+    }, kind);
+    assert.equal(await countdown.textContent(), ' Stops in 1:01.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 1:00.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:59.');
+    await p.clock.fastForward(61000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:00.');
+    assert.ok(await p.evaluate(() => window.qa.button?.isConnected), 'the action was not rebuilt');
+  }
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'flash', flash: { kind: 'pin', text: 'Pinned a moment' } });
+    window.qa.emit({ type: 'pill', pill: null });
+  });
+  await p.clock.runFor(1250);
+  assert.equal(await p.locator('#msg-text').textContent(), 'Pinned a moment');
+  await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'end', text: 'Meeting over?' } }));
+  await p.clock.runFor(1250);
+  assert.equal(await countdown.count(), 0, 'no automatic stop without a deadline');
+});
+
+for (const interruption of ['pause', 'sleep']) {
+  test(`the limit warning excludes a three-minute ${interruption} from recording time`, async (t) => {
+    const { Recorder } = require('../recorder/lib/recorder');
+    const { RecordingClock } = require('../recorder/lib/schedule');
+    const p = await page(t, 'widget', {});
+    const start = Date.UTC(2026, 0, 1);
+    const at = minute => start + minute * 60_000;
+    let now = at(85);
+    t.mock.method(Date, 'now', () => now);
+    await p.clock.install({ time: new Date(now - 1000) });
+    await p.clock.pauseAt(new Date(now));
+    await p.reload();
+
+    // Drive the real clock, pause and wake paths without opening capture devices or writing a meeting.
+    const pills = [];
+    const m = {
+      live: true, clock: new RecordingClock(), limit: { warnedAt: 85 * 60_000, asking: true },
+      muted: {}, ends: {}, notices: {}, sockets: {}, wakers: [], captureQueue: Promise.resolve(),
+    };
+    m.clock.start(start);
+    const rec = Object.assign(Object.create(Recorder.prototype), {
+      m, d: { getSettings: () => ({}), ui: { pill: pill => pills.push(pill) } },
+      publish() {}, append() {}, syncTranscript() {}, log() {},
+    });
+    const check = async (text) => {
+      assert.ok(pills.length, 'the recorder published the new deadline');
+      for (const pill of pills.splice(0)) await p.evaluate(pill => window.qa.emit({ type: 'pill', pill }), pill);
+      assert.equal((await p.locator('#msg-text .countdown').allTextContents()).join(''), text);
+    };
+    rec.renderAsk(m);
+    await check(' Stops in 5:00.');
+    now = at(86);
+    await p.clock.fastForward(60_000);
+    if (interruption === 'pause') await rec.pause();
+    else rec.onSleep();
+    await check('');
+    now = at(89);
+    await p.clock.fastForward(3 * 60_000);
+    if (interruption === 'pause') await rec.resume();
+    else await rec.onWake();
+    await check(' Stops in 4:00.');
+    await p.clock.fastForward(60_000);
+    assert.equal(await p.locator('#msg-text .countdown').textContent(), ' Stops in 3:00.');
+  });
+}

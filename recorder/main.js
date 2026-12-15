@@ -3634,7 +3634,10 @@ async function appAction(msg) {
   switch (msg.type) {
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
-    case 'settings': openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null }); break; // Change under a call's Ask opens Assistants
+    case 'settings':
+      if (msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: 'meetings-setup' });
+      else openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null });
+      break;
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
     case 'tip-action': return { ok: useTip(String(msg.id || ''), String(msg.act || ''), 'window') };
     case 'tip-close': closeTip(String(msg.id || '')); break;

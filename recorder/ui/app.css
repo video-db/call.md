@@ -151,6 +151,8 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 /* Hover is a flat fill, as the call rows below: no raised card, no shadow. */
 .cu .cu-row::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: color-mix(in srgb, var(--text) 6%, transparent); opacity: 0; transition: opacity var(--t-micro) var(--ease-out); }
 .cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live)::before { opacity: 1; }
+.cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live) { --cu-av-ring: color-mix(in srgb, var(--win-fill), var(--text) 6%); } /* the avatar's ring matches the row's fill */
+@media (prefers-color-scheme: dark) { .cu .cu-row:is(:hover, :focus-visible, :focus-within, :has(.cu-more.open), .live) { --cu-av-ring: color-mix(in srgb, #252321, var(--text) 6%); } }
 
 .cu + .day { margin-top: 16px; }
 .cu .cu-row.setup .cu-act { background: var(--win-raised); box-shadow: var(--win-shadow); }

@@ -156,7 +156,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .call-title { width: fit-content; max-width: 100%; margin: 0 0 8px; font: 600 30px/1.25 var(--font); letter-spacing: -.024em; text-wrap: balance; }
 .call-meta, .processing, .call-body summary, .listen, .track, .bars, .transcript-head { display: flex; align-items: center; }
 .call-meta, .processing, .listen, .call-body summary, .who, .at, .time-chip, .owner, .quiet { font-size: 14px; color: var(--muted); }
-.call-meta { flex-wrap: wrap; gap: 8px 12px; }
+.call-meta { align-items: flex-start; flex-wrap: wrap; gap: 8px 12px; }
 .call-meta > * + *::before { content: '·'; margin-right: 12px; }
 .call-meta .people::before { content: none; }
 .people summary::before { content: '·'; margin-right: 6px; }

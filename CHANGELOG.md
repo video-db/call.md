@@ -2,7 +2,7 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
-## Unreleased
+## 2.1.0
 
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.

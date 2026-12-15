@@ -1113,3 +1113,98 @@ test('Minimise the bar while recording, switched on during a recording, shrinks 
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
   await size('full');
 });
+
+// Held full: the ⋮ list or the window picker keeps the bar full while it shows. Minimise turned on and then off in that
+// time must leave no shrink pending: once it goes, the bar stays full.
+for (const hold of ['list', 'picker']) {
+  test(`Minimise on then off while the bar is held full (${hold}): it stays full once the hold ends`, async (t) => {
+    const p = await page(t, 'widget', {});
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (extra) => p.evaluate(({ base, extra }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, ...extra } }), { base, extra });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec({ minimised: false });
+    await p.waitForTimeout(2300);
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'window', mode: 'live', windows: [], text: 'Choose a window to record' } }));
+    await rec({ minimised: true });
+    await p.waitForTimeout(300);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'held full while on');
+    await rec({ minimised: false });
+    // The hold ends.
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: null }));
+    await p.waitForTimeout(1500);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'no shrink once the hold ends, with Minimise off');
+  });
+}
+
+test('Minimise switched off during the shrink fade ends on the full bar', async (t) => {
+  const p = await page(t, 'widget', {});
+  const base = { visible: true, signedIn: true, options: {} };
+  const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+  await rec(false);
+  await p.waitForTimeout(2300);
+  await rec(true);
+  await p.waitForTimeout(40); // mid-fade, before the bar is small
+  await rec(false);
+  await p.waitForTimeout(1500);
+  assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
+});
+
+// A Stop clicked during the shrink fade must still stop once, even when Minimise turns off before the fade ends (its
+// size change waits behind the click, never in its place). Real mouse input, both motion settings.
+for (const motion of ['reduce', 'no-preference']) {
+  test(`Stop clicked during the shrink fade stops once, with Minimise turned off mid-fade (${motion})`, async (t) => {
+    const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+    t.after(() => p.close());
+    await p.addInitScript(() => {
+      const h = [];
+      window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+      window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+    });
+    await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec(false);
+    await p.waitForTimeout(2300);
+    const box = await p.locator('#stop').boundingBox();
+    await rec(true); // the shrink's fade begins
+    await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // Stop, during the fade
+    await rec(false); // Minimise off before the fade ends
+    await p.waitForTimeout(1500);
+    const stops = await p.evaluate(() => window.qa.sent.filter((m) => m && m.type === 'stop').length);
+    assert.equal(stops, 1, 'exactly one stop');
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'ends on the full bar');
+  });
+}
+
+// Rapid changes of Minimise while the bar is changing size: the bar ends at the size the latest setting asks for.
+for (const motion of ['reduce', 'no-preference']) {
+  for (const [label, seq, want] of [['on, off, on', [true, false, true], 'small'], ['off, on, off', [false, true, false], 'full']]) {
+    test(`Minimise ${label} in quick succession ends ${want} (${motion})`, async (t) => {
+      const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+      t.after(() => p.close());
+      await p.addInitScript(() => {
+        const h = [];
+        window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+        window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+      });
+      await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+      const base = { visible: true, signedIn: true, options: {} };
+      const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+      await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+      const start = !seq[0];
+      await rec(start);
+      await p.waitForTimeout(2600); // a recording that starts with Minimise on becomes the pill about 2 s in
+      await rec(seq[0]); await p.waitForTimeout(60);
+      await rec(seq[1]); await p.waitForTimeout(100);
+      await rec(seq[2]);
+      await p.waitForTimeout(1300);
+      const size = await p.locator('#bar').getAttribute('data-size');
+      if (want === 'small') assert.equal(size, 'small');
+      else assert.notEqual(size, 'small');
+    });
+  }
+}

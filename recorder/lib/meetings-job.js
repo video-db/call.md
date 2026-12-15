@@ -187,7 +187,7 @@ function prompt(now = Date.now(), { jsonOnly = false, claude = false } = {}) {
     `2. Read my events from ${new Date(now).toISOString()} to ${new Date(now + AHEAD_MS).toISOString()}.`,
     '3. Keep only meetings worth recording: events with a video or call link, or with at least one other attendee. Leave out all-day events, events I declined, and focus or out-of-office blocks.',
     '4. calendar_account: whose calendar you read, the primary calendar\'s owner address (with Google Calendar, the summary of the primary calendar\'s event list when its accessRole is owner), or null when you can\'t tell.',
-    '5. Answer with {"calendar": true, "calendar_account": ..., "events": [...]}: for each, the calendar\'s own event id, the title, start and end as ISO 8601 with a timezone, the call link or null, and the attendees\' names.',
+    '5. Answer with {"calendar": true, "calendar_account": ..., "events": [...]}: for each, the calendar\'s own event id, the title, start and end as ISO 8601 with a timezone, the call link or null, and the other attendees\' names (leave me out; a name rather than an email address where the calendar has one).',
     ...(jsonOnly ? ['Reply with only that JSON object: no other words and no code fence.'] : []),
   ].join('\n');
 }

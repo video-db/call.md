@@ -1,5 +1,7 @@
 'use strict';
 
+const { inviteeNames } = require('./invitees');
+
 /*
  * The call card at the top right: what
  * it says for a call the capture program noticed, a calendar meeting, and a
@@ -135,7 +137,11 @@ function detectedCard(signal, ctx) {
  * The card for a calendar meeting at its reminder time. busy: another
  * recording runs, so the card offers to stop it and record this one.
  */
-function calendarCard(event, now, { busy = false } = {}) {
+/**
+ * The card for a calendar meeting at its reminder time. people: whether its window is hidden from screen shares; only
+ * then are the invitees named (main decides, so the names never reach a window others can see).
+ */
+function calendarCard(event, now, { busy = false, people = false, self = [] } = {}) {
   const start = Date.parse(event.start);
   const end = Date.parse(event.end);
   const link = typeof event.link === 'string' ? event.link : null;
@@ -156,6 +162,7 @@ function calendarCard(event, now, { busy = false } = {}) {
     action,
     menu: [{ id: 'skip', label: start > now ? 'Not this one' : 'Skip' }, SETTINGS_ITEM],
     eventId: event.id,
+    ...(people ? { attendees: inviteeNames(event.attendees, self) } : {}),
     ttlMs: null, // stays until the reminder's own time is up (main.js)
   };
 }

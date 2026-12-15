@@ -282,7 +282,10 @@ class PageQueue {
       if (client.id && info.page_step === step) {
         return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
       }
-      const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
+      // Never the person's own entry on the public page: their account and the calendar's owner.
+      const me = this.auth.status() || {};
+      const self = [me.email, me.name, info.calendar_account].filter(Boolean);
+      const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url, self });
       // A crash after dispatch may leave an untracked page. Only server-side
       // idempotency can make a retry safe when the POST response was lost.
       const beforePost = () => {

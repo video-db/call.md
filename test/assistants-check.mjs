@@ -1082,3 +1082,19 @@ test('the pill moves the live transcript to its own window, and back with the fu
     await p.close();
   }
 });
+
+test('Minimise the bar while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
+  const p = await page(t, 'widget', {});
+  const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
+  const base = { visible: true, signedIn: true, options: {} };
+  await p.evaluate((base) => {
+    window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } });
+    window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 0, running: true } });
+  }, base);
+  await p.waitForTimeout(2500); // past the start's own delay: nothing shrinks while the setting is off
+  assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 3000, running: true } }), base);
+  await size('small');
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
+  await size('full');
+});

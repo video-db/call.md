@@ -276,8 +276,8 @@ for (const el of [bar, panel, txBox]) {
 }
 
 // The window keeps room for its largest panel; where nothing shows, clicks pass through to the app behind.
-// Outside Windows the main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
-const nativeHit = document.documentElement.classList.contains('win');
+// Outside Windows and X11 the main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+let nativeHit = document.documentElement.classList.contains('win');
 let overControls = null;
 let lastHitSent = 0;
 let hoverEl = null;

@@ -2521,6 +2521,7 @@ ipcMain.on('widget', (event, msg) => {
   switch (msg.type) {
     case 'ready':
       widgetReady = true;
+      if (windows.shapeWidget()) sendWidget({ type: 'shape' });
       tipSoon(8000); // the controls are up: a tip a little later, once setup or a question has had its say
       // The transcript so far first (a page that reloaded during a recording), then the state it follows.
       sendWidget({ type: 'transcript', snapshot: CAP.snapshot(txModel) });
@@ -2631,6 +2632,13 @@ ipcMain.on('widget', (event, msg) => {
       if (live(recorder.status) && typeof msg.on === 'boolean') {
         barSmall = msg.on;
         pushState();
+      }
+      break;
+    case 'shape':
+      if (windows.shapeWidget() && !widget.isDestroyed()) {
+        const rects = windows.widgetRects(msg.parts, widget.getContentBounds());
+        // An empty Electron shape restores the entire rectangular window.
+        if (rects.length) widget.setShape(rects);
       }
       break;
     case 'hit':

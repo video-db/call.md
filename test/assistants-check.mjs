@@ -1208,3 +1208,49 @@ for (const motion of ['reduce', 'no-preference']) {
     });
   }
 }
+
+for (const kind of ['limit', 'window-gone']) {
+  test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
+    const { Recorder } = require('../recorder/lib/recorder');
+    const { widgetRects } = require('../recorder/windows');
+    const pill = kind === 'limit'
+      ? Recorder.prototype.limitPill.call({ limitMs: () => 3600000 }, { limit: {} })
+      : Recorder.prototype.windowPromptPill({ windowPrompt: { app: 'Editor', kind: 'closed' } });
+    const p = await page(t, 'widget', {});
+    await p.setViewportSize({ width: 764, height: 720 });
+    await p.evaluate((pill) => {
+      window.qa.emit({ type: 'shape' });
+      window.qa.emit({ type: 'state', state: { status: 'recording', signedIn: true, visible: true, running: true, transcript: true, captions: true, options: {} } });
+      window.qa.emit({ type: 'pill', pill });
+    }, pill);
+    const shape = async () => widgetRects(await p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape').parts), p.viewportSize());
+    const hits = (rects, x, y) => rects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    await p.locator('#tx.show').waitFor();
+    await p.locator('#panel.show').hover();
+    await p.locator('#msg-close').hover();
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('#tip')).opacity === '1');
+    const { x, y, width, height } = await p.locator('#msg-close').boundingBox();
+    assert.deepEqual([width, height], [20, 20]);
+    const rects = await shape();
+    const tip = await p.locator('#tip').boundingBox();
+    const arrow = [x + 10, tip.y + tip.height + 2];
+    assert.ok(hits(rects, ...arrow));
+    assert.equal(hits(rects, tip.x, arrow[1]), false);
+    assert.equal(await p.locator('#tip').evaluate(el => getComputedStyle(el, '::after').pointerEvents), 'none');
+    let marked = 0, covered = 0;
+    for (let i = 0; i < width; i++) for (let j = 0; j < height; j++) {
+      if (Math.hypot(i + 0.5 - 10, j + 0.5 - 10) > 10) continue;
+      marked++;
+      if (hits(rects, x + i, y + j)) covered++;
+    }
+    assert.equal(covered, marked);
+    assert.equal(hits(rects, x, y), false);
+    await p.mouse.click(x + 2, y + 10);
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'pill-action' && m.id === 'dismiss')));
+    await p.mouse.move(-1, -1);
+    await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape').parts.length === 3);
+    const left = await shape();
+    assert.equal(hits(left, x + 2, y + 10), false);
+    assert.equal(hits(left, ...arrow), false);
+  });
+}

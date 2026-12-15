@@ -33,3 +33,62 @@ sizes.observe(txBox);
 render();
 reportSize();
 send({ type: 'ready' });
+
+// X11 only. Position changes and transforms can move a card without resizing it.
+// Electron clips drawing as well as input, so include the tooltip while it is visible.
+function watchShape() {
+  if (nativeHit) return;
+  nativeHit = true;
+  document.documentElement.classList.add('x11-shape');
+  // The banner's round close button straddles the panel's top-left corner.
+  const elements = [bar, panel, txBox, msgClose, tipEl];
+  // Crossing the shape's edge can leave the window without another mousemove.
+  document.addEventListener('mouseenter', trackPeek);
+  panel.addEventListener('pointerleave', () => panel.classList.remove('pointer-in'));
+  let frame = 0;
+  let last = '';
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(report);
+  }
+  function report() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    const parts = [];
+    for (const el of elements) {
+      if (el.hidden) continue;
+      if (el === msgClose && (!panel.matches('.banner.pointer-in:not(.morphing)') || panel.hidden)) continue;
+      if (el.getAnimations().some((a) => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)) schedule();
+      const style = getComputedStyle(el);
+      if (style.opacity === '0') continue;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      if (!width || !height) continue;
+      const r = style.borderTopLeftRadius;
+      const radius = r.endsWith('%') ? Math.min(width, height) * parseFloat(r) / 100 : parseFloat(r);
+      parts.push({ x, y, width, height, radius });
+      if (el === tipEl) {
+        // Only half of the tooltip's rotated 8 px square extends beyond its box.
+        const center = x + parseFloat(style.getPropertyValue('--ax'));
+        const below = el.classList.contains('below');
+        for (let row = 0; row < 6; row++) {
+          const half = 6 - row;
+          parts.push({ x: center - half, y: below ? y - row - 1 : y + height + row, width: 2 * half, height: 1 });
+        }
+      }
+    }
+    const key = JSON.stringify(parts);
+    if (key === last) return;
+    last = key;
+    send({ type: 'shape', parts });
+  }
+  const moved = new MutationObserver(schedule);
+  const resized = new ResizeObserver(report);
+  for (const el of elements) {
+    moved.observe(el, { attributes: true });
+    resized.observe(el);
+  }
+  window.addEventListener('resize', () => {
+    last = ''; // A new display can resize the native window even if the bar stays put.
+    schedule();
+  });
+  report();
+}

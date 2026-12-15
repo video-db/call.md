@@ -18,6 +18,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
 - **Windows floating controls take the first click.** You can open the ⋮ menu even when the pointer is already resting on the bar. Clicks in the transparent space still reach the window behind it.
+- **The floating bar responds to the first click on Linux with X11.** Record, Stop and ⋮ work on the first click, and clicks around the bar still reach the app behind it.
 - **Minimise the bar takes effect mid-call.** Turning on Minimise the bar while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
 - **Dictation no longer looks like a call.** Wispr Flow and other recognized voice input apps no longer trigger a recording offer or stop a call when dictation ends.
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.

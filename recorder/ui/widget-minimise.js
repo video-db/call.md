@@ -201,7 +201,10 @@ function peekRect() {
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
 }
 function trackPeek(e) {
-  if (sizeMode !== 'full') peek.move(e.clientX, e.clientY, peekRect());
+  if (sizeMode === 'full') return;
+  // On X11 the window stops receiving motion at its shape, before the usual 16 px margin.
+  if (e.type === 'mouseleave' && document.documentElement.classList.contains('x11-shape')) return peek.leave();
+  peek.move(e.clientX, e.clientY, peekRect());
 }
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);

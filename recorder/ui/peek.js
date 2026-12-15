@@ -43,6 +43,10 @@
     }
     return {
       reset,
+      leave() {
+        point = { distance: Infinity };
+        consider();
+      },
       move(x, y, rect) {
         const distance = Math.max(rect.left - x, x - rect.right, rect.top - y, y - rect.bottom);
         point = { x, y, distance };

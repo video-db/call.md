@@ -1179,3 +1179,32 @@ for (const motion of ['reduce', 'no-preference']) {
     assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'ends on the full bar');
   });
 }
+
+// Rapid changes of Minimise while the bar is changing size: the bar ends at the size the latest setting asks for.
+for (const motion of ['reduce', 'no-preference']) {
+  for (const [label, seq, want] of [['on, off, on', [true, false, true], 'small'], ['off, on, off', [false, true, false], 'full']]) {
+    test(`Minimise ${label} in quick succession ends ${want} (${motion})`, async (t) => {
+      const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+      t.after(() => p.close());
+      await p.addInitScript(() => {
+        const h = [];
+        window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+        window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+      });
+      await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+      const base = { visible: true, signedIn: true, options: {} };
+      const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+      await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+      const start = !seq[0];
+      await rec(start);
+      await p.waitForTimeout(2600); // a recording that starts with Minimise on becomes the pill about 2 s in
+      await rec(seq[0]); await p.waitForTimeout(60);
+      await rec(seq[1]); await p.waitForTimeout(100);
+      await rec(seq[2]);
+      await p.waitForTimeout(1300);
+      const size = await p.locator('#bar').getAttribute('data-size');
+      if (want === 'small') assert.equal(size, 'small');
+      else assert.notEqual(size, 'small');
+    });
+  }
+}

@@ -12,7 +12,7 @@ let restoreTimer = null;
 let sizeMode = 'full';
 let changing = false;
 let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
-let pendingSize = null; // a size asked for during a size change (the setting, a hold): applied after the click
+let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
 let pressing = false;
 let minuteLabel = '';
 let resumeSmall = false;
@@ -69,12 +69,16 @@ function compactState(before) {
       peek.reset('full');
       changeSize('full');
     }
-  } else if (!before.minimised && state.minimised && inRecording(before) && sizeMode === 'full') {
+  } else if (!before.minimised && state.minimised && inRecording(before)) {
     // Minimise the bar while recording, switched on in Settings during this recording: the pill now, as a recording
-    // that started with it on becomes the pill (renderCompact waits while a list, card or picker needs the bar).
+    // that started with it on becomes the pill (renderCompact waits while a list or picker needs the bar). During a
+    // size change it settles from the latest state when the change ends, replacing any full restore queued before.
     clearTimeout(restoreTimer);
-    resumeSmall = true;
-    render();
+    if (changing) pendingSettle = true;
+    else if (sizeMode === 'full') {
+      resumeSmall = true;
+      render();
+    }
   } else if (state.captions && (!before.captions || (before.txPopped && !state.txPopped))) {
     // An explicit request for the transcript also reveals its controls.
     if (state.minimised) chooseCompact(false);
@@ -114,7 +118,7 @@ function renderCompact(now) {
 async function changeSize(next) {
   if (sizeMode === next && !changing) return;
   // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
-  if (changing) { pendingSize = next; return; }
+  if (changing) { pendingSettle = true; return; }
   changing = true;
   holdPeek();
   tipHide(true);
@@ -159,11 +163,32 @@ async function changeSize(next) {
   }
   changing = false;
   render();
-  const click = pendingClick, size = pendingSize;
+  const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
-  pendingSize = null;
+  pendingSettle = false;
   if (click) click();
-  if (size && !changing) changeSize(size); // a click that began its own change wins; it reconciles again from state
+  if (settleNow && !changing) settle(); // a click that began its own change wins; that change settles in turn
+}
+
+/**
+ * The size the bar should have now, from the latest state rather than from whichever request came last during a
+ * change: full when not recording or when Minimise is off; the pill when it's on, unless a list or picker holds the
+ * bar full (then the pill once they go, through resumeSmall).
+ */
+function settle() {
+  if (!inRecording(state) || !state.minimised) {
+    resumeSmall = false;
+    if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
+    return;
+  }
+  const needsBar = Number.isFinite(state.endingLeftMs) || isPicker(pill) || moreOpen;
+  if (needsBar || !canMinimise()) {
+    resumeSmall = true;
+    if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
+    return;
+  }
+  resumeSmall = false;
+  if (sizeMode !== 'small') { peek.reset('small'); changeSize('small'); }
 }
 
 // The bar and, while it shows, the transcript above it: reading the transcript keeps a peek open.

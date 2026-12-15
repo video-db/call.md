@@ -4562,7 +4562,13 @@ test('the published page never names the calendar invitees: processing at Stop a
     'a short generated summary': md.renderSummaryMarkdown(meta, { overview: 'OK' }),
     'a long generated summary': md.renderSummaryMarkdown(meta, { overview: 'The team agreed to ship on Friday after the release review.', keyPoints: [{ topic: 'Plan', points: ['Ship on Friday'] }], decisions: ['Ship on Friday'], actionItems: ['Check the release on Thursday'] }),
     'a hand-written summary': 'We agreed to ship on Friday.',
+    'a hand-written summary that looks like a metadata line': '**Time:** Leave at noon',
   };
+  // The short generated one saved again by an editor: with a byte-order mark, a blank line before Attendees, CRLF.
+  const short = summaries['a short generated summary'];
+  summaries['a short generated summary with a byte-order mark'] = '\uFEFF' + short;
+  summaries['a short generated summary with a blank line before Attendees'] = short.replace('**Attendees:**', '\n**Attendees:**');
+  summaries['a short generated summary with Windows line ends'] = short.replace(/\n/g, '\r\n');
   for (const named of [false, true]) {
     for (const [kind, summary] of Object.entries(summaries)) {
       const label = `Speaker names ${named ? 'on' : 'off'}, ${kind}`;
@@ -4592,6 +4598,8 @@ test('the published page never names the calendar invitees: processing at Stop a
       assert.doesNotMatch(ready, /Attendees/, `${label}: no metadata block from summary.md`);
       if (kind === 'a hand-written summary') assert.match(ready, /We agreed to ship on Friday\./, `${label}: a summary written by hand is kept`);
       if (kind === 'a long generated summary') assert.match(ready, /Check the release on Thursday/, label);
+      if (kind === 'a hand-written summary that looks like a metadata line') assert.match(ready, /Leave at noon/, `${label}: kept as written`);
+      if (kind.startsWith('a short generated summary')) assert.match(ready, /<p>OK<\/p>|>OK</, `${label}: its short body is shown`);
       if (named) assert.match(ready, /<span class="lane-name" title="Sentinel Speaker">Sentinel Speaker<\/span>/, `${label}: speaker names from the transcript stay`);
       else assert.doesNotMatch(ready, /Sentinel Speaker/, label);
       await ctx.rec.shutdown();

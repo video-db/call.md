@@ -201,21 +201,36 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
 }
 
 // The metadata block Call.md writes at the top of summary.md (lib/export-md.js renderSummaryMarkdown): its title, then
-// Date, Time, Duration, Description, Attendees and Recording lines. Attendees are the calendar's invitees, so the
-// block never reaches a page; a summary written by hand (no such block) is kept as it is.
-const SUMMARY_META = /^\*\*(?:Date|Time|Duration|Description|Attendees|Recording):\*\*/;
-function withoutSummaryMeta(text) {
-  const lines = String(text).split('\n');
+// Date, Time, Duration and, when known, Description, Attendees and Recording lines. Attendees are the calendar's
+// invitees, so the block never reaches a page. Recognised only as a group (Date, Time and Duration together, blank
+// lines and a leading byte-order mark allowed), so a summary written by hand is kept as it is.
+const SUMMARY_META = /^\*\*(Date|Time|Duration|Description|Attendees|Recording):\*\*/;
+function summaryText(text) {
+  if (!text || SUMMARY.hasSummaryPlaceholder(text)) return null;
+  const clean = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = clean.split('\n');
+  const keys = new Set();
+  let titled = false;
   let i = 0;
-  const blanks = () => { while (i < lines.length && !lines[i].trim()) i++; };
-  blanks();
-  if (/^# /.test(lines[i] || '')) {
-    i++;
-    blanks();
+  for (; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (!titled && !keys.size && /^# /.test(line)) {
+      titled = true;
+      continue;
+    }
+    const meta = line.match(SUMMARY_META);
+    if (!meta) break;
+    keys.add(meta[1]);
   }
-  if (!SUMMARY_META.test(lines[i] || '')) return String(text);
-  while (i < lines.length && SUMMARY_META.test(lines[i])) i++;
-  return lines.slice(i).join('\n');
+  if (!['Date', 'Time', 'Duration'].every((k) => keys.has(k))) return summaryBody(clean) || clean.trim() || null; // by hand
+  // Generated: the body from its first section (Overview) to the footer, however short; never the block itself.
+  let body = lines.slice(i).join('\n');
+  const at = body.search(/^## /m);
+  if (at > 0) body = body.slice(at);
+  const foot = body.search(/^---\s*$/m);
+  if (foot >= 0) body = body.slice(0, foot);
+  return body.trim() || null;
 }
 
 /** The written summary from summary.md (Overview onward), or null while it is the placeholder. */
@@ -437,9 +452,8 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   const ai = coachStatus === 'ready' && coachFile.review && typeof coachFile.review === 'object' ? coachFile.review : null;
 
   const summaryFile = raw.summaryData && typeof raw.summaryData === 'object' ? raw.summaryData : null;
-  // A short one falls back to the whole file, but never its metadata block (which lists the invitees).
-  const summaryText = summaryBody(raw.summary) || (raw.summary && !SUMMARY.hasSummaryPlaceholder(raw.summary) ? withoutSummaryMeta(raw.summary).trim() || null : null);
-  const summaryStatus = summaryText ? 'ready' : summaryFile?.status || 'none';
+  const summary = summaryText(raw.summary); // never summary.md's metadata block, which lists the invitees
+  const summaryStatus = summary ? 'ready' : summaryFile?.status || 'none';
   const model = {
     title: clip(info.title, 200) || 'Meeting',
     meetingId: info.meeting_id || null,
@@ -475,7 +489,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     windowApp: firstApp,
     windowAway: windowAwaySpans,
     windowChanges: windowMoves,
-    summary: summaryText,
+    summary,
     summaryStatus,
     summaryDetails: summaryFile?.status === 'ready' && summaryFile.markdown_hash === SUMMARY.summaryBodyHash(raw.summary) ? summaryFile.summary : null,
     summaryFailure: summaryStatus === 'failed' ? { reason: summaryFile.reason || 'error' } : null,

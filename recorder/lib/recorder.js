@@ -462,7 +462,7 @@ class Recorder {
     this.openWhenReady = new Set();
     this.pages = new Pages.PageQueue({
       dir: id => P.meetingDir(deps.dataDir, id),
-      auth: deps.auth, fetch: deps.fetch, timing: this.t, self: () => (deps.selfNames ? deps.selfNames() : []),
+      auth: deps.auth, fetch: deps.fetch, timing: this.t,
       changed: (id, result) => this.pageChanged(id, result),
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A public page may already exist.'),
     });

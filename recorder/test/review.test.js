@@ -1010,9 +1010,10 @@ test('the shared page escapes call text and plays HLS without local actions or a
   const model = R.buildReview(raw, { now: at(300), claudeApp: true });
   model.refresh = true;
   const html = R.renderSharedHtml(model, { streamUrl: 'https://stream.example/a.m3u8?a=1&b=2' });
-  for (const word of ['title', 'name', 'summary', 'transcript']) {
+  for (const word of ['title', 'summary', 'transcript']) {
     assert.ok(html.includes(`&lt;script&gt;${word}&lt;/script&gt;`), word);
   }
+  assert.ok(!html.includes('name&lt;/script&gt;') && !html.includes('name</script>'), 'an invitee is never on the shared page at all');
   assert.equal(html.match(/<script>/g).length, 1);
   assert.ok(/<video controls[^>]*data-src="https:\/\/stream.example\/a.m3u8\?a=1&amp;b=2"/.test(html));
   assert.ok(html.includes('new window.Hls()') && html.includes('video.src = src'));

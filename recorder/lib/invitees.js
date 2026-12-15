@@ -9,7 +9,7 @@ function inviteeNames(list, self = []) {
   const out = [];
   for (const raw of Array.isArray(list) ? list : []) {
     const name = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-    if (!name || /^[^\s@]+@[^\s@]+$/.test(name) || mine.has(name.toLowerCase()) || /^(me|self|you)$/i.test(name)) continue;
+    if (!name || raw.includes('@') || mine.has(name.toLowerCase()) || /^(me|self|you)$/i.test(name)) continue;
     if (!out.includes(name)) out.push(name);
   }
   return out.slice(0, 6);

@@ -58,10 +58,10 @@ for (const theme of ['light', 'dark']) {
       const model = buildReview({ info: { ...info, attendees }, events: [], summary: '' }, { now, claudeApp: false });
       await p.setContent(renderSharedHtml(model));
     };
-    await show(['A One', '<b>Team</b>', 'b@example.org']);
+    await show(['A One', '<b>Team</b>', 'b@example.org', 'Team <team@example.org>', 'Me']);
     const line = await p.textContent('.when');
     assert.match(line, /With: .*A One.*<b>Team<\/b>/);
-    assert.doesNotMatch(line, /@/);
+    assert.doesNotMatch(line, /@|\bMe\b/);
     await show(['A One', 'B Two', 'c@example.org']);
     await shot(p, '3-page', theme);
     await show(['b@example.org']);

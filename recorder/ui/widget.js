@@ -4,7 +4,7 @@
  * Floating controls: who is being captured, play or pause, stop, the timer,
  * the live transcript above (or below) them, and a panel beyond it for short
  * messages and questions. Click the round button to record, pause or resume; the
- * square button stops; right-click for the menu; drag the bar to move it.
+ * time stops the recording; right-click for the menu; drag the bar to move it.
  * Talks to the main process only through window.callmd.
  *
  * This file holds the shared state and the bar; the rest is split by area into widget-*.js (panel, picker,
@@ -33,11 +33,8 @@ const askMark = askBtn.querySelector('.ask-mark');
 const askBot = askBtn.querySelector('.bot');
 let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the bot)
 const statusEl = $('status');
-// The time chip holds the time and, while recording, what is off (bar B): icons drawn as elements, since the
-// page's content policy loads no images.
-const timeEl = Object.assign(document.createElement('span'), { className: 'tv' });
-const flagsEl = Object.assign(document.createElement('span'), { className: 'tflags' });
-let flagsKey = '';
+const timeEl = $('time');
+const speakerBtn = $('speaker');
 const panel = $('panel');
 const txBox = $('tx'); // the live transcript's panel, between the bar and the panel above it
 let txOn = false; // the transcript's panel shows
@@ -119,16 +116,41 @@ function view() {
   return ['idle', 'signin', 'starting', 'recording', 'paused', 'stopping'].includes(s) ? s : 'idle';
 }
 
-// The time, in a monospace face as Record.md's control: 0:00 until a recording runs; words only where nothing is timed.
-const STATUS_TEXT = {
-  idle: '', // no 0:00 before a call
-  signedout: '',
-  counting: '',
-  signin: 'Signing in',
-  starting: 'Starting',
-  stopping: 'Saving',
-  blocked: 'Add credits',
-};
+function spokenTime(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const units = [[Math.floor(seconds / 3600), 'hour'], [Math.floor(seconds / 60) % 60, 'minute'], [seconds % 60, 'second']];
+  return units.filter(([n]) => n).map(([n, unit]) => n + ' ' + unit + (n === 1 ? '' : 's')).join(' ') || '0 seconds';
+}
+
+function renderStop(v, now) {
+  const starting = v === 'starting';
+  if (starting && lastView !== v) startingSince = now;
+  const status = { stopping: 'Saving', signin: 'Signing in', blocked: 'Add credits' }[v] || '';
+  if (statusEl.textContent !== status) statusEl.textContent = status;
+  statusEl.hidden = !status;
+  stopBtn.hidden = !starting && !inRecording(state);
+  if (stopBtn.hidden) return;
+
+  const elapsed = state.elapsedMs + (state.running ? now - state.sentAt : 0);
+  const text = starting ? (now - startingSince >= 10000 ? 'Still starting…' : 'Starting…') : clock(elapsed);
+  if (timeEl.textContent !== text) timeEl.textContent = text;
+  const isLive = !starting;
+  // The last five minutes before the recording stops by itself.
+  const remaining = isLive && Number(state.limitMs) > 0 ? Number(state.limitMs) - elapsed : null;
+  // The disk nearly full counts the same way, whichever ends first (capture 0.3.4's LOW_STORAGE estimate).
+  const disk = isLive && Number.isFinite(state.storageLeftMs) && state.storageLeftMs !== null ? Number(state.storageLeftMs) - (state.running ? now - state.sentAt : 0) : null;
+  const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
+  const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
+  const badge = minutes ? minutes + ' min' : '';
+  if (leftEl.textContent !== badge) leftEl.textContent = badge;
+  leftEl.hidden = !badge;
+  const key = window.CallmdTooltip.chip((state.keys || {}).stop || '').replace(/\+Period$/, '+.');
+  const tip = starting ? 'Cancel' : 'Stop' + (key ? ': ' + key : '') + (badge ? ' · ' + badge + ' left' : '');
+  const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
+  const name = starting ? 'Cancel starting' : 'Stop recording, ' + spokenTime(elapsed) + left;
+  if (stopBtn.dataset.tip !== tip) stopBtn.dataset.tip = tip;
+  if (stopBtn.getAttribute('aria-label') !== name) stopBtn.setAttribute('aria-label', name);
+}
 
 function mainTitle(v) {
   const k = state.keys || {};
@@ -183,37 +205,7 @@ function renderBar(now) {
     recCount.textContent = n;
     if (n && !REDUCED.matches) recCount.animate([{ transform: 'scale(.6)' }, { transform: 'scale(1)' }], 350);
   }
-  const time = clock(state.elapsedMs + (state.running ? now - state.sentAt : 0));
-  // Starting: "Starting…", "Still starting…" after 10 s, in place of the time.
-  if (v === 'starting' && lastView !== 'starting') startingSince = now;
-  const waiting = false;
-  if (waiting !== statusEl.classList.contains('waiting')) {
-    statusEl.classList.toggle('waiting', waiting);
-    statusEl.textContent = '';
-    if (waiting) for (let i = 0; i < 3; i += 1) statusEl.appendChild(document.createElement('i'));
-  }
-  if (!waiting && timeEl.parentNode !== statusEl) {
-    statusEl.replaceChildren(flagsEl, timeEl);
-  }
-  // The time counts from the recording's first moment: the transcript's own "Listening…" and the pulsing sides say
-  // whether anyone is heard yet, so the bar never holds the clock back.
-  const text = v === 'recording' || v === 'paused' ? time : v === 'starting' ? (now - startingSince > 10_000 ? 'Still starting…' : 'Starting…') : STATUS_TEXT[v] || '';
-  if (!waiting && timeEl.textContent !== text) timeEl.textContent = text;
-  statusEl.hidden = !text && !waiting;
-  if (v === 'starting') setTip(statusEl, 'Starting the recording. It records once this says the time.');
-  else if (statusEl.dataset.tip && !(isLive && (state.muted || {}).them)) {
-    delete statusEl.dataset.tip;
-    statusEl.removeAttribute('aria-label');
-  }
-  // The last five minutes before the recording stops by itself.
-  const elapsed = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  const remaining = isLive && Number(state.limitMs) > 0 ? Number(state.limitMs) - elapsed : null;
-  // The disk nearly full counts the same way, whichever ends first (capture 0.3.4's LOW_STORAGE estimate).
-  const disk = isLive && Number.isFinite(state.storageLeftMs) && state.storageLeftMs !== null ? Number(state.storageLeftMs) - (state.running ? now - state.sentAt : 0) : null;
-  const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
-  const left = soonest !== undefined && (soonest <= 5 * 60_000 || soonest === disk) ? `${Math.max(1, Math.ceil(soonest / 60_000))} min left` : '';
-  if (leftEl.textContent !== left) leftEl.textContent = left;
-  leftEl.hidden = !left;
+  renderStop(v, now);
   // The record dot turns into the pause bars once it records (after Starting).
   if (v === 'recording' && (lastView === 'idle' || lastView === 'counting' || lastView === 'starting')) {
     mainBtn.classList.add('morphing');
@@ -223,8 +215,6 @@ function renderBar(now) {
   if (v !== 'recording') mainBtn.classList.remove('morphing');
   lastView = v;
   setTip(mainBtn, mainTitle(v));
-  const k = state.keys || {};
-  stopBtn.dataset.tip = v === 'starting' ? `Cancel${k.stop ? `: ${k.stop}` : ''}` : `Stop${k.stop ? `: ${k.stop}` : ''}`;
   // The assistant Ask opens: its mark in place of the bot once one is chosen, and its name in the tooltip.
   const askWith = state.askDefault === 'chatgpt' || state.askDefault === 'claude' ? state.askDefault : null;
   if (askMarkOf !== askWith) {
@@ -275,16 +265,9 @@ function renderBar(now) {
           : 'Microphone on. Click to mute.'
   );
   chMe.setAttribute('aria-pressed', String(micOff));
-  // The computer's audio has no control; only when it was turned off another way (Claude can),
-  // the time chip says so, and a click turns it back on.
   const spkOff = isLive && Boolean(muted.them);
-  const fk = `${spkOff}`;
-  if (fk !== flagsKey) {
-    flagsKey = fk;
-    flagsEl.innerHTML = spkOff ? svg(SVG_SPK, 'slashed') : '';
-  }
-  statusEl.classList.toggle('flagged', spkOff);
-  if (spkOff) setTip(statusEl, "Your computer's audio is off. Click to turn it on.");
+  speakerBtn.hidden = !spkOff;
+  expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];
   peopleBtn.hidden = people.length === 0;

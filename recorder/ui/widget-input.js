@@ -57,10 +57,11 @@ mainBtn.addEventListener('click', (e) => {
 });
 stopBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'stop' });
+  if (inRecording(state) || state.status === 'starting') send({ type: 'stop' });
 });
-statusEl.addEventListener('click', (e) => {
-  if (!statusEl.classList.contains('flagged')) return;
+speakerBtn.innerHTML = svg(SVG_SPK, 'slashed');
+setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
+speakerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   send({ type: 'mute', side: 'them' }); // the computer's audio, turned off another way, back on
 });
@@ -249,10 +250,10 @@ document.addEventListener('click', e => {
 
 function onDown(e) {
   if (e.button !== 0 || press) return;
-  const control = e.target.closest('#stop, #quick-stop, .flagged');
+  const control = e.target.closest('#stop, #speaker');
   if (!control && e.target.closest('button, input, .pick-list')) return;
   const grip = control || e.currentTarget;
-  const draggable = grip !== stopBtn;
+  const draggable = !control || (grip === stopBtn && compactActive());
   grip.setPointerCapture(e.pointerId);
   // Where the pointer is in the window, so the window follows it exactly.
   press = { el: grip, id: e.pointerId, draggable, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };

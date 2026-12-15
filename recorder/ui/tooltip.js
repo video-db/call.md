@@ -90,5 +90,5 @@
     };
   }
 
-  return { SHOW_MS, NEXT_MS, GAP, EDGE, ARROW_INSET, split, delay, place };
+  return { SHOW_MS, NEXT_MS, GAP, EDGE, ARROW_INSET, chip, split, delay, place };
 });

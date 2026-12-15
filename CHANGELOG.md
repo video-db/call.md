@@ -6,6 +6,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md now checks your calendar when you open the window and before each meeting, and ↻ checks it at once. With no calendar connected, choose Set up.
 - **A calmer meeting page.** A call's page in the Call.md window now reads top to bottom in one scroll: the outcome first, then decisions and action items, then the transcript. Times show when you point at a line, the video opens in place from its thumbnail, and Ask opens from the top bar.
+- **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when.
 
 ## 2.0.10
 

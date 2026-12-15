@@ -73,9 +73,24 @@ test('a feed signed with another key than the one the app ships with is not acce
   assert.equal(verifiedPayload(feed), null);
 });
 
-test('the release tools stay out of the app: it gets the plugin without the build, publish and signing scripts [RB-06]', async () => {
-  const { RELEASE_ONLY } = await import('../scripts/build-standalone.mjs');
-  assert.deepEqual([...RELEASE_ONLY].sort(), ['scripts/build-linux.mjs', 'scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/lib/publish-target.mjs', 'scripts/lib/signing.mjs', 'scripts/publish-update.mjs', 'scripts/release-cleanup.mjs', 'scripts/release-preflight.mjs']);
+test('the assembled plugin excludes release tools [RB-06]', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rb06-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = path.join(root, 'runtime');
+  const sdk = path.join(runtime, 'node_modules', 'videodb');
+  fs.mkdirSync(sdk, { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'package.json'), '{}');
+  const { appDir } = assemble({ appDir: path.join(root, 'app'), runtime });
+  const plugin = path.join(appDir, 'plugin');
+  assert.ok(fs.existsSync(path.join(plugin, 'scripts/lib/common.mjs')));
+  for (const file of [
+    'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/lib/release-version.mjs',
+    'scripts/build-linux.mjs', 'scripts/build-standalone.mjs', 'scripts/build-windows.mjs',
+    'scripts/lib/publish-target.mjs', 'scripts/lib/signing.mjs', 'scripts/publish-update.mjs',
+    'scripts/release-cleanup.mjs', 'scripts/release-preflight.mjs',
+  ]) {
+    assert.equal(fs.existsSync(path.join(plugin, file)), false, file);
+  }
 });
 
 test('published files carry the artifacts publisher\'s names, {project}-{version}-mac-{arch}.{ext}, so the feed points at an update package [RB-07]', async () => {

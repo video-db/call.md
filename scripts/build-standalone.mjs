@@ -52,7 +52,12 @@ export const PLUGIN_PARTS = ['.claude-plugin', '.mcp.json', 'hooks', 'monitors',
 /** Left out of the copy, wherever they are: tests, a developer's own files, and anything hidden that is not named above. */
 const SKIPPED_NAMES = new Set(['test', 'node_modules', '.dev-data', '.git', '.DS_Store']);
 /** Release tools, used on the Mac that builds a release and never by the app: left out of it. */
-export const RELEASE_ONLY = new Set(['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs', 'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/release-cleanup.mjs', 'scripts/lib/signing.mjs', 'scripts/lib/publish-target.mjs']);
+export const RELEASE_ONLY = new Set([
+  'scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs',
+  'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/release-cleanup.mjs',
+  'scripts/lib/signing.mjs', 'scripts/lib/publish-target.mjs',
+  'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/lib/release-version.mjs',
+]);
 /** Left out of the runtime: Electron is the app itself, and .bin holds links for a command line. */
 const SKIPPED_MODULES = new Set(['electron', '.bin']);
 

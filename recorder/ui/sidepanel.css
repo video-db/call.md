@@ -36,6 +36,8 @@
 
 /* ----- Tabs: Transcript and Coach, with a 2 pt underline that slides; the row moves the window (sidepanel-tabs.js). */
 .tabs { position: relative; flex: none; display: flex; align-items: center; gap: 20px; height: 46px; padding: 8px 10px 0 18px; border-bottom: 1px solid var(--edge); cursor: grab; }
+.compositor .tabs { app-region: drag; }
+.compositor .tabs button { app-region: no-drag; }
 .moving .tabs { cursor: grabbing; }
 .tabs .gap { flex: 1; }
 .tab { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0; border: 0; background: transparent; color: var(--muted); font: 500 14px/1 var(--font); cursor: pointer; transition: color 0.2s ease; }

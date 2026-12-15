@@ -530,6 +530,7 @@ function moveWidgetTo(at) {
   const moved = !layout || Layout.PAGE_KEYS.some((k) => next[k] !== layout[k]);
   const before = layout?.bounds;
   layout = next;
+  if (sidePanel) sidePanel.replace();
   if (moved) sendLayout();
   const b = next.bounds;
   if (!before || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) widget.setBounds(b);
@@ -6115,9 +6116,10 @@ async function boot() {
     avoid: () => (layout ? Layout.controlsRects(layout, parts.bar) : {}), // the bar, and the room its cards and lists open in
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
-    onEdge: (edge) => {
+    placements: getSettings().transcript.placements,
+    onPlace: (placements) => {
       txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
-      setSettings({ transcript: { edge } });
+      setSettings({ transcript: { placements } });
     },
     onPin: pinMoment,
     onUnpin: unpinMoment,

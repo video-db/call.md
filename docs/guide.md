@@ -211,7 +211,7 @@ Usage events require a release build with both an analytics key and a server add
 
 **Plugin security.** The plugin’s Mac app starts only its own recorder. It refuses arguments that point it at other code and disables `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and `--inspect`. A program running as you can still change the plugin’s files.
 
-**Deleting a recording.** First take down the browser page from Recent Calls. Then delete the meeting's folder in the Call.md folder, and delete the recording's video and its audio in your VideoDB account at [console.videodb.io](https://console.videodb.io) (collection "call.md Recordings").
+**Deleting a recording.** First take down the public page if you enabled link sharing, or the private page otherwise. Use **Take Down Last Call’s Page** in Recent Calls. Then delete the meeting's folder in the Call.md folder, and delete the recording's video and its audio in your VideoDB account at [console.videodb.io](https://console.videodb.io) (collection "call.md Recordings").
 
 **Downloads at install:** the recorder's pinned npm packages from the npm registry, the Electron runtime from Electron's GitHub releases, and the VideoDB capture binary from artifacts.videodb.io. Each download is checked against a checksum.
 

@@ -443,3 +443,14 @@ test('after a drag, the ⋮ list opening keeps its side, the bar and the window 
   // Opening from nothing does grow the window downwards, so a list pinned to its bottom would show at the old height.
   assert.ok(grew > 0);
 });
+
+test('the side panel never extends below the work area, even on a short screen', () => {
+  for (const h of [300, 380, 400, 440, 472, 600, 900]) {
+    const area = { x: 0, y: 25, width: 1280, height: h };
+    for (const edge of ['left', 'right']) {
+      const b = L.sidePanel({ area, edge });
+      assert.ok(b.y + b.height <= area.y + area.height, `height ${h}, ${edge}: bottom ${b.y + b.height} within ${area.y + area.height}`);
+      assert.ok(b.y >= area.y);
+    }
+  }
+});

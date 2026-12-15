@@ -139,19 +139,19 @@ test('a call that ends: its card goes, "Not now" for a call app ends, and a call
   const dismissed = new Map([['us.zoom.xos', NOW + 1000], ['com.electron.wispr-flow', NOW + 1000], ['com.example.old', NOW - 1]]);
   const idle = step({ kind: 'ended' }, { dismissed });
   assert.deepEqual([idle.act, idle.drop, idle.forget], ['none', 'detected', ['us.zoom.xos', 'com.example.old']]);
-  const info = { busy: true, recording: true, title: 'Weekly sync', startedAt: NOW - 5 * 60_000, app: 'us.zoom.xos' };
+  const info = { busy: true, recording: true, title: 'Weekly sync', startedAt: NOW - 5 * 60_000, micApp: 'us.zoom.xos' };
   const settings = { quiet_stop_minutes: 2 };
   const ended = step({ kind: 'ended' }, { status: 'recording', info, settings });
   assert.deepEqual([ended.act, ended.card.kind, ended.drop], ['card', 'ended', 'detected']);
   for (const app of ['com.google.Chrome.helper', 'Zoom.exe', 'msteams_8wekyb3d8bbwe']) {
-    assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, app } }).act, 'card', app);
+    assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, micApp: app } }).act, 'card', app);
   }
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when the call ends: at once');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { detect_calls: false } }).act, 'none');
-  // The call is back: the end card is dropped (main.js ends the countdown with it).
+  // The call is back: the end card is dropped.
   assert.equal(step(detected('us.zoom.xos'), { status: 'recording', info }).drop, 'ended');
   // Not a call app's recording: the signal names no app, so it may not be this recording's call; the card asks.
-  const other = step({ kind: 'ended' }, { status: 'recording', info: { ...info, app: null } });
+  const other = step({ kind: 'ended' }, { status: 'recording', info: { ...info, micApp: null } });
   assert.deepEqual([other.act, other.card.title], ['card', 'The call ended']);
 });
 
@@ -199,10 +199,10 @@ test('"Not now" on a card that names no app ends with that call, as for a call a
 
 test('Stop when the call ends stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
   const settings = { stop_on_call_end: true };
-  const info = (app) => ({ busy: true, recording: true, title: 'Notes', startedAt: NOW - 5 * 60_000, app });
+  const info = (micApp) => ({ busy: true, recording: true, title: 'Notes', startedAt: NOW - 5 * 60_000, app: 'Zoom.exe', micApp });
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('us.zoom.xos') }).act, 'stop');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('com.google.Chrome.helper') }).act, 'stop', "a call app's helper");
-  // A recording started by hand, then a voice note or dictation came and went: not this recording's call.
+  // The known recording label cannot stand in for the microphone app.
   for (const app of [null, 'com.example.voicenotes', 'com.electron.wispr-flow']) {
     const s = step({ kind: 'ended' }, { status: 'recording', settings, info: info(app) });
     assert.deepEqual([s.act, s.card.kind], ['card', 'ended'], String(app));
@@ -216,7 +216,7 @@ test('with cards paused, a call that comes back still clears the end card', () =
 });
 
 test('"Meeting over?" set to Never: a call app ending never counts down; the card asks instead', () => {
-  const info = { busy: true, recording: true, title: 'Standup', startedAt: NOW - 5 * 60_000, app: 'us.zoom.xos' };
+  const info = { busy: true, recording: true, title: 'Standup', startedAt: NOW - 5 * 60_000, micApp: 'us.zoom.xos' };
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings: {}, info }).act, 'card');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings: { quiet_stop_minutes: 2 }, info }).act, 'card');
   const never = step({ kind: 'ended' }, { status: 'recording', settings: { quiet_stop_minutes: 0 }, info });

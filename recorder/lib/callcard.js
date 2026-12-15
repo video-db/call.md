@@ -223,7 +223,7 @@ function quietsApp(card) {
 /**
  * What a meeting signal leads to, for main.js onMeeting to carry out: the decision only, nothing is done here.
  *   ctx: { settings, cards (those showing), dismissed: Map(app -> until), dnd, status (the recorder's), info (from
- *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app, askOnly }), events, now }
+ *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app, micApp, askOnly }), events, now }
  *   -> { act: 'none' | 'record' | 'card' | 'stop', card?, drop?: 'ended' | 'detected',
  *        forget?: [keys of dismissed] }
  */
@@ -256,11 +256,10 @@ function meetingStep(signal, ctx) {
     // "Not now" was for that call; for an app that is not a call app it holds its full time.
     // So does one for a card that named no app ('unknown': the camera alone), which is about that call only.
     for (const [app, until] of ctx.dismissed || []) if (app === 'unknown' || knownCallApp(app) || until <= now) step.forget.push(app);
-    // Stop when the call ends (Settings): the recording stops at once instead of the card asking. Only a recording
-    // of a call app's call: the signal names no app, so for any other recording (started by hand, then a voice note
-    // or dictation came and went) it may not be this recording's call that ended, and the card asks.
-    if (info.recording && info.askOnly !== true && settings.stop_on_call_end === true && knownCallApp(info.app)) return { ...step, act: 'stop' };
-    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, now }) };
+    // An earlier call can still name the recording. Never attribute a later release to it.
+    const app = knownCallApp(info.micApp) ? info.micApp : null;
+    if (info.recording && info.askOnly !== true && settings.stop_on_call_end === true && app) return { ...step, act: 'stop' };
+    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, app, now }) };
     return { ...step, act: 'none' };
   }
   return { act: 'none' };

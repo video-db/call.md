@@ -272,6 +272,7 @@ test('the shipped record skill and Mac check require both capture signals for op
   const record = skill('record').body;
   assert.match(record, /Only if the user selects a timer in Settings › Recording \(1, 2, 5 or 10 minutes\)/);
   assert.match(record, /requires both active `AUDIO_IDLE` and a trusted `meeting-ended` event for this recording\. Both must still hold when the timer expires/);
+  assert.match(record, /Both automatic stops require a recognized call app or browser to have held the microphone for that call/);
   assert.match(record, /Microphone-only recordings and camera-only detection never trigger an automatic meeting-end stop/);
   assert.match(read('docs/qa/mac-checklist.md'), /\| D1b \|.*AUDIO_IDLE.*meeting-ended.*both still hold at zero/);
 });

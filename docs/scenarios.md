@@ -222,7 +222,7 @@ Call.md uses capture signals to decide when a meeting may be over. The controls 
 | The card goes unanswered, or Not now in its ⋮ menu | Not asked again during that call; for an app that is not a call app, not for 3 hours. A card that names no app (the camera alone) goes quiet only with Not now, until that call ends | `callcard.test.js` |
 | Don't ask for <app> in the card's ⋮ menu | That app's calls are never asked about, its helpers' included (a helper is named and muted as its app); Settings, General, Don't ask for lists it and a click takes it off | `callcard.test.js`, `settings.test.js` |
 | A calendar meeting at its reminder time | A card with the meeting's title and time and Join and record (or Record without a link; Stop and record while another recording runs) | `callcard.test.js` |
-| The call ends while it records | Each call end requires a fresh microphone detection during this recording. After capture’s 15-second delay the card offers Stop. A returning call clears it. Only the explicit Stop when the call ends setting stops a recognized call immediately | `callcard.test.js`, `call-ending.test.js`, app check UI-K03 and UI-K04 |
+| The call ends while it records | Each call end requires a fresh microphone detection during this recording. If the app that held the microphone is unknown, the card only asks and no quiet timer starts, even when an earlier call named the recording. After capture’s 15-second delay the card offers Stop. A returning call clears it. Only the explicit Stop when the call ends setting stops a recognized call immediately | `recorder.test.js`, `callcard.test.js`, `call-ending.test.js`, app check UI-K03 and UI-K04 |
 | Linux | No call watch and no call card | `settings.test.js` |
 
 ## Settings

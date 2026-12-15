@@ -2156,7 +2156,7 @@ class Recorder {
       ends: {
         idleSince: null, // paused or both sides muted since
         endedAt: null, // receipt of the latest trusted meeting-ended, cleared when the call returns
-        micDetected: false,
+        micDetection: null, // latest live mic detection, even when capture could not name the app
         kept: { quiet: null, idle: null },
         asked: { scheduled: false, overtime: false },
       },
@@ -3063,7 +3063,7 @@ class Recorder {
 
   // A changed set of tracks invalidates the aggregate idle interval. Wait for capture to raise it again.
   resetEndSignals(m) {
-    m.ends.micDetected = false;
+    m.ends.micDetection = null;
     m.ends.endedAt = null;
     m.notices.AUDIO_IDLE = null;
     if (m.ask?.kind === 'quiet' || m.ask?.kind === 'scheduled') {
@@ -3594,7 +3594,7 @@ class Recorder {
     // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
     if (signal.kind === 'detected') this.dictating = dictationApp(signal.app);
     if (this.dictating) {
-      if (m) m.ends.micDetected = false;
+      if (m) m.ends.micDetection = null;
       if (signal.kind === 'ended') this.dictating = false;
       return;
     }
@@ -3611,24 +3611,27 @@ class Recorder {
       if (signal.kind === 'detected' && signal.app && (knownCallApp(signal.app) || !knownCallApp(rec.callApp))) rec.callApp = signal.app;
     }
     const recording = Boolean(rec && rec.live && !rec.stopping);
+    let micApp = null;
     const now = Date.now();
     if (recording) {
       const listening = !rec.paused && !rec.sleptAt && !rec.captureDown;
       if (signal.kind === 'detected') {
         rec.ends.endedAt = null;
-        rec.ends.micDetected = listening && signal.microphone === true;
+        rec.ends.micDetection = listening && signal.microphone === true ? signal : null;
       } else {
         // An end names no app. Only a live mic detection can authorize it, and only once.
-        const paired = rec.ends.micDetected;
-        rec.ends.micDetected = false;
+        const paired = rec.ends.micDetection;
+        rec.ends.micDetection = null;
         if (!paired || !listening || (this.d.platform === 'darwin' && !(this.d.macMajor >= 14))) return;
-        rec.ends.endedAt = now;
+        // The recording label can outlive its call. Only the app that held the mic can arm a stop.
+        micApp = paired.app || null;
+        rec.ends.endedAt = knownCallApp(micApp) ? now : null;
       }
     }
     const busy = Boolean(this.m || this.pending || this.startPromise || this.stopPromise);
     const shown = this.d.ui.meeting?.(signal, {
       busy, recording, title: rec?.title || null, startedAt: rec?.startedAt || null,
-      app: rec?.callApp || null, askOnly: Boolean(rec?.absent.them || rec?.absent.me),
+      app: rec?.callApp || null, micApp, askOnly: Boolean(rec?.absent.them || rec?.absent.me),
     });
     if (recording) {
       // An end card after the calendar end is already the first question.

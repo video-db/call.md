@@ -13,6 +13,7 @@ const { BILLING_URL } = require('../lib/credits');
 const P = require('../lib/paths');
 const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
+const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
 const { fakeSdk, FakeCaptureClient, authError, httpError, tick, until, useMeetingsDir } = require('./helpers');
 
@@ -2454,6 +2455,52 @@ test('Stop when the call ends cannot use a known app from before this recording 
   assert.deepEqual(actions, ['stop'], 'a fresh mic detection authorizes exactly one end');
   await ctx.rec.shutdown();
 });
+
+for (const immediate of [true, false]) {
+  test(`a voice note cannot end an earlier Zoom recording via the ${immediate ? 'immediate stop' : 'quiet timer'}`, async (t) => {
+    const ctx = setup({ ...STILL, platform: 'win32', arch: 'x64' });
+    t.after(() => ctx.rec.shutdown());
+    patchSettings(ctx.settingsFile, { stop_on_call_end: immediate, quiet_stop_minutes: 1 });
+    ctx.rec.onMeetingSignal(null, { kind: 'detected', app: 'Zoom.exe', microphone: true });
+    const m = await started(ctx);
+    let hold;
+    const handler = meetingHandler(ctx.rec.d.getSettings(), {
+      setTimeout(fn, ms) {
+        assert.equal(ms, 30_000);
+        hold = fn;
+        return fn;
+      },
+      clearTimeout() { hold = null; },
+    });
+    ctx.rec.d.ui.meeting = handler.onMeeting;
+    for (const app of ['Voice Notes.exe', null]) {
+      m.capture.client.emit('meeting-detected', { app, microphone: true });
+      assert.equal(m.callApp, 'Zoom.exe', 'the recording keeps its original label');
+      hold();
+      release(m);
+      assert.deepEqual(handler.stopped, []);
+      silence(m);
+      assert.equal(m.ask.kind, 'quiet');
+      assert.equal(lastPill(ctx).stopsAt, undefined);
+      await ctx.rec.checkEnd(m, m.ask.at + MIN);
+      assert.equal(ctx.rec.status, 'recording');
+      assert.equal(handler.cards.at(-1).title, 'The call ended');
+      silence(m, false);
+    }
+    m.capture.client.emit('meeting-detected', { app: 'Zoom.exe', microphone: true });
+    release(m);
+    if (immediate) {
+      assert.deepEqual(handler.stopped, ['call_ended']);
+    } else {
+      assert.deepEqual(handler.stopped, []);
+      assert.equal(handler.cards.at(-1).title, 'The Zoom call ended');
+      silence(m);
+      assert.equal(lastPill(ctx).stopsAt, m.ask.at + MIN);
+      await ctx.rec.checkEnd(m, lastPill(ctx).stopsAt);
+      assert.equal(ctx.rec.status, 'idle');
+    }
+  });
+}
 
 test('a mic detection expires across pause, wake or a later camera-only detection', async () => {
   const ctx = setup(STILL);

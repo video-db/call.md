@@ -19,7 +19,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
-- **Windows floating controls take the first click.** Record, Stop, ⋮ and the buttons on the bar's cards work on the first click, and you can drag the bar, even when the pointer is already resting on it. Clicks around the controls still reach the window behind.
+- **Windows floating controls take the first click.** Record, Stop, ⋮ and the buttons on the bar's cards work on the first click, even right after you hide and show the controls, and you can drag the bar. Clicks around the controls still reach the window behind.
 - **The floating bar responds to the first click on Linux with X11.** Record, Stop and ⋮ work on the first click, and clicks around the bar still reach the app behind it.
 - **Minimise the bar takes effect mid-call.** Turning on Minimise the bar while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
 - **Dictation no longer looks like a call.** Wispr Flow and other recognized voice input apps no longer trigger a recording offer or stop a call when dictation ends.

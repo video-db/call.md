@@ -173,13 +173,16 @@ function renderBar(now) {
   const muted = state.muted || {};
   const isLive = v === 'recording' || v === 'paused';
   const canAsk = isLive && (Number(state.askUntil) || 0) > now;
-  const cls = `bar glass state-${v}${canAsk ? ' can-ask' : ''}`;
+  const cls = `bar state-${v}${canAsk ? ' can-ask' : ''}`;
   if (bar.className !== cls) bar.className = cls;
   // The words on Record: the count, then "Starting…", while it counts in, and still as it folds once the start begins.
   const label = v === 'counting' || v === 'starting' || v === 'recording' ? 'Starting…' : 'Record';
   if (recLabel.textContent !== label) recLabel.textContent = label;
   const n = v === 'counting' && countdown > 0 ? String(countdown) : '';
-  if (recCount.textContent !== n) recCount.textContent = n;
+  if (recCount.textContent !== n) {
+    recCount.textContent = n;
+    if (n && !REDUCED.matches) recCount.animate([{ transform: 'scale(.6)' }, { transform: 'scale(1)' }], 350);
+  }
   const time = clock(state.elapsedMs + (state.running ? now - state.sentAt : 0));
   // Starting: "Starting…", "Still starting…" after 10 s, in place of the time.
   if (v === 'starting' && lastView !== 'starting') startingSince = now;
@@ -217,6 +220,7 @@ function renderBar(now) {
     clearTimeout(morphTimer);
     morphTimer = setTimeout(() => mainBtn.classList.remove('morphing'), 600);
   }
+  if (v !== 'recording') mainBtn.classList.remove('morphing');
   lastView = v;
   setTip(mainBtn, mainTitle(v));
   const k = state.keys || {};

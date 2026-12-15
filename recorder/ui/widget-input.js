@@ -230,7 +230,7 @@ panel.addEventListener('click', (e) => {
 // Drag the bar or the panel with pointer capture; a press that barely moves is a click.
 let press = null;
 function onDown(e) {
-  if (e.button !== 0 || (e.target.closest('button, input, .pick-list') && !e.target.closest('#quick-stop'))) return;
+  if (e.button !== 0 || (e.target.closest('button, input, .pick-list, .flagged') && !e.target.closest('#quick-stop'))) return;
   const grip = e.target.closest('#quick-stop') || e.currentTarget;
   grip.setPointerCapture(e.pointerId);
   // Where the pointer is in the window, so the window follows it exactly.
@@ -320,3 +320,22 @@ document.addEventListener('mouseleave', () => {
   overControls = false;
   send({ type: 'hit', over: false });
 });
+
+// Keep the ink clipped to the button without clipping badges or focus outlines.
+for (const button of bar.querySelectorAll('button')) {
+  const layer = document.createElement('span');
+  layer.className = 'layer';
+  layer.ariaHidden = 'true';
+  button.append(layer);
+  button.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || REDUCED.matches) return;
+    const { left, top, width, height } = button.getBoundingClientRect();
+    const radius = Math.hypot(width, height);
+    const ink = document.createElement('span');
+    ink.className = 'ripple';
+    ink.style.cssText = `width:${2 * radius}px;height:${2 * radius}px;left:${e.clientX - left - radius}px;top:${e.clientY - top - radius}px`;
+    layer.append(ink);
+    ink.animate([{ transform: 'scale(0)', opacity: .2 }, { transform: 'scale(1)', opacity: 0 }],
+      { duration: 650, easing: 'ease-out' }).onfinish = () => ink.remove();
+  });
+}

@@ -5,7 +5,7 @@
  * button on the bar.
  *
  * Before a call it names what the next recording records (a display, or a window's app) and a click opens the
- * chooser. During a call it is one compact 36 pt icon, the bar's own display or window icon, and ui/picker.js
+ * chooser. During a call it is one compact 30 pt icon, the bar's own display or window icon, and ui/picker.js
  * screenIcon says which state it shows. Pointing at it opens it to the right with only the name, its width easing
  * and the name fading in just after (widenSmoothly); the tooltip then says what a click does. A click pauses or
  * resumes a display, opens the list of windows for a window, and does nothing with audio only. Paused, it is

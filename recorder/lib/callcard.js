@@ -1,14 +1,12 @@
 'use strict';
 
-const { quietStopMsFor } = require('./schedule');
 const { inviteeNames } = require('./invitees');
 const { range } = require('../ui/coming-up-rules');
 
 /*
  * The call card at the top right: what
  * it says for a call the capture program noticed, a calendar meeting, and a
- * call that ended while recording (a call app's call counts down on the bar
- * instead). Pure: main.js shows the cards (cardwin.js).
+ * call that ended while recording. Pure: main.js shows the cards (cardwin.js).
  *
  * A card: { id, kind: 'detected' | 'calendar' | 'ended', line: 'dashed' |
  * 'solid', title, sub, action: { id, label, note?, logo: 'callmd' | app },
@@ -18,9 +16,6 @@ const { range } = require('../ui/coming-up-rules');
 const CARD_MS = 30_000; // how long a card stays (held while the pointer is on it)
 const MATCH_MS = 15 * 60_000; // a call this close to an event's start is that meeting
 const DISMISS_MS = 3 * 60 * 60_000; // "Not now" lasts until the call ends, or this long at most
-const ENDING_MS = 10_000; // a recorded call app's call ended: the bar counts down this long, then the recording stops
-const END_QUIET_MS = 20_000; // the countdown waits for their side to be quiet this long (a headset switch also lets go of the mic)
-const END_WAIT_MS = 2 * 60_000; // still talking this long after the app let go: ask with the card instead
 
 // The apps whose calls people make, by the id the capture program gives (macOS bundle ids; Windows package
 // family or file names). kind: what Granola-style titles call it.
@@ -228,8 +223,8 @@ function quietsApp(card) {
 /**
  * What a meeting signal leads to, for main.js onMeeting to carry out: the decision only, nothing is done here.
  *   ctx: { settings, cards (those showing), dismissed: Map(app -> until), dnd, status (the recorder's), info (from
- *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app }), events, now }
- *   -> { act: 'none' | 'record' | 'card' | 'stop' | 'countdown', card?, ms? (the countdown's length), drop?: 'ended' | 'detected',
+ *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app, micApp, askOnly }), events, now }
+ *   -> { act: 'none' | 'record' | 'card' | 'stop', card?, drop?: 'ended' | 'detected',
  *        forget?: [keys of dismissed] }
  */
 function meetingStep(signal, ctx) {
@@ -238,7 +233,7 @@ function meetingStep(signal, ctx) {
   const now = ctx.now;
   if (!signal) return { act: 'none' };
   if (signal.kind === 'detected') {
-    // Paused: no card, no recording; but the call being back still ends a countdown about its end (a headset switch).
+    // Paused: no card, no recording; but the call being back still clears its end card (a headset switch).
     if (ctx.dnd) return { act: 'none', drop: 'ended' };
     const card = detectedCard(signal, {
       recording: Boolean(info.busy),
@@ -261,28 +256,13 @@ function meetingStep(signal, ctx) {
     // "Not now" was for that call; for an app that is not a call app it holds its full time.
     // So does one for a card that named no app ('unknown': the camera alone), which is about that call only.
     for (const [app, until] of ctx.dismissed || []) if (app === 'unknown' || knownCallApp(app) || until <= now) step.forget.push(app);
-    // Stop when the call ends (Settings): the recording stops at once instead of the card asking. Only a recording
-    // of a call app's call: the signal names no app, so for any other recording (started by hand, then a voice note
-    // or dictation came and went) it may not be this recording's call that ended, and the card asks.
-    if (info.recording && settings.stop_on_call_end === true && knownCallApp(info.app)) return { ...step, act: 'stop' };
-    // A call app's call ended: no card; the bar counts down "Stopping in 9…" with Keep recording beside it (main.js).
-    // "Meeting over?" set to Never (quiet_stop_minutes 0): never stopped by itself; the card asks instead.
-    if (info.recording && settings.detect_calls !== false && knownCallApp(info.app) && quietStopMsFor(settings.quiet_stop_minutes) > 0) return { ...step, act: 'countdown', ms: ENDING_MS };
-    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, now }) };
+    // An earlier call can still name the recording. Never attribute a later release to it.
+    const app = knownCallApp(info.micApp) ? info.micApp : null;
+    if (info.recording && info.askOnly !== true && settings.stop_on_call_end === true && app) return { ...step, act: 'stop' };
+    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, app, now }) };
     return { ...step, act: 'none' };
   }
   return { act: 'none' };
 }
 
-/**
- * After a call app let go of the microphone (meetingStep's countdown), what to do now: 'countdown' once their side has
- * been quiet END_QUIET_MS (at once if they were never heard), 'ask' if they kept talking for END_WAIT_MS, else 'wait'.
- */
-function endReadiness({ now, since, lastThemAt }) {
-  const lastThem = Number(lastThemAt) || 0;
-  if (now - Math.max(lastThem, since - END_QUIET_MS) >= END_QUIET_MS) return 'countdown';
-  if (now - since >= END_WAIT_MS) return 'ask';
-  return 'wait';
-}
-
-module.exports = { dictationApp, endReadiness, END_QUIET_MS, END_WAIT_MS, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, ENDING_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };
+module.exports = { dictationApp, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };

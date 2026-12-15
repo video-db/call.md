@@ -3345,48 +3345,22 @@ try {
     const rec = await until(async () => ((await st3()).status === 'recording' ? await st3() : null), 10000);
     const gone = await until(async () => ((await cardText()).length === 0 ? true : null), 3000);
     check('UI-K02', 'Record on the card records, named for the call, and the card goes', Boolean(rec) && Boolean(gone) && /Zoom call/.test(JSON.stringify(rec)), JSON.stringify(rec && { status: rec.status, title: rec.title || (rec.meeting && rec.meeting.title) }));
-    await wait(500);
-    // The call ends: no card; the bar's time slot counts down with Keep recording beside it.
-    const barEnding = () => w3.evaluate(() => {
-      const keep = document.getElementById('keep');
-      return { status: document.querySelector('#status .tv').textContent, keep: keep.hidden ? '' : keep.textContent.trim() };
-    }).catch(() => ({ status: '', keep: '' }));
-    meeting('meeting-ended', { lastActiveAt: new Date().toISOString() });
-    const ending = await until(async () => {
-      const b = await barEnding();
-      return /^Stopping in \d+…$/.test(b.status) ? b : null;
-    }, 6000);
-    const noCard = (await cardText()).length === 0;
-    check('UI-K03', 'when the call ends during the recording, the bar counts down "Stopping in 9…" with Keep recording, and no card shows', Boolean(ending) && ending.keep === 'Keep recording' && noCard, JSON.stringify({ ending, noCard }));
-    await w3.click('#keep', { force: true });
-    const kept = await until(async () => ((await barEnding()).keep === '' ? await st3() : null), 4000);
-    await wait(11_000);
-    check('UI-K03b', 'Keep recording ends the countdown and the recording carries on', Boolean(kept) && (await st3()).status === 'recording' && !/^Stopping/.test((await barEnding()).status));
-    // At the bar's zero Keep recording goes, right then: the bar is handed a countdown 300 ms from zero, as the app
-    // sends it (state.endingLeftMs), and looked at 400 ms later, unless the app sent its own state in between.
-    const atZero = await w3.evaluate(async () => {
-      const keep = document.getElementById('keep');
-      for (let i = 0; i < 5; i += 1) {
-        state = { ...state, endingLeftMs: 300, sentAt: Date.now() };
-        render();
-        const before = !keep.hidden;
-        await new Promise((done) => setTimeout(done, 400));
-        if (state.endingLeftMs === 300) return { before, atZero: !keep.hidden };
-      }
-      return null;
-    });
-    await w3.evaluate(() => {
-      state = { ...state, endingLeftMs: null, sentAt: Date.now() };
-      render();
-    });
-    check('UI-K03c', 'Keep recording shows while the bar counts down and is gone at zero, as the recording stops', Boolean(atZero) && atZero.before && !atZero.atZero, JSON.stringify(atZero));
-    // The call comes back and ends again: the countdown runs to zero and stops the recording.
+    // The idle watcher cannot supply the recording's microphone detection.
     meeting('meeting-detected', { camera: false, microphone: true, app: 'us.zoom.xos' });
-    await wait(700);
-    meeting('meeting-ended', { lastActiveAt: new Date().toISOString() });
-    const counting = await until(async () => (/^Stopping in/.test((await barEnding()).status) ? true : null), 6000);
+    await wait(500);
+    meeting('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
+    const ended = await until(async () => (await cardText()).some((t) => t.startsWith('The Zoom call ended|') && t.endsWith('|Stop')), 6000);
+    check('UI-K03', 'the call-ended card offers Stop', Boolean(ended));
+    await wait(11_000);
+    check('UI-K03b', 'a release alone leaves the recording running', (await st3()).status === 'recording');
+    meeting('meeting-detected', { camera: false, microphone: true, app: 'us.zoom.xos' });
+    const cleared = await until(async () => (await cardText()).length === 0, 4000);
+    check('UI-K03c', 'a returning call clears the end card', Boolean(cleared));
+    meeting('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
+    await until(async () => (await cardText()).some((t) => t.endsWith('|Stop')), 6000);
+    await cardPage.click('.card:not(.out) .act', { force: true });
     const stopped = await until(async () => ((await st3()).status === 'idle' ? true : null), 16000);
-    check('UI-K04', 'a call that ends again counts down again, and at zero the recording stops', Boolean(counting) && Boolean(stopped));
+    check('UI-K04', 'Stop on the card ends the recording', Boolean(stopped));
     // After the stop, the Saved card: a Banner with the green tile, the call, its length and who was heard, and Open.
     const savedCard = await until(async () => {
       const c = await w3.evaluate(() => ({ banner: document.getElementById('msg').classList.contains('banner'), tile: document.getElementById('msg-tile').className, tag: document.getElementById('msg-tag').textContent, text: document.getElementById('msg-text').textContent, actions: document.getElementById('msg-actions').textContent }));

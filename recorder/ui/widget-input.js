@@ -59,11 +59,6 @@ stopBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   send({ type: 'stop' });
 });
-keepBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  keepBtn.hidden = true; // at once: the state that ends the countdown follows
-  send({ type: 'keep-recording' });
-});
 statusEl.addEventListener('click', (e) => {
   if (!statusEl.classList.contains('flagged')) return;
   e.stopPropagation();

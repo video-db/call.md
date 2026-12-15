@@ -33,8 +33,6 @@ const askMark = askBtn.querySelector('.ask-mark');
 const askBot = askBtn.querySelector('.bot');
 let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the bot)
 const statusEl = $('status');
-const keepBtn = $('keep'); // Keep recording, beside the countdown after the call ended
-let keepTimer = null; // the countdown's zero, when Keep recording goes
 // The time chip holds the time and, while recording, what is off (bar B): icons drawn as elements, since the
 // page's content policy loads no images.
 const timeEl = Object.assign(document.createElement('span'), { className: 'tv' });
@@ -194,17 +192,9 @@ function renderBar(now) {
   if (!waiting && timeEl.parentNode !== statusEl) {
     statusEl.replaceChildren(flagsEl, timeEl);
   }
-  // The call ended: the slot counts down to the stop, with Keep recording beside it (main.js startCallEnding).
-  const endingMs = isLive && Number.isFinite(state.endingLeftMs) ? Math.max(0, state.endingLeftMs - (now - state.sentAt)) : null;
-  const ending = endingMs !== null;
-  statusEl.classList.toggle('ending', ending);
-  // Keep recording goes at zero, right then rather than at the next redraw: the stop follows (main.js END_GRACE_MS).
-  keepBtn.hidden = !ending || endingMs <= 0;
-  clearTimeout(keepTimer);
-  if (ending && endingMs > 0) keepTimer = setTimeout(render, endingMs + 1);
   // The time counts from the recording's first moment: the transcript's own "Listening…" and the pulsing sides say
   // whether anyone is heard yet, so the bar never holds the clock back.
-  const text = ending ? `Stopping in ${Math.max(1, Math.ceil(endingMs / 1000))}…` : v === 'recording' || v === 'paused' ? time : v === 'starting' ? (now - startingSince > 10_000 ? 'Still starting…' : 'Starting…') : STATUS_TEXT[v] || '';
+  const text = v === 'recording' || v === 'paused' ? time : v === 'starting' ? (now - startingSince > 10_000 ? 'Still starting…' : 'Starting…') : STATUS_TEXT[v] || '';
   if (!waiting && timeEl.textContent !== text) timeEl.textContent = text;
   statusEl.hidden = !text && !waiting;
   if (v === 'starting') setTip(statusEl, 'Starting the recording. It records once this says the time.');

@@ -45,6 +45,8 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     typing = on;
     try {
       win.setFocusable(on);
+      // On Windows, Electron's setFocusable also turns the taskbar button back on: keep it off while typing.
+      if (platform === 'win32') win.setSkipTaskbar(true);
       if (on) win.focus();
       else if (win.isFocused()) win.blur();
     } catch (error) {

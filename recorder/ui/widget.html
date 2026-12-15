@@ -200,10 +200,6 @@
   @keyframes bot-tip { 50% { opacity: 0.35; } }
   @media (prefers-reduced-motion: reduce) { .ask .bot, .ask .bot .eye, .ask .bot .tip { animation: none; } }
   .bar.can-ask .ask { display: flex; }
-  /* Call ended: the time slot counts down "Stopping in 9…" with Keep recording beside it, a tonal action in the bar's height. */
-  .state-recording .status.ending::before { background: var(--amber); }
-  .keep { display: flex; align-items: center; height: 36px; padding: 0 13px; border: 0; border-radius: 10px; background: var(--tonal-bg); color: var(--tonal-fg); box-shadow: inset 0 0 0 1px var(--tonal-edge); font-size: 12.5px; font-weight: 720; white-space: nowrap; cursor: pointer; transition: background 0.2s ease; }
-  .keep[hidden] { display: none; }
   /* Hide: faint until the bar is hovered. */
   /* The ⋯ options button and its list. */
   #bar .more-btn { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: rgb(var(--fg) / 0.7); display: grid; place-items: center; cursor: pointer; }
@@ -606,7 +602,7 @@
   #bar button, #panel button { cursor: pointer; }
   /* A lighter fill under the pointer for every button: brightness alone does nothing on a clear background. */
   #bar .ch.is-hover, #bar .ctl.is-hover:not(.main):not(.stop), #bar .ask.is-hover { background: rgb(var(--fg) / 0.24); }
-  #bar .main.is-hover, #bar .stop.is-hover, #bar .keep.is-hover, #panel button.primary.is-hover, #panel .btn.primary.is-hover { filter: brightness(1.12); }
+  #bar .main.is-hover, #bar .stop.is-hover, #panel button.primary.is-hover, #panel .btn.primary.is-hover { filter: brightness(1.12); }
   #panel .pick-tabs button.is-hover:not([aria-selected="true"]):not(:disabled) { background: rgb(var(--fg) / 0.09); color: var(--ink); }
   #panel .pick-tile.is-hover:not([aria-selected="true"]) { background: rgb(var(--fg) / 0.12); border-color: rgb(var(--fg) / 0.22); }
   #panel .pick-row.is-hover:not(.current) { background: rgb(var(--fg) / 0.13); }
@@ -914,7 +910,6 @@
     </button>
 
     <div id="status" class="status">Record</div>
-    <button id="keep" class="keep" type="button" data-tip="Keep recording after the call ended" aria-label="Keep recording after the call ended" hidden>Keep recording</button>
     <span id="left" class="left" hidden></span>
 
     <!-- People on the call: the speaker list, out of the ⋮ list. During a call with speaker names. -->

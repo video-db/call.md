@@ -44,7 +44,7 @@ The standalone app updates itself from 2.0.5 onwards. If you have an earlier ver
 - **Minimise the controls.** The bar stays full by default. Double-click a gap to minimise it, or turn on **Minimise the bar while recording** in Settings › General. Hover over the pill to see the controls or click the time to stop.
 - **Live transcript.** The latest lines appear above the controls. When you minimise the bar, the transcript moves to its own window. It returns with the full bar unless you popped it out yourself or moved it to the other edge.
 - **Live coaching.** Short tips when you talk too much, run a long monologue or ask few questions, plus an AI coach you can steer in plain words.
-- **Review your calls.** At Stop, Call.md publishes a public VideoDB page and opens it in your browser by default. Anyone with the link can see the title, date, length and current step, then play the recording and read the transcript and notes as they become ready. Copy the link or take the page down in Recent Calls. Choosing **Settings › General › Open calls in › Call.md app** or turning off automatic opening still publishes the page.
+- **Review your calls.** At Stop, Call.md creates a private VideoDB page and opens it in your browser by default. Use **Share** in VideoDB to add viewers by email or enable access for anyone with the link. Viewers can see the title, date, length and current step, then play the recording and read the transcript and notes as they become ready. Copy the link or take the page down in Recent Calls. Choosing **Settings › General › Open calls in › Call.md app** or turning off automatic opening still publishes the page.
 - **Your meetings in Claude and ChatGPT.** Connect VideoDB to ask about calls saved in your account.
 
 <p><img src="docs/images/chooser.png" alt="Choose what to record: audio only, a display, or one window, with call windows first" width="38%"></p>
@@ -77,7 +77,7 @@ Call.md has no plugin or connector of its own for this. It uses VideoDB's, and y
 
 In **2.0.10**, open **Settings › Assistants**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks which VideoDB account the assistant sees.
 
-While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The public page has no Ask. With Claude set up as your default, the menu offers **Ask Claude About the Last Call** for an hour.
+While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The browser page has no Ask. With Claude set up as your default, the menu offers **Ask Claude About the Last Call** for an hour.
 
 For answers inside Call.md, turn on **Settings › Assistants › Chat with the meeting** (preview). Choose Claude Code or Codex. In a saved call, choose **Or answer here with Claude Code** or **Or answer here with Codex**. Call.md asks once per assistant before sharing call text with Anthropic or OpenAI under your account.
 
@@ -85,7 +85,7 @@ In **Settings › Assistants › Meeting integration**, turn on **Upcoming meeti
 
 ## Privacy
 
-Recordings and transcripts go to your VideoDB account. At Stop, Call.md also publishes a page anyone with the link can open. See [Privacy and data](docs/guide.md#privacy-and-data) for what each service receives and how to take down a page.
+Recordings and transcripts go to your VideoDB account. At Stop, Call.md also creates a private page that you can share from the console. See [Privacy and data](docs/guide.md#privacy-and-data) for what each service receives and how to take down a page.
 
 **Usage data.** Call.md shares usage events with Amplitude from first launch by default. Turn sharing off in **Settings › About › Share usage data**. See [Usage data](docs/guide.md#usage-data) for what is sent and how to disable sharing before launch.
 

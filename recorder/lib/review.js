@@ -18,8 +18,8 @@
  * hidden, or the screen off) and where the recording moved to another
  * window. Only app names are known here.
  *
- * A shared page (renderSharedHtml) is the same page published for anyone
- * with the link: it plays the stream itself, since the published page may
+ * A shared page (renderSharedHtml) is the same page on VideoDB. The owner
+ * controls access in the console: it plays the stream itself, since the published page may
  * not embed the player, and leaves out what only works on this computer
  * (the Ask links and local files).
  *

@@ -227,11 +227,19 @@ function sharedPlayer() {
 
 // The last refresh can land on a completed page, which has no more reload timer.
 function restoreReadingPosition() {
-  const place = history.state?.callReadingPosition;
-  if (!place) return;
-  const state = { ...history.state };
-  delete state.callReadingPosition;
-  history.replaceState(state, '');
+  let place;
+  if (window.parent !== window) {
+    if (!window.name.startsWith('call-position:')) return;
+    try { place = JSON.parse(window.name.slice('call-position:'.length)); } catch { return; }
+    window.name = '';
+  } else {
+    place = history.state?.callReadingPosition;
+    if (!place) return;
+    const state = { ...history.state };
+    delete state.callReadingPosition;
+    history.replaceState(state, '');
+  }
+  if (!place || !Number.isFinite(place.y)) return;
   const details = document.querySelector('#transcript details');
   if (details && place.open) details.open = true;
   const restore = () => {
@@ -242,7 +250,7 @@ function restoreReadingPosition() {
   restore();
   window.addEventListener('pageshow', () => {
     restore();
-    requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
+    if (window.parent === window) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
   }, { once: true });
 }
 

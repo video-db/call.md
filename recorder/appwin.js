@@ -104,7 +104,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // desktop around it; 90% left only ~34 px above and below and still read as full screen.
     const compositor = windows.placedByCompositor(process.platform, process.env);
     const area = compositor ? screen.getPrimaryDisplay().workArea : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    const minWidth = 680, minHeight = 440;
+    // The native minimum wins over the size we ask for, so on a screen smaller than 680 x 440 it is capped too.
+    const minWidth = Math.min(680, area.width), minHeight = Math.min(440, area.height);
     win = new BrowserWindow({ ...windows.openBounds(area, 1344, 880, { position: !compositor, fill: 0.85, minWidth, minHeight }), minWidth, minHeight,
       title: 'Call.md', backgroundColor: windowColour(), show: false, acceptFirstMouse: true, webPreferences: windows.webPreferences(),
       // Mac: no separate title bar; the window's controls sit in the sidebar's top row, which drags the window (app.css).

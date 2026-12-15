@@ -72,8 +72,12 @@ function widgetRects(parts, { width, height }) {
   return rects;
 }
 
-/** Linux under Wayland: a window can't place itself, so the compositor chooses where it opens. */
-const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && /wayland/i.test(String(env.XDG_SESSION_TYPE || ''));
+/**
+ * Linux under Wayland: a window can't place itself, so the compositor chooses where it opens. Some sessions don't set
+ * XDG_SESSION_TYPE; then a Wayland display means Wayland.
+ */
+const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux'
+  && (env.XDG_SESSION_TYPE ? /wayland/i.test(String(env.XDG_SESSION_TYPE)) : Boolean(env.WAYLAND_DISPLAY));
 
 /**
  * Where a new window opens: its size capped to the work area of the display it's meant for, and centred on that same

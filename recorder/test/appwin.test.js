@@ -345,6 +345,29 @@ test('under Wayland the compositor places the window: sized for the primary disp
   assert.deepEqual([o.width, o.height], [1088, 612]);
 });
 
+test('with only WAYLAND_DISPLAY set, the window is sized for the primary display, with no position', () => {
+  const screenApi = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => { throw new Error('not used on Wayland'); }, getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 720 } }) };
+  const h = harness({ screenApi, platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-0' } }); h.controller.open();
+  const o = h.created[0].options;
+  assert.equal('x' in o, false); assert.equal('y' in o, false);
+  assert.deepEqual([o.width, o.height], [1088, 612]);
+});
+
+test('a screen smaller than the window minimum gets a window and a minimum that fit it, on each axis', () => {
+  const open = (width, height) => {
+    const area = { x: 0, y: 0, width, height };
+    const screenApi = { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: area }), getPrimaryDisplay: () => ({ workArea: area }) };
+    const h = harness({ screenApi, platform: 'win32' }); h.controller.open();
+    const o = h.created[0].options;
+    return [o.width, o.height, o.minWidth, o.minHeight];
+  };
+  assert.deepEqual(open(1280, 672), [1088, 571, 680, 440], 'room for the minimum: the usual 680 x 440');
+  assert.deepEqual(open(760, 480), [680, 440, 680, 440], 'the minimum, not 85%');
+  assert.deepEqual(open(600, 400), [600, 400, 600, 400], 'both axes small');
+  assert.deepEqual(open(1024, 400), [870, 400, 680, 400], 'only the height small');
+  assert.deepEqual(open(600, 720), [600, 612, 600, 440], 'only the width small');
+});
+
 test('openBounds and placedByCompositor', () => {
   assert.deepEqual(windows.openBounds({ x: 10, y: 20, width: 2000, height: 1000 }, 1344, 880), { x: 338, y: 80, width: 1344, height: 880 });
   assert.deepEqual(windows.openBounds({ x: 0, y: 0, width: 800, height: 600 }, 1344, 880, { position: false }), { width: 800, height: 600 });
@@ -360,4 +383,7 @@ test('openBounds and placedByCompositor', () => {
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'wayland' }), true);
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11' }), false);
   assert.equal(windows.placedByCompositor('darwin', { XDG_SESSION_TYPE: 'wayland' }), false);
+  assert.equal(windows.placedByCompositor('linux', { WAYLAND_DISPLAY: 'wayland-0' }), true, 'no session type, but a Wayland display');
+  assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false, 'the session type wins');
+  assert.equal(windows.placedByCompositor('linux', {}), false);
 });

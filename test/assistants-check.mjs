@@ -1109,3 +1109,23 @@ test('the reader keeps the focused transcript line in place when the summary arr
   assert.equal(await p.locator('#coach .ctip:visible').count(), 1);
   assert.equal(await p.locator('#call-body').evaluate(el => getComputedStyle(el).overflowY), 'visible');
 });
+
+test('the reader explains a missing summary and only requests another on an explicit click', async t => {
+  const p = await page(t, 'app', { account });
+  for (const [status, detail, reason] of [
+    ['failed', { message: 'The connection closed.' }, 'The connection closed.'],
+    ['failed', { reason: 'interrupted' }, 'Call.md closed before the summary finished.'],
+    ['pending', {}, 'The summary is taking longer than expected.'],
+  ]) {
+    await p.evaluate(({ status, detail }) => {
+      qa.sent = [];
+      qa.reply = m => m.type === 'call' && { title: 'Call', summaryData: { status, ...detail }, summaryTimedOut: status === 'pending' };
+      qa.emit({ type: 'open', id: 'example' });
+    }, { status, detail });
+    await p.getByText(reason, { exact: true }).waitFor();
+    const retries = () => p.evaluate(() => qa.sent.filter(m => m.type === 'retry-summary'));
+    assert.deepEqual(await retries(), []);
+    await p.getByRole('button', { name: 'Try again' }).click();
+    assert.deepEqual(await retries(), [{ type: 'retry-summary', id: 'example' }]);
+  }
+});

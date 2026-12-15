@@ -173,7 +173,9 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 #call-summary:not(:has(#summary-keyPoints)) { margin-bottom: 30px; }
 #call-summary > :not(details) { max-width: 62ch; }
 #call-summary .outcome { font-size: 19px; line-height: 1.54; max-width: 56ch; text-wrap: pretty; }
-#call-summary:lang(hi), #call-summary:lang(hi) .outcome { line-height: 1.8; }
+#call-summary :is(p, li).devanagari { line-height: 1.8; }
+.summary-issue { display: flex; align-items: center; gap: 12px; }
+.summary-issue .button { flex: none; background: transparent; font-size: 14px; font-weight: 400; }
 #call-summary p { margin-bottom: 10px; }
 #call-summary ul { padding-left: 21px; }
 #call-summary ul.items { list-style: none; padding: 0; }

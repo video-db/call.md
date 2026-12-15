@@ -13,7 +13,7 @@
     if (s && s.status === 'ready' && !supported) return { kind: 'failed', message: 'The saved summary couldn’t be read. Your transcript is still here.' };
     if (model.summaryTimedOut) return { kind: 'failed', message: 'The summary is taking longer than expected.' };
     if (s && s.status === 'pending') return { kind: 'pending', message: 'Writing summary…' };
-    if (s && s.status === 'failed') return { kind: 'failed', message: text(s.message).slice(0, 400) || 'The summary couldn’t be written. Your transcript is still here.' };
+    if (s && s.status === 'failed') return { kind: 'failed', message: text(s.message).trim().slice(0, 400) || (s.reason === 'interrupted' ? 'Call.md closed before the summary finished.' : 'The summary couldn’t be written.') };
     if (s && s.status === 'skipped') return { kind: 'none', message: s.reason === 'disabled' ? 'Automatic summaries were off for this call.' : 'There wasn’t enough transcript to write a summary.' };
     return { kind: 'none', message: 'No written summary for this call. You can read the transcript or ask Claude or ChatGPT.' };
   }
@@ -160,13 +160,26 @@
       if (S.model.recording?.status === 'ready') ready.push('Recording ready');
       if (ready.length) status.append(ctx.infoMark(ready.join(' · ')));
       pane.append(status);
+    } else if (s.kind === 'failed') {
+      const note = el('div', 'quiet summary-issue'); note.append(el('span', '', s.message));
+      if (['pending', 'failed'].includes(S.model.summaryData?.status)) {
+        const again = ctx.button('Try again', 'small button', async () => {
+          again.disabled = true;
+          await ctx.action({ type: 'retry-summary', id: S.selected });
+          again.disabled = false;
+        });
+        note.append(again);
+      }
+      pane.append(note);
     } else {
       const note = el('div', 'quiet', 'No summary ');
-      note.append(ctx.infoMark(s.kind === 'failed' ? 'Summary unavailable' : s.message));
+      note.append(ctx.infoMark(s.message));
       pane.append(note);
     }
-    if (/[\u0900-\u097f]/.test(pane.textContent)) pane.lang = 'hi';
-    else pane.removeAttribute('lang');
+    // Script affects leading, but doesn't identify the language of the summary.
+    for (const line of pane.querySelectorAll('p, li')) {
+      if (/\p{Script=Devanagari}/u.test(line.textContent)) line.classList.add('devanagari');
+    }
   }
 
   const api = { summaryState, readingMinutes, jumpCounts, ownerOf, stepItems, processing, render };

@@ -30,7 +30,13 @@ async function fixture(t, colorScheme = 'light', deviceScaleFactor = 1, platform
     const handlers = [];
     window.sent = [];
     window.emit = msg => handlers.forEach(fn => fn(msg));
-    window.callmd = { on: (_, fn) => handlers.push(fn), send: (_, msg) => sent.push(msg) };
+    window.callmd = {
+      on: (_, fn) => handlers.push(fn), send: (_, msg) => sent.push(msg),
+      invoke: async (_, msg) => {
+        if (msg.type === 'recent-calls') return [];
+        throw new Error('Unexpected request ' + msg.type);
+      },
+    };
   }, platform);
   await page.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
   await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -657,8 +663,7 @@ test('revealing under a stationary pointer restores the open screen name', async
 
 for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from the same edge for hours, limits and storage during ' + mode, async t => {
   const page = await fixture(t);
-  const docks = mode === 'full' ? ['center', 'left'] : ['center', 'left', 'right'];
-  for (const h of docks) {
+  for (const h of ['center', 'left', 'right']) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.mouse.move(0, 0);
     await show(page, 'idle', { minimised: false });
@@ -683,7 +688,7 @@ for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from th
         const b = visibleBarRect(), r = stopBtn.getBoundingClientRect();
         const part = sent.filter(m => m.type === 'shape').at(-1)?.parts[0];
         return {
-          shape: part?.width === b.width && part.x === b.x, x: r.left, icon: stopBtn.querySelector('.ico-sq').getBoundingClientRect().width,
+          shape: part?.width === b.width && part.x === b.x, x: r.left, right: r.right, icon: stopBtn.querySelector('.ico-sq').getBoundingClientRect().width,
           time: timeEl.textContent, badge: leftEl.hidden ? '' : leftEl.textContent, name: stopBtn.ariaLabel,
           pad: expandBtn.getBoundingClientRect().x, left: b.left, rightGap: b.right - r.right,
         };
@@ -695,9 +700,11 @@ for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from th
       if (badge) assert.ok(sample.name.endsWith(badge[0] + (badge === '1 min' ? ' minute left' : ' minutes left')), note);
       assert.equal(sample.icon, 17, note);
       assert.ok(sample.shape, note);
-      assert.equal(sample.x, original.x, note);
-      if (pad) assert.equal(sample.pad, pad.x, note);
-      assert.equal(sample.left, surface.x, note);
+      if (h === 'right') assert.equal(sample.right, original.x + original.width, note);
+      else assert.equal(sample.x, original.x, note);
+      assert.ok(sample.x <= original.x && sample.right >= original.x + original.width, note);
+      if (pad) assert.equal(sample.pad - sample.x, pad.x - original.x, note);
+      if (h !== 'right') assert.equal(sample.left, surface.x, note);
       assert.ok(Math.abs(sample.rightGap - (surface.x + surface.width - original.x - original.width)) < 1, note);
       if (mode === 'small') assert.ok(Math.abs(sample.rightGap - 4) < 1, note);
       const count = await page.evaluate(() => sent.filter(m => m.type === 'stop').length);
@@ -747,4 +754,123 @@ test('restoring audio elsewhere retires the frozen speaker and cancels queued ac
     assert.deepEqual(commands, action === 'live' ? [{ type: 'mute', side: 'them', muted: false }] : [], action);
     if (action !== 'live') assert.ok(await page.evaluate(() => !state.muted.them && speakerBtn.hidden));
   }
+});
+
+test('a hover reveal keeps the original Stop under the pointer through the final frame', async t => {
+  const page = await fixture(t, 'light', 1.5);
+  for (const [h, width] of [['right', 752], ['left', 752], ['center', 752], ['right', 440], ['left', 440], ['center', 440]]) {
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ width, height: 150 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await show(page, 'idle', { minimised: false });
+    await page.evaluate(h => applyLayout({ h, barSide: 24 }), h);
+    await show(page, 'recording', { elapsedMs: 3599000, limitMs: 5400000 });
+    await page.evaluate(() => chooseCompact(true));
+    const original = await page.locator('#stop').boundingBox();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const elapsedMs of [3600000, 5100000]) await page.evaluate(elapsedMs => emit({ type: 'state', state: { elapsedMs } }), elapsedMs);
+    const point = await center(page, '#left');
+    if (h === 'right' && width === 752) await shot(page, 'right-dock-small');
+    await page.evaluate(() => {
+      window.samples = [];
+      const observe = () => {
+        const r = stopBtn.getBoundingClientRect();
+        const b = visibleBarRect();
+        const buttons = [...bar.querySelectorAll('button:not([hidden])')].map(button => button.getBoundingClientRect()).filter(x => x.width);
+        samples.push({ x: r.x, right: r.right, surface: b.width, visible: b.left >= -.01 && b.right <= innerWidth + .01, leftmost: Math.min(...buttons.map(x => x.left)), rightmost: Math.max(...buttons.map(x => x.right)) });
+        if (sizeMode === 'peek' && !changing) return;
+        requestAnimationFrame(observe);
+      };
+      observe();
+    });
+    await page.mouse.move(...point);
+    await page.waitForFunction(() => !changing && sizeMode === 'peek');
+    const frames = await page.evaluate(() => samples);
+    const last = frames.at(-1);
+    assert.ok(frames.some(f => f.surface > frames[0].surface && f.surface < last.surface));
+    for (const f of frames) {
+      const note = JSON.stringify({ h, width, f, original });
+      assert.ok(f.x <= original.x + .01 && f.right >= original.x + original.width - .01, note);
+      assert.ok(f.x <= point[0] && f.right >= point[0], note);
+      assert.ok(f.visible, note);
+      if (width === 752) assert.ok(f.leftmost >= 0 && f.rightmost <= width, note);
+    }
+    assert.ok(last.leftmost >= 0 && last.rightmost <= width, JSON.stringify(last));
+    assert.ok(Math.abs(last.x - frames.at(-2).x) < .5);
+    if (width === 440) assert.ok(Math.abs(frames[0].x - last.x) > 1, 'the work area should force a slide');
+    if (h === 'right' && width === 752) await shot(page, 'right-dock-peek');
+    await page.mouse.click(...point);
+    assert.deepEqual(await page.evaluate(() => sent.splice(0).filter(m => ['stop', 'option-action'].includes(m.type)).map(m => m.type)), ['stop']);
+  }
+});
+
+test('narrow displays use spare margins, then compact the screen, Ask and People in order', async t => {
+  const page = await fixture(t, 'light', 1.5);
+  await page.setViewportSize({ width: 752, height: 590 });
+  await page.evaluate(() => applyLayout({ h: 'right', barSide: 24 }));
+  await show(page, 'recording', { names: true, people: [{ key: 'a', label: 'Speaker 1', sec: 10 }] });
+  const full = await page.locator('#bar').boundingBox();
+  const ask = await page.locator('#ask').boundingBox();
+  const screen = await page.locator('#ch-screen').boundingBox();
+  const name = await page.locator('#screen-name').evaluate(el => el.offsetWidth + 8);
+  const tips = await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]);
+  for (const [step, width] of [full.width + name + 6, full.width + 4, full.width - 5, full.width - (ask.width - 30) - 5].entries()) {
+    await page.setViewportSize({ width: Math.ceil(width), height: 590 });
+    await page.waitForFunction(step => [bar.hasAttribute('data-icon-screen'), bar.hasAttribute('data-icon-ask'), bar.hasAttribute('data-menu-people')].filter(Boolean).length === step, step);
+    await page.mouse.move(...await center(page, '#ch-screen'));
+    await page.waitForFunction(open => chScreen.classList.contains('shows-name') === open, step === 0);
+    const b = await page.locator('#bar').boundingBox();
+    assert.ok(b.x >= -.01 && b.x + b.width <= Math.ceil(width) + .01, JSON.stringify({ b, width }));
+    assert.equal(Math.abs((await page.locator('#ch-screen').boundingBox()).width - screen.width) < .01, step > 0);
+    assert.equal((await page.locator('#ask').boundingBox()).width === 30, step >= 2);
+    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 19);
+    assert.equal(await page.locator('#people-btn').isVisible(), step < 3);
+    assert.deepEqual(await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]), tips);
+    await page.mouse.move(0, 0);
+    await shot(page, 'narrow-' + step);
+  }
+  await page.locator('#more-btn').click();
+  const row = page.getByRole('menuitem', { name: /People on this call/ });
+  assert.equal(await row.locator('.k').innerText(), '1');
+  await shot(page, 'narrow-people-menu');
+  await row.click();
+  await page.locator('.ppl-panel').waitFor();
+  await page.evaluate(() => { closeMore(); chooseCompact(true); });
+  await page.locator('#expand').press('Enter');
+  await page.setViewportSize({ width: 752, height: 590 });
+  assert.equal(await page.locator('#people-btn').isVisible(), false);
+  await page.evaluate(() => chooseCompact(false));
+  await page.waitForFunction(() => !bar.hasAttribute('data-icon-ask') && peopleBtn.checkVisibility());
+  await page.locator('#more-btn').click();
+  assert.equal(await row.count(), 0);
+});
+
+test('a narrow work area inside the larger native window retains Stop when optional controls compact', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 150 });
+  const errors = await page.evaluate(() => {
+    const failures = [];
+    const set = state => emit({ type: 'state', state });
+    for (const dock of ['left', 'center', 'right']) for (const names of [false, true]) {
+      for (let width = 403; width < 480; width += 4) {
+        set({ status: 'idle', minimised: false });
+        applyLayout({ h: 'left', barSide: 24, dock, workLeft: 0, workRight: width });
+        set({ status: 'recording', visible: true, signedIn: true, names, people: [{ key: 'a', label: 'Speaker 1' }],
+          askUntil: Date.now() + 60000, screen: { available: true, display: 1, state: 'recording', label: 'Display 1' },
+          elapsedMs: 3599000, limitMs: 5400000 });
+        chooseCompact(true);
+        const original = stopBtn.getBoundingClientRect();
+        set({ elapsedMs: 5100000 });
+        const small = stopBtn.getBoundingClientRect();
+        changeSize('peek');
+        const full = stopBtn.getBoundingClientRect();
+        const b = visibleBarRect();
+        if (b.left < -.01 || b.right > width + .01 || [small, full].some(r => r.left > original.left + .01 || r.right < original.right - .01)) {
+          failures.push({ dock, width, names });
+        }
+      }
+    }
+    return failures;
+  });
+  assert.deepEqual(errors, []);
 });

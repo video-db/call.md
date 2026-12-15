@@ -5,7 +5,9 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const { defaultHotkeys, keyText } = require('../recorder/lib/keys');
 const shots = process.env.BAR_SHOTS;
 let browser;
 const errors = [];
@@ -227,8 +229,6 @@ test('the time is the accessible Stop name, including remaining minutes', async 
   await show(page, 'recording');
   assert.equal(await stop.getAttribute('aria-label'), 'Stop recording, 12 minutes 4 seconds');
   assert.equal(await stop.getAttribute('data-tip'), 'Stop: ⌥⇧.');
-  await show(page, 'recording', { keys: { stop: 'Ctrl+Alt+Shift+Period' } });
-  assert.equal(await stop.getAttribute('data-tip'), 'Stop: Ctrl+Alt+Shift+.');
   await show(page, 'paused', { elapsedMs: 5160000, limitMs: 5400000 });
   assert.equal(await stop.getAttribute('aria-label'), 'Stop recording, 1 hour 26 minutes, 4 minutes left');
   assert.equal(await stop.locator('#left').innerText(), '4 min');
@@ -342,5 +342,49 @@ test('a delayed physical release after lost capture cannot activate the pressed 
     assert.deepEqual(await actions(page), ['stop']);
     await button.click();
     assert.deepEqual(await actions(page), [id === 'speaker' ? 'mute' : 'stop']);
+  }
+});
+
+test('Stop shows its shortcut separately from the label and remaining minutes', async t => {
+  const page = await fixture(t);
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const stop = keyText(defaultHotkeys(platform).stop, platform);
+    const chip = platform === 'darwin' ? '⌥⇧.' : 'Ctrl+Alt+Shift+.';
+    for (const near of [false, true]) {
+      await page.mouse.move(0, 0);
+      await show(page, 'recording', { keys: { stop }, limitMs: near ? 964000 : null });
+      await page.locator('#stop').hover();
+      await page.waitForFunction(() => tipOn === stopBtn);
+      await shot(page, 'stop-tip-' + platform + (near ? '-limit' : ''));
+      assert.equal(await page.locator('#tip-text').innerText(), near ? 'Stop · 4 min left' : 'Stop');
+      assert.equal(await page.locator('#tip-keys').innerText(), chip);
+      assert.ok(await page.locator('#tip-keys').isVisible());
+    }
+  }
+});
+
+test('Expand during shrink always restores Pause focus without stopping', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const key of ['click', 'Enter', 'Space']) {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
+    await page.evaluate(() => {
+      window.motion = bar.getAnimations().find(a => a.effect.getTiming().duration === 420);
+      motion.pause();
+      motion.currentTime = 160;
+    });
+    const pad = page.locator('#expand');
+    if (key === 'click') {
+      const r = await pad.boundingBox();
+      await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    } else await pad.press(key);
+    await page.evaluate(() => motion.play());
+    await page.waitForFunction(() => !changing && sizeMode === 'peek' && document.activeElement === mainBtn);
+    assert.deepEqual(await actions(page), []);
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => !changing);
   }
 });

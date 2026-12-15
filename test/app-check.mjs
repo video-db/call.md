@@ -1037,7 +1037,7 @@ try {
   check(
     'UI-T05',
     'while recording, Pause shows its shortcut, moving to Stop shows Stop with its own at once, and it goes when the pointer leaves',
-    pauseTip.shown && pauseTip.text === 'Pause' && pauseTip.keys === chipOf(keysC.record) && stopTip.shown && stopTip.text === 'Stop' && Boolean(keysC.stop) && stopTip.keys === chipOf(keysC.stop) && stopTip.keys === (ON_MAC ? '⌥⇧.' : 'Ctrl+Alt+Shift+Period') && stopTip.whole && stopTip.onButton && !leftTip.shown,
+    pauseTip.shown && pauseTip.text === 'Pause' && pauseTip.keys === chipOf(keysC.record) && stopTip.shown && stopTip.text === 'Stop' && Boolean(keysC.stop) && stopTip.keys === chipOf(keysC.stop).replace(/\+Period$/, '+.') && stopTip.keys === (ON_MAC ? '⌥⇧.' : 'Ctrl+Alt+Shift+.') && stopTip.whole && stopTip.onButton && !leftTip.shown,
     JSON.stringify({ pauseTip, stopTip, leftTip })
   );
 

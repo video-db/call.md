@@ -144,8 +144,8 @@ function renderStop(v, now) {
   const badge = minutes ? minutes + ' min' : '';
   if (leftEl.textContent !== badge) leftEl.textContent = badge;
   leftEl.hidden = !badge;
-  const key = window.CallmdTooltip.chip((state.keys || {}).stop || '').replace(/\+Period$/, '+.');
-  const tip = starting ? 'Cancel' : 'Stop' + (key ? ': ' + key : '') + (badge ? ' · ' + badge + ' left' : '');
+  const key = (state.keys || {}).stop;
+  const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
   const name = starting ? 'Cancel starting' : 'Stop recording, ' + spokenTime(elapsed) + left;
   if (stopBtn.dataset.tip !== tip) stopBtn.dataset.tip = tip;

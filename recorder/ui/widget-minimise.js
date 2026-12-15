@@ -234,10 +234,7 @@ function expandNow() {
     peek.reset('peek');
     changeSize('peek');
     send({ type: 'expanded' });
+    afterMorph(() => mainBtn.focus());
   });
 }
-expandBtn.addEventListener('click', () => {
-  const focused = document.activeElement === expandBtn;
-  expandNow();
-  if (focused) afterMorph(() => mainBtn.focus());
-});
+expandBtn.addEventListener('click', expandNow);

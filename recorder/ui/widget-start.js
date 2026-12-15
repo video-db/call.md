@@ -34,12 +34,12 @@ render();
 reportSize();
 send({ type: 'ready' });
 
-// X11 only. Position changes and transforms can move a card without resizing it.
+// Position changes and transforms can move a card without resizing it.
 // Electron clips drawing as well as input, so include the tooltip while it is visible.
 function watchShape() {
-  if (nativeHit) return;
+  if (document.documentElement.classList.contains('shaped')) return;
   nativeHit = true;
-  document.documentElement.classList.add('x11-shape');
+  document.documentElement.classList.add('shaped');
   // The banner's round close button straddles the panel's top-left corner.
   const elements = [bar, panel, txBox, msgClose, tipEl];
   // Crossing the shape's edge can leave the window without another mousemove.

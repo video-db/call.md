@@ -1378,3 +1378,24 @@ for (const kind of ['limit', 'window-gone']) {
     assert.equal(hits(left, ...arrow), false);
   });
 }
+
+test('Windows registers the bar shape even when hit testing already starts in native mode', async t => {
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.reload();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: { signedIn: true, status: 'recording', visible: true } });
+    window.qa.emit({ type: 'shape' });
+    window.qa.emit({ type: 'shape' });
+  });
+  await p.waitForFunction(() => document.documentElement.classList.contains('shaped') &&
+    window.qa.sent.some(m => m.type === 'shape' && m.parts[0]?.width > 0));
+  const count = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'shape').length);
+  const before = await count();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'shape' });
+    window.dispatchEvent(new Event('resize'));
+  });
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, before);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+});

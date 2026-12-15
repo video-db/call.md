@@ -4673,10 +4673,13 @@ test('a rejected pause or resume restores the limit warning for the actual captu
   assert.equal(lastPill(ctx).stopsAt, later(m, 90));
   await ctx.rec.pause();
   assert.equal(lastPill(ctx).stopsAt, undefined);
+  assert.equal(lastPill(ctx).remainingMs, 4 * 60_000);
   now = later(m, 89);
   FakeCaptureClient.fail.resume = [new Error('device busy')];
   assert.equal((await ctx.rec.resume()).ok, false);
   assert.equal(lastPill(ctx).stopsAt, undefined);
+  assert.equal(lastPill(ctx).remainingMs, 4 * 60_000);
   await ctx.rec.resume();
   assert.equal(lastPill(ctx).stopsAt, later(m, 93));
+  assert.equal(lastPill(ctx).remainingMs, undefined);
 });

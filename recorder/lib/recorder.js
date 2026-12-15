@@ -3798,11 +3798,14 @@ class Recorder {
   }
 
   limitPill(m) {
-    const stopsAt = Number.isFinite(m.limit.warnedAt) ? m.clock.deadline(S.limitStopAt(this.limitMs(m), m.limit.warnedAt)) : null;
+    const limitMs = this.limitMs(m);
+    const stopAfter = Number.isFinite(m.limit.warnedAt) ? S.limitStopAt(limitMs, m.limit.warnedAt) : null;
+    const stopsAt = stopAfter === null ? null : m.clock.deadline(stopAfter);
     return {
       kind: 'limit',
-      text: `This recording stops at the ${S.limitName(this.limitMs(m))}.`,
+      text: `This recording stops at the ${S.limitName(limitMs)}.`,
       ...(stopsAt ? { stopsAt } : {}),
+      ...(!stopsAt && m.paused && stopAfter !== null ? { remainingMs: Math.max(0, stopAfter - m.clock.elapsedMs()) } : {}),
       actions: [{ id: 'extend', label: 'Keep going', primary: true }],
       closable: true,
     };

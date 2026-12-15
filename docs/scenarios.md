@@ -178,7 +178,7 @@ Call.md uses capture signals to decide when a meeting may be over. The controls 
 | Paused, or both sides muted, for 20 minutes | "Still need this recording?"; unanswered 10 minutes later, it stops | `schedule.test.js` |
 | Unmuting after a long break with both sides muted | No "Meeting over?" at once | `recorder.test.js` |
 | The computer asleep for 15 minutes or more | It stops on waking and says why; a shorter sleep only pauses the clock | `recorder.test.js` |
-| The longest length set in Settings (1 h, 90 min by default, 2 h, 3 h) | Five minutes before, a question with Keep going, which adds 30 minutes, any number of times; paused time does not count; the stop never comes sooner than five minutes after the warning | `schedule.test.js`, `recorder.test.js` |
+| The longest length set in Settings (1 h, 90 min by default, 2 h, 3 h) | Five minutes before, a question with Keep going, which adds 30 minutes, any number of times. The countdown stays visible and holds its value on pause, ticks again on resume, and leaves an open Quit confirmation in front. The stop never comes sooner than five minutes of recording after the warning. | `schedule.test.js`, `recorder.test.js`, `test/assistants-check.mjs` |
 | A "Meeting over?" notification is clicked later | It asks again for that meeting only and never stops anything | `recorder.test.js` |
 | A stop like these in a followed Claude session | "Call.md: meeting ended: …" says why it stopped | `monitor.test.mjs` |
 | The five-minute warning, Keep going or an end question in a followed Claude session | One line each; the warning says Keep going or the extend command adds 30 minutes | `monitor.test.mjs` |

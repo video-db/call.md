@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { test, before, after } from 'node:test';
 
@@ -1052,6 +1053,24 @@ test('Saved, Watch and page actions keep the selected call id, and Cancel leaves
   }
 });
 
+test('Screen has the right accessible hint before a call and stays hidden without screen capture', async (t) => {
+  const p = await page(t, 'widget', {});
+  const button = p.locator('#ch-screen');
+  const show = screen => p.evaluate(screen => window.qa.emit({ type: 'state', state: { status: 'idle', visible: true, signedIn: true, screen } }), screen);
+  await show({ available: false });
+  assert.equal(await button.isVisible(), false);
+  for (const [screen, title] of [
+    [{ settings: true, state: 'off' }, 'Screen off. Click to change it in Settings.'],
+    [{ settings: true, state: 'next', display: 2 }, 'Records display 2 when you start. Click to change it in Settings.'],
+    [{ canPick: true, state: 'off' }, 'Screen off. Click to record a window.'],
+  ]) {
+    await show({ available: true, ...screen });
+    await button.waitFor({ state: 'visible' });
+    assert.equal(await button.getAttribute('data-tip'), title);
+    assert.equal(await button.getAttribute('aria-label'), title);
+  }
+});
+
 test('the live transcript comes back with the full bar after the pill: Expand, the shortcut, and again', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
@@ -1252,6 +1271,131 @@ for (const kind of ['limit', 'window-gone']) {
     const left = await shape();
     assert.equal(hits(left, x + 2, y + 10), false);
     assert.equal(hits(left, ...arrow), false);
+  });
+}
+
+test('the visible stop warning counts down in place and leaves the next message alone', async (t) => {
+  const p = await page(t, 'widget', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload(); // register the page's intervals on the test clock
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { status: 'recording', running: true, visible: true } }));
+  const countdown = p.locator('#msg-text .countdown');
+  for (const kind of ['limit', 'end']) {
+    await p.evaluate((kind) => {
+      const limit = kind === 'limit';
+      window.qa.emit({ type: 'pill', pill: {
+        kind, text: limit ? 'This recording stops at the 1-hour limit.' : 'Meeting over?',
+        stopsAt: Date.now() + 61000, actions: [{ id: limit ? 'extend' : 'keep', label: limit ? 'Keep going' : 'Keep recording' }],
+      } });
+      window.qa.button = document.querySelector('#msg-actions button');
+    }, kind);
+    assert.equal(await countdown.textContent(), ' Stops in 1:01.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 1:00.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:59.');
+    await p.clock.fastForward(61000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:00.');
+    assert.ok(await p.evaluate(() => window.qa.button?.isConnected), 'the action was not rebuilt');
+  }
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'flash', flash: { kind: 'pin', text: 'Pinned a moment' } });
+    window.qa.emit({ type: 'pill', pill: null });
+  });
+  await p.clock.runFor(1250);
+  assert.equal(await p.locator('#msg-text').textContent(), 'Pinned a moment');
+  await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'end', text: 'Meeting over?' } }));
+  await p.clock.runFor(1250);
+  assert.equal(await countdown.count(), 0, 'no automatic stop without a deadline');
+});
+
+for (const interruption of ['pause', 'sleep']) {
+  test(`the limit warning excludes a three-minute ${interruption} from recording time`, async (t) => {
+    const { Recorder } = require('../recorder/lib/recorder');
+    const { RecordingClock } = require('../recorder/lib/schedule');
+    const Q = require('../recorder/lib/prompts');
+    const p = await page(t, 'widget', {});
+    const start = Date.UTC(2026, 0, 1);
+    const at = minute => start + minute * 60_000;
+    let now = at(85);
+    t.mock.method(Date, 'now', () => now);
+    await p.clock.install({ time: new Date(now - 1000) });
+    await p.clock.pauseAt(new Date(now));
+    await p.reload();
+
+    // Use main's card routing with its real question stack, without opening Electron.
+    const pills = [];
+    const questions = new Q.Questions();
+    const main = fs.readFileSync(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const routing = vm.createContext({ Q, questions, Date, lastRecorderPillAt: 0, renderPill: () => pills.push(questions.current()) });
+    for (const fn of ['setPill', 'updatePill', 'onRecorderPill']) {
+      vm.runInContext(main.match(new RegExp('function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], routing);
+    }
+
+    // Drive the real clock, pause and wake paths without opening capture devices or writing a meeting.
+    const m = {
+      live: true, clock: new RecordingClock(), limit: { warnedAt: 85 * 60_000, asking: true },
+      muted: {}, ends: {}, notices: {}, sockets: {}, wakers: [], captureQueue: Promise.resolve(),
+    };
+    m.clock.start(start);
+    const rec = Object.assign(Object.create(Recorder.prototype), {
+      m, status: 'recording', d: { getSettings: () => ({}), ui: { pill: routing.onRecorderPill } },
+      publish() {}, append() {}, syncTranscript() {}, log() {},
+    });
+    routing.recorder = rec;
+    const countdown = p.locator('#msg-text .countdown');
+    const flush = async () => {
+      await p.evaluate(state => window.qa.emit({ type: 'state', state }), {
+        status: rec.status, running: !m.paused && !m.sleptAt, elapsedMs: m.clock.elapsedMs(), visible: true,
+      });
+      for (const pill of pills.splice(0)) await p.evaluate(pill => window.qa.emit({ type: 'pill', pill }), pill);
+    };
+    const check = async (text) => {
+      await flush();
+      assert.equal((await countdown.allTextContents()).join(''), text);
+    };
+    rec.renderAsk(m);
+    await check(' Stops in 5:00.');
+    const card = p.locator('#panel');
+    const cardHeight = async () => {
+      await p.clock.runFor(32); // let the card enter before measuring its rendered bounds
+      await p.evaluate(() => document.fonts.ready);
+      return (await card.boundingBox()).height;
+    };
+    const runningHeight = await cardHeight();
+    now = at(86);
+    await p.clock.fastForward(60_000);
+    if (interruption === 'pause') {
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.pause();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+      await check(' Stops in 4:00.');
+      assert.equal(await cardHeight(), runningHeight);
+    } else {
+      rec.onSleep();
+      await check('');
+    }
+    now = at(89);
+    await p.clock.fastForward(3 * 60_000);
+    if (interruption === 'pause') {
+      await check(' Stops in 4:00.');
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.resume();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+    } else {
+      await rec.onWake();
+    }
+    await check(' Stops in 4:00.');
+    assert.equal(await cardHeight(), runningHeight);
+    await p.clock.fastForward(60_000);
+    assert.equal(await countdown.textContent(), ' Stops in 3:00.');
   });
 }
 

@@ -453,7 +453,6 @@ let panelBeforeList = null;
 let sideTimer = null;
 const SIDE_FADE_MS = 160;
 let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
-let widgetTakesClicks = false; // whether the controls window takes clicks now (the pointer is over the bar or a panel)
 let widgetReady = false;
 let widgetQueue = []; // short messages sent before the page could take them
 let contentProtected = true;
@@ -506,7 +505,7 @@ function workAreaFor(a) {
 // wide also holds the widest bar), and for anything larger once shown, so the window never resizes while
 // the controls change: on macOS a resize draws the old frame at the new position for one frame, and the
 // panel's and the bar's transitions would resize it on every frame. The room left empty lets clicks
-// through to the app behind (setIgnoreMouseEvents, widget.js 'hit').
+// through to the app behind (windows.widgetHit).
 // 720 wide: the ⋮ list with Recent calls (560) hangs from the bar's right end, which takes 2 × 560 − the bar's width
 // (widget.js reportSize; at most 720, see 'size').
 const PANEL_ROOM = { width: 720, height: 700 };
@@ -604,19 +603,15 @@ function selfNames(s = getSettings()) {
   return [a.email, a.name, owner, ...SP.myNamesFrom(a.email), ...SP.myNamesFrom(owner)].filter((v) => typeof v === 'string' && v.trim());
 }
 
-/**
- * Windows: the controls let clicks through and hear the pointer through Electron's low-level mouse
- * hook (setIgnoreMouseEvents with forward). Windows drops such a hook without a word, as after a
- * Remote Desktop reconnect (seen on a test machine), and the controls then never take a click
- * again. Putting it back is harmless: the window lets clicks through all the while.
- */
+// Windows can drop the card and side panel's shared mouse hook after a lock or display change.
 const CLICK_HOOK_REARM_MS = 30_000;
 function rearmClickThrough(why = 'timer') {
   if (!IS_WIN) return;
   // Electron keeps one hook for the whole app and removes it only when no window forwards the pointer,
-  // so every forwarding window (the controls, the call card) goes off together, then on together.
+  // so every forwarding window (the call card, the side panel) goes off together, then on together.
   const windows = [];
-  if (widget && !widget.isDestroyed()) windows.push(widget);
+  // Restore native hit testing on reconnect, without putting the bar into click-through mode.
+  if (why !== 'timer' && widget && !widget.isDestroyed()) widget.setIgnoreMouseEvents(false);
   const card = cardWin && cardWin.forwardingWindow();
   if (card) windows.push(card);
   const side = sidePanel && sidePanel.forwardingWindow();
@@ -624,7 +619,6 @@ function rearmClickThrough(why = 'timer') {
   if (!windows.length) return;
   for (const w of windows) w.setIgnoreMouseEvents(true); // forwarding off: the hook goes once none forwards
   for (const w of windows) w.setIgnoreMouseEvents(true, { forward: true }); // forwarding on: a new hook
-  if (widget && !widget.isDestroyed() && widgetTakesClicks) widget.setIgnoreMouseEvents(false, { forward: true }); // the pointer is on the controls
   if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: windows.length, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
 }
 
@@ -659,8 +653,7 @@ function createWidget() {
     webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
   });
   applyContentProtection();
-  // Clicks pass through the window's empty room to the app behind; the controls take them (see 'hit').
-  widget.setIgnoreMouseEvents(true, { forward: true });
+  windows.widgetHit(widget, false);
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
   windows.floatOnTop(widget);
   windows.lockNavigation(widget);
@@ -2757,17 +2750,9 @@ ipcMain.on('widget', (event, msg) => {
         pushState();
       }
       break;
-    case 'hit': {
-      // The pointer is over the bar or an open panel: the window takes clicks; elsewhere they pass through.
-      // Applied every time, never skipped as unchanged: after a Remote Desktop reconnect Windows put the window back
-      // to letting clicks through while this still said it took them, and the controls never took a click again.
-      const over = msg.over === true;
-      if (widget && !widget.isDestroyed()) {
-        widgetTakesClicks = over;
-        widget.setIgnoreMouseEvents(!over, { forward: true });
-      }
+    case 'hit':
+      if (!widget.isDestroyed()) windows.widgetHit(widget, msg.over === true);
       break;
-    }
     case 'typing-done':
       // A name typed in the ⋮ list's People group is done: the keyboard goes back, unless a card still needs it.
       {
@@ -6262,7 +6247,7 @@ async function boot() {
   screen.on('display-removed', () => pushState());
   screen.on('display-metrics-changed', replaceWidget);
   if (IS_WIN) {
-    // A lock, a sleep or a Remote Desktop reconnect can drop the controls' mouse hook (rearmClickThrough).
+    // A lock, a sleep or a Remote Desktop reconnect can drop the mouse hook (rearmClickThrough).
     for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => rearmClickThrough(event), 1000));
     setInterval(() => rearmClickThrough('timer'), CLICK_HOOK_REARM_MS).unref();
   }

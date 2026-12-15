@@ -32,4 +32,10 @@ function floatOnTop(win, platform = process.platform) {
   if (platform === 'darwin' && typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
 }
 
-module.exports = { webPreferences, lockNavigation, floatOnTop, PRELOAD };
+// With software rendering, Windows hit-tests the layered window by pixel alpha. Ignoring the
+// whole window until a mouse move would lose the first click when the bar appears under the pointer.
+function widgetHit(win, over, platform = process.platform) {
+  if (platform !== 'win32') win.setIgnoreMouseEvents(!over, { forward: true });
+}
+
+module.exports = { widgetHit, webPreferences, lockNavigation, floatOnTop, PRELOAD };

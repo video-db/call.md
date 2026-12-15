@@ -281,7 +281,8 @@ for (const el of [bar, panel, txBox]) {
 }
 
 // The window keeps room for its largest panel; where nothing shows, clicks pass through to the app behind.
-// The main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+// Outside Windows the main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+const nativeHit = document.documentElement.classList.contains('win');
 let overControls = null;
 let lastHitSent = 0;
 let hoverEl = null;
@@ -306,9 +307,8 @@ function hitTest(e) {
   // The coach button pointed at: its list of tips.
   coachHover(Boolean(t && t.closest && t.closest('#ai-btn')), onPanel);
   tipTo(t && t.closest && !txResize ? t.closest('#bar [data-tip], #panel [data-tip], #tx [data-tip]') : null);
+  if (nativeHit) return; // native hit testing
   const over = Boolean(t && t.closest && (t.closest('#bar') || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
-  // Said again every half second while the pointer stays on the controls: the window can be put back to letting
-  // clicks through behind our back (a Remote Desktop reconnect on Windows), and this puts it right.
   const now = Date.now();
   if (over === overControls && !(over && now - lastHitSent > 500)) return;
   overControls = over;
@@ -321,7 +321,7 @@ document.addEventListener('mouseleave', () => {
   txView.hover(false);
   tipTo(null);
   coachHover(false, false);
-  if (overControls === false) return;
+  if (overControls === false || nativeHit) return;
   overControls = false;
   send({ type: 'hit', over: false });
 });

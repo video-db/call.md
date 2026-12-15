@@ -88,7 +88,10 @@ function render() {
   for (const el of [...stack.children]) {
     if (!keep.has(el.dataset.id) && !el.classList.contains('out')) {
       el.classList.add('out');
-      setTimeout(() => el.remove(), 200);
+      setTimeout(() => {
+        el.remove();
+        size(); // The fading card occupied space until now.
+      }, 200);
     }
   }
   for (const c of cards) {

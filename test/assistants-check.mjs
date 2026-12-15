@@ -1296,6 +1296,42 @@ test('Windows reminders count down in the gap between cards and pause on re-entr
   assert.deepEqual(await expired(), ['one', 'two'], 'both stays in the gap counted towards expiry');
 });
 
+for (const anchored of [false, true]) {
+  test(`removing the upper reminder rechecks a stationary pointer (bottom anchored: ${anchored})`, async t => {
+    const p = await page(t, 'card', {});
+    await p.setViewportSize({ width: 380, height: 146 });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    await p.evaluate(() => {
+      const item = { title: 'Planning', action: { id: 'join', label: 'Join and record' } };
+      window.lower = { ...item, id: 'lower', ttlMs: 1200 };
+      window.qa.emit({ type: 'cards', cards: [{ ...item, id: 'upper' }, lower] });
+    });
+    await p.clock.runFor(300);
+    await p.mouse.move(150, 78);
+    await p.evaluate(() => {
+      window.qa.emit({ type: 'cards', cards: [lower] });
+      window.qa.emit({ type: 'pointer', x: 150, y: 78 });
+    });
+    await p.clock.runFor(250);
+    const [before, after] = await p.evaluate(() => {
+      const heights = window.qa.sent.filter(m => m.type === 'size').map(m => m.height);
+      return [heights[0], heights.at(-1)];
+    });
+    assert.ok(after < before, 'report final height after the outgoing card leaves layout');
+    const y = 78 - (anchored ? before - after : 0);
+    const target = await p.evaluate(y => {
+      window.qa.emit({ type: 'pointer', x: 150, y });
+      return document.elementFromPoint(150, y)?.closest('.card')?.dataset.id;
+    }, y);
+    assert.equal(target, anchored ? 'lower' : undefined);
+    await p.clock.runFor(1900);
+    assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'expired')), !anchored);
+  });
+}
+
 for (const kind of ['limit', 'window-gone']) {
   test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');

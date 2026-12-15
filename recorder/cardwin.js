@@ -98,6 +98,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
         height = h;
         if (cards.length) win.setBounds(where(height));
       }
+      refreshHover(); // The cards under a still pointer can change even at the same height.
     } else if (msg.type === 'action' && card && typeof msg.id === 'string' && card.action && card.action.id === msg.id) {
       onAction(card, msg.id);
     } else if (msg.type === 'menu' && card) {

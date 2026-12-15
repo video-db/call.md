@@ -8,6 +8,11 @@
   const finite = (value) => typeof value === 'number' && Number.isFinite(value);
   const time = (value) => finite(value) ? value : typeof value === 'string' ? Date.parse(value) : NaN;
   const sec = (value) => finite(value) && value >= 0 ? value : null;
+  // An export can stop before the transcript. Both the reader and the IPC seek guard use this limit.
+  function playableDuration({ durationSec, recording }, mediaDuration) {
+    const limits = [durationSec, recording?.lengthSec, mediaDuration].filter(value => sec(value) !== null);
+    return limits.length ? Math.min(...limits) : 0;
+  }
   const percent = (value) => finite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null;
   /** A position in the recording, as the player shows it: "4:58", "1:02:05". */
   const clock = (value) => {
@@ -26,7 +31,7 @@
     const minutes = Math.round(value / 60);
     return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
   };
-  const api = { list, text, finite, time, sec, percent, clock, stamp, duration };
+  const api = { list, text, finite, time, sec, percent, clock, stamp, duration, playableDuration };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.CallFormat = api;
 })(typeof window !== 'undefined' ? window : null);

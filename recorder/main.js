@@ -3708,7 +3708,7 @@ async function appAction(msg) {
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
-      if (msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: 'meetings-setup' });
+      if (msg.focus === 'summary' || msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: msg.focus });
       else openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null });
       break;
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
@@ -3739,8 +3739,9 @@ async function appAction(msg) {
     case 'retry-summary': {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
-      recorder.startSummary(msg.id, { retryOnly: true });
-      return { ok: true };
+      const result = recorder.startSummary(msg.id, { retryOnly: true });
+      if (result.reason === 'disabled') return { ...result, message: 'Summaries are off' };
+      return result;
     }
     case 'open-folder': {
       const dir = appData.callDir(DATA, msg.id);

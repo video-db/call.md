@@ -140,7 +140,11 @@
       const timeout = setTimeout(fallback, 10000);
       try {
         const result = await invoke({ type, id, at });
-        if (!result?.ok) fallback();
+        if (signal.aborted) return;
+        if (result?.reason === 'stale-seek') {
+          ctx.mediaDurationChanged(result.duration);
+          ctx.refreshCall();
+        } else if (!result?.ok) fallback();
       } catch { fallback(); }
       finally { clearTimeout(timeout); }
     };
@@ -170,11 +174,12 @@
       if (e.data.error === true) { fallback(); return; }
       const { paused, position } = e.data;
       if (typeof paused !== 'boolean' || sec(position) === null) return;
+      ctx.mediaDurationChanged(e.data.duration);
       if (play.classList.contains('playing') === paused) playing(!paused);
-      if (!range.matches(':active') && S.model?.durationSec > 0) {
+      if (!range.matches(':active') && S.playableSec > 0) {
         range.value = String(position);
-        range.setAttribute('aria-valuetext', clock(position));
-        bars.style.setProperty('--played', `${Math.min(100, 100 * position / S.model.durationSec)}%`);
+        range.setAttribute('aria-valuetext', clock(Math.min(position, S.playableSec)));
+        bars.style.setProperty('--played', `${Math.min(100, 100 * position / S.playableSec)}%`);
       }
     }, { signal: S.playerEvents.signal });
   }
@@ -183,12 +188,12 @@
     const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = m.embed === S.failedUrl ? null : ctx.safeEmbed(m), recording = m.recording || {};
     if (url && url === S.playerUrl && slot.querySelector('iframe') && Boolean(slot.querySelector('.screen')) === Boolean(m.video)) return;
     S.playerEvents?.abort();
+    S.mediaDuration = null;
     S.transport = null;
     S.playerUrl = url; slot.replaceChildren(); slot.classList.remove('expanded');
     if (url) {
       S.playerEvents = new AbortController();
       mountPlayer(ctx, slot, url);
-      if (recording.partial) slot.append(ctx.infoMark('Recording ended early'));
       return;
     }
     const box = el('div', 'processing');
@@ -209,16 +214,21 @@
   function renderTrack(ctx) {
     const { doc, button, S } = ctx, m = S.model, track = doc.getElementById('pin-track');
     if (!track) return;
+    const limit = S.playableSec, controls = track.closest('.listen');
+    const partial = controls.querySelector('.info');
+    if (m.recording?.partial && !partial) controls.append(ctx.infoMark('Recording ended early'));
+    if (!m.recording?.partial) partial?.remove();
     const bars = track.parentElement.querySelector('.bars'), range = track.parentElement.querySelector('input');
     bars.replaceChildren();
-    for (const amount of speechBars(m.segments, m.durationSec)) {
+    for (const amount of speechBars(m.segments, limit)) {
       const bar = ctx.el('i'); bar.style.height = `${Math.round(3 + amount * 15)}px`; bars.append(bar);
     }
-    range.disabled = !(m.durationSec > 0);
-    range.max = String(Math.max(0, (m.durationSec || 0) - 0.1));
+    range.disabled = !limit;
+    range.max = String(Math.max(0, Math.ceil(limit * 10) - 1) / 10);
+    bars.style.setProperty('--played', limit ? (100 * Number(range.value) / limit) + '%' : '0%');
     range.setAttribute('aria-valuetext', clock(Number(range.value)));
-    doc.querySelector('.listen .length').textContent = clock(m.durationSec);
-    const marks = pinMarkers(m.pins, m.durationSec);
+    controls.querySelector('.length').textContent = clock(limit);
+    const marks = pinMarkers(m.pins, limit);
     track.replaceChildren(); track.hidden = !marks.length;
     for (const mark of marks) {
       const b = button('', 'pin-mark', () => ctx.seek(mark.at, b)); b.style.left = `${mark.left}%`;
@@ -340,8 +350,10 @@
     open.className = instead ? 'button small' : 'link';
   }
   function render(ctx, metadata) {
-    renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx);
     const { el, doc, S } = ctx, m = S.model;
+    renderPlayer(ctx);
+    S.playableSec = F.playableDuration(m, S.mediaDuration);
+    renderTrack(ctx); renderAsk(ctx);
     const invited = [...new Set(list(m.attendees).map(text).filter(Boolean))];
     const rows = talkSummary(talkRows(m)).byShare.filter(row => row.percent > 0);
     const names = new Set();

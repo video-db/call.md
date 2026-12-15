@@ -209,7 +209,7 @@
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
   function go(view) {
     const was = S.view; S.view = view;
-    if (was === 'call') { S.playerEvents?.abort(); page.transcript.dispose(S); closeRowMenu(); }
+    if (was === 'call') { S.summaryIssue = null; S.playerEvents?.abort(); page.transcript.dispose(S); closeRowMenu(); }
     if (was !== view) send({ type: 'view', view });
   }
   function header() {
@@ -510,8 +510,13 @@
     S.playableSec = playableDuration(m);
     page.rail.render(ctx, metadata);
     const summary = $('call-summary'), waiting = summary.querySelector('.processing');
-    summary.replaceChildren();
-    page.summary.render(ctx, summary);
+    // Keep the retry response and its focused button alive through unrelated refreshes.
+    const issue = page.summary.summaryState(m).kind === 'failed' && JSON.stringify([m.summaryData, m.summaryTimedOut]);
+    if (!issue || issue !== S.summaryIssue || !summary.childElementCount) {
+      summary.replaceChildren();
+      page.summary.render(ctx, summary);
+      S.summaryIssue = issue;
+    }
     if (summary.querySelector('.processing')) $('summary-status').textContent = '';
     if (waiting && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind)) {
       summary.animate([{ opacity: 0 }, { opacity: 1 }], parseFloat(getComputedStyle(summary).getPropertyValue('--t-comp')));
@@ -674,6 +679,11 @@
   if (doc.fonts) doc.fonts.ready.then(() => placeGlide(glideAt, false));
   function receiveState(state) {
     if (!state || typeof state !== 'object') return;
+    if (S.summaryIssue && S.model && state.features?.summary?.on === true && S.state.features?.summary?.on !== true) {
+      const summary = $('call-summary');
+      summary.replaceChildren();
+      page.summary.render(ctx, summary);
+    }
     S.state = { ...state, calls: list(state.calls), routes: list(state.routes) }; S.stateAt = Date.now();
     const ids = new Set(S.state.calls.map((c) => c && c.id));
     if (S.knownIds) for (const id of ids) if (!S.knownIds.has(id)) S.arrived.set(id, Date.now());

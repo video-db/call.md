@@ -1311,11 +1311,12 @@ test('the reader keeps focus on the same transcript line when it becomes playabl
   assert.equal(await p.evaluate(() => qa.sent.find(m => m.type === 'seek').at), 30);
 });
 
-test('the reader points a disabled summary retry to Summary after each call', async t => {
-  const p = await page(t, 'app', { account });
+async function disabledSummary(t) {
+  const p = await page(t, 'app', { account, features: features({ summary: { on: false } }) });
   await p.evaluate(() => {
+    qa.model = { title: 'Example', summaryData: { status: 'failed' }, recording: { status: 'pending', delivery: { percent: 40 } } };
     qa.reply = m => {
-      if (m.type === 'call') return { title: 'Example', summaryData: { status: 'failed' } };
+      if (m.type === 'call') return qa.model;
       if (m.type === 'retry-summary') return { ok: false, reason: 'disabled', message: 'Summaries are off' };
     };
     qa.emit({ type: 'open', id: 'example' });
@@ -1323,7 +1324,20 @@ test('the reader points a disabled summary retry to Summary after each call', as
   await p.getByRole('button', { name: 'Try again' }).click();
   const issue = p.locator('#call-summary .summary-issue');
   await issue.getByText('Summaries are off', { exact: true }).waitFor();
+  return p;
+}
+
+test('the reader keeps the summaries-off notice and Settings focus through export progress', async t => {
+  const p = await disabledSummary(t);
+  const issue = p.locator('#call-summary .summary-issue');
+  await p.evaluate(() => {
+    qa.focused = document.activeElement;
+    qa.model.recording.delivery.percent = 45;
+    qa.emit({ type: 'refresh' });
+  });
+  await p.locator('#player-slot .counting .sr').filter({ hasText: '45%' }).waitFor({ state: 'attached' });
   assert.deepEqual(await issue.locator(':scope > *').allTextContents(), ['Summaries are off', 'Settings']);
+  assert.ok(await p.evaluate(() => qa.focused === document.activeElement));
   assert.equal(await issue.locator('button:focus').textContent(), 'Settings');
   await p.keyboard.press('Enter');
   const target = await p.evaluate(() => qa.sent.find(m => m.type === 'settings'));
@@ -1334,4 +1348,27 @@ test('the reader points a disabled summary retry to Summary after each call', as
   await s.evaluate(field => { window.showTab('general'); qa.emit({ type: 'focus', field }); }, target.focus);
   await s.locator('#summary:focus').waitFor();
   assert.equal(await s.locator('#summary').isChecked(), false);
+});
+
+test('the reader clears the summaries-off notice when summaries are enabled again', async t => {
+  const p = await disabledSummary(t);
+  await p.evaluate(() => {
+    const state = structuredClone(qa.data);
+    state.features.summary.on = true;
+    qa.emit({ type: 'state', state });
+  });
+  await p.getByRole('button', { name: 'Try again' }).waitFor();
+});
+
+test('the reader clears the summaries-off notice for a new summary or another call', async t => {
+  const p = await disabledSummary(t);
+  await p.evaluate(() => {
+    qa.model.summaryData = { status: 'failed', at: 2, message: 'The connection closed.' };
+    qa.emit({ type: 'refresh' });
+  });
+  await p.getByText('The connection closed.', { exact: true }).waitFor();
+  await p.getByRole('button', { name: 'Try again' }).click();
+  await p.getByText('Summaries are off', { exact: true }).waitFor();
+  await p.evaluate(() => qa.emit({ type: 'open', id: 'another' }));
+  await p.getByRole('button', { name: 'Try again' }).waitFor();
 });

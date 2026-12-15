@@ -11,6 +11,7 @@ const { EventEmitter } = require('node:events');
 const L = require('../ui/layout');
 
 function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
+  const platformOf = () => callbacks.platform || 'darwin';
   const listeners = new Map();
   const created = [];
   // As Electron's: the display a rect is most on, or else the nearest one.
@@ -31,6 +32,7 @@ function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
       this.webContents.send = (channel, msg) => this.sent.push(msg);
       this.focusable = false;
       this.focused = false;
+      this.skipTaskbar = options.skipTaskbar === true;
       this.webContents.setWindowOpenHandler = () => {};
       created.push(this);
     }
@@ -48,7 +50,9 @@ function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     setHiddenInMissionControl() {}
-    setFocusable(on) { this.focusable = on; }
+    // As Electron on Windows: making a window focusable also brings its taskbar button back.
+    setFocusable(on) { this.focusable = on; if (platformOf() === 'win32') this.skipTaskbar = false; }
+    setSkipTaskbar(on) { this.skipTaskbar = on; }
     focus() { this.focused = this.focusable; }
     blur() { this.focused = false; }
     isFocused() { return this.focused; }
@@ -174,4 +178,16 @@ test('each opening of the side panel is counted, so its notice line shows anothe
   h.panel.show('right');
   h.send({ type: 'ready' });
   assert.equal(JSON.parse(JSON.stringify(h.win().sent))[0].opening, 2);
+});
+
+test('on Windows, typing in the pop-out keeps it off the taskbar', () => {
+  const h = harness({ displays: [laptop], area: () => laptop.workArea, platform: 'win32' });
+  h.panel.show('right');
+  assert.equal(h.win().skipTaskbar, true, 'no taskbar button when it opens');
+  h.send({ type: 'ready' });
+  h.send({ type: 'typing' });
+  assert.equal(h.win().focusable, true, 'it takes the keyboard for the field');
+  assert.equal(h.win().skipTaskbar, true, 'and still has no taskbar button while typing');
+  h.send({ type: 'typing-done' });
+  assert.equal(h.win().skipTaskbar, true, 'nor after');
 });

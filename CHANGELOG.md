@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
 - **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen.
 - **Silence no longer stops a recording by default.** “Meeting over?” now only asks. If you used the old 2-minute timer, select it again in Settings › Recording. Other timer choices stay as they were.

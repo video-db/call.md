@@ -722,6 +722,8 @@ function allowTyping(on) {
   typing = on;
   try {
     widget.setFocusable(on);
+    // On Windows, Electron's setFocusable also turns the taskbar button back on: keep it off while typing.
+    if (IS_WIN) widget.setSkipTaskbar(true);
     if (!on && widget.isFocused()) widget.blur();
   } catch (error) {
     log('warn', 'could not change whether the controls take the keyboard', { error: String(error) });

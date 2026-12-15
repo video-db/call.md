@@ -820,8 +820,9 @@ function syncCalendarCard() {
     return;
   }
   const status = recorder ? recorder.status : 'idle';
-  // Invitees only while the card's window is hidden from screen shares (contentProtected); never otherwise.
-  const card = CC.calendarCard(r.event, Date.now(), { busy: live(status) || status === 'stopping', people: contentProtected, self: selfNames() });
+  // No invitee names on the card: it doesn't show them, and hiding a window from screen shares isn't reliable on Linux
+  // or with the Mac's newer sharing (ScreenCaptureKit), so names never go to a window others might see.
+  const card = CC.calendarCard(r.event, Date.now(), { busy: live(status) || status === 'stopping', people: false });
   const was = callCards.find((c) => c.id === card.id);
   if (!was || JSON.stringify(was) !== JSON.stringify(card)) putCard(card);
   dropCard((c) => c.kind === 'calendar' && c.id !== card.id);

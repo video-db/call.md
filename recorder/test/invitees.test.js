@@ -25,7 +25,7 @@ test("a recording started from Coming up is counted as its own source", () => {
   assert.ok(A);
 });
 
-test('the reminder card names invitees only while its window is hidden from screen shares', () => {
+test('the reminder card is never sent invitee names: hiding it from screen shares is not reliable everywhere', () => {
   const ev = { id: 'e1', title: 'Pricing', start: new Date(Date.now() + 120_000).toISOString(), end: new Date(Date.now() + 1_920_000).toISOString(), link: null, attendees: ['Alex Kim', 'sam@example.com', 'Me'] };
   const hidden = CC.calendarCard(ev, Date.now(), { people: true, self: [] });
   assert.deepEqual(hidden.attendees, ['Alex Kim']);
@@ -33,7 +33,8 @@ test('the reminder card names invitees only while its window is hidden from scre
   assert.equal('attendees' in shared, false, 'shown in screen shares: no names at all in the payload');
   assert.equal(shared.title, 'Pricing');
   const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /CC\.calendarCard\(r\.event, Date\.now\(\), \{ busy: [^}]*people: contentProtected, self: selfNames\(\) \}\)/);
+  assert.match(main, /CC\.calendarCard\(r\.event, Date\.now\(\), \{ busy: [^}]*people: false \}\)/, 'main never asks for names on the card');
+  assert.doesNotMatch(main, /calendarCard\([^)]*people: contentProtected/);
   assert.match(main, /function applyContentProtection\(\) \{[\s\S]*?syncCalendarCard\(\);[\s\S]*?\n\}/, 'turning the setting re-sends the card');
 });
 

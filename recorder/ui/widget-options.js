@@ -310,7 +310,9 @@ function fillMore() {
   const peopleKey = moreView !== 'people' ? null : renaming ? ['renaming', renaming.key] : [state.people, Math.round(Number(state.talkMe) || 0), speakingNow(), Math.round((Number(state.elapsedMs) || 0) / 60_000)];
   const tipsKey = moreView === 'tips' ? caps.tips : null;
   const peopleInMenu = bar.hasAttribute('data-menu-people') && !peopleBtn.hidden ? peopleCount.textContent : '';
-  const key = JSON.stringify([peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
+  const askInMenu = bar.hasAttribute('data-menu-ask') && bar.classList.contains('can-ask') && askBtn.dataset.tip;
+  const screenInMenu = bar.hasAttribute('data-menu-screen') && !chScreen.hidden && chScreen.dataset.tip;
+  const key = JSON.stringify([askInMenu, screenInMenu, peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
   panel.classList.toggle('people-view', moreView === 'people');
@@ -364,6 +366,20 @@ function fillMore() {
   const sources = moreSources();
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
   if (peopleInMenu) top.push(moreItem('People on this call', { key: peopleInMenu, onClick: togglePeople }));
+  if (askInMenu) {
+    const row = moreItem('Ask', { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
+    const bot = askBot.cloneNode(true);
+    bot.style.display = '';
+    row.prepend(bot);
+    setTip(row, askInMenu);
+    top.push(row);
+  }
+  if (screenInMenu) {
+    const row = moreItem(screenInMenu, { onClick: () => { closeMore(); screenAction(); } });
+    setTip(row, screenInMenu);
+    row.ariaLabel = chScreen.ariaLabel;
+    top.push(row);
+  }
   const main = [
     ...(top.length ? [...top, sep()] : []),
     moreChoice('Show controls', o.show === 'recording' ? 'recording' : 'always', [['always', 'Always'], ['recording', 'Recording']], 'show'),

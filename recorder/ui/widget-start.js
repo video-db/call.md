@@ -25,7 +25,6 @@ function reportSize() {
 }
 const sizes = new ResizeObserver(() => {
   fitBar();
-  updateReveal();
   reportSize();
   if (tipOn) tipSync(); // the bar's buttons slide as others fold in and out: the tooltip stays on its own
 });
@@ -61,7 +60,7 @@ function watchShape() {
   function report() {
     cancelAnimationFrame(frame);
     frame = 0;
-    if (changing) schedule();
+    if (changing || settleBar) schedule();
     const parts = [];
     for (const el of elements) {
       if (el.hidden) continue;
@@ -100,6 +99,10 @@ function watchShape() {
     moved.observe(el, { attributes: true });
     resized.observe(el);
   }
+  // Schedule before paint. ResizeObserver alone can trail a clock or badge
+  // update by one frame if the new state arrived between animation frames.
+  moved.observe(timeEl, { childList: true });
+  moved.observe(leftEl, { childList: true, attributes: true, attributeFilter: ['hidden'] });
   moved.observe(barFrame, { attributes: true, subtree: true, attributeFilter: ['style', 'data-changing', 'data-size'] });
   // Both a new display and a replacement question can keep the same DIP bounds.
   refreshShape = () => {

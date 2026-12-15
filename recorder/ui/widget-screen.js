@@ -111,6 +111,9 @@ function screenListBack() {
 
 chScreen.addEventListener('click', (e) => {
   e.stopPropagation();
+  screenAction();
+});
+function screenAction() {
   const said = screenSaid;
   // Before a call, and a window during one: the chooser, or the list of windows (a second click closes it).
   if (!said || said.click === 'list') return send({ type: 'screen' });
@@ -119,4 +122,4 @@ chScreen.addEventListener('click', (e) => {
   // the bar's notice says what the click did, and the tooltip would cover it.
   send({ type: 'screen-pause', paused: said.click === 'pause' });
   return undefined;
-});
+}

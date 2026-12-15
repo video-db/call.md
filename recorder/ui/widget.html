@@ -63,8 +63,7 @@
   /* A single animated fraction drives both the clip and the surface that casts its shadow. */
   @property --fold { syntax: "<number>"; inherits: true; initial-value: 0; }
   #bar-frame {
-    --travel: calc(var(--slide, 0px) * (1 - var(--fold)) + var(--small-slide, 0px) * var(--fold));
-    translate: var(--travel);
+    translate: var(--slide, 0px);
     --l: calc(var(--fold) * var(--small-left, 0px));
     --r: calc(var(--fold) * var(--small-right, 0px));
     pointer-events: none;
@@ -177,6 +176,8 @@
   #bar[data-icon-ask] #ask-label { position: absolute; visibility: hidden; }
   #bar[data-icon-ask] .ask-mark, #bar[data-menu-people] #people-btn { display: none; }
   #bar[data-icon-ask] .bot { display: block !important; }
+  #bar[data-menu-hide] #hide-btn, #bar[data-menu-ask] #ask, #bar[data-menu-screen] #ch-screen { display: none; }
+  #bar[data-dot] #left { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--m3-amber); font-size: 0; padding: 0; }
   .ask.following { position: relative; }
   .ask.following::after { content: ""; position: absolute; right: 5px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--glass); }
   .ask .bot .head { fill: none; stroke: currentColor; stroke-width: 2.1; }
@@ -779,7 +780,7 @@
   }
   /* Keep the starting pad hit-testable for the whole open, independently of its moving ink. */
   #bar[data-changing]:not([data-size="small"]) #expand::before {
-    content: ""; position: absolute; inset: 0; transform: translateX(calc(var(--small-left) - var(--l) + var(--small-slide, 0px) - var(--travel)));
+    content: ""; position: absolute; inset: 0; transform: translateX(calc(var(--small-left) - var(--l)));
   }
   #expand .levels { transform: scale(calc(.2 + .8 * var(--waves))); }
   #bar #expand:focus-visible { outline-offset: -3px; }

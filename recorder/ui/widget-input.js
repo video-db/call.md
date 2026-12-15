@@ -167,6 +167,9 @@ moreBtn.addEventListener('click', (e) => {
 });
 askBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  askNow();
+});
+function askNow() {
   // On a Mac the chat that follows the call opened behind it: Ask brings it forward rather than starting another.
   if (state.following && ON_MAC) {
     send({ type: 'during-show' });
@@ -176,7 +179,7 @@ askBtn.addEventListener('click', (e) => {
   // none chosen yet, the card offers both.
   const chosen = state.askDefault && (state.assistants || []).find((r) => r.id === state.askDefault);
   send({ type: 'option-action', id: chosen ? `ask-${chosen.id}` : 'ask' });
-});
+}
 // The x: on a question it hides it; on a message it goes (a tip about Call.md counts it: main.js closeTip).
 msgClose.addEventListener('click', (e) => {
   e.stopPropagation();

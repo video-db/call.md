@@ -5,7 +5,6 @@
 // ------------------------------------------------------------- placement
 
 /** Where the bar, the transcript and the panel sit in the window (main.js works it out with layout.js). */
-let stopPosition = null;
 let lastH = null; // the bar's sideways mode last laid out
 const FLIP_FADE = { duration: 160, easing: 'ease' };
 const outgoing = new Map();
@@ -95,64 +94,121 @@ function applyLayout(l) {
   if (panel.classList.contains('more-open')) alignMoreRight();
 }
 
-// Stop may grow enough to compact the buttons to its right. Keep the area
-// it occupied before the fold, even if those buttons now take less room.
-function rememberStopPosition() {
-  const r = stopBtn.getBoundingClientRect();
-  stopPosition = { left: r.left, right: r.right, side: barFrame.dataset.h, width: innerWidth, inset: place.barSide };
+// The full bar is the only layout. Its clip changes during the reveal, never
+// its position. Keep a control under the pointer even when content changes.
+let heldStop = null;
+let settleBar = null;
+let lastTarget = null; // updated at every small layout, discarded before opening
+let fitArea = '';
+const fallback = ['icon-screen', 'icon-ask', 'menu-people', 'menu-hide', 'menu-ask', 'menu-screen', 'dot'];
+
+function holdStopPosition(on) {
+  if (on === Boolean(heldStop)) return;
+  heldStop = on ? stopBtn.getBoundingClientRect() : null;
+  if (settleBar) {
+    settleBar.cancel();
+    settleBar = null;
+  }
+  fitBar();
 }
 
-// Both ends use the final layout. Interpolate the minimum slide with the clip
-// so there is no last-frame correction when a narrow screen needs the margins.
+// At the limit of compaction the clock still needs an hour digit, a
+// colon and the warning dot. Measure the tabular figures in the active font.
+function clockRoom() {
+  let room = leftEl.hidden ? parseFloat(getComputedStyle(stopBtn).columnGap) + 6 : 0;
+  const colon = timeEl.textContent.indexOf(':');
+  if (colon > 0 && timeEl.textContent.length === 5) {
+    const range = document.createRange();
+    range.setStart(timeEl.firstChild, colon - 1);
+    range.setEnd(timeEl.firstChild, colon + 1);
+    room += range.getBoundingClientRect().width;
+  }
+  return room;
+}
+
+// Centre and left docks add digits to the right. The right dock grows left.
 function fitBar() {
   const left = place.workLeft || 0;
   const right = Math.min(innerWidth, place.workRight || innerWidth);
-  const room = right - left;
-  const live = inRecording(state);
-  compactForRoom(room, live);
-  const b = bar.getBoundingClientRect();
-  const style = getComputedStyle(barFrame);
   const h = barFrame.dataset.h;
-  const x = h === 'right' ? innerWidth - parseFloat(style.right) - b.width :
-    parseFloat(style.left) + (h === 'center' ? (stopGrowth - b.width) / 2 : 0);
-  // A drag or move to another display establishes a new anchor.
-  if (stopPosition && (!live || stopPosition.side !== h || stopPosition.width !== innerWidth ||
-      (place.dock !== h && stopPosition.inset !== place.barSide))) stopPosition = null;
-  let folded = 0, full = 0;
-  if (stopPosition && (frozenWidths || bar.hasAttribute('data-icon-screen'))) {
-    const r = stopBtn.getBoundingClientRect();
-    const start = x + (r.left - b.left);
-    const alignLeft = stopPosition.left - start;
-    const alignRight = stopPosition.right - start - r.width;
-    folded = h === 'right' ? alignRight : alignLeft;
-    // The full Stop contains the old one for any offset in this interval.
-    if (alignRight <= alignLeft) full = Math.max(alignRight, Math.min(0, alignLeft));
-    folded = Math.max(left - start + 31, Math.min(folded, right - start - r.width - 4));
+  const area = [left, right, h, place.dock, place.dock ? '' : place.barSide].join('/');
+  const live = inRecording(state);
+  const moved = fitArea !== area && sizeMode !== 'peek';
+  if (!live || moved) {
+    for (const step of fallback) bar.removeAttribute('data-' + step);
+    fitArea = area;
+    heldStop = lastTarget = null;
+    settleBar?.cancel();
+    settleBar = null;
   }
-  full = Math.max(left - x, Math.min(full, right - x - b.width));
-  for (const [key, delta] of [['--slide', full], ['--small-slide', folded]]) {
-    const value = Math.round(delta * 64) / 64 + 'px';
-    if (barFrame.style.getPropertyValue(key) !== value) barFrame.style.setProperty(key, value);
+  const edge = window.CallmdLayout.EDGE;
+  const room = right - left - 2 * edge;
+  const style = getComputedStyle(barFrame);
+  const origin = h === 'right' ? innerWidth - parseFloat(style.right) : parseFloat(style.left);
+  const small = compactActive() && !changing && live;
+  const previous = small ? lastTarget : null;
+  // A narrower layout persists until a move or a change of display.
+  // Intersect the on-screen positions with those that keep Stop under
+  // the pointer. If they do not overlap, try the next optional control.
+  let b, stop, start, x, at, min, max, reserve;
+  const steps = fallback.values();
+  for (;;) {
+    b = bar.getBoundingClientRect();
+    stop = stopBtn.getBoundingClientRect();
+    start = stop.left - b.left;
+    x = h === 'right' ? origin - b.width : h === 'center' ? origin + (stopGrowth - b.width) / 2 : origin;
+    const inset = Math.max(0, Math.min(edge, (right - left - b.width) / 2));
+    min = left + inset;
+    max = right - inset - b.width;
+    let lo = min, hi = max;
+    if (heldStop) {
+      lo = hi = (h === 'right' ? heldStop.right - stop.width : heldStop.left) - start;
+    } else if (previous && stop.width >= previous.width) {
+      lo = Math.max(lo, previous.right - stop.width - start);
+      hi = Math.min(hi, previous.left - start);
+    }
+    // When there is nothing left to fold on the growing side, leave
+    // enough space now to avoid moving a hovered Stop at rollover.
+    if (live && !heldStop && room >= b.width) {
+      if (h === 'right' && !hideBtn.offsetWidth && !chScreen.offsetWidth) lo = Math.max(lo, min + (reserve ??= clockRoom()));
+      if (h !== 'right' && !askBtn.offsetWidth && !peopleBtn.offsetWidth) hi = Math.min(hi, max - (reserve ??= clockRoom()));
+    }
+    // Undo only the travel due to a temporary warning when it clears.
+    const preferred = previous && previous.width > stop.width ?
+      previous.left + Math.min(previous.grewLeft, previous.width - stop.width) - start : x;
+    at = Math.max(min, Math.min(max, Math.max(lo, Math.min(hi, preferred))));
+    if (!live) break;
+    const name = !bar.hasAttribute('data-icon-screen') && chScreen.classList.contains('live') ?
+      Math.max(0, 30 + screenName.offsetWidth + 8 - chScreen.getBoundingClientRect().width) : 0;
+    if (b.width + name <= room && at >= lo - .02 && at <= hi + .02) break;
+    let step;
+    do { step = steps.next().value; } while (step && bar.hasAttribute('data-' + step));
+    if (!step) break;
+    bar.toggleAttribute('data-' + step, true);
   }
-}
+  // A compaction can move the pad without resizing the bar. Publish the
+  // clip with the layout so even a press before ResizeObserver hits Stop.
+  if (live) updateReveal(b, stop);
+  const delta = Math.round((at - x) * 64) / 64;
+  if (barFrame.style.getPropertyValue('--slide') !== delta + 'px') barFrame.style.setProperty('--slide', delta + 'px');
 
-// Measure the unabridged controls, including the space saved by any current
-// compaction. A peek never adds controls back under the pointer.
-function compactForRoom(room, live) {
-  const keep = sizeMode === 'peek';
-  const has = key => bar.hasAttribute(key);
-  const screenWidth = chScreen.classList.contains('live') ? Math.max(0, chScreen.getBoundingClientRect().width - 30) : 0;
-  const ask = bar.classList.contains('can-ask');
-  // Normal Ask has 16 px padding, a 6 px gap and a 19 px bot or 16 px assistant mark.
-  const askSaving = ask ? $('ask-label').getBoundingClientRect().width + 16 + 6 + (askMark.hidden ? 19 : 16) - 30 : 0;
-  const people = !peopleBtn.hidden;
-  const width = bar.getBoundingClientRect().width - screenWidth +
-    (has('data-icon-ask') ? askSaving : 0) + (has('data-menu-people') && people ? 35 : 0);
-  const name = chScreen.classList.contains('live') ? screenName.offsetWidth + 8 : 0;
-  const compact = (key, needed) => bar.toggleAttribute(key, live && (needed || (keep && has(key))));
-  compact('data-icon-screen', width + name > room);
-  compact('data-icon-ask', ask && width > room);
-  compact('data-menu-people', people && width - askSaving > room);
+  // The clip and the full layout travel together. The reveal itself never
+  // interpolates between a previous clock position and a new one.
+  lastTarget = null;
+  if (!small) return;
+  const next = { left: at + start, right: at + start + stop.width, width: stop.width };
+  next.grewLeft = previous ? Math.max(0, previous.grewLeft + previous.left - next.left) : 0;
+  lastTarget = next;
+  if (!previous || heldStop || REDUCED.matches) return;
+  const side = h === 'right' ? 'right' : 'left';
+  if (Math.abs(previous[side] - next[side]) < .1) return;
+  const travel = Math.max(min - at, Math.min(max - at, previous[side] - next[side]));
+  settleBar?.cancel();
+  settleBar = null;
+  if (Math.abs(travel) < .1) return;
+  settleBar = barFrame.animate([{ translate: delta + travel + 'px' }, { translate: delta + 'px' }],
+    { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  settleBar.onfinish = e => { if (e.target === settleBar) settleBar = null; };
 }
 
 /**

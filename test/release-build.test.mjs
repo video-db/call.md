@@ -103,7 +103,7 @@ test('Windows setup waits silently for updates and only requests an atomic idle 
   const { UNINSTALL_NSH } = await import('../scripts/build-windows.mjs');
   const dir = path.dirname(UNINSTALL_NSH);
   const setup = fs.readFileSync(path.join(dir, 'setup.nsh'), 'utf8');
-  assert.match(setup, /\$\{If\} \$\{Silent\}\s+!insertmacro checkRecorder "-WaitOnly"\s+\$\{Else\}/);
+  assert.match(setup, /\$\{If\} \$\{Silent\}[\s\S]*?\$\{isUpdated\}\s+!insertmacro checkRecorder "-WaitOnly -Updated"\s+\$\{Else\}/);
   assert.match(setup, /\$0 != 13[\s\S]*?"Continue" 8[\s\S]*?\$\{Loop\}/);
   if (process.platform === 'win32') {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('windows-setup.ps1', import.meta.url))]);

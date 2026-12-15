@@ -39,7 +39,15 @@ Caption "Call.md"
   InitPluginsDir
   File /oname=$PLUGINSDIR\close.ps1 "${CALL_MD_DIR}/close.ps1"
   ${If} ${Silent}
-    !insertmacro checkRecorder "-WaitOnly"
+    !ifdef BUILD_UNINSTALLER
+      !insertmacro checkRecorder "-WaitOnly"
+    !else
+      ${If} ${isUpdated}
+        !insertmacro checkRecorder "-WaitOnly -Updated"
+      ${Else}
+        !insertmacro checkRecorder "-WaitOnly"
+      ${EndIf}
+    !endif
   ${Else}
     !ifdef BUILD_UNINSTALLER
       !insertmacro prompt "Uninstall Call.md?" "Your calls stay in your Call.md folder." "Uninstall" 8

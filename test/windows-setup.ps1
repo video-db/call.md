@@ -10,7 +10,10 @@ $fixture = @{ requests = @(); open = $true }
 function Get-Process {
     if ($fixture.open) { [pscustomobject]@{ Id = 100; Path = $path } }
 }
-function Start-Sleep {}
+function Start-Sleep($Milliseconds) {
+    $fixture.elapsed += $Milliseconds
+    if ($fixture.elapsed -ge $fixture.exitAt) { $fixture.open = $false }
+}
 function Invoke-RestMethod {
     param($Uri, $Method, $Body)
     $fixture.requests += ([uri]$Uri).AbsolutePath
@@ -35,8 +38,25 @@ try {
     Check 13 '/status'
     & $Guard -Quit
     Check 13 '/status'
+    # Simulate a slow Windows shutdown without waiting on the wall clock.
+    $fixture.elapsed = 0
+    $fixture.exitAt = 15000
+    & $Guard -WaitOnly -Updated
+    Check 0 ''
+    if ($fixture.elapsed -ne 15000) { throw 'Did not wait for process exit' }
+    $diagnostic = Join-Path $dir.FullName 'setup-wait.log'
+    if ((Get-Content $diagnostic) -notmatch '^wait_ms=[0-9]+ outcome=closed$') { throw 'Unexpected wait diagnostic' }
+    $fixture.open = $true
+    $fixture.elapsed = 0
+    $fixture.exitAt = 90000
+    & $Guard -WaitOnly -Updated
+    Check 12 ''
+    if ($fixture.elapsed -ne 60000) { throw 'Incorrect update timeout' }
+    if ((Get-Content $diagnostic) -notmatch '^wait_ms=[0-9]+ outcome=timeout$') { throw 'Unexpected timeout diagnostic' }
+    $fixture.elapsed = 0
     & $Guard -WaitOnly
     Check 12 ''
+    if ($fixture.elapsed -ne 12000) { throw 'Ordinary wait changed' }
     $fixture.status.atomic_idle_quit = $true
     & $Guard
     Check 10 '/status'

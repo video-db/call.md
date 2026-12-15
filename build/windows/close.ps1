@@ -1,16 +1,33 @@
 # Exit 0: closed, 10: open, 11: recording, 12: busy or unavailable, 13: quit manually.
-param([switch]$Quit, [switch]$WaitOnly)
+param([switch]$Quit, [switch]$WaitOnly, [switch]$Updated)
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\call-md\Call.md.exe'
 function Running {
     Get-Process -Name Call.md -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
 }
 function WaitForExit {
-    for ($i = 0; $i -lt 80; $i++) {
-        if (!(Running)) { exit 0 }
+    # Setup can start several seconds before Windows finishes closing the old app.
+    $limit = if ($Updated) { 60000 } else { 12000 }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $waited = 0
+    while (Running) {
+        if ($waited -ge $limit -or $watch.ElapsedMilliseconds -ge $limit) { break }
         Start-Sleep -Milliseconds 150
+        $waited += 150
     }
-    exit 12
+    $open = [bool](Running)
+    if ($Updated) {
+        # Only the most recent update wait, without process details or user paths.
+        $outcome = if ($open) { 'timeout' } else { 'closed' }
+        try {
+            $file = Join-Path $env:LOCALAPPDATA 'Call.md\setup-wait.log'
+            Set-Content -LiteralPath $file -Encoding ASCII -Value "wait_ms=$($watch.ElapsedMilliseconds) outcome=$outcome"
+        } catch {
+            # A diagnostic failure must not prevent the update.
+        }
+    }
+    if ($open) { exit 12 }
+    exit 0
 }
 try {
     # The updater starts setup as it exits. Never send a quit request in silent mode.

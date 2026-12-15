@@ -6238,7 +6238,8 @@ async function boot() {
     anchor = savedAnchor() || defaultAnchor();
     placeWidget();
     // The transcript's side panel too, on its display as it is now, or beside the controls when its display is gone.
-    if (sidePanel) sidePanel.replace();
+    // placeWidget already replaces it, except while the bar is dragged or gone: only then here, so it moves once.
+    if (sidePanel && (dragging || !widget || widget.isDestroyed())) sidePanel.replace();
     rearmClickThrough('display'); // a Remote Desktop reconnect changes the display too
   };
   screen.on('display-added', replaceWidget); // back to the saved place when its display returns

@@ -97,3 +97,24 @@ test('X11 rounds fractional widget bounds outwards and clips invalid or offscree
     [{ x: 0, y: 20, width: 27, height: 20 }]);
   assert.deepEqual(windows.widgetRects(null, bounds), []);
 });
+
+test('Windows floating windows restore the renderer on show, other platforms stay unthrottled', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    assert.deepEqual(windows.floatingPreferences(platform), windows.webPreferences({
+      spellcheck: false, backgroundThrottling: platform === 'win32',
+    }));
+  }
+});
+
+if (process.platform === 'win32') {
+  test('Windows floating controls take a press without activation before and after hide/show', async (t) => {
+    const fs = require('node:fs');
+    const profile = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'window-test-'));
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }));
+    const fixture = path.resolve(__dirname, '../../test/windows-input.cjs');
+    await require('node:util').promisify(require('node:child_process').execFile)(
+      require('electron'), [fixture, '--user-data-dir=' + profile],
+      { timeout: 30000, env: { ...process.env, CALL_MD_ANALYTICS: '0' } }
+    );
+  });
+}

@@ -610,8 +610,8 @@ function rearmClickThrough(why = 'timer') {
   // Electron keeps one hook for the whole app and removes it only when no window forwards the pointer,
   // so every forwarding window (the call card, the side panel) goes off together, then on together.
   const windows = [];
-  // Restore native hit testing on reconnect, without putting the bar into click-through mode.
-  if (why !== 'timer' && widget && !widget.isDestroyed()) widget.setIgnoreMouseEvents(false);
+  // Leave the bar alone. Even setIgnoreMouseEvents(false) can clear WS_EX_LAYERED
+  // on a window layered by Chromium, making the transparent area take clicks.
   const card = cardWin && cardWin.forwardingWindow();
   if (card) windows.push(card);
   const side = sidePanel && sidePanel.forwardingWindow();
@@ -650,7 +650,7 @@ function createWidget() {
     enableLargerThanScreen: true,
     show: false,
     backgroundColor: '#00000000',
-    webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+    webPreferences: windows.floatingPreferences(),
   });
   applyContentProtection();
   windows.widgetHit(widget, false);

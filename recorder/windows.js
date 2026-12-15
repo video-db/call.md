@@ -32,6 +32,12 @@ function floatOnTop(win, platform = process.platform) {
   if (platform === 'darwin' && typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
 }
 
+// On Windows Chromium needs the hidden → shown transition to restore the
+// renderer's child HWND. Without it, the non-activating parent eats mouse-down.
+function floatingPreferences(platform = process.platform) {
+  return webPreferences({ spellcheck: false, backgroundThrottling: platform === 'win32' });
+}
+
 // With software rendering, Windows hit-tests the layered window by pixel alpha. Ignoring the
 // whole window until a mouse move would lose the first click when the bar appears under the pointer.
 function widgetHit(win, over, platform = process.platform, env = process.env) {
@@ -92,4 +98,4 @@ function openBounds(area, width, height, { position = true, fill = 1, minWidth =
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }
 
-module.exports = { widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };
+module.exports = { floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };

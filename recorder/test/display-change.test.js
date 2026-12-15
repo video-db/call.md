@@ -29,3 +29,20 @@ for (const [label, dragging, widgetGone] of [['at rest', false, false], ['while 
     assert.equal(replaced, 1);
   });
 }
+
+test('reconnecting re-arms forwarding for the card and transcript without changing the bar’s layered style', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const start = src.indexOf('function rearmClickThrough(');
+  const end = src.indexOf('\n}', start) + 2;
+  assert.ok(start > 0 && end > start);
+  const calls = [];
+  const forwarding = name => ({ forwardingWindow: () => ({ setIgnoreMouseEvents: (ignore, options) => calls.push([name, ignore, options?.forward]) }) });
+  for (const event of ['display', 'unlock-screen', 'resume', 'timer']) {
+    calls.length = 0;
+    vm.runInNewContext(src.slice(start, end) + '\nrearmClickThrough(event);', {
+      IS_WIN: true, event, widget: { isDestroyed: () => false, setIgnoreMouseEvents: () => assert.fail('changed the widget style') },
+      cardWin: forwarding('card'), sidePanel: forwarding('transcript'), log: () => {}, screen: { getAllDisplays: () => [] },
+    });
+    assert.deepEqual(calls, [['card', true, undefined], ['transcript', true, undefined], ['card', true, true], ['transcript', true, true]]);
+  }
+});

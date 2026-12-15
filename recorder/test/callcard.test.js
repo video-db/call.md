@@ -39,7 +39,7 @@ test('a call within 15 minutes of an event takes its name, with a solid line', (
   ];
   const card = C.detectedCard(detected('us.zoom.xos'), ctx({ events }));
   assert.deepEqual([card.line, card.title, card.eventId, card.recordTitle], ['solid', 'Weekly sync', 'e1', 'Weekly sync']);
-  assert.match(card.sub, /^Zoom · \d\d:\d\d$/);
+  assert.equal(card.sub, 'Zoom · ' + new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(Date.parse(events[0].start)));
   assert.equal(C.matchEvent(events, NOW + 60 * 60_000), null, 'past the first one, 20 min after the next one started: no match');
   assert.equal(C.matchEvent(events, NOW + 30 * 60_000).id, 'e2', '10 min before the next one: that one');
 });
@@ -47,12 +47,26 @@ test('a call within 15 minutes of an event takes its name, with a solid line', (
 test('the calendar card: Join Zoom & record with a link, Record without, Stop and record while recording another', () => {
   const ev = { id: 'e1', title: 'Weekly sync', start: '2026-11-26T10:00:00', end: '2026-11-26T10:30:00', link: 'https://us02web.zoom.us/j/123' };
   const join = C.calendarCard(ev, NOW);
-  assert.deepEqual([join.kind, join.title, join.sub, join.action.id, join.action.label, join.when, join.close], ['calendar', 'Weekly sync', '10:00 – 10:30 · Zoom', 'join', 'Join and record', '', 'skip']);
-  assert.equal(C.calendarCard({ ...ev, link: 'https://meet.google.com/abc-defg-hij' }, NOW).sub, '10:00 – 10:30 · Meet');
+  const times = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).formatRange(Date.parse(ev.start), Date.parse(ev.end));
+  assert.deepEqual([join.kind, join.title, join.sub, join.action.id, join.action.label, join.when, join.close], ['calendar', 'Weekly sync', times + ' · Zoom', 'join', 'Join and record', '', 'skip']);
+  assert.equal(C.calendarCard({ ...ev, link: 'https://meet.google.com/abc-defg-hij' }, NOW).sub, times + ' · Meet');
   assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).when, 'in 2 min');
   assert.equal(C.calendarCard({ ...ev, link: undefined }, NOW).action.id, 'record');
   assert.equal(C.calendarCard(ev, NOW, { busy: true }).action.id, 'switch');
   assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).menu[0].label, 'Not this one');
+});
+
+test('calendar reminders use the system clock in both 12-hour and 24-hour locales', () => {
+  const { execFileSync } = require('node:child_process');
+  const event = { id: 'e', start: '2026-11-26T13:00:00', end: '2026-11-26T13:30:00' };
+  const script = `const C = require(${JSON.stringify(require.resolve('../lib/callcard'))});
+    process.stdout.write(C.calendarCard(${JSON.stringify(event)}, Date.now()).sub);`;
+  for (const locale of ['en-US', 'en-GB']) {
+    const lang = locale.replace('-', '_') + '.UTF-8';
+    const sub = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, LANG: lang, LC_ALL: lang } });
+    const clock = new Intl.DateTimeFormat(locale, { timeStyle: 'short' });
+    assert.equal(sub, clock.formatRange(Date.parse(event.start), Date.parse(event.end)));
+  }
 });
 
 test('a call that ends while recording offers to stop, naming the app and the length', () => {

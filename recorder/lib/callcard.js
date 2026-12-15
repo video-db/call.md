@@ -1,6 +1,7 @@
 'use strict';
 
 const { inviteeNames } = require('./invitees');
+const { range } = require('../ui/coming-up-rules');
 
 /*
  * The call card at the top right: what
@@ -70,11 +71,6 @@ function detectedTitle(appId) {
   return kind === 'huddle' ? 'Huddle detected' : kind === 'call' ? 'Call detected' : 'Meeting detected';
 }
 
-const clock = (ms) => {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-};
-
 /** The calendar event a call that starts now belongs to: the closest whose start is within 15 minutes. */
 function matchEvent(events, now) {
   let best = null;
@@ -128,7 +124,7 @@ function detectedCard(signal, ctx) {
   const menu = [{ id: 'not-now', label: 'Not now' }, ...(app ? [{ id: 'mute', label: `Don't ask for ${info.name}` }] : []), SETTINGS_ITEM];
   const base = { id: `detected:${key}`, kind: 'detected', app: named, ttlMs: CARD_MS, at: ctx.now, close: 'not-now', action: { id: 'record', label: 'Record', logo: 'callmd' }, menu };
   if (event) {
-    return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${clock(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };
+    return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${range(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };
   }
   return { ...base, line: 'dashed', title: detectedTitle(named), sub: what, recordTitle: !info || info.browser || !BY_ID.has(String(named).toLowerCase()) ? 'Meeting' : `${info.name} call` };
 }
@@ -156,7 +152,7 @@ function calendarCard(event, now, { busy = false, people = false, self = [] } = 
     kind: 'calendar',
     line: 'solid',
     title: event.title,
-    sub: [Number.isFinite(end) ? `${clock(start)} – ${clock(end)}` : clock(start), via].filter(Boolean).join(' · '),
+    sub: [range(start, end), via].filter(Boolean).join(' · '),
     when: start > now ? `in ${Math.max(1, Math.round((start - now) / 60_000))} min` : '', // no "now"
     close: 'skip',
     action,

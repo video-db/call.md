@@ -112,7 +112,7 @@ function setTick(dataDir, id, item, done) {
 function streamUrl(value) {
   try {
     const u = new URL(value);
-    return u.protocol === 'https:' && !u.username && !u.password && /\.m3u8$/i.test(u.pathname) ? u.href : null;
+    return u.protocol === 'https:' && !u.username && !u.password ? u : null;
   } catch { return null; }
 }
 
@@ -134,11 +134,12 @@ function callDetail(dataDir, id, options = {}) {
     if (u?.host === 'player.videodb.io' && u.pathname === '/watch') stream = streamUrl(u.searchParams.get('v'));
     if (!link || u.host === 'player.videodb.io' || u.host === 'console.videodb.io') {
       if (!stream && !R.embedUrl(link, options.servers)) stream = streamUrl(exp.stream_url);
-      if (!link) exp.player_url = stream ? require('./videodb').playerUrlFor(stream) : null;
+      if (!link) exp.player_url = stream ? require('./videodb').playerUrlFor(stream.href) : null;
     }
   }
   const model = R.buildReview(raw, options);
-  if (stream) model.embed = 'https://player.videodb.io/embed?v=' + encodeURIComponent(stream);
+  // Opaque stream URLs still have an external player, but only HLS gets inline controls.
+  if (stream && /\.m3u8$/i.test(stream.pathname)) model.embed = 'https://player.videodb.io/embed?v=' + encodeURIComponent(stream.href);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
   model.summaryData = store.readJson(path.join(found.dir, 'summary.json'), null);

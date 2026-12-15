@@ -123,6 +123,10 @@ test('the reader wraps streams in the trusted player and leaves other player lin
     assert.ok([consoleLink, watch].includes(model.recording.playerUrl));
     assert.equal(model.embed, 'https://player.videodb.io/embed?v=' + encoded);
   }
+  const opaque = detail(null, 'https://media.example/stream');
+  assert.equal(opaque.embed, null);
+  assert.equal(opaque.recording.playerUrl, 'https://console.videodb.io/player?url=https%3A%2F%2Fmedia.example%2Fstream');
+  assert.equal(detail(null, 'http://media.example/stream').recording.playerUrl, null);
   const other = 'https://player.videodb.io/watch?v=unsupported.value';
   assert.equal(detail(other).recording.playerUrl, other);
   for (const url of [other, 'https://example.com/watch?v=abcd', 'https://user@player.videodb.io/watch?v=abcd',

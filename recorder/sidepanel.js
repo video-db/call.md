@@ -116,16 +116,22 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     // (sidepanel.js 'hit'): a window that just takes clicks stopped taking them after a Remote Desktop reconnect.
     if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
     windows.lockNavigation(win);
-    win.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+    // The old page cannot finish a header drag once it has been replaced.
+    function resetPage() {
+      if (win !== own) return;
+      ready = false;
+      drag = null;
+      scheduleOrder();
+    }
     win.webContents.on('render-process-gone', () => {
-      ready = false;
-      setTimeout(() => win && !win.isDestroyed() && win.webContents.reload(), 500);
+      resetPage();
+      setTimeout(() => win === own && !own.isDestroyed() && own.webContents.reload(), 500);
     });
-    win.webContents.on('did-start-loading', () => {
-      ready = false;
-    });
+    win.webContents.on('did-start-loading', resetPage);
+    win.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
     // Clicked away from: the keyboard is back with the app in front, and the side panel no longer takes it.
     win.on('blur', () => allowTyping(false));
+    win.on('hide', () => { if (win === own) drag = null; });
     for (const event of ['move', 'resize', 'show']) win.on(event, scheduleOrder);
     win.on('closed', () => {
       if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
@@ -248,6 +254,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     },
     /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */
     hide() {
+      drag = null;
       allowTyping(false);
       if (win && !win.isDestroyed() && win.isVisible()) win.hide();
     },

@@ -266,4 +266,31 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(main.listenerCount('move'), 0);
     assert.deepEqual(pop.level, floating);
   });
+
+  for (const interruption of ['did-start-loading', 'render-process-gone', 'hide']) {
+    test(`ordering recovers from a drag without an end after ${interruption} on ${platform}`, t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
+      const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea });
+      const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
+      h.panel.show('left');
+      const pop = h.win();
+      h.send({ type: 'ready' });
+      h.send({ type: 'drag', phase: 'start' });
+      h.panel.setActiveWindow(main);
+      assert.deepEqual(pop.level, [true, 'floating'], 'defer while dragging');
+      if (interruption === 'hide') {
+        h.panel.hide();
+        h.panel.show('left');
+      } else {
+        pop.webContents.emit(interruption);
+        h.send({ type: 'ready' });
+      }
+      t.mock.timers.tick(17);
+      assert.deepEqual(pop.level, behind, 'recovers without a move');
+      h.panel.setActiveWindow(null);
+      h.panel.setActiveWindow(main);
+      assert.deepEqual(pop.level, behind, 'refocus still works');
+    });
+  }
 }

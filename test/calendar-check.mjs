@@ -120,7 +120,24 @@ for (const theme of ['light', 'dark']) {
     assert.match(await first.locator('small').textContent(), /A, B \+2/);
     assert.equal(await first.locator('.cu-pie').evaluate(e => e.style.getPropertyValue('--deg')), '312deg');
     assert.equal(await visible(more), false);
+    const ember = theme === 'light' ? 'rgb(168, 64, 27)' : 'rgb(255, 155, 112)';
+    const muted = await rows.last().locator('.cu-when').evaluate(e => getComputedStyle(e).color);
+    const checkCue = async (color, pie) => {
+      assert.equal(await first.locator('.cu-when').evaluate(e => getComputedStyle(e).color), color);
+      assert.equal(await first.locator('.cu-pie').isVisible(), pie);
+    };
+    await checkCue(ember, true);
     await save('rest');
+    await state({ upcoming: [later] });
+    await checkCue(muted, false);
+    await save('hours');
+    await state({ upcoming: [{ ...meeting, start: at(16) }] });
+    await checkCue(muted, false);
+    await p.clock.setFixedTime(now + 60000);
+    await p.evaluate(() => qa.tick());
+    await checkCue(ember, true);
+    await save('fifteen');
+    await p.clock.setFixedTime(now);
     await state({ upcoming: [meeting, later, { ...tomorrow, start: at(300), end: at(330) }] });
     assert.equal(await rows.count(), 3);
     await save('three-today');
@@ -169,6 +186,7 @@ for (const theme of ['light', 'dark']) {
     await state({ upcoming: [{ ...meeting, start: at(-5), end: at(25) }, later] });
     assert.equal(await first.locator('.cu-when').textContent(), 'Now');
     assert.match(await first.locator('.cu-when').getAttribute('title'), /^Started /);
+    await checkCue(ember, false);
     await save('now');
     await first.hover();
     await save('now-hover');
@@ -205,10 +223,13 @@ for (const theme of ['light', 'dark']) {
     assert.equal(await first.locator('b, i').count(), 0);
     assert.equal(await first.locator('strong').textContent(), '<b>Topic</b>');
     await rest();
+    await p.evaluate(() => document.activeElement.blur());
     await state({ upcoming: [tomorrow] });
     assert.equal(await first.locator('.cu-when').textContent(), 'Tomorrow');
+    await checkCue(muted, false);
     await save('tomorrow');
     await state({ upcoming: [{ ...tomorrow, start: at(3000), end: at(3030) }] });
+    await checkCue(muted, false);
     await save('weekday');
     await state({}, { calls: [] });
     await save('empty-calls');

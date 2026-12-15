@@ -290,6 +290,7 @@
     box.title = info.name || 'Call'; box.setAttribute('aria-hidden', 'true'); return box;
   }
   const calendar = root.CallmdCalendar;
+  const pieWindow = 15 * 60_000;
   const comingUp = el('section', 'cu');
   comingUp.setAttribute('aria-label', 'Coming up');
   const heading = el('h2', 'day cu-head');
@@ -398,8 +399,9 @@
       if (relative.textContent !== words) relative.textContent = words;
       when.setAttribute('aria-label', next ? 'next, ' + words : words);
       when.title = start <= now ? 'Started ' + calendar.clock.format(start) : '';
-      pie.hidden = !next || start <= now || start - now >= 60 * 60_000;
-      if (!pie.hidden) pie.style.setProperty('--deg', Math.max(0, 360 * (1 - (start - now) / 900_000)) + 'deg');
+      const remaining = start - now;
+      pie.hidden = !next || remaining <= 0 || remaining > pieWindow || dayStart(start) !== dayStart(now);
+      if (!pie.hidden) pie.style.setProperty('--deg', 360 * (1 - remaining / pieWindow) + 'deg');
     }
     return { row, update };
   }

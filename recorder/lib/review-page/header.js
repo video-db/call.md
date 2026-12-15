@@ -68,13 +68,14 @@ function renderAppBar() {
 
 /** When the call was: the date and the time it ran, in the reader's own format (system locale). */
 function whenLine(model) {
+  const names = model.attendees.filter(name => !name.includes('@'));
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date(model.startedAt));
   const times = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).formatRange(new Date(model.startedAt), new Date(Math.max(model.startedAt, model.endedAt)));
   const item = (glyph, html) => `<span class="when-item">${glyph}<span>${html}</span></span>`;
   return [
     item(ICONS.calendar, `${esc(date)} · <span class="nowrap">${esc(times)}</span>`),
     item(ICONS.clock, `<span class="sr-only">Length: </span>${esc(dur(model.durationSec))}`),
-    model.attendees.length ? item(ICONS.users, `<span class="sr-only">With: </span>${esc(listNames(model.attendees))}`) : '',
+    names.length ? item(ICONS.users, `<span class="sr-only">With: </span>${esc(listNames(names))}`) : '',
   ].join(' ');
 }
 

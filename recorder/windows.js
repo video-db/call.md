@@ -48,7 +48,8 @@ function shapeWidget(platform = process.platform, env = process.env) {
 function widgetRects(parts, { width, height }) {
   const rects = [];
   if (!Array.isArray(parts)) return rects;
-  for (const part of parts.slice(0, 4)) {
+  // Bar, panel, transcript, close chip, tooltip and up to six rows for its arrow.
+  for (const part of parts.slice(0, 11)) {
     if (!part || ![part.x, part.y, part.width, part.height].every(Number.isFinite)) continue;
     if (part.width <= 0 || part.height <= 0) continue;
     const x = Math.max(0, Math.floor(part.x));

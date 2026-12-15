@@ -49,7 +49,7 @@ test('the calendar card: Join Zoom & record with a link, Record without, Stop an
   const join = C.calendarCard(ev, NOW);
   assert.deepEqual([join.kind, join.title, join.sub, join.action.id, join.action.label, join.when, join.close], ['calendar', 'Weekly sync', '10:00 – 10:30 · Zoom', 'join', 'Join and record', '', 'skip']);
   assert.equal(C.calendarCard({ ...ev, link: 'https://meet.google.com/abc-defg-hij' }, NOW).sub, '10:00 – 10:30 · Meet');
-  assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).when, 'in 2 min');
+  assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).when, '', 'no countdown beside the title: the time range says when');
   assert.equal(C.calendarCard({ ...ev, link: undefined }, NOW).action.id, 'record');
   assert.equal(C.calendarCard(ev, NOW, { busy: true }).action.id, 'switch');
   assert.equal(C.calendarCard(ev, Date.parse('2026-11-26T09:58:00')).menu[0].label, 'Not this one');

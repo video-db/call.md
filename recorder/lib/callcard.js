@@ -151,7 +151,7 @@ function calendarCard(event, now, { busy = false } = {}) {
     line: 'solid',
     title: event.title,
     sub: [Number.isFinite(end) ? `${clock(start)} – ${clock(end)}` : clock(start), via].filter(Boolean).join(' · '),
-    when: start > now ? `in ${Math.max(1, Math.round((start - now) / 60_000))} min` : '', // no "now"
+    when: '', // the card shows only near the start, so its time range says when; no countdown
     close: 'skip',
     action,
     menu: [{ id: 'skip', label: start > now ? 'Not this one' : 'Skip' }, SETTINGS_ITEM],

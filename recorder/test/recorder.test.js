@@ -3259,6 +3259,33 @@ test('a start VideoDB refuses gets one plain sentence, never the server text', (
   assert.equal(plainStartError(new Error('Record.md is using the VideoDB recorder. Quit Record.md, then record.')), 'Record.md is using the VideoDB recorder. Quit Record.md, then record.');
 });
 
+test('dictation and its unnamed end stay out of idle detection and live calls', async () => {
+  const ctx = setup();
+  const told = [];
+  ctx.rec.d.ui.meeting = (signal) => told.push(signal.kind);
+  const flow = { kind: 'detected', app: 'com.electron.wispr-flow', microphone: true };
+  const zoom = { ...flow, app: 'us.zoom.xos' };
+  const end = { kind: 'ended' };
+  ctx.rec.onMeetingSignal(null, flow);
+  assert.ok(!ctx.rec.idleCall);
+  ctx.rec.onMeetingSignal(null, end);
+  const m = await started(ctx);
+  ctx.rec.onMeetingSignal(m, flow);
+  assert.ok(!m.callApp);
+  ctx.rec.onMeetingSignal(m, end);
+  assert.deepEqual(told, []);
+  ctx.rec.onMeetingSignal(m, zoom);
+  ctx.rec.onMeetingSignal(m, flow);
+  ctx.rec.onMeetingSignal(m, end);
+  assert.equal(m.callApp, zoom.app);
+  assert.deepEqual(told, ['detected']);
+  ctx.rec.onMeetingSignal(m, flow);
+  ctx.rec.onMeetingSignal(m, zoom);
+  ctx.rec.onMeetingSignal(m, end);
+  assert.deepEqual(told, ['detected', 'detected', 'ended']);
+  await ctx.rec.stop();
+});
+
 test("a recording's call app: the call app that was noticed, which an app that is not a call app (dictation, a voice note) never replaces", async () => {
   const ctx = setup();
   const told = [];

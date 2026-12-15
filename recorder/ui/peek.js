@@ -5,7 +5,9 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CallmdPeek = factory();
 })(typeof self !== 'undefined' ? self : this, () => {
-  const REST = 600, SLOP = 4, MARGIN = 16, LEAVE = 2500, COOL = 1000, MORPH = 420, FADE_MS = 120;
+  // REST: a still pointer on the pill peeks after a quarter second, quick enough to feel immediate. A pass-over never
+  // peeks: any move of 4 px or more (SLOP) restarts the wait, so only a pointer that stops on the pill opens it.
+  const REST = 250, SLOP = 4, MARGIN = 16, LEAVE = 2500, COOL = 1000, MORPH = 420, FADE_MS = 120;
   function create(change, clock = window) {
     let mode = 'full', busy = false, point = null, origin = null, timer = null, cooling = false;
     function cancel() {

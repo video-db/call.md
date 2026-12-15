@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## Unreleased
 
+- **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.
+- **Minimise the bar takes effect mid-call.** Turning on Minimise the bar while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
 - **Dictation no longer looks like a call.** Wispr Flow and other recognized voice input apps no longer trigger a recording offer or stop a call when dictation ends.
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md now checks your calendar when you open the window and before each meeting, and ↻ checks it at once. With no calendar connected, choose Set up.
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.

@@ -15,8 +15,8 @@ function fixture(t) {
 
 test('passing over does nothing and movement restarts the rest timer', t => {
   const { move, tick, changes } = fixture(t);
-  move(20); tick(250); move(150); tick(900);
-  move(50); tick(580); move(55); tick(599);
+  move(20); tick(200); move(150); tick(900);
+  move(50); tick(240); move(55); tick(249);
   assert.deepEqual(changes, []);
   move(56); tick(1);
   assert.deepEqual(changes, ['peek']);
@@ -24,13 +24,13 @@ test('passing over does nothing and movement restarts the rest timer', t => {
 
 test('a peek waits beyond the margin, resets while busy and ignores hover after shrinking', t => {
   const { move, tick, changes, peek } = fixture(t);
-  move(20); tick(600);
+  move(20); tick(250);
   move(156); tick(3000);
   move(157); tick(2499); peek.hold(true); tick(5000); peek.hold(false); tick(2499);
   assert.deepEqual(changes, ['peek']);
   tick(1); tick(Peek.FADE_MS + Peek.MORPH); move(30); tick(999);
   assert.deepEqual(changes, ['peek', 'small']);
-  tick(1); move(30); tick(600);
+  tick(1); move(30); tick(250);
   assert.deepEqual(changes, ['peek', 'small', 'peek']);
   move(-40); peek.reset('full'); tick(5000);
   assert.equal(changes.length, 3);

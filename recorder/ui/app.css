@@ -129,7 +129,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-when { display: inline-flex; align-items: center; gap: 6px; min-width: 64px; justify-content: flex-end; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cu-when { --ember: #a8401b; }
 @media (prefers-color-scheme: dark) { .cu-when { --ember: #ff9b70; } }
-.cu-row.live .cu-when, .cu-when:has(.cu-pie:not([hidden])) { color: var(--ember); font-weight: 600; }
+.cu-row.live .cu-when, .cu-row.next.joinable .cu-when:has(.cu-pie:not([hidden])) { color: var(--ember); font-weight: 600; }
 .cu-grow { display: grid; grid-template-columns: 0fr; transition: grid-template-columns var(--t-comp) var(--ease-out); }
 .cu-grow > span { overflow: hidden; min-width: 0; padding: 2px 0 2px; }
 .cu .cu-act { display: block; margin-left: 6px; height: 28px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--win-fill-2); color: var(--text); opacity: 0; transform: translateX(8px); transition: opacity var(--t-comp) var(--ease-out) 40ms, transform var(--t-comp) var(--ease-out) 40ms, background-color var(--t-micro) var(--ease-out); }
@@ -160,6 +160,7 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-rows .skeleton { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 10px; }
 .cu-rows .skeleton::before, .cu-rows .skeleton::after { content: ''; background: var(--win-fill-2); border-radius: 14px; width: 28px; height: 28px; }
 .cu-rows .skeleton::after { width: 34%; height: 10px; }
+.cu-row.joinable .cu-act[aria-disabled="true"] { color: var(--faint); cursor: default; }
 .cu-act:focus-visible { outline-offset: -2px; }
 .cu-act.tipped:is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; }
 .row-menu.calendar { width: max-content; }

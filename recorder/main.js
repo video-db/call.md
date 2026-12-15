@@ -2155,7 +2155,7 @@ function meetingAction(msg) {
     return { ok: true };
   }
   if (msg.record === false) return event.link ? openWeb(event.link).then(ok => ({ ok })) : { ok: false };
-  if (msg.record !== true || !Calendar.joinable(event, now) || recorder.m?.event?.id === event.id) return { ok: false };
+  if (msg.record !== true || !Calendar.joinable(event, now, getSettings().reminders) || recorder.m?.event?.id === event.id) return { ok: false };
   // A start or a stop under way: a second click neither cancels it nor opens the link again.
   if (recorder.startPromise || recorder.pending || ['starting', 'stopping', 'signin'].includes(recorder.status)) return { ok: false, busy: true };
   // Stop and record (another recording runs) records only, as the reminder's switch does; Join and record opens it.
@@ -3657,11 +3657,12 @@ async function appState() {
   const calls = await appData.listCalls(DATA);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
+  const reminders = getSettings().reminders;
   return {
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
-    reminders: signed.signedIn ? { enabled: getSettings().reminders?.enabled !== false, paused: dndActive(), skipped: loadReminders().skipped } : null,
+    reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
     recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens

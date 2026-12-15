@@ -31,8 +31,9 @@
 
   const minute = 60_000;
   const milliseconds = value => typeof value === 'number' ? value : Date.parse(value);
-  function joinable(event, now) {
-    return milliseconds(event.start) - now <= 2 * minute && milliseconds(event.end) > now;
+  function joinable(event, now, reminders) {
+    const lead = reminders?.enabled !== false && [1, 2, 5].includes(reminders?.lead_minutes) ? reminders.lead_minutes : 2;
+    return milliseconds(event.start) - now <= lead * minute && milliseconds(event.end) > now;
   }
 
   function tomorrow(now) {

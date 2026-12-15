@@ -20,7 +20,20 @@ test('relative times use local calendar days and never show zero minutes', () =>
   assert.equal(Calendar.relative(at(2880), now), new Date(at(2880)).toLocaleDateString(undefined, { weekday: 'long' }));
 });
 
-test('the two-minute window includes the start and excludes the end', () => {
+test('Join follows the reminder lead, with two minutes when reminders are off', () => {
+  for (const lead_minutes of [1, 2, 5]) {
+    const reminders = { enabled: true, lead_minutes };
+    const e = event('a', lead_minutes);
+    assert.equal(Calendar.joinable(e, now - 1, reminders), false);
+    assert.equal(Calendar.joinable(e, now, reminders), true);
+    assert.equal(Calendar.joinable(e, at(lead_minutes + 30), reminders), false);
+    const off = { ...reminders, enabled: false };
+    assert.equal(Calendar.joinable(event('a', 2), now - 1, off), false);
+    assert.equal(Calendar.joinable(event('a', 2), now, off), true);
+  }
+});
+
+test('the default window includes the start and excludes the end', () => {
   const e = event('a', 2);
   assert.equal(Calendar.joinable(e, now - 1), false);
   for (const time of [now, at(2), at(32) - 1]) assert.equal(Calendar.joinable(e, time), true);
@@ -50,6 +63,7 @@ test('meeting actions resolve links in main and share the reminder recording pat
   const e = { ...event('one', 2), link: 'https://meet.google.com/abc' };
   const context = vm.createContext({
     Calendar, Date: { now: () => now, parse: Date.parse }, Q: require('../lib/prompts'), appWindow: null,
+    getSettings: () => ({ reminders: { enabled: true, lead_minutes: 2 } }),
     questions: new Map(), setPill: key => context.questions.delete(key),
     upcomingMeetings: () => [e], openWeb: async link => { calls.push(link); return true; },
     markHandled: (id, skip) => calls.push(skip ? 'skip' : 'handled'),

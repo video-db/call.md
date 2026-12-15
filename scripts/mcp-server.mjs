@@ -209,7 +209,7 @@ export function buildTools({ windowRecording = WINDOW_RECORDING } = {}) {
     name: 'call_review',
     title: 'Call review',
     description:
-      "Open a finished call and return its VideoDB page link when ready. Anyone with the link can see the coach's take, charts, moments to revisit, the transcript and the recording link. With update_only, it updates the page from the meeting's files without opening anything. The `review` command.",
+      "Open a finished call and return its VideoDB page link when ready. New pages are private. Viewers with access can see the coach's take, charts, moments to revisit, the transcript and the recording link. With update_only, it updates the page from the meeting's files without opening anything. The `review` command.",
     inputSchema: object({
       meeting: MEETING,
       update_only: { type: 'boolean', description: 'Update the page from the meeting\'s files (after writing a recap, say) without opening it.' },
@@ -262,7 +262,7 @@ export function buildTools({ windowRecording = WINDOW_RECORDING } = {}) {
     name: 'share_meeting',
     title: 'Share a meeting',
     description:
-      'Get a player link to a meeting\'s recording, a link to its page (recording, coach\'s take, summary and transcript) that anyone can open, or the paths of its transcript and summary files. Requesting a page restores it if taken down. Use only when the user asks to share or send a meeting. The reply says who can open the link. The `share` command.',
+      'Get a player link to a meeting\'s recording, a link to its page (recording, coach\'s take, summary and transcript) with access controlled in VideoDB, or the paths of its transcript and summary files. Requesting a page restores it if taken down. Use only when the user asks to share or send a meeting. The reply says who can open the link. The `share` command.',
     inputSchema: object({ meeting: MEETING, what: { type: 'string', enum: ['recording', 'transcript', 'page'], description: 'A link to the recording (the default), the meeting\'s page as a link, or the transcript files.' } }),
     annotations: REACHES_VIDEODB,
     argv: (a) => ['share', ...meetingArgs(a), ...opt('what', a.what)],

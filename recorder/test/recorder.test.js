@@ -3646,7 +3646,8 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, 'https://api2.director.videodb.io/artifact');
   assert.equal(requests[0].headers['x-access-token'], 'key-123');
-  assert.equal(ctx.fetches[0].body.type, 'public');
+  assert.equal(ctx.fetches[0].body.type, 'private');
+  assert.match(first.access, /private/);
   assert.ok(ctx.fetches[0].body.content.includes('<video'));
   assert.ok(!requests[0].body.includes('key-123'));
   const saved = store.readJson(file);
@@ -3661,6 +3662,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal((await update()).url, first.page.url);
   assert.equal(requests[1].url, requests[0].url + '/first');
   assert.ok(ctx.fetches[1].body.content.includes('The latest summary.'));
+  assert.ok(!Object.hasOwn(ctx.fetches[1].body, 'type'), 'updates preserve the sharing settings');
   assert.equal((await update()).url, first.page.url);
   assert.ok((await ctx.rec.unsharePage({ meeting })).ok);
   assert.equal(requests.at(-1).url, requests[0].url + '/first');
@@ -3674,7 +3676,8 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests.length, 3);
   assert.equal((await share()).page.restored, true);
   assert.equal(requests.at(-1).method, 'POST');
-  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('Anyone with its link')).length, 1);
+  assert.equal(ctx.fetches.at(-1).body.type, 'private');
+  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('call page is private')).length, 1);
   assert.ok(!/key-123|artifact\/|<video/.test(JSON.stringify(ctx.logs)));
 });
 
@@ -3837,7 +3840,7 @@ test('signed out and pre-dispatch failures wait for one page, including the reco
   await open();
   assert.deepEqual(native, [ctx.id]);
   assert.equal(ctx.reviews.length, 2);
-  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('Anyone with its link')).length, 1);
+  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('call page is private')).length, 1);
 });
 
 test('take down waits for PATCH and cancels any regeneration queued behind it', async t => {
@@ -3878,7 +3881,7 @@ test('failed updates retain the link and pending work without reflecting transpo
   }
 });
 
-test('a clip finishing after publication keeps both the public link and the next pending update', async t => {
+test('a clip finishing after publication keeps both the page link and the next pending update', async t => {
   const ctx = consoleCall(t, { timing: { pageDebounceMs: 60000 } });
   const started = Promise.withResolvers();
   const result = Promise.withResolvers();
@@ -4586,7 +4589,7 @@ for (const method of ['oauth', 'key']) {
       assert.equal(calls.length, count);
       assert.ok(!calls.some(([, who]) => who === 'B'));
       assert.deepEqual(copied, []);
-      assert.ok(ctx.logs.some(l => l.msg.includes('public page may already exist')));
+      assert.ok(ctx.logs.some(l => l.msg.includes('page may already exist')));
       assert.doesNotMatch(JSON.stringify(ctx.logs), /artifact\/|<video|access-A|fixture-user-key-/);
       await Promise.all([app.copyCallPage(meeting), app.copyCallPage(meeting)]);
       assert.deepEqual(calls.slice(count), [['POST', 'A']]);

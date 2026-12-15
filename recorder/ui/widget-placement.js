@@ -47,6 +47,7 @@ function applyLayout(l) {
   // Crossing between centred and pinned to an edge changes how the panel is positioned (left/right and its
   // translateX): that must not animate, or the cards slide sideways after the bar has stopped.
   const flip = lastH !== null && lastH !== place.h;
+  if (flip) resetStopGrowth();
   lastH = place.h;
   if (flip) for (const el of [panel, txBox]) el.classList.add('no-slide');
   const barH = Math.ceil(bar.getBoundingClientRect().height) || window.CallmdLayout.BAR_HEIGHT;

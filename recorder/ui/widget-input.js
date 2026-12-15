@@ -60,10 +60,9 @@ stopBtn.addEventListener('click', (e) => {
   if (inRecording(state) || state.status === 'starting') send({ type: 'stop' });
 });
 speakerBtn.innerHTML = svg(SVG_SPK, 'slashed');
-setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
 speakerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'mute', side: 'them' }); // the computer's audio, turned off another way, back on
+  if (inRecording(state) && state.muted?.them) send({ type: 'mute', side: 'them', muted: false });
 });
 
 chMe.addEventListener('click', (e) => {

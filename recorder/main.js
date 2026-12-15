@@ -2650,6 +2650,8 @@ function connectAfterSignIn() {
   tidyLibrary();
 }
 
+const restoreComputerAudio = () => act(recorder.setMuted('them', false), "turn the computer's audio on");
+
 const menuAction = (source) => ({
   'open-app': () => appWindow && appWindow.reveal(),
   start: () => recordAction(source),
@@ -2658,7 +2660,7 @@ const menuAction = (source) => ({
   // Checked means on, as the bar's switches: unchecking mutes (or leaves it out of the next recording).
   microphone: (item) => act(recorder.setMuted('me', !item.checked), 'switch the microphone'),
   // Only "Turn Computer Audio On" now: there is no switch to turn it off.
-  'computer-audio': () => act(recorder.setMuted('them', false), "turn the computer's audio on"),
+  'computer-audio': restoreComputerAudio,
   'show-widget': () => setWidgetVisible(true, { byPerson: true }),
   'hide-widget': () => setWidgetVisible(false),
   'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
@@ -2841,7 +2843,8 @@ ipcMain.on('widget', (event, msg) => {
       break;
     }
     case 'mute':
-      if (msg.side === 'me' || msg.side === 'them') act(recorder.toggleMute(msg.side), msg.side === 'me' ? 'mute your microphone' : "mute the computer's audio");
+      if (msg.side === 'me') act(recorder.toggleMute('me'), 'mute your microphone');
+      else if (msg.side === 'them' && msg.muted === false && recorder.m?.muted?.them) restoreComputerAudio();
       break;
     case 'option':
       setOption(String(msg.key || ''), msg.value);

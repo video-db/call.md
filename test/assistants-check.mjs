@@ -990,6 +990,25 @@ test('A failed read can be retried, and calendar title markup stays text', async
   assert.equal(await setupSheet(s).getByText(title, { exact: true }).count(), 1);
 });
 
+test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  assert.equal(await tabs.count(), 6);
+  for (const width of [480, 486, 500, 514, 540, 580, 621, 780]) {
+    await p.setViewportSize({ width, height: 460 });
+    for (const tab of await tabs.all()) {
+      const clear = await tab.evaluate(button => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y => button.contains(document.elementFromPoint(x, y))));
+      });
+      assert.ok(clear, `${await tab.innerText()} at ${width}`);
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+    }
+  }
+});
+
 test('a choice slides at once and stays smooth through main\'s reply and the redraw after it, with an acknowledgement', async (t) => {
   const data = card(settings({ routes: routes() }), { summary: { on: true, engines: [E('videodb'), E('codex'), E('claude-code')] } });
   const s = await page(t, 'settings', data);

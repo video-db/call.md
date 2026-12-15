@@ -1023,6 +1023,11 @@ test('very narrow Settings keeps only the active tab label and restores all name
       assert.equal(await p.locator('.tabs').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
     }
   }
+  for (const width of [620, 621, 630, 640, 641, 640, 630, 621, 620]) {
+    await p.setViewportSize({ width, height: 460 });
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await p.locator('.tabs button span:visible').allTextContents(), names, `full labels at ${width}`);
+  }
   await p.emulateMedia({ reducedMotion: 'no-preference' });
   await p.setViewportSize({ width: 406, height: 460 });
   const durations = await p.locator('.tabs.compact').evaluate(row => {
@@ -1041,6 +1046,8 @@ test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t
   assert.equal(await tabs.count(), 6);
   for (const width of [480, 486, 500, 514, 540, 580, 621, 780]) {
     await p.setViewportSize({ width, height: 460 });
+    await p.waitForFunction(() => !document.querySelector('.tabs.compact'));
+    assert.equal(await p.locator('.tabs button span:visible').count(), 6, `labels at ${width}`);
     for (const tab of await tabs.all()) {
       const clear = await tab.evaluate(button => {
         const { left, right, top, bottom } = button.getBoundingClientRect();

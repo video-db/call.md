@@ -1270,6 +1270,32 @@ test('Windows reminders resume expiry after leaving, moving or replacing the car
   assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
 });
 
+test('Windows reminders count down in the gap between cards and pause on re-entry', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['one', 'two'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+  })) }));
+  const [first, second] = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const gap = (first.bottom + second.top) / 2;
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.mouse.move(150, first.y + 24);
+  await p.clock.runFor(1200);
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(600);
+  await p.evaluate(y => window.qa.emit({ type: 'pointer', x: 150, y }), gap);
+  await p.mouse.move(150, second.y + 24);
+  await p.clock.runFor(1200);
+  assert.deepEqual(await expired(), [], 're-entering a card after a gap snapshot pauses both');
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(500);
+  assert.deepEqual(await expired(), ['one', 'two'], 'both stays in the gap counted towards expiry');
+});
+
 for (const kind of ['limit', 'window-gone']) {
   test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');

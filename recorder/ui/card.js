@@ -129,20 +129,27 @@ setInterval(() => {
   }
 }, 100);
 
+// The stack includes padding and gaps. Motion and placement must agree on the live card under the pointer.
+function hoverAt(x, y) {
+  hovered = !document.hidden && Boolean(document.elementFromPoint(x, y)?.closest('.card:not(.out)'));
+}
 
-stack.addEventListener('mouseenter', () => { hovered = true; });
 stack.addEventListener('mouseleave', () => { hovered = false; });
 if (document.documentElement.classList.contains('win')) {
+  stack.addEventListener('pointerover', e => hoverAt(e.clientX, e.clientY));
+  stack.addEventListener('pointermove', e => hoverAt(e.clientX, e.clientY));
   stack.addEventListener('pointerleave', () => { hovered = false; });
   window.addEventListener('blur', () => { hovered = false; });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) hovered = false;
   });
+} else {
+  stack.addEventListener('mouseenter', () => { hovered = true; });
 }
 
 window.callmd.on('card', (msg) => {
   if (msg?.type === 'pointer') {
-    hovered = !document.hidden && Boolean(document.elementFromPoint(msg.x, msg.y)?.closest('.card:not(.out)'));
+    hoverAt(msg.x, msg.y);
     return;
   }
   if (!msg || msg.type !== 'cards') return;

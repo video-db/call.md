@@ -2,7 +2,93 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { harness } = require('./appwin-harness');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+const windows = require('../windows');
+const appData = require('../lib/app-data');
+
+function contents() {
+  const c = new EventEmitter();
+  c.sent = []; c.destroyed = false; c.mainFrame = { frames: [] };
+  c.send = (...args) => c.sent.push(args);
+  c.setWindowOpenHandler = fn => { c.openHandler = fn; };
+  c.loadFile = file => { c.file = file; };
+  c.isDestroyed = () => c.destroyed;
+  c.focus = () => { c.focused = true; };
+  c.close = opts => { c.closedWith = opts; c.destroyed = true; c.emit('destroyed'); };
+  return c;
+}
+
+function harness({ select, platform, capturing } = {}) {
+  const created = [];
+  const views = [];
+  const settingsEvents = [];
+  const timers = new Set();
+  const invokes = new Map();
+  const listeners = new Map();
+  const calls = [];
+  const executions = [];
+  const selections = [];
+  const embed = 'https://console.videodb.io/embed?v=allowed-video';
+  class Window extends EventEmitter {
+    constructor(options) {
+      super(); this.options = options; this.visible = false; this.destroyed = false; this.minimized = false; this.sent = [];
+      this.webContents = new EventEmitter();
+      this.webContents.mainFrame = { frames: [] };
+      this.webContents.send = (...args) => this.sent.push(args);
+      this.webContents.setWindowOpenHandler = fn => { this.openHandler = fn; };
+      this.children = [];
+      this.contentView = { addChildView: v => this.children.push(v), removeChildView: v => { this.children = this.children.filter(x => x !== v); } };
+      created.push(this);
+    }
+    setMenuBarVisibility() {}
+    loadFile(file) { this.file = file; }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    isMinimized() { return this.minimized; }
+    restore() { this.minimized = false; }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; this.inactive = true; }
+    focus() { this.focused = true; }
+    setBackgroundColor(colour) { this.colour = colour; }
+    isFocused() { return Boolean(this.focused); }
+    close() { this.emit('close'); this.destroyed = true; this.emit('closed'); }
+  }
+  class View {
+    constructor(options) { this.options = options; this.webContents = contents(); this.visible = true; views.push(this); }
+    setBackgroundColor(colour) { this.colour = colour; }
+    setVisible(on) { this.visible = on; }
+    setBounds(rect) { this.bounds = rect; }
+  }
+  const electron = { app: { dock: { show() {}, hide() {} } }, BrowserWindow: Window, WebContentsView: View,
+    ipcMain: { handle: (key, fn) => invokes.set(key, fn), on: (key, fn) => listeners.set(key, fn) },
+    screen: { getDisplayNearestPoint: () => ({ workArea: { width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
+  };
+  const context = { module: { exports: {} }, __dirname: path.join(__dirname, '..'), process: platform ? Object.create(process, { platform: { value: platform } }) : process,
+    require(id) { if (id === 'electron') return electron; if (id === './windows') return windows; if (id === './lib/app-data') return appData; return require(id); },
+    setInterval(fn) { const timer = { fn, unref() {} }; timers.add(timer); return timer; }, clearInterval(timer) { timers.delete(timer); },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
+  const controller = context.module.exports.createAppWindow({
+    state: () => { calls.push('state'); return { calls: [] }; },
+    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
+    action: msg => { calls.push(['action', msg]); return { ok: true }; },
+    onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
+    settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
+  });
+  const current = () => created.at(-1);
+  const event = () => ({ sender: current().webContents, senderFrame: current().webContents.mainFrame });
+  return {
+    controller, created, timers, calls, current, embed, executions, selections, views, settingsEvents,
+    view: () => views.at(-1),
+    invoke: (msg, sender = event()) => invokes.get('app:invoke')(sender, msg),
+    send: (msg, sender = event()) => listeners.get('app')(sender, msg),
+    event,
+    addFrame(url = embed) { const frame = { url, executeJavaScript: async source => { executions.push(source); return true; } }; current().webContents.mainFrame.frames.push(frame); return frame; },
+  };
+}
 
 test('the app window uses isolated sandboxed preferences and blocks navigation and new windows', () => {
   const h = harness(); h.controller.open(); const w = h.current();
@@ -35,25 +121,10 @@ test('seeking is scoped to the selected call, valid recording time, and the exac
   for (const at of [-1, 60, Infinity, NaN, '3;globalThis.compromised=true']) assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at })).ok, false);
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3 })).ok, false);
   assert.deepEqual(h.executions, []);
-  const frame = h.addFrame();
+  h.addFrame();
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3.5 })).ok, true);
-  assert.equal(frame.media.currentTime, 3.5);
-  assert.equal(frame.media.paused, false);
-});
-
-test('seeks stop at the playable export even with a longer transcript', async () => {
-  const recording = { partial: true, lengthSec: 8 };
-  const h = harness({ recording }); h.controller.open('call-a');
-  const { media } = h.addFrame();
-  const seek = async at => (await h.invoke({ type: 'seek', id: 'call-a', at })).ok;
-  assert.equal(await seek(7.9), true);
-  assert.equal(await seek(8), false);
-  assert.equal(await seek(30), false);
-  assert.equal(media.currentTime, 7.9);
-  recording.lengthSec = 60;
-  recording.partial = false;
-  assert.equal(await seek(30), true);
-  assert.equal(media.currentTime, 30);
+  assert.equal(h.executions.length, 1);
+  assert.match(h.executions[0], /v\.currentTime = 3\.5;/);
 });
 
 test('a missing call does not become the selected player target', async () => {
@@ -246,60 +317,4 @@ test('the Dock or taskbar brings the window back as it was left, restored and in
   assert.equal(w.minimized, false); assert.equal(w.visible, true); assert.equal(w.focused, true);
   w.close(); h.controller.reveal();
   assert.equal(h.created.length, 2, 'a closed window opens fresh');
-});
-
-test('compact playback controls are limited to the selected recording and its own frame', async () => {
-  const h = harness(); h.controller.open('call-a');
-  h.addFrame('https://example.com/embed?v=allowed-video');
-  for (const type of ['toggle-playback', 'watch-playback']) {
-    assert.equal((await h.invoke({ type, id: 'call-a' })).ok, false);
-  }
-  const frame = h.addFrame(), { media, reports } = frame;
-  media.readyState = 0; media.duration = NaN;
-  const run = async type => (await h.invoke({ type, id: 'call-a' })).ok;
-  for (const type of ['toggle-playback', 'watch-playback']) {
-    assert.equal((await h.invoke({ type, id: 'call-b' })).ok, false);
-  }
-  frame.media = null;
-  assert.equal(await run('watch-playback'), false);
-  frame.media = media;
-  assert.equal(await run('watch-playback'), true);
-  assert.deepEqual(reports, [{ type: 'playback', paused: true, position: 0, error: false, duration: null }]);
-  assert.equal(await run('toggle-playback'), true, 'play can start before metadata arrives');
-  assert.equal(reports.at(-1).paused, false);
-  media.currentTime = 8;
-  frame.events.emit('timeupdate', { target: media });
-  assert.equal(reports.at(-1).position, 8);
-  assert.equal(await run('toggle-playback'), true);
-  assert.equal(reports.at(-1).paused, true);
-  media.play = async () => { throw new Error('Unavailable'); };
-  assert.equal(await run('toggle-playback'), false);
-  media.error = {};
-  frame.events.emit('error', { target: media });
-  assert.equal(reports.at(-1).error, true);
-});
-
-test('the player rejects stale seeks against both the latest export and the frame duration', async () => {
-  const recording = { lengthSec: 60 };
-  const h = harness({ recording }); h.controller.open('call-a');
-  const { media, reports, events } = h.addFrame();
-  const seek = at => h.invoke({ type: 'seek', id: 'call-a', at });
-  media.duration = 60;
-  await h.invoke({ type: 'watch-playback', id: 'call-a' });
-  assert.equal(reports.at(-1).duration, 60);
-  recording.lengthSec = 8;
-  assert.equal((await seek(30)).reason, 'stale-seek');
-  assert.equal((await seek(3)).ok, true);
-  assert.equal(media.currentTime, 3);
-  media.duration = 8;
-  events.emit('durationchange', { target: media });
-  assert.equal(reports.at(-1).duration, 8);
-  recording.lengthSec = 60;
-  const rejected = await seek(30);
-  assert.equal(rejected.ok, false);
-  assert.equal(rejected.reason, 'stale-seek');
-  assert.equal(rejected.duration, 8);
-  assert.equal(media.currentTime, 3);
-  assert.equal((await seek(8)).ok, false);
-  assert.equal((await seek(7.9)).ok, true);
 });

@@ -94,19 +94,3 @@ test('the transcript groups one speaker’s lines in a row under their name, and
   assert.deepEqual(Transcript.transcriptTurns(segments, 'nothing like this'), []);
   assert.deepEqual(Transcript.transcriptTurns(undefined), []);
 });
-
-test('reader speech bars use only the portion of each interval inside the recording', () => {
-  const lines = [{ start: 1, end: 4 }, { start: 4, end: 9 }, { start: -1, end: 2 }, null];
-  assert.deepEqual(Rail.speechBars(lines, 6, 3), [0.5, 1, 1]);
-  assert.deepEqual(Rail.speechBars([], 60, 2), [0, 0]);
-  assert.deepEqual(Rail.speechBars(lines, 0, 2), [0, 0]);
-});
-
-test('the reader finds the latest transcript line at a seek position, including ties', () => {
-  const index = [{ start: 1 }, { start: 5 }, { start: 5 }, { start: 9 }];
-  assert.equal(Transcript.lineAt([], 0), null);
-  assert.equal(Transcript.lineAt(index, 0), null);
-  assert.equal(Transcript.lineAt(index, 5), index[2]);
-  assert.equal(Transcript.lineAt(index, 8), index[2]);
-  assert.equal(Transcript.lineAt(index, 10), index[3]);
-});

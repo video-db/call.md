@@ -5443,11 +5443,11 @@ class Recorder {
 
   /** A summary is independent of coaching and whether the call page opens. */
   startSummary(meetingId, { quit = false, retryOnly = false } = {}) {
-    if (this.d.getSettings().summary === false) return { ok: false, reason: 'disabled' };
+    if (this.d.getSettings().summary === false) return;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     // Opening a call (the app window, Review last call) only finishes a summary that was started for it and failed or
     // was interrupted: browsing older calls, recorded before summaries existed, never spends credit by itself.
-    if (retryOnly && !['failed', 'pending'].includes((store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null) || {}).status)) return { ok: false, reason: 'changed' };
+    if (retryOnly && !['failed', 'pending'].includes((store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null) || {}).status)) return;
     if (quit) {
       if (SUMMARY.hasSummaryPlaceholder(store.readText(path.join(dir, 'summary.md')))) {
         store.writeJson(path.join(dir, SUMMARY.SUMMARY_JSON), { status: 'pending', at: Date.now() });
@@ -5455,7 +5455,6 @@ class Recorder {
       return;
     }
     this.summarizeMeeting(meetingId).catch(error => this.log('warn', 'summary failed', { meetingId, error: String(error) }));
-    return { ok: true };
   }
 
   /** A generation interrupted by quitting must never stay “Writing summary…” forever. */

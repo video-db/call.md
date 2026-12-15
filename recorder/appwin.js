@@ -3,7 +3,6 @@
 const path = require('path');
 const { BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
 const windows = require('./windows');
-const { playableDuration } = require('./ui/call-format');
 
 const VIEWS = new Set(['calls', 'connect', 'settings']);
 
@@ -170,78 +169,17 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         }
         return model;
       }
-      if (['seek', 'toggle-playback', 'watch-playback'].includes(msg.type)) {
+      if (msg.type === 'seek') {
         if (msg.id !== selected) return { ok: false, message: 'Open this call first.' };
         const model = detail(msg.id);
-        const { seekTime } = require('./lib/app-data');
-        const at = seekTime(msg.at, playableDuration(model));
-        if (msg.type === 'seek' && (at === null || !model.embed)) return { ok: false, reason: 'stale-seek' };
-        if (!model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
+        const at = require('./lib/app-data').seekTime(msg.at, model.durationSec);
+        if (at === null || !model.embed) return { ok: false, message: 'The recording is not ready to play at this moment.' };
         const frame = win.webContents.mainFrame.frames.find(frame => frame.url === model.embed);
         if (!frame) return { ok: false, message: 'The player is still loading. Try the time again.' };
         // VideoDB's embedded player has no public seek-message API. Only its validated frame receives
         // this fixed media operation; no meeting text or renderer script is evaluated in that frame.
-        if (msg.type === 'watch-playback') {
-          // Listen on the document because the player can replace its media element after load.
-          const attached = await frame.executeJavaScript(`(() => {
-            const media = document.querySelector('video, audio');
-            if (!media || media.error) return false;
-            const report = ({ target }) => {
-              if (target instanceof HTMLMediaElement) parent.postMessage({
-                type: 'playback', paused: target.paused, position: target.currentTime, error: Boolean(target.error),
-                duration: Number.isFinite(target.duration) ? target.duration : null
-              }, '*');
-            };
-            for (const event of ['loadedmetadata', 'durationchange', 'play', 'pause', 'ended', 'timeupdate', 'error']) document.addEventListener(event, report, true);
-            report({ target: media });
-            return true;
-          })()`);
-          return { ok: Boolean(attached) };
-        }
-        if (msg.type === 'seek') {
-          // Wait without moving the playhead. The export can change while metadata loads.
-          const loaded = await frame.executeJavaScript(`(async () => {
-            const v = document.querySelector('video, audio');
-            if (!v || v.error) return false;
-            if (v.readyState > 0) return true;
-            const ready = await new Promise(resolve => {
-              const finish = ok => {
-                clearTimeout(timer);
-                v.removeEventListener('loadedmetadata', loaded);
-                v.removeEventListener('error', failed);
-                resolve(ok);
-              };
-              const loaded = () => finish(true), failed = () => finish(false);
-              const timer = setTimeout(failed, 5000);
-              v.addEventListener('loadedmetadata', loaded);
-              v.addEventListener('error', failed);
-              if (v.preload === 'none') v.preload = 'metadata';
-            });
-            return ready && !v.error && v === document.querySelector('video, audio');
-          })()`);
-          if (msg.id !== selected || !sender(event) || !win.webContents.mainFrame.frames.includes(frame)) {
-            return { ok: false, reason: 'stale-seek' };
-          }
-          const current = detail(msg.id);
-          if (current.embed !== model.embed || frame.url !== current.embed || seekTime(at, playableDuration(current)) === null) {
-            return { ok: false, reason: 'stale-seek' };
-          }
-          if (!loaded) return { ok: false, message: 'Recording unavailable' };
-        }
-        // The same URL can still be playing a shorter file than the latest export describes.
-        const command = msg.type === 'seek' ? `
-          if (v.readyState === 0 || Number.isNaN(v.duration)) return false;
-          if (Number.isFinite(v.duration) && ${at} >= v.duration) return { duration: v.duration };
-          v.currentTime = ${at};
-        ` : 'if (!v.paused) { v.pause(); return true; }';
-        const result = await frame.executeJavaScript(`(async () => {
-          const v = document.querySelector('video, audio');
-          if (!v || v.error) return false;
-          ${command}
-          return v.play().then(() => true, error => error.name === 'AbortError');
-        })()`, true);
-        if (Number.isFinite(result?.duration)) return { ok: false, reason: 'stale-seek', duration: result.duration };
-        return result === true ? { ok: true } : { ok: false, message: 'Recording unavailable' };
+        const ok = await frame.executeJavaScript(`(() => { const v = document.querySelector('video'); if (!v || v.readyState < 1) return false; v.currentTime = ${at}; v.play().catch(() => {}); return true; })()`);
+        return { ok, ...(!ok ? { message: 'The player is still loading. Try the time again.' } : {}) };
       }
       return await action(msg);
     } catch (error) { log('warn', 'app window action failed', { type: msg.type, error: String(error) }); return { ok: false, message: 'Could not open this call. Try again.' }; }

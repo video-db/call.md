@@ -321,7 +321,7 @@ function fillMore() {
   const tipsKey = moreView === 'tips' ? caps.tips : null;
   const peopleInMenu = bar.hasAttribute('data-menu-people') && !peopleBtn.hidden ? peopleCount.textContent : '';
   const askInMenu = bar.hasAttribute('data-menu-ask') && bar.classList.contains('can-ask') && askBtn.dataset.tip;
-  const screenInMenu = bar.hasAttribute('data-menu-screen') && !chScreen.hidden && chScreen.dataset.tip;
+  const screenInMenu = bar.hasAttribute('data-menu-screen') && screenSaid?.click && chScreen.dataset.tip;
   const key = JSON.stringify([askInMenu, screenInMenu, peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
@@ -382,7 +382,8 @@ function fillMore() {
     top.push(row);
   }
   if (screenInMenu) {
-    const row = barMenuItem(screenInMenu, chScreen.querySelector('.ico-disp'), { onClick: () => { closeMore(); screenAction(); } });
+    const icon = chScreen.querySelector(screenSaid.kind === 'window' ? '.ico-win' : '.ico-disp');
+    const row = barMenuItem(screenInMenu, icon, { onClick: () => { closeMore(); screenAction(); } });
     setTip(row, screenInMenu);
     row.ariaLabel = chScreen.ariaLabel;
     top.push(row);

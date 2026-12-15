@@ -1021,6 +1021,7 @@ test('the smallest bar keeps audio and Stop live and moves every optional action
     for (const paused of [true, false]) {
       await menu();
       const screen = item(await page.locator('#ch-screen').getAttribute('aria-label'));
+      assert.ok(await screen.locator('.ico-disp').isVisible());
       assert.equal(await screen.innerText(), await page.locator('#ch-screen').getAttribute('data-tip'));
       await screen.click();
       assert.deepEqual(await barActions(page), [{ type: 'screen-pause', paused }]);
@@ -1030,6 +1031,34 @@ test('the smallest bar keeps audio and Stop live and moves every optional action
     await item('Hide controls').click();
     assert.deepEqual(await barActions(page), [{ type: 'option-action', id: 'hide' }]);
   }
+});
+
+test('narrow Options uses the window glyph and keeps only the available audio-only picker', async t => {
+  const page = await fixture(t, 'dark', 1.5);
+  await narrowPill(page, 'right', 330, 422, true, true);
+  await growPill(page);
+  await page.evaluate(() => chooseCompact(false));
+  const source = screen => page.evaluate(screen => emit({ type: 'state', state: { screen } }), screen);
+  const commands = () => page.evaluate(() => sent.splice(0).filter(m => m.type === 'screen' || m.type === 'screen-pause'));
+  await page.locator('#more-btn').click();
+  await source({ available: true, app: 'Notes', state: 'recording', canPick: true });
+  const row = page.getByRole('menuitem', { name: await page.locator('#ch-screen').getAttribute('aria-label') });
+  assert.ok(await row.locator('.ico-win').isVisible());
+  assert.equal(await row.innerText(), 'Choose a window or pause it');
+  await shot(page, 'narrow-window');
+  await row.click();
+  assert.deepEqual(await commands(), [{ type: 'screen' }]);
+
+  await page.locator('#more-btn').click();
+  for (const canPick of [false, true]) {
+    await source({ available: true, state: 'no_screen', canPick });
+    assert.doesNotMatch(await page.locator('#more').innerText(), /Nothing on screen is recorded/);
+    assert.equal(await page.locator('#more .mi .ico-disp, #more .mi .ico-win').count(), 0);
+    assert.equal(await page.locator('#more .mscr').isVisible(), canPick);
+  }
+  await shot(page, 'narrow-audio-picker');
+  await page.locator('#more .mscr').click();
+  assert.deepEqual(await commands(), [{ type: 'screen' }]);
 });
 
 test('a moving small bar stops its 240 ms slide on pointer arrival', async t => {

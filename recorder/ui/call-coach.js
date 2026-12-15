@@ -1,8 +1,6 @@
 'use strict';
 
-/* A call's page, the Coach tab (app.html loads it before app.js): the call in three numbers, from its own speech
- * (talk share, your questions, your longest stretch), then the coach's take and each note as a card with Play the
- * moment (ctx.seek). A skeleton shows until the notes are written. */
+/* Coaching notes and speech metrics inside the Coach disclosure. */
 (function (root) {
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const { list, text, finite, sec, clock } = F;
@@ -29,38 +27,32 @@
     for (const row of list(c.moments)) if (row && sec(row.at) !== null && (text(row.title) || text(row.note))) cards.push({ label: 'Moment', text: text(row.title) || text(row.note), more: text(row.title) ? text(row.note) : '', at: row.at });
     return cards;
   }
-  /** The number on the Coach tab: its cards. */
+  /** Number of coaching moments. */
   function coachCount(model) {
     return model && model.coach ? coachCards(model.coach).length : 0;
   }
 
   function render(ctx, pane) {
-    const { doc, el, button, S } = ctx, m = S.model, c = m.coach;
-    if (m.pending && m.pending.coach) { ctx.skeleton(pane, [90, 76, 48]); return; }
+    const { el, button, S } = ctx, m = S.model, c = m.coach;
+    if (m.pending?.coach) { pane.append(el('p', 'quiet', 'Coach processing')); return; }
+    if (c?.headline) pane.append(el('p', '', c.headline));
+    if (c?.summary) pane.append(el('p', '', c.summary));
     const numbers = coachNumbers(m);
-    if (numbers.length) {
-      const score = el('div', 'score');
-      for (const n of numbers) { const tile = el('div'); tile.append(el('b', '', n.value), el('span', '', n.label)); score.append(tile); }
-      pane.append(score);
-    }
-    if (m.coachStatus === 'failed' || m.coachTimedOut) pane.append(el('p', 'quiet', 'The written coach notes aren’t available. These observations come from the call’s speech patterns.'));
-    if (!c) { pane.append(el('p', 'quiet', 'No coach’s take for this call.')); return; }
-    const lede = el('div', 'coach-lede'); lede.append(el('div', 'read', m.coachSource === 'ai' ? 'Coach’s take' : 'From your speech patterns'));
-    if (c.headline) lede.append(el('h2', '', c.headline)); if (c.summary) lede.append(el('p', '', c.summary));
-    pane.append(lede);
+    if (numbers.length) pane.append(el('p', 'quiet', numbers.map(n => `${n.label} ${n.value}`).join(' · ')));
+    if (m.coachStatus === 'failed' || m.coachTimedOut) pane.append(el('p', 'quiet', 'Speech patterns only'));
+    if (!c && !numbers.length) pane.append(el('p', 'quiet', 'No coaching notes'));
     for (const card of coachCards(c)) {
-      const box = el('div', 'ctip'), head = el('div', 'h', card.label);
-      if (card.at !== null) head.append(el('span', '', clock(card.at)));
-      box.append(head, el('p', '', card.text));
-      if (card.more) box.append(el('p', 'try', card.more));
+      const row = card.at === null ? el('p', 'ctip') : button('', 'ctip', () => ctx.seek(card.at, row));
+      const words = el('span', '', card.text);
+      if (card.more) words.append(' ', el('span', 'try', card.more));
+      row.append(words);
       if (card.at !== null) {
-        const play = button('', 'play-moment', () => ctx.seek(card.at, play)); play.setAttribute('aria-label', `Play the moment at ${clock(card.at)}`);
-        const tri = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); tri.setAttribute('viewBox', '0 0 24 24'); tri.setAttribute('aria-hidden', 'true');
-        const path = doc.createElementNS(tri.namespaceURI, 'path'); path.setAttribute('d', 'M6 4v16l14-8z'); tri.append(path);
-        play.append(tri, doc.createTextNode('Play the moment')); box.append(play);
+        row.setAttribute('aria-label', `${card.label}. Play from ${clock(card.at)}. ${words.textContent}`);
+        row.append(el('span', 'at', clock(card.at)));
       }
-      pane.append(box);
+      pane.append(row);
     }
+    for (const habit of list(c?.habits)) if (text(habit)) pane.append(el('p', '', habit));
   }
 
   const api = { coachNumbers, coachCards, coachCount, render };

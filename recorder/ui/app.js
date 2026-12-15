@@ -79,9 +79,12 @@
     up: ['M12 19V5', 'm6 11 6-6 6 6'],
     x: ['M18 6 6 18', 'M6 6l12 12'],
     info: ['M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0', 'M12 11v5.5M12 7.6v.1'],
-    // A call's tabs: lines for Summary, sound bars for Transcript, a lightbulb for Coach.
+    ask: ['M6 17l-3 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H6Z', 'M8 10h.2m3.7 0h.2m3.7 0h.2'],
+    play: ['M7 5q0-2 2-1l11 7q1.5 1 0 2L9 20q-2 1-2-1Z'],
+    pause: ['M8 5v14M16 5v14'],
+    expand: ['M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6'],
+    collapse: ['M4 10h6V4m4 0v6h6M4 14h6v6m4 0v-6h6'],
     Summary: ['M4 6h16M4 12h10M4 18h13'],
-    Transcript: ['M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2'],
     Coach: ['M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5', 'M9 18h6M10 22h4'],
   };
   function el(tag, cls, value) {
@@ -116,7 +119,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { stepsWas: {}, arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null };
+  const S = { arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
     const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
@@ -147,28 +150,16 @@
       if (reply && reply.ok === false) notice(reply.message || 'The player isn’t ready yet. Press play and try again.');
     } catch { notice('The player isn’t ready yet. Press play and try again.'); }
   }
-  /** A time was clicked: the player glows once, the line it was on lights up, and on Transcript the line at that
-   * time scrolls into view and lights up too. */
   function lightUp(node) {
     if (!node) return;
     node.classList.remove('hl'); void node.offsetWidth; node.classList.add('hl');
     clearTimeout(node.hlTimer); node.hlTimer = setTimeout(() => node.classList.remove('hl'), 1200);
   }
   function seen(at, source) {
-    const slot = $('player-slot');
-    if (slot && slot.querySelector('.player')) {
-      const glow = slot.querySelector('.player-glow') || el('span', 'player-glow');
-      glow.setAttribute('aria-hidden', 'true'); glow.remove(); slot.prepend(glow);
-      glow.addEventListener('animationend', () => glow.remove(), { once: true });
-      if (RM.matches) setTimeout(() => glow.remove(), 760);
-    }
     if (source) lightUp(source.closest('.ctip, li, p, .pin-row, .bub'));
-    if (S.tab !== 'Transcript' || (source && source.matches('.bub'))) return;
+    if (source && source.matches('.bub')) return;
     let line = null;
     for (const node of doc.querySelectorAll('#transcript-lines .bub')) if (Number(node.dataset.at) <= at + 0.01) line = node;
-    if (!line) return;
-    const body = $('call-body'), b = body.getBoundingClientRect(), r = line.getBoundingClientRect();
-    if (r.top < b.top + 4 || r.bottom > b.bottom - 4) body.scrollTo({ top: body.scrollTop + (r.top - b.top) - b.height / 3, behavior: RM.matches ? 'auto' : 'smooth' });
     lightUp(line);
   }
   /** The transcript line a time comes from: who said it and when, for the quote shown over a time. */
@@ -207,6 +198,7 @@
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
   function go(view) {
     const was = S.view; S.view = view;
+    if (was === 'call') { S.playerEvents?.abort(); closeRowMenu(); }
     if (was !== view) send({ type: 'view', view });
   }
   function header() {
@@ -220,7 +212,7 @@
     $('view-title').hidden = S.view === 'call';
     $('back').hidden = S.view !== 'call';
     $('search-label').hidden = S.view !== 'calls';
-    $('show-files').hidden = S.view !== 'call';
+    doc.querySelector('.window').classList.toggle('reading', S.view === 'call');
     callTools();
     // Record is on the Calls list; while a call records, every view shows the recording with Stop.
     const r = S.state.recording || {}, active = Boolean(r.active);
@@ -255,11 +247,15 @@
     const acts = list(tip.actions).filter((a) => a && typeof a.id === 'string').map((a) => button(text(a.label), 'button', () => action({ type: 'tip-action', id: tip.id, act: a.id })));
     box.replaceChildren(close, el('b', 'tip-title', text(tip.title)), el('span', 'tip-line', text(tip.line)), ...acts);
   }
-  /** A call's page: Copy link only when the recording has a link, Copy summary only when there is a summary to copy. */
+  /** Actions on the call toolbar follow the selected call. */
   function callTools() {
     const m = S.view === 'call' ? S.model : null;
     $('copy-link').hidden = !(m && m.recording && m.recording.playerUrl);
-    $('copy-summary').hidden = !(m && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind));
+    $('call-more').hidden = !m;
+    if (!m) {
+      $('ask-toggle').hidden = true;
+      $('ask-toggle').setAttribute('aria-expanded', 'false');
+    }
   }
   /** The sidebar's one highlight slides to the current item; it is placed at once the first time and on a resize. */
   let glideAt = null;
@@ -287,7 +283,7 @@
   }
   // A row's ⋯ menu: Open and Show files.
   let rowMenu = null;
-  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open').forEach((b) => b.classList.remove('open')); }
+  function closeRowMenu() { if (rowMenu) { rowMenu.remove(); rowMenu = null; } doc.querySelectorAll('.row-more.open, #call-more.open').forEach((b) => b.classList.remove('open')); }
   function openRowMenu(more, id) { openMenu(more, [['Open', () => openCall(id)], ['Show files', () => action({ type: 'open-folder', id })]]); }
   /** A ⋯ menu under its button: [label, run] items; a second click, Esc or a click elsewhere closes it. */
   function openMenu(more, items) {
@@ -383,28 +379,38 @@
   }
   function detailShell() {
     $('content').className = 'content detail-content';
-    const grid = el('div', 'call-grid'), body = el('section', 'call-body'), rail = el('aside', 'rail');
-    body.id = 'call-body'; rail.id = 'call-rail'; rail.setAttribute('aria-label', 'Recording and moments');
-    const head = el('div'); head.id = 'call-head';
-    const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Call views');
-    const thumb = el('i', 'tab-thumb'); thumb.setAttribute('aria-hidden', 'true'); tabs.append(thumb);
-    for (const name of ['Summary', 'Transcript', 'Coach']) {
-      const tab = button('', '', () => changeTab(name)); tab.id = `tab-${name}`; tab.dataset.tab = name; tab.append(icon(name), doc.createTextNode(name));
-      tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
+    const body = el('article', 'call-body'); body.id = 'call-body';
+    const ask = el('aside'); ask.id = 'ask-box'; ask.hidden = true; ask.setAttribute('aria-label', 'Ask about this call');
+    for (const id of ['call-head', 'player-slot', 'call-summary', 'call-pins', 'call-coach', 'call-transcript']) {
+      const section = el('div'); section.id = id; body.append(section);
     }
-    const pane = el('section', 'tab-content'); pane.id = 'tab-content'; pane.setAttribute('role', 'tabpanel');
-    const player = el('div'); player.id = 'player-slot';
-    const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
-    const ask = el('div'); ask.id = 'ask-box';
-    const rest = el('div'); rest.id = 'rail-rest';
-    body.append(head, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(grid);
-    S.playerUrl = null; S.detailStamp = '';
+    const status = el('span', 'sr'); status.id = 'summary-status'; status.setAttribute('role', 'status');
+    body.prepend(status); $('content').replaceChildren(ask, body);
+    $('content').scrollTop = 0;
+    S.playerUrl = null; S.detailStamp = ''; S.transcriptStamp = null;
+  }
+  function disclosure(id, label, symbol) {
+    const box = el('details', 'disclosure'), head = el('summary');
+    box.id = id;
+    head.append(icon(symbol), doc.createTextNode(label), icon('back'));
+    box.append(head);
+    return box;
+  }
+  function toggleAsk(open) {
+    const box = $('ask-box'), toggle = $('ask-toggle');
+    if (!box || toggle.hidden) return;
+    box.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      $('content').scrollTop = 0;
+      ($('ask-input').parentElement.hidden ? $('ask-here-toggle') : $('ask-input')).focus();
+    } else toggle.focus();
   }
   async function openCall(id) {
     if (typeof id !== 'string' || !id) { showCalls(); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.showSteps = false; S.stepsWas = {}; S.arrival = null; counts.delete('player'); for (const k of [...counts.keys()]) if (k.startsWith('step-')) counts.delete(k); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call'); S.selected = id; S.model = null; counts.delete('player'); S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };
@@ -418,7 +424,7 @@
       const model = await invoke({ type: 'call', id, open: initial });
       if (request !== S.load || S.selected !== id || S.view !== 'call') return;
       if (!model || model.error || model.ok === false) {
-        S.model = null; S.detailStamp = ''; S.playerUrl = null;
+        S.model = null; S.detailStamp = ''; S.playerUrl = null; S.playerEvents?.abort(); callTools();
         $('content').replaceChildren(empty('This call couldn’t be opened', model && model.message || 'Go back to Calls and try again.'));
         return;
       }
@@ -455,103 +461,54 @@
     if (!container || !container.contains(focused) || focused.tagName === 'INPUT') return () => {};
     const key = node => [node.tagName, node.getAttribute('aria-label'), node.textContent].join('|');
     const wanted = key(focused);
-    const matches = () => [...container.querySelectorAll('button, [tabindex]')].filter(node => key(node) === wanted);
+    const matches = () => [...container.querySelectorAll('button, summary, [tabindex]')].filter(node => key(node) === wanted);
     const index = matches().indexOf(focused);
     return () => { const replacement = matches()[index]; if (replacement) replacement.focus({ preventScroll: true }); };
   }
   function renderCall() {
     const m = S.model;
-    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins]);
-    if (signature === S.detailStamp) return;
+    const stamp = JSON.stringify(m.segments || []);
+    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.video, m.embedHosts, m.attendees, m.hasSpeech, m.talkShareKnown, m.coachTimedOut, m.coachSource, m.summaryData, m.summary, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins]);
+    if (signature === S.detailStamp && stamp === S.transcriptStamp) return;
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));
     quoteHide();
-    // The prototype's line: "Wed 9 Dec, 11:02 · 32 min · Zoom · You, Priya, Dan (beta)"; names come from speaker naming, so they say beta.
+    const content = $('content'), transcript = $('call-transcript');
+    const top = transcript.getBoundingClientRect().top, scroll = content.scrollTop;
+    // scrollIntoView also leaves the scroll-padding above the transcript.
+    const reading = scroll > 0 && (top <= content.getBoundingClientRect().top + parseFloat(getComputedStyle(content).scrollPaddingTop) + 1 || transcript.contains(doc.activeElement));
+    const expanded = [...content.querySelectorAll('details[open]')].map(n => n.id);
     const head = $('call-head'), metadata = el('div', 'call-meta'), date = time(m.startedAt);
     if (Number.isFinite(date)) {
       const d = new Date(date);
-      metadata.append(el('span', '', `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
+      metadata.append(el('span', '', d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' })));
     }
-    metadata.append(el('span', '', duration(m.durationSec)));
-    const app = appInfo(m.windowApp);
-    if (app.name) { const where = el('span'); where.append(glyph(m.windowApp, true), doc.createTextNode(app.name)); metadata.append(where); }
-    const named = [...new Set([...list(m.people).map(p => text(p && p.label)).filter(n => n && n !== 'Them'), ...list(m.attendees).map(text).filter(Boolean)])];
-    const who = el('span', '', ['You', ...named].join(', '));
-    if (named.length) who.append(el('i', 'beta', 'beta'));
-    metadata.append(who);
-    if (page.summary.processing(m)) S.showSteps = true;
+    if (!safeEmbed(m)) metadata.append(el('span', '', duration(m.durationSec)));
     head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
-    // Do not disturb a transcript search caret when processing status changes.
-    const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
-    const scroll = $('call-body').scrollTop;
-    // The summary (or the coach's notes) arrives while its tab shows: its lines rise in, then each time glows once.
-    const now = { summary: page.summary.summaryState(m).kind, coach: Boolean(m.pending && m.pending.coach) }, was = S.arrival;
-    const arrive = Boolean(was) && ((S.tab === 'Summary' && !['ready', 'markdown'].includes(was.summary) && ['ready', 'markdown'].includes(now.summary)) || (S.tab === 'Coach' && was.coach && !now.coach));
-    S.arrival = now;
-    renderTab(arrive); page.rail.render(ctx); callTools();
-    $('call-body').scrollTop = scroll;
+    page.rail.render(ctx, metadata);
+    const summary = $('call-summary'), waiting = summary.querySelector('.processing');
+    summary.replaceChildren();
+    page.summary.render(ctx, summary);
+    if (summary.querySelector('.processing')) $('summary-status').textContent = '';
+    if (waiting && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind)) {
+      summary.animate([{ opacity: 0 }, { opacity: 1 }], parseFloat(getComputedStyle(summary).getPropertyValue('--t-comp')));
+      $('summary-status').textContent = 'Summary ready';
+    }
+    const coach = disclosure('coach', 'Coach', 'Coach');
+    $('call-coach').replaceChildren(coach);
+    page.coach.render(ctx, coach);
+    // Preserve search, selection and focus when processing updates only the summary or recording.
+    if (stamp !== S.transcriptStamp) {
+      S.transcriptStamp = stamp;
+      transcript.replaceChildren();
+      page.transcript.render(ctx, transcript);
+    }
+    for (const id of expanded) if ($(id)) $(id).open = true;
+    callTools();
+    content.scrollTop = scroll + (reading ? transcript.getBoundingClientRect().top - top : 0);
     restoreFocus();
-    if (editing && $('transcript-search')) { $('transcript-search').focus({ preventScroll: true }); $('transcript-search').setSelectionRange(cursor, cursor); }
   }
-  const TABS = ['Summary', 'Transcript', 'Coach'];
-  let tabSeq = 0;
-  function changeTab(name) {
-    if (!TABS.includes(name) || !S.model || name === S.tab) return;
-    const dir = TABS.indexOf(name) > TABS.indexOf(S.tab) ? 1 : -1, html = doc.documentElement, pane = $('tab-content');
-    S.tab = name; quoteHide(); html.style.setProperty('--dir', dir);
-    if (RM.matches || typeof doc.startViewTransition !== 'function') {
-      renderTab(); pane.classList.remove('tab-in'); void pane.offsetWidth; pane.classList.add('tab-in'); return;
-    }
-    // The content's snapshots are drawn over the page, so they are clipped to the column's visible part.
-    const clip = () => {
-      const body = $('call-body').getBoundingClientRect(), r = $('tab-content').getBoundingClientRect();
-      html.style.setProperty('--vt-clip-top', `${Math.max(0, body.top - r.top)}px`);
-      html.style.setProperty('--vt-clip-height', `${Math.max(0, body.bottom - Math.max(body.top, r.top))}px`);
-    };
-    const seq = ++tabSeq; clip(); pane.style.viewTransitionName = 'vt-tab';
-    const vt = doc.startViewTransition(() => { renderTab(); clip(); });
-    vt.ready.catch(() => {});
-    vt.finished.catch(() => {}).then(() => { if (seq === tabSeq && $('tab-content')) $('tab-content').style.viewTransitionName = ''; });
-  }
-  /** The thumb sits under the picked tab; it slides there, except the first time. */
-  function moveThumb() {
-    const thumb = doc.querySelector('.tab-thumb'), on = doc.querySelector(`[data-tab="${S.tab}"]`);
-    if (!thumb || !on || !on.offsetWidth) return;
-    const first = !thumb.dataset.placed;
-    if (first) thumb.style.transition = 'none';
-    thumb.style.width = `${on.offsetWidth}px`; thumb.style.transform = `translateX(${on.offsetLeft}px)`;
-    if (first) { void thumb.offsetWidth; thumb.style.transition = ''; thumb.dataset.placed = '1'; thumb.parentElement.classList.add('sliding'); }
-  }
-  function renderTab(arrive = false) {
-    const pane = $('tab-content'); pane.replaceChildren();
-    doc.querySelectorAll('[data-tab]').forEach((tab) => { const selected = tab.dataset.tab === S.tab; tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1; });
-    // Coach waits with a small dot until its notes are written, then counts them.
-    const coachTab = $('tab-Coach'), waiting = Boolean(S.model.pending && S.model.pending.coach), count = waiting ? 0 : page.coach.coachCount(S.model);
-    if (coachTab && waiting !== Boolean(coachTab.querySelector('.tab-dot'))) {
-      if (waiting) { const dot = el('i', 'tab-dot'); dot.setAttribute('aria-label', 'Not ready yet'); coachTab.append(dot); } else coachTab.querySelector('.tab-dot').remove();
-    }
-    if (coachTab) {
-      const shown = coachTab.querySelector('.tab-count');
-      if (!count) { if (shown) shown.remove(); } else if (shown) shown.textContent = String(count); else coachTab.append(el('span', 'tab-count', count));
-    }
-    moveThumb();
-    pane.setAttribute('aria-labelledby', `tab-${S.tab}`);
-    if (S.tab === 'Summary') page.summary.render(ctx, pane);
-    else if (S.tab === 'Transcript') page.transcript.render(ctx, pane);
-    else page.coach.render(ctx, pane);
-    if (arrive) {
-      const lines = [...pane.querySelectorAll('.read, p, .jump, h3, li, .score, .coach-lede > *, .ctip')].filter((n) => !n.parentElement.closest('li, .ctip'));
-      lines.forEach((n, i) => { n.classList.add('rv'); n.style.animationDelay = `${i * 40}ms`; });
-      pane.querySelectorAll('.rv .time-chip').forEach((c, i) => { c.style.animationDelay = `${lines.length * 40 + 160 + i * 40}ms`; });
-    }
-  }
-  function skeleton(pane, widths) {
-    const box = el('div', 'skeleton'); box.setAttribute('aria-label', 'Writing…');
-    for (const w of widths) { const line = el('div', 'sk'); line.style.width = `${w}%`; box.append(line); }
-    pane.append(box);
-  }
-  /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
-  const ctx = { doc, S, RM, el, button, icon, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, chip, seek, action, invoke, notice, quoteShow, quoteHide, disclosure, infoMark, counting, safeEmbed, page };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {
@@ -724,21 +681,29 @@
   $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
   $('record').addEventListener('click', () => action({ type: 'record' }));
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
-  $('show-files').addEventListener('click', () => { if (S.selected) action({ type: 'open-folder', id: S.selected }); });
+  $('ask-toggle').addEventListener('click', () => toggleAsk($('ask-box').hidden));
   $('copy-link').addEventListener('click', () => { if (S.selected) action({ type: 'copy-link', id: S.selected }); });
-  $('copy-summary').addEventListener('click', () => { if (S.selected) action({ type: 'copy-summary', id: S.selected }); });
+  $('call-more').addEventListener('click', () => {
+    const id = S.selected, m = S.model;
+    if (!id || !m) return;
+    const items = [];
+    if (['ready', 'markdown'].includes(page.summary.summaryState(m).kind)) items.push(['Copy summary', () => action({ type: 'copy-summary', id })]);
+    if (m.recording && m.recording.playerUrl) items.push(['Open recording', () => action({ type: 'open-player', id })]);
+    items.push(['Show files', () => action({ type: 'open-folder', id })]);
+    openMenu($('call-more'), items);
+  });
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });
-  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more')) closeRowMenu(); });
+  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.contains(e.target) && !e.target.closest('.row-more, #call-more')) closeRowMenu(); });
   $('content').addEventListener('scroll', closeRowMenu);
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings… catches it first.
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
-    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) closeRowMenu(); else if (S.view === 'call') showCalls(); }
-    else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
-      const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
-      const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-      e.preventDefault(); changeTab(tabs[next].dataset.tab); tabs[next].focus();
+    else if (e.key === 'Escape') {
+      quoteHide();
+      if (rowMenu) closeRowMenu();
+      else if ($('ask-box') && !$('ask-box').hidden) toggleAsk(false);
+      else if (S.view === 'call') showCalls();
     } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.matches('.call-row')) {
       const rows = [...doc.querySelectorAll('.call-row')], next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
       if (rows[next]) { e.preventDefault(); rows[next].focus(); }

@@ -1,8 +1,6 @@
 'use strict';
 
-/* A call's page, the Transcript tab (app.html loads it before app.js): a search row, then the call's lines as bubbles
- * under each speaker's name, as the popped-out transcript draws them; a click on a line or its time plays it
- * (ctx.seek). Every name and word is a text node, so a transcript can never add markup. */
+/* Each line is one seek target. Its speaker and time are available even while the time is faded out. */
 (function (root) {
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const { list, text, sec, clock } = F;
@@ -37,13 +35,16 @@
     const { doc, el, button, S } = ctx, pane = doc.getElementById('transcript-lines'); if (!pane) return; pane.replaceChildren();
     const query = S.transcriptQuery;
     for (const turn of transcriptTurns(S.model.segments, query)) {
-      const box = el('div', 'turn'), who = el('div', `who${turn.src === 'me' ? ' you' : ''}`), name = el('span');
-      name.append(highlighted(ctx, turn.name, query));
-      const time = button(clock(turn.start), 't', () => ctx.seek(turn.start, box.querySelector('.bub'))); time.setAttribute('aria-label', `Play from ${clock(turn.start)}`);
-      who.append(name, time); box.append(who);
-      for (const line of turn.lines) {
-        const bubble = button('', 'bub', () => ctx.seek(line.start, bubble)); bubble.dataset.at = String(line.start);
-        bubble.append(highlighted(ctx, line.text, query)); box.append(bubble);
+      const box = el('div', 'turn');
+      for (const [index, line] of turn.lines.entries()) {
+        const row = button('', 'bub', () => ctx.seek(line.start, row));
+        row.dataset.at = String(line.start);
+        const name = el('span', 'who'), words = el('span'), at = el('span', 'at');
+        if (!index) name.append(highlighted(ctx, turn.name, query));
+        words.append(highlighted(ctx, line.text, query));
+        at.append(ctx.icon('play'), clock(line.start));
+        row.setAttribute('aria-label', `Play from ${clock(line.start)}, ${turn.name}: ${line.text}`);
+        row.append(name, words, at); box.append(row);
       }
       pane.append(box);
     }
@@ -52,11 +53,22 @@
   function render(ctx, pane) {
     const { el, S } = ctx;
     if (!list(S.model.segments).length) { pane.append(el('p', 'quiet', 'No speech was transcribed in this call.')); return; }
-    const search = el('label', 'search transcript-search'), input = el('input');
+    const head = el('div', 'transcript-head'), search = el('label', 'search transcript-search'), input = el('input');
+    const toggle = ctx.button('', 'icon-button', () => {
+      search.hidden = !search.hidden;
+      toggle.setAttribute('aria-expanded', String(!search.hidden));
+      if (!search.hidden) input.focus();
+      else if (input.value) { input.value = S.transcriptQuery = ''; fill(ctx); }
+    });
+    search.hidden = !S.transcriptQuery;
+    toggle.setAttribute('aria-label', 'Search transcript');
+    toggle.setAttribute('aria-expanded', String(!search.hidden));
+    toggle.append(ctx.icon('search'));
+    head.append(el('h2', '', 'Transcript'), toggle);
     input.autocomplete = 'off'; input.spellcheck = false;
     input.id = 'transcript-search'; input.type = 'search'; input.placeholder = 'Search the transcript'; input.setAttribute('aria-label', 'Search the transcript'); input.value = S.transcriptQuery;
     search.append(ctx.icon('search'), input); const lines = el('div'); lines.id = 'transcript-lines';
-    pane.append(search, lines); input.addEventListener('input', () => { S.transcriptQuery = input.value; fill(ctx); }); fill(ctx);
+    pane.append(head, search, lines); input.addEventListener('input', () => { S.transcriptQuery = input.value; fill(ctx); }); fill(ctx);
   }
 
   const api = { transcriptTurns, render };

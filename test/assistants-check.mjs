@@ -86,6 +86,7 @@ const chips = (s, f) => s.locator(`.feat[data-feature="${f}"] .engine`);
 const open = async (p, id) => {
   await p.evaluate((id) => window.qa.emit({ type: 'open', id }), id);
   await p.waitForFunction((id) => window.callmdSelectedCall() === id && document.querySelector('#ask-input'), id);
+  await p.locator('#ask-toggle').click();
 };
 const question = async (p) => {
   await p.locator('#ask-here').fill('Example question');
@@ -169,7 +170,7 @@ test('Settings, Connect and Ask distinguish a config entry from a set-up account
   const accountRoutes = routes({ found: { chatgpt: 'account' } });
   await s.evaluate((routes) => { window.qa.data.ask = { routes }; window.qa.emit({ type: 'changed' }); }, accountRoutes);
   await p.evaluate((routes) => window.qa.emit({ type: 'state', state: { ...window.qa.data, routes, askDefault: null } }), accountRoutes);
-  assert.equal(await p.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
+  assert.equal(await p.locator('#ask-heading').innerText(), 'Ask about this call');
   await p.locator('#ask-input').fill('Which dates?');
   await p.locator('#ask-input').press('Enter');
   assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, question: 'Which dates?' });
@@ -473,7 +474,7 @@ test('Chat with Claude Code on a call page: named, asked once in its own words, 
     };
   });
   await open(p, 'first');
-  assert.equal(await p.locator('#ask-here-toggle').innerText(), 'Or answer here with Claude Code');
+  assert.equal(await p.locator('#ask-here-toggle').innerText(), 'Answer here with Claude Code');
   await p.locator('#ask-here-toggle').click();
   assert.equal(await p.locator('#ask-here').getAttribute('placeholder'), 'Ask Claude Code about this call');
   await question(p);
@@ -1073,4 +1074,38 @@ test('the pill moves the live transcript to its own window, and back with the fu
     assert.deepEqual(await pops(), [true, false], 'the full bar takes it back');
     await p.close();
   }
+});
+
+test('the reader keeps the focused transcript line in place when the summary arrives', async (t) => {
+  const p = await page(t, 'app', { account });
+  await p.evaluate(() => {
+    const model = qa.model = {
+      title: '<b>Call</b>', durationSec: 120, summaryData: { status: 'pending' },
+      segments: Array.from({ length: 60 }, (_, i) => ({ src: 'me', start: i * 2, end: i * 2 + 1, text: 'Example' })),
+      coach: { strengths: [{ at: 4, point: 'A clear outcome.' }] },
+    };
+    qa.reply = m => m.type === 'call' && model;
+    qa.emit({ type: 'open', id: 'first' });
+  });
+  await p.locator('#call-summary .processing').waitFor();
+  assert.equal(await p.locator('.call-title b').count(), 0);
+  assert.ok(await p.locator('#ask-box').isHidden());
+  await p.locator('#coach summary').click();
+  assert.equal(await p.locator('#coach .ctip:visible').count(), 1);
+  const line = p.locator('#transcript-lines .bub').nth(24);
+  await line.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await line.focus();
+  await p.keyboard.press('Tab');
+  const focused = p.locator('#transcript-lines .bub:focus-visible');
+  await p.waitForFunction(() => getComputedStyle(document.querySelector('.bub:focus-visible .at')).opacity === '1');
+  assert.match(await focused.getAttribute('aria-label'), /0:50, You: Example/);
+  const top = (await focused.boundingBox()).y;
+  await p.evaluate(() => {
+    qa.model.summaryData = { status: 'ready', summary: { overview: [{ text: 'Outcome' }], actionItems: [{ text: 'Next step' }] } };
+    qa.emit({ type: 'refresh' });
+  });
+  await p.getByRole('checkbox', { name: 'Done: Next step' }).waitFor();
+  assert.ok(Math.abs((await focused.boundingBox()).y - top) < 1);
+  assert.equal(await p.locator('#coach .ctip:visible').count(), 1);
+  assert.equal(await p.locator('#call-body').evaluate(el => getComputedStyle(el).overflowY), 'visible');
 });

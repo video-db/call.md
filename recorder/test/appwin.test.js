@@ -318,3 +318,19 @@ test('the Dock or taskbar brings the window back as it was left, restored and in
   w.close(); h.controller.reveal();
   assert.equal(h.created.length, 2, 'a closed window opens fresh');
 });
+
+test('compact playback controls are limited to the selected recording and its own frame', async () => {
+  const h = harness(); h.controller.open('call-a');
+  h.addFrame('https://example.com/embed?v=allowed-video');
+  for (const type of ['toggle-playback', 'watch-playback']) {
+    assert.equal((await h.invoke({ type, id: 'call-a' })).ok, false);
+  }
+  h.addFrame();
+  for (const type of ['toggle-playback', 'watch-playback']) {
+    assert.equal((await h.invoke({ type, id: 'call-b' })).ok, false);
+    assert.equal((await h.invoke({ type, id: 'call-a' })).ok, true);
+  }
+  assert.equal(h.executions.length, 2);
+  assert.match(h.executions[0], /v\.pause\(\)/);
+  assert.match(h.executions[1], /timeupdate/);
+});

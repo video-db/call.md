@@ -1053,6 +1053,24 @@ test('Saved, Watch and page actions keep the selected call id, and Cancel leaves
   }
 });
 
+test('Screen has the right accessible hint before a call and stays hidden without screen capture', async (t) => {
+  const p = await page(t, 'widget', {});
+  const button = p.locator('#ch-screen');
+  const show = screen => p.evaluate(screen => window.qa.emit({ type: 'state', state: { status: 'idle', visible: true, signedIn: true, screen } }), screen);
+  await show({ available: false });
+  assert.equal(await button.isVisible(), false);
+  for (const [screen, title] of [
+    [{ settings: true, state: 'off' }, 'Screen off. Click to change it in Settings.'],
+    [{ settings: true, state: 'next', display: 2 }, 'Records display 2 when you start. Click to change it in Settings.'],
+    [{ canPick: true, state: 'off' }, 'Screen off. Click to record a window.'],
+  ]) {
+    await show({ available: true, ...screen });
+    await button.waitFor({ state: 'visible' });
+    assert.equal(await button.getAttribute('data-tip'), title);
+    assert.equal(await button.getAttribute('aria-label'), title);
+  }
+});
+
 test('the live transcript comes back with the full bar after the pill: Expand, the shortcut, and again', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });

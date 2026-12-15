@@ -200,49 +200,21 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
   return links;
 }
 
-// The metadata block Call.md writes at the top of summary.md (lib/export-md.js renderSummaryMarkdown): its title, then
-// Date, Time, Duration and, when known, Description, Attendees and Recording lines. Attendees are the calendar's
-// invitees, so the block never reaches a page. Recognised only as a group (Date, Time and Duration together, blank
-// lines and a leading byte-order mark allowed), so a summary written by hand is kept as it is.
-const SUMMARY_META = /^\*\*(Date|Time|Duration|Description|Attendees|Recording):\*\*/;
+// summary.md for a page. Call.md writes a metadata block at its top (lib/export-md.js renderSummaryMarkdown), whose
+// Attendees line lists the calendar's invitees. Fail closed: the summary is the body from its first section (## ...) to
+// the footer, however short; with no section, the text as written. Either way no Attendees line is ever kept, whatever
+// else is or isn't around it, so an edited, re-saved or partial block can't bring invitees onto a page.
+const ATTENDEES_LINE = (line) => /^attendees\s*:/i.test(line.replace(/[*_]/g, '').trim());
 function summaryText(text) {
   if (!text || SUMMARY.hasSummaryPlaceholder(text)) return null;
-  const clean = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const lines = clean.split('\n');
-  const keys = new Set();
-  let titled = false;
-  let i = 0;
-  for (; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    if (!titled && !keys.size && /^# /.test(line)) {
-      titled = true;
-      continue;
-    }
-    const meta = line.match(SUMMARY_META);
-    if (!meta) break;
-    keys.add(meta[1]);
-  }
-  if (!['Date', 'Time', 'Duration'].every((k) => keys.has(k))) return summaryBody(clean) || clean.trim() || null; // by hand
-  // Generated: the body from its first section (Overview) to the footer, however short; never the block itself.
-  let body = lines.slice(i).join('\n');
+  let body = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const at = body.search(/^## /m);
-  if (at > 0) body = body.slice(at);
-  const foot = body.search(/^---\s*$/m);
-  if (foot >= 0) body = body.slice(0, foot);
-  return body.trim() || null;
-}
-
-/** The written summary from summary.md (Overview onward), or null while it is the placeholder. */
-function summaryBody(text) {
-  if (!text || text.includes(SUMMARY_PLACEHOLDER)) return null;
-  const at = text.search(/^## /m);
-  if (at < 0) return null;
-  let body = text.slice(at);
-  const foot = body.search(/^---\s*$/m);
-  if (foot >= 0) body = body.slice(0, foot);
-  body = body.trim();
-  return body.length > 20 ? body : null;
+  if (at >= 0) {
+    body = body.slice(at);
+    const foot = body.search(/^---\s*$/m);
+    if (foot >= 0) body = body.slice(0, foot);
+  }
+  return body.split('\n').filter((line) => !ATTENDEES_LINE(line)).join('\n').trim() || null;
 }
 
 const NEXT_STEPS = /\b(next steps?|follow[- ]?up|action items?|by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|next week|end of (?:the )?(?:day|week))|i'?ll send|we'?ll send|i will send|send (?:you|it|that|over)|set up (?:a |another )?(?:call|meeting|time)|schedule (?:a|another|the)|circle back|owner|deadline)\b/i;

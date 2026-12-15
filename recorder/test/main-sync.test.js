@@ -399,8 +399,8 @@ test('the person themselves, by their calendar account too: left out of the call
   vm.runInContext(main.match(/function selfNames\([\s\S]*?\n\}/)[0], context);
   const self = context.selfNames();
   const { inviteeNames } = require('../lib/invitees');
-  const list = ['Calendar Owner', 'Vdb Person', 'Alex Kim', 'calendar.owner@example.org'];
-  assert.deepEqual(inviteeNames(list, self), ['Alex Kim'], 'the capture and the reminder card');
+  const list = ['Calendar Owner', 'Vdb Person', 'Invitee Sentinel One', 'calendar.owner@example.org'];
+  assert.deepEqual(inviteeNames(list, self), ['Invitee Sentinel One'], 'the capture and the reminder card');
   const R = require('../lib/review');
   const page = require('../lib/review-page/index.js');
   const real = page.renderSharedHtml;

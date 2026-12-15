@@ -4554,8 +4554,8 @@ for (const method of ['oauth', 'key']) {
 
 test('the published page never names the calendar invitees: processing at Stop and ready, published and updated, Speaker names off or on, any summary', async (t) => {
   const md = require('../lib/export-md');
-  const invitees = ['Zed Invitee', 'Yara Guest', 'guest@example.org'];
-  const absent = /Zed|Invitee|Yara|Guest|guest@example\.org/;
+  const invitees = ['Invitee Sentinel One', 'Invitee Sentinel Two', 'sentinel.guest@example.org'];
+  const absent = /Invitee Sentinel|sentinel\.guest/;
   const t0 = Date.parse('2026-12-10T09:00:00Z');
   const meta = { title: 'Pricing review', startedAt: t0, durationSec: 60, attendees: invitees };
   const summaries = {
@@ -4574,7 +4574,7 @@ test('the published page never names the calendar invitees: processing at Stop a
       // As Stop leaves it: the invitees saved with the call, the generated summary.md, the transcript.
       store.writeJson(file, { meeting_id: meeting, page_owner: 'owner-a', title: meta.title, title_source: 'calendar', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 60000).toISOString(), duration_sec: 60, status: 'processing', attendees: invitees, export: { status: 'pending' } });
       const line = (who, text, s) => ({ t: 'transcript', ts: t0 + (s + 4) * 1000, src: who ? 'them' : 'me', ...(who ? { who } : {}), text, start: t0 + s * 1000, end: t0 + (s + 4) * 1000 });
-      for (const e of [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }, line(null, 'Shall we start?', 1), line('1A', 'The release is almost ready.', 6), ...(named ? [{ t: 'speaker', ts: t0, who: '1A', name: 'Priya', by: 'ai' }] : []), { t: 'ended', ts: t0 + 60000, duration_sec: 60 }]) store.appendJsonLine(path.join(dir, 'events.jsonl'), e);
+      for (const e of [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }, line(null, 'Shall we start?', 1), line('1A', 'The release is almost ready.', 6), ...(named ? [{ t: 'speaker', ts: t0, who: '1A', name: 'Sentinel Speaker', by: 'ai' }] : []), { t: 'ended', ts: t0 + 60000, duration_sec: 60 }]) store.appendJsonLine(path.join(dir, 'events.jsonl'), e);
       fs.writeFileSync(path.join(dir, 'summary.md'), md.renderSummaryMarkdown(meta));
       // The processing page at Stop, then the ready page updated in place with the summary.
       assert.equal((await ctx.rec.share({ meeting, what: 'page' })).ok, true, label);
@@ -4592,8 +4592,8 @@ test('the published page never names the calendar invitees: processing at Stop a
       assert.doesNotMatch(ready, /Attendees/, `${label}: no metadata block from summary.md`);
       if (kind === 'a hand-written summary') assert.match(ready, /We agreed to ship on Friday\./, `${label}: a summary written by hand is kept`);
       if (kind === 'a long generated summary') assert.match(ready, /Check the release on Thursday/, label);
-      if (named) assert.match(ready, /<span class="lane-name" title="Priya">Priya<\/span>/, `${label}: speaker names from the transcript stay`);
-      else assert.doesNotMatch(ready, /Priya/, label);
+      if (named) assert.match(ready, /<span class="lane-name" title="Sentinel Speaker">Sentinel Speaker<\/span>/, `${label}: speaker names from the transcript stay`);
+      else assert.doesNotMatch(ready, /Sentinel Speaker/, label);
       await ctx.rec.shutdown();
     }
   }

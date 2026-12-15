@@ -95,6 +95,13 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
     assert.ok(await page.locator('#expand').evaluate(el => el.classList.contains('warning')));
     await show(page, 'paused', { minimised: true });
     await snap('small-paused');
+    for (const [label, extra] of [
+      ['hour', { elapsedMs: 3600000 }], ['storage', { elapsedMs: 3600000, storageLeftMs: 120000 }],
+      ['limit', { elapsedMs: 5100000, limitMs: 5400000, storageLeftMs: null }],
+    ]) {
+      await show(page, 'recording', { minimised: true, ...extra });
+      await snap('small-' + label);
+    }
   });
 }
 
@@ -111,7 +118,7 @@ test('Stop, Cancel and the speaker restore action each send a single command', a
     }
   }
   await page.locator('#speaker').click();
-  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'mute')), [{ type: 'mute', side: 'them' }]);
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'mute')), [{ type: 'mute', side: 'them', muted: false }]);
 });
 
 test('the X11 report follows the actual surface', async t => {
@@ -617,14 +624,14 @@ test('shrinking from an open or opening screen name holds Stop until the reveal 
   }
 });
 
-test('Ask, the speaker, people and the badge cannot shift a folded Stop', async t => {
+test('Ask, the speaker and people cannot shift a folded Stop', async t => {
   const page = await fixture(t);
   await show(page, 'recording', { askUntil: 0 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const start = await page.locator('#stop').boundingBox();
   await page.evaluate(() => {
     chooseCompact(true);
-    emit({ type: 'state', state: { muted: { them: true }, askUntil: Date.now() + 60000, limitMs: 964000, names: true, people: [{}] } });
+    emit({ type: 'state', state: { muted: { them: true }, askUntil: Date.now() + 60000, names: true, people: [{}] } });
   });
   await page.waitForFunction(() => !changing);
   assert.deepEqual(await page.locator('#stop').boundingBox(), start);
@@ -632,7 +639,7 @@ test('Ask, the speaker, people and the badge cannot shift a folded Stop', async 
   await holdReveal(page, false, 390);
   assert.deepEqual(await page.locator('#stop').boundingBox(), start);
   await page.evaluate(() => motion.finish());
-  await page.waitForFunction(() => !changing && !speakerBtn.hidden && !peopleBtn.hidden && !leftEl.hidden && bar.classList.contains('can-ask'));
+  await page.waitForFunction(() => !changing && !speakerBtn.hidden && !peopleBtn.hidden && bar.classList.contains('can-ask'));
 });
 
 test('revealing under a stationary pointer restores the open screen name', async t => {
@@ -646,4 +653,98 @@ test('revealing under a stationary pointer restores the open screen name', async
   await page.evaluate(() => emit({ type: 'toggle-minimise' }));
   await page.waitForFunction(() => !changing);
   assert.ok(await page.evaluate(() => screenPointed && chScreen.matches('.is-hover.shows-name')));
+});
+
+for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from the same edge for hours, limits and storage during ' + mode, async t => {
+  const page = await fixture(t);
+  const docks = mode === 'full' ? ['center', 'left'] : ['center', 'left', 'right'];
+  for (const h of docks) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.mouse.move(0, 0);
+    await show(page, 'idle', { minimised: false });
+    await page.evaluate(h => applyLayout({ h, barSide: 24 }), h);
+    await show(page, 'recording', { elapsedMs: 3599000, limitMs: 5400000, storageLeftMs: null });
+    if (mode === 'small' || mode === 'open') await page.evaluate(() => chooseCompact(true));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (mode === 'shrink' || mode === 'open') await holdReveal(page, mode === 'shrink', 210);
+    const point = await center(page, '#stop');
+    const original = await page.locator('#stop').boundingBox();
+    const pad = await page.locator('#expand').boundingBox();
+    const surface = await page.locator('#bar-surface').boundingBox();
+    await page.evaluate(() => emit({ type: 'shape' }));
+    for (const [seconds, storageLeftMs, text, badge] of [
+      [3599, null, '59:59', ''], [3600, null, '1:00:00', ''],
+      [3600, 120000, '1:00:00', '2 min'], [3600, null, '1:00:00', ''],
+      [5099, null, '1:24:59', ''], [5100, null, '1:25:00', '5 min'], [5399, null, '1:29:59', '1 min'],
+    ]) {
+      const sample = await page.evaluate(async state => {
+        emit({ type: 'state', state });
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const b = visibleBarRect(), r = stopBtn.getBoundingClientRect();
+        const part = sent.filter(m => m.type === 'shape').at(-1)?.parts[0];
+        return {
+          shape: part?.width === b.width && part.x === b.x, x: r.left, icon: stopBtn.querySelector('.ico-sq').getBoundingClientRect().width,
+          time: timeEl.textContent, badge: leftEl.hidden ? '' : leftEl.textContent, name: stopBtn.ariaLabel,
+          pad: expandBtn.getBoundingClientRect().x, left: b.left, rightGap: b.right - r.right,
+        };
+      }, { elapsedMs: seconds * 1000, storageLeftMs });
+      const note = JSON.stringify({ mode, h, sample });
+      assert.equal(sample.time, text, note);
+      assert.equal(sample.badge, badge, note);
+      assert.equal(sample.name.endsWith(' left'), Boolean(badge), note);
+      if (badge) assert.ok(sample.name.endsWith(badge[0] + (badge === '1 min' ? ' minute left' : ' minutes left')), note);
+      assert.equal(sample.icon, 17, note);
+      assert.ok(sample.shape, note);
+      assert.equal(sample.x, original.x, note);
+      if (pad) assert.equal(sample.pad, pad.x, note);
+      assert.equal(sample.left, surface.x, note);
+      assert.ok(Math.abs(sample.rightGap - (surface.x + surface.width - original.x - original.width)) < 1, note);
+      if (mode === 'small') assert.ok(Math.abs(sample.rightGap - 4) < 1, note);
+      const count = await page.evaluate(() => sent.filter(m => m.type === 'stop').length);
+      await page.mouse.click(...point);
+      assert.equal(await page.evaluate(() => sent.filter(m => m.type === 'stop').length), count + 1, note);
+    }
+  }
+});
+
+test('restoring audio elsewhere retires the frozen speaker and cancels queued activation', async t => {
+  const page = await fixture(t);
+  for (const action of ['keyboard', 'click', 'queued', 'live']) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await show(page, 'idle', { minimised: false });
+    await show(page, 'recording', { muted: { them: true }, names: true, people: [{}] });
+    await page.evaluate(() => chooseCompact(true));
+    const restore = () => page.evaluate(() => emit({ type: 'state', state: {
+      muted: { them: false }, people: [], askUntil: 0, screen: null,
+    } }));
+    if (action === 'keyboard' || action === 'click') await restore();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.locator('#expand').press('Enter');
+    await page.evaluate(ms => {
+      window.motion = barFrame.getAnimations()[0];
+      motion.pause();
+      motion.currentTime = ms;
+    }, action === 'keyboard' ? 184 : 200);
+    if (action === 'keyboard') {
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await page.evaluate(() => document.activeElement === speakerBtn), false);
+      await page.keyboard.press('Enter');
+    } else {
+      const r = await page.locator('#speaker').boundingBox();
+      await page.mouse.click(r.x + 2, r.y + r.height / 2);
+      if (action === 'queued') {
+        assert.ok(await page.evaluate(() => pendingClick?.button === speakerBtn));
+        await restore();
+      }
+    }
+    if (action !== 'live') {
+      assert.ok(await page.evaluate(() => [speakerBtn, askBtn, peopleBtn, chScreen].every(b =>
+        b.inert && b.ariaHidden === 'true' && !b.dataset.tip && getComputedStyle(b).pointerEvents === 'none')));
+    }
+    await page.evaluate(() => motion.finish());
+    await page.waitForFunction(() => !changing);
+    const commands = await page.evaluate(() => sent.splice(0).filter(m => m.type === 'mute'));
+    assert.deepEqual(commands, action === 'live' ? [{ type: 'mute', side: 'them', muted: false }] : [], action);
+    if (action !== 'live') assert.ok(await page.evaluate(() => !state.muted.them && speakerBtn.hidden));
+  }
 });

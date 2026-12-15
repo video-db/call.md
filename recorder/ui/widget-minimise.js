@@ -22,8 +22,8 @@ const canMinimise = () => inRecording(state) && !isPicker(pill);
 // What holds the bar full while it shows: the window picker or the ⋮ list.
 const holdsBar = () => isPicker(pill) || moreOpen;
 
-function afterMorph(action) {
-  if (changing) pendingClick = action;
+function afterMorph(action, button = null) {
+  if (changing) pendingClick = { action, button };
   else action();
 }
 
@@ -141,15 +141,32 @@ function freezeLayout() {
     a.pause();
     a.currentTime = time;
   }
-  stopBtn.style.width = getComputedStyle(stopBtn).width;
   if (bar.contains(hoverEl)) hoverTo(null);
   coachHover(false, false);
+}
+
+// A vanished control can still reserve space, but it immediately loses its action.
+function updateSpacer(button, available) {
+  button.inert = compactActive() || !available;
+  if (available) {
+    button.removeAttribute('aria-hidden');
+    return;
+  }
+  if (!frozenWidths && button.ariaHidden !== 'true') return;
+  if (pendingClick?.button === button) pendingClick = null;
+  if (hoverEl === button) hoverTo(null);
+  if (tipOver === button || tipOn === button) {
+    tipTo(null);
+    tipHide(true);
+  }
+  button.ariaHidden = 'true';
+  delete button.dataset.tip;
 }
 
 function releaseLayout() {
   for (const a of frozenWidths) if (a.playState === 'paused') a.play();
   frozenWidths = null;
-  stopBtn.style.width = '';
+  if (place.h === 'right') resetStopGrowth();
   if (chScreen.style.width) releaseWidthAfter(chScreen, SCREEN_OPEN_MS);
   if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
 }
@@ -207,7 +224,7 @@ function finishReveal() {
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
   pendingSettle = false;
-  if (click) click();
+  if (click) click.action();
   if (settleNow && !changing) settle(); // a click that began its own change wins; that change settles in turn
 }
 
@@ -273,8 +290,8 @@ bar.addEventListener('click', e => {
   if (button) afterMorph(() => {
     if (action !== view()) return;
     if (button === expandBtn) expandNow();
-    else if (button.checkVisibility()) button.click();
-  });
+    else if (!button.inert && !button.hidden && button.checkVisibility({ visibilityProperty: true })) button.click();
+  }, button);
 }, true);
 bar.addEventListener('dblclick', e => {
   if (!e.target.closest('button')) toggleCompact();

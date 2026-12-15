@@ -45,7 +45,8 @@
   .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   #panel { left: 50%; bottom: 70px; }
-  #bar-frame[data-h="center"] { transform: translateX(-50%); }
+  #bar-frame[data-h="center"] { transform: translateX(calc((var(--stop-growth, 0px) - 100%) / 2)); }
+  #bar-frame[data-h="right"] { transform: translateX(var(--stop-growth, 0px)); }
   #panel { --tx: 0px; }
   #panel[data-h="center"] { --tx: -50%; }
 
@@ -617,9 +618,10 @@
   #main .rec-count { position: absolute; font-size: 14px; }
   .stop {
     display: flex; align-items: center; justify-content: center; gap: 7px; width: auto; padding: 0 13px 0 11px;
-    white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden;
+    white-space: nowrap; font-variant-numeric: tabular-nums; min-width: max-content; overflow: hidden;
     max-width: 240px; transition: max-width 350ms var(--ease-out), padding 350ms var(--ease-out), opacity 150ms, background 250ms, color 250ms, var(--press);
   }
+  .stop .ico-sq { flex: none; }
   .stop[hidden] { display: none; }
   .state-paused .stop, #speaker { background: var(--m3-amber-c); color: var(--m3-on-amber-c); --hover: .08; }
   #speaker { overflow: hidden; transition: width 150ms var(--ease-out), margin 150ms var(--ease-out), opacity 150ms, visibility 150ms; }
@@ -745,6 +747,7 @@
   #bar { --press: border-radius 450ms cubic-bezier(.34,1.56,.64,1); }
   #bar button:focus-visible { outline: 2px solid var(--m3-primary); outline-offset: 2px; }
   #bar button { position: relative; }
+  #bar button[aria-hidden="true"] { clip-path: inset(50%); pointer-events: none; }
   #bar button .layer { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
   .layer::before { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0; transition: opacity 150ms; }
   :is(.is-hover, .open, button:active) > .layer::before { opacity: var(--hover, .08); }

@@ -125,6 +125,26 @@ function spokenTime(ms) {
   return units.filter(([n]) => n).map(([n, unit]) => n + ' ' + unit + (n === 1 ? '' : 's')).join(' ') || '0 seconds';
 }
 
+// The native window keeps its anchor. Offset the centred frame by half the change
+// in Stop's content, or the right-pinned frame by all of it while folded.
+let stopGrowth = 0;
+function resetStopGrowth() {
+  stopGrowth = 0;
+  barFrame.style.removeProperty('--stop-growth');
+}
+
+function updateStopText(text, badge, anchorLeft) {
+  // Tabular seconds tick in place. Only a different digit count or badge changes the layout.
+  const resizing = timeEl.textContent.length !== text.length || leftEl.textContent !== badge;
+  const before = resizing && anchorLeft ? stopBtn.getBoundingClientRect().width : 0;
+  if (timeEl.textContent !== text) timeEl.textContent = text;
+  if (leftEl.textContent !== badge) leftEl.textContent = badge;
+  leftEl.hidden = !badge;
+  if (!before) return;
+  stopGrowth += stopBtn.getBoundingClientRect().width - before;
+  barFrame.style.setProperty('--stop-growth', stopGrowth + 'px');
+}
+
 function renderStop(v, now) {
   const starting = v === 'starting';
   if (starting && lastView !== v) startingSince = now;
@@ -132,11 +152,12 @@ function renderStop(v, now) {
   if (statusEl.textContent !== status) statusEl.textContent = status;
   statusEl.hidden = !status;
   stopBtn.hidden = !starting && !inRecording(state);
+  const wasLive = lastView === 'recording' || lastView === 'paused';
+  if (wasLive && !inRecording(state)) resetStopGrowth();
   if (stopBtn.hidden) return;
 
   const elapsed = state.elapsedMs + (state.running ? now - state.sentAt : 0);
   const text = starting ? (now - startingSince >= 10000 ? 'Still starting…' : 'Starting…') : clock(elapsed);
-  if (timeEl.textContent !== text) timeEl.textContent = text;
   const isLive = !starting;
   // The last five minutes before the recording stops by itself.
   const remaining = isLive && Number(state.limitMs) > 0 ? Number(state.limitMs) - elapsed : null;
@@ -145,10 +166,7 @@ function renderStop(v, now) {
   const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
   const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
   const badge = minutes ? minutes + ' min' : '';
-  if (!frozenWidths || (badge && !leftEl.hidden)) {
-    if (leftEl.textContent !== badge) leftEl.textContent = badge;
-    leftEl.hidden = !badge;
-  }
+  updateStopText(text, badge, isLive && wasLive && (frozenWidths || place.h === 'center'));
   const key = (state.keys || {}).stop;
   const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
@@ -199,7 +217,8 @@ function renderBar(now) {
   const v = view();
   const muted = state.muted || {};
   const isLive = v === 'recording' || v === 'paused';
-  const canAsk = frozenWidths ? bar.classList.contains('can-ask') : isLive && (Number(state.askUntil) || 0) > now;
+  const askAvailable = isLive && (Number(state.askUntil) || 0) > now;
+  const canAsk = frozenWidths ? bar.classList.contains('can-ask') : askAvailable;
   const cls = `bar state-${v}${canAsk ? ' can-ask' : ''}`;
   if (bar.className !== cls) bar.className = cls;
   // The words on Record: the count, then "Starting…", while it counts in, and still as it folds once the start begins.
@@ -272,6 +291,7 @@ function renderBar(now) {
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
   if (!frozenWidths) speakerBtn.hidden = !spkOff;
+  if (spkOff) setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
   expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];
@@ -290,5 +310,9 @@ function renderBar(now) {
     moreOpen = false;
     moreKey = null;
   }
-  if (!frozenWidths) renderScreen(v); // the screen button before a call, the screen icon during one (widget-screen.js)
+  if (!frozenWidths) renderScreen(v);
+  updateSpacer(speakerBtn, spkOff);
+  updateSpacer(peopleBtn, people.length > 0);
+  updateSpacer(askBtn, askAvailable);
+  updateSpacer(chScreen, frozenWidths ? state.screen?.available : !chScreen.hidden);
 }

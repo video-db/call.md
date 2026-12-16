@@ -3869,6 +3869,39 @@ for (const timing of ['before exit', 'after exit', 'full resume']) {
   });
 }
 
+test('Take Down matrix, a busy old stage cannot hide a verified replacement', async t => {
+  const { rec, id, file, read, save, requests, reply } = await removalFixture(t, 'live');
+  const patch = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  const target = createHash('sha256').update(JSON.stringify([id, 'A', 'two', 'page'])).digest('hex');
+  const creation = { attempt: 'replacement', page: 'two', target };
+  const replacement = { ...read(), shared_page: { id: 'two' }, page_creation: creation, page_pending: {} };
+  const receipt = rec.pages.acknowledgementFile(id);
+  const accepted = { method: 'POST', status: 'accepted', page_id: 'two', attempt: creation.attempt, creation };
+  store.writeJson(receipt, accepted);
+  save(replacement);
+  reply.resolve(new Response(null, { status: 429 }));
+  await patch;
+  const stages = pageStages(file);
+  assert.equal(stages[0].ack.page_id, 'one');
+  const readInfo = store.readInfo;
+  let reads = 0;
+  t.mock.method(store, 'readInfo', dest => {
+    if (path.basename(dest).startsWith('.page-reply-')) {
+      reads++;
+      return store.READ_BUSY;
+    }
+    return readInfo(dest);
+  });
+  assert.match(rec.pages.state(id).url || '', /\/two$/);
+  assert.match((await rec.copyCallPage(id)).page.url, /\/two$/);
+  assert.equal(reads, 0);
+  assert.deepEqual(read(), replacement);
+  assert.deepEqual(store.readJson(receipt), accepted);
+  assert.deepEqual(pageStages(file), stages);
+  assert.deepEqual(requests, ['PATCH one']);
+});
+
 test('Take Down matrix, two queues advance the same creation before DELETE returns', async t => {
   const { ctx, rec, id, file, read, save, requests, remove } = await removalFixture(t, 'live');
   const receipt = rec.pages.acknowledgementFile(id);
@@ -3896,6 +3929,18 @@ test('Take Down matrix, two queues advance the same creation before DELETE retur
   t.after(() => next.shutdown());
   next.d.auth.pageOwner = () => 'A';
   next.pages.fetch = rec.pages.fetch;
+  const readInfo = store.readInfo;
+  let hits = 0;
+  const locked = t.mock.method(store, 'readInfo', dest => {
+    if (path.basename(dest).startsWith('.page-reply-')) {
+      hits++;
+      return store.READ_BUSY;
+    }
+    return readInfo(dest);
+  });
+  assert.equal(next.pages.state(id).url, undefined);
+  assert.ok(hits, 'a matching busy deletion must still withhold the link');
+  locked.mock.restore();
   const link = require('../lib/pages').pageBinding(path.dirname(file), id, read());
   assert.equal(link.url, undefined);
   assert.equal(next.pages.state(id).status, 'conflict');

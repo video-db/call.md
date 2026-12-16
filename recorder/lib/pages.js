@@ -123,6 +123,10 @@ function pageIdentity(id, info) {
   return receiptVersion([id, info.page_owner, info.shared_page?.id, info.page_creation?.attempt]);
 }
 
+function stagePrefix(identity) {
+  return `.page-reply-${identity}-`;
+}
+
 function tombstoneFile(dir, identity) {
   return path.join(dir, `.page-removed-${identity}.json`);
 }
@@ -159,6 +163,10 @@ function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
   if (removed === store.READ_BUSY) return removed;
   const tombstone = deletion(removed);
   if (tombstone) return { ...tombstone, archived: true, superseded: receiptVersion(tombstone.ack) !== version };
+  // A POST can be staged before its page ID is known. Include that creation
+  // attempt when checking a meeting that finished its own write first.
+  const prefixes = [stagePrefix(identity)];
+  if (info.page_creation?.attempt && !attemptKey(id, info)) prefixes.push(stagePrefix(info.page_creation.attempt));
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -167,7 +175,7 @@ function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
   }
   let matching = null;
   for (const name of names) {
-    if (!name.startsWith('.page-reply-') || !name.endsWith('.json')) continue;
+    if (!name.endsWith('.json') || !prefixes.some(prefix => name.startsWith(prefix))) continue;
     const file = path.join(dir, name);
     const staged = store.readInfo(file);
     if (staged === store.READ_BUSY) return staged;
@@ -1099,7 +1107,7 @@ class PageQueue {
       if (guard.stagedAck !== ack) {
         // Write ahead of both regular files, even when every read succeeds.
         const { identity, binding, version } = guard;
-        const staged = path.join(this.dir(id), `.page-reply-${identity}-${randomUUID()}.json`);
+        const staged = path.join(this.dir(id), `${stagePrefix(identity)}${randomUUID()}.json`);
         try {
           store.writeJson(staged, { identity, binding, version, ack });
           guard.staged = staged;

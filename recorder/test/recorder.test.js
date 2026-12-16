@@ -3991,7 +3991,8 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   const held = await posting;
   assert.equal(held.ok, false);
   assert.equal(held.status, 'uncertain');
-  assert.deepEqual(await removing, held);
+  const unconfirmed = { ...held, message: "Call.md couldn't confirm the page was taken down. It may still be up." };
+  assert.deepEqual(await removing, unconfirmed);
   assert.equal(ctx.rec.openWhenReady.has(meeting), false);
   ctx.rename('Edited again');
   ctx.rec.pages.signedIn();
@@ -4012,7 +4013,7 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   next.rec.pages.signedIn();
   next.rec.openReviewPage(meeting);
   assert.deepEqual(await next.rec.share({ meeting, what: 'page' }), held);
-  assert.deepEqual(await next.rec.unsharePage({ meeting }), held);
+  assert.deepEqual(await next.rec.unsharePage({ meeting }), unconfirmed);
   assert.equal(next.rec.openWhenReady.has(meeting), false);
   assert.deepEqual(next.reviews, []);
   assert.deepEqual(next.fetches, []);

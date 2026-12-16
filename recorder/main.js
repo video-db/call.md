@@ -2954,7 +2954,7 @@ function confirmTakeDown(id) {
 async function unshareCallPage(id) {
   try {
     const result = await recorder.unsharePage({ meeting: id });
-    flash({ kind: 'hint', text: result.message, ms: 7000 });
+    flash({ kind: 'hint', text: result.message, ms: result.ok ? 7000 : 10000 });
   } catch {
     flash({ kind: 'hint', text: 'Could not take down the page. Try again later.' });
   }

@@ -2456,14 +2456,16 @@ async function pageRow(rec, id) {
   const appData = require('../lib/app-data');
   const { callMenuItems } = require('../ui/app');
   const DATA = rec.d.dataDir;
-  const copied = [], flashes = [];
+  const copied = [], flashes = [], hints = [];
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const run = name => require('node:vm').runInNewContext(main.match(new RegExp('^async function ' + name + '\\([^]*?^}', 'm'))[0] + '\n' + name, {
-    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) }, flash: item => flashes.push(item.text),
+    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) },
+    flash(item) { flashes.push(item.text); hints.push(item); },
   });
   const row = (await appData.listCalls(DATA, rec.pages)).find(r => r.id === id);
   const items = callMenuItems(row, assert.fail, run('appAction'));
-  return { labels: items.map(([label]) => label), copy: items[1][1], tray: () => run('copyCallPage')(id), copied, flashes };
+  return { labels: items.map(([label]) => label), copy: items[1][1], tray: () => run('copyCallPage')(id),
+    takeDown: () => run('unshareCallPage')(id), copied, flashes, hints };
 }
 
 function reopenPages(t, ctx) {
@@ -3451,6 +3453,7 @@ for (const [state, outcomes] of Object.entries(takeDownCases)) {
       const info = read();
       if (final === 'uncertain') {
         assert.equal(result.status, 'uncertain');
+        assert.equal(result.message, unconfirmedRemoval);
         assert.equal(info.page_pending.status, 'uncertain');
         assert.equal(info.shared_page?.id, state === 'replacement' ? 'one' : undefined);
       } else {
@@ -3463,6 +3466,18 @@ for (const [state, outcomes] of Object.entries(takeDownCases)) {
   }
 }
 
+const unconfirmedRemoval = "Call.md couldn't confirm the page was taken down. It may still be up.";
+const refusedRemoval = 'The page is still up. Choose Take Down again to remove it.';
+
+function assertRemovalHint(row, text) {
+  const captions = require('../ui/captions');
+  const queue = captions.createMessages();
+  captions.pushMessage(queue, row.hints.at(-1), 0);
+  assert.equal(captions.tickMessages(queue, 0).text, text);
+  assert.equal(captions.tickMessages(queue, 12000, { held: true }).left, 10000);
+  assert.equal(captions.tickMessages(queue, 22000), null);
+}
+
 for (const changed of ['page', 'owner', 'attempt']) {
   test(`Take Down matrix, replacement, delayed read with a different ${changed}`, async t => {
     const { rec, file, read, save, id, row, reply, requests, remove } = await removalFixture(t, 'replacement');
@@ -3471,21 +3486,37 @@ for (const changed of ['page', 'owner', 'attempt']) {
     const readInfo = store.readInfo;
     let busy = true;
     t.mock.method(store, 'readInfo', (name, ...args) => name === file && busy ? store.READ_BUSY : readInfo(name, ...args));
-    const removing = remove();
+    const removing = row.takeDown();
     busy = false;
     reply.resolve(Response.json({ id: 'two' }));
     await rec.pages.jobs.get(id).running;
+    const accepted = read();
     const info = read();
     assert.equal(info.shared_page.id, 'two');
     if (changed === 'page') info.shared_page.id = 'unrelated';
     if (changed === 'owner') info.media_owner = info.page_owner = 'B';
     if (changed === 'attempt') info.page_creation = { ...info.page_creation, attempt: 'unrelated' };
     save(info);
-    assert.equal((await removing).ok, false);
-    await copy;
+    await removing;
+    assert.equal((await copy).message, refusedRemoval);
+    assertRemovalHint(row, refusedRemoval);
+    const failures = failMeetingRead(t, path.dirname(file), stack => stack.includes('PageQueue.remove ('), 'EBUSY');
+    assert.equal((await remove()).message, unconfirmedRemoval);
+    assert.equal(failures(), 1);
+    await row.takeDown();
+    assertRemovalHint(row, unconfirmedRemoval);
     assert.deepEqual(requests, ['POST']);
     assert.deepEqual(read(), info);
     assert.deepEqual(row.copied, []);
+    // Reconciliation itself must never remove anything. Only a new click
+    // with the exact, original binding may take down the replacement.
+    save(accepted);
+    assert.ok(rec.recentCalls()[0].shared);
+    assert.deepEqual(requests, ['POST']);
+    await row.takeDown();
+    assert.equal(row.flashes.at(-1), 'Page taken down');
+    assert.deepEqual(requests, ['POST', 'DELETE two']);
+    assert.ok(read().page_removed);
   });
 }
 
@@ -3503,20 +3534,30 @@ for (const event of ['account switch', 'lost reply during a delayed read']) {
         return original(name, ...args);
       });
     }
-    const removing = remove();
+    const removing = row.takeDown();
     if (lost) reply.reject(new Error('reply lost'));
     else {
       ctx.account.owner = 'B';
       reply.resolve(Response.json({ id: 'two' }));
     }
-    const [result] = await Promise.all([removing, copy]);
-    assert.equal(result.ok, false);
+    const [, result] = await Promise.all([removing, copy]);
+    assert.equal(result.message, lost ? unconfirmedRemoval : refusedRemoval);
+    assertRemovalHint(row, result.message);
     assert.deepEqual(requests, ['POST']);
     assert.deepEqual(row.copied, []);
     assert.equal(read().page_owner, 'A');
     assert.equal(read().shared_page.id, lost ? 'one' : 'two');
     assert.equal(read().page_pending?.status, lost ? 'uncertain' : undefined);
     assert.equal(rec.pages.hasWork(id), false);
+    if (lost) {
+      assert.equal((await remove()).message, unconfirmedRemoval);
+      assert.deepEqual(requests, ['POST']);
+    } else {
+      ctx.account.owner = 'A';
+      assert.deepEqual(requests, ['POST']);
+      assert.ok((await remove()).ok);
+      assert.deepEqual(requests, ['POST', 'DELETE two']);
+    }
   });
 }
 

@@ -386,8 +386,7 @@ class PageQueue {
   }
 
   async cancelledCopy(id) {
-    const removed = await this.pageGenerations.get(id);
-    return { page: pending(removed ? 'removed' : 'invalid') };
+    return { page: await this.pageGenerations.get(id) };
   }
 
   // Claim an explicit copy before its first potentially delayed read. Background
@@ -427,8 +426,7 @@ class PageQueue {
       },
       cancelled: () => this.closed || !current(),
     }).then(result => {
-      // A lost POST still needs its uncertainty reported, never its URL.
-      if (!current() && result?.page?.status !== 'uncertain') return this.cancelledCopy(id);
+      if (!current()) return this.cancelledCopy(id);
       return result;
     });
     if (!retryUncertain) return request;
@@ -874,9 +872,12 @@ class PageQueue {
     try {
       const file = this.file(id);
       let first = store.readInfo(file);
-      if (!posting && !intent.cancellingRestore) {
-        const saved = store.readInfo(this.acknowledgementFile(id));
-        intent.creation = first?.page_creation || saved?.creation;
+      const pin = !posting && !intent.cancellingRestore;
+      let saved = pin && store.readInfo(this.acknowledgementFile(id));
+      if (pin) {
+        // A later click cannot legitimize a changed attempt in the meeting
+        // file. The original receipt and the current binding must agree.
+        intent.creation = saved?.creation || first?.page_creation;
         if (!recovering && !intent.creation && saved !== store.READ_BUSY && saved?.method !== 'POST' &&
             first && first !== store.READ_BUSY && !Object.hasOwn(first, 'page_creation') &&
             !uncertainPage(first) && (!first.page_owner || first.page_owner === owner)) {
@@ -885,15 +886,28 @@ class PageQueue {
       }
       result = await store.withInfo(file, initial => this.removeOwned(id, initial, job, intent), {
         read: () => {
+          if (saved === store.READ_BUSY) {
+            saved = store.readInfo(this.acknowledgementFile(id));
+            if (saved === store.READ_BUSY) return saved;
+            if (saved?.creation && intent.creation?.attempt !== saved.creation.attempt) return null;
+            first = undefined;
+          }
           const snapshot = first;
           first = undefined;
           return this.readForResume(id, false, snapshot);
         },
         cancelled: () => this.closed || !isCurrent(),
       });
+      if (result?.status === 'uncertain' || (result?.status === 'invalid' && (posting?.accepted || intent.creation))) {
+        const message = posting?.accepted && !job.removal
+          ? 'The page is still up. Choose Take Down again to remove it.'
+          : "Call.md couldn't confirm the page was taken down. It may still be up.";
+        result = { ...result, message };
+      }
       return result;
     } finally {
-      removal.resolve(Boolean(result?.ok));
+      // An overlapping copy must not obscure the removal warning.
+      removal.resolve(result?.ok ? pending('removed') : result || pending('invalid'));
       delete job.removal;
       job.removing = false;
       if (job.dirty) this.schedule(id, job);

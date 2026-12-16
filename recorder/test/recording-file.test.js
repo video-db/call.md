@@ -786,3 +786,105 @@ test('a cached picker defers refresh and never blocks a replacement sender', asy
   rec.answerWindow({ cancel: true });
   await pick;
 });
+
+for (const closeFirst of [false, true]) {
+  test(`a picker sender lost during permission is replaced ${closeFirst ? 'after the chooser closes' : 'before permission settles'}`, async (t) => {
+    const { rec } = setup({ deliveryTiming: { resumeMs: closeFirst ? 100 : 5 } });
+    const permission = Promise.withResolvers();
+    FakeCaptureClient.permissionGate = permission.promise;
+    t.after(async () => {
+      permission.resolve();
+      FakeCaptureClient.permissionGate = null;
+      await rec.shutdown();
+    });
+    rec.d.windowRecording = true;
+    rec.t.listerKeepMs = 10;
+    const pick = rec.pickNext();
+    await until(() => client() && did(client(), 'permission'));
+    const original = client();
+    const file = { sessionId: 'ours', recordingId: 'known', stage: 'awaiting_token', durationSeconds: 20 };
+    FakeCaptureClient.files.push(file);
+    rec.delivery.expect(file.sessionId);
+    original.askToken(file);
+    await until(() => relays(original).length);
+    original.progress(40, file.sessionId);
+    original.crash(0);
+    assert.equal(rec.delivery.job(file.sessionId).state, 'waiting');
+    const replacement = () => rec.delivery.sender() && client() !== original && relays(client()).length;
+    if (!closeFirst) await until(replacement, 500, 'a sender while permission is unresolved');
+    permission.resolve();
+    rec.answerWindow({ cancel: true });
+    await pick;
+    await until(replacement, 500, 'a sender with the chooser closed');
+    assert.equal(rec.delivery.sender(), client());
+    assert.equal(relays(client())[0].recordingId, file.recordingId);
+    assert.equal(original.calls.some((x) => x[1] === 'getWindows'), false);
+    client().delivered({ sessionId: file.sessionId });
+    assert.equal(rec.delivery.busy(), false);
+  });
+}
+
+for (const audioOnly of [false, true]) {
+  test(`a cached ${audioOnly ? 'Audio only' : 'second display'} choice takes effect before a late picker token`, async (t) => {
+    const { rec, ui } = setup({ local: false });
+    const token = Promise.withResolvers();
+    t.after(() => { token.resolve(); return rec.shutdown(); });
+    rec.d.windowRecording = true;
+    rec.d.screenDefault = 'display';
+    FakeCaptureClient.displays = [{ id: 'display:1', name: 'Main' }, { id: 'display:2', name: 'Second' }];
+    rec.screenLists = { windows: [], displays: FakeCaptureClient.displays.map((d, i) => ({ ...d, index: i + 1 })) };
+    const makeClient = rec.newClient;
+    rec.newClient = () => ({ clientToken: () => token.promise });
+    const pick = rec.screenClick();
+    await until(() => rec.picker);
+    rec.newClient = makeClient;
+    assert.ok(rec.answerWindow(audioOnly ? { audioOnly } : { display: 'display:2' }).ok);
+    rec.start({});
+    await until(() => rec.status === 'recording', 1000, 'recording without the old picker token');
+    const channels = client().calls.find(([name]) => name === 'start')[1].channels;
+    assert.deepEqual(channels.filter((c) => c.type === 'video').map((c) => c.channelId), audioOnly ? [] : ['display:2']);
+    if (audioOnly) token.reject(new Error('late token error'));
+    else token.resolve('unused');
+    assert.ok((await pick).ok);
+    await tick(10);
+    assert.equal(ui.flashes.some((f) => f.tag === 'Screen'), false);
+    assert.equal(FakeCaptureClient.instances.length, 1);
+  });
+}
+
+test('closing a picker during permission lets a fresh click list without waiting for the old answer', async (t) => {
+  const { rec } = setup();
+  const gate = Promise.withResolvers();
+  t.after(() => { gate.resolve(); return rec.shutdown(); });
+  rec.d.windowRecording = true;
+  FakeCaptureClient.permissionGate = gate.promise;
+  const first = rec.screenClick();
+  await until(() => client() && did(client(), 'permission'));
+  const old = client();
+  rec.answerWindow({ cancel: true });
+  FakeCaptureClient.permissionGate = null;
+  const next = rec.pickNext();
+  await until(() => client() !== old && rec.picker && !rec.picker.loading, 1000, 'fresh listing');
+  assert.ok(did(old, 'shutdown'));
+  rec.answerWindow({ cancel: true });
+  gate.resolve();
+  await Promise.all([first, next]);
+});
+
+test('Start cancels a hover refresh without waiting for its token or opening a second process', async (t) => {
+  const { rec } = setup({ local: false });
+  const token = Promise.withResolvers();
+  t.after(() => { token.resolve(); return rec.shutdown(); });
+  rec.d.windowRecording = true;
+  const makeClient = rec.newClient;
+  rec.newClient = () => ({ clientToken: () => token.promise });
+  const warm = rec.warmScreen();
+  await until(() => Boolean(rec.warming));
+  rec.newClient = makeClient;
+  rec.start({});
+  await until(() => rec.status === 'recording');
+  assert.equal(rec.warming, null);
+  token.resolve('unused');
+  await warm;
+  assert.equal(FakeCaptureClient.instances.length, 1);
+});

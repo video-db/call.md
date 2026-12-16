@@ -809,10 +809,14 @@ class AudioCapture {
    * Screen & System Audio Recording on macOS and lists the windows. Nothing
    * records. listWindows() lists again (Refresh); shutdown() ends it.
    */
-  async peek(sessionToken) {
+  async peek(sessionToken, cancelled = () => false) {
     if (this.closed) throw new CaptureCancelled();
     const client = withCapturePin(new this.CaptureClient({ sessionToken, ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}), restartOnError: false, clientName: CLIENT_NAME }));
     this.client = client;
+    // Permission can outlive the process. Free the slot before a replacement sender tries to open.
+    client.once('shutdown', () => {
+      if (this.client === client) this.client = null;
+    });
     this.programLog.attach(client); // the lister says what it says about itself in recorder.log too; the list itself is a command's answer, never logged
     if (this.delivery) this.delivery.listingIn(client);
     this.busyElsewhere = false;
@@ -827,17 +831,15 @@ class AudioCapture {
       } catch (e) {
         this.log('warn', 'permission request failed', { kind: 'screen-capture', error: String((e && e.message) || e) });
       }
+      if (this.client !== client || cancelled()) return null;
       if (isRefused(status)) {
         await this.shutdown();
         throw new PermissionNeeded('screen-capture');
       }
     }
     this.hearMeetings(client);
-    // A lister kept for the next click (recorder.js keepLister) learns when its process ends by itself.
-    client.on('shutdown', () => {
-      if (this.client === client) this.client = null;
-    });
     const found = await this.listWindows(client);
+    if (this.client !== client || cancelled()) return null;
     // The displays too, for the chooser's Display tab: listed by the same process, nothing records.
     try {
       found.displays = displaysOf(await withTimeout(client.listChannels(), LIST_CHANNELS_TIMEOUT_MS, 'listChannels timed out'));
@@ -845,6 +847,7 @@ class AudioCapture {
       found.displays = [];
       this.log('warn', 'listing the displays failed', { error: String((e && e.message) || e) });
     }
+    if (this.client !== client || cancelled()) return null;
     if (this.busyElsewhere) {
       await this.shutdown();
       throw await this.busyError();

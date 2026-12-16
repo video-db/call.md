@@ -244,7 +244,9 @@ class Delivery {
   listingOver(client) {
     if (this.lister !== client) return;
     this.lister = null;
-    if (this.busy()) this.schedule(this.t.resumeMs);
+    if (this.closed || !this.busy()) return;
+    this.waitForSender();
+    this.schedule(this.t.resumeMs);
   }
 
   /** The capture process that can send now. */
@@ -550,12 +552,16 @@ class Delivery {
     return this.opening;
   }
 
+  waitForSender() {
+    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+  }
+
   /** The kept process ended by itself: what waits is taken up again in a while, a few times per launch. */
   onExit(client) {
     if (this.kept !== client) return;
     this.kept = null;
     if (this.closed || !this.jobs.size) return;
-    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+    this.waitForSender();
     // The capture program ends itself after a long quiet time. That is not a failure, so the count starts over.
     if (Date.now() - this.keptSince >= this.t.healthyMs) this.restarts = 0;
     this.restarts += 1;

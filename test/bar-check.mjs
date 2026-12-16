@@ -350,6 +350,33 @@ for (const queued of [false, true]) test((queued ? 'Queued' : 'Direct') + ' Expa
   assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop' || m.type === 'main').map(m => m.type)), ['stop']);
 });
 
+for (const folded of [false, true]) test('Quit reports its height during a ' + (folded ? 'frozen' : 'moving') + ' screen name', async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await page.setViewportSize({ width: 752, height: 96 });
+  await show(page, 'recording', { screen: { available: true, display: 1, state: 'recording', label: 'A Display With A Long Name' } });
+  await page.evaluate(() => emit({ type: 'shape' }));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.mouse.move(...await center(page, '#ch-screen'));
+  await page.waitForFunction(() => widthTransitions().some(a => a.playState === 'running'));
+  if (folded) {
+    await page.evaluate(() => chooseCompact(true));
+    await page.mouse.move(1, 1);
+    await page.waitForFunction(() => !changing && compactActive() && widthTransitions().some(a => a.playState === 'paused'));
+  }
+  const result = await page.evaluate(async () => {
+    sent.length = 0;
+    emit({ type: 'pill', pill: {
+      kind: 'quit', tag: 'Stop the recording and quit?',
+      text: 'The recording is saved first. Call.md then stays closed, and meeting reminders stop, until you record again.',
+      actions: [{ id: 'quit-cancel', label: 'Cancel' }, { id: 'quit-stop', label: 'Stop and quit', primary: true }], closable: true,
+    } });
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return { height: panel.getBoundingClientRect().height, announced: sent.filter(m => m.type === 'size' && m.panel).map(m => m.panel.height) };
+  });
+  assert.ok(result.height > 96);
+  assert.deepEqual(result.announced, [Math.ceil(result.height)]);
+});
+
 test('Windows tags the visible bar and reports movement and settlement for the same document', async t => {
   const page = await fixture(t, 'light', 1.5, 'Win32');
   await page.setViewportSize({ width: 752, height: 640 });

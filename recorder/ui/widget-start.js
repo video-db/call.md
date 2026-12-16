@@ -4,33 +4,36 @@
 
 // The main process sizes the window to the bar and the panel and keeps the bar in place.
 let lastSize = '';
+let lastBar;
 let pendingWidth;
 function reportSize() {
   if (place.held) return;
   // Paint and shape every frame locally. Moving the native window to match
   // intermediate widths would chase the renderer a frame behind.
-  const motion = releasingStop?.motion || settleBar || widthTransitions()[0];
-  if (motion) {
-    if (motion !== pendingWidth) {
-      pendingWidth = motion;
+  const motion = [releasingStop?.motion, settleBar, ...widthTransitions()].find(a => a?.playState === 'running');
+  if (motion !== pendingWidth) {
+    pendingWidth = motion;
+    if (motion) {
       const retry = () => requestAnimationFrame(reportSize);
       motion.finished.then(retry, retry);
     }
-    return;
   }
-  pendingWidth = null;
-  const b = bar.getBoundingClientRect();
+  // Cards can open or close mid-transition. Report them immediately against
+  // the last stable bar. A width frozen during a fold is already at rest.
+  if (!motion || !lastBar) {
+    const { width, height } = bar.getBoundingClientRect();
+    lastBar = { width, height: Math.ceil(height), nameWidth: Math.ceil(width) - Math.ceil(width - screenGrowth()) };
+  }
   const p = panel.hidden ? null : panel.getBoundingClientRect();
   // The ⋯ list hangs from the bar's right end, not its centre: a window centred on the bar needs
   // 2 × list − bar of width for a list wider than the bar to fit, or its left is cut off.
-  const pw = p ? (panel.classList.contains('more-open') && p.width > b.width ? 2 * p.width - b.width : p.width) : 0;
+  const pw = p ? (panel.classList.contains('more-open') && p.width > lastBar.width ? 2 * p.width - lastBar.width : p.width) : 0;
   // With the transcript showing, the room beyond the bar holds it and the panel beyond it (its own size, not
   // its size mid-transition).
   // The transcript's wanted height, not the one the room allows now: a window too short for it then grows.
   const t = txOn ? { width: txBox.offsetWidth, height: Math.max(txBox.offsetHeight, txWant) } : null;
   const ph = (p ? Math.ceil(p.height) : 0) + (t ? Math.ceil(t.height) + (p ? GAP : 0) : 0);
-  const nameWidth = Math.ceil(b.width) - Math.ceil(b.width - screenGrowth());
-  const size = { type: 'size', bar: { width: Math.ceil(b.width), height: Math.ceil(b.height), nameWidth }, panel: p || t ? { width: Math.ceil(Math.max(pw, t ? t.width : 0)), height: ph } : null };
+  const size = { type: 'size', bar: { ...lastBar, width: Math.ceil(lastBar.width) }, panel: p || t ? { width: Math.ceil(Math.max(pw, t ? t.width : 0)), height: ph } : null };
   const key = JSON.stringify(size);
   if (key === lastSize) return;
   lastSize = key;

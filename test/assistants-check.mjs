@@ -1590,6 +1590,49 @@ for (const interruption of ['pause', 'sleep']) {
   });
 }
 
+test('Windows reports the painted bar for fallback through reveal, compact Stop and reload', async t => {
+  const { widgetRects } = require('../recorder/windows');
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.reload();
+  const documentId = () => p.evaluate(() => window.qa.sent.find(m => m.type === 'ready').shapeId);
+  const id = await documentId();
+  assert.ok(id);
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: {
+      signedIn: true, status: 'recording', visible: true, captions: false,
+      screen: { available: true, display: 1, state: 'recording', label: 'Display 1' },
+    } });
+    window.qa.emit({ type: 'shape' });
+  });
+  async function checkBar(selectors) {
+    await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.moving === false);
+    const shape = await p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+    assert.equal(shape.shapeId, id);
+    const surfaces = shape.parts.filter(part => part.surface);
+    assert.equal(surfaces.length, 1);
+    const rects = widgetRects(surfaces, p.viewportSize(), 'win32');
+    for (const selector of selectors) {
+      const button = await p.locator(selector).boundingBox();
+      const x = button.x + button.width / 2;
+      const y = button.y + button.height / 2;
+      assert.ok(rects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height), selector);
+    }
+  }
+  await checkBar(['#stop', '#more-btn']);
+  await p.evaluate(() => { window.qa.sent.length = 0; });
+  await p.locator('#ch-screen').hover();
+  await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape' && m.moving));
+  await checkBar(['#stop', '#more-btn']);
+  await p.mouse.move(0, 0);
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { minimised: true } }));
+  await p.locator('#bar[data-size="small"]').waitFor();
+  await checkBar(['#quick-stop:visible, #stop:visible', '#expand']);
+  await p.reload();
+  assert.notEqual(await documentId(), id);
+});
+
 test('Windows registers the bar shape even when hit testing already starts in native mode', async t => {
   const p = await page(t, 'widget', {});
   await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
@@ -1602,6 +1645,13 @@ test('Windows registers the bar shape even when hit testing already starts in na
   await p.waitForFunction(() => document.documentElement.classList.contains('shaped') &&
     window.qa.sent.some(m => m.type === 'shape' && m.parts[0]?.width > 0));
   const count = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'shape').length);
+  // A replacement question can have exactly the same geometry as its predecessor.
+  const latest = () => p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+  const previous = await latest();
+  const initial = await count();
+  await p.evaluate(() => window.qa.emit({ type: 'shape', refresh: true }));
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, initial);
+  assert.deepEqual(await latest(), previous);
   const before = await count();
   await p.evaluate(() => {
     window.qa.emit({ type: 'shape' });

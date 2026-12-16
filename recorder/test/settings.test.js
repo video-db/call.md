@@ -320,11 +320,13 @@ test('a damaged settings.json is kept beside it, and settings start again with S
 });
 
 test('a rename the system refuses for a moment is tried again; a lasting refusal still fails', () => {
+  const from = path.join(os.tmpdir(), 'a');
+  const to = path.join(os.tmpdir(), 'b');
   let calls = 0;
-  store.renameRetrying('a', 'b', { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
+  store.renameRetrying(from, to, { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
   assert.equal(calls, 3);
-  assert.throws(() => store.renameRetrying('a', 'b', { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
-  assert.throws(() => store.renameRetrying('a', 'b', { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
+  assert.throws(() => store.renameRetrying(from, to, { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
+  assert.throws(() => store.renameRetrying(from, to, { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
 });
 
 test('a save says whether it was saved: a failed read or write is ok: false with nothing written, and a recovered file says so', () => {

@@ -14,6 +14,7 @@
  */
 
 const fs = require('fs');
+const { userPath } = require('./paths');
 const path = require('path');
 const readline = require('readline');
 const { spawn: spawnProcess, execFile } = require('child_process');
@@ -334,7 +335,7 @@ async function complete({ agent, prompt, model = 'sonnet', spawn = spawnProcess,
   if (!agent || !agent.file) return { ok: false, reason: 'not found' };
   let cwd;
   try {
-    cwd = fs.mkdtempSync(path.join(tmp, 'callmd-claude-'));
+    cwd = fs.mkdtempSync(userPath(path.join(tmp, 'callmd-claude-')));
     const context = { file: agent.file, spawn, kill, cwd, env: summaryEnv(env) };
     const auth = await runJson(context, ['auth', 'status'], null, Math.min(limitMs, 15000));
     if (!auth.ok) return auth;
@@ -351,7 +352,7 @@ async function complete({ agent, prompt, model = 'sonnet', spawn = spawnProcess,
   } finally {
     if (cwd) {
       try {
-        fs.rmSync(cwd, { recursive: true, force: true });
+        fs.rmSync(userPath(cwd), { recursive: true, force: true });
       } catch {
         // a leftover temporary folder
       }

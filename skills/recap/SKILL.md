@@ -39,7 +39,7 @@ Only write what the transcript supports. When an owner or date was not said, wri
 
 4. **Reply** with the decisions, the action items with owners, and the next steps, in a short list. Then offer a follow-up email draft to the other side. When drafting it, keep it short, thank them, list what was agreed and who does what, and use only facts from the meeting.
 
-5. **Refresh the review page** so it shows the summary you wrote. It only updates a page that already exists, never opens anything, and queues the update for next launch if the recorder is closed. Anyone with the link can read the summary.
+5. **Refresh the review page** so it shows the summary you wrote. It only updates a page that already exists, never opens anything, and queues the update for next launch if the recorder is closed. Everyone with access to the page can read the updated summary.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" review --refresh --meeting <id> --data "${CLAUDE_PLUGIN_DATA}"

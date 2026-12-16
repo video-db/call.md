@@ -11,6 +11,7 @@
 const credits = require('./credits');
 const MIX = require('./mix');
 const { deadline } = require('./deadline');
+const { PLAYER_BASE, playerUrlFor, playbackLinks } = require('./player');
 
 const COLLECTION_NAME = 'call.md Recordings';
 // What the collection says it is: Claude, ChatGPT and other assistants read it when they list the person's collections.
@@ -23,7 +24,6 @@ function describeNeeded(description) {
   const d = typeof description === 'string' ? description.trim() : '';
   return d !== COLLECTION_DESCRIPTION && OLD_DESCRIPTIONS.includes(d);
 }
-const PLAYER_BASE = 'https://console.videodb.io/player';
 const LIVE_INDEX_PROMPT =
   'Summarize what was said in this part of a meeting in one or two sentences. Keep names, companies, products, numbers, dates and questions exactly as spoken.';
 
@@ -204,11 +204,12 @@ function renderAnswer(res) {
  */
 function jobAnswer(res, failText) {
   const body = res && typeof res === 'object' ? res : {};
-  const fail = (message) => {
-    throw Object.assign(new Error(message || failText), { response: { status: Number(body.status_code || body.statusCode) || 400, data: body } });
+  const status = String(body.status || '').toLowerCase();
+  const terminalJob = status === 'failed' || status === 'error' || body.response?.success === false;
+  const fail = (message, unknownOutcome = false) => {
+    throw Object.assign(new Error(message || failText), { terminalJob, unknownOutcome, response: { status: Number(body.status_code || body.statusCode) || 400, data: body } });
   };
   if (body.success === false) fail(body.message);
-  const status = String(body.status || '').toLowerCase();
   const data = body.data && typeof body.data === 'object' ? body.data : {};
   if (status === 'processing' || status === 'in progress' || status === 'pending' || status === 'queued') {
     return { status: 'processing', jobUrl: data.outputUrl || data.output_url || null };
@@ -216,7 +217,7 @@ function jobAnswer(res, failText) {
   if (status === 'failed' || status === 'error') fail(body.message || (body.response && body.response.message));
   const inner = body.response && typeof body.response === 'object' ? body.response : null;
   if (inner && inner.success === false) fail(inner.message);
-  return { status: 'done', data: (inner && inner.data && typeof inner.data === 'object' ? inner.data : null) || data, fail };
+  return { status: 'done', data: (inner && inner.data && typeof inner.data === 'object' ? inner.data : null) || data, fail: message => fail(message, true) };
 }
 
 /** The answer to "make a file of this rendered recording": processing, or done with the file's https link. */
@@ -248,7 +249,7 @@ function uploadAnswer(res) {
  */
 function exportRefusal(text) {
   const s = String(text || '');
-  if (/still finali[sz]ing|try again shortly|being finali[sz]ed|not finished yet/i.test(s)) return 'pending';
+  if (/\brecording (?:is )?(?:still finali[sz]ing|being finali[sz]ed|not finished yet)\b/i.test(s)) return 'pending';
   if (/no recording found|no recordings? (?:for|on) this stream|nothing (?:was )?recorded/i.test(s)) return 'none';
   return null;
 }
@@ -262,7 +263,7 @@ function errorText(error) {
 
 /**
  * An export answer (the SDK's client, without its wait): { state: 'ready',
- * assetId, duration, startMs, fields }, { state: 'pending' } while VideoDB
+ * assetId, duration, startMs, fields }, { state: 'processing', jobUrl } for an accepted job, { state: 'pending' } while VideoDB
  * is still on it, or { state: 'none' }. duration is null when the answer
  * has none (VideoDB leaves it out when asked again). fields: the answer's
  * field names, for the log. A body that says it failed throws, in the shape
@@ -270,20 +271,16 @@ function errorText(error) {
  */
 function exportAnswer(res) {
   const body = res && typeof res === 'object' ? res : {};
-  const fail = (message) => {
-    throw Object.assign(new Error(message || 'VideoDB could not export the recording.'), { response: { status: Number(body.status_code || body.statusCode) || 400, data: body } });
-  };
   if (body.success === false) {
-    const state = exportRefusal(body.message);
+    const code = Number(body.status_code || body.statusCode);
+    const state = (!code || code === 400) && exportRefusal(body.message);
     if (state) return { state };
-    fail(body.message);
   }
-  const status = String(body.status || '').toLowerCase();
-  if (status === 'processing' || status === 'in progress' || status === 'pending' || status === 'queued') return { state: 'pending' };
-  if (status === 'failed' || status === 'error') fail(body.message);
-  const data = body.data && typeof body.data === 'object' ? body.data : {};
+  const result = jobAnswer(body, 'VideoDB could not export the recording.');
+  if (result.status === 'processing') return { state: 'processing', jobUrl: result.jobUrl };
+  const data = result.data;
   const assetId = [data.videoId, data.audioId, data.assetId, data.mediaId, data.id].find((v) => typeof v === 'string' && v.trim());
-  if (!assetId) return { state: 'pending' };
+  if (!assetId) throw new Error('VideoDB did not confirm the exported asset.');
   const duration = Number(data.duration ?? data.length);
   return { state: 'ready', assetId, duration: Number.isFinite(duration) && duration > 0 ? duration : null, startMs: MIX.recordingStartOf(data), fields: MIX.exportFields(data) };
 }
@@ -293,26 +290,6 @@ function streamKind(stream) {
   if (id.startsWith('mic')) return 'me';
   if (id.includes('system_audio') || id.includes('system-audio') || id.includes('systemaudio')) return 'them';
   return null;
-}
-
-/** A player link for any stream, in the same player the account's own links use. */
-function playerUrlFor(streamUrl, examplePlayerUrl) {
-  if (examplePlayerUrl) {
-    try {
-      const u = new URL(examplePlayerUrl);
-      if (u.searchParams.has('v')) {
-        u.searchParams.set('v', streamUrl);
-        return u.toString();
-      }
-      if (u.searchParams.has('url')) {
-        u.searchParams.set('url', streamUrl);
-        return u.toString();
-      }
-    } catch {
-      // fall through to the default player
-    }
-  }
-  return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
 }
 
 class VideoDB {
@@ -397,6 +374,16 @@ class VideoDB {
     // For the same end user as the session: VideoDB refuses a recording into a file whose token
     // belongs to another end user ("Unauthorized access to session", capture 0.3.4).
     return this.conn.generateClientToken(seconds, END_USER);
+  }
+
+  // The SDK substitutes request IDs for omitted response fields. Migration
+  // needs positive proof from the server, including the owning user.
+  async ownsCapture(sessionId, collectionId, userId) {
+    const response = await this.conn.vhttp.get(['collection', collectionId, 'capture', 'session', sessionId]);
+    const data = response?.data;
+    if (response?.success === false || data?.id !== sessionId || data.collectionId !== collectionId) return null;
+    if (data.userId && userId) return String(data.userId) === String(userId);
+    return data.exportedVideoId ? { videoId: data.exportedVideoId } : null;
   }
 
   /** The session's mic and system audio streams found so far: { me, them } (the newest of each, after a capture restart). */
@@ -506,8 +493,9 @@ class VideoDB {
    * gives the session's audio streams: [{ id, side, createdAt, status }],
    * every one of them, since a capture that restarted has more than one per side.
    */
-  async exportedRecording(sessionId, collectionId) {
+  async exportedRecording(sessionId, collectionId, guard = () => {}) {
     const session = await this.conn.getCaptureSession(sessionId, collectionId);
+    guard();
     await session.refresh();
     if (!session.exportedVideoId) {
       const streams = (session.rtstreams || [])
@@ -515,13 +503,14 @@ class VideoDB {
         .filter((s) => s.id && s.side);
       return { ready: false, status: session.status || null, streams };
     }
+    guard();
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(session.exportedVideoId);
     return {
       ready: true,
       videoId: video.id,
-      streamUrl: video.streamUrl || null,
-      playerUrl: video.playerUrl || (video.streamUrl ? playerUrlFor(video.streamUrl) : null),
+      ...playbackLinks(video),
       lengthSec: Number(video.length) || null,
     };
   }
@@ -541,20 +530,24 @@ class VideoDB {
     try {
       res = await http.post(['rtstream', rtstreamId, 'export'], {}, {}, { wait: false });
     } catch (error) {
-      const state = exportRefusal(errorText(error));
+      const state = Number(error.response?.status) === 400 && exportRefusal(errorText(error));
       if (state) return { state };
       throw error;
     }
     return exportAnswer(res);
   }
 
+  async exportStatus(jobUrl) {
+    return exportAnswer(await this.conn.vhttp.get([jobUrl], {}, { wait: false }));
+  }
+
   /** An exported asset's length in seconds, for an export answer that left it out; null when VideoDB does not say. */
   /** The links of a video in the account: { streamUrl, playerUrl, lengthSec }, or null when it has none yet. */
-  async videoLinks(collectionId, videoId) {
+  async videoLinks(collectionId, videoId, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(videoId);
-    const streamUrl = (video && video.streamUrl) || null;
-    const playerUrl = (video && video.playerUrl) || (streamUrl ? playerUrlFor(streamUrl) : null);
+    const { streamUrl, playerUrl } = playbackLinks(video);
     if (!streamUrl && !playerUrl) return null;
     return { streamUrl, playerUrl, lengthSec: Number(video.length) || null };
   }
@@ -590,30 +583,35 @@ class VideoDB {
   }
 
   /** A video's name in VideoDB, or null. */
-  async videoName(collectionId, videoId) {
+  async videoName(collectionId, videoId, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(videoId);
     return video && typeof video.name === 'string' ? video.name : null;
   }
 
-  async labelVideo(collectionId, videoId, { name = null, index = true, languageCode = null } = {}) {
+  async labelVideo(collectionId, videoId, { name = null, desiredName, index = true, languageCode = null, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(videoId);
     let named = false;
     let indexed = false;
     if (name && typeof video.update === 'function') {
-      await video.update({ name: String(name).slice(0, 200) });
+      guard();
+      await video.update({ name: String(desiredName ? desiredName() : name).slice(0, 200) });
       named = true;
     }
     if (index && typeof video.indexSpokenWords === 'function') {
+      guard();
       const r = await video.indexSpokenWords(languageCode || undefined);
       indexed = !r || r.success !== false;
     }
     return { named, indexed };
   }
 
-  async assetLength(collectionId, assetId) {
+  async assetLength(collectionId, assetId, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const asset = /^m-/.test(assetId) ? await coll.getVideo(assetId) : await coll.getAudio(assetId);
     const n = Number(asset && asset.length);
     return Number.isFinite(n) && n > 0 ? n : null;
@@ -678,11 +676,13 @@ class VideoDB {
   }
 
   /** A clip of the exported recording between two offsets (seconds). */
-  async clip(collectionId, videoId, start, end) {
+  async clip(collectionId, videoId, start, end, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(videoId);
+    guard();
     const streamUrl = await video.generateStream([[start, end]]);
-    return { streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) };
+    return playbackLinks({ streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) });
   }
 
   /**
@@ -690,8 +690,9 @@ class VideoDB {
    * coach's tips and reviews. Returns the model's output (text, or an object
    * when json is set).
    */
-  async generateText(collectionId, prompt, { model = 'basic', json = false, maxTokens, temperature } = {}) {
+  async generateText(collectionId, prompt, { model = 'basic', json = false, maxTokens, temperature, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     if (!coll || typeof coll.generateText !== 'function') throw new Error('This version of the VideoDB SDK cannot generate text.');
     const out = await coll.generateText(prompt, model, json ? 'json' : 'text', { maxTokens, temperature });
     return out && typeof out === 'object' && !Array.isArray(out) && 'output' in out ? out.output : out;

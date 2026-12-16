@@ -2937,6 +2937,7 @@ async function copyCallPage(id) {
   if (!P.isMeetingId(id)) return;
   try {
     const result = await recorder.copyCallPage(id);
+    if (result.status === 'conflict') return; // The queue reports it once.
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
     flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });

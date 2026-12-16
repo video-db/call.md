@@ -194,11 +194,22 @@ function readOnlyPage(info) {
   return !info?.media_owner || info.media_owner !== info.page_owner;
 }
 
-function pageUrl(info) {
-  if (uncertainPage(info) || missingPage(info)?.confirmed) return null;
-  const id = info?.shared_page?.id;
-  return !info?.page_removed && SERVERS.console && typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)
-    ? `${SERVERS.console}/artifact/${id}` : null;
+// The tray must keep Take Down available even when no link can be handed out.
+function hasPage(info) {
+  return Boolean(!info?.page_removed && !uncertainPage(info) && !missingPage(info)?.confirmed &&
+    SERVERS.console && validId(info?.shared_page?.id));
+}
+
+// Both the recorder and the offline CLI resolve links here. Never use the
+// stored URL, or infer a creation receipt from the meeting's own copy.
+function pageBinding(dir, id, info) {
+  if (!info || info.page_removed || uncertainPage(info)) return {};
+  const ack = store.readInfo(path.join(dir, 'page-ack.json'));
+  if (ack === store.READ_BUSY) return ack;
+  if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) return { removed: true };
+  if (!matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
+  const url = hasPage(info) ? `${SERVERS.console}/artifact/${info.shared_page.id}` : null;
+  return { creation: ack?.creation, url };
 }
 
 const messages = {
@@ -285,15 +296,23 @@ class PageQueue {
     return null;
   }
 
+  readLink(id, info) {
+    if (info === store.READ_BUSY) return info;
+    if (info?.page_pending?.conflict) return { info, conflict: pending('conflict') };
+    if (!info?.shared_page && !info?.page_creation) return { info };
+    const binding = this.updateBinding(id, info);
+    return binding === store.READ_BUSY ? binding : { info, ...binding };
+  }
+
   state(id) {
-    const info = this.readForResume(id);
-    if (info === store.READ_BUSY) return pending();
+    const link = this.readLink(id, this.readForResume(id));
+    if (link === store.READ_BUSY) return pending();
+    const { info, url, conflict } = link;
+    if (conflict) return conflict;
     const held = this.held(id, info);
     if (held) return held;
     if (info?.page_pending?.post_in_flight) return pending();
     if (info?.page_removed) return pending('removed');
-    if (info?.page_pending?.conflict) return pending('conflict');
-    const url = pageUrl(info);
     if (url) return { ok: true, url };
     if (info?.export?.status === 'failed') return pending('recording_failed');
     if (!this.auth.status().signedIn) return pending('signed_out');
@@ -384,10 +403,9 @@ class PageQueue {
   }
 
   updateBinding(id, info) {
-    if (!info || info.page_removed || uncertainPage(info)) return {};
-    const ack = store.readInfo(this.acknowledgementFile(id));
-    if (ack === store.READ_BUSY) return ack;
-    if (matchesCreation(id, info, ack?.creation)) return { creation: ack?.creation };
+    const binding = pageBinding(this.dir(id), id, info);
+    if (binding === store.READ_BUSY || binding.removed) return store.READ_BUSY;
+    if (!binding.conflict) return binding;
     const conflict = this.parkConflict(id, info);
     return conflict === store.READ_BUSY ? conflict : { conflict };
   }
@@ -444,14 +462,13 @@ class PageQueue {
     const owner = this.owner();
     const active = this.copies.get(id);
     if (retryUncertain && active) return active.owner === owner ? active.promise : { page: this.unavailable() };
-    const request = store.withInfo(this.file(id), async info => {
+    const request = store.withInfo(this.file(id), async ({ info, url, conflict }) => {
       if (!current()) return this.cancelledCopy(id);
+      if (conflict) return { page: conflict };
       if (!info) return { page: { ok: false, message: `No meeting ${id}.` } };
       if (retryUncertain && owner !== this.owner()) return { page: this.unavailable() };
       // A row can resolve or be taken down while its click waits for the disk.
       if (expectedPage && (!this.held(id, info) || heldKey(info) !== heldKey(expectedPage))) return { page: pending('invalid') };
-      if (info.page_pending?.conflict) return { page: pending('conflict') };
-      const url = pageUrl(info);
       if (!url && !info.media_owner && !uncertainPage(info)) {
         try {
           const read = await this.verifyLegacy(id, info);
@@ -462,13 +479,22 @@ class PageQueue {
         }
       }
       const { title, page_removed: restored } = info;
-      const page = url ? { ok: true, url } : await this.queue(id, info, { restore: true, immediate: true, retryUncertain }, generation);
-      return { page, title, restored };
+      if (url) return { page: { ok: true, url }, title, restored };
+      const page = await this.queue(id, info, { restore: true, immediate: true, retryUncertain }, generation);
+      if (!page?.ok || !current()) return { page, title, restored };
+      // A create or recovery may have waited on the network. Hand out only
+      // the very link that is now independently confirmed on disk.
+      return store.withInfo(this.file(id), link => ({
+        page: link.conflict || (link.url && link.url === page.url ? page : pending('invalid')), title, restored,
+      }), {
+        read: () => this.readLink(id, this.readForResume(id, true)),
+        cancelled: () => this.closed || !current(),
+      });
     }, {
       read: file => {
         const info = store.readInfo(file);
-        if (!retryUncertain && uncertainPage(info)) return info;
-        return this.readForResume(id, retryUncertain, info);
+        if (!retryUncertain && uncertainPage(info)) return { info };
+        return this.readLink(id, this.readForResume(id, retryUncertain, info));
       },
       cancelled: () => this.closed || !current(),
     }).then(result => {
@@ -595,7 +621,7 @@ class PageQueue {
     try {
       credential = await this.auth.credential();
       if (!current() || this.closed) return;
-      return await store.withInfo(this.file(id), async ({ info, creation, conflict }) => {
+      return await store.withInfo(this.file(id), async ({ info, creation, conflict, url }) => {
         if (!current()) return;
         if (conflict) return { superseded: conflict };
         const held = uncertainPage(info);
@@ -610,7 +636,6 @@ class PageQueue {
         // Recheck the exact hold after credential renewal, immediately before
         // dispatch. A newer acknowledgement already supplies the requested URL.
         if (recovery && recovery !== heldKey(info)) {
-          const url = pageUrl(info);
           return { superseded: url ? { ok: true, url } : held || pending('invalid') };
         }
         const client = { fetch: this.fetch, base: SERVERS.pages, console: SERVERS.console, credential, id: recovery ? null : info.shared_page?.id };
@@ -628,7 +653,7 @@ class PageQueue {
         // before the player. Send only visible steps, folding those changes into the next one.
         const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
         if (client.id && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
-          return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
+          return { ok: true, updated: true, unchanged: true, id: client.id, url };
         }
         // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
         const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
@@ -659,6 +684,7 @@ class PageQueue {
           job.missing = { target: pageKey(id, info), launch: this.launch, confirmed: Boolean(previous?.launch && previous.launch !== this.launch) };
           info.page_pending = { patch_id: randomUUID(), missing: previous || undefined };
           store.writeJson(this.file(id), info);
+          job.patchId = info.page_pending.patch_id;
           job.attempt = attemptKey(id, info);
           job.pageId = client.id;
         }
@@ -841,8 +867,11 @@ class PageQueue {
       return pending('invalid');
     }
     if (job.pageId && info && !uncertainPage(info)) {
-      if (job.attempt !== attemptKey(id, info)) return pending('invalid');
+      // Only a new request supersedes this PATCH. The hash also includes
+      // the page and owner, which may instead have changed underneath it.
+      if (job.patchId !== info.page_pending?.patch_id) return pending('invalid');
       if (!matchesCreation(id, info, job.creation)) return this.parkConflict(id, info);
+      if (job.attempt !== attemptKey(id, info)) return pending('invalid');
     }
     if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');
     const held = this.held(id, info);
@@ -1095,4 +1124,4 @@ class PageQueue {
   }
 }
 
-module.exports = { publishPage, unpublishPage, PageError, PageQueue, pageUrl, uncertainPage, readOnlyPage, needsRecordingUpdate };
+module.exports = { publishPage, unpublishPage, PageError, PageQueue, hasPage, pageBinding, uncertainPage, readOnlyPage, needsRecordingUpdate };

@@ -3641,6 +3641,66 @@ test('a page conflict during credential renewal releases a waiting Quit with one
   assert.equal(ctx.ui.flashes.filter(f => f.text === conflictHint).length, 0);
 });
 
+test('Take Down matrix, a page ID changed during PATCH cannot redirect a link or consume the reply', async t => {
+  const { ctx, rec, id, read, save, requests, reply, remove, row } = await removalFixture(t, 'live');
+  const original = read();
+  const patch = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  const current = read();
+  current.shared_page.id = 'another';
+  save(current);
+  reply.resolve(Response.json({}));
+  assert.equal((await patch).status, 'conflict');
+  assert.equal(read().page_pending.patch_id, current.page_pending.patch_id);
+  const ack = store.readJson(rec.pages.acknowledgementFile(id));
+  assert.equal(ack.page_id, 'one');
+  assert.deepEqual(ack.creation, original.page_creation);
+  assert.equal(rec.pages.state(id).url, undefined);
+  assert.equal((await rec.copyCallPage(id)).status, 'conflict');
+  await row.tray();
+  assert.deepEqual(row.copied, []);
+  assert.equal(ctx.ui.flashes.filter(h => h.text === conflictHint).length, 1);
+  assert.equal((await remove()).message, unconfirmedRemoval);
+  assert.deepEqual(rec.notReady({ forQuit: true }), []);
+  assert.deepEqual(requests, ['PATCH one']);
+  save({ ...read(), shared_page: original.shared_page });
+  assert.ok((await rec.pages.update(id, { immediate: true })).ok);
+  assert.match((await rec.copyCallPage(id)).page.url, /\/one$/);
+  assert.ok((await remove()).ok);
+  assert.deepEqual(requests, ['PATCH one', 'DELETE one']);
+});
+
+for (const source of ['open', 'tray', 'share', 'review']) {
+  test(`page receipt is checked before ${source} can return a link without an update`, async t => {
+    const { ctx, rec, id, read, save, requests, row } = await removalFixture(t, 'live');
+    save({ ...read(), shared_page: { id: 'another' } });
+    if (source === 'open') rec.openReviewPage(id);
+    if (source === 'tray') await row.tray();
+    if (source === 'share') assert.equal((await rec.share({ meeting: id, what: 'page' })).status, 'conflict');
+    if (source === 'review') assert.equal(rec.reviewReply(id, { model: {} }, {}).status, 'conflict');
+    assert.deepEqual(ctx.opened, []);
+    assert.deepEqual(row.copied, []);
+    assert.ok(read().page_pending?.conflict);
+    const hints = [...ctx.ui.flashes, ...row.hints].filter(h => h.text === conflictHint);
+    assert.equal(hints.length, 1);
+    assertRemovalHint({ hints }, conflictHint);
+    assert.deepEqual(requests, []);
+  });
+}
+
+test('a later pending PATCH keeps its own marker and verified link', async t => {
+  const { rec, id, read, save, requests, reply } = await removalFixture(t, 'live');
+  const earlier = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  const newer = { ...read(), page_pending: { patch_id: 'newer' } };
+  save(newer);
+  reply.resolve(Response.json({}));
+  assert.equal((await earlier).status, 'invalid');
+  assert.match((await rec.copyCallPage(id)).page.url, /\/one$/);
+  assert.deepEqual(read(), newer);
+  assert.deepEqual(requests, ['PATCH one']);
+});
+
 test('Take Down matrix, a conflict arriving during PATCH cannot change the accepted create', async t => {
   const { rec, id, read, save, requests, reply, remove } = await removalFixture(t, 'live');
   const original = read().page_creation;

@@ -1551,7 +1551,7 @@ class Recorder {
       // A call still processing is listed as such, and opens its page all the same.
       const held = this.pages.held(id, info);
       const processing = Boolean(info.export && info.export.status === 'pending') || info.status === 'processing' || Boolean(!held && info.page_pending && !info.shared_page);
-      out.push({ id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.pageUrl(info) ? { shared: true } : {}) });
+      out.push({ id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.hasPage(info) ? { shared: true } : {}) });
     }
     return out;
   }
@@ -5827,6 +5827,7 @@ class Recorder {
       return this.d.openNativeCall?.(id, { background });
     }
     const state = this.pages.state(id);
+    if (state.status === 'conflict') return; // The queue reports it once.
     if (state.url) {
       this.openWhenReady.delete(id);
       return this.d.openReview?.(state.url, { background });

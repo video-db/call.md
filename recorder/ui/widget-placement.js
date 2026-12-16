@@ -208,10 +208,10 @@ function fitBar() {
     b = bar.getBoundingClientRect();
     stop = stopBtn.getBoundingClientRect();
     start = stop.left - b.left;
-    // Centre on the folded width throughout the ease, including on displays
-    // narrower than the window. Subtract only the shift main has committed.
+    // Keep centring on the folded width even after the name has opened.
+    // Moving the window and undoing an offset cannot paint atomically.
     const growth = screenGrowth();
-    anchorWidth = b.width - growth + 2 * (place.nameShift || 0);
+    anchorWidth = b.width - growth;
     x = h === 'right' ? origin - b.width : h === 'center' ? origin + (stopGrowth - anchorWidth) / 2 : origin;
     const inset = Math.max(0, Math.min(edge, (right - left - b.width) / 2));
     min = left + inset;

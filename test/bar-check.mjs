@@ -598,7 +598,7 @@ test('peek shields the original Expand pad until full and waves use elapsed time
 });
 
 for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
-  test(`screen name holds its edge and commits once per ease, ${theme} ${scale}×`, async t => {
+  test(`screen name holds its edge without moving the window, ${theme} ${scale}×`, async t => {
     const page = await fixture(t, theme, scale);
     await page.setViewportSize({ width: 752, height: 160 });
     await show(page, 'recording');
@@ -615,7 +615,11 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
           const anchor = L.screenAnchor({ dock }, area, b);
           const next = L.place({ anchor, area, bar: b, panel: { width: 720, height: 700 } });
           const x = next.bounds.x;
-          if (trace.x != null) trace.reports.push({ moving: widthTransitions().length > 0, dx: x - trace.x });
+          if (trace.bounds) {
+            const moved = Object.keys(next.bounds).some(k => next.bounds[k] !== trace.bounds[k]);
+            trace.reports.push({ moving: widthTransitions().length > 0, moved });
+          }
+          trace.bounds = next.bounds;
           trace.x = x;
           const workLeft = Math.max(0, area.x - x);
           const workRight = Math.min(innerWidth, area.x + width - x);
@@ -645,9 +649,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
       const span = Math.max(...edges) - Math.min(...edges);
       const info = JSON.stringify({ h, width, span, reports });
       assert.ok(edges.length > 10 && span <= .5, info);
-      assert.deepEqual(reports.map(r => r.moving), [false, false], info);
-      assert.equal(reports[0].dx + reports[1].dx, 0, info);
-      assert.equal(reports[0].dx > 0, h === 'center' && width > 752, info);
+      assert.deepEqual(reports, [{ moving: false, moved: false }, { moving: false, moved: false }], info);
     }
   });
 }

@@ -888,3 +888,57 @@ test('Start cancels a hover refresh without waiting for its token or opening a s
   await warm;
   assert.equal(FakeCaptureClient.instances.length, 1);
 });
+
+for (const manual of [false, true]) {
+  test(`a cancelled ${manual ? 'manual' : 'automatic'} refresh issues no command after the picker shuts down`, async (t) => {
+    const { rec } = setup({ local: false });
+    t.after(() => rec.shutdown());
+    rec.d.windowRecording = true;
+    rec.d.screenDefault = 'display';
+    const first = rec.screenClick();
+    await until(() => rec.picker && !rec.picker.loading);
+    const old = client();
+    rec.answerWindow({ cancel: true });
+    await first;
+    const stalled = Promise.withResolvers();
+    let waiting = false;
+    const late = [];
+    const shutdown = old.shutdown.bind(old);
+    old.shutdown = async (...args) => {
+      stalled.reject(new Error('process exited'));
+      return shutdown(...args);
+    };
+    const pick = rec.screenClick();
+    if (manual) await until(() => rec.picker && !rec.picker.loading);
+    old.getWindows = () => { waiting = true; return stalled.promise; };
+    old.listChannels = async () => { late.push('listChannels'); return {}; };
+    const refresh = manual ? rec.refreshWindows() : null;
+    await until(() => waiting);
+    assert.ok(rec.answerWindow({ audioOnly: true }).ok);
+    rec.start({});
+    await rec.startPromise;
+    await Promise.all([pick, refresh]);
+    assert.equal(rec.status, 'recording');
+    assert.ok(did(old, 'shutdown'));
+    assert.deepEqual(late, []);
+  });
+}
+
+test('a busy picker that exits during permission reports the holder after one attempt', async (t) => {
+  const { rec } = setup();
+  const gate = Promise.withResolvers();
+  t.after(() => { gate.resolve(); return rec.shutdown(); });
+  rec.d.windowRecording = true;
+  rec.d.whoHolds = async () => 'Record.md';
+  rec.t.windowPickMs = 1200;
+  FakeCaptureClient.permissionGate = gate.promise;
+  const pick = rec.screenClick();
+  await until(() => client() && did(client(), 'permission'));
+  client().emit('error', { code: 'INSTANCE_ALREADY_RUNNING' });
+  client().crash(0);
+  gate.resolve();
+  const result = await pick;
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(result.ok, false);
+  assert.match(result.note, /Quit Record\.md/);
+});

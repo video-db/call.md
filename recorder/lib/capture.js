@@ -679,17 +679,20 @@ class AudioCapture {
   }
 
   /** The windows and displays again, from the process peek started (kept for the next click): no new process or question. */
-  async relist() {
+  async relist(cancelled = () => false) {
     const client = this.client;
+    if (cancelled()) return null;
     if (!client || this.closed) throw new Error('The capture process that listed has ended.');
-    const found = await this.listWindows(client);
+    const found = await this.listWindows(client, cancelled);
+    // Calling listChannels on a stopped SDK client can start its process again.
+    if (this.client !== client || cancelled()) return null;
     try {
       found.displays = displaysOf(await withTimeout(client.listChannels(), LIST_CHANNELS_TIMEOUT_MS, 'listChannels timed out'));
     } catch (e) {
       found.displays = [];
       this.log('warn', 'listing the displays failed', { error: String((e && e.message) || e) });
     }
-    return found;
+    return this.client === client && !cancelled() ? found : null;
   }
 
   /** Another VideoDB recorder runs: the error names the app that holds it, when it can be told. */
@@ -831,27 +834,17 @@ class AudioCapture {
       } catch (e) {
         this.log('warn', 'permission request failed', { kind: 'screen-capture', error: String((e && e.message) || e) });
       }
-      if (this.client !== client || cancelled()) return null;
+      if (cancelled()) return null;
+      if (this.busyElsewhere) throw await this.busyError();
+      if (this.client !== client) return null;
       if (isRefused(status)) {
         await this.shutdown();
         throw new PermissionNeeded('screen-capture');
       }
     }
     this.hearMeetings(client);
-    const found = await this.listWindows(client);
-    if (this.client !== client || cancelled()) return null;
-    // The displays too, for the chooser's Display tab: listed by the same process, nothing records.
-    try {
-      found.displays = displaysOf(await withTimeout(client.listChannels(), LIST_CHANNELS_TIMEOUT_MS, 'listChannels timed out'));
-    } catch (e) {
-      found.displays = [];
-      this.log('warn', 'listing the displays failed', { error: String((e && e.message) || e) });
-    }
-    if (this.client !== client || cancelled()) return null;
-    if (this.busyElsewhere) {
-      await this.shutdown();
-      throw await this.busyError();
-    }
+    const found = await this.relist(cancelled);
+    if (!cancelled() && this.busyElsewhere) throw await this.busyError();
     return found;
   }
 
@@ -861,12 +854,12 @@ class AudioCapture {
    * does not know getWindows) or 'error'. The list holds titles: it goes to
    * the picker only, never to the log.
    */
-  async listWindows(client = this.client) {
+  async listWindows(client = this.client, cancelled = null) {
     if (!client) return { supported: false, windows: [], reason: 'error' };
     try {
       // A later SDK may add listWindows(); until then the command goes to the binary directly.
       const ask = typeof client.listWindows === 'function' ? () => client.listWindows() : () => client.binaryManager.sendCommand('getWindows', {});
-      const result = await withTimeout(Promise.resolve().then(ask), LIST_WINDOWS_TIMEOUT_MS, 'getWindows timed out');
+      const result = await withTimeout(Promise.resolve().then(() => cancelled && (cancelled() || this.client !== client) ? null : ask()), LIST_WINDOWS_TIMEOUT_MS, 'getWindows timed out');
       const windows = result && Array.isArray(result.windows) ? result.windows : [];
       if (client === this.client) this.caps = capsOf(result);
       if (!result || result.supported !== true) return { supported: false, windows: [], reason: 'platform', caps: capsOf(null) };

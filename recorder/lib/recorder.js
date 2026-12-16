@@ -1581,7 +1581,7 @@ class Recorder {
       mode: 'next',
       missing: off,
       windows: cached.windows,
-      list: () => (lister ? lister.relist() : Promise.resolve(null)),
+      list: () => (lister ? lister.relist(() => picker.answered || picker !== this.picker) : Promise.resolve(null)),
       current: currentOf(cached.windows),
       on: Boolean(this.nextScreen()),
       displays: cached.displays,
@@ -1683,7 +1683,9 @@ class Recorder {
       clearTimeout(kept.timer);
       kept.timer = null;
       try {
-        return { capture: kept.capture, found: await kept.capture.relist() };
+        const found = await kept.capture.relist(() => !current());
+        if (!current()) return null;
+        if (found) return { capture: kept.capture, found };
       } catch (error) {
         if (!current() || kept !== this.screenLister) return null;
         this.log('info', 'the kept capture process could not list again, starting another', { error: String((error && error.message) || error) });
@@ -1720,7 +1722,9 @@ class Recorder {
     }
     kept.peeking = false;
     if (!found || !capture.client) {
-      if (this.screenLister?.capture === capture) this.screenLister = null;
+      if (this.screenLister === kept) this.screenLister = null;
+      // Only contention with an active sender warrants deferral. Never loop on a broken startup.
+      if (!this.delivery.busy()) throw new Error('The capture process that listed has ended.');
       return null;
     }
     return { capture, found };

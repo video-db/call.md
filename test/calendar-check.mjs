@@ -616,6 +616,9 @@ test('a recording with a player but no stream: in VideoDB\'s frame the link open
     frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: 'https://evil.example/watch?v=x' }, null));
     await frame.locator('main#content').waitFor();
     assert.equal(await frame.locator('a[data-player], video, #play-copy').count(), 0);
+  }
+});
+
 test('the section tabs fade at the edge with more tabs behind it, and only there; the tab being read is never under the fade', async t => {
   const t0 = now - 10 * 60000;
   const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }];

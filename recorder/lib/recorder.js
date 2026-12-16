@@ -33,7 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
+const { activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
 const { MediaJob, MediaPaused, MediaReceipt, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
@@ -6521,6 +6521,9 @@ class Recorder {
           return 'meeting';
         } catch { /* persist the known outcome independently below */ }
       }
+      // A replacement that never dispatched must preserve the original
+      // receipt. Its reservation already consumed the confirmation.
+      if (!receipt) continue;
       try {
         receipt.write(answer);
         return 'primary';
@@ -6531,7 +6534,7 @@ class Recorder {
     return backedUp ? 'meeting' : null;
   }
 
-  async startClip(receipt, vdb, composition, backup, attempt, reject) {
+  async startClip(receipt, vdb, composition, backup, attempt, reject, confirmed) {
     const ack = Promise.withResolvers();
     this.mediaWrites.add(ack);
     try {
@@ -6539,7 +6542,8 @@ class Recorder {
       try {
         receipt.write({ status: 'starting', attempt, dispatched_at: Date.now() });
       } catch (error) {
-        await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, beforeDispatch: true }, () => reject(true));
+        const rejected = { status: 'rejected', attempt, beforeDispatch: true };
+        await this.checkpointClip(confirmed ? null : receipt, backup, rejected, () => reject(true));
         throw error;
       }
       let started;
@@ -6567,10 +6571,20 @@ class Recorder {
     // takes precedence even when the person has already said yes.
     const initial = guard();
     let vdb = await this.client();
-    const current = guard(vdb?.apiKey);
-    const decision = decideClip(current, key, when, receipt, makeAgain);
-    if (!decision) return clipUnavailable(true);
-    if (!decision.completed && current.clip_attempts?.[key]?.id !== initial.clip_attempts?.[key]?.id) return clipUnavailable(true);
+    let current = guard(vdb?.apiKey);
+    const changed = current.clip_attempts?.[key]?.id !== initial.clip_attempts?.[key]?.id;
+    let decision = decideClip(current, key, when, receipt, makeAgain);
+    if (changed && !decision?.completed) return clipUnavailable(true);
+    // A switch or shutdown may have interrupted retirement after the
+    // terminal reply was checkpointed. Restore the unresolved predecessor.
+    if (decision?.restore) {
+      const { attempt, rejectedJob, legacy } = decision.restore;
+      commitClip(file, current, key, attempt, rejectedJob, legacy, null);
+      receipt.clear();
+      current = guard(vdb?.apiKey);
+      decision = decideClip(current, key, when, receipt, makeAgain);
+    }
+    if (!decision || decision.restore) return clipUnavailable(true);
     if (decision.reply) return decision.reply;
     if (decision.warn) return warnClip(file, current, key);
     if (makeAgain !== undefined && decision.start && !decision.confirmed) return clipUnavailable();
@@ -6587,11 +6601,11 @@ class Recorder {
     if (!attempt) return clipUnavailable(true);
     const save = (clip, beforeDispatch) => {
       commitClip(file, guard(), key, attempt, jobUrl, legacy, clip, beforeDispatch);
-      receipt.clear();
+      if (!beforeDispatch || !decision.confirmed) receipt.clear();
     };
     const backup = answer => {
       const now = store.readJson(file);
-      if (now?.meeting_id !== id || now.clip_attempts?.[key]?.id !== attempt || now.export?.status !== 'ready' ||
+      if (now?.meeting_id !== id || !activateClip(now, key, attempt) || now.export?.status !== 'ready' ||
           now.export.source !== 'mix' || keyFor(now) !== key) return false;
       try {
         store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
@@ -6602,7 +6616,7 @@ class Recorder {
     };
     try {
       if (decision.start) {
-        const started = await this.startClip(receipt, vdb, composition(), backup, attempt, beforeDispatch => save(null, beforeDispatch));
+        const started = await this.startClip(receipt, vdb, composition(), backup, attempt, beforeDispatch => save(null, beforeDispatch), decision.confirmed);
         guard();
         if (!started) return clipUnavailable(true);
         if (started.status === 'unknown') return clipHold();

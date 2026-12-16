@@ -1804,3 +1804,126 @@ test('a missing receipt alone never authorizes a new clip', async t => {
   assert.equal(result.confirmation, undefined);
   assert.deepEqual(f.requests, [['render', 'a1']]);
 });
+
+for (const failure of ['pre-dispatch', 'terminal POST', '429', 'terminal GET', 'interrupted rejection']) {
+  test('clip matrix / confirmed replacement / ' + failure + ' still needs a fresh yes', async t => {
+    const f = ambiguousClip(t);
+    await f.run();
+    f.advance(120000);
+    const prompt = await f.run();
+    const [key, original] = Object.entries(f.read().clip_attempts)[0];
+    const receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+    const initial = store.readJson(receipt);
+    const write = store.writeJson, remove = fs.rmSync;
+    let locked = true, unlinks = 0;
+    t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      if (locked && failure === 'pre-dispatch' && file === receipt && data.next.status === 'starting') {
+        throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+      }
+      return write(file, data, ...args);
+    });
+    t.mock.method(fs, 'rmSync', (file, ...args) => {
+      if (locked && file === receipt) {
+        unlinks++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return remove(file, ...args);
+    });
+    f.replies.render = () => {
+      if (failure === '429') throw Object.assign(new Error('refused'), { response: { status: 429 } });
+      if (failure === 'terminal POST') return V.renderAnswer({ status: 'failed' });
+      return pending('second');
+    };
+    f.replies.renderStatus = () => {
+      if (failure === 'interrupted rejection') f.sign('b1');
+      return V.renderAnswer({ status: 'failed' });
+    };
+    const yes = { ...clipRange, makeAgain: prompt.confirmation };
+    await f.rec.clip(yes);
+    const expected = [['render', 'a1']];
+    if (failure === 'pre-dispatch') {
+      assert.equal(unlinks, 0);
+      assert.deepEqual(store.readJson(receipt), initial);
+      assert.equal(f.read().clip_attempts[key].id, original.id);
+    } else {
+      expected.push(['render', 'a1']);
+      if (failure === 'terminal GET' || failure === 'interrupted rejection') {
+        expected.push(['renderStatus', 'a1', pending('second').jobUrl]);
+      }
+    }
+    await f.rec.shutdown();
+    f.sign('a2');
+    locked = false;
+    const next = f.make();
+    f.replies.render = clipReady;
+    const warning = await next.clip(clipRange);
+    assert.equal(warning.message, warningLine);
+    assert.ok(warning.confirmation && warning.confirmation !== prompt.confirmation);
+    assert.deepEqual(await next.clip(yes), warning);
+    assert.deepEqual(f.requests, expected);
+    const fresh = { ...clipRange, makeAgain: warning.confirmation };
+    assert.ok((await next.clip(fresh)).ok);
+    assert.ok((await f.make().clip(fresh)).ok);
+    assert.deepEqual(f.requests, [...expected, ['render', 'a2']]);
+  });
+}
+
+for (const reply of ['job', 'result']) {
+  test('a late original ' + reply + ' survives a blocked replacement', async t => {
+    const f = ambiguousClip(t);
+    await f.run();
+    f.advance(120000);
+    const prompt = await f.run();
+    const [key, { id: attempt }] = Object.entries(f.read().clip_attempts)[0];
+    const receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+    const write = store.writeJson;
+    const lock = t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      if (file === receipt) throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+      return write(file, data, ...args);
+    });
+    await f.rec.clip({ ...clipRange, makeAgain: prompt.confirmation });
+    lock.mock.restore();
+    await f.rec.shutdown();
+    const late = reply === 'job' ? pending('original') : clipReady;
+    store.writeJson(receipt, { revision: key, next: { ...late, attempt } });
+    f.replies.renderStatus = clipReady;
+    const next = f.make();
+    next.t.clipPollMs = 1;
+    assert.ok((await next.clip(clipRange)).ok);
+    const gets = reply === 'job' ? [['renderStatus', 'a1', late.jobUrl]] : [];
+    assert.deepEqual(f.requests, [['render', 'a1'], ...gets]);
+  });
+}
+
+test('a later blocked confirmation preserves the previous rejected receipt until it can be retired', async t => {
+  const f = ambiguousClip(t);
+  await f.run();
+  f.advance(120000);
+  const first = await f.run();
+  const key = Object.keys(f.read().clip_attempts)[0];
+  const receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+  const remove = fs.rmSync, write = store.writeJson;
+  t.mock.method(fs, 'rmSync', (target, ...args) => {
+    if (target === receipt) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return remove(target, ...args);
+  });
+  f.replies.render = () => { throw Object.assign(new Error('refused'), { response: { status: 429 } }); };
+  await f.rec.clip({ ...clipRange, makeAgain: first.confirmation });
+  const second = await f.run();
+  assert.equal(second.message, warningLine);
+  const lock = t.mock.method(store, 'writeJson', (target, data, ...args) => {
+    if (target === receipt) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(target, data, ...args);
+  });
+  await f.rec.clip({ ...clipRange, makeAgain: second.confirmation });
+  await f.rec.shutdown();
+  lock.mock.restore();
+  const next = f.make();
+  const third = await next.clip(clipRange);
+  assert.equal(third.message, warningLine);
+  assert.notEqual(third.confirmation, second.confirmation);
+  assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a1']]);
+  f.replies.render = clipReady;
+  assert.ok((await next.clip({ ...clipRange, makeAgain: third.confirmation })).ok);
+  assert.equal(f.writes().length, 3);
+});

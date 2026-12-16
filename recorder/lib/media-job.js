@@ -35,6 +35,52 @@ function revision(info) {
 
 class MediaPaused extends Error {}
 
+// A missing receipt is distinct from one we cannot read. Keep a reply
+// in memory until the local commit succeeds, even if both files are busy.
+class MediaReceipt {
+  constructor(recorder, key) {
+    this.answers = recorder.mediaAnswers;
+    this.key = key;
+    this.cacheKey = key;
+    this.file = path.join(recorder.d.dataDir, 'media', key + '.json');
+  }
+
+  stored(required = false, read = store.readJson) {
+    try {
+      fs.statSync(P.userPath(this.file));
+    } catch (error) {
+      if (!required && error.code === 'ENOENT') return null;
+      throw new MediaPaused();
+    }
+    const answer = read(this.file);
+    if (answer?.revision !== this.key || !answer.next?.status) throw new MediaPaused();
+    return answer.next;
+  }
+
+  read(required = false) {
+    const answer = this.answers.get(this.cacheKey);
+    // A provisional marker must not hide a job link saved since the last check.
+    if (!answer || answer.next?.status === 'starting') {
+      const next = this.stored(required);
+      if (next) this.answers.set(this.cacheKey, { revision: this.key, next });
+      return next;
+    }
+    if (answer.revision !== this.key || !answer.next?.status) throw new MediaPaused();
+    return answer.next;
+  }
+
+  write(next, persist = store.writeJson) {
+    const answer = { revision: this.key, next };
+    this.answers.set(this.cacheKey, answer);
+    persist(this.file, answer);
+  }
+
+  clear() {
+    this.answers.delete(this.cacheKey);
+    try { fs.rmSync(P.userPath(this.file), { force: true }); } catch { /* the durable result takes precedence */ }
+  }
+}
+
 class MediaJob {
   constructor(recorder, id, info) {
     this.rec = recorder;
@@ -165,33 +211,18 @@ class MediaJob {
     this.expected = revision(info);
   }
 
-  get receipt() {
-    return path.join(this.rec.d.dataDir, 'media', this.expected + '.json');
-  }
-
   async recover() {
-    // The revision covers the owner and the exact job URLs. Status reads
-    // have no write intent, but can leave a receipt with a refusal deadline.
-    let answer = this.rec.mediaAnswers.get(this.expected);
-    if (!answer) {
-      try {
-        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(P.userPath(this.receipt), { throwIfNoEntry: false })) return;
-      } catch {
-        throw new MediaPaused();
-      }
-      answer = store.readJson(this.receipt);
-    }
-    if (answer?.revision !== this.expected || !answer.next?.status) throw new MediaPaused();
-    this.rec.mediaAnswers.set(this.expected, answer);
-    await this.commit(answer.next);
+    // Status reads have no write intent, but can leave a refusal deadline.
+    const receipt = new MediaReceipt(this.rec, this.expected);
+    const next = receipt.read(Object.hasOwn(this.info, 'media_pending'));
+    if (next) await this.commit(next);
   }
 
   // Only this local operation can outlive a sign-out or shutdown. Keep the
   // reply across polls and, if the meeting file stays busy, across launches.
   async commit(next) {
     this.rec.mediaWrites.add(this);
-    const answer = { revision: this.expected, next };
-    const receipt = this.receipt;
+    const receipt = new MediaReceipt(this.rec, this.expected);
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
@@ -212,9 +243,7 @@ class MediaJob {
           // A local fault does not count against the service's attempt limit.
         }
         if (saved) {
-          if (this.rec.mediaAnswers.delete(this.expected)) {
-            try { fs.rmSync(P.userPath(receipt), { force: true }); } catch { /* the id is no longer referenced */ }
-          }
+          if (this.rec.mediaAnswers.has(this.expected)) receipt.clear();
           this.info = info;
           this.expected = revision(info);
           if (changedWait) this.rec.indexRecording(this.id, info);
@@ -222,9 +251,8 @@ class MediaJob {
         }
       }
       if (!backedUp) {
-        this.rec.mediaAnswers.set(this.expected, answer);
         try {
-          store.writeJson(receipt, answer);
+          receipt.write(next);
           backedUp = true;
         } catch {
           // Keep the in-memory copy even when both locations are busy.
@@ -235,4 +263,4 @@ class MediaJob {
   }
 }
 
-module.exports = { MediaJob, MediaPaused, mediaOwner };
+module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner };

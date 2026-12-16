@@ -451,7 +451,7 @@ let dragPanel = null;
 let panelBeforeList = null;
 let sideTimer = null;
 const SIDE_FADE_MS = 160;
-let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
+let dragGrip = null; // where the pointer holds the bar relative to its anchor
 let widgetReady = false;
 let widgetShapeId; // A reload reuses the same WebContents but replaces the document.
 let widgetGate = null;
@@ -2972,14 +2972,12 @@ ipcMain.on('widget', (event, msg) => {
         dragGrip = null;
       } else if (msg.phase === 'move' && Number.isFinite(msg.screenX) && Number.isFinite(msg.offsetX) && layout) {
         if (!dragGrip) {
-          // Where the pointer holds the bar, from where it pressed in the window before anything moved.
-          const r = Layout.barRect(layout, parts.bar);
+          // A transient label can close during a drag. Keep the initial
+          // offset from the anchor independent of the painted width.
           const w = widget.getBounds();
-          dragGrip = { x: msg.offsetX - (r.left - w.x), y: msg.offsetY - (r.top - w.y) };
+          dragGrip = { x: msg.offsetX + w.x - layout.anchor.x, y: msg.offsetY + w.y - layout.anchor.bottom };
         }
-        const left = msg.screenX - dragGrip.x;
-        const top = msg.screenY - dragGrip.y;
-        anchor = { x: Math.round(left + parts.bar.width / 2), bottom: Math.round(top + parts.bar.height + Layout.MARGIN) };
+        anchor = { x: Math.round(msg.screenX - dragGrip.x), bottom: Math.round(msg.screenY - dragGrip.y) };
         moveWidgetTo(anchor);
       } else if (msg.phase === 'end') {
         dragGrip = null;

@@ -64,6 +64,24 @@ test('opening and closing the display name keeps the same outside edge at every 
   }
 });
 
+test('the reserved window stays put as the name, clock, warnings and optional controls change', () => {
+  const panel = { width: 720, height: 700 };
+  for (const width of [330, 440, 560, 751, 752, 780, 1470]) {
+    const area = { x: -width, y: 33, width, height: 872 };
+    for (const h of ['left', 'center', 'right']) {
+      const dock = { h, v: 'bottom' };
+      let initial;
+      for (const [size, nameWidth] of [[370, 0], [429, 59], [370, 0], [382, 0], [429, 0], [330, 0], [307, 0]]) {
+        const bar = { width: Math.min(width - 16, size), height: 40, nameWidth };
+        const anchor = Layout.screenAnchor({ dock }, area, bar);
+        const layout = Layout.place({ anchor, area, bar, panel });
+        initial ??= layout.bounds;
+        assert.deepEqual(layout.bounds, initial, JSON.stringify({ width, h, bar }));
+      }
+    }
+  }
+});
+
 test('a free bar keeps its pin and inset when the name crosses a half point', () => {
   const area = { x: 0, y: 0, width: 1440, height: 900 };
   for (const x of [230, 356, 1090, 1210]) for (const width of [369, 370]) {

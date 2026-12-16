@@ -41,34 +41,42 @@ class MediaReceipt {
   constructor(recorder, key) {
     this.answers = recorder.mediaAnswers;
     this.key = key;
+    this.cacheKey = key;
     this.file = path.join(recorder.d.dataDir, 'media', key + '.json');
   }
 
+  stored(required = false, read = store.readJson) {
+    try {
+      fs.statSync(this.file);
+    } catch (error) {
+      if (!required && error.code === 'ENOENT') return null;
+      throw new MediaPaused();
+    }
+    const answer = read(this.file);
+    if (answer?.revision !== this.key || !answer.next?.status) throw new MediaPaused();
+    return answer.next;
+  }
+
   read(required = false) {
-    let answer = this.answers.get(this.key);
+    const answer = this.answers.get(this.cacheKey);
     // A provisional marker must not hide a job link saved since the last check.
     if (!answer || answer.next?.status === 'starting') {
-      try {
-        fs.statSync(this.file);
-      } catch (error) {
-        if (!required && error.code === 'ENOENT') return null;
-        throw new MediaPaused();
-      }
-      answer = store.readJson(this.file);
+      const next = this.stored(required);
+      if (next) this.answers.set(this.cacheKey, { revision: this.key, next });
+      return next;
     }
-    if (answer?.revision !== this.key || !answer.next?.status) throw new MediaPaused();
-    this.answers.set(this.key, answer);
+    if (answer.revision !== this.key || !answer.next?.status) throw new MediaPaused();
     return answer.next;
   }
 
   write(next, persist = store.writeJson) {
     const answer = { revision: this.key, next };
-    this.answers.set(this.key, answer);
+    this.answers.set(this.cacheKey, answer);
     persist(this.file, answer);
   }
 
   clear() {
-    this.answers.delete(this.key);
+    this.answers.delete(this.cacheKey);
     try { fs.rmSync(this.file, { force: true }); } catch { /* the durable result takes precedence */ }
   }
 }

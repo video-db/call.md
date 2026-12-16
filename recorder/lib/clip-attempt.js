@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { MediaPaused } = require('./media-job');
+const { MediaPaused, MediaReceipt } = require('./media-job');
 const store = require('./store');
 
 const HOLD_MS = 120_000;
@@ -21,12 +21,67 @@ function clipHold() {
   return { ok: false, status: 'pending', message: "Call.md couldn't confirm whether the clip was made. Ask again in two minutes to check." };
 }
 
+// Keep the whole range's retirement history until completion. A receipt
+// may outlast several later reservations if the file stays locked.
+function retire(info, key, attempt, reason) {
+  info.clip_retired ??= {};
+  const ids = info.clip_retired[key] ??= {};
+  ids[attempt] ??= reason;
+}
+
+function retired(info, key, attempt) {
+  return !!attempt && Object.hasOwn(info.clip_retired?.[key] || {}, attempt);
+}
+
+class SupersededClip extends MediaPaused {}
+
+// A second recorder may resume the range after the quit deadline. Check
+// the meeting and the actual file on every write, including delayed replies.
+// The in-memory answer is never evidence of ownership.
+class ClipReceipt extends MediaReceipt {
+  constructor(recorder, key, file, matches) {
+    super(recorder, key);
+    this.meeting = file;
+    this.matches = matches;
+  }
+
+  read(current) {
+    this.cacheKey = this.key + ':' + (current?.reserved || current?.id);
+    return super.read();
+  }
+
+  snapshot(answer) {
+    const info = store.readInfo(this.meeting);
+    if (!info || info === store.READ_BUSY) {
+      this.interrupted = true;
+      throw new MediaPaused();
+    }
+    const { key } = this;
+    const current = info?.clip_attempts?.[key];
+    if (!this.matches(info) || !current || current.rejected || retired(info, key, answer.attempt) ||
+        (current.reserved || current.id) !== answer.attempt) throw new SupersededClip();
+    const disk = this.stored(false, store.readInfo);
+    if (disk && disk.attempt !== answer.attempt && !retired(info, key, disk.attempt)) {
+      // A confirmed replacement can take over its parent's intent,
+      // but never an acknowledged job or a different reservation.
+      if (answer.status !== 'starting' || disk.attempt !== current.id || disk.status !== 'starting') throw new SupersededClip();
+    }
+    return info;
+  }
+
+  write(answer, persist) {
+    this.cacheKey = this.key + ':' + answer.attempt;
+    this.snapshot(answer);
+    super.write(answer, persist);
+  }
+}
+
 // While a replacement is reserved, the previous attempt is still current.
 // Only the replacement's durable intent or reply can take its place. Keep
 // the unresolved predecessor until the replacement provides a usable clip.
 function activateClip(info, key, attempt) {
   const current = info.clip_attempts?.[key];
-  if (!attempt || !current) return false;
+  if (!attempt || !current || retired(info, key, attempt)) return false;
   if (attempt === current.id) return true;
   if (attempt !== current.reserved) return false;
   const { reserved, ...previous } = current;
@@ -43,30 +98,25 @@ function decideClip(info, key, when, receipt, makeAgain) {
   const completed = rows.find(c => c?.clip_key === key && !c.status && (!current || c.clip_attempt === current.id));
   if (completed) return { completed };
 
-  const backup = info.clip_receipts?.[key];
+  let backup = info.clip_receipts?.[key];
+  if (retired(info, key, backup?.attempt)) backup = null;
   if (backup && (backup.key !== key || !backup.attempt || !backup.status)) return null;
   let primary;
   try {
-    primary = receipt.read();
+    primary = receipt.read(current);
   } catch (error) {
     if (!(error instanceof MediaPaused)) throw error;
     if (!current || current.rejected || backup?.attempt !== current.id || !['processing', 'done'].includes(backup.status)) return null;
   }
+  if (retired(info, key, primary?.attempt)) primary = null;
   if (primary?.attempt && current?.reserved === primary.attempt) {
     activateClip(info, key, primary.attempt);
     current = info.clip_attempts[key];
   }
   const active = current?.id;
-  // A retired child's receipt may survive best-effort cleanup.
-  if (primary?.attempt && current?.retired === primary.attempt) primary = null;
-  if (primary?.status === 'starting' && current?.never_sent?.includes(primary.attempt)) primary = null;
-  if (primary?.status === 'rejected' && current?.rejected) return { start: true };
   const attempt = active || primary?.attempt || backup?.attempt;
   const fallback = backup?.attempt === attempt ? backup : null;
-  if (primary && (!primary.attempt || primary.attempt !== attempt)) {
-    if (primary.status !== 'rejected' || fallback?.status !== 'rejected') return null;
-    primary = null;
-  }
+  if (primary && (!primary.attempt || primary.attempt !== attempt)) return null;
   if (current?.rejected) return { start: true };
   let saved = primary || fallback;
   if (fallback && (primary?.status === 'starting' || fallback.status === 'rejected')) saved = fallback;
@@ -130,6 +180,7 @@ function retireRow(info, key, attempt, jobUrl, legacy) {
 function reserveClip(file, info, key, decision) {
   const { rejected } = decision;
   if (rejected) {
+    retire(info, key, rejected.attempt, 'rejected');
     retireRow(info, key, rejected.attempt, rejected.rejectedJob, rejected.legacy);
     if (info.clip_receipts?.[key]?.attempt === rejected.attempt) removeKey(info, 'clip_receipts', key);
   }
@@ -164,23 +215,19 @@ function commitClip(file, info, key, { attempt, jobUrl, legacy, clip, beforeDisp
   if (info.clip_receipts?.[key]?.attempt === attempt) removeKey(info, 'clip_receipts', key);
   if (clip) {
     info.clips = [...(info.clips || []), { ...clip, clip_key: key, clip_attempt: attempt }];
-    if (!clip.status) removeKey(info, 'clip_attempts', key);
+    if (!clip.status) {
+      removeKey(info, 'clip_attempts', key);
+      removeKey(info, 'clip_retired', key);
+    }
   } else {
     // A failed replacement cannot resolve an earlier ambiguous render.
     // The old confirmation was consumed when this attempt was reserved.
-    if (current.previous) {
-      const prior = current.previous;
-      info.clip_attempts[key] = prior;
-      // Either marker may still be on disk. Retire only the exact intent
-      // that never dispatched, preserving earlier retirement records.
-      if (beforeDispatch) prior.never_sent = [...(prior.never_sent || []), attempt];
-      else prior.retired = attempt;
-    } else {
-      current.rejected = true;
-    }
+    retire(info, key, attempt, beforeDispatch ? 'unsent' : 'rejected');
+    if (current.previous) info.clip_attempts[key] = current.previous;
+    else current.rejected = true;
     if (beforeDispatch) info.clip_attempts[key].before_dispatch = true;
   }
   writeClipJson(file, info);
 }
 
-module.exports = { writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip };
+module.exports = { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip };

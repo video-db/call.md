@@ -1980,7 +1980,7 @@ for (const target of ['warning', 'replacement reservation', 'replacement receipt
       if (target === 'replacement receipt') {
         const landed = store.readJson(receipt).next;
         assert.notEqual(landed.attempt, original.attempt);
-        assert.ok(kept.never_sent.includes(landed.attempt));
+        assert.equal(f.read().clip_retired[key][landed.attempt], 'unsent');
       }
     }
     check();
@@ -2036,5 +2036,113 @@ for (const target of ['reservation', 'intent', 'acknowledgement', 'backup', 'pen
     const gets = target === 'pending row' ? [['renderStatus', 'a1', pending('queued').jobUrl]] : [];
     assert.deepEqual(f.requests, [['render', 'a1'], ...gets]);
     assert.equal(f.read().clips.length, 1);
+  });
+}
+
+for (const fault of ['reservation landed', 'starting write blocked', 'unrelated intent']) {
+  test('clip matrix / older starting marker after refusal / ' + fault, async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const write = store.writeJson, remove = fs.rmSync;
+    let receipt, key, busy = false;
+    const locked = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    t.mock.method(store, 'writeJson', (file, value, ...args) => {
+      if (value.next?.status === 'starting') { receipt = file; key = value.revision; }
+      if (busy && file === receipt) locked();
+      return write(file, value, ...args);
+    });
+    t.mock.method(fs, 'rmSync', (file, ...args) => {
+      if (busy && file === receipt) locked();
+      return remove(file, ...args);
+    });
+    f.replies.render = () => {
+      busy = true;
+      throw Object.assign(new Error('refused'), { response: { status: 429 } });
+    };
+    await f.run();
+    await f.rec.shutdown();
+    const first = f.read().clip_attempts[key];
+    assert.ok(first.rejected);
+    assert.equal(store.readJson(receipt).next.status, 'starting');
+    f.replies.render = clipReady;
+    for (let i = 0; i < 2; i++) {
+      const land = i === 0 && fault === 'reservation landed';
+      busy = !land;
+      const check = land ? renameThenError(t, file => file === f.info) : null;
+      const next = f.make();
+      await next.clip(clipRange);
+      check?.();
+      await next.shutdown();
+      assert.equal(f.requests.length, 1);
+      const current = f.read().clip_attempts[key];
+      assert.notEqual(current.id, first.id);
+      assert.ok(current.rejected && current.before_dispatch);
+      assert.equal(store.readJson(receipt).next.attempt, first.id);
+    }
+    busy = false;
+    if (fault === 'unrelated intent') {
+      const marker = store.readJson(receipt);
+      marker.next.attempt = 'unrelated';
+      store.writeJson(receipt, marker);
+      assert.equal((await f.make().clip(clipRange)).status, 'pending');
+      assert.deepEqual(f.requests, [['render', 'a1']]);
+      return;
+    }
+    assert.ok((await f.make().clip(clipRange)).ok);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a1']]);
+    assert.equal(f.read().clip_retired?.[key], undefined);
+  });
+}
+
+for (const newer of ['accepted replacement', 'reservation only', 'receipt only']) {
+  test('clip matrix / late checkpoint cannot replace a newer ' + newer, async t => {
+    const f = ambiguousClip(t);
+    const write = store.writeJson;
+    const firstWrite = Promise.withResolvers();
+    const oldJob = pending('old'), newJob = pending('new');
+    let locked = true, receipt, key;
+    t.mock.method(store, 'writeJson', (target, data, ...args) => {
+      if (data.next?.status === 'starting') { receipt = target; key = data.revision; }
+      if (locked && (data.next?.jobUrl === oldJob.jobUrl || data.clip_receipts?.[key]?.jobUrl === oldJob.jobUrl)) {
+        firstWrite.resolve();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(target, data, ...args);
+    });
+    f.replies.render = oldJob;
+    const old = f.run();
+    await firstWrite.promise;
+    await f.rec.shutdown({ deadline: performance.now() + 5 });
+    f.advance(120001);
+    const expected = [['render', 'a1']];
+    if (newer === 'accepted replacement') {
+      const replacement = f.make();
+      replacement.t.clipPollMs = 1;
+      const warning = await replacement.clip(clipRange);
+      assert.equal(warning.status, 'confirmation_required');
+      f.replies.render = newJob;
+      f.replies.renderStatus = () => { throw Object.assign(new Error('busy'), { response: { status: 503 } }); };
+      await replacement.clip({ ...clipRange, makeAgain: warning.confirmation });
+      expected.push(['render', 'a1'], ['renderStatus', 'a1', newJob.jobUrl]);
+      await replacement.shutdown();
+    } else if (newer === 'reservation only') {
+      const info = f.read();
+      info.clip_attempts[key].reserved = 'new';
+      write(f.info, info);
+    } else {
+      write(receipt, { revision: key, next: { ...newJob, attempt: 'new' } });
+    }
+    const stored = store.readJson(receipt);
+    locked = false;
+    await old;
+    assert.deepEqual(store.readJson(receipt), stored);
+    assert.equal(f.read().clip_receipts?.[key], undefined);
+    if (newer === 'accepted replacement') {
+      const next = f.make();
+      next.t.clipPollMs = 1;
+      f.replies.renderStatus = clipReady;
+      assert.ok((await next.clip(clipRange)).ok);
+      expected.push(['renderStatus', 'a1', newJob.jobUrl]);
+    }
+    assert.deepEqual(f.requests, expected);
   });
 }

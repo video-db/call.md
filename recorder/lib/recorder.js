@@ -33,8 +33,8 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
-const { MediaJob, MediaPaused, MediaReceipt, mediaOwner } = require('./media-job');
+const { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
+const { MediaJob, MediaPaused, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
@@ -6527,7 +6527,8 @@ class Recorder {
       try {
         receipt.write(answer, writeClipJson);
         return 'primary';
-      } catch {
+      } catch (error) {
+        if (error instanceof SupersededClip) return null;
         if (!backedUp) backedUp = backup(answer);
       }
     }
@@ -6542,6 +6543,7 @@ class Recorder {
       try {
         receipt.write({ status: 'starting', attempt, dispatched_at: Date.now() });
       } catch (error) {
+        if (error instanceof SupersededClip) throw error;
         const rejected = { status: 'rejected', attempt, beforeDispatch: true };
         await this.checkpointClip({ receipt: confirmed ? null : receipt, backup, answer: rejected, retire: () => reject(true) });
         throw error;
@@ -6557,7 +6559,7 @@ class Recorder {
       }
       if (started?.status !== 'done' && !started?.jobUrl) return { status: 'unknown' };
       const saved = await this.checkpointClip({ receipt, backup, answer: { ...started, attempt } });
-      return saved === 'primary' ? started : null;
+      return saved === 'primary' && !receipt.interrupted ? started : null;
     } finally {
       ack.resolve();
       this.mediaWrites.delete(ack);
@@ -6566,7 +6568,8 @@ class Recorder {
 
   async renderClip(id, key, keyFor, when, title, guard, makeAgain, composition) {
     const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
-    const receipt = new MediaReceipt(this, key);
+    const receipt = new ClipReceipt(this, key, file, now => now?.meeting_id === id && now.export?.status === 'ready' &&
+      now.export.source === 'mix' && keyFor(now) === key);
     // Check again after credential acquisition. A late acknowledgement
     // takes precedence even when the person has already said yes.
     const initial = guard();
@@ -6622,10 +6625,9 @@ class Recorder {
       if (!beforeDispatch || !decision.confirmed) receipt.clear();
     };
     const backup = answer => {
-      const now = store.readJson(file);
-      if (now?.meeting_id !== id || !activateClip(now, key, attempt) || now.export?.status !== 'ready' ||
-          now.export.source !== 'mix' || keyFor(now) !== key) return false;
       try {
+        const now = receipt.snapshot(answer);
+        if (!activateClip(now, key, attempt)) return false;
         writeClipJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
         return true;
       } catch {

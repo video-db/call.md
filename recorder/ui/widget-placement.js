@@ -237,7 +237,7 @@ function fitBar() {
   // A narrower layout persists until a move or a change of display.
   // Intersect the on-screen positions with those that keep Stop under
   // the pointer. If they do not overlap, try the next optional control.
-  let b, width, anchorWidth, stopWidth, start, x, at, min, max, reserve, natural;
+  let b, width, growth, stopWidth, start, x, at, min, max, reserve, natural;
   const steps = fallback.values();
   for (;;) {
     b = bar.getBoundingClientRect();
@@ -252,9 +252,9 @@ function fitBar() {
     start = pixel(natural);
     // Keep centring on the folded width even after the name has opened.
     // Moving the window and undoing an offset cannot paint atomically.
-    const growth = screenGrowth();
+    growth = screenGrowth();
     // Measure the natural row before its trailing inset absorbs rounding.
-    anchorWidth = layoutUnit(moreBtn.getBoundingClientRect().right - b.left) + 5 - growth;
+    const anchorWidth = layoutUnit(moreBtn.getBoundingClientRect().right - b.left) + 5 - growth;
     x = h === 'right' ? pixel(origin) - pixel(width) : h === 'center' ? pixel(origin + (stopGrowth - anchorWidth) / 2) : pixel(origin);
     const inset = Math.max(0, Math.min(edge, (right - left - width) / 2));
     min = left + inset;
@@ -313,7 +313,7 @@ function fitBar() {
   setLength(barFrame, '--origin-x', x - base);
   setLength(barFrame, '--origin-y', pixel(top) - top);
   setLength(barFrame, '--slide', delta);
-  fitStack(h, at, pixel(width), pixel(anchorWidth), left, right);
+  fitStack(h, at, pixel(width), growth, left, right);
   if (live) updateReveal(width, start, stopWidth);
 
   // The clip and the full layout travel together. The reveal itself never
@@ -334,18 +334,21 @@ function fitBar() {
   settleBar.onfinish = e => { if (e.target === settleBar) settleBar = null; };
 }
 
-// The full row with the screen name folded is the reference even when
-// only Stop is visible. At the right dock the name grows out to the left.
-function fitStack(h, at, width, folded, left, right) {
+// CSS can round a half-pixel tie differently from JS. Keep the measured
+// full frame width while the screen name opens and closes.
+let foldedWidth = 0;
+function fitStack(h, at, width, growth, left, right) {
   // Wrap text once when a control finishes entering or leaving. The
   // display name's width is already excluded from the reference.
   const nameOnly = a => a.effect.target === chScreen && chScreen.classList.contains('live') && a.transitionProperty === 'width';
   if (releasingStop || widthTransitions().some(a => !nameOnly(a))) return;
-  const span = Math.min(Math.max(360, folded), right - left);
-  const start = h === 'right' ? at + width - folded : at;
+  if (!growth) foldedWidth = width;
+  if (!foldedWidth) return;
+  const span = Math.min(Math.max(360, foldedWidth), right - left);
+  const start = h === 'right' ? at + width - foldedWidth : at;
   // A free placement near an edge can pin the host without docking the bar.
   const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
-  const origin = start + (folded - span) * align;
+  const origin = start + (foldedWidth - span) * align;
   const x = pixel(Math.max(left, Math.min(origin, right - span)));
   for (const el of [panel, txBox]) {
     setLength(el, '--stack-x', x);

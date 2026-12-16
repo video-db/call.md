@@ -162,16 +162,16 @@ box.addEventListener('contextmenu', (e) => {
 const head = $('txh');
 let press = null;
 head.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.target.closest('button') || document.body.classList.contains('compositor')) return;
+  if (press || e.button !== 0 || e.target.closest('button') || document.body.classList.contains('compositor')) return;
   try {
     head.setPointerCapture(e.pointerId);
   } catch {
     // no such pointer (a synthetic press): the drag still follows it
   }
-  press = { x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+  press = { pointerId: e.pointerId, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
 });
 head.addEventListener('pointermove', (e) => {
-  if (!press) return;
+  if (!press || e.pointerId !== press.pointerId) return;
   if (!press.moved && Math.hypot(e.screenX - press.x, e.screenY - press.y) < 4) return;
   if (!press.moved) {
     press.moved = true;
@@ -181,7 +181,7 @@ head.addEventListener('pointermove', (e) => {
   send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY });
 });
 function endPress(e) {
-  if (!press) return;
+  if (!press || e.pointerId !== press.pointerId) return;
   const { moved } = press;
   press = null;
   try {

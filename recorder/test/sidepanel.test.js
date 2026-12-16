@@ -72,7 +72,7 @@ function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, .
       if (id === './ui/layout') return L;
       return require(id);
     },
-    setTimeout,
+    setTimeout, clearTimeout,
     ...clock,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'sidepanel.js'), 'utf8'), context);
@@ -326,7 +326,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   test(`the transcript yields to the active app window without moving on ${platform}`, () => {
     const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
     let raises = 0;
-    const main = { isDestroyed: () => false, moveTop: () => raises++ };
+    const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop: () => raises++, getBounds: () => laptop.workArea });
     h.panel.setActiveWindow(main);
     h.panel.show('left');
     const bounds = h.win().getBounds();
@@ -343,4 +343,106 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.deepEqual(h.win().getBounds(), bounds);
     assert.equal(h.win().isFocused(), false);
   });
+
+  test(`a floating transcript yields only at an intersection, then floats without a blur on ${platform}`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
+    const floating = [true, 'floating'];
+    const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
+    let area = { ...laptop.workArea, x: -1440 };
+    let raises = 0;
+    const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop: () => raises++, getBounds: () => area });
+    h.panel.setActiveWindow(main);
+    h.panel.show('left');
+    const pop = h.win();
+    assert.deepEqual(pop.level, floating, 'app active on another display');
+    const bounds = pop.getBounds();
+    const flush = () => t.mock.timers.tick(17);
+    area.x = bounds.x + bounds.width;
+    main.emit('move');
+    flush();
+    assert.deepEqual(pop.level, floating, 'touching edges');
+    area.x--;
+    main.emit('move');
+    main.emit('resize');
+    assert.deepEqual(pop.level, floating, 'events coalesce');
+    flush();
+    assert.deepEqual(pop.level, behind, 'one pixel overlap');
+    main.emit('move');
+    flush();
+    assert.equal(raises, platform === 'darwin' ? 0 : 1);
+    area.x++;
+    main.emit('move');
+    flush();
+    assert.deepEqual(pop.level, floating, 'moved clear while focused');
+    area.x += 40;
+    pop.setBounds({ ...bounds, width: bounds.width + 41 });
+    pop.emit('resize');
+    flush();
+    assert.deepEqual(pop.level, behind);
+    h.send({ type: 'drag', phase: 'start', offsetX: 0, offsetY: 0 });
+    h.send({ type: 'drag', phase: 'move', screenX: 0, screenY: 40 });
+    pop.emit('move');
+    flush();
+    assert.deepEqual(pop.level, behind, 'no change while dragging');
+    h.send({ type: 'drag', phase: 'end', screenX: 0, screenY: 40 });
+    flush();
+    assert.deepEqual(pop.level, floating, 'settled on drop');
+    area = laptop.workArea;
+    main.emit('show');
+    flush();
+    assert.deepEqual(pop.level, behind);
+    h.panel.setActiveWindow(null);
+    assert.equal(main.listenerCount('move'), 0);
+    assert.deepEqual(pop.level, floating);
+  });
+
+  for (const interruption of ['did-start-loading', 'render-process-gone', 'hide']) {
+    test(`ordering recovers from a drag without an end after ${interruption} on ${platform}`, t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
+      const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea });
+      const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
+      h.panel.show('left');
+      const pop = h.win();
+      h.send({ type: 'ready' });
+      h.send({ type: 'drag', phase: 'start' });
+      h.panel.setActiveWindow(main);
+      assert.deepEqual(pop.level, [true, 'floating'], 'defer while dragging');
+      if (interruption === 'hide') {
+        h.panel.hide();
+        h.panel.show('left');
+      } else {
+        pop.webContents.emit(interruption);
+        h.send({ type: 'ready' });
+      }
+      t.mock.timers.tick(17);
+      assert.deepEqual(pop.level, behind, 'recovers without a move');
+      h.panel.setActiveWindow(null);
+      h.panel.setActiveWindow(main);
+      assert.deepEqual(pop.level, behind, 'refocus still works');
+    });
+  }
 }
+
+test('losing capture over the transcript settles ordering and allows Settings to regain focus', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness({ platform: 'win32', displays: [laptop], area: () => laptop.workArea });
+  const main = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea,
+  });
+  h.panel.show('left');
+  h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 20 });
+  h.send({ type: 'drag', phase: 'move', screenX: 420, screenY: 70 });
+  const dropped = h.win().getBounds();
+  h.panel.setActiveWindow(main);
+  assert.deepEqual(h.win().level, [true, 'floating']);
+  h.send({ type: 'drag', phase: 'end' }); // Capture loss has no final screen coordinates.
+  t.mock.timers.tick(17);
+  assert.deepEqual(h.win().level, [false]);
+  h.panel.setActiveWindow(null);
+  assert.deepEqual(h.win().level, [true, 'floating']);
+  h.panel.setActiveWindow(main);
+  assert.deepEqual(h.win().level, [false]);
+  assert.deepEqual(h.win().getBounds(), dropped);
+});

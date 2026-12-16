@@ -61,6 +61,15 @@ function validStream(value) {
   }
 }
 
+/**
+ * The stream a call's page may play itself, or null: an https address with a host. One rule for the page that draws the
+ * player (lib/review.js renderSharedHtml) and for the queue that checks what was drawn (lib/pages.js), so a stream the
+ * one would draw is never one the other refuses.
+ */
+function pageStream(value) {
+  return safeUrl(value) && validStream(value) ? value : null;
+}
+
 /** A player link for any stream, in the same player the account's own links use. */
 function playerUrlFor(streamUrl, examplePlayerUrl) {
   if (!validStream(streamUrl)) return null;
@@ -88,4 +97,4 @@ function playbackLinks(video) {
   return { streamUrl, playerUrl };
 }
 
-module.exports = { safeUrl, playerHosts, playerLink, playable, validStream, PLAYER_BASE, playerUrlFor, playbackLinks };
+module.exports = { safeUrl, playerHosts, playerLink, playable, validStream, pageStream, PLAYER_BASE, playerUrlFor, playbackLinks };

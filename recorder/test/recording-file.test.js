@@ -2776,3 +2776,36 @@ test('a busy picker that exits during permission reports the holder after one at
   assert.equal(result.ok, false);
   assert.match(result.note, /Quit Record\.md/);
 });
+
+test('relaunch: a legacy ready page whose stream the page cannot play gets one corrective player-link update, and Quit is released', async t => {
+  for (const [label, stream] of [['a stream with no host', 'https://?missing-host'], ['an http stream', 'http://stream.example/record'], ['no stream', null]]) {
+    const ctx = pageCall(t);
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered({ streamUrl: null, playerUrl: supportedPlayer });
+    await ctx.rec.shutdown();
+    // A page published by an earlier version: ready, but never confirmed to carry playback.
+    const legacy = infoOf(m.dir);
+    Object.assign(legacy.export, { player_url: supportedPlayer, stream_url: stream });
+    legacy.page_step = 'ready:none:none';
+    delete legacy.page_pending;
+    delete legacy.page_playback_version;
+    store.writeJson(path.join(m.dir, 'info.json'), legacy);
+    const { rec } = setup({ dataDir: ctx.dataDir });
+    t.after(() => rec.shutdown());
+    rec.d.auth.pageOwner = () => 'A';
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.resumeExportPolls();
+    await until(() => !rec.notReady({ forQuit: true }).length, 3000, `${label}: Quit released`);
+    assert.deepEqual(ctx.requests.map((r) => r.method), ['POST', 'PATCH'], `${label}: one corrective update`);
+    const sent = ctx.requests[1].html;
+    assert.ok(sent.includes(`data-player="`) && sent.includes(`href="${R.esc(supportedPlayer)}"`), `${label}: the player link, not a video it cannot play`);
+    assert.doesNotMatch(sent, /<video\b/, label);
+    assert.ok(infoOf(m.dir).page_playback_version, `${label}: playback confirmed`);
+    await rec.pages.update(m.id, { immediate: true });
+    assert.equal(ctx.requests.length, 2, `${label}: confirmed once, not again`);
+  }
+});

@@ -1215,3 +1215,13 @@ test('the call page in VideoDB plays a stream, else links to a player Calls woul
   raw.info.export = { status: 'pending', player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' };
   assert.doesNotMatch(R.renderSharedHtml(R.buildReview(raw, { now: at(300) })), /<a class="btn" href=/);
 });
+
+test('one rule decides whether the page plays a stream itself: the page and the queue share it', () => {
+  const P = require('../lib/player');
+  const pages = fs.readFileSync(path.join(__dirname, '..', 'lib', 'pages.js'), 'utf8');
+  const review = fs.readFileSync(path.join(__dirname, '..', 'lib', 'review.js'), 'utf8');
+  assert.match(review, /renderSharedHtml: \(model, \{ streamUrl \} = \{\}\) => page\(\)\.renderSharedHtml\(\{ \.\.\.model, attendees: \[\] \}, pageStream\(streamUrl\)\)/);
+  assert.match(pages, /const own = pageStream\(stream\);/);
+  assert.doesNotMatch(pages, /validStream\(|safeUrl\(stream/, 'no second rule beside it');
+  for (const [url, ok] of [['https://stream.example/a.m3u8', true], ['https://?missing-host', false], ['http://stream.example/a', false], ['https://s.example/a b', false], [null, false]]) assert.equal(Boolean(P.pageStream(url)), ok, String(url));
+});

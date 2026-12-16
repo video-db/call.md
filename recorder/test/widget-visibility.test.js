@@ -60,7 +60,8 @@ function boot(show = 'always', platform = 'win32') {
     BrowserWindow: Window, path, __dirname, ipcMain, screen, widget: null, sidePanel: null, cardWin: null,
     IS_WIN: platform === 'win32', IS_MAC: platform === 'darwin', Date: { now: () => now },
     windows: {
-      ...windows, shapeWidget: () => windows.shapeWidget(platform, { XDG_SESSION_TYPE: 'x11' }),
+      ...windows, regionGate: win => windows.regionGate(win, ctx),
+      shapeWidget: () => windows.shapeWidget(platform, { XDG_SESSION_TYPE: 'x11' }),
       widgetRects: (parts, bounds) => windows.widgetRects(parts, bounds, platform),
       floatingPreferences: () => windows.floatingPreferences(platform),
       lockNavigation() {}, widgetHit() {}, floatOnTop() {},

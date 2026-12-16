@@ -51,6 +51,56 @@ function shapeWidget(platform = process.platform, env = process.env) {
   return env.XDG_SESSION_TYPE === 'x11' || (!env.XDG_SESSION_TYPE && Boolean(env.DISPLAY));
 }
 
+// Windows hit-tests the full transparent rectangle until setShape succeeds.
+// First paint belongs to the window, but each new layout needs its own region.
+function regionGate(win, timers = globalThis) {
+  let installed = null;
+  let retry = null;
+  function cancelRetry() {
+    timers.clearTimeout(retry);
+    retry = null;
+  }
+  win.once('closed', cancelRetry);
+  return {
+    pending: false,
+    paintAt: null,
+    desired: null,
+    get current() { return this.desired && this.desired === installed; },
+    get canShow() { return this.paintAt !== null && this.current; },
+    cancelRetry,
+    reset() {
+      cancelRetry();
+      this.desired = installed = null;
+    },
+    keepInstalled() { this.desired = installed; },
+    install(target) {
+      if (!target.rects.length) return false; // An empty shape restores the full rectangle.
+      try {
+        win.setShape(target.rects);
+        installed = target;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    showIfReady() {
+      if (!this.canShow || !this.pending || win.isDestroyed()) return false;
+      this.pending = false;
+      win.showInactive();
+      return true;
+    },
+    schedule(fn, delay) {
+      cancelRetry();
+      retry = timers.setTimeout(fn, delay);
+    },
+    retry(attempt, apply) {
+      if (attempt >= 2 || !(win.isVisible() || this.pending)) return false;
+      this.schedule(() => apply(attempt + 1), attempt ? 500 : 100);
+      return true;
+    },
+  };
+}
+
 /** The union of the visible controls, in window coordinates. Never include the space between them. */
 function widgetRects(parts, { width, height }, platform = process.platform) {
   // Keep the antialiased edge. Electron scales these DIPs once for the target monitor.
@@ -101,4 +151,4 @@ function openBounds(area, width, height, { position = true, fill = 1, minWidth =
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }
 
-module.exports = { floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };
+module.exports = { regionGate, floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };

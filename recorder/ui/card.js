@@ -1,6 +1,7 @@
 'use strict';
 // Windows-only styling in card.html (html.win).
-document.documentElement.classList.toggle('win', /Win/.test(navigator.platform));
+const isWindows = /Win/.test(navigator.platform);
+document.documentElement.classList.toggle('win', isWindows);
 
 /*
  * The call card window (main.js cardwin.js): draws the cards main sends, counts each one down (held while the
@@ -9,6 +10,7 @@ document.documentElement.classList.toggle('win', /Win/.test(navigator.platform))
 
 const stack = document.getElementById('stack');
 let cards = [];
+let revision;
 let icon = '';
 const left = new Map(); // Each card starts timing at insertion, even after a long gap between ticks.
 let hovered = false;
@@ -90,8 +92,7 @@ function render() {
       el.classList.add('out');
       setTimeout(() => {
         el.remove();
-        shape();
-        size(); // The fading card occupied space until now.
+        reportStack(); // The fading card occupied space until now.
       }, 200);
     }
   }
@@ -104,39 +105,56 @@ function render() {
     if (was) {
       el.style.animation = 'none';
       was.replaceWith(el);
-    } else stack.appendChild(el);
+    } else {
+      stack.appendChild(el);
+      // A hidden window may get no frames until Show. Measure the first nonzero
+      // instant of the slide synchronously and let it continue when visible.
+      if (isWindows && document.hidden) {
+        const slide = el.getAnimations().find(a => a.animationName === 'card-in');
+        if (slide) slide.currentTime = 1;
+      }
+    }
     if (c.ttlMs && !left.has(c.id)) left.set(c.id, { ms: c.ttlMs, last: Date.now() });
   }
   for (const id of [...left.keys()]) if (!keep.has(id)) left.delete(id);
-  size();
-  shape();
+  reportStack();
 }
 
 // The native window clips both drawing and input. Follow the slide and the exposed close
 // button while they animate, then stop until a card, hover or window size changes.
 let shapeFrame = 0;
 function shape() {
-  if (!document.documentElement.classList.contains('win') || shapeFrame) return;
-  shapeFrame = requestAnimationFrame(() => {
-    shapeFrame = 0;
-    const parts = [];
-    for (const el of stack.querySelectorAll('.card, .x')) {
-      if (el.getAnimations().some(a => a.playState === 'running')) shape();
-      const style = getComputedStyle(el);
-      if (style.opacity === '0' || el.offsetWidth === 0) continue;
-      const { x, y, width, height } = el.getBoundingClientRect();
-      const radius = el.classList.contains('x') ? width / 2 : parseFloat(style.borderTopLeftRadius);
-      parts.push({ x, y, width, height, radius });
-    }
-    send({ type: 'shape', parts });
-  });
+  if (!isWindows || shapeFrame) return;
+  shapeFrame = requestAnimationFrame(reportShape);
 }
 
-function size() {
-  requestAnimationFrame(() => {
+function reportShape() {
+  cancelAnimationFrame(shapeFrame);
+  shapeFrame = 0;
+  const parts = [];
+  let active = false;
+  for (const el of stack.querySelectorAll('.card, .x')) {
+    if (el.getAnimations().some(a => a.playState === 'running')) shape();
+    const style = getComputedStyle(el);
+    if (style.opacity === '0' || el.offsetWidth === 0) continue;
+    if (el.matches('.card:not(.out)')) active = true;
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const radius = el.classList.contains('x') ? width / 2 : parseFloat(style.borderTopLeftRadius);
+    parts.push({ x, y, width, height, radius });
+  }
+  // A departing card alone must never reveal a replacement stack.
+  send({ type: 'shape', parts: active ? parts : [], revision });
+}
+
+function reportStack() {
+  function report() {
     const r = stack.getBoundingClientRect();
-    send({ type: 'size', width: Math.ceil(r.width), height: Math.ceil(r.height) });
-  });
+    send({ type: 'size', width: Math.ceil(r.width), height: Math.ceil(r.height), revision });
+  }
+  if (!isWindows) return requestAnimationFrame(report);
+  report();
+  if (document.hidden) reportShape();
+  else shape();
 }
 
 // The countdown: held while the pointer is on the cards; a card that ran out is put away by main.
@@ -160,7 +178,7 @@ function hoverAt(x, y) {
 }
 
 stack.addEventListener('mouseleave', () => { hovered = false; });
-if (document.documentElement.classList.contains('win')) {
+if (isWindows) {
   new ResizeObserver(shape).observe(stack);
   window.addEventListener('resize', shape);
   // With reduced motion the close button appears immediately, without transition events.
@@ -185,6 +203,7 @@ window.callmd.on('card', (msg) => {
     return;
   }
   if (!msg || msg.type !== 'cards') return;
+  revision = msg.revision;
   cards = Array.isArray(msg.cards) ? msg.cards : [];
   if (!cards.length) hovered = false;
   if (typeof msg.icon === 'string') icon = msg.icon;

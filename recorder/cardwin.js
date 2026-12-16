@@ -21,6 +21,9 @@ const WIDTH = 344 + PAD.left + PAD.right;
 function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, contentProtected = () => true, platform = process.platform }) {
   let win = null;
   let ready = false;
+  let region = null;
+  let revision = 0;
+  let rejected = false;
   let cards = [];
   let height = 0;
   let icon = '';
@@ -61,14 +64,56 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     win.setContentProtection(contentProtected());
     // Keep Windows' native hit testing. Toggling mouse forwarding on entry can swallow the leave.
     if (platform === 'win32') {
+      const own = win;
+      const gate = windows.regionGate(win);
+      region = gate;
+      win.once('ready-to-show', () => {
+        gate.paintAt = Date.now();
+        gate.showIfReady();
+      });
+      function resetPage() {
+        if (win !== own) return;
+        ready = false;
+        gate.reset();
+        rejected = false;
+        gate.pending = cards.length > 0;
+        if (win.isVisible()) win.hide();
+      }
+      win.webContents.on('did-start-loading', resetPage);
+      win.webContents.on('render-process-gone', resetPage);
       for (const event of ['show', 'move', 'resize']) win.on(event, refreshHover);
     }
     windows.lockNavigation(win); // as every Call.md window: no navigating away, no new windows
     win.loadFile(path.join(__dirname, 'ui', 'card.html'));
     win.on('closed', () => {
       win = null;
+      region = null;
       ready = false;
     });
+  }
+
+  function applyShape(attempt = 0) {
+    if (!region || !cards.length || !win || win.isDestroyed()) return;
+    if (!region.desired && !attempt) return;
+    region.cancelRetry();
+    // Reclip at each attempt. The stack can resize while a retry is waiting,
+    // and a DPI change needs a fresh install even at identical DIP bounds.
+    const parts = region.desired?.parts;
+    const rects = windows.widgetRects(parts, win.getContentBounds(), platform);
+    region.desired = { parts, rects };
+    // An empty frame can invalidate a target, but cannot renew a failed budget.
+    if (!rects.length && !attempt) return;
+    rejected = !region.install(region.desired);
+    if (!rejected) {
+      region.showIfReady();
+      return;
+    }
+    if (!attempt) log('warn', 'could not apply Windows call card region');
+    if (attempt === 1 && win.isVisible()) {
+      region.pending = true;
+      win.hide();
+    }
+    region.retry(attempt, applyShape);
   }
 
   // A card can move under or away from a stationary pointer without a mouse event.
@@ -81,7 +126,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
 
   function push() {
     if (!win || win.isDestroyed() || !ready) return;
-    win.webContents.send('card', { type: 'cards', cards, icon });
+    win.webContents.send('card', { type: 'cards', cards, icon, revision: ++revision });
     refreshHover();
   }
 
@@ -90,18 +135,27 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     const id = typeof msg.card === 'string' ? msg.card : null;
     const card = id ? cards.find((c) => c.id === id) : null;
     if (msg.type === 'ready') {
+      if (region && (ready || event.senderFrame === null || event.senderFrame?.detached ||
+          event.senderFrame?.frameToken !== win.webContents.mainFrame?.frameToken)) return;
       ready = true;
       push();
+    } else if (region && (msg.type === 'size' || msg.type === 'shape') &&
+        (!ready || !cards.length || msg.revision !== revision)) {
+      return; // A previous stack or document can still have reports in flight.
     } else if (msg.type === 'size') {
       const h = Math.max(0, Math.min(600, Math.round(Number(msg.height) || 0)));
       if (h !== height) {
         height = h;
+        // The next shape describes the resized stack. Never show its previous layout.
+        if (region) region.desired = null;
         if (cards.length) win.setBounds(where(height));
       }
       refreshHover(); // The cards under a still pointer can change even at the same height.
-    } else if (platform === 'win32' && msg.type === 'shape') {
-      const rects = windows.widgetRects(msg.parts, win.getContentBounds(), platform);
-      if (rects.length) win.setShape(rects);
+    } else if (region && msg.type === 'shape') {
+      // During a failure the slide can still send a report every frame. Update
+      // the retry's target without delaying it or starting another retry budget.
+      region.desired = Array.isArray(msg.parts) && msg.parts.length ? { parts: msg.parts } : null;
+      if (region.desired && !rejected) applyShape();
     } else if (msg.type === 'action' && card && typeof msg.id === 'string' && card.action && card.action.id === msg.id) {
       onAction(card, msg.id);
     } else if (msg.type === 'menu' && card) {
@@ -118,15 +172,21 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     /** Shows these cards, newest last (an empty list hides the window). */
     show(next) {
       cards = Array.isArray(next) ? next.slice(-3) : [];
+      if (region) {
+        region.reset();
+        rejected = false;
+        region.pending = false;
+      }
       if (!cards.length) {
         push();
         if (win && !win.isDestroyed()) setTimeout(() => !cards.length && win && !win.isDestroyed() && win.hide(), 220);
         return;
       }
       if (!win || win.isDestroyed()) make();
+      if (region) region.pending = !win.isVisible();
       if (height) win.setBounds(where(height));
       push();
-      if (!win.isVisible()) win.showInactive();
+      if (!region && !win.isVisible()) win.showInactive();
       log('info', 'call card', { shows: cards.map((c) => c.kind) });
     },
     cards: () => cards,
@@ -134,6 +194,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
     refreshHover,
+    reapplyShape() { applyShape(); },
     destroy() {
       if (win && !win.isDestroyed()) win.destroy();
       win = null;

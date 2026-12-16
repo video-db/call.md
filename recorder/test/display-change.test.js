@@ -41,8 +41,9 @@ test('reconnecting refreshes card hover and re-arms only the transcript hook', (
     calls.length = 0;
     vm.runInNewContext(src.slice(start, end) + '\nrearmClickThrough(event);', {
       IS_WIN: true, event, widget: { isDestroyed: () => false, setIgnoreMouseEvents: () => assert.fail('changed the widget style') },
-      cardWin: { refreshHover: () => calls.push(['hover']) }, sidePanel: forwarding('transcript'), log: () => {}, screen: { getAllDisplays: () => [] },
+      cardWin: { reapplyShape: () => calls.push(['shape']), refreshHover: () => calls.push(['hover']) }, sidePanel: forwarding('transcript'), log: () => {}, screen: { getAllDisplays: () => [] },
     });
+    if (event === 'display') assert.deepEqual(calls.shift(), ['shape']);
     if (event !== 'timer') assert.deepEqual(calls.shift(), ['hover']);
     assert.deepEqual(calls, [['transcript', true, undefined], ['transcript', true, true]]);
   }

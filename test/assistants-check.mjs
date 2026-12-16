@@ -1250,6 +1250,27 @@ test('a new reminder gets its full timeout after a gap in timer ticks', async (t
   assert.deepEqual(await expired(), ['old', 'new']);
 });
 
+test('a hidden Windows card reports its current size and input region before another frame', async t => {
+  const p = await page(t, 'card', {}, { reducedMotion: 'no-preference' });
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 120 });
+  await p.reload();
+  const { messages, sliding } = await p.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    const cards = [{ id: 'first', title: 'Planning', action: { id: 'record', label: 'Record' } }];
+    window.qa.emit({ type: 'cards', cards, revision: 7 });
+    const sliding = document.getAnimations().some(a => a.animationName === 'card-in' && a.playState === 'running');
+    return { messages: window.qa.sent.filter(m => m.revision === 7), sliding };
+  });
+  assert.ok(sliding);
+  assert.deepEqual(messages.map(m => m.type), ['size', 'shape']);
+  assert.equal(messages[1].parts.length, 1);
+  assert.ok(messages[1].parts[0].x > 24);
+  assert.equal(messages[1].parts[0].width, 344);
+  await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+  await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.parts[0]?.x === 24);
+});
+
 test('Windows reminders resume expiry after leaving, moving or replacing the card', async (t) => {
   const p = await page(t, 'card', {});
   await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));

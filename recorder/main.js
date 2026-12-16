@@ -609,6 +609,7 @@ function selfNames(s = getSettings()) {
 const CLICK_HOOK_REARM_MS = 30_000;
 function rearmClickThrough(why = 'timer') {
   if (!IS_WIN) return;
+  if (why === 'display') cardWin?.reapplyShape();
   if (why !== 'timer') cardWin?.refreshHover();
   // Only the transcript forwards motion. Changing the bar or card here can clear WS_EX_LAYERED.
   const side = sidePanel && sidePanel.forwardingWindow();
@@ -618,33 +619,22 @@ function rearmClickThrough(why = 'timer') {
   if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: 1, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
 }
 
-// A transparent Windows window can take input over its entire rectangle until
-// setShape succeeds. First paint and the renderer's region can arrive in either order.
 function windowsWidgetGate(win, createdAt, autoShow) {
   const deadline = 5000;
   const questionDelays = [1000, 2000, 4000];
   let clipped = null;
   let awaitingReady = false;
-  let desired = null;
-  let installed = null;
-  let pending = autoShow;
-  let paintAt = null;
+  const region = windows.regionGate(win);
+  region.pending = autoShow;
   let shownAt = null;
   let timer = null;
-  let retry = null;
   let retried = false;
   let failed = false;
   let crashed = false;
   let normalStart = autoShow;
 
-  const current = () => desired && desired === installed;
-  // First paint belongs to the BrowserWindow. A reload needs its own region,
-  // but Electron need not emit ready-to-show again for the same window.
-  const canShow = () => paintAt !== null && current();
-
   function cancelRetry() {
-    clearTimeout(retry);
-    retry = null;
+    region.cancelRetry();
     clipped = null;
   }
 
@@ -674,25 +664,25 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     retried = true;
     log(reason === 'user' ? 'info' : 'warn', 'reloading Windows controls before show', { reason });
     widgetReady = false;
-    desired = installed = null;
+    region.reset();
     crashed = false;
     watch();
     win.webContents.reload();
   }
 
   function watch() {
-    if (timer || canShow() || failed || !pending) return;
+    if (timer || region.canShow || failed || !region.pending) return;
     // Keep one deadline through both events, even if the region changes.
     timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), deadline);
   }
 
   function reset(gone) {
     widgetReady = false;
-    desired = installed = null;
+    region.reset();
     awaitingReady = !gone;
     cancelRetry();
     if (win.isVisible()) {
-      pending = true;
+      region.pending = true;
       hide();
     }
     crashed = gone;
@@ -700,22 +690,11 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     watch();
   }
 
-  function install(target) {
-    if (!target.rects.length) return false; // An empty shape restores the entire rectangle.
-    try {
-      win.setShape(target.rects);
-      installed = target;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   function keepBar() {
     // setShape clips paint too. Keep the complete live bar, including the
     // compact Stop, even if the larger region with panels was rejected.
-    const rects = windows.widgetRects([desired.surface], win.getContentBounds());
-    if (!install({ rects })) {
+    const rects = windows.widgetRects([region.desired.surface], win.getContentBounds());
+    if (!region.install({ rects })) {
       log('warn', 'keeping the last Windows controls region');
       return;
     }
@@ -730,23 +709,20 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   }
 
   function showIfReady() {
-    if (!canShow()) {
+    if (!region.canShow) {
       watch();
       return false;
     }
     failed = false;
     cancel();
-    if (!pending) return false;
-    pending = false;
-    win.showInactive();
+    if (!region.showIfReady()) return false;
     shownAt = Date.now();
     return true;
   }
 
   function apply(attempt = 0) {
-    clearTimeout(retry);
-    retry = null;
-    if (install(desired)) {
+    region.cancelRetry();
+    if (region.install(region.desired)) {
       if (showIfReady()) {
         pushState();
         refreshTray(true);
@@ -757,21 +733,20 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     // Reports are deduplicated. Retry the newest layout even without another
     // renderer message. Only a settled second rejection can interrupt idle use.
     if (!attempt) log('warn', 'could not apply Windows controls region');
-    if (attempt === 1 && !desired.moving && win.isVisible()) {
+    if (attempt === 1 && !region.desired.moving && win.isVisible()) {
       if (live(recorder?.status)) keepBar();
       else {
-        pending = true;
+        region.pending = true;
         hide();
         refreshTray(true);
       }
     }
-    if (attempt < 2 && !failed && (win.isVisible() || pending)) {
-      retry = setTimeout(() => apply(attempt + 1), attempt ? 500 : 100);
-    } else if (clipped && win.isVisible() && live(recorder?.status)) {
+    const retrying = !failed && region.retry(attempt, apply);
+    if (!retrying && clipped && win.isVisible() && live(recorder?.status)) {
       // A stationary question may never produce another layout. Spend a finite
       // budget per question, without touching the recorder's answer deadline.
       if (clipped.retries < questionDelays.length) {
-        retry = setTimeout(() => {
+        region.schedule(() => {
           if (!win.isVisible() || !live(recorder?.status)) return;
           clipped.retries++;
           apply(3);
@@ -784,9 +759,9 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   }
 
   win.once('show', () => {
-    if (!current()) return;
+    if (!region.current) return;
     const now = Date.now();
-    const readyMs = normalStart && paintAt !== null ? now - paintAt : null;
+    const readyMs = normalStart && region.paintAt !== null ? now - region.paintAt : null;
     log(readyMs > 100 ? 'warn' : 'info', 'first native controls show', {
       createdToShowMs: now - createdAt, readyToShowMs: readyMs, normalStart,
     });
@@ -794,8 +769,8 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   win.once('closed', cancel);
   watch();
   return {
-    get pending() { return pending; },
-    get failed() { return failed || Boolean(desired && !current() && !win.isVisible()); },
+    get pending() { return region.pending; },
+    get failed() { return failed || Boolean(region.desired && !region.current && !win.isVisible()); },
     reset,
     ready(frame, id) {
       // One ready per main-frame load. A late ready from the old page must
@@ -812,12 +787,12 @@ function windowsWidgetGate(win, createdAt, autoShow) {
       // Rewording an existing card need not change a single pixel. Allow a
       // fresh layout to win first, then retry its settled bounds independently.
       if (pill && pill.slot === previous.slot && pill.kind === previous.kind &&
-          (pill.actions?.length || pill.skip) && !desired.moving) {
+          (pill.actions?.length || pill.skip) && !region.desired.moving) {
         clipped = { question: pill, retries: 0, confirmed: false };
-        retry = setTimeout(() => apply(), 100);
+        region.schedule(() => apply(), 100);
       } else {
         // Never restore a different or departed panel using the old bounds.
-        desired = installed;
+        region.keepInstalled();
       }
       return true;
     },
@@ -831,11 +806,11 @@ function windowsWidgetGate(win, createdAt, autoShow) {
       }
     },
     painted() {
-      paintAt = Date.now();
+      region.paintAt = Date.now();
       if (showIfReady()) refreshTray(true);
     },
     visible(on, byPerson = false) {
-      pending = on && !win.isVisible();
+      region.pending = on && !win.isVisible();
       if (!on) {
         normalStart = false;
         cancel();
@@ -845,22 +820,22 @@ function windowsWidgetGate(win, createdAt, autoShow) {
         failed = false;
         retried = false;
         recover('user');
-      } else if (desired && !current() && !failed) apply();
+      } else if (region.desired && !region.current && !failed) apply();
       else showIfReady();
     },
     apply(rects, msg) {
       // Exhausting retries stops reloads. A late reply can still restore input.
       if (!widgetReady || crashed || !rects.length) return;
-      desired = { rects, surface: msg.parts.find(p => p?.surface), moving: msg.moving };
+      region.desired = { rects, surface: msg.parts.find(p => p?.surface), moving: msg.moving };
       apply();
     },
     retryLayout() {
-      if (desired && !current() && widgetReady) apply();
+      if (region.desired && !region.current && widgetReady) apply();
     },
     reapply() {
-      if (!desired || !widgetReady) return;
+      if (!region.desired || !widgetReady) return;
       // Even identical DIPs represent a different native region at the new DPI.
-      desired = { ...desired };
+      region.desired = { ...region.desired };
       apply();
     },
   };

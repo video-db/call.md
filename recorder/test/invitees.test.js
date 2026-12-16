@@ -1,6 +1,6 @@
 'use strict';
 
-// Invitees by name only, never by address, never the person themselves: the reminder card and the public call page.
+// Invitees by name only, never by address, never the person themselves: the reminder card and the call's page in VideoDB.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -38,7 +38,7 @@ test('the reminder card is never sent invitee names: hiding it from screen share
   assert.match(main, /function applyContentProtection\(\) \{[\s\S]*?syncCalendarCard\(\);[\s\S]*?\n\}/, 'turning the setting re-sends the card');
 });
 
-test('the public call page names no invitees at all: anyone with the link can open it', () => {
+test('the call page in VideoDB names no invitees at all, whoever it is shared with', () => {
   const R = require('../lib/review');
   const model = { title: 'Pricing', attendees: ['Invitee Sentinel One', 'sentinel@example.org', 'Me'], pending: {}, generatedAt: Date.now() };
   let seen = null;

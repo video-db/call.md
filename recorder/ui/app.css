@@ -164,6 +164,8 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .cu-row.joinable .cu-act[aria-disabled="true"] { color: var(--faint); cursor: default; }
 .cu-act:focus-visible { outline-offset: -2px; }
 .cu-act.tipped:is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; }
+/* Copy recording link sits at the window's right edge: its tip lines up with the button's end, as Coming up's do. */
+#copy-link.tipped:is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; }
 .row-menu.calendar { width: max-content; }
 @media (hover: none) {
   .cu-row.joinable .cu-grow { grid-template-columns: 1fr; }

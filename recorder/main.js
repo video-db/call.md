@@ -2940,7 +2940,7 @@ async function copyCallPage(id) {
     const result = await recorder.share({ meeting: id, what: 'page', retryUncertain: true });
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
-    flash({ kind: 'hint', text: result.page.restored ? 'Link copied. The page is back up.' : 'Link copied' });
+    flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });
   } catch {
     flash({ kind: 'hint', text: 'Could not copy the link. Try again later.' });
   }
@@ -3644,7 +3644,7 @@ async function appAction(msg) {
       const link = appData.playerLink(model.recording && model.recording.playerUrl, SERVERS);
       if (!link) return { ok: false, message: 'The recording has no link yet.' };
       clipboard.writeText(link);
-      return { ok: true, message: 'Link copied.' };
+      return { ok: true, message: 'Recording link copied' };
     }
     case 'tick': {
       // An action item's tick box on a call's page, kept in the call's folder (lib/app-data.js setTick).

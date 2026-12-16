@@ -56,14 +56,23 @@ function copier() {
   };
 }
 
-/** Copy link: the recording's player link, written into the button by the page. */
+/** Copy recording link: the recording's player link, written into the button by the page. */
 function copyLink() {
   var button = document.querySelector('.top-open[data-copy]');
   if (!button) return;
   var status = document.getElementById('link-copy-status');
+  // The tip lines up with the button's end; when the header wraps and the button sits at the start, with its start.
+  var tip = document.getElementById('copy-tip');
+  var wrap = button.parentElement;
+  function placeTip() {
+    if (!tip) return;
+    tip.classList.remove('tip-start');
+    if (tip.getBoundingClientRect().left < 8) tip.classList.add('tip-start');
+  }
+  if (wrap) { wrap.addEventListener('mouseenter', placeTip); wrap.addEventListener('focusin', placeTip); }
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
-      function () { window.callmdCopied(button, status, 'done', 'Link copied'); },
+      function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },
       function () { window.callmdCopied(button, status, 'fail', 'Couldn’t copy the link'); }
     );
   });
@@ -229,28 +238,35 @@ function sharedPlayer() {
 function restoreReadingPosition() {
   let place;
   if (window.parent !== window) {
-    if (!window.name.startsWith('call-position:')) return;
-    try { place = JSON.parse(window.name.slice('call-position:'.length)); } catch { return; }
-    window.name = '';
+    // Best effort: a host may deny the frame's name, which only costs the reader's place.
+    let name = '';
+    try { name = String(window.name || ''); } catch { return; }
+    if (!name.startsWith('call-position:')) return;
+    try { place = JSON.parse(name.slice('call-position:'.length)); } catch { return; }
+    try { window.name = ''; } catch {}
   } else {
-    place = history.state?.callReadingPosition;
-    if (!place) return;
-    const state = { ...history.state };
-    delete state.callReadingPosition;
-    history.replaceState(state, '');
+    try {
+      place = history.state?.callReadingPosition;
+      if (!place) return;
+      const state = { ...history.state };
+      delete state.callReadingPosition;
+      history.replaceState(state, '');
+    } catch {
+      return; // A page that denies history has no place to restore.
+    }
   }
   if (!place || !Number.isFinite(place.y)) return;
   const details = document.querySelector('#transcript details');
   if (details && place.open) details.open = true;
   const restore = () => {
-    const anchor = place.id && document.getElementById(place.id);
+    const anchor = place.id && Number.isFinite(place.top) && document.getElementById(place.id);
     const top = anchor ? scrollY + anchor.getBoundingClientRect().top - place.top : place.y;
     window.scrollTo({ top, behavior: 'instant' });
   };
   restore();
   window.addEventListener('pageshow', () => {
     restore();
-    if (window.parent === window) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
+    if (window.parent === window && place.mode) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
   }, { once: true });
 }
 

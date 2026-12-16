@@ -26,7 +26,7 @@ npm start
 ## Tests
 
 ```bash
-npm ci --ignore-scripts          # release checks, from the repository root
+npm ci --prefix tools/ui-states --ignore-scripts  # release checks, from the repository root
 npm --prefix recorder test       # the app
 node --test test/*.test.mjs      # the plugin, the CLI and the builds, from the repository root
 ```

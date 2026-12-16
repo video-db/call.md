@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Keep the release parsers out of paths that only import preflight helpers.
-const require = createRequire(import.meta.url);
+const require = createRequire(new URL('../tools/ui-states/package.json', import.meta.url));
 const tree = 'https://github.com/video-db/call.md/tree/';
 
 function guidePin(tokens) {

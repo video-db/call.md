@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkGuide, checkUiStates } from '../scripts/check-ui-states.mjs';
 
 const sha = 'a'.repeat(40);
 const link = pin => `[Release](https://github.com/video-db/call.md/tree/${pin})`;
+
+test('the checker keeps its npm package outside the plugin root', () => {
+  for (const file of ['package.json', 'package-lock.json']) {
+    assert.equal(existsSync(new URL('../' + file, import.meta.url)), false, file);
+    assert.ok(existsSync(new URL('../tools/ui-states/' + file, import.meta.url)), file);
+  }
+});
 
 test('requires one full pin equal to the release head before reading source', () => {
   for (const pin of ['', link('abcd'), link(sha) + link(sha), link('b'.repeat(40))]) {

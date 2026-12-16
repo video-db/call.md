@@ -277,7 +277,7 @@ Logs are in the data folder, under `logs/`: `install.log` (and `install.log.1`) 
 ## Development
 
 ```
-npm ci --ignore-scripts          # release checks, from the repository root
+npm ci --prefix tools/ui-states --ignore-scripts  # release checks, from the repository root
 npm --prefix recorder test
 node --test test/*.test.mjs
 claude plugin validate --strict --profile directory .

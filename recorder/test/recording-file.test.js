@@ -1322,37 +1322,191 @@ for (const limited of [false, true]) {
   });
 }
 
-test('shutdown retains an accepted page across faults on both local writes', async t => {
+for (const limited of [false, true]) {
+  test(`a ${limited ? '429' : 'ready PATCH'} acknowledgement survives a meeting lock through exit`, async t => {
+    const ctx = pageCall(t, n => limited && n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.rateLimit = 5000;
+    const file = path.join(m.dir, 'info.json');
+    const write = store.writeJson;
+    let locked = true, blocked = 0, deadline;
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (locked && dest === file && (limited ? info.page_pending?.status === 'rate_limited' : /^ready:/.test(info.page_step))) {
+        deadline ??= info.page_pending?.retryAt;
+        blocked++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(dest, info, ...args);
+    });
+    c.fileReady();
+    c.delivered();
+    await until(() => blocked > 0);
+    await ctx.rec.shutdown();
+    locked = false;
+    const { rec } = setup({ dataDir: ctx.dataDir });
+    t.after(() => rec.shutdown());
+    rec.d.auth.pageOwner = () => 'A';
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    const original = infoOf(m.dir);
+    const ack = store.readJson(path.join(m.dir, 'page-ack.json'));
+    assert.equal(ack.page_id, 'one');
+    assert.equal(ack.method, 'PATCH');
+    if (limited) assert.equal(ack.retryAt, deadline);
+    else assert.ok(ack.playback);
+    for (const change of [{ page_owner: 'B' }, { shared_page: { id: 'different' } }]) {
+      store.writeJson(file, { ...original, ...change });
+      assert.deepEqual(rec.pages.readForResume(m.id), { ...original, ...change });
+    }
+    store.writeJson(file, original);
+    await rec.pages.update(m.id, { immediate: true });
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    if (limited) {
+      assert.ok(deadline > Date.now());
+      assert.equal(infoOf(m.dir).page_pending.retryAt, deadline);
+    } else assert.match(infoOf(m.dir).page_step, /^ready:/);
+  });
+}
+
+test('a legacy ready step without a stream needs a confirmed playback link once', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  ctx.rec.pages.delay = 60_000;
+  c.fileReady();
+  c.delivered({ streamUrl: null, playerUrl: supportedPlayer });
+  await ctx.rec.shutdown();
+  const legacy = infoOf(m.dir);
+  legacy.page_step = 'ready:none:none';
+  delete legacy.page_pending;
+  delete legacy.page_playback_version;
+  store.writeJson(path.join(m.dir, 'info.json'), legacy);
+  const write = store.writeJson;
+  let locked = true;
+  t.mock.method(store, 'writeJson', (file, info, ...args) => {
+    if (locked && file === path.join(m.dir, 'info.json') && info.page_playback_version === 0) {
+      locked = false;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return write(file, info, ...args);
+  });
+  t.mock.method(R, 'renderSharedHtml', () => `<a href="${supportedPlayer}" data-player="listen">Listen to the recording</a>`);
+  for (let launch = 0; launch < 2; launch++) {
+    const { rec } = setup({ dataDir: ctx.dataDir });
+    rec.d.auth.pageOwner = () => 'A';
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.resumeExportPolls();
+    try {
+      assert.deepEqual(rec.notReady({ forQuit: true }), launch ? [] : [m.id]);
+      await until(() => !rec.notReady({ forQuit: true }).length);
+      assert.equal(locked, false);
+      assert.ok(infoOf(m.dir).page_playback_version);
+      await rec.pages.update(m.id, { immediate: true });
+      assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    } finally {
+      await rec.shutdown();
+    }
+  }
+});
+
+test('console settings cannot finish a recording or become its page playback link', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  ctx.state.video.playerUrl = 'https://console.videodb.io/settings';
+  ctx.state.video.streamUrl = null;
+  c.fileReady();
+  c.delivered({ playerUrl: ctx.state.video.playerUrl, streamUrl: null });
+  await ctx.rec.checkExport(m.id);
+  assert.equal(infoOf(m.dir).export.stage, 'linking');
+  assert.deepEqual(menu.exits, []);
+  ctx.state.video.playerUrl = supportedPlayer;
+  ctx.state.video.streamUrl = validStream;
+  await until(() => menu.exits.length);
+  assertPlayable(m.dir, supportedPlayer);
+  assert.ok(ctx.requests.every(r => !r.html.includes('href="https://console.videodb.io/settings"')));
+  assert.equal(relays(c).length, 1);
+});
+
+for (const delayed of [false, true]) {
+  test(`shutdown retains an accepted page across faults on both local writes (${delayed ? 'late reply' : 'immediate reply'})`, async t => {
+    const create = Promise.withResolvers();
+    const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({ id: 'duplicate' }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+    c.fileReady();
+    c.delivered();
+    const write = store.writeJson, append = store.appendJsonLine;
+    let writes = 0, acknowledgements = 0, receipts = 0, lockedUntil = 0;
+    const busy = code => Object.assign(new Error('busy'), { code });
+    t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      if (file === path.join(m.dir, 'page-ack.json')) {
+        acknowledgements++;
+        if (delayed ? performance.now() < lockedUntil : acknowledgements === 1) throw busy('EAGAIN');
+      }
+      if (file === path.join(m.dir, 'info.json') && data.shared_page) {
+        writes++;
+        if (delayed ? performance.now() < lockedUntil : writes === 1) throw busy(delayed ? 'EAGAIN' : 'EBUSY');
+      }
+      return write(file, data, ...args);
+    });
+    t.mock.method(store, 'appendJsonLine', (file, data) => {
+      if (data.t === 'page_created') {
+        receipts++;
+        if (delayed ? performance.now() < lockedUntil : receipts === 1) throw busy('EAGAIN');
+      }
+      return append(file, data);
+    });
+    const closing = ctx.rec.shutdown();
+    await until(() => ctx.rec.pages.closed);
+    if (delayed) {
+      await tick(1150); // The initial close grace elapsed while the server held the request.
+      lockedUntil = performance.now() + 55;
+    }
+    create.resolve(Response.json({ id: 'accepted' }));
+    await closing;
+    assert.ok(writes && receipts);
+    assert.ok(acknowledgements >= 2);
+    assert.equal(store.readJson(path.join(m.dir, 'page-ack.json')).page_id, 'accepted');
+    if (delayed) await tick(60); // Relaunch with the disk available even if shutdown returned early.
+    const { rec } = setup({ dataDir: ctx.dataDir });
+    t.after(() => rec.shutdown());
+    rec.d.auth.pageOwner = () => 'A';
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.resumeExportPolls();
+    const copy = await rec.copyCallPage(m.id);
+    assert.equal(ctx.requests.filter(r => r.method === 'POST').length, 1);
+    assert.match(copy.page.url, /\/accepted$/);
+    assert.equal(infoOf(m.dir).shared_page.id, 'accepted');
+    await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    assert.match(ctx.requests[1].url, /\/accepted$/);
+  });
+}
+
+test('a page acknowledgement cannot extend the remaining teardown budget', async t => {
   const create = Promise.withResolvers();
-  const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({ id: 'duplicate' }));
+  const ctx = pageCall(t, () => create.promise);
   const { m, c } = await recordAndStop(ctx);
   await until(() => infoOf(m.dir).page_pending?.post_in_flight);
   c.fileReady();
   c.delivered();
-  const write = store.writeJson, append = store.appendJsonLine;
-  let writes = 0, receipts = 0;
+  const write = store.writeJson;
   t.mock.method(store, 'writeJson', (file, data, ...args) => {
-    if (file === path.join(m.dir, 'info.json') && data.shared_page && !writes++) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    if (file === path.join(m.dir, 'info.json') && data.shared_page) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
     return write(file, data, ...args);
   });
-  t.mock.method(store, 'appendJsonLine', (file, data) => {
-    if (data.t === 'page_created' && !receipts++) throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
-    return append(file, data);
-  });
-  const closing = ctx.rec.shutdown();
+  const deadline = performance.now() + 250;
+  const closing = ctx.rec.shutdown({ deadline });
   await until(() => ctx.rec.pages.closed);
+  await tick(75);
   create.resolve(Response.json({ id: 'accepted' }));
   await closing;
-  assert.ok(writes && receipts);
-  const { rec } = setup({ dataDir: ctx.dataDir });
-  t.after(() => rec.shutdown());
-  rec.d.auth.pageOwner = () => 'A';
-  rec.pages.fetch = ctx.rec.pages.fetch;
-  rec.resumeExportPolls();
-  assert.match((await rec.copyCallPage(m.id)).page.url, /\/accepted$/);
-  await until(() => /^ready:/.test(infoOf(m.dir).page_step));
-  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
-  assert.match(ctx.requests[1].url, /\/accepted$/);
+  assert.ok(performance.now() < deadline + 350, 'no fresh second beyond the teardown deadline');
+  assert.equal(eventsIn(m.dir).find(e => e.t === 'page_created')?.page_id, 'accepted');
+  assert.equal(ctx.requests.length, 1);
 });
 
 test('a player-only page holds Quit until the shared renderer provides playback', async t => {

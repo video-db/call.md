@@ -3,8 +3,7 @@
 /**
  * New call pages are private. The owner manages access at
  * <console>/artifact/<id>. Updates preserve that choice. The page is HTML
- * only; it makes no calls to VideoDB, and the recording plays from its
- * stream link.
+ * only. Playback uses a stream or a validated player link.
  *
  * Regenerating a call updates the same page, so its link stays the same.
  * A missing page never triggers an automatic replacement.
@@ -19,10 +18,15 @@ const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
 const CLOSE_GRACE_MS = 1000;
+const PLAYBACK_VERSION = 1;
 
-// A receipt belongs to exactly one create, even if a meeting is moved between accounts.
+// The durable marker binds each acknowledgement to the original meeting,
+// account and request. POSTs have no page ID yet. Preserve their older keys.
 function attemptKey(id, info) {
-  return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.page_pending.post_id])).digest('hex');
+  const work = info?.page_pending;
+  const target = work?.post_in_flight && work.post_id ? [work.post_id]
+    : work?.patch_id && info.shared_page?.id ? [info.shared_page.id, work.patch_id] : null;
+  return target && createHash('sha256').update(JSON.stringify([id, info.page_owner, ...target])).digest('hex');
 }
 
 function heldKey(info) {
@@ -95,15 +99,21 @@ async function unpublishPage({ id, ...client }) {
   return res.ok;
 }
 
+function hasStream(stream) {
+  return Boolean(safeUrl(stream) && validStream(stream));
+}
+
 // The first ready step is enough. Later summary and coach updates are optional.
 function recordingOnPage(info) {
-  return /^ready(?:$|:)/.test(info?.page_step);
+  if (!/^ready(?:$|:)/.test(info?.page_step)) return false;
+  // Older versions could publish a ready page with no playback control.
+  return info.page_playback_version === PLAYBACK_VERSION || (info.page_playback_version == null && hasStream(info.export?.stream_url));
 }
 
 // A player URL that works in Calls is not by itself a control on the
 // shared page. Require its rendered link when there is no in-page stream.
 function sharedPlayback(html, model, stream) {
-  if (safeUrl(stream) && validStream(stream)) return true;
+  if (hasStream(stream)) return true;
   const player = playerLink(model.recording.playerUrl, model.servers);
   return Boolean(player && (html.match(/<a\b[^>]*\bdata-player="(?:watch|listen)"[^>]*>/g) || [])
     .some(tag => tag.includes(` href="${R.esc(player)}"`)));
@@ -112,7 +122,7 @@ function sharedPlayback(html, model, stream) {
 function needsRecordingUpdate(info) {
   if (!info?.page_owner || info.page_removed || recordingOnPage(info)) return false;
   // An older response could erase page_pending even though its page still shows a waiting step.
-  const waiting = info.shared_page?.id && ['uploading', 'processing', 'failed'].includes(info.page_step);
+  const waiting = info.shared_page?.id && /^(uploading|processing|failed|ready)(:|$)/.test(info.page_step);
   return Boolean((info.page_pending || waiting) && playable(info.export));
 }
 
@@ -245,29 +255,52 @@ class PageQueue {
     return pending(job?.status || info?.page_pending?.status);
   }
 
-  // If info.json stayed locked through exit, finish the local commit before
-  // classifying an interrupted create or authorizing a replacement.
-  readForResume(id, explicit = false) {
+  // A meeting has one current page. Replace its acknowledgement atomically,
+  // independently of info.json. A stale file cannot match a new request.
+  acknowledgementFile(id) {
+    return path.join(this.dir(id), 'page-ack.json');
+  }
+
+  // Reconcile before scheduling and again after each wait before dispatch.
+  readForResume(id, explicit = false, info = store.readInfo(this.file(id))) {
     const file = this.file(id);
-    const info = store.readInfo(file);
-    const work = info?.page_pending;
-    if (!work?.post_in_flight || !work.post_id || info.page_removed || this.jobs.get(id)?.posting) return info;
+    const attempt = attemptKey(id, info);
+    const active = this.jobs.get(id);
+    if (!attempt || info.page_removed || (active?.running && active.attempt === attempt)) return info;
     try {
-      const key = attemptKey(id, info);
-      const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
-      const receipt = events.find(e => e?.t === 'page_created' && e.attempt === key);
-      if (!receipt || !validId(receipt.page_id)) return info;
-      const page = { id: receipt.page_id, url: `${SERVERS.console}/artifact/${receipt.page_id}`, shared_at: new Date(receipt.ts).toISOString() };
-      const saved = { ...info, shared_page: page, page_step: receipt.step, page_pending: {} };
-      store.writeJson(file, saved);
-      return saved;
-    } catch (error) {
-      // A hard disk error leaves the marker intact. Refuse manual replacement
-      // until we can check the receipt, without blocking unrelated media work.
-      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
-      if (explicit) throw error;
+      let ack = store.readInfo(this.acknowledgementFile(id));
+      if (ack === store.READ_BUSY) return ack;
+      if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
+        // Older builds saved interrupted creates in the meeting log.
+        const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
+        ack = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
+      }
+      if (ack?.attempt !== attempt || (info.page_pending.patch_id && ack.page_id !== info.shared_page.id)) return info;
+      if (ack.retryAt) {
+        info.page_pending = ack.manual
+          ? { status: 'uncertain', post_id: info.page_pending.post_id, retryAt: ack.retryAt }
+          : { status: 'rate_limited', retryAt: ack.retryAt };
+      } else {
+        if (!validId(ack.page_id) || !ack.step) return info;
+        this.applyPage(info, ack);
+        // Reconcile edits made since dispatch. An already confirmed step
+        // is a local no-op, never a second PATCH.
+        info.page_pending = {};
+      }
+      store.writeJson(file, info);
       return info;
+    } catch (error) {
+      if (explicit && !store.TRANSIENT_IO.has(error.code)) throw error;
+      // Never let an unreadable acknowledgement authorize a new request.
+      return store.READ_BUSY;
     }
+  }
+
+  applyPage(info, ack) {
+    info.shared_page = { id: ack.page_id, url: `${SERVERS.console}/artifact/${ack.page_id}`, shared_at: new Date(ack.ts).toISOString() };
+    info.page_step = ack.step;
+    if (ack.playback) info.page_playback_version = ack.playback;
+    else delete info.page_playback_version;
   }
 
   // Claim an explicit copy before its first potentially delayed read. Background
@@ -294,8 +327,15 @@ class PageQueue {
     const read = Symbol();
     return store.withInfo(this.file(id), info => {
       this.reads.delete(id);
-      return this.queue(id, info, options);
+      try {
+        return this.queue(id, info, options);
+      } catch (error) {
+        // A legacy page may need its first pending marker during startup.
+        if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+        throw error;
+      }
     }, {
+      read: () => this.readForResume(id),
       waiting: () => this.reads.set(id, read),
       cancelled: () => this.closed || this.reads.get(id) !== read,
     });
@@ -324,9 +364,13 @@ class PageQueue {
       job = { status, retryAt, attempts: 0, resumed };
       this.jobs.set(id, job);
     }
-    if (!info.page_pending) {
+    // Remember that this legacy page lacked playback even if a stream
+    // arrives before the corrective PATCH is dispatched.
+    const repair = info.shared_page?.id && /^ready(:|$)/.test(info.page_step) && info.page_playback_version == null && !hasStream(info.export?.stream_url);
+    if (repair) info.page_playback_version = 0;
+    if (!info.page_pending || repair) {
       delete info.page_removed;
-      info.page_pending = {};
+      info.page_pending ||= {};
       store.writeJson(file, info);
     }
     job.recordingPending = needsRecordingUpdate(info);
@@ -358,7 +402,7 @@ class PageQueue {
     // Sign-in can beat the initial read, the first timer or a parked job.
     for (const id of new Set([...this.reads.keys(), ...this.jobs.keys()])) {
       const job = this.jobs.get(id);
-      const info = store.readInfo(this.file(id));
+      const info = this.readForResume(id);
       if (info === store.READ_BUSY) {
         // This holds Quit only. Dispatch must still verify the account on a fresh read.
         if (job?.recordingPending || this.reads.has(id)) this.resuming(id, null);
@@ -403,7 +447,7 @@ class PageQueue {
         // Regeneration can also come from progress, title changes or notes arriving
         // before the player. Send only visible steps, folding those changes into the next one.
         const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
-        if (client.id && info.page_step === step) {
+        if (client.id && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
           return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
         }
         // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
@@ -426,11 +470,19 @@ class PageQueue {
           job.optionalPatch = false;
           job.posting = true;
         };
+        if (client.id) {
+          info.page_pending = { patch_id: randomUUID() };
+          store.writeJson(this.file(id), info);
+          job.attempt = attemptKey(id, info);
+          job.pageId = client.id;
+        }
+        job.previousStep = info.page_step;
+        job.previousPlayback = info.page_playback_version;
         const publishing = publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
         if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
         const page = await publishing;
         return { ok: true, ...page, step };
-      }, { cancelled: () => this.closed || !current() });
+      }, { read: () => this.readForResume(id, true), cancelled: () => this.closed || !current() });
     } catch (error) {
       if (!current()) return;
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');
@@ -458,6 +510,8 @@ class PageQueue {
     return store.withInfo(this.file(id), info => {
       if (cancelled()) return pending();
       if (job.running) return job.running;
+      info = this.readForResume(id, false, info);
+      if (info === store.READ_BUSY) return info;
       if (info?.page_pending?.status === 'rate_limited') {
         job.retryAt = Math.max(job.retryAt || 0, info.page_pending.retryAt || 0);
       }
@@ -491,6 +545,7 @@ class PageQueue {
     }
     clearTimeout(job.timer);
     job.dirty = false;
+    job.attempt = job.pageId = null;
     job.optionalPatch = Boolean(!recovery && info?.shared_page?.id && recordingOnPage(info));
     job.running = this.send(id, { job, recovery, current }).then(result => {
       if (!current() || !result || (this.closed && job.optionalPatch)) return pending();
@@ -499,16 +554,48 @@ class PageQueue {
       // a later summary update. Local contention must not extend it.
       if (result.status === 'rate_limited') job.optionalPatch = false;
       const receivedAt = Date.now();
-      const cancelled = () => !current() || (this.closed && job.optionalPatch);
-      // Retain the exact response across local read failures. If the lock
-      // outlasts shutdown, the meeting log can still identify this one POST.
-      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest, receivedAt), {
-        cancelled, deadline: () => this.commitDeadline,
-        waiting: () => this.saveReceipt(id, job, result),
+      const replyAt = performance.now();
+      const ack = this.acknowledgement(job, recovery, result, receivedAt);
+      let saved = false, logged = false;
+      const persist = () => {
+        if (!ack || saved) return;
+        try {
+          store.writeJson(this.acknowledgementFile(id), ack);
+          saved = true;
+        } catch {
+          // Still try the primary metadata. If both paths are busy, the
+          // next local attempt uses this exact reply and deadline.
+        }
+      };
+      const interruptedCreate = () => {
+        if (!job.posting || !result.ok || logged) return;
+        try {
+          // Keep interrupted POSTs recoverable by builds using the older marker.
+          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), { t: 'page_created', ...ack });
+          logged = true;
+        } catch {
+          // Try again at the next local commit.
+        }
+      };
+      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
+        read: () => {
+          persist();
+          return store.readInfo(file);
+        },
+        waiting: interruptedCreate,
+        cancelled: () => !current() || (this.closed && job.optionalPatch),
+        // Network time cannot consume the local save window. Each reply
+        // gets its own grace without moving the overall teardown deadline.
+        deadline: () => this.closed
+          ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
+          : Infinity,
       });
-      return Promise.resolve(commit).then(saved => {
-        if (!saved && current()) this.saveReceipt(id, job, result);
-        return saved;
+      return Promise.resolve(commit).then(outcome => {
+        if (current()) {
+          persist();
+          if (!outcome || outcome.status === 'uncertain') interruptedCreate();
+        }
+        return outcome;
       });
     }).catch(() => pending('failed')).finally(() => {
       if (!current()) return;
@@ -520,25 +607,24 @@ class PageQueue {
     return job.running;
   }
 
-  saveReceipt(id, job, result) {
-    if (!job.posting || !result.ok || result.updated || job.receipt === job.attempt) return;
-    try {
-      store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), {
-        t: 'page_created', ts: Date.now(), attempt: job.attempt, page_id: result.id, step: result.step,
-      });
-      job.receipt = job.attempt;
-    } catch {
-      // Keep trying the primary commit. The in-flight marker still prevents automatic recreation.
-    }
+  acknowledgement(job, recovery, result, ts) {
+    if (!job.attempt || result.unchanged) return null;
+    const ack = { ts, attempt: job.attempt, page_id: result.id || job.pageId, method: job.posting ? 'POST' : 'PATCH' };
+    if (result.ok) return { ...ack, status: 'accepted', step: result.step, playback: result.step.startsWith('ready:') ? PLAYBACK_VERSION : 0 };
+    if (result.status !== 'rate_limited') return null;
+    const attempts = !recovery && job.status === result.status ? job.attempts : 0;
+    return { ...ack, status: result.status, step: job.previousStep, playback: job.previousPlayback,
+      manual: Boolean(recovery), retryAt: ts + Math.min(3600000, this.rateLimit * 2 ** attempts) };
   }
 
-  commit(id, job, recovery, result, info, receivedAt) {
+  commit(id, job, recovery, result, info, receivedAt, ack) {
     const file = this.file(id);
     // Only the create that wrote a live marker can complete it. A late PATCH
     // must not consume a newer hold, even when its own response was successful.
     if (job.posting && info && (info.page_removed || !info.page_pending?.post_in_flight || job.attempt !== attemptKey(id, info))) {
       return pending('invalid');
     }
+    if (job.pageId && info && !uncertainPage(info) && job.attempt !== attemptKey(id, info)) return pending('invalid');
     if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');
     const held = this.held(id, info);
     if (held || !info) {
@@ -553,10 +639,7 @@ class PageQueue {
     // the same response, including its original rate limit and attempt count.
     const next = {};
     if (result.ok) {
-      if (!result.unchanged) {
-        info.shared_page = { id: result.id, url: result.url, shared_at: new Date(receivedAt).toISOString() };
-        info.page_step = result.step;
-      }
+      if (ack) this.applyPage(info, ack);
       // The response acknowledges the step we sent, not a newer export written in the meantime.
       next.dirty = job.dirty || needsRecordingUpdate(info);
       if (!next.dirty) delete info.page_pending;
@@ -572,14 +655,12 @@ class PageQueue {
       // A rejection of a manual retry says nothing about the earlier POST.
       next.dirty = false;
       info.page_pending = { status: 'uncertain', post_id: info.page_pending?.post_id };
-      if (result.status === 'rate_limited') info.page_pending.retryAt = receivedAt + this.rateLimit;
+      if (ack?.retryAt) info.page_pending.retryAt = ack.retryAt;
       result = pending('uncertain');
     } else {
-      const limited = result.status === 'rate_limited';
       const attempts = job.status === result.status ? job.attempts : 0;
-      const backoff = (limited ? this.rateLimit : this.retry) * 2 ** attempts;
       next.attempts = attempts + 1;
-      next.retryAt = receivedAt + Math.min(limited ? 3600000 : 60000, backoff);
+      next.retryAt = ack?.retryAt ?? receivedAt + Math.min(60000, this.retry * 2 ** attempts);
       next.status = result.status;
       info.page_pending = { status: next.status, retryAt: next.retryAt };
       next.dirty = true;
@@ -591,7 +672,6 @@ class PageQueue {
       if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
       // Only a dispatched create can have left an ambiguous marker.
       if (!job.posting) throw error;
-      this.saveReceipt(id, job, result);
       job.dirty = false;
       result = pending('uncertain');
       info = null; // The proposed state was not committed.
@@ -638,6 +718,7 @@ class PageQueue {
           if (!info || info.page_owner !== current.page_owner || info.shared_page?.id !== current.shared_page?.id) return pending('invalid');
           delete info.shared_page;
           delete info.page_step;
+          delete info.page_playback_version;
           delete info.page_pending;
           info.page_removed = true;
           store.writeJson(this.file(id), info);
@@ -653,8 +734,9 @@ class PageQueue {
     }
   }
 
-  async close() {
-    this.commitDeadline ??= performance.now() + CLOSE_GRACE_MS;
+  async close({ deadline = Infinity } = {}) {
+    this.closedAt ??= performance.now();
+    this.teardownDeadline = Math.min(this.teardownDeadline ?? Infinity, deadline);
     this.closed = true;
     for (const job of this.jobs.values()) clearTimeout(job.timer);
     // Let an accepted POST save its id before exit. Queued changes resume at launch.

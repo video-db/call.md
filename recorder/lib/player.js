@@ -35,9 +35,14 @@ function playerLink(url, servers = SERVERS) {
   if (!safeUrl(url)) return null;
   try {
     const u = new URL(url);
-    const hosts = new Set([...playerHosts(servers), 'console.videodb.io']);
-    if (servers?.console) hosts.add(new URL(servers.console).host);
-    return u.protocol === 'https:' && !u.username && !u.password && hosts.has(u.host) ? u.href : null;
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    const watch = playerHosts(servers).includes(u.host) && ['/watch', '/embed'].includes(u.pathname);
+    const consoleHost = u.host === 'console.videodb.io' || (servers?.console && u.host === new URL(servers.console).host);
+    if (!watch && !(consoleHost && u.pathname === '/player')) return null;
+    const targets = u.searchParams.getAll(watch ? 'v' : 'url');
+    if (targets.length !== 1) return null;
+    const [target] = targets;
+    return /^[A-Za-z0-9_-]+$/.test(target) || validStream(target) ? u.href : null;
   } catch {
     return null;
   }

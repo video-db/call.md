@@ -5741,6 +5741,7 @@ async function shutdownAndExit(why) {
   // Decided before the recorder stops: an update never goes in over a recording or one still processing.
   const busyAtQuit = updatesBusy();
   const rotation = auth?.shutdown().catch(report);
+  const deadline = performance.now() + QUIT_WAIT_MS;
   const timer = setTimeout(async () => {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
@@ -5748,7 +5749,7 @@ async function shutdownAndExit(why) {
     exitNow();
   }, QUIT_WAIT_MS);
   try {
-    if (recorder) await recorder.shutdown();
+    if (recorder) await recorder.shutdown({ deadline });
   } catch (error) {
     report(error);
   }

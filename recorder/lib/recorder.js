@@ -6082,7 +6082,7 @@ class Recorder {
     store.writeJson(file, info);
   }
 
-  async shutdown() {
+  async shutdown({ deadline } = {}) {
     this.quitting = true; // from here on start() refuses
     clearInterval(this.ticker);
     this.coolStart();
@@ -6104,7 +6104,7 @@ class Recorder {
     for (const poll of this.savePolls.values()) clearTimeout(poll.timer);
     this.savePolls.clear();
     this.processingAuth.clear();
-    await this.pages.close();
+    await this.pages.close({ deadline });
   }
 }
 

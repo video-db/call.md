@@ -6536,7 +6536,7 @@ class Recorder {
         return 'primary';
       } catch (error) {
         if (error instanceof SupersededClip) {
-          receipt.discard(answer.attempt);
+          receipt.discard(answer);
           return null;
         }
         if (!backedUp) backedUp = backup(answer);

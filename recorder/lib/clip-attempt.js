@@ -64,8 +64,13 @@ class ClipReceipt extends MediaReceipt {
     return [false, true].map(backup => new ClipStage(this.recorder, this.key, attempt, final, backup));
   }
 
+  replyFiles(answer) {
+    return this.stages(answer.attempt, !!(answer.checkedJob || answer.rejectedJob));
+  }
+
   stage(answer) {
-    for (const file of this.stages(answer.attempt, !!(answer.checkedJob || answer.rejectedJob))) {
+    this.reply = answer;
+    for (const file of this.replyFiles(answer)) {
       try {
         file.write(answer, writeClipJson);
         return true;
@@ -74,9 +79,14 @@ class ClipReceipt extends MediaReceipt {
     return false;
   }
 
-  discard(attempt) {
-    for (const final of [false, true]) {
-      for (const file of this.stages(attempt, final)) file.clear();
+  // A second recorder may already have staged the final GET for this
+  // attempt. A delayed POST or timeout owns only its own exact reply.
+  discard(answer) {
+    for (const file of this.replyFiles(answer)) {
+      try {
+        const saved = file.stored(false, store.readInfo);
+        if (JSON.stringify(saved) === JSON.stringify(answer)) file.clear();
+      } catch { /* leave an unreadable stage intact */ }
     }
   }
 
@@ -105,6 +115,7 @@ class ClipReceipt extends MediaReceipt {
     // A staged reply can advance only its own intent or exact job.
     if (disk && (disk.attempt !== attempt || (jobOf(disk) && jobOf(disk) !== jobOf(reply)))) return disk;
     if (disk?.status === 'done' || disk?.status === 'rejected') return disk;
+    this.reply = reply;
     return reply;
   }
 
@@ -164,7 +175,9 @@ class ClipReceipt extends MediaReceipt {
         const saved = now.clips?.find(c => c.clip_key === key && c.clip_attempt === attempt);
         if (!saved || saved.job_url !== clip.job_url || saved.stream_url !== clip.stream_url) return;
       } else if (!retired(now, key, attempt)) return;
-      this.discard(attempt);
+      if (this.reply?.attempt === attempt && this.reply.status === status && jobOf(this.reply) === jobUrl) {
+        this.discard(this.reply);
+      }
       const latest = this.stored(false, store.readInfo);
       if (!latest) return;
       if (beforeDispatch) {
@@ -180,7 +193,7 @@ class ClipReceipt extends MediaReceipt {
     super.write(answer, persist);
     if (answer.status !== 'starting') {
       if (JSON.stringify(this.stored(true, store.readInfo)) !== JSON.stringify(answer)) throw new MediaPaused();
-      this.discard(answer.attempt);
+      this.discard(answer);
     }
   }
 }

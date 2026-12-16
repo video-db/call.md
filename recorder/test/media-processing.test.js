@@ -2308,3 +2308,60 @@ for (const change of ['reservation', 'receipt', 'job']) {
     assert.deepEqual(f.requests, [['render', 'a1']]);
   });
 }
+
+for (const older of ['POST', 'timeout']) {
+  for (const outcome of ['done', 'terminal']) {
+    test('clip matrix / final ' + outcome + ' survives older ' + older, async t => {
+      const f = actionFixture(t, 'mixed clip');
+      const job = pending('accepted');
+      const write = store.writeJson;
+      const blocked = Promise.withResolvers(), staged = Promise.withResolvers(), release = Promise.withResolvers();
+      let receipt, key, finalFile, busy = true;
+      const lock = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+      t.mock.method(store, 'writeJson', (file, data, ...args) => {
+        if (data.next?.status === 'starting') { receipt = file; key = data.revision; }
+        const shared = file === receipt ? data.next : data.clip_receipts?.[key];
+        if (older === 'POST' && !finalFile && shared?.jobUrl === job.jobUrl) {
+          blocked.resolve();
+          lock();
+        }
+        if (busy && (shared?.checkedJob || shared?.rejectedJob)) lock();
+        write(file, data, ...args);
+        if (file !== receipt && (data.next?.checkedJob || data.next?.rejectedJob)) {
+          finalFile = file;
+          staged.resolve();
+        }
+      });
+      f.replies.render = job;
+      f.rec.t.clipWaitMs = 50;
+      f.replies.renderStatus = () => { blocked.resolve(); return release.promise; };
+      const old = f.run();
+      await blocked.promise;
+      if (older === 'POST') await f.rec.shutdown({ deadline: performance.now() + 5 });
+      const second = f.make();
+      second.t.clipPollMs = 1;
+      f.replies.renderStatus = () => outcome === 'done' ? clipReady : V.renderAnswer({ status: 'failed' });
+      const finish = second.clip(clipRange);
+      await staged.promise;
+      if (older === 'timeout') {
+        await new Promise(resolve => setTimeout(resolve, 60));
+        release.resolve(job);
+      }
+      await Promise.all([old, finish]);
+      await second.shutdown();
+      await f.rec.shutdown();
+      assert.equal(store.readJson(finalFile)?.next.status, outcome === 'done' ? 'done' : 'rejected');
+      busy = false;
+      f.replies.render = clipReady;
+      f.replies.renderStatus = () => { throw Object.assign(new Error('gone'), { response: { status: 404 } }); };
+      const last = f.make();
+      last.t.clipPollMs = 1;
+      assert.ok((await last.clip(clipRange)).ok);
+      const get = ['renderStatus', 'a1', job.jobUrl];
+      const expected = [['render', 'a1'], get];
+      if (older === 'timeout') expected.push(get);
+      if (outcome === 'terminal') expected.push(['render', 'a1']);
+      assert.deepEqual(f.requests, expected);
+    });
+  }
+}

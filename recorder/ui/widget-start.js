@@ -80,7 +80,8 @@ function watchShape() {
     cancelAnimationFrame(frame);
     frame = 0;
     if (releasingStop) fitBar();
-    if (changing || settleBar || releasingStop) schedule();
+    const inMotion = Boolean(changing || settleBar || releasingStop);
+    if (inMotion) schedule();
     const parts = [];
     for (const el of elements) {
       if (el.hidden) continue;
@@ -92,7 +93,11 @@ function watchShape() {
       if (!width || !height) continue;
       const r = style.borderTopLeftRadius;
       const radius = r.endsWith('%') ? Math.min(width, height) * parseFloat(r) / 100 : parseFloat(r);
-      const part = { x, y, width, height, radius };
+      // A subpixel error at the pinned edge can add a whole DIP when the
+      // native region rounds outward. Keep the moving reveal clip exact.
+      const pinned = el === surface && barFrame.dataset.h === 'right' && !changing && !compactActive();
+      const span = pinned ? pixel(x + width) - x : width;
+      const part = { x, y, width: span, height, radius };
       if (shapeId && el === surface) part.surface = true;
       parts.push(part);
       if (el === tipEl) {
@@ -106,7 +111,7 @@ function watchShape() {
       }
     }
     // Send the settled frame even if its geometry matches the last moving one.
-    const moving = shapeId && (changing || Boolean(frame) || chScreen.getAnimations().some(a => a.transitionProperty === 'width'));
+    const moving = shapeId && (inMotion || Boolean(frame) || chScreen.getAnimations().some(a => a.transitionProperty === 'width' && a.playState === 'running'));
     if (moving) schedule();
     const key = JSON.stringify([parts, moving]);
     if (key === last) return;

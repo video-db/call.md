@@ -27,15 +27,35 @@ function afterMorph(action, button = null) {
   else action();
 }
 
-function chooseCompact(on) {
-  if (!inRecording(state) || (on && !canMinimise())) return;
+function setMinimised(on) {
   clearTimeout(restoreTimer);
   resumeSmall = false;
   state.minimised = on;
   send({ type: 'minimise', on });
+}
+
+function chooseCompact(on) {
+  if (!inRecording(state) || (on && !canMinimise())) return;
+  if (on && txResize) {
+    txResize.minimise = true;
+    return;
+  }
+  setMinimised(on);
   const next = on ? 'small' : 'full';
   peek.reset(next);
   changeSize(next);
+}
+
+// Save the resize first. A pending fold then uses the ordinary peek leave delay,
+// including when the grip was released outside both the transcript and the bar.
+function settleTxResize(e, manual) {
+  if (!inRecording(state)) return;
+  if (manual && canMinimise()) setMinimised(true);
+  else if (!resumeSmall || !state.minimised) return;
+  resumeSmall = false;
+  peek.reset('peek');
+  changeSize('peek');
+  peek.move(e.clientX, e.clientY, peekRect());
 }
 
 function toggleCompact() {
@@ -105,7 +125,7 @@ function renderCompact(now) {
     resumeSmall = state.minimised;
     peek.reset('full');
     changeSize('full');
-  } else if (resumeSmall && state.minimised && !needsBar && canMinimise() && !changing) {
+  } else if (resumeSmall && state.minimised && !txResize && !needsBar && canMinimise() && !changing) {
     resumeSmall = false;
     peek.reset('small');
     changeSize('small');
@@ -235,7 +255,7 @@ function settle() {
     return;
   }
   const needsBar = holdsBar();
-  if (needsBar || !canMinimise()) {
+  if (txResize || needsBar || !canMinimise()) {
     resumeSmall = true;
     if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
     return;

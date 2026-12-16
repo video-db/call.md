@@ -4912,7 +4912,7 @@ class Recorder {
     const info = store.readJson(infoFile, null);
     if (!info || !videoId || !info.collection_id) return Promise.resolve(null);
     if (info.label && info.label.video_id === videoId) return Promise.resolve(info.label);
-    const name = videoName(info);
+    let name = videoName(info);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -4921,10 +4921,31 @@ class Recorder {
       vdb = await this.client();
       if (!vdb) return null;
       const guard = () => job.guard(vdb.apiKey);
-      guard();
-      const r = await vdb.labelVideo(info.collection_id, videoId, { name, index: true, languageCode: language && language !== 'auto' ? language : null, guard });
+      const desiredName = () => {
+        name = videoName(guard());
+        return name;
+      };
+      const r = await vdb.labelVideo(info.collection_id, videoId, {
+        name: desiredName(), desiredName, index: true, languageCode: language && language !== 'auto' ? language : null, guard,
+      });
       const now = guard();
-      store.writeJson(infoFile, { ...now, label: { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString(), ...(r.named ? { name, v: VIDEO_NAMES_V } : {}) } });
+      // Naming may have finished during the initial update or indexing.
+      // Save the index first so a later rename can never repeat it.
+      const changed = r.named && name !== videoName(now);
+      const label = { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString() };
+      if (r.named) label.name = name;
+      if (r.named && !changed) label.v = VIDEO_NAMES_V;
+      store.writeJson(infoFile, { ...now, label });
+      if (changed) {
+        const sameLabel = () => {
+          const fresh = guard();
+          if (fresh.label?.video_id !== videoId || fresh.label.at !== label.at || videoName(fresh) !== name) throw new MediaPaused();
+          return fresh;
+        };
+        const renamed = await vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), index: false, guard: sameLabel });
+        const later = sameLabel();
+        if (renamed.named) store.writeJson(infoFile, { ...later, label: { ...later.label, name, v: VIDEO_NAMES_V } });
+      }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: r.indexed });
       return r;
     };
@@ -6467,7 +6488,17 @@ class Recorder {
     if (re - rs < 1) return { ok: false, message: 'That moment is outside the recording.' };
     const keyFor = info => hash('sha256', JSON.stringify(['clip', id, mediaOwner(info), info.capture_session_id,
       info.started_at, info.collection_id, info.export.stream_url, info.export.tracks, s, e, rs, re]));
-    const key = keyFor(guard());
+    const info = guard();
+    const key = keyFor(info);
+    // A committed result is authoritative even if its receipt could
+    // not be removed. A different clip at the same time is unrelated.
+    const complete = Array.isArray(info.clips) && info.clips.find(c => c?.clip_key === key && !c.status);
+    if (complete) {
+      const { playerUrl, streamUrl } = playbackLinks({ playerUrl: complete.player_url, streamUrl: complete.stream_url });
+      if (!playerUrl) return clipUnavailable();
+      const { title, start, end, created_at } = complete;
+      return { ok: true, meeting_id: id, title, start, end, created_at, player_url: playerUrl, stream_url: streamUrl, access: 'Anyone with the link can play it.' };
+    }
     if (this.clipChecks.has(key)) {
       const result = await this.clipChecks.get(key);
       guard();
@@ -6538,19 +6569,21 @@ class Recorder {
         return false;
       }
     };
+    const rows = Array.isArray(info.clips) ? info.clips : [];
+    const matches = c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end;
+    const exact = rows.find(c => matches(c) && c.clip_key === key);
     let saved = info.clip_receipts?.[key];
     try {
       const primary = receipt.read();
       if (!saved || (primary && primary.status !== 'starting')) saved = primary;
     } catch (error) {
       if (!(error instanceof MediaPaused)) throw error;
-      if (!saved) return clipUnavailable(true);
+      if (!saved && !exact) return clipUnavailable(true);
     }
-    // A receipt owns both the reply and the job URL. Never join it to
-    // a separate pending clip just because the two time ranges match.
-    const rows = Array.isArray(info.clips) ? info.clips : [];
-    const matches = c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end;
-    const earlier = saved ? null : rows.find(c => matches(c) && c.clip_key === key) || rows.find(c => matches(c) && !c.clip_key);
+    // Only an exact accepted job supersedes an abandoned starting marker.
+    // Never pair the receipt with another job for the same time range.
+    if (exact && saved?.status === 'starting') saved = null;
+    const earlier = saved ? null : exact || rows.find(c => matches(c) && !c.clip_key);
     let jobUrl = saved ? saved.jobUrl : earlier?.job_url;
     let made = saved?.status === 'done' ? saved : null;
     if (saved && !jobUrl && !made) return clipUnavailable(true);
@@ -6588,7 +6621,7 @@ class Recorder {
     }
     const base = { title: clean(title, 120) || earlier?.title || null, ...when, created_at: new Date().toISOString() };
     if (!made) {
-      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', clip_key: key, job_url: jobUrl, player_url: null, stream_url: null });
+      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', job_url: jobUrl, player_url: null, stream_url: null });
       receipt.clear();
       return { ok: false, status: 'pending', meeting_id: id, message: 'The clip is still being made on VideoDB. Ask for the same clip again in a minute to get its link.' };
     }
@@ -6607,7 +6640,7 @@ class Recorder {
     const info = guard();
     const rest = (Array.isArray(info.clips) ? info.clips : []).filter(c =>
       !(jobUrl && c?.status === 'rendering' && c.start === when.start && c.end === when.end && c.job_url === jobUrl));
-    info.clips = clip ? [...rest, clip] : rest;
+    info.clips = clip ? [...rest, { ...clip, clip_key: key }] : rest;
     const fallback = info.clip_receipts?.[key];
     if (fallback && fallback.jobUrl === jobUrl) {
       delete info.clip_receipts[key];

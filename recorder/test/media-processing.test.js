@@ -1157,8 +1157,9 @@ for (const state of ['done', 'processing']) {
     const expected = [['render', 'a1']];
     if (state === 'processing') expected.push(['renderStatus', 'a2', pending('original').jobUrl]);
     assert.deepEqual(f.requests, expected);
-    assert.equal((await next.clip(clipRange)).title, other.title);
-    assert.deepEqual(f.requests, [...expected, ['renderStatus', 'a2', other.job_url]]);
+    assert.deepEqual(await next.clip(clipRange), result);
+    assert.deepEqual(f.read().clips[0], other);
+    assert.deepEqual(f.requests, expected);
   });
 }
 
@@ -1242,3 +1243,77 @@ test('a collection lookup cannot send the transcript after the naming deadline',
   assert.equal(calls, 0);
   assert.equal(f.read().title, 'Meeting');
 });
+
+for (const fault of ['read', 'remove pending', 'remove complete']) {
+  test('a stale starting receipt cannot hide an exact clip after a busy ' + fault, async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const write = store.writeJson;
+    let file, hits = 0;
+    const lock = t.mock.method(store, 'writeJson', (target, data, ...args) => {
+      if (data.next?.status === 'starting') file = target;
+      if (target === file && data.next?.jobUrl) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return write(target, data, ...args);
+    });
+    f.replies.render = pending('exact');
+    assert.equal((await f.run()).status, 'pending');
+    await f.rec.shutdown();
+    lock.mock.restore();
+    const read = store.readJson, remove = fs.rmSync;
+    t.mock.method(store, 'readJson', (target, ...args) => {
+      if (fault === 'read' && target === file && ++hits === 1) return null;
+      return read(target, ...args);
+    });
+    t.mock.method(fs, 'rmSync', (target, ...args) => {
+      if (fault !== 'read' && target === file && ++hits === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return remove(target, ...args);
+    });
+    const finish = fault === 'remove complete';
+    const second = f.make();
+    second.t.clipWaitMs = finish ? 100 : 0;
+    second.t.clipPollMs = 1;
+    f.replies.renderStatus = clipReady;
+    assert.equal((await second.clip(clipRange)).ok, finish);
+    assert.ok(hits);
+    await second.shutdown();
+    const third = f.make();
+    third.t.clipPollMs = 1;
+    assert.ok((await third.clip(clipRange)).ok);
+    assert.equal(f.read().clips.length, 1);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', pending('exact').jobUrl]]);
+  });
+}
+
+for (const phase of ['lookup', 'update']) {
+  test('automatic naming during video ' + phase + ' updates the name and indexes only once', async t => {
+    const f = actionFixture(t, 'title');
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const pause = () => { entered.resolve(); return release.promise; };
+    const names = [];
+    let indexed = 0;
+    const sdk = { connect: () => ({ getCollection: async () => {
+      if (phase === 'lookup') await pause();
+      return { getVideo: async () => ({
+        async update({ name }) {
+          names.push(name);
+          if (phase === 'update') await pause();
+        },
+        async indexSpokenWords() { indexed++; return { success: true }; },
+      }) };
+    } }) };
+    f.rec.newClient = apiKey => {
+      const client = new V.VideoDB({ apiKey, sdk });
+      client.generateText = async () => ({ title: 'Release planning' });
+      return client;
+    };
+    const initial = f.rec.labelVideo(id, video.videoId);
+    await entered.promise;
+    assert.equal(await f.run(), 'Release planning');
+    release.resolve();
+    await initial;
+    assert.equal(indexed, 1);
+    assert.equal(names.length, phase === 'lookup' ? 1 : 2);
+    assert.match(names.at(-1), /Release planning/);
+    assert.equal(f.read().label.name, names.at(-1));
+    assert.equal(f.read().label.indexed, true);
+  });
+}

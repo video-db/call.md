@@ -590,7 +590,7 @@ class VideoDB {
     return video && typeof video.name === 'string' ? video.name : null;
   }
 
-  async labelVideo(collectionId, videoId, { name = null, index = true, languageCode = null, guard = () => {} } = {}) {
+  async labelVideo(collectionId, videoId, { name = null, desiredName, index = true, languageCode = null, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
@@ -598,7 +598,7 @@ class VideoDB {
     let indexed = false;
     if (name && typeof video.update === 'function') {
       guard();
-      await video.update({ name: String(name).slice(0, 200) });
+      await video.update({ name: String(desiredName ? desiredName() : name).slice(0, 200) });
       named = true;
     }
     if (index && typeof video.indexSpokenWords === 'function') {

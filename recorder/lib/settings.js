@@ -148,7 +148,7 @@ const TRANSCRIPT_HEIGHT_PX = Object.freeze({ min: 40, max: 2400 });
 
 /**
  * The live transcript's settings, cleaned: { height } in whole px or null for the default, { popped } a switch,
- * { edge } 'left' or 'right'. Unknown fields go.
+ * { edge } initial side, { placements } fractional position and logical size by display. Unknown fields go.
  */
 function sanitizeTranscript(t) {
   const out = {};
@@ -157,6 +157,12 @@ function sanitizeTranscript(t) {
   else if (typeof t.height === 'number' && Number.isFinite(t.height)) out.height = Math.round(Math.min(Math.max(t.height, TRANSCRIPT_HEIGHT_PX.min), TRANSCRIPT_HEIGHT_PX.max));
   if (typeof t.popped === 'boolean') out.popped = t.popped;
   if (t.edge === 'left' || t.edge === 'right') out.edge = t.edge;
+  if (Array.isArray(t.placements)) {
+    out.placements = t.placements.filter(p => Number.isSafeInteger(p?.id)
+      && [p.x, p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
+      && [p.width, p.height].every(n => Number.isSafeInteger(n) && n > 0))
+      .slice(0, 16).map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
+  }
   return out;
 }
 

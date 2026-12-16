@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const L = require('../ui/layout');
 
-function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
+function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, ...callbacks }) {
   const platformOf = () => callbacks.platform || 'darwin';
   const listeners = new Map();
   const created = [];
@@ -18,6 +18,7 @@ function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
   const gap = (b, d) => Math.hypot(Math.max(0, d.bounds.x - (b.x + b.width / 2), b.x + b.width / 2 - (d.bounds.x + d.bounds.width)), Math.max(0, d.bounds.y - (b.y + b.height / 2), b.y + b.height / 2 - (d.bounds.y + d.bounds.height)));
   const screen = {
     getAllDisplays: () => displays,
+    getDisplayNearestPoint: p => screen.getDisplayMatching({ ...p, width: 0, height: 0 }),
     getPrimaryDisplay: () => displays[0],
     getDisplayMatching: (b) => [...displays].sort((p, q) => gap(b, p) - gap(b, q))[0],
   };
@@ -38,7 +39,7 @@ function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
     }
     setBounds(b) { this.bounds = { ...b }; }
     getBounds() { return { ...this.bounds }; }
-    setPosition(x, y) { this.bounds = { ...this.bounds, x, y }; }
+    setPosition() { assert.fail('reading rounded size back during drag'); }
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
     showInactive() { this.visible = true; }
@@ -57,18 +58,22 @@ function harness({ displays, area, avoid = () => ({}), ...callbacks }) {
     blur() { this.focused = false; }
     isFocused() { return this.focused; }
   }
-  const electron = { BrowserWindow: Window, screen, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
+  const electron = { BrowserWindow: Window, screen, systemPreferences: { getAnimationSettings: () => ({ prefersReducedMotion: !clock }) }, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
   const context = {
     module: { exports: {} },
     __dirname: path.join(__dirname, '..'),
     process,
     require(id) {
       if (id === 'electron') return electron;
-      if (id === './windows') return require('../windows');
+      if (id === './windows') {
+        const windows = require('../windows');
+        return { ...windows, placedByCompositor: platform => windows.placedByCompositor(platform, { XDG_SESSION_TYPE: session }) };
+      }
       if (id === './ui/layout') return L;
       return require(id);
     },
     setTimeout,
+    ...clock,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'sidepanel.js'), 'utf8'), context);
   const panel = context.module.exports.createSidePanel({ area, avoid, platform: 'darwin', ...callbacks });
@@ -91,12 +96,12 @@ test('the side panel keeps clear of the controls, and is put again when the bar 
   assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }), 'the bar is bottom right: the left edge');
   controls = controlsAt({ h: 'center', v: 'bottom' });
   h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'right' }), 'the bar moved to the centre: back on its own edge');
+  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }), 'moving the bar away does not move the panel');
   // Hidden, it is left alone; shown again, it is put where the bar allows.
   h.panel.hide();
   controls = controlsAt({ h: 'right', v: 'top' });
   h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'right' }));
+  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }));
   h.panel.show();
   assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }));
 });
@@ -114,19 +119,144 @@ test('displays change: the side panel is put again on its display as it is now, 
   h.send({ type: 'drag', phase: 'start', offsetX: 40, offsetY: 10 });
   h.send({ type: 'drag', phase: 'move', screenX: 3560, screenY: 300 });
   h.send({ type: 'drag', phase: 'end' });
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: big.workArea, edge: 'left' }));
+  assert.deepEqual(h.win().getBounds(), { x: 3520, y: 290, width: 420, height: 778 });
   // That display's work area changes (its Dock or taskbar moved): the panel follows it, on that display.
   big.workArea = { x: 3360, y: 0, width: 1920, height: 1000 };
   h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: big.workArea, edge: 'left' }));
+  assert.deepEqual(h.win().getBounds(), { x: 3520, y: 220, width: 420, height: 778 });
   // That display is unplugged: beside the controls again, on their display (not the one nearest), at its edge.
   displays.splice(2, 1);
   h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'left' }));
+  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'right' }));
   // The laptop's own work area changes: it follows.
   lap.workArea = { x: 0, y: 25, width: 1440, height: 800 };
   h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'left' }));
+  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'right' }));
+});
+
+for (const platform of ['win32', 'darwin', 'linux']) {
+  test(`dragging on ${platform} keeps the original logical size and remembers a free drop`, () => {
+    let saved;
+    let controls = {};
+    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea, avoid: () => controls, onPlace: p => { saved = p; } });
+    h.panel.show('right');
+    const win = h.win();
+    const start = win.getBounds();
+    h.send({ type: 'drag', phase: 'start', offsetX: 180, offsetY: 30 });
+    for (let i = 0; i < 80; i++) {
+      // At fractional DPI native bounds can read a pixel larger than the last request.
+      win.bounds.width++;
+      win.bounds.height++;
+      h.send({ type: 'drag', phase: 'move', screenX: 640 + i, screenY: 90 });
+      assert.deepEqual(win.getBounds(), { ...start, x: 460 + i, y: 60 });
+    }
+    h.send({ type: 'drag', phase: 'end', screenX: 720, screenY: 90 });
+    const dropped = { ...start, x: 540, y: 60 };
+    assert.deepEqual(win.getBounds(), dropped);
+    assert.deepEqual(saved[0], L.panelPlacement(laptop, dropped));
+    h.panel.destroy();
+    h.panel.show();
+    assert.deepEqual(h.win().getBounds(), dropped);
+    controls = { bar: { x: 840, y: 400, width: 238, height: 46 } };
+    h.panel.replace();
+    const nudged = h.win().getBounds();
+    assert.equal(nudged.x + nudged.width + 8, controls.bar.x);
+    controls = {};
+    h.panel.replace();
+    assert.deepEqual(h.win().getBounds(), nudged);
+  });
+}
+
+for (const [width, height, short] of [[911, 464, 197], [853, 632, 281]]) {
+  test(`a bar crossing ${width}×${height} only shortens the panel temporarily, including across a drop and Dock`, () => {
+    const workArea = { x: 0, y: 0, width, height };
+    const display = { id: 1, bounds: workArea, workArea };
+    const centre = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
+    const corner = { ...centre, x: 12, y: height - 62 };
+    let bar = corner;
+    let saved;
+    const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), onPlace: p => { saved = p; } });
+    const full = L.sidePanel({ area: workArea, edge: 'right' }).height;
+    const size = () => h.win().getBounds().height;
+    h.panel.show('right');
+    assert.equal(size(), full);
+    bar = centre;
+    h.panel.replace();
+    assert.equal(size(), short);
+    bar = corner;
+    h.panel.replace();
+    assert.equal(size(), full, 'the original height returns as soon as there is space');
+    bar = centre;
+    h.panel.replace();
+    h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 22 });
+    h.send({ type: 'drag', phase: 'move', screenX: 410, screenY: 33 });
+    h.send({ type: 'drag', phase: 'end' });
+    assert.equal(size(), short);
+    assert.equal(saved[0].height, full);
+    h.panel.destroy();
+    bar = corner;
+    h.panel.show();
+    assert.equal(size(), full, 'Dock and reopen use the preferred size');
+    const b = h.win().getBounds();
+    assert.ok(b.x >= corner.x + corner.width + L.SIDE.clear || b.y + b.height <= corner.y - L.SIDE.clear);
+  });
+}
+
+test('when even the floor cannot clear the bar, keep the controls above it and ease back when clear', () => {
+  const workArea = { x: 0, y: 0, width: 800, height: 420 };
+  const display = { id: 1, bounds: workArea, workArea };
+  const middle = { x: 206, y: 185, width: 389, height: 50 };
+  let bar = middle;
+  let raised = 0;
+  let now = 0;
+  let tick = null;
+  const clock = {
+    Date: { now: () => now },
+    setInterval(fn) { tick = fn; return 1; },
+    clearInterval() { tick = null; },
+  };
+  const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), clock, raiseBar: () => raised++ });
+  h.panel.show();
+  const size = () => h.win().getBounds().height;
+  assert.equal(size(), 196);
+  assert.equal(raised, 1);
+  bar = null;
+  h.panel.replace();
+  assert.equal(size(), 196);
+  now = 80;
+  tick();
+  assert.ok(size() > 196 && size() < 400);
+  now = 160;
+  tick();
+  assert.equal(size(), 400);
+  assert.equal(tick, null);
+  bar = middle;
+  h.panel.replace();
+  assert.equal(size(), 196);
+  bar = null;
+  h.panel.replace();
+  assert.ok(tick);
+  h.panel.hide();
+  assert.equal(tick, null);
+  h.panel.show();
+  assert.equal(size(), 400);
+});
+
+test('Wayland delegates placement to the compositor without reading or saving a position', () => {
+  const h = harness({
+    displays: [laptop], area: () => laptop.workArea, platform: 'linux', session: 'wayland',
+    placements: [{ id: 1, x: 0.3, y: 0.2, width: 420, height: 450 }],
+    onPlace: () => assert.fail('saved a compositor position'),
+  });
+  h.panel.show();
+  const original = h.win().getBounds();
+  assert.equal(original.x, undefined);
+  assert.equal(original.y, undefined);
+  h.send({ type: 'ready' });
+  assert.equal(h.win().sent[0].compositor, true);
+  for (const phase of ['start', 'move', 'end']) h.send({ type: 'drag', phase, screenX: 200, screenY: 150 });
+  h.panel.replace();
+  assert.deepEqual(h.win().getBounds(), original);
 });
 
 test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length; its fields take the keyboard only while used', () => {

@@ -19,6 +19,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **The stop countdown ticks.** When the bar says a recording stops in a set time, that time now counts down every second instead of standing still, and holds while you pause.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when. Reminder cards receive no invitee names.
 - **Summaries name the meeting.** For a call recorded from a calendar meeting, the summary gets the meeting's title, never who was invited.
+- **The pop-out transcript stays where you put it.** Drag it by its header anywhere on the screen. It keeps its size while you move it and stays clear of the floating controls where space allows.
 - **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.
 - **Silence no longer stops a recording by default.** By default, five quiet minutes prompt “Meeting over?” An optional timer in Settings › Recording starts only after Call.md also detects the end of a recognized call, and sound returning cancels it. If you used the old 2-minute timer, select it again; other timer choices stay as they were.
 - **Recording ends are based on audio, not the transcript.** Call.md decides a meeting may be over from the audio it records and the call app's microphone use, never from the transcript.

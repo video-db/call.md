@@ -54,7 +54,7 @@ const SKIPPED_NAMES = new Set(['test', 'node_modules', '.dev-data', '.git', '.DS
 /** Release tools, used on the Mac that builds a release and never by the app: left out of it. */
 export const RELEASE_ONLY = new Set([
   'scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs',
-  'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/release-cleanup.mjs',
+  'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/check-ui-states.mjs', 'scripts/release-cleanup.mjs',
   'scripts/lib/signing.mjs', 'scripts/lib/publish-target.mjs',
   'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/lib/release-version.mjs',
 ]);

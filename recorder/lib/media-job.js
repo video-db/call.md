@@ -160,9 +160,19 @@ class MediaJob {
   }
 
   async recover() {
-    if (!Object.hasOwn(this.info, 'media_pending')) return;
-    const answer = this.rec.mediaAnswers.get(this.expected) || store.readJson(this.receipt);
+    // The revision covers the owner and the exact job URLs. Status reads
+    // have no write intent, but can leave a receipt with a refusal deadline.
+    let answer = this.rec.mediaAnswers.get(this.expected);
+    if (!answer) {
+      try {
+        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(this.receipt, { throwIfNoEntry: false })) return;
+      } catch {
+        throw new MediaPaused();
+      }
+      answer = store.readJson(this.receipt);
+    }
     if (answer?.revision !== this.expected || !answer.next?.status) throw new MediaPaused();
+    this.rec.mediaAnswers.set(this.expected, answer);
     await this.commit(answer.next);
   }
 
@@ -171,7 +181,6 @@ class MediaJob {
   async commit(next) {
     this.rec.mediaWrites.add(this);
     const answer = { revision: this.expected, next };
-    const pending = Object.hasOwn(this.info, 'media_pending');
     const receipt = this.receipt;
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
@@ -191,8 +200,7 @@ class MediaJob {
           // A local fault does not count against the service's attempt limit.
         }
         if (saved) {
-          this.rec.mediaAnswers.delete(this.expected);
-          if (pending) {
+          if (this.rec.mediaAnswers.delete(this.expected)) {
             try { fs.rmSync(receipt, { force: true }); } catch { /* the id is no longer referenced */ }
           }
           this.info = info;
@@ -201,7 +209,7 @@ class MediaJob {
           return;
         }
       }
-      if (pending && !backedUp) {
+      if (!backedUp) {
         this.rec.mediaAnswers.set(this.expected, answer);
         try {
           store.writeJson(receipt, answer);

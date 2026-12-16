@@ -4072,7 +4072,7 @@ class Recorder {
     return this.newClient(key);
   }
 
-  async processingRequest(job, operation, { read = false } = {}) {
+  async processingRequest(job, operation, { statusRead = false, read = statusRead } = {}) {
     const client = await this.processingClient(job);
     let used = client;
     const request = (vdb) => {
@@ -4093,7 +4093,15 @@ class Recorder {
         if (!refusedMediaWrite(error)) throw new MediaPaused();
         await job.commit(job.info.export);
       }
-      job.guard();
+      // A status refusal still needs its local checkpoint when the
+      // meeting is unreadable. commit validates the revision on each try.
+      try {
+        job.guard();
+      } catch (paused) {
+        const status = Number(error.response?.status || error.status);
+        if (statusRead && status >= 400 && status < 500 && !error.terminalJob) throw error;
+        throw paused;
+      }
       if (isAuthError(error)) {
         this.processingAuth.set(job.id, hash('sha256', used.apiKey));
         if (!read) this.d.auth.credential({ refresh: true, used: used.apiKey }).catch(() => {});
@@ -4109,7 +4117,7 @@ class Recorder {
     const previous = exp.status_check?.url === url ? exp.status_check : null;
     let result;
     try {
-      result = await this.processingRequest(job, request, { read: true });
+      result = await this.processingRequest(job, request, { statusRead: true });
     } catch (error) {
       // The caller checkpoints the terminal transition. Remove its wait
       // in that same write, before a replacement can inherit the budget.
@@ -4119,7 +4127,6 @@ class Recorder {
       }
       const status = Number(error.response?.status || error.status);
       if (error instanceof MediaPaused || error.unknownOutcome || !(status >= 400 && status < 500)) throw error;
-      job.guard();
       // A new sign-in may resume a 401 sooner. The refused credential
       // remains blocked by processingClient, even while the timer runs.
       const attempt = previous?.attempt || 0;

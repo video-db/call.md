@@ -773,3 +773,62 @@ test('the sender rechecks the waiting file after pausing call detection and befo
   assert.equal(credential.mock.callCount(), 0);
   assert.deepEqual(f.requests, []);
 });
+
+for (const [op, lockedAt] of [['export', 4], ['upload', 4], ['export', 1], ['upload', 2], ['render', 3]]) {
+  test(op + ' refusal ' + lockedAt + ' survives a locked meeting through exit', async t => {
+    const saving = op === 'upload';
+    const f = fixture(t, saving);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    f.replies[op] = op === 'export' ? { state: 'processing', jobUrl: pending(op).jobUrl } : pending(op);
+    const status = op + 'Status';
+    f.replies[status] = () => { throw Object.assign(new Error('busy'), { response: { status: 429 } }); };
+    await f.step(f.rec);
+    const writes = f.writes();
+    const delays = [30000, 120000, 600000, null];
+    for (let i = 1; i < lockedAt; i++) {
+      await f.step(f.rec);
+      now += delays[i - 1];
+    }
+    const write = store.writeJson;
+    let locked = true, faults = 0;
+    t.mock.method(store, 'writeJson', (target, value, ...args) => {
+      if (locked && target === f.info && value.export?.status_check?.attempt === lockedAt) {
+        throw Object.assign(new Error('busy'), { code: ++faults % 2 ? 'EBUSY' : 'EAGAIN' });
+      }
+      return write(target, value, ...args);
+    });
+    await f.step(f.rec);
+    await f.rec.shutdown();
+    assert.equal(faults, 4);
+    locked = false;
+    const deadline = lockedAt === 4 ? null : now + delays[lockedAt - 1];
+    now += 1000;
+    const next = f.make();
+    await f.step(next);
+    assert.deepEqual(f.requests.filter(([name]) => name === status), Array(lockedAt).fill([status, 'a1', pending(op).jobUrl]));
+    assert.deepEqual(f.writes(), writes);
+    assert.equal(f.read().export.status_check.next_at, deadline);
+    assert.deepEqual(next.notReady({ forQuit: true }), []);
+  });
+}
+
+test('an unreadable meeting after a status refusal keeps the first deadline in memory', async t => {
+  const f = fixture(t);
+  let now = Date.now(), busy = false;
+  t.mock.method(Date, 'now', () => now);
+  f.replies.export = { state: 'processing', jobUrl: pending('export').jobUrl };
+  await f.step(f.rec);
+  const read = store.readJson;
+  t.mock.method(store, 'readJson', (target, ...args) => busy && target === f.info ? null : read(target, ...args));
+  f.replies.exportStatus = () => {
+    busy = true;
+    throw Object.assign(new Error('busy'), { response: { status: 429 } });
+  };
+  await f.step(f.rec);
+  busy = false;
+  now += 1000;
+  await f.step(f.rec);
+  assert.deepEqual(f.requests.filter(([name]) => name === 'exportStatus'), [['exportStatus', 'a1', pending('export').jobUrl]]);
+  assert.equal(f.read().export.status_check.next_at, now + 29000);
+});

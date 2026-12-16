@@ -1382,10 +1382,10 @@ test('a legacy ready step without a stream needs a confirmed playback link once'
   delete legacy.page_playback_version;
   store.writeJson(path.join(m.dir, 'info.json'), legacy);
   const write = store.writeJson;
-  let locked = true;
+  let faults = 0;
   t.mock.method(store, 'writeJson', (file, info, ...args) => {
-    if (locked && file === path.join(m.dir, 'info.json') && info.page_playback_version === 0) {
-      locked = false;
+    if (faults < 2 && file === path.join(m.dir, 'info.json') && info.page_playback_version === 0) {
+      faults++;
       throw Object.assign(new Error('busy'), { code: 'EBUSY' });
     }
     return write(file, info, ...args);
@@ -1399,7 +1399,7 @@ test('a legacy ready step without a stream needs a confirmed playback link once'
     try {
       assert.deepEqual(rec.notReady({ forQuit: true }), launch ? [] : [m.id]);
       await until(() => !rec.notReady({ forQuit: true }).length);
-      assert.equal(locked, false);
+      assert.equal(faults, 2);
       assert.ok(infoOf(m.dir).page_playback_version);
       await rec.pages.update(m.id, { immediate: true });
       assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
@@ -1408,6 +1408,68 @@ test('a legacy ready step without a stream needs a confirmed playback link once'
     }
   }
 });
+
+for (const repair of [true, false]) {
+  test(`Quit requires one confirmed page update for legacy playback (${repair ? 'settings link repaired' : 'stream already present'})`, async t => {
+    const patch = Promise.withResolvers();
+    t.after(() => patch.resolve(Response.json({})));
+    const ctx = pageCall(t, n => n === 2 ? patch.promise : Response.json({ id: 'one' }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered({ streamUrl: repair ? null : validStream, playerUrl: supportedPlayer });
+    await ctx.rec.shutdown();
+    const legacy = infoOf(m.dir);
+    assert.ok(legacy.export.video_id);
+    legacy.page_step = 'ready:none:none';
+    if (repair) legacy.export.player_url = 'https://console.videodb.io/settings';
+    delete legacy.page_pending;
+    delete legacy.page_playback_version;
+    const file = path.join(m.dir, 'info.json');
+    store.writeJson(file, legacy);
+    const write = store.writeJson;
+    let faults = 0;
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (dest === file && info.page_playback_version === 0 && faults < 2) {
+        throw Object.assign(new Error('busy'), { code: ++faults === 1 ? 'EAGAIN' : 'EBUSY' });
+      }
+      return write(dest, info, ...args);
+    });
+    for (let launch = 0; launch < 2; launch++) {
+      const { rec, state } = setup({ dataDir: ctx.dataDir });
+      t.after(() => rec.shutdown());
+      rec.d.auth.pageOwner = () => 'A';
+      rec.pages.fetch = ctx.rec.pages.fetch;
+      state.video.playerUrl = supportedPlayer;
+      state.video.streamUrl = validStream;
+      rec.resumeExportPolls();
+      const menu = quitMenu(rec);
+      await menu.quit();
+      if (!launch) {
+        if (repair) assert.equal(infoOf(m.dir).export.player_url, legacy.export.player_url);
+        await until(() => ctx.requests.length === 2 || menu.exits.length);
+        menu.advance();
+        assert.deepEqual(menu.exits, []);
+        assert.equal(faults, 2);
+        assert.equal(infoOf(m.dir).page_playback_version, 0);
+        assertPlayable(m.dir, supportedPlayer);
+        assert.match(ctx.requests[1].html, /<video/);
+        assert.match(ctx.requests[1].url, /\/one$/);
+        patch.resolve(Response.json({}));
+        await until(() => menu.exits.length);
+      } else {
+        assert.deepEqual(menu.events, ['quit']);
+        await rec.pages.update(m.id, { immediate: true });
+      }
+      assert.deepEqual(menu.exits, ['quit']);
+      assert.equal(infoOf(m.dir).page_playback_version, 1);
+      assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+      await rec.shutdown();
+    }
+  });
+}
 
 test('console settings cannot finish a recording or become its page playback link', async t => {
   const ctx = pageCall(t);
@@ -1507,6 +1569,26 @@ test('a page acknowledgement cannot extend the remaining teardown budget', async
   assert.ok(performance.now() < deadline + 350, 'no fresh second beyond the teardown deadline');
   assert.equal(eventsIn(m.dir).find(e => e.t === 'page_created')?.page_id, 'accepted');
   assert.equal(ctx.requests.length, 1);
+});
+
+test('a stream on disk cannot acknowledge a page with no rendered playback', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  const render = t.mock.method(R, 'renderSharedHtml', () => '<div></div>');
+  ctx.rec.pages.retry = 100;
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered({ streamUrl: validStream, playerUrl: supportedPlayer });
+  await until(() => ctx.rec.pages.jobs.get(m.id)?.retryAt || menu.exits.length);
+  assert.deepEqual(menu.exits, []);
+  assert.equal(ctx.requests.length, 1);
+  render.mock.restore();
+  await until(() => menu.exits.length);
+  assert.equal(infoOf(m.dir).page_playback_version, 1);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
 });
 
 test('a player-only page holds Quit until the shared renderer provides playback', async t => {
@@ -2046,6 +2128,31 @@ for (const phase of ['initial', 'before request', 'after response']) {
   });
 }
 
+test('shutdown finishes a received page removal through local write contention', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+  let faults = 0;
+  const write = store.writeJson;
+  t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+    if (dest === ctx.rec.pages.file(m.id) && info.page_removed && faults < 3) {
+      faults++;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return write(dest, info, ...args);
+  });
+  const removing = ctx.rec.unsharePage({ meeting: m.id });
+  await until(() => faults);
+  await ctx.rec.shutdown();
+  assert.ok(infoOf(m.dir).page_removed);
+  assert.equal((await removing).ok, true);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+});
+
 test('Quit keeps waiting after a transient page read error during backoff', async t => {
   const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
   ctx.rec.pages.rateLimit = 200;
@@ -2149,6 +2256,46 @@ test('real shutdown protects the pending creation reply and saves its page ID', 
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
 });
 
+test('a late optional PATCH preserves its 429 while another page keeps shutdown open', async t => {
+  const patch = Promise.withResolvers(), create = Promise.withResolvers();
+  const ctx = pageCall(t, n => n === 3 ? patch.promise : n === 4 ? create.promise : Response.json({ id: 'one' }));
+  t.after(() => create.resolve(Response.json({ id: 'second' })));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => infoOf(m.dir).page_step === 'ready:none:none');
+  ctx.rec.pages.rateLimit = 5000;
+  fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nFinal notes.');
+  ctx.rec.rerenderReview(m.id);
+  await until(() => ctx.requests.length === 3);
+  const optional = ctx.rec.pages.jobs.get(m.id).running;
+  const second = '2026-12-16-1001-another-call';
+  const other = { ...infoOf(m.dir), meeting_id: second, page_pending: {} };
+  delete other.shared_page;
+  delete other.page_step;
+  delete other.page_playback_version;
+  store.writeJson(ctx.rec.pages.file(second), other);
+  ctx.rec.pages.update(second, { immediate: true });
+  await until(() => ctx.requests.length === 4);
+  const closing = ctx.rec.shutdown();
+  await until(() => ctx.rec.pages.closed);
+  const earliest = Date.now() + 5000;
+  patch.resolve(new Response(null, { status: 429 }));
+  await optional;
+  create.resolve(Response.json({ id: 'second' }));
+  await closing;
+  const { rec } = setup({ dataDir: ctx.dataDir });
+  t.after(() => rec.shutdown());
+  rec.d.auth.pageOwner = () => 'A';
+  rec.pages.fetch = ctx.rec.pages.fetch;
+  await rec.pages.update(m.id, { immediate: true });
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH', 'POST']);
+  assert.ok(infoOf(m.dir).page_pending.retryAt >= earliest);
+  assert.equal(infoOf(m.dir).page_pending.retryAt, store.readJson(rec.pages.acknowledgementFile(m.id)).retryAt);
+});
+
 test('real shutdown skips a held post-ready summary PATCH and preserves pending work', async t => {
   const patch = Promise.withResolvers();
   const ctx = pageCall(t, n => n === 3 ? patch.promise : Response.json({ id: 'one' }));
@@ -2167,12 +2314,14 @@ test('real shutdown skips a held post-ready summary PATCH and preserves pending 
   try {
     const shutdown = ctx.rec.shutdown().then(() => true);
     assert.equal(await Promise.race([shutdown, tick(500).then(() => false)]), true);
+    assert.equal(infoOf(m.dir).page_step, 'ready:none:none');
+    assert.ok(infoOf(m.dir).page_pending);
   } finally {
     patch.resolve(Response.json({}));
     await running;
   }
-  assert.equal(infoOf(m.dir).page_step, 'ready:none:none');
-  assert.ok(infoOf(m.dir).page_pending);
+  assert.equal(infoOf(m.dir).page_step, 'ready:ready:none');
+  assert.ok(!infoOf(m.dir).page_pending);
 });
 
 test('Quit waits for the ready update after a delayed initial page creation', async t => {

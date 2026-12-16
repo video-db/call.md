@@ -4754,6 +4754,7 @@ class Recorder {
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.
   repairPlayer(id, info) {
+    this.pages.markLegacyPlayback(id, info);
     const { playerUrl } = playbackLinks({ streamUrl: info.export.stream_url });
     if (playerUrl) {
       info.export.player_url = playerUrl;

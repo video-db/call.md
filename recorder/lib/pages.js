@@ -99,21 +99,16 @@ async function unpublishPage({ id, ...client }) {
   return res.ok;
 }
 
-function hasStream(stream) {
-  return Boolean(safeUrl(stream) && validStream(stream));
-}
-
-// The first ready step is enough. Later summary and coach updates are optional.
+// Only the acknowledged page can say it has playback. The recording's
+// current links may have arrived long after that page was published.
 function recordingOnPage(info) {
-  if (!/^ready(?:$|:)/.test(info?.page_step)) return false;
-  // Older versions could publish a ready page with no playback control.
-  return info.page_playback_version === PLAYBACK_VERSION || (info.page_playback_version == null && hasStream(info.export?.stream_url));
+  return /^ready(?:$|:)/.test(info?.page_step) && info.page_playback_version === PLAYBACK_VERSION;
 }
 
-// A player URL that works in Calls is not by itself a control on the
-// shared page. Require its rendered link when there is no in-page stream.
+// Verify the control in the actual document we are about to send.
 function sharedPlayback(html, model, stream) {
-  if (hasStream(stream)) return true;
+  if (safeUrl(stream) && validStream(stream) && (html.match(/<video\b[^>]*>/g) || [])
+    .some(tag => tag.includes(` data-src="${R.esc(stream)}"`))) return true;
   const player = playerLink(model.recording.playerUrl, model.servers);
   return Boolean(player && (html.match(/<a\b[^>]*\bdata-player="(?:watch|listen)"[^>]*>/g) || [])
     .some(tag => tag.includes(` href="${R.esc(player)}"`)));
@@ -183,6 +178,7 @@ class PageQueue {
     this.jobs = new Map();
     this.reads = new Map();
     this.copies = new Map();
+    this.commits = new Set();
     this.delay = timing.pageDebounceMs ?? 500;
     this.resumeGap = timing.pageResumeGapMs ?? 2000;
     this.nextResume = 0;
@@ -303,6 +299,15 @@ class PageQueue {
     else delete info.page_playback_version;
   }
 
+  // Classify a legacy page before repairing its player or scheduling a
+  // refresh. Do not change the caller's snapshot until the marker is durable.
+  markLegacyPlayback(id, info) {
+    if (!info.page_owner || info.page_removed || !info.shared_page?.id || info.page_playback_version != null ||
+        !/^ready(:|$)/.test(info.page_step) || uncertainPage(info)) return;
+    store.writeJson(this.file(id), { ...info, page_playback_version: 0 });
+    info.page_playback_version = 0;
+  }
+
   // Claim an explicit copy before its first potentially delayed read. Background
   // updates can still mark the job dirty, but cannot inherit that permission.
   copy(id, retryUncertain) {
@@ -325,18 +330,24 @@ class PageQueue {
 
   update(id, options = {}) {
     const read = Symbol();
+    this.reads.set(id, read);
+    const release = () => {
+      if (this.reads.get(id) === read) this.reads.delete(id);
+    };
     return store.withInfo(this.file(id), info => {
-      this.reads.delete(id);
       try {
-        return this.queue(id, info, options);
+        const result = this.queue(id, info, options);
+        if (result !== store.READ_BUSY) release();
+        return result;
       } catch (error) {
-        // A legacy page may need its first pending marker during startup.
+        // Keep ownership through every local retry, including consecutive
+        // failures writing the first marker. A newer update supersedes it.
         if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+        release();
         throw error;
       }
     }, {
       read: () => this.readForResume(id),
-      waiting: () => this.reads.set(id, read),
       cancelled: () => this.closed || this.reads.get(id) !== read,
     });
   }
@@ -359,19 +370,16 @@ class PageQueue {
     let job = this.jobs.get(id);
     if (job?.removing && immediate) return pending();
     if (immediate && job?.running) return job.running;
+    this.markLegacyPlayback(id, info);
+    if (!info.page_pending) {
+      delete info.page_removed;
+      info.page_pending = {};
+      store.writeJson(file, info);
+    }
     if (!job) {
-      const { status, retryAt } = info.page_pending || {};
+      const { status, retryAt } = info.page_pending;
       job = { status, retryAt, attempts: 0, resumed };
       this.jobs.set(id, job);
-    }
-    // Remember that this legacy page lacked playback even if a stream
-    // arrives before the corrective PATCH is dispatched.
-    const repair = info.shared_page?.id && /^ready(:|$)/.test(info.page_step) && info.page_playback_version == null && !hasStream(info.export?.stream_url);
-    if (repair) info.page_playback_version = 0;
-    if (!info.page_pending || repair) {
-      delete info.page_removed;
-      info.page_pending ||= {};
-      store.writeJson(file, info);
     }
     job.recordingPending = needsRecordingUpdate(info);
     if (job.recordingPending && this.owns(info)) this.resuming(id, info);
@@ -548,13 +556,9 @@ class PageQueue {
     job.attempt = job.pageId = null;
     job.optionalPatch = Boolean(!recovery && info?.shared_page?.id && recordingOnPage(info));
     job.running = this.send(id, { job, recovery, current }).then(result => {
-      if (!current() || !result || (this.closed && job.optionalPatch)) return pending();
+      if (!current() || !result) return pending();
       if (result.superseded) return result.superseded;
-      // Once the server has asked us to wait, persist that deadline even for
-      // a later summary update. Local contention must not extend it.
-      if (result.status === 'rate_limited') job.optionalPatch = false;
       const receivedAt = Date.now();
-      const replyAt = performance.now();
       const ack = this.acknowledgement(job, recovery, result, receivedAt);
       let saved = false, logged = false;
       const persist = () => {
@@ -577,18 +581,13 @@ class PageQueue {
           // Try again at the next local commit.
         }
       };
-      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
+      const commit = this.saveResponse(file, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
         read: () => {
           persist();
           return store.readInfo(file);
         },
         waiting: interruptedCreate,
-        cancelled: () => !current() || (this.closed && job.optionalPatch),
-        // Network time cannot consume the local save window. Each reply
-        // gets its own grace without moving the overall teardown deadline.
-        deadline: () => this.closed
-          ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
-          : Infinity,
+        cancelled: () => !current(),
       });
       return Promise.resolve(commit).then(outcome => {
         if (current()) {
@@ -605,6 +604,21 @@ class PageQueue {
       else if (!job.removing) this.jobs.delete(id);
     });
     return job.running;
+  }
+
+  // Keep received replies separate from outstanding network work. A late
+  // optional update or removal still gets its bounded local commit.
+  saveResponse(file, consume, options) {
+    const replyAt = performance.now();
+    const result = store.withInfo(file, consume, {
+      ...options,
+      deadline: () => this.closed
+        ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
+        : Infinity,
+    });
+    if (!result?.then) return result;
+    this.commits.add(result);
+    return result.finally(() => this.commits.delete(result));
   }
 
   acknowledgement(job, recovery, result, ts) {
@@ -708,7 +722,7 @@ class PageQueue {
         if (!this.owns(current)) return this.unavailable();
         const result = await this.send(id, { remove: current });
         if (!result?.ok) return result || pending();
-        return store.withInfo(this.file(id), info => {
+        return this.saveResponse(this.file(id), info => {
           // A late DELETE acknowledges only the ID it targeted.
           const newer = uncertainPage(info);
           if (newer) {
@@ -721,11 +735,16 @@ class PageQueue {
           delete info.page_playback_version;
           delete info.page_pending;
           info.page_removed = true;
-          store.writeJson(this.file(id), info);
+          try {
+            store.writeJson(this.file(id), info);
+          } catch (error) {
+            if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+            throw error;
+          }
           job.dirty = false;
-          this.changed(id, pending('removed'), info);
+          if (!this.closed) this.changed(id, pending('removed'), info);
           return { ok: true, meeting_id: id, title: info.title, message: 'Page taken down' };
-        }, { cancelled: () => this.closed });
+        });
       }, { cancelled: () => this.closed });
     } finally {
       job.removing = false;
@@ -738,9 +757,12 @@ class PageQueue {
     this.closedAt ??= performance.now();
     this.teardownDeadline = Math.min(this.teardownDeadline ?? Infinity, deadline);
     this.closed = true;
+    this.reads.clear();
     for (const job of this.jobs.values()) clearTimeout(job.timer);
-    // Let an accepted POST save its id before exit. Queued changes resume at launch.
+    // Skip optional requests still on the network. Replies arriving while
+    // another request holds shutdown open can add local commits below.
     await Promise.allSettled([...this.jobs.values()].filter(job => !job.optionalPatch).map(job => job.running));
+    while (this.commits.size) await Promise.allSettled([...this.commits]);
   }
 }
 

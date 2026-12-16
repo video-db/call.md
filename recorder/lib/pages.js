@@ -9,6 +9,7 @@
  * A missing page never triggers an automatic replacement.
  */
 
+const fs = require('fs');
 const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
@@ -19,6 +20,54 @@ const { SERVERS } = require('./release');
 const MAX_TITLE = 200;
 const CLOSE_GRACE_MS = 1000;
 const PLAYBACK_VERSION = 1;
+const SUPERSEDED = Symbol('page request superseded');
+
+function receiptVersion(receipt) {
+  return receipt && createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
+}
+
+// A rename alone cannot stop two processes from replacing the same version.
+// Release the lock between attempts, including while waiting for disk access.
+function withReceiptLock(dir, action) {
+  const lock = path.join(dir, '.page-ack.lock');
+  const holder = path.join(lock, `${process.pid}-${randomUUID()}`);
+  try {
+    fs.mkdirSync(lock, { mode: store.DIR_MODE });
+    fs.mkdirSync(holder, { mode: store.DIR_MODE });
+  } catch (error) {
+    if (error.code === 'ENOENT' && !fs.existsSync(dir)) return SUPERSEDED;
+    if (error.code === 'EEXIST') {
+      // Reap only the observed dead holder. A second cleanup cannot
+      // unlink a successor's unique entry or remove a nonempty directory.
+      try {
+        const [held] = fs.readdirSync(lock);
+        if (held && /^\d+-[a-f0-9-]+$/.test(held)) {
+          try {
+            process.kill(Number(held.split('-')[0]), 0);
+            return store.READ_BUSY;
+          } catch (cause) {
+            if (cause.code !== 'ESRCH') return store.READ_BUSY;
+            fs.rmdirSync(path.join(lock, held));
+          }
+        } else if (Date.now() - fs.statSync(lock).mtimeMs < 10000) return store.READ_BUSY;
+        fs.rmdirSync(lock);
+      } catch {
+        // A concurrent release or a transient lock. Recheck on the next attempt.
+      }
+    }
+    return store.READ_BUSY;
+  }
+  try {
+    return action();
+  } finally {
+    try {
+      fs.rmdirSync(holder);
+      fs.rmdirSync(lock);
+    } catch {
+      // A locked directory is reclaimed separately from the saved reply.
+    }
+  }
+}
 
 // The durable marker binds each acknowledgement to the original meeting,
 // account and request. POSTs have no page ID yet. Preserve their older keys.
@@ -34,6 +83,14 @@ function attemptKey(id, info) {
 function pageKey(id, info) {
   if (!id || !info?.page_owner || !info.shared_page?.id) return null;
   return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.shared_page.id, 'page'])).digest('hex');
+}
+
+function patchConflict(id, info, receipt) {
+  const work = info?.page_pending;
+  const binding = work?.patch_binding;
+  if (!binding || binding.request !== work.patch_id) return false;
+  return binding.target !== pageKey(id, info) ||
+    (receipt !== undefined && receipt?.attempt !== attemptKey(id, info) && receiptVersion(receipt) !== binding.version);
 }
 
 // Preserve the original accepted create across PATCHes. A page ID alone
@@ -57,7 +114,7 @@ function matchesCreation(id, info, receipt) {
 // POST always wins over the old page, even before its receipt exists.
 function removalTarget(id, intent, info) {
   if (!info || info.page_removed || uncertainPage(info) || info.page_owner !== intent.owner ||
-      readOnlyPage(info) || !validId(info.shared_page?.id)) return null;
+      readOnlyPage(info) || patchConflict(id, info) || !validId(info.shared_page?.id)) return null;
   const { posting, creation, legacy } = intent;
   const receipt = posting ? posting.accepted?.creation : creation;
   if (receipt) {
@@ -202,12 +259,12 @@ function hasPage(info) {
 
 // Both the recorder and the offline CLI resolve links here. Never use the
 // stored URL, or infer a creation receipt from the meeting's own copy.
-function pageBinding(dir, id, info) {
+function pageBinding(dir, id, info, receipt) {
   if (!info || info.page_removed || uncertainPage(info)) return {};
-  const ack = store.readInfo(path.join(dir, 'page-ack.json'));
+  const ack = receipt === undefined ? store.readInfo(path.join(dir, 'page-ack.json')) : receipt;
   if (ack === store.READ_BUSY) return ack;
   if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) return { removed: true };
-  if (!matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
+  if (patchConflict(id, info, ack) || !matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
   const url = hasPage(info) ? `${SERVERS.console}/artifact/${info.shared_page.id}` : null;
   return { creation: ack?.creation, url };
 }
@@ -299,7 +356,7 @@ class PageQueue {
   readLink(id, info) {
     if (info === store.READ_BUSY) return info;
     if (info?.page_pending?.conflict) return { info, conflict: pending('conflict') };
-    if (!info?.shared_page && !info?.page_creation) return { info };
+    if (!info?.shared_page && !info?.page_creation && !info?.page_pending?.patch_binding) return { info };
     const binding = this.updateBinding(id, info);
     return binding === store.READ_BUSY ? binding : { info, ...binding };
   }
@@ -327,6 +384,34 @@ class PageQueue {
     return path.join(this.dir(id), 'page-ack.json');
   }
 
+  // The expected version comes from dispatch, before the network wait.
+  // Each successful write advances only this request's comparison point.
+  compareAndSwapReceipt(id, guard, ack) {
+    return withReceiptLock(this.dir(id), () => {
+      const file = this.acknowledgementFile(id);
+      const current = store.readInfo(file);
+      const info = store.readInfo(this.file(id));
+      if (current === store.READ_BUSY || info === store.READ_BUSY) return store.READ_BUSY;
+      const version = receiptVersion(current);
+      const next = receiptVersion(ack);
+      if (!info || (version !== next && (version !== guard.version || !guard.owns(info)))) {
+        guard.superseded = uncertainPage(info) || pending('invalid');
+        return SUPERSEDED;
+      }
+      if (version !== next) {
+        try {
+          store.writeJson(file, ack);
+        } catch {
+          // The meeting can still retain this response while the receipt is busy.
+          return info;
+        }
+      }
+      guard.version = next;
+      guard.saved = ack;
+      return info;
+    });
+  }
+
   // Reconcile before scheduling and again after each wait before dispatch.
   readForResume(id, explicit = false, info = store.readInfo(this.file(id))) {
     const file = this.file(id);
@@ -345,11 +430,18 @@ class PageQueue {
         store.writeJson(file, info);
         return info;
       }
-      if (!attempt) return info;
+      if (!attempt || patchConflict(id, info, ack)) return info;
       if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
         // Older builds saved interrupted creates in the meeting log.
         const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
-        ack = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
+        const event = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
+        if (!event || receiptVersion(ack) !== (event.previousReceipt ?? null)) return info;
+        const guard = { version: receiptVersion(ack), owns: latest => attemptKey(id, latest) === attempt };
+        ack = { ...event, method: 'POST', creation: creationReceipt(id, info.page_owner, event) };
+        const latest = this.compareAndSwapReceipt(id, guard, ack);
+        if (latest === SUPERSEDED) return info;
+        if (!guard.saved) return store.READ_BUSY;
+        info = latest;
       }
       // A parked PATCH can outlive a lock on the receipt file. Its meeting
       // copy proves only the response, never which POST created this page.
@@ -410,8 +502,8 @@ class PageQueue {
     return result;
   }
 
-  updateBinding(id, info) {
-    const binding = pageBinding(this.dir(id), id, info);
+  updateBinding(id, info, receipt) {
+    const binding = pageBinding(this.dir(id), id, info, receipt);
     if (binding === store.READ_BUSY || binding.removed) return store.READ_BUSY;
     if (!binding.conflict) return binding;
     const conflict = this.parkConflict(id, info);
@@ -629,7 +721,7 @@ class PageQueue {
     try {
       credential = await this.auth.credential();
       if (!current() || this.closed) return;
-      return await store.withInfo(this.file(id), async ({ info, creation, conflict, url }) => {
+      return await store.withInfo(this.file(id), async ({ info, creation, conflict, url, version }) => {
         if (!current()) return;
         if (conflict) return { superseded: conflict };
         const held = uncertainPage(info);
@@ -651,6 +743,8 @@ class PageQueue {
         if (remove) {
           const target = removalTarget(id, remove, info);
           if (!target) return pending('invalid');
+          const marker = attemptKey(id, info);
+          remove.guard = { version, owns: latest => removalTarget(id, remove, latest) === target && attemptKey(id, latest) === marker };
           const deleted = await unpublishPage({ ...client, id: target });
           if (!deleted && !this.owns(info, credential)) return pending('invalid');
           return { ok: true };
@@ -683,16 +777,23 @@ class PageQueue {
           store.writeJson(this.file(id), info);
           job.attempt = attemptKey(id, info);
           job.optionalPatch = false;
-          job.posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
+          const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
+          job.posting = posting;
+          job.guard = { version, owns: latest => posting.accepted
+            ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
+            : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
         };
         if (client.id) {
           const previous = missingPage(info);
           job.creation = creation;
           job.pageOwner = info.page_owner;
           job.missing = { target: pageKey(id, info), launch: this.launch, confirmed: Boolean(previous?.launch && previous.launch !== this.launch) };
-          info.page_pending = { patch_id: randomUUID(), missing: previous || undefined };
+          const request = randomUUID();
+          const binding = { request, target: pageKey(id, info), version };
+          info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
           store.writeJson(this.file(id), info);
-          job.patchId = info.page_pending.patch_id;
+          job.patchId = request;
+          job.guard = { version, owns: latest => latest.page_pending?.patch_id === request };
           job.attempt = attemptKey(id, info);
           job.pageId = client.id;
         }
@@ -706,8 +807,10 @@ class PageQueue {
         read: () => {
           const info = this.readForResume(id, true);
           if (info === store.READ_BUSY) return info;
-          const binding = remove ? {} : this.updateBinding(id, info);
-          return binding === store.READ_BUSY ? binding : { info, ...binding };
+          const receipt = store.readInfo(this.acknowledgementFile(id));
+          if (receipt === store.READ_BUSY) return receipt;
+          const binding = remove ? {} : this.updateBinding(id, info, receipt);
+          return binding === store.READ_BUSY ? binding : { info, version: receiptVersion(receipt), ...binding };
         },
         cancelled: () => this.closed || !current(),
       });
@@ -782,18 +885,19 @@ class PageQueue {
       const rejection = job.posting && !job.posting.prior && !recovery && !result.ok && result.status !== 'uncertain';
       const cancelled = rejection && { method: 'POST', status: 'cancelled', attempt: job.attempt, ts: receivedAt };
       const receipt = () => cancelled && job.posting?.takeDown ? cancelled : ack;
+      const previousReceipt = job.guard?.version;
       let logged = false;
       const interruptedCreate = () => {
         if (!job.posting || !result.ok || logged) return;
         try {
           // Keep interrupted POSTs recoverable by builds using the older marker.
-          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), { t: 'page_created', ...ack });
+          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), { t: 'page_created', previousReceipt, ...ack });
           logged = true;
         } catch {
           // Try again at the next local commit.
         }
       };
-      const commit = this.saveResponse(id, receipt, (latest, checkpoint) => current()
+      const commit = this.saveResponse(id, job.guard, receipt, (latest, checkpoint) => current()
         ? this.commit(id, job, recovery, result, latest, receivedAt, checkpoint) : pending(), {
         waiting: interruptedCreate,
         cancelled: () => !current(),
@@ -815,51 +919,48 @@ class PageQueue {
 
   // Keep received replies separate from outstanding network work. A late
   // optional update or removal still gets its bounded local commit.
-  saveResponse(id, receipt, consume, { onPersist, ...options } = {}) {
+  saveResponse(id, guard, receipt, consume, { onPersist, ...options } = {}) {
     const file = this.file(id);
     const replyAt = performance.now();
-    let saved;
     const persist = () => {
       // Take Down can supersede a saved rate limit while the meeting
       // write backs off. Persist the new disposition before each attempt.
       const ack = receipt();
-      if (!ack || saved === ack) return;
-      try {
-        store.writeJson(this.acknowledgementFile(id), ack);
-        saved = ack;
-      } catch {
-        // Still try the meeting file. Retry the same receipt on local contention.
-      }
+      if (!ack) return store.readInfo(file);
+      if (guard.superseded) return SUPERSEDED;
+      return this.compareAndSwapReceipt(id, guard, ack);
     };
     onPersist?.(persist);
-    let parked;
+    let committed;
     const result = store.withInfo(file, info => {
-      if (parked) return parked;
+      if (info === SUPERSEDED) return guard.superseded || pending('invalid');
+      if (committed) return committed;
       const ack = receipt();
-      const outcome = consume(info, { ack, persisted: saved === ack });
-      if (!ack || saved === ack || outcome?.status !== 'conflict') return outcome;
+      const outcome = consume(info, { ack, persisted: guard?.saved === ack });
+      const needsReceipt = outcome?.status === 'conflict' || (outcome?.ok && ack?.method === 'POST');
+      if (!ack || guard.saved === ack || !needsReceipt) return outcome;
       // The meeting now holds the reply. Retry only the independent write,
       // without reapplying a change or notifying again on each disk attempt.
-      parked = outcome;
+      committed = outcome;
       return store.READ_BUSY;
     }, {
       ...options,
       read: () => {
-        persist();
-        if (parked) return saved === receipt() ? null : store.READ_BUSY;
-        return store.readInfo(file);
+        const info = persist();
+        if (committed && info !== SUPERSEDED && guard.saved !== receipt()) return store.READ_BUSY;
+        return info;
       },
       deadline: () => this.closed
         ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
-        : parked ? replyAt + CLOSE_GRACE_MS : Infinity,
+        : committed ? replyAt + CLOSE_GRACE_MS : Infinity,
     });
     if (!result?.then) {
-      persist();
+      if (receipt() && guard.saved !== receipt()) persist();
       return result;
     }
     this.commits.add(result);
-    return result.then(outcome => outcome ?? parked).finally(() => {
-      persist();
+    return result.then(outcome => outcome ?? committed).finally(() => {
+      if (receipt() && guard.saved !== receipt()) persist();
       this.commits.delete(result);
     });
   }
@@ -889,8 +990,9 @@ class PageQueue {
       // Only a new request supersedes this PATCH. The hash also includes
       // the page and owner, which may instead have changed underneath it.
       if (job.patchId !== info.page_pending?.patch_id) return pending('invalid');
-      if (!matchesCreation(id, info, job.creation)) return this.parkConflict(id, info, persisted ? null : ack);
-      if (job.attempt !== attemptKey(id, info)) return pending('invalid');
+      if (job.attempt !== attemptKey(id, info) || !matchesCreation(id, info, job.creation)) {
+        return this.parkConflict(id, info, persisted ? null : ack);
+      }
     }
     if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');
     const held = this.held(id, info);
@@ -1097,7 +1199,7 @@ class PageQueue {
       const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: target,
         target: pageKey(id, current), creationAttempt: current.page_creation?.attempt };
       job.removal = ack;
-      return this.saveResponse(id, () => ack, info => {
+      return this.saveResponse(id, intent.guard, () => ack, info => {
         if (!isCurrent()) return pending();
         // A late DELETE acknowledges only the ID it targeted.
         const newer = uncertainPage(info);

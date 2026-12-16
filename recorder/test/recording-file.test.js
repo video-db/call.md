@@ -14,6 +14,7 @@ require('./temp.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const { createHash } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 
@@ -3640,6 +3641,170 @@ test('a page conflict during credential renewal releases a waiting Quit with one
   assert.equal(menu.notices[1].body, 'Your recording is ready. Call.md will check its call page again next time it opens.');
   assert.equal(ctx.ui.flashes.filter(f => f.text === conflictHint).length, 0);
 });
+
+for (const status of [200, 429]) {
+  for (const method of ['POST', 'PATCH']) {
+    test(`Take Down matrix, a newer ${method} supersedes a parked ${status} receipt`, async t => {
+      const { rec, id, read, save, requests, reply } = await removalFixture(t, 'live');
+      const original = read();
+      const file = rec.pages.acknowledgementFile(id);
+      const previous = store.readJson(file);
+      const patch = rec.pages.update(id, { immediate: true });
+      await until(() => requests.length);
+      save({ ...read(), shared_page: { id: 'other' } });
+      const write = store.writeJson;
+      let busy = true, writes = 0;
+      t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+        if (dest === file) {
+          writes++;
+          if (busy) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+        return write(dest, value, ...args);
+      });
+      reply.resolve(new Response(null, { status }));
+      await until(() => read().page_pending?.patch_reply);
+      const parked = read().page_pending.patch_reply;
+      const hash = (...parts) => createHash('sha256').update(JSON.stringify([id, original.page_owner, ...parts])).digest('hex');
+      const attempt = method === 'POST' ? hash('next') : hash('one', 'next');
+      const next = method === 'POST'
+        ? { ...previous, attempt, page_id: 'newer', creation: { attempt, page: 'newer', target: hash('newer', 'page') } }
+        : { ...parked, attempt, status: 'rate_limited', retryAt: Date.now() + 96000 };
+      write(file, next);
+      const latest = method === 'POST'
+        ? { ...original, shared_page: { id: 'newer' }, page_creation: next.creation, page_pending: {} }
+        : { ...original, page_pending: { patch_id: 'next' } };
+      save(latest);
+      const before = writes;
+      busy = false;
+      await patch;
+      assert.equal(writes, before, 'no retry or final write after supersession');
+      assert.deepEqual(store.readJson(file), next);
+      assert.deepEqual(read(), latest);
+      if (method === 'POST') assert.match((await rec.copyCallPage(id)).page.url, /\/newer$/);
+      else assert.equal(rec.pages.readForResume(id).page_pending.retryAt, next.retryAt);
+      assert.deepEqual(requests, ['PATCH one']);
+    });
+  }
+}
+
+for (const changed of ['marker', 'receipt']) {
+  test(`a newer ${changed} alone stops a local PATCH receipt retry`, async t => {
+    const { rec, id, read, save, requests, reply } = await removalFixture(t, 'live');
+    const file = rec.pages.acknowledgementFile(id);
+    const first = store.readJson(file);
+    const patch = rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    save({ ...read(), shared_page: { id: 'other' } });
+    const write = store.writeJson;
+    let busy = true;
+    t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+      if (busy && dest === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return write(dest, value, ...args);
+    });
+    reply.resolve(Response.json({}));
+    await until(() => read().page_pending?.patch_reply);
+    if (changed === 'marker') save({ ...read(), page_pending: { patch_id: 'next' } });
+    const expected = changed === 'marker' ? first : { ...first, ts: first.ts + 1 };
+    write(file, expected);
+    busy = false;
+    await patch;
+    assert.deepEqual(store.readJson(file), expected);
+    assert.deepEqual(requests, ['PATCH one']);
+  });
+}
+
+for (const method of ['POST', 'PATCH', 'DELETE']) {
+  test(`a ${method} reply cannot replace a receipt that advanced during the request`, async t => {
+    const { rec, id, read, reply, remove } = await removalFixture(t, method === 'POST' ? 'initial' : 'live');
+    const file = rec.pages.acknowledgementFile(id);
+    const started = Promise.withResolvers();
+    rec.pages.fetch = async (_, init) => {
+      started.resolve(init.method);
+      return reply.promise;
+    };
+    const running = method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    assert.equal(await started.promise, method);
+    const marker = read();
+    const newer = { method: 'PATCH', status: 'rate_limited', page_id: 'one', attempt: 'later', retryAt: Date.now() + 96000 };
+    store.writeJson(file, newer);
+    reply.resolve(Response.json({ id: 'one' }));
+    assert.equal((await running).ok, false);
+    assert.deepEqual(store.readJson(file), newer);
+    assert.deepEqual(read(), marker);
+  });
+}
+
+test('a busy receipt lock delays comparison and a dead holder is reclaimed', async t => {
+  const { rec, id, read, reply } = await removalFixture(t, 'live');
+  const file = rec.pages.acknowledgementFile(id);
+  const before = store.readJson(file);
+  const lock = path.join(path.dirname(file), '.page-ack.lock');
+  const holder = path.join(lock, '1234-abc');
+  fs.mkdirSync(holder, { recursive: true });
+  let alive = true;
+  const probe = t.mock.method(process, 'kill', () => {
+    if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    return true;
+  });
+  reply.resolve(Response.json({}));
+  const patch = rec.pages.update(id, { immediate: true });
+  await until(() => probe.mock.callCount());
+  assert.deepEqual(store.readJson(file), before);
+  assert.ok(read().page_pending.patch_id);
+  alive = false;
+  assert.ok((await patch).ok);
+  assert.equal(store.readJson(file).method, 'PATCH');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('a create receipt retries against its committed creation marker', async t => {
+  const { rec, id, read, requests, reply } = await removalFixture(t, 'initial');
+  const file = rec.pages.acknowledgementFile(id);
+  let writes = 0;
+  const write = store.writeJson;
+  t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+    if (dest === file && ++writes <= 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(dest, value, ...args);
+  });
+  reply.resolve(Response.json({ id: 'one' }));
+  assert.match((await rec.copyCallPage(id)).page.url, /\/one$/);
+  assert.deepEqual(store.readJson(file).creation, read().page_creation);
+  assert.deepEqual(requests, ['POST']);
+});
+
+for (const changed of ['page', 'owner']) {
+  test(`Take Down matrix, legacy PATCH with changed ${changed} and busy receipt writes`, async t => {
+    const { ctx, rec, id, read, save, requests, reply } = await removalFixture(t, 'legacy');
+    const original = { ...read(), media_owner: 'A' };
+    save(original);
+    assert.match(rec.pages.state(id).url, /\/one$/);
+    const patch = rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    const pending = read();
+    save(changed === 'page' ? { ...pending, shared_page: { id: 'other' } } : { ...pending, page_owner: 'B' });
+    const file = rec.pages.acknowledgementFile(id);
+    const write = store.writeJson;
+    let writes = 0;
+    t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+      if (dest === file && ++writes <= 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return write(dest, value, ...args);
+    });
+    const state = rec.pages.state(id);
+    reply.resolve(Response.json({}));
+    assert.equal((await patch).status, 'conflict');
+    assert.equal(state.url, undefined);
+    assert.equal((await rec.copyCallPage(id)).status, 'conflict');
+    assert.equal((await rec.unsharePage({ meeting: id })).ok, false);
+    assert.ok(writes >= 3);
+    await rec.shutdown();
+    const next = reopenPages(t, ctx);
+    assert.equal(next.pages.state(id).url, undefined);
+    save({ ...read(), shared_page: original.shared_page, page_owner: original.page_owner });
+    await next.pages.update(id, { immediate: true });
+    assert.match(next.pages.state(id).url, /\/one$/);
+    assert.deepEqual(requests, ['PATCH one']);
+  });
+}
 
 for (const status of [200, 429]) {
   for (const throughClose of [false, true]) {

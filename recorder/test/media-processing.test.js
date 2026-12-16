@@ -832,3 +832,76 @@ test('an unreadable meeting after a status refusal keeps the first deadline in m
   assert.deepEqual(f.requests.filter(([name]) => name === 'exportStatus'), [['exportStatus', 'a1', pending('export').jobUrl]]);
   assert.equal(f.read().export.status_check.next_at, now + 29000);
 });
+
+for (const [op, change] of [['export', 'busy'], ['upload', 'busy'], ['upload', 'shutdown'], ['export', 'switch'], ['upload', 'switch during renewal']]) {
+  test(op + ' keeps the original 401 after ' + change + ' blocks the next request', async t => {
+    const f = fixture(t, op === 'upload');
+    let now = Date.now(), busy = false;
+    t.mock.method(Date, 'now', () => now);
+    f.replies[op] = op === 'export' ? { state: 'processing', jobUrl: pending(op).jobUrl } : pending(op);
+    await f.step(f.rec);
+    const read = store.readJson;
+    t.mock.method(store, 'readJson', (target, ...args) => busy && target === f.info ? null : read(target, ...args));
+    const credential = f.rec.d.auth.credential;
+    let renewals = 0;
+    f.rec.d.auth.credential = async options => {
+      if (options?.refresh) {
+        renewals++;
+        f.sign('b1');
+      }
+      return credential();
+    };
+    const status = op + 'Status';
+    f.replies[status] = () => {
+      if (change === 'busy') busy = true;
+      if (change === 'switch') f.sign('b1');
+      if (change === 'shutdown') f.rec.quitting = true;
+      throw Object.assign(new Error('expired'), { response: { status: 401 } });
+    };
+    await f.step(f.rec);
+    await f.rec.shutdown();
+    busy = false;
+    f.sign('a1');
+    now += 1000;
+    f.replies[status] = pending(op);
+    await f.step(f.make());
+    assert.equal(renewals, change === 'switch during renewal' ? 1 : 0);
+    assert.deepEqual(f.requests.filter(([name]) => name === status), [[status, 'a1', pending(op).jobUrl]]);
+    assert.equal(f.read().export.status_check.next_at, now + 29000);
+  });
+}
+
+for (const reply of ['refusal', 'download', 'upload', 'video']) {
+  test('launch preserves the ' + reply + ' receipt while repairing a stream-only mix', async t => {
+    const f = fixture(t, true);
+    let now = Date.now(), locked = false;
+    t.mock.method(Date, 'now', () => now);
+    const write = store.writeJson;
+    t.mock.method(store, 'writeJson', (target, value, ...args) => {
+      if (locked && target === f.info) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return write(target, value, ...args);
+    });
+    if (reply === 'refusal') await f.step(f.rec);
+    const op = reply === 'refusal' ? 'uploadStatus' : reply === 'download' ? 'download' : 'upload';
+    f.replies[op] = () => {
+      locked = true;
+      if (reply === 'refusal') throw Object.assign(new Error('busy'), { response: { status: 429 } });
+      return reply === 'video' ? video : pending(reply);
+    };
+    await f.step(f.rec);
+    await f.rec.shutdown();
+    locked = false;
+    now += 1000;
+    Object.assign(f.replies, { download: file, upload: video, uploadStatus: video });
+    const next = f.make();
+    next.resumeExportPolls();
+    for (let i = 0; i < 3; i++) await f.step(next);
+    assert.deepEqual(f.writes(), downloadAndSave);
+    assert.ok(f.read().export.player_url);
+    assert.equal(f.read().media_pending, undefined);
+    if (reply === 'refusal') {
+      assert.deepEqual(f.requests.filter(([name]) => name === op), [[op, 'a1', pending('upload').jobUrl]]);
+      assert.equal(f.read().export.status_check.next_at, now + 29000);
+    } else assert.equal(f.read().export.video_id, video.videoId);
+  });
+}

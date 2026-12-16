@@ -589,7 +589,7 @@ class Recorder {
       return await read(vdb);
     } catch (error) {
       if (!isAuthError(error)) throw error;
-      beforeRefresh();
+      beforeRefresh(error);
       const key = await this.d.auth.credential({ refresh: true, used: vdb.apiKey });
       if (!key || key === vdb.apiKey) throw error;
       return read(this.newClient(key));
@@ -4075,19 +4075,28 @@ class Recorder {
   async processingRequest(job, operation, { statusRead = false, read = statusRead } = {}) {
     const client = await this.processingClient(job);
     let used = client;
+    // Until another GET actually starts, a blocked renewal or a stale
+    // credential cannot replace the original status response.
+    let refusal;
+    const beforeRefresh = error => {
+      if (statusRead) refusal = error;
+      job.guard();
+    };
     const request = (vdb) => {
-      used = vdb;
       const guard = () => job.guard(vdb.apiKey);
       if (read) guard();
       else {
         job.begin(vdb.apiKey);
         this.mediaWrites.add(job);
       }
+      used = vdb;
+      refusal = null;
       return operation(vdb, guard);
     };
     try {
-      return await (read ? this.readClient(client, request, () => job.guard()) : request(client));
-    } catch (error) {
+      return await (read ? this.readClient(client, request, beforeRefresh) : request(client));
+    } catch (cause) {
+      const error = refusal || cause;
       if (error instanceof MediaPaused) throw error;
       if (!read) {
         if (!refusedMediaWrite(error)) throw new MediaPaused();

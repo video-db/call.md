@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { deadline } = require('./deadline');
-const { playbackLinks } = require('./player');
+const { playbackLinks, playable } = require('./player');
 const P = require('./paths');
 const store = require('./store');
 
@@ -14,12 +14,22 @@ function mediaOwner(info) {
   return info?.media_owner;
 }
 
+// Startup can add the player derived from the same mix stream before
+// saving resumes. Only that local repair is equivalent to a missing link.
+function recordingState(exp) {
+  if (exp?.status !== 'ready' || exp.source !== 'mix') return exp;
+  const { player_url, ...rest } = exp;
+  const { playerUrl } = playbackLinks({ streamUrl: exp.stream_url });
+  if (!playerUrl || (playable(exp) && player_url !== playerUrl)) return exp;
+  return rest;
+}
+
 // Ignore unrelated edits (notes, page publication, etc.) but never carry a
 // response into a different capture, collection or step of the same meeting.
 function revision(info) {
   return hash('sha256', JSON.stringify([
     info.meeting_id, mediaOwner(info), info.capture_session_id, info.collection_id,
-    info.capture_local, info.rtstreams, info.export, info.media_pending,
+    info.capture_local, info.rtstreams, recordingState(info.export), info.media_pending,
   ]));
 }
 
@@ -189,7 +199,9 @@ class MediaJob {
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
         const changedWait = Boolean(info.export?.status_check) !== Boolean(next.status_check);
-        info.export = next;
+        // Keep a player repaired while this response was waiting on disk.
+        info.export = playable(info.export) && !playable(next) && next.status === 'ready' && next.stream_url === info.export.stream_url
+          ? { ...next, player_url: info.export.player_url } : next;
         if (next.status === 'failed' && info.status === 'processing') info.status = 'complete';
         delete info.media_pending;
         let saved = false;

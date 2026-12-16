@@ -633,7 +633,7 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   let awaitingReady = false;
   let desired = null;
   let installed = null;
-  let pending = false;
+  let pending = autoShow;
   let paintAt = null;
   let shownAt = null;
   let timer = null;
@@ -644,6 +644,9 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   let normalStart = autoShow;
 
   const current = () => desired && desired === installed;
+  // First paint belongs to the BrowserWindow. A reload needs its own region,
+  // but Electron need not emit ready-to-show again for the same window.
+  const canShow = () => paintAt !== null && current();
 
   function cancelRetry() {
     clearTimeout(retry);
@@ -675,16 +678,17 @@ function windowsWidgetGate(win, createdAt, autoShow) {
       return;
     }
     retried = true;
-    log(reason === 'user' ? 'info' : 'warn', 'reloading controls without a Windows region', { reason });
+    log(reason === 'user' ? 'info' : 'warn', 'reloading Windows controls before show', { reason });
     widgetReady = false;
+    desired = installed = null;
     crashed = false;
     watch();
     win.webContents.reload();
   }
 
   function watch() {
-    if (timer || current() || failed || !(pending || autoShow)) return;
-    // Only a failure deadline. A successful shape releases Show immediately.
+    if (timer || canShow() || failed || !pending) return;
+    // Keep one deadline through both events, even if the region changes.
     timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), deadline);
   }
 
@@ -731,21 +735,25 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     });
   }
 
-  function show() {
-    if (win.isVisible()) return;
+  function showIfReady() {
+    if (!canShow()) {
+      watch();
+      return false;
+    }
+    failed = false;
+    cancel();
+    if (!pending) return false;
+    pending = false;
     win.showInactive();
     shownAt = Date.now();
+    return true;
   }
 
   function apply(attempt = 0) {
     clearTimeout(retry);
     retry = null;
     if (install(desired)) {
-      failed = false;
-      cancel();
-      if (pending) {
-        pending = false;
-        show();
+      if (showIfReady()) {
         pushState();
         refreshTray(true);
       }
@@ -763,7 +771,7 @@ function windowsWidgetGate(win, createdAt, autoShow) {
         refreshTray(true);
       }
     }
-    if (attempt < 2 && !failed && (win.isVisible() || pending || autoShow)) {
+    if (attempt < 2 && !failed && (win.isVisible() || pending)) {
       retry = setTimeout(() => apply(attempt + 1), attempt ? 500 : 100);
     } else if (clipped && win.isVisible() && live(recorder?.status)) {
       // A stationary question may never produce another layout. Spend a finite
@@ -830,11 +838,10 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     },
     painted() {
       paintAt = Date.now();
-      if (autoShow) this.visible(true);
+      if (showIfReady()) refreshTray(true);
     },
     visible(on, byPerson = false) {
-      autoShow = false;
-      pending = on && !current() && !win.isVisible();
+      pending = on && !win.isVisible();
       if (!on) {
         normalStart = false;
         cancel();
@@ -844,9 +851,8 @@ function windowsWidgetGate(win, createdAt, autoShow) {
         failed = false;
         retried = false;
         recover('user');
-      } else if (current()) show();
-      else if (desired && !failed) apply();
-      else watch();
+      } else if (desired && !current() && !failed) apply();
+      else showIfReady();
     },
     apply(rects, msg) {
       // Exhausting retries stops reloads. A late reply can still restore input.

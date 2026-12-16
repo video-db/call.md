@@ -149,6 +149,97 @@ test('Windows shape before paint adds no delay or timer, including a later tray 
   assert.equal(timers.size, 0);
 });
 
+for (const mode of ['always', 'recording']) {
+  for (const regionFirst of [true, false]) {
+    test('Windows ' + mode + ' waits for paint when Show comes ' + (regionFirst ? 'after' : 'before') + ' the region', () => {
+      for (const hide of [false, true]) {
+        const { ctx, win, calls, timers, tick } = boot(mode);
+        win.send('ready');
+        if (regionFirst) win.send('shape', [bar]);
+        ctx.actions['show-widget']();
+        if (!regionFirst) win.send('shape', [bar]);
+        assert.equal(calls.includes('show'), false);
+        if (hide) ctx.actions['hide-widget']();
+        win.emit('ready-to-show');
+        assert.equal(win.visible, !hide);
+        tick(15000); // Includes the normal While recording idle timeout.
+        assert.equal(timers.size, 0);
+        assert.equal(calls.filter(c => c === 'show').length, hide ? 0 : 1);
+        assert.equal(calls.includes('reload'), false);
+      }
+    });
+  }
+}
+
+test('early setup with While recording waits for first paint even with an installed region', () => {
+  const { ctx, win, calls, timers, tick } = boot('recording');
+  win.send('ready');
+  win.send('shape', [bar, panel]);
+  tick(15000);
+  assert.equal(timers.size, 0);
+  assert.equal(calls.includes('reload'), false);
+  ctx.showSetup();
+  assert.equal(calls.includes('show'), false);
+  win.emit('ready-to-show');
+  assert.equal(win.visible, true);
+  assert.equal(timers.size, 0);
+});
+
+test('shape reports cannot extend the paint deadline or renew the automatic retry', () => {
+  for (const manual of [false, true]) {
+    const { ctx, win, calls, timers, tick } = boot();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      win.send('ready');
+      win.send('shape', [bar]);
+      tick(4999);
+      win.send('shape', [bar, panel]);
+      tick(1);
+      assert.equal(calls.filter(c => c === 'reload').length, 1);
+    }
+    win.send('shape', [bar]);
+    ctx.showControls();
+    tick(15000);
+    assert.equal(ctx.menuState().widgetVisible, false);
+    assert.equal(timers.size, 0);
+    assert.equal(calls.filter(c => c === 'reload').length, 1);
+    if (manual) {
+      ctx.actions['show-widget']();
+      assert.equal(calls.filter(c => c === 'reload').length, 2);
+      win.send('ready');
+      win.send('shape', [bar]);
+    }
+    assert.equal(calls.includes('show'), false);
+    win.emit('ready-to-show');
+    assert.equal(win.visible, true);
+    assert.equal(ctx.menuState().widgetVisible, true);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test('a pre-paint crash retry needs first paint once and a current region for every load', () => {
+  const { win, ctx, calls, tick } = boot();
+  win.send('ready');
+  win.send('shape', [bar]);
+  win.crash();
+  tick(500);
+  win.send('ready');
+  win.send('shape', [bar]);
+  win.crash();
+  tick(500);
+  ctx.actions['show-widget']();
+  assert.equal(calls.filter(c => c === 'reload').length, 2);
+  win.send('ready');
+  win.send('shape', [bar]);
+  assert.equal(calls.includes('show'), false);
+  win.emit('ready-to-show');
+  assert.equal(win.visible, true);
+  win.loadFile();
+  win.send('ready');
+  assert.equal(win.visible, false);
+  win.send('shape', [bar]);
+  assert.equal(win.visible, true);
+});
+
 test('early setup overrides While recording but still needs the first Windows region', () => {
   const { ctx, win, calls } = boot('recording');
   ctx.showSetup();
@@ -330,6 +421,8 @@ test('Windows Hide and close cancel crash recovery and stale events cannot show 
   assert.equal(ctx.widget.visible, false);
   ctx.widget.send('ready');
   ctx.widget.send('shape', [bar]);
+  assert.equal(ctx.widget.visible, false);
+  ctx.widget.emit('ready-to-show');
   assert.equal(ctx.widget.visible, true);
 });
 

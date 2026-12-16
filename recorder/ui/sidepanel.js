@@ -37,6 +37,9 @@ const view = window.CallmdTxView.create(box, {
   flashMs: 2400,
 });
 
+// The tools and notice can change height when the controls move past this window.
+window.addEventListener('resize', view.settle);
+
 // ----- The keyboard: taken when a field is clicked (main.js makes the window take it), given back when left.
 let typingInto = null;
 const keys = {
@@ -92,6 +95,7 @@ window.callmd.on('transcript', (msg) => {
   if (msg.type === 'leave') {
     document.querySelector('.side')?.classList.add('leaving');
   } else if (msg.type === 'snapshot') {
+    document.body.classList.toggle('compositor', msg.compositor === true);
     CAP.restore(caps, msg.snapshot);
     store.set({ notice: R.noticeStart(msg.opening) });
     view.reset();
@@ -154,20 +158,20 @@ box.addEventListener('contextmenu', (e) => {
   send({ type: 'menu' });
 });
 
-// The tab row moves the window: main.js follows the pointer, and snaps it to the nearer edge when it is let go.
+// The header moves the panel. Wayland handles the drag itself.
 const head = $('txh');
 let press = null;
 head.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.target.closest('button')) return;
+  if (press || e.button !== 0 || e.target.closest('button') || document.body.classList.contains('compositor')) return;
   try {
     head.setPointerCapture(e.pointerId);
   } catch {
     // no such pointer (a synthetic press): the drag still follows it
   }
-  press = { x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+  press = { pointerId: e.pointerId, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
 });
 head.addEventListener('pointermove', (e) => {
-  if (!press) return;
+  if (!press || e.pointerId !== press.pointerId) return;
   if (!press.moved && Math.hypot(e.screenX - press.x, e.screenY - press.y) < 4) return;
   if (!press.moved) {
     press.moved = true;
@@ -177,7 +181,7 @@ head.addEventListener('pointermove', (e) => {
   send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY });
 });
 function endPress(e) {
-  if (!press) return;
+  if (!press || e.pointerId !== press.pointerId) return;
   const { moved } = press;
   press = null;
   try {
@@ -186,9 +190,10 @@ function endPress(e) {
     // already released
   }
   document.body.classList.remove('moving');
-  if (moved) send({ type: 'drag', phase: 'end' });
+  if (moved) send({ type: 'drag', phase: 'end', ...(e.type === 'pointerup' ? { screenX: e.screenX, screenY: e.screenY } : {}) });
 }
 head.addEventListener('pointerup', endPress);
 head.addEventListener('pointercancel', endPress);
+head.addEventListener('lostpointercapture', endPress);
 
 send({ type: 'ready' });

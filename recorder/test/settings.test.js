@@ -160,9 +160,12 @@ test('the live transcript height, as resized on the controls: whole px in range,
   assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, edge: 'right' });
 });
 
-test('the transcript side panel: popped out or docked, and the edge it snapped to, remembered; anything else ignored', () => {
+test('the transcript side panel: popped out or docked, and its old edge and display placements, remembered; anything else ignored', () => {
   assert.deepEqual(S.sanitizeTranscript({ popped: true, edge: 'left' }), { popped: true, edge: 'left' });
   assert.deepEqual(S.sanitizeTranscript({ popped: 'yes', edge: 'top' }), {});
+  const saved = { id: 3, x: 0.4, y: 0.1, width: 420, height: 740 };
+  const placements = [null, { ...saved, x: -1 }, { ...saved, width: Infinity }, { ...saved, extra: true }];
+  assert.deepEqual(S.sanitizeTranscript({ placements }), { placements: [saved] });
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 

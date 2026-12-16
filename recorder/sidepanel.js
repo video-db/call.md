@@ -2,12 +2,8 @@
 
 /*
  * The live transcript's side panel: the transcript popped out of the floating controls into a small window of its
- * own, about 400 wide and as tall as the screen allows, against the left or right edge of the screen the controls
- * are on. Dragged by its header it follows the pointer, and on release it snaps to the nearer edge of the screen it
- * was dropped on (ui/layout.js sidePanel). It keeps clear of the controls' bar and the room their cards and lists open
- * in (avoid; ui/layout.js sidePanelPlace): shorter or lower on its edge, or on the other edge when too little is left,
- * and it is put again whenever the bar moves or settles (replace). Its dock button, or the window closing, puts the
- * transcript back on the controls.
+ * own. It opens at an edge clear of the controls, then remembers where its header was dragged on each display.
+ * The dock button, or closing the window, puts the transcript back on the controls.
  *
  * As the controls: it never takes the keyboard from the call, floats over other windows on every desktop and over
  * full-screen apps, and is left out of screen shares unless Settings says otherwise. Its page (ui/sidepanel.html)
@@ -19,7 +15,7 @@
  */
 
 const path = require('path');
-const { BrowserWindow, screen, ipcMain } = require('electron');
+const { BrowserWindow, screen, ipcMain, systemPreferences } = require('electron');
 const windows = require('./windows');
 const Layout = require('./ui/layout');
 
@@ -27,17 +23,48 @@ const QUESTION_LIMIT = 4000; // longer than this is not a question typed in the 
 
 const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the transcript back (ui/sidepanel.css)
 
-function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, onEdge = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
+function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, placements = [], raiseBar = () => {}, onPlace = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
   let win = null;
   let ready = false;
+  let activeWindow = null;
   let over = false; // Windows: the pointer is on the panel, so the window takes clicks
   let edge = 'right';
-  let drag = null; // { offsetX, offsetY } while its header is dragged
+  let drag = null; // pointer offset and logical size for this drag
   let docking = false; // the window closes because the transcript docks (or Call.md quits), not by itself
   let last = null; // the state the page last got
-  let displayId = null; // the display it was last put on
   let typing = false; // a field on it has the keyboard
   let openings = 0; // how often it opened in this run: its notice line shows a different tip each time
+
+  let orderTimer = null;
+  let behind = null;
+  // Keep the transcript floating beside the active window, including on another display.
+  function orderPanel() {
+    clearTimeout(orderTimer);
+    orderTimer = null;
+    if (!win || win.isDestroyed() || !win.isVisible() || (drag && activeWindow)) return;
+    const app = activeWindow && !activeWindow.isDestroyed() && activeWindow.getBounds();
+    const panel = win.getBounds();
+    const overlap = Boolean(app && app.x < panel.x + panel.width && panel.x < app.x + app.width &&
+      app.y < panel.y + panel.height && panel.y < app.y + app.height);
+    if (behind === overlap) return;
+    behind = overlap;
+    if (!overlap) {
+      win.setAlwaysOnTop(true, 'floating');
+    } else if (platform === 'darwin') {
+      // A newly shown macOS panel still covers the active window at the same level.
+      win.setAlwaysOnTop(true, 'normal', -1);
+    } else {
+      win.setAlwaysOnTop(false);
+      activeWindow.moveTop();
+    }
+  }
+
+  // Wait for a quiet frame so native moves and resizes settle before changing levels.
+  function scheduleOrder() {
+    if (!activeWindow || drag) return;
+    clearTimeout(orderTimer);
+    orderTimer = setTimeout(orderPanel, 16);
+  }
 
   /** Takes the keyboard for a field that was clicked, or gives it back to the app in front. */
   function allowTyping(on) {
@@ -54,18 +81,80 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     }
   }
 
-  /** Its window on a work area: at its edge, clear of the controls (or at the other edge when it has to be). */
-  const where = (a) => Layout.sidePanelPlace({ area: a, edge, ...avoid() }).bounds;
+  const compositor = windows.placedByCompositor(platform);
+  let placed = null;
+
+  function remember(display, bounds, preferred) {
+    placed = { display: { id: display.id, workArea: { ...display.workArea } }, bounds, preferred };
+  }
+
+  function restore() {
+    const fallback = screen.getDisplayMatching(area());
+    if (compositor) {
+      const { width, height } = Layout.sidePanel({ area: fallback.workArea, edge });
+      return { width, height };
+    }
+    const next = Layout.restorePanel(screen.getAllDisplays(), fallback, placements, edge, avoid());
+    remember(next.display, next.bounds, next.preferred);
+    return placed.bounds;
+  }
+
+  function movePanel(x, y) {
+    const display = screen.getDisplayNearestPoint({ x: Math.round(x), y: Math.round(y) });
+    const bounds = Layout.fitPanel(display.workArea, {
+      ...drag.size, x: x - drag.offsetX, y: y - drag.offsetY,
+    }, avoid().bar);
+    applyBounds(display, bounds, drag.size);
+  }
+
+  // Very short work areas may have no clear space even at the compact floor. Stop on the bar stays above it.
+  function keepBarAbove() {
+    const b = placed.bounds;
+    if (b.height > Layout.SIDE.floor) return;
+    const bar = avoid().bar;
+    if (bar && b.x < bar.x + bar.width && b.x + b.width > bar.x && b.y < bar.y + bar.height && b.y + b.height > bar.y) raiseBar();
+  }
+
+  let growth = null;
+  function cancelGrowth() {
+    if (growth) clearInterval(growth.timer);
+    growth = null;
+  }
+
+  function applyBounds(display, bounds, preferred) {
+    const previous = growth?.frame || placed.bounds;
+    const same = ['x', 'y', 'width', 'height'].every(k => placed.bounds[k] === bounds[k]);
+    remember(display, bounds, preferred);
+    if (same) return keepBarAbove();
+    cancelGrowth();
+    // setPosition reuses a rounded native size. Always supply dimensions, including during a drag.
+    if (!drag && bounds.height > previous.height && !systemPreferences.getAnimationSettings().prefersReducedMotion) {
+      // Grow inside the final clear rectangle. Move out of the bar's way immediately.
+      const started = Date.now();
+      const y = Math.max(bounds.y, Math.min(previous.y, bounds.y + bounds.height - previous.height));
+      const tick = () => {
+        const t = Math.min(1, (Date.now() - started) / 160);
+        const remaining = (1 - t) ** 3;
+        growth.frame = { ...bounds, y: bounds.y + Math.round((y - bounds.y) * remaining),
+          height: bounds.height - Math.round((bounds.height - previous.height) * remaining) };
+        win.setBounds(growth.frame);
+        if (t === 1) cancelGrowth();
+      };
+      growth = { timer: setInterval(tick, 16) };
+      tick();
+    } else win.setBounds(bounds);
+    keepBarAbove();
+  }
 
   function make() {
     openings += 1;
     const own = (win = new BrowserWindow({
-      ...where(area()),
+      ...restore(),
       frame: false,
       transparent: true,
       hasShadow: false,
       resizable: false,
-      movable: false, // moved by its header (the page sends the drag), the same on every system
+      movable: compositor,
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
@@ -77,25 +166,34 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       ...(platform === 'darwin' ? { type: 'panel' } : {}),
       webPreferences: windows.floatingPreferences(platform),
     }));
-    displayId = screen.getDisplayMatching(win.getBounds()).id;
+    // The Windows constructor can add a few pixels at fractional DPI. Start at the same size as every move.
+    if (platform === 'win32') win.setBounds(placed.bounds);
     windows.floatOnTop(win, platform);
     win.setContentProtection(contentProtected());
     // Windows: as the call card, it lets clicks through and takes them while the pointer is on it
     // (sidepanel.js 'hit'): a window that just takes clicks stopped taking them after a Remote Desktop reconnect.
     if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
     windows.lockNavigation(win);
-    win.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+    // The old page cannot finish a header drag once it has been replaced.
+    function resetPage() {
+      if (win !== own) return;
+      ready = false;
+      drag = null;
+      scheduleOrder();
+    }
     win.webContents.on('render-process-gone', () => {
-      ready = false;
-      setTimeout(() => win && !win.isDestroyed() && win.webContents.reload(), 500);
+      resetPage();
+      setTimeout(() => win === own && !own.isDestroyed() && own.webContents.reload(), 500);
     });
-    win.webContents.on('did-start-loading', () => {
-      ready = false;
-    });
+    win.webContents.on('did-start-loading', resetPage);
+    win.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
     // Clicked away from: the keyboard is back with the app in front, and the side panel no longer takes it.
     win.on('blur', () => allowTyping(false));
+    win.on('hide', () => { if (win === own) drag = null; });
+    for (const event of ['move', 'resize', 'show']) win.on(event, scheduleOrder);
     win.on('closed', () => {
       if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
+      cancelGrowth();
       const byItself = !docking;
       win = null;
       ready = false;
@@ -112,22 +210,12 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     if (win && !win.isDestroyed() && ready) win.webContents.send('transcript', msg);
   }
 
-  /** At its edge of the screen the controls are on (or the one it was dropped on), clear of the controls. */
-  function place(a = area()) {
-    if (!win || win.isDestroyed()) return;
-    const next = where(a);
-    const now = win.getBounds();
-    displayId = screen.getDisplayMatching(next).id;
-    if (['x', 'y', 'width', 'height'].every((k) => next[k] === now[k])) return;
-    win.setBounds(next, platform === 'darwin');
-  }
-
   ipcMain.on('transcript', (event, msg) => {
     if (!win || win.isDestroyed() || event.sender !== win.webContents || !msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'ready':
         ready = true;
-        send({ type: 'snapshot', snapshot: snapshot(), opening: openings });
+        send({ type: 'snapshot', snapshot: snapshot(), opening: openings, compositor });
         if (last) send({ type: 'state', state: last });
         break;
       case 'hit':
@@ -167,20 +255,24 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
         onMenu(win);
         break;
       case 'drag': {
-        const x = Number(msg.screenX);
-        const y = Number(msg.screenY);
-        if (msg.phase === 'start') drag = { offsetX: Number(msg.offsetX) || 0, offsetY: Number(msg.offsetY) || 0 };
-        else if (msg.phase === 'move' && drag && Number.isFinite(x) && Number.isFinite(y)) {
-          win.setPosition(Math.round(x - drag.offsetX), Math.round(y - drag.offsetY));
-        } else if (msg.phase === 'end' && drag) {
+        if (compositor) break;
+        if (msg.phase === 'start') {
+          // Capture the requested logical size once. Never feed native pixel rounding back into the drag.
+          if (growth) {
+            cancelGrowth();
+            win.setBounds(placed.bounds);
+          }
+          const { width, height } = placed.preferred;
+          drag = { offsetX: Number(msg.offsetX) || 0, offsetY: Number(msg.offsetY) || 0, size: { width, height } };
+        } else if (drag && msg.phase === 'move' && Number.isFinite(msg.screenX) && Number.isFinite(msg.screenY)) {
+          movePanel(msg.screenX, msg.screenY);
+        } else if (drag && msg.phase === 'end') {
+          if (Number.isFinite(msg.screenX) && Number.isFinite(msg.screenY)) movePanel(msg.screenX, msg.screenY);
           drag = null;
-          // Snaps to the nearer edge of the screen it was dropped on.
-          const b = win.getBounds();
-          const a = screen.getDisplayMatching(b).workArea;
-          edge = Layout.nearestEdge(b, a);
-          place(a);
-          onEdge(edge);
-          log('info', 'transcript side panel moved', { edge });
+          const saved = Layout.panelPlacement(placed.display, { ...placed.bounds, ...placed.preferred });
+          placements = [saved, ...placements.filter(p => p.id !== saved.id)].slice(0, 16);
+          onPlace(placements);
+          scheduleOrder();
         }
         break;
       }
@@ -190,23 +282,38 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   });
 
   return {
-    /** Shows it at its edge (the one saved), with the transcript so far. */
+    setActiveWindow(next) {
+      if (activeWindow === next) return;
+      for (const event of ['move', 'resize', 'show']) {
+        activeWindow?.removeListener(event, scheduleOrder);
+        next?.on(event, scheduleOrder);
+      }
+      activeWindow = next;
+      orderPanel();
+    },
+    /** Show the last placement, or the original edge for a panel that has never moved. */
     show(at) {
-      const moved = (at === 'left' || at === 'right') && at !== edge;
-      if (moved) edge = at;
+      if (at === 'left' || at === 'right') edge = at;
       if (!win || win.isDestroyed()) make();
-      else if (!win.isVisible()) place(); // coming back: beside the controls again
-      else if (moved) place(screen.getDisplayMatching(win.getBounds()).workArea);
-      if (!win.isVisible()) win.showInactive();
+      else if (!win.isVisible() && !compositor) win.setBounds(restore());
+      if (!win.isVisible()) {
+        win.showInactive();
+        behind = null;
+        orderPanel();
+        if (!compositor) keepBarAbove();
+      }
     },
     /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */
     hide() {
+      cancelGrowth();
+      drag = null;
       allowTyping(false);
       if (win && !win.isDestroyed() && win.isVisible()) win.hide();
     },
     /** Closed: the transcript is back on the controls. */
     destroy({ fade = false } = {}) {
       if (!win || win.isDestroyed()) return;
+      cancelGrowth();
       docking = true;
       if (!fade || !ready || !win.isVisible()) return win.destroy();
       // Fades as the transcript comes back above the bar (the bar's FADE_MS), then goes; a new pop makes a new window.
@@ -218,14 +325,18 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       old.webContents.send('transcript', { type: 'leave' });
       setTimeout(() => !old.isDestroyed() && old.destroy(), LEAVE_MS);
     },
-    /**
-     * The bar moved or settled, or a display was added, removed or changed: put it again, on the display it is on
-     * (its work area as it is now), or on the controls' display when its own is gone; clear of the controls.
-     */
+    // A bar move only displaces an overlapping panel. Restore fractions when the work area changes.
     replace() {
-      if (!win || win.isDestroyed() || !win.isVisible() || drag) return;
-      const own = displayId === null ? null : screen.getAllDisplays().find((d) => d.id === displayId);
-      place(own ? own.workArea : area());
+      if (compositor || !win || win.isDestroyed() || !win.isVisible()) return;
+      const displays = screen.getAllDisplays();
+      const own = displays.find(d => d.id === placed.display.id);
+      if (!own || ['x', 'y', 'width', 'height'].some(k => own.workArea[k] !== placed.display.workArea[k])) {
+        const next = Layout.restorePanel(displays, screen.getDisplayMatching(area()), placements, edge, avoid());
+        applyBounds(next.display, next.bounds, next.preferred);
+      } else {
+        const wanted = { ...placed.bounds, ...placed.preferred };
+        applyBounds(own, Layout.fitPanel(own.workArea, wanted, avoid().bar), placed.preferred);
+      }
     },
     visible: () => Boolean(win && !win.isDestroyed() && win.isVisible()),
     send,

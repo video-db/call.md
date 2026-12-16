@@ -20,13 +20,16 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when. Reminder cards receive no invitee names.
 - **Windows call cards go away after you point at them.** The card that offers to record a call, or to stop after one ends, stays while the pointer is on it, then goes away as usual once you move away. Clicks in the clear space around the card reach the window underneath from the moment it appears.
 - **Summaries name the meeting.** For a call recorded from a calendar meeting, the summary gets the meeting's title, never who was invited.
+- **The pop-out transcript stays where you put it.** Drag it by its header anywhere on the screen. It keeps its size while you move it and stays clear of the floating controls where space allows.
 - **A quicker peek.** Resting the pointer on the minimised bar now opens the full bar after a quarter second instead of more than half a second. Moving across the bar still never opens it.
 - **Silence no longer stops a recording by default.** By default, five quiet minutes prompt “Meeting over?” An optional timer in Settings › Recording starts only after Call.md also detects the end of a recognized call, and sound returning cancels it. If you used the old 2-minute timer, select it again; other timer choices stay as they were.
 - **Recording ends are based on audio, not the transcript.** Call.md decides a meeting may be over from the audio it records and the call app's microphone use, never from the transcript.
 - **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
 - **The Screen button on Windows tells you where to change the source.** Before a call, its hint says whether you’ll record your display or audio only and points to Settings.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
+- **Call.md's window comes in front of the pop-out transcript.** While you use the Call.md window or Settings, the transcript stays behind it where they overlap, then returns on top when you switch to another app.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
+- **Every Settings tab fits on small screens.** When the window is very narrow, the tabs show their icons, and the open tab keeps its name.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Call pages no longer list who was invited.** Viewers still see the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.

@@ -559,6 +559,10 @@ let currentTab = 'general';
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
+  const animate = name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Measure before switching labels, then place the underline at its destination before easing the two widths.
+  const widths = animate && tabButtons.map(b => b.getBoundingClientRect().width);
+  stopTabMotion();
   if (name !== currentTab) {
     window.callmd.send('settings', { type: 'tab', tab: name }); // analytics: the tab's name only
     const panel = $(`tab-${name}`);
@@ -573,29 +577,51 @@ function showTab(name) {
     $(`tabbtn-${t}`).tabIndex = t === name ? 0 : -1;
   }
   if (thumb) placeThumb();
+  if (animate) {
+    const target = tabButtons.map(b => b.getBoundingClientRect().width);
+    tabButtons.forEach((b, i) => {
+      if (widths[i] !== target[i]) tabMotion.push(b.animate(
+        [{ width: `${widths[i]}px` }, { width: `${target[i]}px` }],
+        { duration: 160, easing: 'cubic-bezier(.22, 1, .36, 1)' }
+      ));
+    });
+  }
   // Assistants: settings-ask.js looks again for the assistants' apps each time the tab shows.
   if (name === 'assistants') {
     document.dispatchEvent(new CustomEvent('settings-shown', { detail: { tab: name } }));
   }
 }
-/** Puts the line under the selected tab; it eases only once it has been placed, so the window opens with it in place. */
-const thumb = document.querySelector('.tabs .tab-thumb');
+const tabRow = document.querySelector('.tabs');
+const tabButtons = TABS.map(t => $(`tabbtn-${t}`));
+const tabMotion = [];
+function stopTabMotion() {
+  for (const motion of tabMotion.splice(0)) motion.cancel();
+}
+for (const b of tabButtons) b.setAttribute('aria-label', b.textContent.trim());
+const thumb = tabRow.querySelector('.tab-thumb');
+/** The line eases only after its initial placement. */
 function placeThumb() {
   const b = $(`tabbtn-${currentTab}`);
   thumb.style.width = `${b.offsetWidth}px`;
   thumb.style.transform = `translateX(${b.offsetLeft}px)`;
 }
-placeThumb();
-// Settings is laid out before main gives it its place in the window: the line follows the page's width.
-window.addEventListener('resize', placeThumb);
-document.fonts.ready.then(() => {
+function fitTabs() {
+  stopTabMotion();
+  // Measure the full row inside the reserved scrollbar gutter, including when growing out of compact mode.
+  tabRow.classList.remove('compact');
+  tabRow.classList.toggle('compact', tabButtons.at(-1).getBoundingClientRect().right > tabRow.getBoundingClientRect().right);
   placeThumb();
+}
+fitTabs();
+window.addEventListener('resize', fitTabs);
+document.fonts.ready.then(() => {
+  fitTabs();
   requestAnimationFrame(() => thumb.classList.add('ease'));
 });
 window.showTab = showTab; // for the app check
 for (const t of TABS) $(`tabbtn-${t}`).addEventListener('click', () => showTab(t));
 // Left and right arrows move between the tabs, as macOS tab bars do.
-document.querySelector('.tabs').addEventListener('keydown', (e) => {
+tabRow.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   const at = TABS.findIndex((t) => $(`tabbtn-${t}`).getAttribute('aria-selected') === 'true');
   const next = TABS[(at + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];

@@ -531,6 +531,7 @@ function moveWidgetTo(at) {
   const moved = !layout || Layout.PAGE_KEYS.some((k) => next[k] !== layout[k]);
   const before = layout?.bounds;
   layout = next;
+  if (sidePanel) sidePanel.replace();
   if (moved) sendLayout();
   const b = next.bounds;
   if (!before || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) widget.setBounds(b);
@@ -1328,7 +1329,7 @@ function syncSidePanel(state) {
 
 /**
  * The pill: with the live transcript on, it moves to its side panel, and back to the bar when the bar is full again.
- * Only a pop the pill made is undone, and only while the person hasn't moved the panel to the other edge; a panel
+ * Only a pop the pill made is undone, and only while the person hasn't moved the panel; a panel
  * they popped out or moved themselves stays.
  */
 let txPoppedForPill = false;
@@ -6415,7 +6416,7 @@ async function boot() {
     if (last && P.isMeetingId(last.id) && fs.existsSync(P.meetingDir(DATA, last.id))) recorder.lastMeeting = { ...last, dir: P.meetingDir(DATA, last.id) };
   }
 
-  appWindow = createAppWindow({ state: appState, detail: appCall, onSelect: id => {
+  appWindow = createAppWindow({ onActiveWindow: win => sidePanel?.setActiveWindow(win), state: appState, detail: appCall, onSelect: id => {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
@@ -6438,9 +6439,11 @@ async function boot() {
     avoid: () => (layout ? Layout.controlsRects(layout, parts.bar) : {}), // the bar, and the room its cards and lists open in
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
-    onEdge: (edge) => {
+    placements: getSettings().transcript.placements,
+    raiseBar: () => { if (widget && !widget.isDestroyed() && widget.isVisible()) widget.moveTop(); },
+    onPlace: (placements) => {
       txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
-      setSettings({ transcript: { edge } });
+      setSettings({ transcript: { placements } });
     },
     onPin: pinMoment,
     onUnpin: unpinMoment,

@@ -946,14 +946,13 @@ function renderPill(fresh) {
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
   if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
-  // Only the user-opened Mac chooser takes Escape. Refreshing the list never takes focus back.
+  // Keep the panel passive until a text field is clicked. Taking focus on open
+  // can stop macOS forwarding pointer movement when the other app reactivates.
   if (pill?.kind !== 'window') allowTyping(false);
-  else if (IS_MAC && pill.mode === 'next' && !pill.displaysOnly && !typing) focusWidget();
 }
 
 /**
- * The controls normally leave the keyboard with the meeting app. Text fields
- * and the pre-call Mac chooser borrow it until the card closes.
+ * Only explicit text input (window search or a name in People) needs the keyboard.
  */
 let typing = false;
 function allowTyping(on) {
@@ -963,7 +962,8 @@ function allowTyping(on) {
     widget.setFocusable(on);
     // On Windows, Electron's setFocusable also turns the taskbar button back on: keep it off while typing.
     if (IS_WIN) widget.setSkipTaskbar(true);
-    if (!on && widget.isFocused()) widget.blur();
+    // On macOS blur() briefly takes the entire visible panel off screen.
+    if (!IS_MAC && !on && widget.isFocused()) widget.blur();
   } catch (error) {
     log('warn', 'could not change whether the controls take the keyboard', { error: String(error) });
   }

@@ -2852,7 +2852,25 @@ const MEETINGS3 = path.join(data3, 'Call.md');
 const QA_PERMS3 = path.join(data3, 'qa-permissions.json'); // macOS's answers for this app and its capture stand-in
 // Both assistants' apps stand as installed (development only), whatever this computer has.
 const env3 = { ...env, CALL_MD_ASSISTANT_APPS: 'claude,chatgpt', CALL_MD_QA_PERMISSIONS: QA_PERMS3, CALL_MD_MEETINGS_DIR: MEETINGS3, CALL_MD_APPS_DIR: path.join(data3, 'Applications'), CALL_MD_QA_PLATFORM: 'darwin', CALL_MD_WINDOW_RECORDING: '1', CALL_MD_QA_DURING_MS: '4000', CALL_MD_QA_WINDOWS: SCREEN3 };
-const app3 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT3}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${data3}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env3 });
+// Observe Electron itself. A renderer that keeps drawing cannot tell us that
+// macOS briefly ordered its whole panel out or stopped forwarding mouse moves.
+const focusLog3 = path.join(data3, 'widget-focus.log');
+const entry3 = path.join(data3, 'observe-widget.cjs');
+fs.writeFileSync(entry3, `
+  const { app } = require('electron');
+  const note = method => require('fs').appendFileSync(${JSON.stringify(focusLog3)}, method + '\\n');
+  app.on('browser-window-created', (_, win) => {
+    for (const method of ['focus', 'blur', 'setFocusable', 'hide']) {
+      const original = win[method].bind(win);
+      win[method] = (...args) => {
+        if (win.webContents.getURL().endsWith('/widget.html')) note(method);
+        return original(...args);
+      };
+    }
+  });
+  require(${JSON.stringify(path.join(ROOT, 'recorder', 'main.js'))});
+`);
+const app3 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT3}`, '--memory-credentials', entry3, `--data-dir=${data3}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env3 });
 let ep3 = null;
 try {
   for (let i = 0; i < 60 && !(ep3 = recorderEndpoint(data3)); i += 1) await wait(500);
@@ -3188,13 +3206,18 @@ try {
     const listDisplays = (count) => fs.writeFileSync(path.join(data3, 'qa-displays.json'), JSON.stringify(displays.slice(0, count)));
     listDisplays(2);
     await pickerGone();
+    fs.writeFileSync(focusLog3, '');
+    await clickScreen();
+    const openedPicker = await until(async () => (await st3()).choosing_window && (await pickView()).open);
+    await clickScreen();
+    check('UI-SI17', 'the screen button closes the same chooser', openedPicker && await pickerGone() && await until(async () => !(await pickView()).open));
     await clickScreen();
     const tabs = await until(async () => {
       const v = await w3.evaluate(() => ({ shown: !document.getElementById('pick-tabs').hidden && !document.getElementById('picker').hidden, tabs: [...document.querySelectorAll('#pick-tabs button')].map((b) => b.textContent.trim()) }));
       return v.shown && v.tabs.every(Boolean) ? v : null;
     }, 8000);
     check('UI-SI01', "before a call the chooser's tabs read Audio only, Window, Display", Boolean(tabs) && tabs.tabs.join('|') === 'Audio only|Window|Display', JSON.stringify(tabs));
-    await w3.click('#pick-tabs button[data-tab="window"]', { force: true });
+    await w3.locator('#pick-tabs button[data-tab="window"]').click();
     const winTab = await until(async () => {
       const v = await pickView();
       return v.rows.length ? { ...v, hint: await text3('#pick-hint') } : null;
@@ -3235,7 +3258,25 @@ try {
       await pickerGone();
       const closed = await until(async () => !(await pickView()).open && (await icon3()).on);
       const chosen = await st3();
+      // Two choices toggle the microphone twice, leaving it as it started.
+      const muted = () => w3.evaluate(() => state.nextMuted.me);
+      const before = await muted();
+      await w3.locator('#ch-me').click();
+      check(`UI-SI16-${count}`, 'the first microphone click after a display choice works', await until(async () => (await muted()) !== before));
       check(`UI-SI13-${count}`, `clicking display ${count} chooses it and closes the picker`, browsing && closed && !chosen.choosing_window && chosen.screen_next?.app === `Display ${count}`);
+    }
+
+    if (process.platform === 'darwin') {
+      const calls = fs.readFileSync(focusLog3, 'utf8');
+      check('UI-SI15', 'opening and closing the chooser and choosing displays or audio leave the Mac panel and keyboard alone', !calls, calls);
+      await clickScreen();
+      await w3.locator('#pick-tabs button[data-tab="window"]').click();
+      await w3.locator('#pick-search').click();
+      const typed = await until(() => fs.readFileSync(focusLog3, 'utf8').includes('focus\n'));
+      await w3.keyboard.press('Escape');
+      const closed = await pickerGone();
+      const afterSearch = fs.readFileSync(focusLog3, 'utf8');
+      check('UI-SI18', 'search takes focus on click and Escape closes without blurring or hiding the panel', typed && closed && !/blur|hide/.test(afterSearch), afterSearch);
     }
 
     // The selected display. The messages earlier checks left waiting go first, so the notices read here are

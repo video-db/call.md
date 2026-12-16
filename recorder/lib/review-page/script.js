@@ -168,16 +168,24 @@ function tabSpy() {
   var pinned = -1;
   var FADE = 24;
   var queued = false;
-  function raise(i) {
-    if (i === current) return;
-    current = i;
-    links.forEach(function (a, k) {
-      if (k === i) a.setAttribute('aria-current', 'true');
-      else a.removeAttribute('aria-current');
-    });
-    // The tab being read stays clear of the row's edges and their fade (FADE px), never half hidden under it.
+  // Marks the tab being read. The row scrolls to it when the tab changes, or when asked to (a click on it, even the
+  // same one); otherwise a sideways swipe of the row is left where the person put it.
+  function raise(i, reveal) {
+    var changed = i !== current;
+    if (changed) {
+      current = i;
+      links.forEach(function (a, k) {
+        if (k === i) a.setAttribute('aria-current', 'true');
+        else a.removeAttribute('aria-current');
+      });
+    }
+    if (changed || reveal) clear();
+  }
+  // The tab being read stays clear of the row's edges and their fade (FADE px), never half hidden under it.
+  function clear() {
+    if (current < 0) return fade();
     var lr = list.getBoundingClientRect();
-    var ar = links[i].getBoundingClientRect();
+    var ar = links[current].getBoundingClientRect();
     if (ar.left < lr.left + FADE) list.scrollLeft += ar.left - lr.left - FADE - 4;
     else if (ar.right > lr.right - FADE) list.scrollLeft += ar.right - lr.right + FADE + 4;
     fade();
@@ -206,7 +214,7 @@ function tabSpy() {
   function soon() {
     if (!queued) { queued = true; requestAnimationFrame(spy); }
   }
-  links.forEach(function (a, k) { a.addEventListener('click', function () { pinned = k; raise(k); }); });
+  links.forEach(function (a, k) { a.addEventListener('click', function () { pinned = k; raise(k, true); }); });
   function unpin() {
     if (pinned >= 0) { pinned = -1; soon(); }
   }
@@ -215,7 +223,8 @@ function tabSpy() {
   window.addEventListener('scroll', soon, { passive: true });
   window.addEventListener('resize', soon);
   list.addEventListener('scroll', fade, { passive: true });
-  window.addEventListener('resize', fade, { passive: true });
+  // A narrower window can push the tab being read under the fade or out of view: brought back clear.
+  window.addEventListener('resize', clear, { passive: true });
   window.addEventListener('load', fade);
   spy();
   fade();

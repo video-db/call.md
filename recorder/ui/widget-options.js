@@ -99,7 +99,7 @@ function moreChoice(label, value, choices, key) {
 /** The list opens at the right end of the bar, under the ⋮; other panels keep their place. */
 function placeMore(open) {
   if (!open) {
-    panel.style.removeProperty('--tx');
+    panel.style.left = panel.style.right = '';
     applyLayout(place);
     return;
   }
@@ -109,13 +109,12 @@ function placeMore(open) {
 /** Its right edge on the bar's: measured from the window's right, so the list's own width never matters. */
 function alignMoreRight() {
   const b = bar.getBoundingClientRect();
-  panel.style.setProperty('--tx', '0px');
   panel.style.left = 'auto';
   // Against a screen edge the window cannot grow to the bar's left: the list moves right as far as it must.
   // While its width eases, the width it is going to (measured mid-way, the list would slide as it widens).
   const eased = panel.classList.contains('morphing') && parseFloat(panel.style.width);
   const room = Math.max(0, window.innerWidth - (eased || panel.offsetWidth));
-  panel.style.right = `${Math.min(room, Math.max(0, Math.round(window.innerWidth - b.right)))}px`;
+  panel.style.right = `${Math.min(room, Math.max(0, pixel(window.innerWidth - b.right)))}px`;
 }
 
 const SVG_SPK = '<path d="M3.5 9h4l5-4.5v15l-5-4.5h-4z"/><path d="M16.5 8a5.5 5.5 0 0 1 0 8"/>';

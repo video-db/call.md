@@ -501,8 +501,7 @@ function workAreaFor(a) {
 }
 
 // The window keeps room for the largest panel from the start (the ⋮ list, about 505 high, and up to 150 more
-// during a call with its People group of four; 520
-// wide also holds the widest bar), and for anything larger once shown, so the window never resizes while
+// during a call with its People group of four), and for anything larger once shown, so the window never resizes while
 // the controls change: on macOS a resize draws the old frame at the new position for one frame, and the
 // panel's and the bar's transitions would resize it on every frame. The room left empty lets clicks
 // through to the app behind (windows.widgetHit).

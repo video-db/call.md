@@ -148,8 +148,8 @@ function renderCompact(now) {
 function updateReveal(width, start, stopWidth) {
   const insets = window.CallmdLayout.revealInsets(
     { left: 0, right: width }, { left: start, right: start + stopWidth }, devicePixelRatio);
-  setBarLength('--small-left', layoutUnit(insets.left));
-  setBarLength('--small-right', layoutUnit(insets.right));
+  setLength(barFrame, '--small-left', layoutUnit(insets.left));
+  setLength(barFrame, '--small-right', layoutUnit(insets.right));
 }
 
 // Keep the controls in flow. Pause any width changes already underway and defer new

@@ -49,6 +49,11 @@
   .tabs button:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
   /* A narrow window: the six tabs sit closer, so the row still fits. */
   @media (max-width: 620px) { .tabs { gap: 14px; } .tabs button { gap: 5px; } }
+  /* Share the remaining space after the stable scrollbar gutter and keep both ends inset. */
+  @media (max-width: 584px) {
+    .tabs { margin-inline: -20px; justify-content: space-between; gap: 0; }
+    .tabs button { gap: 3px; }
+  }
   [role="tabpanel"][hidden] { display: none; }
   .btns { display: flex; gap: 6px; flex: none; }
   /* Switches in the controls' orange. */

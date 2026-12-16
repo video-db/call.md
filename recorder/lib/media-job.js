@@ -47,7 +47,7 @@ class MediaReceipt {
 
   stored(required = false, read = store.readJson) {
     try {
-      fs.statSync(this.file);
+      fs.statSync(P.userPath(this.file));
     } catch (error) {
       if (!required && error.code === 'ENOENT') return null;
       throw new MediaPaused();
@@ -77,7 +77,7 @@ class MediaReceipt {
 
   clear() {
     this.answers.delete(this.cacheKey);
-    try { fs.rmSync(this.file, { force: true }); } catch { /* the durable result takes precedence */ }
+    try { fs.rmSync(P.userPath(this.file), { force: true }); } catch { /* the durable result takes precedence */ }
   }
 }
 

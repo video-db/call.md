@@ -82,8 +82,10 @@ function planStart(argv, here, deps = {}) {
 
 function note(dataDir, line) {
   try {
-    fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(dataDir, 'logs', 'boot.log'), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    const { userPath } = require('./plugin/recorder/lib/paths.js');
+    const file = userPath(path.join(dataDir, 'logs', 'boot.log'));
+    fs.mkdirSync(userPath(path.dirname(file)), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(userPath(file), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
   } catch {
     // nowhere to write
   }
@@ -95,7 +97,8 @@ if (process.type === 'browser') {
   if (ready) {
     try {
       // The recorder's own files: only this user reads them.
-      fs.mkdirSync(plan.dataDir, { recursive: true, mode: 0o700 });
+      const { userPath } = require('./plugin/recorder/lib/paths.js');
+      fs.mkdirSync(userPath(plan.dataDir), { recursive: true, mode: 0o700 });
     } catch (error) {
       ready = false;
       plan.reason = `the data folder ${plan.dataDir} could not be made: ${error.message}`;

@@ -147,8 +147,9 @@ test('Codex\'s own connectors and MCP servers are off for an answer, each of the
   ].join('\n');
   assert.deepEqual(acp.mcpServerNames(toml), ['gmail', 'team slack', 'calendar']);
   let read = null;
-  const config = acp.quietCodexConfig({ env: { CODEX_HOME: '/h/codex' }, read: (f) => ((read = f), toml) });
-  assert.equal(read, path.join('/h/codex', 'config.toml'), 'CODEX_HOME when set');
+  const codexHome = folder();
+  const config = acp.quietCodexConfig({ env: { CODEX_HOME: codexHome }, read: (f) => ((read = f), toml) });
+  assert.equal(read, path.join(codexHome, 'config.toml'), 'CODEX_HOME when set');
   assert.deepEqual(config, { features: { apps: false, plugins: false }, mcp_servers: { gmail: { enabled: false }, 'team slack': { enabled: false }, calendar: { enabled: false } } });
   assert.deepEqual(acp.quietCodexConfig({ env: {}, home: '/u', read: () => { throw new Error('none'); } }).mcp_servers, {}, 'no config: nothing to name');
   const codex = acp.adapterFor('codex', { find: () => '/u/codex', env: {}, readConfig: () => toml });

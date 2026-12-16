@@ -17,6 +17,7 @@
  */
 
 const fs = require('fs');
+const { userPath } = require('./paths');
 const crypto = require('crypto');
 const store = require('./store');
 
@@ -64,7 +65,7 @@ function open(key, buffer) {
 /** The key in the file, or null when the file is missing or is not a key (not exactly 32 bytes). */
 function loadKey(file) {
   try {
-    const key = fs.readFileSync(file);
+    const key = fs.readFileSync(userPath(file));
     return isKey(key) ? key : null;
   } catch {
     return null;

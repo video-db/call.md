@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const os = require('os');
+const P = require('./paths');
 const { EventEmitter } = require('events');
 const { spawn: spawnProcess, execFile } = require('child_process');
 const { findProgram, searchFolders } = require('./agent-programs');
@@ -80,10 +81,10 @@ function lookUpShortPath(file, run = execFile) {
  * config.toml (mail, chat, calendars), so a crafted transcript can't steer it into one. Each server is named: Codex
  * keeps a table it is given to replace, and fails on a name it doesn't define.
  */
-function quietCodexConfig({ env = process.env, home = os.homedir(), read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
+function quietCodexConfig({ env = process.env, home = P.userHome(env), read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
   let text = '';
   try {
-    text = read(path.join((env && env.CODEX_HOME) || path.join(home, '.codex'), 'config.toml'));
+    text = read(P.userPath(path.join((env && env.CODEX_HOME) || path.join(home, '.codex'), 'config.toml'), env));
   } catch {
     // no config: nothing of the person's to turn off
   }
@@ -114,7 +115,7 @@ function mcpServerNames(text) {
  * How to start an agent's adapter: { id, name, module, env } (a Node module, run by lib/acp-host.js) or { id, reason }
  * when it can't be used here.
  */
-function adapterFor(id, { ownTools = false, env = process.env, home = os.homedir(), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig } = {}) {
+function adapterFor(id, { ownTools = false, env = process.env, home = P.userHome(env), adapter = CODEX_ADAPTER, find = findProgram, exists = fs.existsSync, claudeAllowed = CLAUDE_ALLOWED, platform = process.platform, shortPath = windowsShortPath, readConfig } = {}) {
   const a = AGENTS.find((x) => x.id === id);
   if (!a) return { id, reason: 'unknown' };
   if (id === 'claude') {

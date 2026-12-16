@@ -257,6 +257,17 @@ test('offline review and show verify the page receipt before reporting a link', 
   fs.writeFileSync(file, JSON.stringify(saved));
   assert.match(show().info.shared_page.url, /\/one$/);
   assert.match(JSON.parse(cli(['review', '--refresh', '--json'], { data }).out).url, /\/one$/);
+  // A later edit of the same page cannot make a deleted link usable again.
+  const newer = { ...saved, page_pending: { patch_id: 'next' } };
+  fs.writeFileSync(file, JSON.stringify(newer));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({
+    method: 'DELETE', status: 'removed', page_id: 'one', creationAttempt: 'first', target, binding: 'earlier',
+  }));
+  assert.equal(show().info.shared_page?.url, undefined);
+  const conflict = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(JSON.parse(conflict.out).status, 'conflict');
+  assert.doesNotMatch(conflict.out, /artifact\//);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), newer);
 });
 
 test('review --refresh preserves an uncertain page without returning a stale link or scheduling a create', () => {

@@ -114,20 +114,56 @@ function requestBinding(id, info) {
     info.page_pending?.patch_id, attemptKey(id, info)]);
 }
 
-function stagedFile(dir, binding, version) {
-  return path.join(dir, `.page-reply-${receiptVersion([binding, version])}.json`);
+// A new PATCH marker must not hide evidence that this page is gone.
+// The exact request binding inside each record still controls the commit.
+function pageIdentity(id, info) {
+  // The server assigns the page ID after dispatch. A POST's original
+  // request key already includes the meeting, owner and creation attempt.
+  if (info.page_pending?.post_in_flight) return attemptKey(id, info);
+  return receiptVersion([id, info.page_owner, info.shared_page?.id, info.page_creation?.attempt]);
 }
 
-// Never replace the current receipt on an unverified read. Only the exact
-// request and predecessor that were observed at dispatch can find this reply.
+function stagePrefix(identity, version) {
+  return `.page-reply-${receiptVersion([identity, version])}-`;
+}
+
+function ownsStage(id, info, staged) {
+  if (requestBinding(id, info) === staged.binding) return true;
+  // The meeting write can complete first. Only its exact accepted POST
+  // can complete the receipt, and only until another request takes over.
+  const { ack } = staged;
+  return ack.method === 'POST' && ack.status === 'accepted' && !attemptKey(id, info) &&
+    !info.page_removed && !readOnlyPage(info) && !uncertainPage(info) &&
+    ack.attempt === staged.identity && ack.creation?.attempt === ack.attempt &&
+    ack.page_id === info.shared_page?.id && matchesCreation(id, info, ack.creation);
+}
+
+// Independent writers can finish out of order. Give each response its own
+// file within the same page and receipt version so neither can erase the other.
 function stagedReply(dir, id, info, current) {
-  const binding = requestBinding(id, info);
+  const identity = pageIdentity(id, info);
   const version = receiptVersion(current);
-  const file = stagedFile(dir, binding, version);
-  const staged = store.readInfo(file);
-  if (staged === store.READ_BUSY) return staged;
-  if (staged?.binding !== binding || staged.version !== version || !staged.ack) return null;
-  return { binding, version, file, ack: staged.ack };
+  const prefixes = [stagePrefix(identity, version)];
+  if (info.page_creation?.attempt && !attemptKey(id, info)) prefixes.push(stagePrefix(info.page_creation.attempt, version));
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    return error.code === 'ENOENT' ? null : store.READ_BUSY;
+  }
+  let matching = null;
+  for (const name of names) {
+    if (!name.endsWith('.json') || !prefixes.some(prefix => name.startsWith(prefix))) continue;
+    const file = path.join(dir, name);
+    const staged = store.readInfo(file);
+    if (staged === store.READ_BUSY) return staged;
+    if (!staged?.ack || staged.version !== version ||
+        !name.startsWith(stagePrefix(staged.identity, version))) continue;
+    const reply = { ...staged, file };
+    if (staged.ack.method === 'DELETE' && staged.identity === identity) return reply;
+    if (ownsStage(id, info, staged) && (!matching || staged.ack.status === 'cancelled')) matching = reply;
+  }
+  return matching;
 }
 
 function patchConflict(id, info, receipt) {
@@ -312,7 +348,8 @@ function pageBinding(dir, id, info, receipt) {
   if (staged === store.READ_BUSY) return staged;
   if (staged) ack = staged.ack;
   if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) {
-    return { removed: true, superseded: Boolean(ack.binding && ack.binding !== requestBinding(id, info)) };
+    if (ack.binding && ack.binding !== requestBinding(id, info)) return { conflict: pending('conflict'), superseded: true };
+    return { removed: true };
   }
   if (patchConflict(id, info, ack) || !matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
   const url = hasPage(info) ? `${SERVERS.console}/artifact/${info.shared_page.id}` : null;
@@ -451,12 +488,24 @@ class PageQueue {
         return SUPERSEDED;
       }
       if (version !== next) {
+        // An older in-flight PATCH (including a 404) cannot advance the
+        // receipt past a confirmed deletion of this same page.
+        if (ack.method === 'PATCH') {
+          const staged = stagedReply(this.dir(id), id, info, current);
+          if (staged === store.READ_BUSY) return staged;
+          if (staged?.ack.method === 'DELETE') {
+            guard.superseded = pending('conflict');
+            return SUPERSEDED;
+          }
+        }
         try {
           store.writeJson(file, ack);
         } catch {
           // The meeting can still retain this response while the receipt is busy.
           return info;
         }
+        const verified = store.readInfo(file);
+        if (verified === store.READ_BUSY || receiptVersion(verified) !== next) return store.READ_BUSY;
       }
       guard.version = next;
       guard.saved = ack;
@@ -488,8 +537,9 @@ class PageQueue {
       const staged = stagedReply(this.dir(id), id, info, ack);
       if (staged === store.READ_BUSY) return staged;
       if (staged) {
+        if (!ownsStage(id, info, staged)) return info;
         const guard = { version: staged.version, staged: staged.file,
-          owns: latest => requestBinding(id, latest) === staged.binding };
+          owns: latest => ownsStage(id, latest, staged) };
         const latest = this.compareAndSwapReceipt(id, guard, staged.ack);
         if (!guard.saved) return store.READ_BUSY;
         info = latest;
@@ -577,7 +627,7 @@ class PageQueue {
 
   updateBinding(id, info, receipt) {
     const binding = pageBinding(this.dir(id), id, info, receipt);
-    if (binding.superseded) return { conflict: pending('conflict') };
+    if (binding.superseded) return binding;
     if (binding === store.READ_BUSY || binding.removed) return store.READ_BUSY;
     if (!binding.conflict) return binding;
     const conflict = this.parkConflict(id, info);
@@ -797,7 +847,7 @@ class PageQueue {
       if (!current() || this.closed) return;
       return await store.withInfo(this.file(id), async ({ info, creation, conflict, url, version }) => {
         if (!current()) return;
-        if (conflict) return { superseded: conflict };
+        if (conflict) return remove ? conflict : { superseded: conflict };
         const held = uncertainPage(info);
         if (held && !recovery) return held;
         if (!credential) return pending(this.auth.status().signedIn ? 'failed' : 'signed_out');
@@ -818,7 +868,7 @@ class PageQueue {
           const target = removalTarget(id, remove, info);
           if (!target) return pending('invalid');
           const binding = requestBinding(id, info);
-          remove.guard = { version, binding, owner: info.page_owner,
+          remove.guard = { version, binding, identity: pageIdentity(id, info), owner: info.page_owner,
             owns: latest => removalTarget(id, remove, latest) === target && requestBinding(id, latest) === binding };
           const deleted = await unpublishPage({ ...client, id: target });
           if (!deleted && !this.owns(info, credential)) return pending('invalid');
@@ -854,7 +904,7 @@ class PageQueue {
           job.optionalPatch = false;
           const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
           job.posting = posting;
-          job.guard = { version, binding: requestBinding(id, info), owns: latest => posting.accepted
+          job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info), owns: latest => posting.accepted
             ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
             : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
         };
@@ -868,7 +918,8 @@ class PageQueue {
           info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
           store.writeJson(this.file(id), info);
           job.patchId = request;
-          job.guard = { version, binding: requestBinding(id, info), owns: latest => latest.page_pending?.patch_id === request };
+          job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
+            owns: latest => latest.page_pending?.patch_id === request };
           job.attempt = attemptKey(id, info);
           job.pageId = client.id;
         }
@@ -884,7 +935,7 @@ class PageQueue {
           if (info === store.READ_BUSY) return info;
           const receipt = store.readInfo(this.acknowledgementFile(id));
           if (receipt === store.READ_BUSY) return receipt;
-          const binding = remove ? {} : this.updateBinding(id, info, receipt);
+          const binding = remove ? pageBinding(this.dir(id), id, info, receipt) : this.updateBinding(id, info, receipt);
           return binding === store.READ_BUSY ? binding : { info, version: receiptVersion(receipt), ...binding };
         },
         cancelled: () => this.closed || !current(),
@@ -1005,21 +1056,19 @@ class PageQueue {
       const ack = receipt();
       if (!ack) return store.readInfo(file);
       if (guard.superseded) return SUPERSEDED;
-      const info = this.compareAndSwapReceipt(id, guard, ack);
-      if (info === store.READ_BUSY && guard.saved !== ack && guard.stagedAck !== ack) {
-        // Save the response even when the meeting or prior receipt cannot
-        // be verified yet. Preserve the original deadline across relaunch.
-        const { binding, version } = guard;
-        const staged = stagedFile(this.dir(id), binding, version);
+      if (guard.stagedAck !== ack) {
+        // Write ahead of both regular files, even when every read succeeds.
+        const { identity, binding, version } = guard;
+        const staged = path.join(this.dir(id), `${stagePrefix(identity, version)}${randomUUID()}.json`);
         try {
-          store.writeJson(staged, { binding, version, ack });
+          store.writeJson(staged, { identity, binding, version, ack });
           guard.staged = staged;
           guard.stagedAck = ack;
         } catch {
-          // Both paths are busy. The bounded commit loop retries them together.
+          return store.READ_BUSY;
         }
       }
-      return info;
+      return this.compareAndSwapReceipt(id, guard, ack);
     };
     onPersist?.(persist);
     let committed;

@@ -683,7 +683,8 @@ class AudioCapture {
     const client = this.client;
     if (cancelled()) return null;
     if (!client || this.closed) throw new Error('The capture process that listed has ended.');
-    const found = await this.listWindows(client, cancelled);
+    // The Windows picker needs the same channel IDs as startSession, never window titles.
+    const found = this.platform === 'win32' ? { supported: true, windows: [] } : await this.listWindows(client, cancelled);
     // Calling listChannels on a stopped SDK client can start its process again.
     if (this.client !== client || cancelled()) return null;
     try {

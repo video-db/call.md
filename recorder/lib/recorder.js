@@ -1261,6 +1261,7 @@ class Recorder {
     return {
       kind: 'window',
       mode: p.mode,
+      ...(this.displaysOnly() ? { displaysOnly: true } : {}),
       text: Picker.TEXT.heading,
       note: p.stale ? (p.mode === 'start' ? Picker.TEXT.stale : Picker.TEXT.staleCall) : null,
       windows: p.windows,
@@ -1469,7 +1470,7 @@ class Recorder {
     if (m) {
       const s = m.screen;
       // Windows with no display recorded: the screen icon still says Audio only, as on a Mac.
-      if (!s) return this.screenBySettings() ? { available: true, live: Boolean(m.live), state: 'off', app: null, on: false, canOff: false, canPick: false, settings: true } : { available: false };
+      if (!s) return this.displaysOnly() ? { available: true, live: Boolean(m.live), state: 'off', app: null, on: false, canOff: false, canPick: false, displaysOnly: true } : { available: false };
       const live = SCREEN_LIVE.has(s.state);
       const display = m.video === 'display' || s.display ? s.display || null : null;
       // A window paused by the user keeps its app's name for the screen icon (the meeting's screen says off).
@@ -1477,15 +1478,9 @@ class Recorder {
       const app = s.app || (paused ? m.window.app : null);
       // The screen icon's name for a display: as the screen button said it before the call.
       const named = display ? this.screenLabel({ display: { index: display, main: display === 1, name: s.name || null } }) : {};
-      // settings: Windows, where a click opens Settings, Recording instead of a chooser (no window can be chosen there).
-      return { available: true, live: Boolean(m.live), state: s.state, app, ...(display ? { display } : {}), ...named, ...(paused ? { paused } : {}), on: live || s.state === 'reattaching', canOff: Boolean(m.live) && live && !display, canPick: Boolean(m.live) && this.canPickDuringCall(m), ...(this.screenBySettings() ? { settings: true } : {}) };
+      return { available: true, live: Boolean(m.live), state: s.state, app, ...(display ? { display } : {}), ...named, ...(paused ? { paused } : {}), on: live || s.state === 'reattaching', canOff: Boolean(m.live) && live && !display, canPick: Boolean(m.live) && this.canPickDuringCall(m), ...(this.displaysOnly() ? { displaysOnly: true } : {}) };
     }
-    if (this.screenBySettings()) {
-      // Windows: the display the next recording records (or none), shown as on macOS; no chooser.
-      const next = this.nextScreen();
-      return { available: true, live: false, state: next ? 'next' : 'off', app: next ? next.app : null, ...(next && next.display ? { display: next.display.index } : {}), ...this.screenLabel(next), on: Boolean(next), canOff: Boolean(next), canPick: false, settings: true };
-    }
-    if (!this.windowAvailable()) return { available: false };
+    if (!this.displaysOnly() && !this.windowAvailable()) return { available: false };
     // No Screen & System Audio Recording: whatever was chosen, the next recording is audio only, and the button says so.
     // No Screen & System Audio Recording: the microphone alone records with capture 0.3.8 ("Mic only"), else nothing.
     if (this.permissionOff() === 'screen-capture') {
@@ -1494,7 +1489,7 @@ class Recorder {
     }
     const next = this.nextScreen();
     const nextDisplay = next && next.display ? next.display.index : null;
-    return { available: true, live: false, state: next ? 'next' : 'off', app: next ? next.app : null, ...(nextDisplay ? { display: nextDisplay } : {}), ...this.screenLabel(next), on: Boolean(next), canOff: Boolean(next), canPick: true };
+    return { available: true, live: false, state: next ? 'next' : 'off', app: next ? next.app : null, ...(nextDisplay ? { display: nextDisplay } : {}), ...this.screenLabel(next), on: Boolean(next), canOff: Boolean(next), canPick: true, ...(this.displaysOnly() ? { displaysOnly: true } : {}) };
   }
 
   /** The words on the screen button before a call: the display's name (the main one's from the system), or the window's app. */
@@ -1505,8 +1500,8 @@ class Recorder {
     return { label: Picker.displayLabel(name, next.display.index) };
   }
 
-  /** Windows: the screen is a display or none, chosen in Settings or the menu; there is no window chooser. */
-  screenBySettings() {
+  /** Windows offers display channels but cannot list or record individual windows. */
+  displaysOnly() {
     return this.d.platform === 'win32' && this.windowShipped();
   }
 
@@ -1578,6 +1573,7 @@ class Recorder {
     }
     const m = this.m;
     if (!m) return this.pickNext();
+    if (this.displaysOnly()) return { ok: true }; // Ignore a late pre-call click. The display has its own pause action.
     if (!m.live || m.stopping) return { ok: false, message: m.stopping ? 'The recording is being saved.' : 'The recording is still starting.' };
     return this.pickDuringCall(m);
   }
@@ -1605,7 +1601,7 @@ class Recorder {
    */
   pickNext() {
     if (!this.windowShipped()) return Promise.resolve({ ok: false, message: AUDIO_ONLY_TEXT.not_shipped });
-    if (this.d.platform !== 'darwin') return Promise.resolve({ ok: false, message: 'Recording a window works on macOS only for now.' });
+    if (this.d.platform !== 'darwin' && !this.displaysOnly()) return Promise.resolve({ ok: false, message: 'Recording a window works on macOS only for now.' });
     if (this.listing) return this.listClosing ? this.listing.then(() => this.pickNext()) : this.listing;
     this.listClosing = false;
     this.listing = this.runPickNext().finally(() => {
@@ -1632,7 +1628,9 @@ class Recorder {
     if (this.delivery.finishing()) return say('The last recording is still being saved. Try again in a few seconds.');
     // Open at once with the last lists, as Record.md draws its picker from what it already has; the capture
     // process lists again meanwhile, and the chooser follows.
-    const cached = this.screenLists || { windows: [], displays: [] };
+    const displaysOnly = this.displaysOnly();
+    // Do not offer an unplugged Windows display while the channel list refreshes.
+    const cached = (!displaysOnly && this.screenLists) || { windows: [], displays: [] };
     const currentOf = (windows) => {
       const hit = this.next && !this.next.display ? Picker.matchWindow(windows, this.next) : null;
       return hit && hit.window ? hit.window.token : null;
@@ -1669,7 +1667,7 @@ class Recorder {
       currentDisplay: displayOf(cached.displays),
       loading: true,
       // The default display (or one chosen): the chooser opens on its display tab, before the list has come.
-      tab: (this.nextScreen() || {}).display ? 'display' : 'window',
+      tab: (this.nextScreen() || {}).display ? 'display' : displaysOnly ? 'audio' : 'window',
     });
     const picker = this.picker;
     const close = () => picker && !picker.answered && picker.done({ cancel: true });
@@ -1679,7 +1677,7 @@ class Recorder {
       if (got && !picker.answered) {
         lister = got.capture;
         const found = got.found;
-        this.noteWindowSupport(found);
+        if (!displaysOnly) this.noteWindowSupport(found);
         if (!found.supported) {
           close();
           await answer;

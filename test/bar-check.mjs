@@ -1744,3 +1744,85 @@ test('the full bar holds a cleared warning even at the minimum work area', async
     assert.ok((await stop.boundingBox()).width < original.width);
   }
 });
+for (const scale of [1, 1.5]) test('Windows display chooser is shaped and keeps the host fixed at ' + scale, async t => {
+  const page = await fixture(t, 'light', scale, 'Win32');
+  await page.setViewportSize({ width: 752, height: 780 });
+  await show(page, 'idle', { screen: { available: true, displaysOnly: true, state: 'next', display: 1, label: 'Display 1' } });
+  await page.evaluate(() => emit({ type: 'shape' }));
+  const displays = ['Display 1', 'Studio', 'Desk'].map((name, i) => ({ name, index: i + 1, id: 'display:' + (i + 1) }));
+  const open = async (items, currentDisplay) => {
+    await page.locator('#ch-screen').click();
+    assert.equal(await page.evaluate(() => sent.filter(m => m.type === 'screen').length), 1);
+    await page.evaluate(({ items, currentDisplay }) => {
+      emit({ type: 'pill', pill: { kind: 'window', mode: 'next', displaysOnly: true, windows: [], displays: items,
+        currentDisplay, offLabel: currentDisplay ? 'Stop recording the screen' : null } });
+    }, { items, currentDisplay });
+    await page.waitForFunction(() => panelMode === 'picker' && sent.filter(m => m.type === 'shape').at(-1)?.parts.length === 2);
+    assert.deepEqual(await page.getByRole('tab').allTextContents(), ['Audio only', 'Display']);
+    assert.equal(await page.locator('#pick-title').innerText(), 'Record with the audio');
+    const panel = await clientBox(page, '#panel');
+    const parts = await page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts);
+    const regions = widgetRects(parts, page.viewportSize(), 'win32');
+    for (const button of await page.locator('#pick-tabs button:visible, #pick-tiles button:visible, #pick-close').all()) {
+      const r = await button.boundingBox();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      assert.ok(regions.some(b => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height));
+    }
+    assert.ok(parts.some(p => !p.surface && p.x === panel.x && p.width === panel.width));
+  };
+  const close = async expected => {
+    await page.waitForFunction(() => sent.some(m => m.type === 'window-pick'));
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'window-pick')), [{ type: 'window-pick', ...expected }]);
+    await page.evaluate(() => emit({ type: 'pill', pill: null }));
+    await page.waitForFunction(() => panel.hidden && sent.filter(m => m.type === 'shape').at(-1)?.parts.length === 1);
+    const bounds = await page.evaluate(() => {
+      const L = window.CallmdLayout;
+      const area = { x: 0, y: 0, width: 1440, height: 900 };
+      const dock = { h: 'center', v: place.v === 'below' ? 'top' : 'bottom' };
+      const reports = sent.filter(m => m.type === 'size');
+      sent.length = 0;
+      return reports.map(({ bar, panel: content }) => {
+        const anchor = L.screenAnchor({ dock }, area, bar);
+        return L.place({ anchor, area, bar, content, panel: { width: 720, height: 700 } }).bounds;
+      });
+    });
+    assert.ok(bounds.length >= 2);
+    assert.ok(bounds.every(b => JSON.stringify(b) === JSON.stringify(bounds[0])));
+  };
+  for (const v of ['above', 'below']) {
+    await page.evaluate(v => { applyLayout({ v }); sent.length = 0; }, v);
+    await open(displays.slice(0, 1), 'display:1');
+    assert.equal(await page.locator('#pick-hint').textContent(), 'Everything on this display is recorded, including notifications.');
+    await page.locator('.pick-tile[aria-selected=true]').click();
+    await close({ cancel: true });
+    await open(displays, 'display:1');
+    assert.deepEqual(await page.locator('.pick-tile .desk').allTextContents(), ['1', '2', '3']);
+    assert.deepEqual(await page.locator('.pick-tile b').allTextContents(), displays.map(d => d.name));
+    assert.equal(await page.locator('.pick-tile img').count(), 0);
+    await page.locator('.pick-tile').nth(1).click();
+    await close({ display: 'display:2' });
+    await open(displays, 'display:2');
+    await page.getByRole('tab', { name: 'Audio only' }).click();
+    await close({ audioOnly: true });
+    await open(displays, null);
+    assert.equal(await page.locator('#pick-hint').textContent(), 'Only your microphone and the computer audio are recorded.');
+    await page.getByRole('tab', { name: 'Display' }).click();
+    assert.equal(await page.locator('.pick-tile[aria-selected=true]').count(), 0);
+    await page.locator('#pick-close').click();
+    await close({ cancel: true });
+  }
+});
+
+test('Windows in-call display clicks pause and resume, and audio only stays a label', async t => {
+  const page = await fixture(t, 'dark', 1.5, 'Win32');
+  for (const [state, tip, paused] of [['recording', 'Pause recording the display', true], ['paused', 'Display paused · click to record it again', false], ['off', 'Screen off', null]]) {
+    await show(page, 'recording', { screen: { available: true, live: true, displaysOnly: true, state, display: state === 'off' ? null : 2 } });
+    const icon = page.locator('#ch-screen');
+    assert.equal(await icon.getAttribute('data-tip'), tip);
+    assert.equal(await icon.evaluate(el => el.classList.contains('paused') && el.classList.contains('slashed')), state === 'paused');
+    await page.evaluate(() => { sent.length = 0; });
+    await icon.click();
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => ['settings', 'screen', 'screen-pause'].includes(m.type))),
+      paused === null ? [] : [{ type: 'screen-pause', paused }]);
+  }
+});

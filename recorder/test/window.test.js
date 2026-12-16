@@ -191,13 +191,13 @@ test('a window picked earlier is found again in a new process by bundle id and t
   assert.deepEqual(Picker.matchWindow(plain, null), { window: null, reason: 'none' });
 });
 
-test('before recording, the screen hint follows the available picker or Settings', () => {
+test('the screen hint follows the available capture sources', () => {
   const display = { state: 'next', display: 1 };
-  assert.equal(Picker.iconText({ ...display, settings: true }).title, 'Records display 1 when you start. Click to change it in Settings.');
-  assert.equal(Picker.iconText({ state: 'off', settings: true }).title, 'Screen off. Click to change it in Settings.');
+  assert.equal(Picker.iconText({ ...display, displaysOnly: true }).title, 'Records display 1 when you start');
+  assert.equal(Picker.iconText({ state: 'off', displaysOnly: true }).title, 'Screen off');
   assert.equal(Picker.iconText(display).title, 'Records display 1 when you start');
-  assert.equal(Picker.iconText({ state: 'off', settings: true, live: true }).title, 'Screen off');
-  assert.equal(Picker.screenIcon({ state: 'recording', display: 1, settings: true }).click, 'pause');
+  assert.equal(Picker.iconText({ state: 'off', displaysOnly: true, live: true }).title, 'Screen off');
+  assert.equal(Picker.screenIcon({ state: 'recording', display: 1, displaysOnly: true }).click, 'pause');
 });
 
 test('the screen icon is off unless a window is picked, names the app only, and says what a click does', () => {
@@ -944,11 +944,15 @@ test('an older capture binary: audio only, said once on the controls, and the sc
   await ctx.rec.shutdown();
 });
 
-test('on Windows the screen icon says what the next recording records and opens Settings (no chooser); --window records audio only and says why, without asking the binary', async () => {
+test('on Windows the screen button offers displays, but --window records audio only and says why, without asking the binary', async () => {
   const ctx = setup({ platform: 'win32' });
-  // Screen by default off: the icon shows Off; a click goes to Settings (main.js), never a chooser.
-  assert.deepEqual(ctx.rec.screenView(), { available: true, live: false, state: 'off', app: null, on: false, canOff: false, canPick: false, settings: true });
-  assert.deepEqual(await ctx.rec.screenClick(), { ok: false, message: 'Recording a window works on macOS only for now.' });
+  // Screen by default off: the icon shows Off and the chooser starts on Audio only.
+  assert.deepEqual(ctx.rec.screenView(), { available: true, live: false, state: 'off', app: null, on: false, canOff: false, canPick: true, displaysOnly: true });
+  const pending = ctx.rec.screenClick();
+  await until(() => ctx.rec.picker && !ctx.rec.picker.loading, 2000, 'the audio-only chooser');
+  assert.equal(lastPill(ctx).tab, 'audio');
+  ctx.rec.answerWindow({ cancel: true });
+  await pending;
   ctx.rec.start({ title: 'Windows call', window: true });
   await ctx.rec.startPromise;
   assert.equal(ctx.rec.status, 'recording');
@@ -961,21 +965,54 @@ test('on Windows the screen icon says what the next recording records and opens 
   await ctx.rec.shutdown();
 });
 
+test('the Windows chooser uses display channels, remembers one and falls back when disconnected', async t => {
+  const ctx = setup({ platform: 'win32', screenDefault: 'display' });
+  t.after(() => ctx.rec.shutdown());
+  FakeCaptureClient.displays = [{ id: 'display:7', name: 'Main' }, { id: 'display:42', name: 'Studio' }];
+  async function choose(expected, choice, count) {
+    const pending = ctx.rec.screenClick();
+    await until(() => ctx.rec.picker && !ctx.rec.picker.loading, 2000, 'the display chooser');
+    const p = lastPill(ctx);
+    assert.equal(p.displaysOnly, true);
+    assert.equal(p.displays.length, count);
+    assert.equal(p.currentDisplay, expected);
+    assert.equal(p.tab, expected ? 'display' : 'audio');
+    assert.deepEqual(p.windows, []);
+    assert.ok(!capClient().calls.some(c => c[0] === 'command' && /window/i.test(c[1])));
+    assert.ok(ctx.rec.answerWindow(choice).ok);
+    return pending;
+  }
+  assert.deepEqual(await choose('display:7', { display: 'display:42' }, 2), { ok: true, on: true, display: 2 });
+  assert.deepEqual(loadSettings(ctx.settingsFile).display_last, { id: 'display:42', name: 'Studio', index: 2 });
+  assert.equal(ctx.rec.next.display.id, 'display:42');
+  await recording(ctx);
+  assert.equal(startCall()[1].channels.find(c => c.type === 'video').channelId, 'display:42');
+  await ctx.rec.screenClick();
+  assert.equal(ctx.rec.picker, null);
+  assert.equal(ctx.rec.canPickDuringCall(), false);
+  await ctx.rec.stop('user');
+  FakeCaptureClient.displays.pop();
+  await choose('display:7', { audioOnly: true }, 1);
+  assert.equal(ctx.rec.nextScreen(), null);
+  await choose(null, { display: 'display:7' }, 1);
+  assert.equal(loadSettings(ctx.settingsFile).display_last, null);
+});
+
 test('on Windows a recording records the main display by default, without asking about windows; Audio only by default records none', async () => {
   const ctx = setup({ platform: 'win32', screenDefault: 'display' });
   FakeCaptureClient.displays = [
     { id: 'display:1', name: 'Generic PnP Monitor' },
     { id: 'display:2', name: 'DELL U2723QE' },
   ];
-  // The screen icon shows the display the recording will record; there is no chooser on Windows.
-  assert.deepEqual(ctx.rec.screenView(), { available: true, live: false, state: 'next', app: 'Display 1', display: 1, label: 'Display 1', on: true, canOff: true, canPick: false, settings: true });
+  // The screen icon shows the display the recording will record.
+  assert.deepEqual(ctx.rec.screenView(), { available: true, live: false, state: 'next', app: 'Display 1', display: 1, label: 'Display 1', on: true, canOff: true, canPick: true, displaysOnly: true });
   await recording(ctx);
   const video = startCall()[1].channels.find((c) => c.type === 'video');
   assert.equal(video && video.channelId, 'display:1', 'the first display the capture program lists');
   assert.ok(!capClient().calls.some((c) => c[0] === 'command' && /window/i.test(c[1])), 'nothing about windows is asked');
   assert.equal(ctx.rec.screenRecorded(), true);
   assert.equal(ctx.rec.screenView().display, 1);
-  assert.equal(ctx.rec.screenView().settings, true, 'during the call too: the screen icon shows the display');
+  assert.equal(ctx.rec.screenView().displaysOnly, true, 'during the call too: the screen icon shows the display');
   // As on a Mac, the screen icon pauses the display and records it again.
   assert.deepEqual(await ctx.rec.pauseDisplay(true), { ok: true, paused: true });
   assert.deepEqual(capClient().calls.filter((c) => c[0] === 'pause').pop(), ['pause', ['screen']]);
@@ -989,7 +1026,7 @@ test('on Windows a recording records the main display by default, without asking
   assert.equal(startCall()[1].channels.length, 2, 'audio only');
   assert.equal(off.rec.snapshot().meeting.screen, null);
   // The screen icon still shows during the call, as Audio only.
-  assert.deepEqual(off.rec.screenView(), { available: true, live: true, state: 'off', app: null, on: false, canOff: false, canPick: false, settings: true });
+  assert.deepEqual(off.rec.screenView(), { available: true, live: true, state: 'off', app: null, on: false, canOff: false, canPick: false, displaysOnly: true });
   assert.equal(Picker.screenIcon(off.rec.screenView()).kind, 'audio');
   await off.rec.stop('user');
   await off.rec.shutdown();

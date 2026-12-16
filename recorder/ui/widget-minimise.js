@@ -122,10 +122,11 @@ function renderCompact(now) {
 }
 
 // Keep the full layout as the positioning reference even while only Stop and Expand are visible.
-function updateReveal(b, stop) {
-  const insets = window.CallmdLayout.revealInsets({ left: b.left, right: b.right, width: b.width, layoutWidth: bar.offsetWidth }, stop);
-  barFrame.style.setProperty('--small-left', insets.left + 'px');
-  barFrame.style.setProperty('--small-right', insets.right + 'px');
+function updateReveal(width, start, stopWidth) {
+  const insets = window.CallmdLayout.revealInsets(
+    { left: 0, right: width }, { left: start, right: start + stopWidth }, devicePixelRatio);
+  setBarLength('--small-left', layoutUnit(insets.left));
+  setBarLength('--small-right', layoutUnit(insets.right));
 }
 
 // Keep the controls in flow. Pause any width changes already underway and defer new
@@ -216,7 +217,10 @@ function finishReveal() {
   delete bar.dataset.changing;
   changing = false;
   if (!compactActive() && frozenWidths) releaseLayout();
-  if (stopBtn.style.width && !pointerOnBar() && !press && inRecording(state)) holdStopPosition(false);
+  // A shortcut can finish expanding with the pointer elsewhere. Release
+  // its temporary hold before the name closes, but keep a peek anchored.
+  const expanded = sizeMode === 'full' && heldStop;
+  if ((expanded || stopBtn.style.width) && !pointerOnBar() && !press && inRecording(state)) holdStopPosition(false);
   render();
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;

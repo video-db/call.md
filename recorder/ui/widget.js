@@ -130,13 +130,11 @@ function spokenTime(ms) {
 let stopGrowth = 0;
 function resetStopGrowth() {
   stopGrowth = 0;
-  barFrame.style.removeProperty('--stop-growth');
 }
 
 function adjustStopGrowth(delta) {
   if (!delta || barFrame.dataset.h !== 'center') return;
   stopGrowth += delta;
-  barFrame.style.setProperty('--stop-growth', stopGrowth + 'px');
 }
 
 function updateStopText(text, badge, live) {
@@ -153,7 +151,7 @@ function updateStopText(text, badge, live) {
   const after = stopBtn.getBoundingClientRect().width;
   if (hold && after < before.width) {
     heldStop = before;
-    stopBtn.style.width = before.width + 'px';
+    stopBtn.style.width = layoutUnit(before.width) + 'px';
   } else adjustStopGrowth(after - before.width);
 }
 

@@ -47,7 +47,13 @@ sizes.observe(chScreen);
 sizes.observe(panel);
 sizes.observe(txBox);
 window.addEventListener('resize', fitBar);
+// Moving between displays need not change the window's DIP dimensions.
+new ResizeObserver(fitBar).observe(document.documentElement, { box: 'device-pixel-content-box' });
+bar.addEventListener('transitionend', e => {
+  if (e.propertyName === 'transform' || e.propertyName === 'left') alignIcons(bar.getBoundingClientRect());
+});
 
+applyLayout(place);
 render();
 reportSize();
 let refreshShape = null;

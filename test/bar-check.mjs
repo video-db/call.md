@@ -51,6 +51,15 @@ async function show(page, status, extra = {}) {
   });
 }
 
+// Use the same DOM geometry as the renderer. At fractional scales Playwright
+// can reconstruct a slightly different width by subtracting the two edges.
+function clientBox(page, selector) {
+  return page.locator(selector).evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+}
+
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), omitBackground: true });
 }
@@ -204,7 +213,7 @@ for (const scale of [1, 1.5]) test('Windows margins stay transparent during a co
     emit({ type: 'shape' });
     return sent.find(m => m.type === 'shape').parts[0];
   });
-  assert.deepEqual(part, { ...await page.locator('#bar-surface').boundingBox(), radius: 20 });
+  assert.deepEqual(part, { ...await clientBox(page, '#bar-surface'), radius: 20 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -443,7 +452,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
     await page.evaluate(() => emit({ type: 'shape' }));
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     const stop = await page.locator('#stop').boundingBox();
-    const full = await page.locator('#bar').boundingBox();
+    const full = await clientBox(page, '#bar');
     for (const small of [true, false]) {
       await page.evaluate(on => {
         chooseCompact(on);
@@ -597,7 +606,69 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
-for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
+for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device pixels at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale);
+  await page.setViewportSize({ width: 753, height: 121 });
+  async function check(h, stage) {
+    const result = await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const icons = [...bar.querySelectorAll('svg, .dot, .levels')].filter(el =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().width);
+      const off = [];
+      for (const el of [barFrame, bar, surface, ...icons]) {
+        const r = el.getBoundingClientRect();
+        for (const key of ['left', 'top', 'right', 'bottom', 'width', 'height']) {
+          const px = r[key] * devicePixelRatio;
+          // Chromium stores layout in 1/64 DIP units, including thirds of a DIP at 150%.
+          if (Math.abs(px - Math.round(px)) > .025) off.push([el.id || el.parentElement.id, key, px]);
+        }
+      }
+      return { off, icons: icons.map(i => i.parentElement.id) };
+    });
+    assert.deepEqual(result.off, [], [h, stage, JSON.stringify(result.off)].join(' '));
+    if (stage === 'small') assert.ok(result.icons.includes('expand'));
+    if (stage === 'recording') {
+      const art = await page.locator('#stop svg, #ask .bot').evaluateAll(icons => icons.map(el => {
+        const style = getComputedStyle(el);
+        return parseFloat(style.width) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      }));
+      assert.deepEqual(art, [17, 19]);
+      for (const id of ['ch-screen', 'speaker', 'ask', 'stop', 'people-btn']) assert.ok(result.icons.includes(id), id);
+    }
+  }
+  for (const h of ['left', 'center', 'right']) {
+    await page.evaluate(h => applyLayout({ h, barSide: 24 }), h);
+    await show(page, 'idle');
+    await check(h, 'idle');
+    await show(page, 'recording', { muted: { them: true }, names: true, people: [{ key: 'a', label: 'Speaker 1' }] });
+    await check(h, 'recording');
+    await page.mouse.move(...await center(page, '#ch-screen'));
+    await page.waitForFunction(() => chScreen.offsetWidth > 50);
+    await check(h, 'hover');
+    await page.mouse.move(0, 0);
+    await page.waitForFunction(() => chScreen.offsetWidth === 30);
+    await check(h, 'leave');
+    await page.evaluate(() => chooseCompact(true));
+    await check(h, 'small');
+    await page.evaluate(() => emit({ type: 'state', state: { elapsedMs: 3600000, storageLeftMs: 120000 } }));
+    await check(h, 'warning');
+    await page.evaluate(() => chooseCompact(false));
+    await check(h, 'full');
+    await show(page, 'paused');
+    await check(h, 'paused');
+  }
+  if (scale === 1) {
+    const session = await page.context().newCDPSession(page);
+    for (const deviceScaleFactor of [1.5, 2, 1]) {
+      await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor, mobile: false });
+      await page.waitForFunction(dpr => devicePixelRatio === dpr &&
+        parseFloat(barFrame.style.getPropertyValue('--pixel')) === 1 / dpr, deviceScaleFactor);
+      await check('right', 'display change to ' + deviceScaleFactor);
+    }
+  }
+});
+
+for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
   test(`screen name holds its edge without moving the window, ${theme} ${scale}×`, async t => {
     const page = await fixture(t, theme, scale);
     await page.setViewportSize({ width: 752, height: 160 });
@@ -796,7 +867,7 @@ for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from th
       assert.equal(sample.badge, badge, note);
       assert.equal(sample.name.endsWith(' left'), Boolean(badge), note);
       if (badge) assert.ok(sample.name.endsWith(badge[0] + (badge === '1 min' ? ' minute left' : ' minutes left')), note);
-      assert.equal(sample.icon, 17, note);
+      assert.equal(sample.icon, 18, note);
       assert.ok(sample.shape, note);
       if (h === 'right') assert.equal(sample.right, original.x + original.width, note);
       else assert.equal(sample.x, original.x, note);
@@ -926,7 +997,7 @@ test('narrow displays use spare margins, then compact the screen, Ask and People
     assert.ok(b.x >= 7.99 && b.x + b.width <= Math.ceil(width) + 8.01, JSON.stringify({ b, width }));
     assert.equal(Math.abs((await page.locator('#ch-screen').boundingBox()).width - screen.width) < .01, step > 0);
     assert.equal((await page.locator('#ask').boundingBox()).width === 30, step >= 2);
-    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 19);
+    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 20);
     assert.equal(await page.locator('#people-btn').isVisible(), step < 3);
     assert.deepEqual(await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]), tips);
     await page.mouse.move(0, 0);
@@ -999,12 +1070,12 @@ test('the square, digits and badge keep the same hit through a real narrow hover
   for (const h of ['right', 'center', 'left']) for (const names of [true, false]) for (const width of [330, 403, 440]) {
     await narrowPill(page, h, width, 752 - width, names);
     await page.evaluate(() => peek.reset('small')); // skip only the post-shrink cooldown
-    const origin = await page.locator('#stop').boundingBox();
+    const origin = await clientBox(page, '#stop');
     const held = width !== 403;
     if (held) await page.mouse.move(...await center(page, '#stop .ico-sq'));
     await growPill(page);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    const small = await page.locator('#stop').boundingBox();
+    const small = await clientBox(page, '#stop');
     const note = JSON.stringify({ h, names, width, origin, small });
     if (held) {
       const edge = r => h === 'right' ? r.x + r.width : r.x;
@@ -1019,7 +1090,7 @@ test('the square, digits and badge keep the same hit through a real narrow hover
         await page.evaluate(() => reveal.finish());
         await page.waitForFunction(() => !changing);
       } else await page.evaluate(t => { reveal.currentTime = t; }, ms);
-      const r = await page.locator('#stop').boundingBox();
+      const r = await clientBox(page, '#stop');
       assert.ok(Math.abs(r.x - small.x) < .02 && r.width === small.width, note);
       for (const point of points) {
         await page.mouse.click(...point);

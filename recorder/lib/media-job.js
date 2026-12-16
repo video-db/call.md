@@ -35,8 +35,7 @@ class MediaJob {
     this.generation = recorder.balanceAccount;
   }
 
-  current() {
-    const info = store.readJson(this.file);
+  current(info = store.readJson(this.file)) {
     if (!info || this.expected !== revision(info)) throw new MediaPaused();
     return info;
   }
@@ -180,20 +179,26 @@ class MediaJob {
       const info = store.readJson(this.file);
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
+        const changedWait = Boolean(info.export?.status_check) !== Boolean(next.status_check);
         info.export = next;
         if (next.status === 'failed' && info.status === 'processing') info.status = 'complete';
         delete info.media_pending;
+        let saved = false;
         try {
           store.writeJson(this.file, info);
+          saved = true;
+        } catch {
+          // A local fault does not count against the service's attempt limit.
+        }
+        if (saved) {
           this.rec.mediaAnswers.delete(this.expected);
           if (pending) {
             try { fs.rmSync(receipt, { force: true }); } catch { /* the id is no longer referenced */ }
           }
           this.info = info;
           this.expected = revision(info);
+          if (changedWait) this.rec.indexRecording(this.id, info);
           return;
-        } catch {
-          // A local fault does not count against the service's attempt limit.
         }
       }
       if (pending && !backedUp) {

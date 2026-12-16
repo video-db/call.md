@@ -584,11 +584,12 @@ class Recorder {
 
   // Standalone reads (before a meeting and while processing) have no live
   // streams to rebind. A second refusal goes straight back to the caller.
-  async readClient(vdb, read) {
+  async readClient(vdb, read, beforeRefresh = () => {}) {
     try {
       return await read(vdb);
     } catch (error) {
       if (!isAuthError(error)) throw error;
+      beforeRefresh();
       const key = await this.d.auth.credential({ refresh: true, used: vdb.apiKey });
       if (!key || key === vdb.apiKey) throw error;
       return read(this.newClient(key));
@@ -4085,7 +4086,7 @@ class Recorder {
       return operation(vdb, guard);
     };
     try {
-      return await (read ? this.readClient(client, request) : request(client));
+      return await (read ? this.readClient(client, request, () => job.guard()) : request(client));
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (!read) {
@@ -4105,13 +4106,19 @@ class Recorder {
   // Persist the schedule so relaunch and manual refresh cannot reset it.
   async mediaStatus(job, url, request) {
     const exp = job.info.export;
-    const previous = exp.status_check;
+    const previous = exp.status_check?.url === url ? exp.status_check : null;
     let result;
     try {
       result = await this.processingRequest(job, request, { read: true });
     } catch (error) {
+      // The caller checkpoints the terminal transition. Remove its wait
+      // in that same write, before a replacement can inherit the budget.
+      if (error.terminalJob) {
+        delete exp.status_check;
+        throw error;
+      }
       const status = Number(error.response?.status || error.status);
-      if (error instanceof MediaPaused || error.terminalJob || error.unknownOutcome || !(status >= 400 && status < 500)) throw error;
+      if (error instanceof MediaPaused || error.unknownOutcome || !(status >= 400 && status < 500)) throw error;
       job.guard();
       // A new sign-in may resume a 401 sooner. The refused credential
       // remains blocked by processingClient, even while the timer runs.
@@ -4124,7 +4131,6 @@ class Recorder {
         else Object.assign(next, stopped, { source: 'mix' });
       }
       await job.commit(next);
-      this.indexRecording(job.id, job.info);
       if (!wait) {
         this.log('warn', 'could not confirm recording progress', { meetingId: job.id, status });
         job.guard();
@@ -4135,7 +4141,6 @@ class Recorder {
     if (previous) {
       delete exp.status_check;
       await job.commit(exp);
-      this.indexRecording(job.id, job.info);
     }
     return result;
   }
@@ -4248,7 +4253,7 @@ class Recorder {
       const links = await this.processingRequest(job, (client, guard) => client.videoLinks(info.collection_id, record.video_id, guard), { read: true });
       job.guard();
       if (!links) return { status: 'pending', video_id: record.video_id };
-      return this.recordingReady(meetingId, { ...record, status: 'ready', stream_url: links.streamUrl, player_url: links.playerUrl, length_sec: links.lengthSec || record.length_sec });
+      return this.recordingReady(meetingId, { ...record, status: 'ready', stream_url: links.streamUrl, player_url: links.playerUrl, length_sec: links.lengthSec || record.length_sec }, { job });
     }
     let rec;
     try {
@@ -4264,7 +4269,7 @@ class Recorder {
     if (playable(latest) || latest?.video_id || (latest?.status === 'failed' && info.export?.status !== 'failed')) return latest;
     job.guard();
     if (rec.ready) {
-      return this.recordingReady(meetingId, { status: 'ready', video_id: rec.videoId, stream_url: rec.streamUrl, player_url: rec.playerUrl, length_sec: rec.lengthSec });
+      return this.recordingReady(meetingId, { status: 'ready', video_id: rec.videoId, stream_url: rec.streamUrl, player_url: rec.playerUrl, length_sec: rec.lengthSec }, { job });
     }
     const exp = info.export && typeof info.export === 'object' ? info.export : null;
     const live = info.status === 'recording' || Boolean(this.m && this.m.id === meetingId);
@@ -4457,7 +4462,7 @@ class Recorder {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       job.guard();
       try {
-        const ready = await this.recordingReady(job.id, record);
+        const ready = await this.recordingReady(job.id, record, { job });
         if (!ready) throw new MediaPaused();
         this.saveVideo(job.id);
         return ready;
@@ -4530,6 +4535,7 @@ class Recorder {
     const now = this.saveRecord(meetingId);
     if (!now) return false;
     now.info.export = { ...now.exp, ...extra, save };
+    delete now.info.export.status_check;
     store.writeJson(file, now.info);
     return true;
   }
@@ -4762,7 +4768,7 @@ class Recorder {
       player_url: record.player_url || null,
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
-    });
+    }, { sessionId });
     if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
     this.publish();
     return ready;
@@ -4840,6 +4846,7 @@ class Recorder {
       [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key));
     if (!allowed() || !this.d.CaptureClient) return null;
     await this.quietCallWatch();
+    if (!allowed()) return null;
     let token = null;
     let vdb;
     try {
@@ -4908,9 +4915,18 @@ class Recorder {
   // ------------------------------------------------------- the recording link
 
   /** The recording is ready (VideoDB's own export, or the mix): info.json, events.jsonl, summary.md and the review page say so. */
-  recordingReady(meetingId, record) {
+  recordingReady(meetingId, record, { job, sessionId } = {}) {
     const file = this.pages.file(meetingId);
-    return store.withInfo(file, info => this.commitRecording(meetingId, record, info), { cancelled: () => this.closed });
+    return store.withInfo(file, info => {
+      // A busy read can yield to sign-out or a replacement capture.
+      // Check the exact snapshot about to be committed on every attempt.
+      if (sessionId && info?.capture_session_id !== sessionId) return null;
+      if (job) {
+        job.guardAccount(undefined, job.info.media_owner);
+        job.current(info);
+      }
+      return this.commitRecording(meetingId, record, info);
+    }, { cancelled: () => this.closed });
   }
 
   commitRecording(meetingId, record, info) {
@@ -6064,8 +6080,6 @@ class Recorder {
     if (this.renaming) return this.renaming;
     this.renaming = (async () => {
       const counts = { renamed: 0, kept: 0, gone: 0, failed: 0 };
-      const vdb = await this.client();
-      if (!vdb) return counts;
       for (const id of P.listMeetingIds(this.d.dataDir)) {
         if (this.m) break; // a recording started: the rest waits for the next launch
         const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
@@ -6073,20 +6087,23 @@ class Recorder {
         const label = info && info.label;
         if (!label || !label.video_id || !label.named || !info.collection_id || label.v >= VIDEO_NAMES_V) continue;
         const job = new MediaJob(this, id, info);
-        let client = vdb;
+        let client;
         const guard = () => {
-          const now = job.guard(client.apiKey);
+          const now = job.guard(client?.apiKey);
           if (this.m || now.label?.video_id !== label.video_id || now.label.v >= VIDEO_NAMES_V) throw new MediaPaused();
           return now;
         };
         try {
           await job.verifyOwner();
+          guard();
+          client = await this.client();
+          if (!client) break;
           const name = videoName(info);
-          const current = await this.readClient(vdb, fresh => {
+          const current = await this.readClient(client, fresh => {
             client = fresh;
             guard();
             return client.videoName(info.collection_id, label.video_id, guard);
-          });
+          }, guard);
           const ours = current !== null && earlierVideoNames(info).has(current);
           guard();
           if (ours && current !== name) {

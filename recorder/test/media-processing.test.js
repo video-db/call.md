@@ -627,3 +627,149 @@ test('a busy ownership checkpoint saves the verified answer without a second loo
   assert.equal(f.read().media_owner, 'a');
   assert.deepEqual(f.requests, [['owner', 'a1', 'session-a', 'collection-a', 'a'], ...downloadAndSave]);
 });
+
+for (const op of ['export', 'render', 'download', 'upload']) {
+  test(op + ' replacement after a refused read and terminal result starts with its own status budget', async t => {
+    const saving = op === 'download' || op === 'upload';
+    const f = fixture(t, saving);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const queued = name => op === 'export' ? { state: 'processing', jobUrl: pending(name).jobUrl } : pending(name);
+    const check = op + 'Status';
+    const refused = () => { throw Object.assign(new Error('bad request'), { response: { status: 400, data: { status: 'failed' } } }); };
+    f.replies[op] = queued(op);
+    f.replies[check] = refused;
+    await f.step(f.rec);
+    const original = f.writes();
+    await f.step(f.rec);
+    await f.rec.shutdown();
+    now = f.read().export.status_check.next_at;
+    const next = f.make();
+    f.replies[check] = () => V[op + 'Answer']({ status: 'failed' });
+    f.replies[op] = queued('replacement');
+    await f.step(next);
+    assert.equal(f.read().export.status_check, undefined);
+    if (!saving) assert.deepEqual(next.notReady({ forQuit: true }), [id]);
+    if (op !== 'render') await f.step(next);
+    assert.deepEqual(f.writes(), [...original, original.at(-1)]);
+    f.replies[check] = refused;
+    await f.step(next);
+    const budget = f.read().export.status_check;
+    assert.equal(budget.url, pending('replacement').jobUrl);
+    assert.equal(budget.attempt, 1);
+    assert.equal(budget.next_at, now + 30000);
+    assert.deepEqual(next.notReady({ forQuit: true }), []);
+  });
+}
+
+for (const change of ['switch', 'supersede', 'switch and supersede']) {
+  test('a busy native link commit resumes only the original job after ' + change, async t => {
+    const f = fixture(t);
+    const original = { ...f.read(), capture_local: true, export: { status: 'pending', stage: 'linking', video_id: 'm-aaa', source: 'file' } };
+    const replacement = { ...original, capture_session_id: 'session-b', collection_id: 'collection-b',
+      media_owner: change.includes('switch') ? 'b' : 'a', page_owner: change.includes('switch') ? 'b' : 'a',
+      export: { status: 'pending', stage: 'delivering' } };
+    store.writeJson(f.info, original);
+    f.replies.links = { streamUrl: stream };
+    let busy = true;
+    let resume = false;
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (target, ...args) => {
+      if (target === f.info && busy && new Error().stack.includes('Recorder.recordingReady')) {
+        busy = false;
+        if (!resume) queueMicrotask(() => {
+          if (change.includes('switch')) f.sign('b1');
+          if (change.includes('supersede')) store.writeJson(f.info, replacement);
+        });
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return read(target, ...args);
+    });
+    await f.step(f.rec);
+    assert.equal(busy, false);
+    assert.deepEqual(f.read(), change.includes('supersede') ? replacement : original);
+    assert.deepEqual(f.requests, [['links', 'a1', 'collection-a', 'm-aaa']]);
+    store.writeJson(f.info, original);
+    f.sign('a2');
+    const next = f.make();
+    resume = true;
+    busy = true;
+    await f.step(next);
+    assert.equal(busy, false);
+    assert.equal(f.read().export.status, 'ready');
+    assert.equal(f.read().export.video_id, 'm-aaa');
+    assert.deepEqual(f.requests.slice(1), [['links', 'a2', 'collection-a', 'm-aaa'], ['label', 'a2', 'collection-a', 'm-aaa']]);
+  });
+}
+
+for (const source of ['server export', 'finished mix']) {
+  test('a busy ' + source + ' commit discards a result for a superseded capture', async t => {
+    const f = fixture(t);
+    const record = { status: 'ready', source: 'mix', stream_url: stream };
+    if (source === 'server export') f.replies.lookup = { ready: true, videoId: 'm-aaa', streamUrl: stream };
+    else store.writeJson(f.info, { ...f.read(), export: { status: 'pending', stage: 'rendered', result: record } });
+    const replacement = { ...f.read(), capture_session_id: 'session-b', export: { status: 'pending' } };
+    const read = fs.readFileSync;
+    let busy = true;
+    t.mock.method(fs, 'readFileSync', (target, ...args) => {
+      if (target === f.info && busy && new Error().stack.includes('Recorder.recordingReady')) {
+        busy = false;
+        queueMicrotask(() => store.writeJson(f.info, replacement));
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return read(target, ...args);
+    });
+    await f.step(f.rec);
+    assert.equal(busy, false);
+    assert.deepEqual(f.read(), replacement);
+    assert.deepEqual(f.requests, source === 'server export' ? [lookup] : []);
+  });
+}
+
+for (const op of ['links', 'lookup', 'name']) {
+  for (const change of ['switch', 'generation', 'revision']) {
+    test(op + ' 401 after ' + change + ' requests no renewal', async t => {
+      const f = fixture(t);
+      if (op === 'links') store.writeJson(f.info, { ...f.read(), capture_local: true, export: { status: 'pending', stage: 'linking', video_id: 'm-old' } });
+      if (op === 'name') store.writeJson(f.info, { ...f.read(), label: { named: true, video_id: 'm-old' } });
+      const requests = [];
+      const credential = f.rec.d.auth.credential;
+      f.rec.d.auth.credential = options => {
+        requests.push(options?.refresh ? 'renew' : 'acquire');
+        return credential();
+      };
+      f.replies[op] = () => {
+        if (change === 'switch') f.sign('b1');
+        if (change === 'generation') f.rec.forgetCredits(false);
+        if (change === 'revision') store.writeJson(f.info, { ...f.read(), capture_session_id: 'new' });
+        throw Object.assign(new Error('expired'), { response: { status: 401 } });
+      };
+      if (op === 'name') await f.rec.renameOldVideos({ pauseMs: 0 });
+      else await f.step(f.rec);
+      assert.deepEqual(requests, ['acquire']);
+      assert.deepEqual(f.requests, [op === 'lookup' ? lookup : [op, 'a1', 'collection-a', 'm-old']]);
+    });
+  }
+}
+
+test('a library migration for another account never asks for a credential', async t => {
+  const f = fixture(t);
+  store.writeJson(f.info, { ...f.read(), label: { named: true, video_id: 'm-old' } });
+  f.sign('b1');
+  const credential = t.mock.method(f.rec.d.auth, 'credential');
+  await f.rec.renameOldVideos({ pauseMs: 0 });
+  assert.equal(credential.mock.callCount(), 0);
+  assert.deepEqual(f.requests, []);
+});
+
+test('the sender rechecks the waiting file after pausing call detection and before requesting credentials', async t => {
+  const f = fixture(t);
+  store.writeJson(f.info, { ...f.read(), capture_local: true, export: { status: 'pending', stage: 'delivering' } });
+  f.rec.d.CaptureClient = class {};
+  f.rec.delivery.setJob('session-a', { recordingId: 'recording-a', state: 'waiting' });
+  const credential = t.mock.method(f.rec.d.auth, 'credential');
+  f.rec.quietCallWatch = async () => f.sign('b1');
+  assert.equal(await f.rec.openSender(), null);
+  assert.equal(credential.mock.callCount(), 0);
+  assert.deepEqual(f.requests, []);
+});

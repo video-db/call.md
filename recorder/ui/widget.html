@@ -45,7 +45,7 @@
   .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   #panel { left: 50%; bottom: 70px; }
-  #bar-frame[data-h="center"] { transform: translateX(calc((var(--stop-growth, 0px) - 100%) / 2)); }
+  #bar-frame[data-h="center"] { transform: translateX(calc((var(--stop-growth, 0px) - var(--anchor-width, 100%)) / 2)); }
   #panel { --tx: 0px; }
   #panel[data-h="center"] { --tx: -50%; }
 
@@ -796,6 +796,9 @@
   @keyframes mic-activity { 50% { transform: scaleY(.45); } }
   /* Native regions clip outer shadows. Keep each edge inside its surface. */
   .shaped #bar-surface { box-shadow: none; }
+  @media (prefers-color-scheme: light) {
+    html:root.shaped :is(#tip, #msg-close) { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+  }
   .shaped .bar:not(.state-paused)::after, .shaped :is(#panel, #tx, #tip, #msg-close) { box-shadow: inset 0 0 0 1px rgb(var(--fg) / 0.16); }
 </style>
 </head>

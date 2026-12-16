@@ -162,6 +162,21 @@ function clockRoom() {
   return room;
 }
 
+function widthTransitions() {
+  return bar.getAnimations({ subtree: true }).filter(a =>
+    a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
+}
+
+// Measure before the press and label transforms. Keep fractional layout
+// units until the final native size report.
+function layoutWidth(el) {
+  return Math.round((parseFloat(getComputedStyle(el).width) || 0) * 64) / 64;
+}
+
+function screenGrowth() {
+  return chScreen.classList.contains('live') ? Math.max(0, layoutWidth(chScreen) - 30) : 0;
+}
+
 // Centre and left docks add digits to the right. The right dock grows left.
 function fitBar() {
   const left = place.workLeft || 0;
@@ -187,13 +202,17 @@ function fitBar() {
   // A narrower layout persists until a move or a change of display.
   // Intersect the on-screen positions with those that keep Stop under
   // the pointer. If they do not overlap, try the next optional control.
-  let b, stop, start, x, at, min, max, reserve;
+  let b, stop, start, x, at, min, max, reserve, anchorWidth;
   const steps = fallback.values();
   for (;;) {
     b = bar.getBoundingClientRect();
     stop = stopBtn.getBoundingClientRect();
     start = stop.left - b.left;
-    x = h === 'right' ? origin - b.width : h === 'center' ? origin + (stopGrowth - b.width) / 2 : origin;
+    // Centre on the folded width throughout the ease, including on displays
+    // narrower than the window. Subtract only the shift main has committed.
+    const growth = screenGrowth();
+    anchorWidth = b.width - growth + 2 * (place.nameShift || 0);
+    x = h === 'right' ? origin - b.width : h === 'center' ? origin + (stopGrowth - anchorWidth) / 2 : origin;
     const inset = Math.max(0, Math.min(edge, (right - left - b.width) / 2));
     min = left + inset;
     max = right - inset - b.width;
@@ -210,14 +229,22 @@ function fitBar() {
       if (h === 'right' && !hideBtn.offsetWidth && !chScreen.offsetWidth) lo = Math.max(lo, min + (reserve ??= clockRoom()));
       if (h !== 'right' && !askBtn.offsetWidth && !peopleBtn.offsetWidth) hi = Math.min(hi, max - (reserve ??= clockRoom()));
     }
+    // Reserve room on the opening side before hover, even when a
+    // centred bar would otherwise run out of margin partway through.
+    const extra = live && chScreen.classList.contains('live') ? Math.max(0, layoutWidth(screenName) + 8 - growth) : 0;
+    const name = bar.hasAttribute('data-icon-screen') ? 0 : extra;
+    // Do not move Stop to reserve space for a future hover. Once the
+    // clock needs that space, the screen stays an icon at this dock.
+    const clock = h === 'center' ? stopGrowth : 0;
+    const reserveName = b.width + extra - clock <= room ? extra : 0;
+    const resting = h === 'right' ? Math.max(x, min + reserveName) : Math.min(x, max - reserveName + clock);
     // Undo only the travel due to a temporary warning when it clears.
     const preferred = previous && previous.width > stop.width ?
-      previous.left + Math.min(previous.grewLeft, previous.width - stop.width) - start : x;
+      previous.left + Math.min(previous.grewLeft, previous.width - stop.width) - start : resting;
     at = Math.max(min, Math.min(max, Math.max(lo, Math.min(hi, preferred))));
     if (!live) break;
-    const name = !bar.hasAttribute('data-icon-screen') && chScreen.classList.contains('live') ?
-      Math.max(0, 30 + screenName.offsetWidth + 8 - chScreen.getBoundingClientRect().width) : 0;
-    if (b.width + name <= room && at >= lo - .02 && at <= hi + .02) break;
+    const fits = clock <= 0 || !name || resting + name <= max + .02;
+    if (fits && b.width + name <= room && at >= lo - .02 && at <= hi + .02) break;
     let step;
     do { step = steps.next().value; } while (step && bar.hasAttribute('data-' + step));
     if (!step) break;
@@ -230,6 +257,9 @@ function fitBar() {
   }
   // A compaction can move the pad without resizing the bar. Publish the
   // clip with the layout so even a press before ResizeObserver hits Stop.
+  if (h === 'center' && barFrame.style.getPropertyValue('--anchor-width') !== anchorWidth + 'px') {
+    barFrame.style.setProperty('--anchor-width', anchorWidth + 'px');
+  }
   if (live) updateReveal(b, stop);
   const delta = Math.round((at - x) * 64) / 64;
   if (barFrame.style.getPropertyValue('--slide') !== delta + 'px') barFrame.style.setProperty('--slide', delta + 'px');

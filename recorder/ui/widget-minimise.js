@@ -133,8 +133,7 @@ function updateReveal(b, stop) {
 function freezeLayout() {
   fitBar();
   clearTimeout(chScreen.widenTimer);
-  frozenWidths = bar.getAnimations({ subtree: true }).filter(a =>
-    a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
+  frozenWidths = widthTransitions();
   for (const a of frozenWidths) {
     const time = a.currentTime;
     a.pause();

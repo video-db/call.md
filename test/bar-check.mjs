@@ -388,3 +388,31 @@ test('Expand during shrink always restores Pause focus without stopping', async 
     await page.waitForFunction(() => !changing);
   }
 });
+
+for (const queued of [false, true]) test((queued ? 'Queued' : 'Direct') + ' Expand respects Tab to Stop before the reveal ends', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const pauseAt = async (mode, ms) => {
+    await page.waitForFunction(mode => changing && sizeMode === mode && bar.hasAttribute('data-changing'), mode);
+    await page.evaluate(ms => {
+      window.motion = bar.getAnimations().find(a => a.effect.getTiming().duration === 420);
+      motion.pause();
+      motion.currentTime = ms;
+    }, ms);
+  };
+  await page.evaluate(() => chooseCompact(true));
+  if (queued) await pauseAt('small', 160);
+  else await page.waitForFunction(() => !changing && sizeMode === 'small');
+  await page.locator('#expand').press('Enter');
+  if (queued) await page.evaluate(() => motion.play());
+  await pauseAt('peek', 120);
+  for (let i = 0; i < 12 && !await page.evaluate(() => document.activeElement === stopBtn); i++) await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'stop');
+  await page.evaluate(() => motion.play());
+  await page.waitForFunction(() => !changing);
+  const selected = await page.evaluate(() => document.activeElement.id);
+  await page.keyboard.press('Space');
+  assert.equal(selected, 'stop');
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop' || m.type === 'main').map(m => m.type)), ['stop']);
+});

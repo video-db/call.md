@@ -234,7 +234,11 @@ function expandNow() {
     peek.reset('peek');
     changeSize('peek');
     send({ type: 'expanded' });
-    afterMorph(() => mainBtn.focus());
+    afterMorph(() => {
+      // Hiding Expand can blur it to the body. A newer keyboard selection takes precedence.
+      const focus = document.activeElement;
+      if (sizeMode === 'peek' && canMinimise() && (focus === expandBtn || focus === document.body)) mainBtn.focus();
+    });
   });
 }
 expandBtn.addEventListener('click', expandNow);

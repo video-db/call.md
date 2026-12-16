@@ -205,7 +205,7 @@ test('a card above or below the bar centres on it when it fits, slides only as f
 });
 
 
-test('the transcript side panel: about 400 wide against the left or right edge, tall, above the bar row, and it snaps to the nearer edge', () => {
+test('the transcript side panel: about 400 wide against the left or right edge, tall, above the bar row', () => {
   const right = L.sidePanel({ area, edge: 'right' });
   const left = L.sidePanel({ area, edge: 'left' });
   const pad = L.SIDE.pad;
@@ -218,10 +218,6 @@ test('the transcript side panel: about 400 wide against the left or right edge, 
   // A second display to the left, with its own origin.
   const other = { x: -1920, y: 0, width: 1920, height: 1050 };
   assert.equal(L.sidePanel({ area: other, edge: 'left' }).x, -1920 + L.SIDE.edge - pad);
-  // Dropped after a drag: the nearer edge.
-  assert.equal(L.nearestEdge({ x: 300, width: 340 }, area), 'left');
-  assert.equal(L.nearestEdge({ x: 800, width: 340 }, area), 'right');
-  assert.equal(L.nearestEdge({ x: -900, width: 340 }, other), 'right');
   // A very short screen still holds it.
   const tiny = L.sidePanel({ area: { x: 0, y: 0, width: 800, height: 300 }, edge: 'left' });
   assert.ok(tiny.height <= 300);
@@ -453,4 +449,35 @@ test('the side panel never extends below the work area, even on a short screen',
       assert.ok(b.y >= area.y);
     }
   }
+});
+
+test('a free panel stays inside the work area and takes the shortest clear route around the bar', () => {
+  const a = { x: -1600, y: 25, width: 1600, height: 900 };
+  const b = { x: -810, y: 225, width: 420, height: 650 };
+  assert.deepEqual(L.fitPanel(a, b), b);
+  assert.deepEqual(L.fitPanel(a, { ...b, x: 0, y: -50 }), { ...b, x: -422, y: 27 });
+  const bar = { x: -830, y: 480, width: 200, height: 48 };
+  assert.deepEqual(L.fitPanel(a, b, bar), { ...b, x: -622 });
+  assert.deepEqual(L.fitPanel(a, { ...b, x: -1080 }, bar), { ...b, x: -1258 });
+  const small = { x: 0, y: 0, width: 800, height: 600 };
+  const middle = { x: 250, y: 180, width: 300, height: 45 };
+  const below = L.fitPanel(small, { ...b, x: 50 }, middle);
+  assert.deepEqual(below, { x: 50, y: 233, width: 420, height: 365 });
+  const above = L.fitPanel(small, { ...b, x: 50 }, { ...middle, y: 501 });
+  assert.deepEqual(above, { x: 50, y: 2, width: 420, height: 491 });
+});
+
+test('restore panel fractions on each display or fall back to the controls when unplugged', () => {
+  const main = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 800 } };
+  const other = { id: 2, workArea: { x: -1600, y: 0, width: 1600, height: 1000 } };
+  const position = { x: -1200, y: 200, width: 640, height: 600 };
+  const saved = L.panelPlacement(other, position);
+  const placements = [saved, { id: 1, x: 0.25, y: 0.25, width: 600, height: 400 }];
+  const restore = ds => L.restorePanel(ds, main, placements, 'right', {}).bounds;
+  assert.deepEqual(restore([main, other]), position);
+  assert.deepEqual(restore([main]), { x: 300, y: 200, width: 600, height: 400 });
+  assert.deepEqual(restore([main, { id: 2, workArea: { x: 1200, y: 0, width: 1200, height: 800 } }]),
+    { x: 1500, y: 160, width: 640, height: 600 });
+  assert.deepEqual(restore([main, { id: 2, workArea: { x: 1200, y: 0, width: 2400, height: 1500 } }]),
+    { x: 1800, y: 300, width: 640, height: 600 }, 'a larger display does not inflate the panel');
 });

@@ -214,7 +214,7 @@
    * screen, from just under its top to above the bar's row at the bottom. Its window has a little transparent room
    * round the panel for its shadow.
    */
-  const SIDE = Object.freeze({ width: 400, edge: 12, top: 12, bottom: 80, pad: 10, min: 240, clear: 8 });
+  const SIDE = Object.freeze({ width: 400, edge: 12, top: 12, bottom: 80, pad: 10, min: 240, clear: 8, floor: 196 });
 
   /** The side panel's window on a display's work area, against its left or right edge. */
   function sidePanel({ area, edge }) {
@@ -280,10 +280,50 @@
     };
   }
 
-  /** Where a side panel dropped after a drag snaps to: the edge of its screen nearer its middle. */
-  function nearestEdge(bounds, area) {
-    return bounds.x + bounds.width / 2 < area.x + area.width / 2 ? 'left' : 'right';
+  // A 12 px visible inset includes the window's transparent padding. Keep the entire header reachable.
+  function fitPanel(area, proposed, bar) {
+    const inset = SIDE.edge - SIDE.pad;
+    const left = area.x + inset, top = area.y + inset;
+    const right = area.x + area.width - inset, bottom = area.y + area.height - inset;
+    const width = Math.min(Math.round(proposed.width), right - left);
+    let height = Math.max(SIDE.floor, Math.min(Math.round(proposed.height), bottom - top));
+    let x = clamp(Math.round(proposed.x), left, right - width);
+    let y = clamp(Math.round(proposed.y), top, bottom - height);
+    if (bar) {
+      const before = Math.floor(bar.x - SIDE.clear - width);
+      const after = Math.ceil(bar.x + bar.width + SIDE.clear);
+      if (x > before && x < after && y < bar.y + bar.height + SIDE.clear && y + height > bar.y - SIDE.clear) {
+        // Prefer the shortest sideways move. On narrow displays use the larger space above or below.
+        const sides = [before, after].filter(v => v >= left && v + width <= right);
+        if (sides.length) x = sides.sort((a, b) => Math.abs(x - a) - Math.abs(x - b))[0];
+        else {
+          const space = clearStretch({ x, y: top, width, height: bottom - top },
+            [{ ...bar, x: bar.x - SIDE.clear, width: bar.width + 2 * SIDE.clear }]);
+          const start = Math.ceil(space.y), end = Math.floor(space.y + space.height);
+          height = Math.min(height, Math.max(SIDE.floor, end - start));
+          y = clamp(clamp(y, start, end - height), top, bottom - height);
+        }
+      }
+    }
+    return { x, y, width, height };
   }
 
-  return { MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, nearestEdge };
+  function panelPlacement({ id, workArea: a }, b) {
+    return { id, x: (b.x - a.x) / a.width, y: (b.y - a.y) / a.height, width: b.width, height: b.height };
+  }
+
+  // Newest placement first. A missing display falls back to the controls' display, not the nearest monitor.
+  function restorePanel(displays, fallback, placements, edge, controls) {
+    const display = displays.find(d => d.id === placements[0]?.id) || fallback;
+    const a = display.workArea;
+    const saved = placements.find(p => p.id === display.id);
+    const bounds = saved ? {
+      x: a.x + saved.x * a.width, y: a.y + saved.y * a.height,
+      width: saved.width, height: saved.height,
+    } : sidePanelPlace({ area: a, edge, ...controls }).bounds;
+    const { width, height } = saved || sidePanel({ area: a, edge });
+    return { display, bounds: fitPanel(a, bounds, controls.bar), preferred: { width, height } };
+  }
+
+  return { MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
 });

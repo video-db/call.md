@@ -110,6 +110,7 @@ const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
+const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
 const CAP = require('./ui/captions'); // the live transcript's rules, shared with the controls
@@ -180,7 +181,7 @@ if (refused) {
  */
 const KEYCHAIN_NAME = 'call-md';
 app.setName(KEYCHAIN_NAME);
-app.setPath('userData', path.join(DATA, 'electron'));
+app.setPath('userData', P.userPath(path.join(DATA, 'electron')));
 
 /** The system's certificates join Node's, for company networks that inspect TLS (see lib/startup.js). */
 function trustSystemCertificates() {
@@ -394,22 +395,20 @@ function nativeIcon(pngs, template = false) {
 }
 
 /**
- * A system notification, titled Call.md; the body says what happened. A
- * click on the notification itself only brings up the floating controls
- * (with the question it is about); it never starts or stops a recording.
- * Only its buttons act.
+ * A notification click can show the controls or open a call. It never starts or stops a recording.
  */
-function notify({ body, onClick, actions, onAction }) {
+function notify({ body, onClick, actions, onAction, row }) {
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: NAME,
       body,
+      ...PageNotice.options(process.platform, row, NAME, body),
       ...(actions && IS_MAC ? { actions: actions.map((text) => ({ type: 'button', text })) } : {}),
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      showControls();
+      if (!row) showControls({ byPerson: true });
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -454,6 +453,8 @@ let sideTimer = null;
 const SIDE_FADE_MS = 160;
 let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
 let widgetReady = false;
+let widgetShapeId; // A reload reuses the same WebContents but replaces the document.
+let widgetGate = null;
 let widgetQueue = []; // short messages sent before the page could take them
 let contentProtected = true;
 
@@ -530,6 +531,7 @@ function moveWidgetTo(at) {
   const moved = !layout || Layout.PAGE_KEYS.some((k) => next[k] !== layout[k]);
   const before = layout?.bounds;
   layout = next;
+  if (sidePanel) sidePanel.replace();
   if (moved) sendLayout();
   const b = next.bounds;
   if (!before || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) widget.setBounds(b);
@@ -567,6 +569,7 @@ function settleWidget(from, still) {
 }
 
 function sendLayout() {
+  widgetGate?.retryLayout();
   if (layout) sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null } });
 }
 
@@ -610,8 +613,8 @@ function rearmClickThrough(why = 'timer') {
   // Electron keeps one hook for the whole app and removes it only when no window forwards the pointer,
   // so every forwarding window (the call card, the side panel) goes off together, then on together.
   const windows = [];
-  // Restore native hit testing on reconnect, without putting the bar into click-through mode.
-  if (why !== 'timer' && widget && !widget.isDestroyed()) widget.setIgnoreMouseEvents(false);
+  // Leave the bar alone. Even setIgnoreMouseEvents(false) can clear WS_EX_LAYERED
+  // on a window layered by Chromium, making the transparent area take clicks.
   const card = cardWin && cardWin.forwardingWindow();
   if (card) windows.push(card);
   const side = sidePanel && sidePanel.forwardingWindow();
@@ -622,7 +625,256 @@ function rearmClickThrough(why = 'timer') {
   if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: windows.length, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
 }
 
+// A transparent Windows window can take input over its entire rectangle until
+// setShape succeeds. First paint and the renderer's region can arrive in either order.
+function windowsWidgetGate(win, createdAt, autoShow) {
+  const deadline = 5000;
+  const questionDelays = [1000, 2000, 4000];
+  let clipped = null;
+  let awaitingReady = false;
+  let desired = null;
+  let installed = null;
+  let pending = autoShow;
+  let paintAt = null;
+  let shownAt = null;
+  let timer = null;
+  let retry = null;
+  let retried = false;
+  let failed = false;
+  let crashed = false;
+  let normalStart = autoShow;
+
+  const current = () => desired && desired === installed;
+  // First paint belongs to the BrowserWindow. A reload needs its own region,
+  // but Electron need not emit ready-to-show again for the same window.
+  const canShow = () => paintAt !== null && current();
+
+  function cancelRetry() {
+    clearTimeout(retry);
+    retry = null;
+    clipped = null;
+  }
+
+  function cancel() {
+    clearTimeout(timer);
+    timer = null;
+    cancelRetry();
+  }
+
+  function hide() {
+    // A region reply, or even a brief Show, can precede another crash. Only
+    // continuous visible use earns a fresh retry. No timer runs to measure it.
+    if (shownAt !== null && Date.now() - shownAt >= deadline) retried = false;
+    shownAt = null;
+    win.hide();
+  }
+
+  function recover(reason) {
+    cancel();
+    if (failed || win.isDestroyed()) return;
+    if (retried) {
+      failed = true;
+      log('error', 'controls still unavailable on Windows, keeping them hidden', { reason });
+      refreshTray(true); // Leave Show unchecked so one click can retry.
+      return;
+    }
+    retried = true;
+    log(reason === 'user' ? 'info' : 'warn', 'reloading Windows controls before show', { reason });
+    widgetReady = false;
+    desired = installed = null;
+    crashed = false;
+    watch();
+    win.webContents.reload();
+  }
+
+  function watch() {
+    if (timer || canShow() || failed || !pending) return;
+    // Keep one deadline through both events, even if the region changes.
+    timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), deadline);
+  }
+
+  function reset(gone) {
+    widgetReady = false;
+    desired = installed = null;
+    awaitingReady = !gone;
+    cancelRetry();
+    if (win.isVisible()) {
+      pending = true;
+      hide();
+    }
+    crashed = gone;
+    if (gone) cancel();
+    watch();
+  }
+
+  function install(target) {
+    if (!target.rects.length) return false; // An empty shape restores the entire rectangle.
+    try {
+      win.setShape(target.rects);
+      installed = target;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function keepBar() {
+    // setShape clips paint too. Keep the complete live bar, including the
+    // compact Stop, even if the larger region with panels was rejected.
+    const rects = windows.widgetRects([desired.surface], win.getContentBounds());
+    if (!install({ rects })) {
+      log('warn', 'keeping the last Windows controls region');
+      return;
+    }
+    const question = questions.current(['reminder']);
+    if (question?.actions?.length || question?.skip) {
+      clipped ??= { question, retries: 0 };
+      clipped.confirmed = true;
+    }
+    log('warn', 'Windows region limited to the floating bar', {
+      questionClipped: Boolean(clipped), quitClipped: clipped?.question.slot === 'quit',
+    });
+  }
+
+  function showIfReady() {
+    if (!canShow()) {
+      watch();
+      return false;
+    }
+    failed = false;
+    cancel();
+    if (!pending) return false;
+    pending = false;
+    win.showInactive();
+    shownAt = Date.now();
+    return true;
+  }
+
+  function apply(attempt = 0) {
+    clearTimeout(retry);
+    retry = null;
+    if (install(desired)) {
+      if (showIfReady()) {
+        pushState();
+        refreshTray(true);
+      }
+      return;
+    }
+
+    // Reports are deduplicated. Retry the newest layout even without another
+    // renderer message. Only a settled second rejection can interrupt idle use.
+    if (!attempt) log('warn', 'could not apply Windows controls region');
+    if (attempt === 1 && !desired.moving && win.isVisible()) {
+      if (live(recorder?.status)) keepBar();
+      else {
+        pending = true;
+        hide();
+        refreshTray(true);
+      }
+    }
+    if (attempt < 2 && !failed && (win.isVisible() || pending)) {
+      retry = setTimeout(() => apply(attempt + 1), attempt ? 500 : 100);
+    } else if (clipped && win.isVisible() && live(recorder?.status)) {
+      // A stationary question may never produce another layout. Spend a finite
+      // budget per question, without touching the recorder's answer deadline.
+      if (clipped.retries < questionDelays.length) {
+        retry = setTimeout(() => {
+          if (!win.isVisible() || !live(recorder?.status)) return;
+          clipped.retries++;
+          apply(3);
+        }, questionDelays[clipped.retries]);
+      } else if (attempt === 3) {
+        log('warn', 'Windows controls question still clipped', { quitClipped: clipped.question.slot === 'quit' });
+      }
+    }
+    watch();
+  }
+
+  win.once('show', () => {
+    if (!current()) return;
+    const now = Date.now();
+    const readyMs = normalStart && paintAt !== null ? now - paintAt : null;
+    log(readyMs > 100 ? 'warn' : 'info', 'first native controls show', {
+      createdToShowMs: now - createdAt, readyToShowMs: readyMs, normalStart,
+    });
+  });
+  win.once('closed', cancel);
+  watch();
+  return {
+    get pending() { return pending; },
+    get failed() { return failed || Boolean(desired && !current() && !win.isVisible()); },
+    reset,
+    ready(frame, id) {
+      // One ready per main-frame load. A late ready from the old page must
+      // neither claim this load nor replace the accepted document's token.
+      if (!awaitingReady || frame === null || frame?.detached || frame?.frameToken !== win.webContents.mainFrame?.frameToken) return false;
+      if (id && id === widgetShapeId) return false;
+      awaitingReady = false;
+      return true;
+    },
+    questionChanged(pill) {
+      if (!clipped || clipped.question === pill) return false;
+      const previous = clipped.question;
+      cancelRetry();
+      // Rewording an existing card need not change a single pixel. Allow a
+      // fresh layout to win first, then retry its settled bounds independently.
+      if (pill && pill.slot === previous.slot && pill.kind === previous.kind &&
+          (pill.actions?.length || pill.skip) && !desired.moving) {
+        clipped = { question: pill, retries: 0, confirmed: false };
+        retry = setTimeout(() => apply(), 100);
+      } else {
+        // Never restore a different or departed panel using the old bounds.
+        desired = installed;
+      }
+      return true;
+    },
+    autoStop(reason) {
+      const q = clipped?.question;
+      if (!clipped?.confirmed || q.slot !== 'recorder' || q !== questions.current(['reminder']) || !win.isVisible()) return;
+      if ((reason === 'limit' && q.kind === 'limit') ||
+          (q.kind === 'end' && ((reason === 'idle' && q.ask === 'idle') || (reason === 'ended' && q.ask === 'quiet')))) {
+        // Match before the recorder clears the question, but keep log I/O off the stop path.
+        setImmediate(() => log('warn', 'automatic stop while Windows controls question clipped', { reason }));
+      }
+    },
+    painted() {
+      paintAt = Date.now();
+      if (showIfReady()) refreshTray(true);
+    },
+    visible(on, byPerson = false) {
+      pending = on && !win.isVisible();
+      if (!on) {
+        normalStart = false;
+        cancel();
+        hide();
+      } else if (failed && byPerson) {
+        // The person asked to try once more. Spend that retry immediately.
+        failed = false;
+        retried = false;
+        recover('user');
+      } else if (desired && !current() && !failed) apply();
+      else showIfReady();
+    },
+    apply(rects, msg) {
+      // Exhausting retries stops reloads. A late reply can still restore input.
+      if (!widgetReady || crashed || !rects.length) return;
+      desired = { rects, surface: msg.parts.find(p => p?.surface), moving: msg.moving };
+      apply();
+    },
+    retryLayout() {
+      if (desired && !current() && widgetReady) apply();
+    },
+    reapply() {
+      if (!desired || !widgetReady) return;
+      // Even identical DIPs represent a different native region at the new DPI.
+      desired = { ...desired };
+      apply();
+    },
+  };
+}
+
 function createWidget() {
+  const createdAt = Date.now();
   anchor = savedAnchor() || defaultAnchor();
   layout = computeLayout();
   widgetReady = false;
@@ -650,31 +902,43 @@ function createWidget() {
     enableLargerThanScreen: true,
     show: false,
     backgroundColor: '#00000000',
-    webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+    webPreferences: windows.floatingPreferences(),
   });
   applyContentProtection();
   windows.widgetHit(widget, false);
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
   windows.floatOnTop(widget);
   windows.lockNavigation(widget);
-  widget.webContents.on('did-start-loading', () => {
+  const win = widget;
+  const autoShow = () => getSettings().widget.visible !== false && getSettings().widget.show !== 'recording';
+  const gate = IS_WIN && windows.shapeWidget() ? windowsWidgetGate(win, createdAt, autoShow()) : null;
+  widgetGate = gate;
+  win.webContents.on('did-start-loading', () => {
+    if (widget !== win) return;
     widgetReady = false;
+    gate?.reset(false);
   });
-  widget.webContents.on('render-process-gone', (_e, details) => {
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (widget !== win) return;
     widgetReady = false;
-    log('warn', 'the controls page stopped, reloading it', { reason: details && details.reason });
-    setTimeout(() => widget && !widget.isDestroyed() && widget.webContents.reload(), 500);
+    log('warn', 'the controls page stopped', { reason: details && details.reason });
+    if (gate) gate.reset(true);
+    else setTimeout(() => widget === win && !win.isDestroyed() && win.webContents.reload(), 500);
   });
-  widget.loadFile(path.join(__dirname, 'ui', 'widget.html'));
-  widget.once('ready-to-show', () => {
+  win.once('ready-to-show', () => {
+    if (widget !== win || win.isDestroyed()) return;
     // "While recording" shows them only for a recording or a question (setup brings them up by itself).
-    if (getSettings().widget.visible !== false && getSettings().widget.show !== 'recording') widget.showInactive();
+    if (gate) gate.painted();
+    else if (autoShow()) win.showInactive();
     pushState();
   });
+  win.loadFile(path.join(__dirname, 'ui', 'widget.html'));
   // Windows: the session is ending (shut down, restart, sign out).
   widget.on('query-session-end', (e) => onSessionEnd(e, 'query'));
   widget.on('session-end', (e) => onSessionEnd(e, 'end'));
-  widget.on('closed', () => {
+  win.on('closed', () => {
+    if (widget !== win) return;
+    widgetGate = null;
     widget = null;
     widgetReady = false;
   });
@@ -694,6 +958,7 @@ let lastPillKind = null; // for the log: what the panel above the bar shows, whe
 function renderPill(fresh) {
   // The calendar reminder shows in the call card at the top right, not here.
   const pill = questions.current(['reminder']);
+  const refreshShape = widgetGate?.questionChanged(pill);
   syncCalendarCard();
   // A card that closes and comes straight back is otherwise invisible in the log.
   const kind = pill ? `${pill.kind || 'question'}${pill.slot ? `:${pill.slot}` : ''}` : null;
@@ -702,10 +967,11 @@ function renderPill(fresh) {
     lastPillKind = kind;
   }
   sendWidget({ type: 'pill', pill });
+  if (refreshShape) sendWidget({ type: 'shape', refresh: true });
   previewsFor(pill);
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
-  if (fresh && pill && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
+  if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
   // The keyboard is taken only once a text field is clicked (widget 'typing'), and let go when no card needs it:
   // switching it on macOS redraws the window, and doing it on every open and close flickered.
   if (!(pill && pill.kind === 'window')) allowTyping(false);
@@ -764,8 +1030,8 @@ function onRecorderPill(p) {
 }
 
 /** The controls on screen, with whatever question is open. */
-function showControls() {
-  if (widget && !widget.isDestroyed()) setWidgetVisible(true);
+function showControls({ byPerson = false } = {}) {
+  if (widget && !widget.isDestroyed()) setWidgetVisible(true, { byPerson });
   renderPill(false);
 }
 
@@ -1094,7 +1360,7 @@ function syncSidePanel(state) {
 
 /**
  * The pill: with the live transcript on, it moves to its side panel, and back to the bar when the bar is full again.
- * Only a pop the pill made is undone, and only while the person hasn't moved the panel to the other edge; a panel
+ * Only a pop the pill made is undone, and only while the person hasn't moved the panel; a panel
  * they popped out or moved themselves stays.
  */
 let txPoppedForPill = false;
@@ -1186,11 +1452,12 @@ function niceCoachTip(id) {
   if (sidePanel) sidePanel.send({ type: 'tip-nice', id });
 }
 
-function setWidgetVisible(visible) {
+function setWidgetVisible(visible, { byPerson = false } = {}) {
   setSettings({ widget: { visible } });
   if (!widget || widget.isDestroyed()) return;
   if (visible && recorder && recorder.status === 'idle') tipSoon(3000);
-  if (visible) widget.showInactive();
+  if (widgetGate) widgetGate.visible(visible, byPerson);
+  else if (visible) widget.showInactive();
   else widget.hide();
   pushState();
   refreshTray(true);
@@ -1223,6 +1490,7 @@ function setOption(key, value) {
     if (was !== show) track('callmd_settings_changed', { setting: 'controls_show', value: show });
     log('info', 'controls show', { show });
     if (show === 'recording') hideWhenIdle({ delayMs: 1500 });
+    else if (widgetGate?.failed) setWidgetVisible(true, { byPerson: true });
   } else if (key === 'captions') setCaptions(Boolean(value));
   else if (key === 'coaching' || key === 'share') saveFromSettings(key === 'coaching' ? { coaching: Boolean(value) } : { controls_in_screen_share: Boolean(value) });
   else if (key === 'names') saveFromSettings({ speaker_names: Boolean(value) });
@@ -1287,8 +1555,9 @@ function hideWhenIdle({ delayMs = 5000 } = {}) {
   hideWhenIdleTimer = setTimeout(() => {
     if (getSettings().widget.show !== 'recording') return;
     if (!recorder || recorder.status !== 'idle' || questions.current()) return;
-    if (widget && !widget.isDestroyed() && widget.isVisible()) {
-      widget.hide();
+    if (widgetShown() || widgetGate?.pending) {
+      if (widgetGate) widgetGate.visible(false);
+      else widget.hide();
       pushState();
       refreshTray(true);
     }
@@ -1362,7 +1631,7 @@ function installedNow() {
   if (Date.now() - installedCache.at > 60_000) {
     // On Linux only the files are looked at: the link lookup there runs xdg-mime on the main thread.
     const protocolApp = IS_LINUX ? null : (url) => app.getApplicationNameForProtocol(url);
-    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: os.homedir(), protocolApp, packages: windowsPackages, env: process.env }) };
+    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: P.userHome(), protocolApp, packages: windowsPackages, env: process.env }) };
   }
   return installedCache.ids;
 }
@@ -2022,7 +2291,7 @@ function answerReminder(eventId, choice, source = 'reminder') {
   }
   // A notification answered after its meeting's late window: just show the controls.
   if (!open || !Q.reminderLive(open, Date.now())) {
-    showControls();
+    showControls({ byPerson: true });
     return;
   }
   recordMeeting(eventId, source);
@@ -2066,7 +2335,7 @@ function meetingAction(msg) {
   return { ok: true };
 }
 
-function onPillAction(id, slot) {
+function onPillAction(id, slot, intent) {
   const pill = (slot && questions.get(slot)) || questions.current();
   if (!pill) return;
   if (pill.slot === 'quit') {
@@ -2074,7 +2343,7 @@ function onPillAction(id, slot) {
   } else if (pill.slot === 'during') {
     answerDuring(id);
   } else if (pill.slot === 'quit-now') {
-    answerQuitNow(id);
+    answerQuitNow(id, intent);
   } else if (id === 'dismiss' && pill.slot === 'setup') {
     // Welcome and Connect stay until the person signs in.
     if (auth.status().signedIn) closeSetup();
@@ -2151,7 +2420,7 @@ function menuState() {
     signingIn: Boolean(auth.pending),
     email: account.email || null,
     outOfCredits: Boolean(snap.account),
-    widgetVisible: settings.widget.visible !== false,
+    widgetVisible: !widgetGate?.failed && settings.widget.visible !== false,
     captions: settings.captions !== false,
     hasFinishedMeeting: Boolean(recorder.latestFinishedMeetingId()),
     recentCalls: recorder.recentCalls(5), // Recent Calls ▸ (the menus say Today or a weekday against the time they are built)
@@ -2422,9 +2691,9 @@ const menuAction = (source) => ({
   microphone: (item) => act(recorder.setMuted('me', !item.checked), 'switch the microphone'),
   // Only "Turn Computer Audio On" now: there is no switch to turn it off.
   'computer-audio': () => act(recorder.setMuted('them', false), "turn the computer's audio on"),
-  'show-widget': () => setWidgetVisible(true),
+  'show-widget': () => setWidgetVisible(true, { byPerson: true }),
   'hide-widget': () => setWidgetVisible(false),
-  'toggle-widget': (item) => setWidgetVisible(item.checked),
+  'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
   'toggle-captions': (item) => setCaptions(item.checked),
   review: () => reviewLastCall(),
   'copy-page': (item, it) => copyCallPage(it.id),
@@ -2450,7 +2719,7 @@ const menuAction = (source) => ({
   'report-issue': () => openWeb(HELP_LINKS.issues),
   setup: () => {
     setup.step = 0;
-    showControls();
+    showControls({ byPerson: true });
     showSetup();
   },
   restart: () => restartApp(),
@@ -2528,7 +2797,9 @@ ipcMain.on('widget', (event, msg) => {
   trackControl(msg);
   switch (msg.type) {
     case 'ready':
+      if (widgetGate && !widgetGate.ready(event.senderFrame, msg.shapeId)) return;
       widgetReady = true;
+      widgetShapeId = msg.shapeId;
       if (windows.shapeWidget()) sendWidget({ type: 'shape' });
       tipSoon(8000); // the controls are up: a tip a little later, once setup or a question has had its say
       // The transcript so far first (a page that reloaded during a recording), then the state it follows.
@@ -2625,7 +2896,7 @@ ipcMain.on('widget', (event, msg) => {
       if (during) showDuring(during);
       break;
     case 'pill-action':
-      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null);
+      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null, msg.intent);
       break;
     case 'expanded': {
       // Expand opens the bar only for now. The first times, one line says how to keep it full.
@@ -2646,7 +2917,9 @@ ipcMain.on('widget', (event, msg) => {
       if (windows.shapeWidget() && !widget.isDestroyed()) {
         const rects = windows.widgetRects(msg.parts, widget.getContentBounds());
         // An empty Electron shape restores the entire rectangular window.
-        if (rects.length) widget.setShape(rects);
+        if (widgetGate) {
+          if (msg.shapeId === widgetShapeId) widgetGate.apply(rects, msg);
+        } else if (rects.length) widget.setShape(rects);
       }
       break;
     case 'hit':
@@ -2850,8 +3123,8 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
  * stop taking clicks. The zip goes to Downloads under a name no file there has, and the controls say so.
  */
 async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
-  const downloads = app.getPath('downloads');
-  const named = (id) => path.join(downloads, `Call.md Diagnostics ${id}.zip`);
+  const downloads = P.isTestRun() ? path.join(P.userHome(), 'Downloads') : app.getPath('downloads');
+  const named = (id) => P.userPath(path.join(downloads, `Call.md Diagnostics ${id}.zip`));
   let reportId = Diagnostics.newReportId();
   let filePath = null;
   if (parent) {
@@ -2866,11 +3139,11 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   try {
     const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
     const data = Diagnostics.zip(files);
-    if (filePath) fs.writeFileSync(filePath, data, { mode: 0o600 });
+    if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {
       filePath = named(reportId);
-      fs.mkdirSync(downloads, { recursive: true });
-      fs.writeFileSync(filePath, data, { mode: 0o600, flag: 'wx' }); // never over another file
+      fs.mkdirSync(P.userPath(downloads), { recursive: true });
+      fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600, flag: 'wx' }); // never over another file
     }
     log('info', 'diagnostics saved', { reportId, bytes: data.length });
     track('callmd_diagnostics_exported', { from });
@@ -2937,10 +3210,11 @@ function reviewLastCall() {
 async function copyCallPage(id) {
   if (!P.isMeetingId(id)) return;
   try {
-    const result = await recorder.share({ meeting: id, what: 'page', retryUncertain: true });
+    const result = await recorder.copyCallPage(id);
+    if (result.status === 'conflict') return; // The queue reports it once.
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
-    flash({ kind: 'hint', text: result.page.restored ? 'Link copied. The page is back up.' : 'Link copied' });
+    flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });
   } catch {
     flash({ kind: 'hint', text: 'Could not copy the link. Try again later.' });
   }
@@ -2955,7 +3229,7 @@ function confirmTakeDown(id) {
 async function unshareCallPage(id) {
   try {
     const result = await recorder.unsharePage({ meeting: id });
-    flash({ kind: 'hint', text: result.message, ms: 7000 });
+    flash({ kind: 'hint', text: result.message, ms: result.ok ? 7000 : 10000 });
   } catch {
     flash({ kind: 'hint', text: 'Could not take down the page. Try again later.' });
   }
@@ -3352,7 +3626,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
 function codexSummaryText(prompt, log) {
   let folder;
   try {
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-summary-'));
+    folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), 'callmd-summary-')));
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
@@ -3360,7 +3634,7 @@ function codexSummaryText(prompt, log) {
     .catch(() => ({ ok: false, reason: 'failed' }))
     .finally(() => {
       try {
-        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       } catch {
         // a leftover empty folder in the temporary folder
       }
@@ -3550,7 +3824,7 @@ function askHere(msg) {
 }
 
 async function appState() {
-  const calls = await appData.listCalls(DATA);
+  const calls = await appData.listCalls(DATA, recorder?.pages);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -3638,13 +3912,27 @@ async function appAction(msg) {
       const error = await shell.openPath(dir);
       return { ok: !error, ...(error ? { message: 'Could not open the call folder.' } : {}) };
     }
+    case 'copy-call-page': {
+      // A stale row must never restore a page that has since been taken down.
+      const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
+      const expectedPage = appData.callInfo(DATA, msg.id)?.info;
+      if (!recorder.pages.held(msg.id, expectedPage)) return failure;
+      try {
+        const result = await recorder.copyCallPage(msg.id, expectedPage);
+        if (!result.ok) return { ok: false, message: result.message };
+        clipboard.writeText(result.page.url);
+        return { ok: true, message: 'Call page link copied' };
+      } catch {
+        return failure;
+      }
+    }
     case 'copy-link': {
       // Copy link on a call's page: the recording's own player link, checked as Open recording checks it.
       const model = appCall(msg.id);
       const link = appData.playerLink(model.recording && model.recording.playerUrl, SERVERS);
       if (!link) return { ok: false, message: 'The recording has no link yet.' };
       clipboard.writeText(link);
-      return { ok: true, message: 'Link copied.' };
+      return { ok: true, message: 'Recording link copied' };
     }
     case 'tick': {
       // An action item's tick box on a call's page, kept in the call's folder (lib/app-data.js setTick).
@@ -4099,7 +4387,7 @@ function saveFromSettings(patch) {
   if (rest.video_quality && rest.video_quality !== before.video_quality && recorder.m) note = 'Saved. It applies from your next recording.';
   // The screen by default shows on the screen icon at once.
   if (rest.screen_default && rest.screen_default !== before.screen_default) recorder.publish();
-  if (rest.widget) setWidgetVisible(rest.widget.visible);
+  if (rest.widget) setWidgetVisible(rest.widget.visible, { byPerson: true });
   pushState();
   refreshTray(true);
   log('info', 'settings saved', { fields: Object.keys(patch || {}), warning: Boolean(warning) });
@@ -4920,12 +5208,12 @@ function registerHotkeys({ fallback = true } = {}) {
  */
 function dropGoogleCalendar() {
   try {
-    fs.rmSync(L.calendar, { force: true });
+    fs.rmSync(P.userPath(L.calendar), { force: true });
     const doc = store.readJson(L.upcoming, null);
     if (!doc || doc.source !== 'google') return;
     const kept = (Array.isArray(doc.events) ? doc.events : []).filter((e) => e && e.from !== 'google');
     if (kept.length) store.writeJson(L.upcoming, { ...S.upcomingDoc(kept), generated_at: doc.claude_at || doc.generated_at });
-    else fs.rmSync(L.upcoming, { force: true });
+    else fs.rmSync(P.userPath(L.upcoming), { force: true });
     log('info', 'removed the Google Calendar list from an earlier build', { kept: kept.length });
   } catch (error) {
     log('warn', 'could not remove the Google Calendar connection from an earlier build', { error: String((error && error.message) || error).slice(0, 200) });
@@ -4953,21 +5241,21 @@ function takeMeetingsInbox() {
   const taking = `${inbox}.taking`;
   let text;
   try {
-    const st = fs.lstatSync(inbox);
-    if (!st.isFile()) return void fs.rmSync(inbox, { force: true, recursive: true });
+    const st = fs.lstatSync(P.userPath(inbox));
+    if (!st.isFile()) return void fs.rmSync(P.userPath(inbox), { force: true, recursive: true });
     const age = Date.now() - st.mtimeMs;
     if (age < INBOX_STILL_MS) {
       clearTimeout(inboxRetry);
       inboxRetry = setTimeout(takeMeetingsInbox, INBOX_STILL_MS - age + 100);
       return;
     }
-    fs.renameSync(inbox, taking);
-    text = fs.readFileSync(taking, 'utf8');
+    fs.renameSync(P.userPath(inbox), P.userPath(taking));
+    text = fs.readFileSync(P.userPath(taking), 'utf8');
   } catch {
     return; // nothing there, or held: the next look takes it
   } finally {
     try {
-      fs.rmSync(taking, { force: true });
+      fs.rmSync(P.userPath(taking), { force: true });
     } catch {
       // held: removed with the next one
     }
@@ -5180,12 +5468,16 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
   let folder = null;
   // Removed once nothing works in it (ask resolves after Codex has exited), with retries for a Windows that still
   // holds it a moment; what is left (a quit during a run, too) is swept at the next launch (sweepMeetingsFolders).
-  const tidy = () => {
+  const tidy = async () => {
     if (!folder) return;
     const gone = folder;
     folder = null;
     if (meetingsJobFolder === gone) meetingsJobFolder = null;
-    fs.promises.rm(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) }));
+    try {
+      await fs.promises.rm(P.userPath(gone), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) });
+    }
   };
   meetingsJobRun = new Promise((resolve) => {
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
@@ -5231,7 +5523,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       resolve(true);
     };
     try {
-      folder = fs.mkdtempSync(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX));
+      folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX)));
       meetingsJobFolder = folder;
       // Codex over ACP (lib/acp.js), as Answer in Call.md: read-only mode in an empty folder, every permission it asks
       // for refused, its own connectors kept (the calendar is read through one), stopped by a recording or a quit.
@@ -5265,7 +5557,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       if (!file) return failed('not found');
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
-      fs.writeFileSync(schemaFile, JSON.stringify(meetingsJob.ANSWER_SCHEMA));
+      fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
       const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
       let ended = false;
       let limit;
@@ -5279,7 +5571,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
         }
         let answer = '';
         try {
-          answer = fs.readFileSync(outFile, 'utf8');
+          answer = fs.readFileSync(P.userPath(outFile), 'utf8');
         } catch {
           answer = '';
         }
@@ -5430,14 +5722,14 @@ function routes() {
     'POST /unwatch': (b) => recorder.unwatch({ id: b.id }),
     'POST /share': (b) => recorder.share({ meeting: b.meeting, what: b.what }),
     'POST /unshare': (b) => recorder.unsharePage({ meeting: b.meeting }),
-    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title }),
+    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title, makeAgain: b.makeAgain }),
     'POST /review': (b) => recorder.review(b.meeting || null, { open: b.open !== false && !b.refresh, refreshOnly: Boolean(b.refresh) }),
     'POST /upcoming': () => {
       checkReminders();
       return { ok: true };
     },
     'POST /show': () => {
-      showControls();
+      showControls({ byPerson: true });
       return { ok: true };
     },
     'POST /settings': (b) => {
@@ -5451,7 +5743,7 @@ function routes() {
       // { when_idle: true } (an update): only when nothing would be cut short.
       if (b && b.when_idle) {
         const busy = busyWith();
-        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${busy.map((k) => BUSY_WORDS[k] || k).join(', ')}, so it keeps running for now.` };
+        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${[...new Set(busy.map((k) => BUSY_WORDS[k] || k))].join(', ')}, so it keeps running for now.` };
         // Leave time for the HTTP reply. A recording can start in that gap.
         // Recheck and close the start gate in one turn, without going through app.quit().
         setTimeout(() => {
@@ -5459,12 +5751,15 @@ function routes() {
         }, 100);
         return { ok: true };
       }
-      // A recording still processing: Call.md closes once it is ready, as Quit in the menu does.
-      if (!recorder.m && recordingNotReady()) {
-        quitAfterProcessing();
-        return { ok: true, waiting: true, message: `${NAME} closes once the recording is ready.` };
+      // A plain control request may stop the current call, never one started during the reply gap.
+      if (quitPending || recordingNotReady({ forQuit: true }) || recorder.m || recorder.pending) {
+        requestQuit().catch(report);
+        return { ok: true, waiting: true, message: quitNotice() };
       }
-      setTimeout(() => quitApp(), 100);
+      const generation = quitGeneration;
+      setTimeout(() => {
+        if (generation === quitGeneration && !recorder.m && !recorder.pending) requestQuit().catch(report);
+      }, 100);
       return { ok: true };
     },
   };
@@ -5475,8 +5770,8 @@ const BUSY_WORDS = {
   starting: 'starting a recording',
   saving: 'saving a recording',
   coach_review: 'writing a call review',
-  export: 'fetching a recording link',
-  delivery: 'sending a recording to VideoDB',
+  export: 'processing a recording',
+  delivery: 'processing a recording',
   signing_in: 'waiting for a sign-in',
 };
 
@@ -5520,7 +5815,7 @@ function removeRecorderJson() {
   const current = store.readJson(L.recorderJson);
   if (current && current.pid === process.pid) {
     try {
-      fs.unlinkSync(L.recorderJson);
+      fs.unlinkSync(P.userPath(L.recorderJson));
     } catch {
       // already gone
     }
@@ -5546,9 +5841,9 @@ function windowsIdentity() {
   // The installed app: its installer made the Start Menu shortcut, with this ID, and removes it on uninstall.
   if (standaloneAppPath()) return;
   try {
-    const icon = path.join(DATA, 'electron', 'call-md.ico');
+    const icon = P.userPath(path.join(DATA, 'electron', 'call-md.ico'));
     if (!fs.existsSync(icon)) store.writeFileAtomic(icon, appIco());
-    const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
+    const link = P.userPath(path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk'));
     const args = process.argv
       .slice(1)
       .filter((a) => !/^--(remote-debugging|inspect)/.test(a))
@@ -5584,104 +5879,151 @@ function quitApp() {
   app.quit();
 }
 
-/**
- * Quit from the menu. During a recording it asks first, on a card on the controls (answerQuit); the recording carries
- * on meanwhile, and is saved before Call.md closes.
- */
+const QUIT_AFTER_PROCESSING_MS = 30 * 60_000;
+const recordingNotReady = options => recorder.notReady(options).length > 0 || Boolean(recorder.stopPromise);
+let quitPending = null;
+let quitGeneration = 0;
+let quitOnBoot = false;
+
+function quitNotice() {
+  return recorder.notReady().length > 1 ? 'Call.md closes once your recordings are ready.' : 'Call.md closes once your recording is ready.';
+}
+
+// The menu, bar, Dock and keyboard all arrive here. Repeated control requests never override a wait.
 async function requestQuit({ fromMenu = false } = {}) {
+  if (quitting) return;
+  if (quitPending) {
+    if (fromMenu) {
+      const card = questions.get('quit-now');
+      if (card) setPill('quit-now', card);
+      else await ask('quit-now', { card: { ...Q.quitNowPill(), intent: quitPending.id } });
+    }
+    return;
+  }
   if (fromMenu && Q.quitNeedsConfirm(recorder.status)) {
-    // Asked again: the card already open comes back to the front, on screen.
     if (confirmingQuit()) setPill('quit', questions.get('quit'));
     else {
       log('info', 'quit asks first: a recording is running');
-      ask('quit', { card: Q.quitPill() }).catch(report);
+      await ask('quit', { card: Q.quitPill() });
     }
     return;
-  } else if (fromMenu && recordingNotReady()) {
-    // A recording still being saved or processing: no question. The controls go at once, and Call.md quits by itself once it is
-    // ready (at most QUIT_AFTER_PROCESSING_MS; what is left goes on at the next start).
-    quitAfterProcessing();
-    return;
   }
-  // Stay quit: new sessions do not relaunch it until the user records again.
-  if (fromMenu) store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true })) return quitAfterProcessing();
+  commitQuit('quit', fromMenu);
 }
 
-/** The quit card's answer. Cancel and its ×: nothing happens, and the recording goes on. */
 async function answerQuit(id) {
   setPill('quit', null);
-  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status)) return;
+  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status) || quitPending) return;
   log('info', 'stop and quit');
-  // Stop and quit: stopped and saved here, then processed before Call.md closes, as a recording already stopped is.
-  // (Quitting at once would leave the processing to the next start.)
-  setWidgetVisible(false);
-  await recorder.stop('quit').catch(report);
-  // A Quit while it was saving has already set Call.md waiting: no question about that.
-  if (!quitPending) quitAfterProcessing();
+  quitAfterProcessing();
 }
 
-const QUIT_AFTER_PROCESSING_MS = 30 * 60_000; // a long call can take this long to process
-/** A stopped recording still being saved, or processing: quitting waits for it rather than asking. */
-const recordingNotReady = () => recorder.busyWith().some((b) => b === 'saving' || b === 'delivery');
-let quitPending = null;
 function quitAfterProcessing() {
-  // A second Quit while waiting (the tray icon, the Dock, ⌘Q) asks on the controls before it cuts the processing short.
-  if (quitPending) {
-    ask('quit-now', { card: Q.quitNowPill() }).catch(report);
-    return;
-  }
   log('info', 'quit waits for a recording still processing');
   quitWaited = true;
+  const wait = { id: ++quitGeneration, pageNotices: new Set(), deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
+  quitPending = wait;
+  wait.timer = setInterval(checkQuit, 2000);
   setWidgetVisible(false);
-  notify({ body: `${NAME} closes once your recording is ready.` });
-  const startedAt = Date.now();
-  let quiet = 0; // two quiet checks in a row: no gap between saving and processing ends it early
-  quitPending = setInterval(() => {
-    // A recording started while waiting (the shortcut, a call card) calls the quit off.
-    if (Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
-    quiet = recordingNotReady() ? 0 : quiet + 1;
-    if (quiet < 2 && Date.now() - startedAt < QUIT_AFTER_PROCESSING_MS) return;
-    clearInterval(quitPending);
-    quitPending = null;
-    store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-    quitApp();
-  }, 2000);
+  // Register intent before Stop. Stop registers its recording before the first await.
+  const stop = recorder.m || recorder.pending ? recorder.stop('quit') : recorder.startPromise;
+  if (recordingNotReady()) notify({ body: quitNotice() });
+  Promise.resolve(stop).then(() => {
+    if (quitPending !== wait) return;
+    wait.stopping = false;
+    checkQuit();
+  }, (error) => {
+    if (quitPending === wait) callOffQuit('stop failed');
+    report(error);
+  });
 }
 
-/** Call.md stays open after all: the wait to close (quitAfterProcessing) and its card go. why: for the log. */
+function recordingChanged(failedId, pageIssue) {
+  if (!quitPending || quitting) return;
+  if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
+    const { id, status } = pageIssue;
+    quitPending.pageNotices.add(id);
+    const checkAgain = 'Your recording is ready. Call.md will check its call page again next time it opens.';
+    const body = {
+      uncertain: 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.',
+      signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
+      missing: checkAgain,
+      conflict: checkAgain,
+      deferred: 'Your recording is ready. Its call page will finish when you next open Call.md.',
+    }[status];
+    notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });
+  }
+  if (!failedId) {
+    // Let the writer finish publishing the result before teardown.
+    queueMicrotask(checkQuit);
+    return;
+  }
+  callOffQuit('processing failed');
+  notify({
+    body: recorder.notReady().length
+      ? "One of your recordings couldn't be processed. Call.md is staying open."
+      : "Your recording couldn't be processed. Call.md is staying open.",
+    onClick: () => appWindow?.open(null, { row: failedId }),
+  });
+}
+
+function checkQuit() {
+  if (!quitPending || quitting) return;
+  if (Date.now() >= quitPending.deadline) return commitQuit('quit-timeout');
+  if (quitPending.stopping) return;
+  recorder.checkRecordingPages();
+  if (recorder.pending || recorder.startPromise || Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
+  if (!recordingNotReady() && !recorder.m) commitQuit('quit');
+}
+
+function commitQuit(why, mark = true) {
+  if (quitting) return;
+  if (why === 'quit' && (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true }))) return;
+  recorder.quitting = true;
+  quitDirect = true;
+  if (quitPending) clearInterval(quitPending.timer);
+  quitPending = null;
+  if (mark) {
+    try {
+      store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
+    } catch (error) {
+      report(error);
+    }
+  }
+  beginQuit(why);
+}
+
 function callOffQuit(why) {
+  quitGeneration++;
+  quitOnBoot = false;
   if (!quitPending) return;
-  clearInterval(quitPending);
+  clearInterval(quitPending.timer);
   quitPending = null;
   setPill('quit-now', null);
   log('info', `quit called off: ${why}`);
 }
 
-/** The processing card's answer. Keep processing and its ×: the controls go again, and Call.md still closes once it is ready. */
-function answerQuitNow(id) {
+function answerQuitNow(id, intent) {
+  if (!quitPending || quitPending.id !== intent) return;
   setPill('quit-now', null);
-  if (!quitPending) return;
   if (id !== 'quit-now') {
     setWidgetVisible(false);
     return;
   }
-  clearInterval(quitPending);
-  quitPending = null;
-  log('info', 'quit now, with a recording still processing');
-  store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  commitQuit('quit-now');
 }
 
 /** Stops and saves a recording (waiting up to QUIT_WAIT_MS), then exits. */
 let quitWaited = false; // Quit waited for a recording to finish processing (quitAfterProcessing)
 async function shutdownAndExit(why) {
   log('info', 'quitting', { why, recording: Boolean(recorder && recorder.m) });
-  const via = why === 'quit' || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
+  const via = why.startsWith('quit') || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
   track('callmd_app_quit', { via, recording: Boolean(recorder && recorder.m), waited_for_processing: quitWaited });
   // Decided before the recorder stops: an update never goes in over a recording or one still processing.
   const busyAtQuit = updatesBusy();
   const rotation = auth?.shutdown().catch(report);
+  const deadline = performance.now() + QUIT_WAIT_MS;
   const timer = setTimeout(async () => {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
@@ -5689,7 +6031,7 @@ async function shutdownAndExit(why) {
     exitNow();
   }, QUIT_WAIT_MS);
   try {
-    if (recorder) await recorder.shutdown();
+    if (recorder) await recorder.shutdown({ deadline });
   } catch (error) {
     report(error);
   }
@@ -5946,7 +6288,7 @@ async function boot() {
   store.writeJson(L.current, {});
   // Running again: the user's Quit from the menu no longer applies (scripts/lib/common.mjs quitByUser).
   try {
-    fs.unlinkSync(path.join(DATA, 'quit.json'));
+    fs.unlinkSync(P.userPath(path.join(DATA, 'quit.json')));
   } catch {
     // not quit by the user
   }
@@ -6032,8 +6374,12 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    recordingChanged,
+    quitWaiting: () => Boolean(quitPending),
+    recordingStarted: () => callOffQuit('a recording started'),
+    saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
-    // the person's own names, so a call never copies stale or self entries and the public page never names them.
+    // the person's own names, so a call never copies stale or self entries and the call's page never names them.
     upcomingEvents: () => upcomingMeetings(),
     selfNames: () => selfNames(),
     codexText: codexSummaryText, // Summary › Codex (lib/recorder.js summarizeMeeting)
@@ -6068,6 +6414,7 @@ async function boot() {
         refreshTray();
       },
       pill: onRecorderPill,
+      autoStop: reason => widgetGate?.autoStop(reason),
       flash,
       caption,
       tipNice: niceCoachTip,
@@ -6123,9 +6470,11 @@ async function boot() {
     avoid: () => (layout ? Layout.controlsRects(layout, parts.bar) : {}), // the bar, and the room its cards and lists open in
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
-    onEdge: (edge) => {
+    placements: getSettings().transcript.placements,
+    raiseBar: () => { if (widget && !widget.isDestroyed() && widget.isVisible()) widget.moveTop(); },
+    onPlace: (placements) => {
       txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
-      setSettings({ transcript: { edge } });
+      setSettings({ transcript: { placements } });
     },
     onPin: pinMoment,
     onUnpin: unpinMoment,
@@ -6147,6 +6496,8 @@ async function boot() {
     // The transcript's side panel too, on its display as it is now, or beside the controls when its display is gone.
     // placeWidget already replaces it, except while the bar is dragged or gone: only then here, so it moves once.
     if (sidePanel && (dragging || !widget || widget.isDestroyed())) sidePanel.replace();
+    // A scale change can leave the DIP layout unchanged, without a renderer resize.
+    widgetGate?.reapply();
     rearmClickThrough('display'); // a Remote Desktop reconnect changes the display too
   };
   screen.on('display-added', replaceWidget); // back to the saved place when its display returns
@@ -6161,11 +6512,16 @@ async function boot() {
     setInterval(() => rearmClickThrough('timer'), CLICK_HOOK_REARM_MS).unref();
   }
 
+  recorder.resumeExportPolls();
+  if (quitOnBoot) {
+    quitOnBoot = false;
+    await requestQuit({ fromMenu: true });
+    if (quitting) return;
+  }
   const { port, token } = await startControlServer(routes(), { log });
   endpoint = { port, token };
   writeRecorderJson(port, token);
   recorder.publish();
-  recorder.resumeExportPolls();
   tidyLibrary();
 
   setInterval(checkReminders, 15_000).unref();
@@ -6190,6 +6546,7 @@ async function boot() {
       .catch(report);
   });
   powerMonitor.on('resume', () => {
+    checkQuit();
     Promise.resolve()
       .then(() => recorder.onWake())
       .catch(report);
@@ -6365,10 +6722,11 @@ if (!app.requestSingleInstanceLock()) {
     // Opened again from Finder, Spotlight, the Start Menu or a relaunch: show the controls. Opened again while it waits
     // to close for a recording still processing, by a person or by the plugin asking for it, Call.md stays open.
     callOffQuit('reopened');
-    if (widget) showControls();
+    const byPerson = Startup.openedByPerson(argv);
+    if (widget) showControls({ byPerson });
     // A person opening it (on Windows and Linux, a pinned taskbar icon too) also gets the window back; the plugin
     // starting the recorder in the background does not.
-    if (appWindow && Startup.openedByPerson(argv)) appWindow.reveal();
+    if (appWindow && byPerson) appWindow.reveal();
     // Something started a second copy because it could not find this one: make sure it can.
     try {
       ensureRecorderJson();
@@ -6384,7 +6742,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     // Quit from the Dock tile or ⌘Q asks what Quit in the menu asks (a recording, one still processing).
     if (quitBySignal) beginQuit('signal');
-    else if (quitDirect || quitting || !recorder) beginQuit('quit');
+    else if (quitDirect || quitting) beginQuit('quit');
+    else if (!recorder) quitOnBoot = true;
     else {
       log('info', 'quit asked from outside Call.md (the Dock, ⌘Q or the system)');
       requestQuit({ fromMenu: true }).catch(report);
@@ -6396,7 +6755,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => {
     // The Dock icon: the controls, and the window as it was left; Call.md no longer closes once a recording is ready.
     callOffQuit('reopened');
-    if (widget) showControls();
+    if (widget) showControls({ byPerson: true });
     if (appWindow) appWindow.reveal();
   });
   // A signal (a Linux logout, an older copy's "Quit it") saves a recording and quits, as a menu Quit does, but never
@@ -6409,7 +6768,12 @@ if (!app.requestSingleInstanceLock()) {
   process.on('SIGINT', onSignal);
   process.on('uncaughtException', (error) => log('error', 'uncaught', { error: String(error && error.stack) }));
   process.on('unhandledRejection', (error) => log('error', 'unhandled rejection', { error: String((error && error.stack) || error) }));
-  app.whenReady().then(boot).catch((error) => {
+  const restorePageNotices = PageNotice.listen({
+    app, Notification, platform: process.platform, report,
+    list: () => P.listMeetingIds(DATA),
+    open: row => appWindow?.open(null, { row }),
+  });
+  app.whenReady().then(boot).then(restorePageNotices).catch((error) => {
     log('error', 'boot failed', { error: String(error && error.stack) });
     app.exit(1);
   });

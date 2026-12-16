@@ -506,7 +506,7 @@ test('Recent calls pane: its other rows read in sentence case; the native menus 
   assert.deepEqual(rows.map((i) => i.label), ['No Calls Yet', 'All Calls…']);
   assert.deepEqual(rows.map((i) => C.recentRow(i.label)), ['No calls yet', 'All calls…']);
   assert.equal(C.recentRow('Weekly sync'), 'Weekly sync');
-  assert.equal(C.recentRow("Copy Last Call's Link"), "Copy last call's link");
+  assert.equal(C.recentRow("Copy Last Call's Page Link"), "Copy last call's page link");
   assert.equal(C.recentRow("Take Down Last Call's Page…"), "Take down last call's page…");
 });
 

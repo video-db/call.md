@@ -46,6 +46,7 @@ function startControlServer(routes, { log = () => {} } = {}) {
       const route = Object.prototype.hasOwnProperty.call(routes, key) ? routes[key] : null;
       if (typeof route !== 'function') return send(404, { error: `unknown endpoint ${req.method} ${url.pathname}` });
       const body = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
+      if (key === 'POST /quit' && url.searchParams.has('when_idle')) return send(400, { error: 'when_idle belongs in the JSON body.' });
       const result = await route(body || {});
       return send(200, result === undefined ? { ok: true } : result);
     } catch (error) {

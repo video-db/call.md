@@ -18,6 +18,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   let paneClosing = null; // the Settings page being closed (beforeunload still running)
   let win = null;
   let selected = null;
+  let focusRow = null;
   let view = 'calls'; // what the window shows, for a page that is still loading
   let ready = false;
   let loaded = null;
@@ -90,11 +91,17 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: true });
     else dropSettings(contents);
   }
-  function open(id = null, { background: behind = false, view: wanted = null } = {}) {
+  function sendOpen() {
+    send({ type: 'open', id: selected, view, ...(focusRow ? { row: focusRow } : {}) });
+    if (ready) focusRow = null;
+  }
+  function open(id = null, { background: behind = false, view: wanted = null, row = null } = {}) {
+    focusRow = row;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
-      send({ type: 'open', id, view });
+      sendOpen();
+      if (row) refresh();
       if (!behind) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
       return;
     }
@@ -116,7 +123,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     windows.lockNavigation(win);
     win.webContents.on('will-attach-webview', event => event.preventDefault());
     win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) ready = false; });
-    win.webContents.on('did-finish-load', () => { ready = true; send({ type: 'open', id: selected, view }); refresh(); });
+    win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
     win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
     win.on('focus', () => {
       onActiveWindow(win);
@@ -198,7 +205,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   });
   ipcMain.on('app', (event, msg) => {
     if (!sender(event) || !msg || typeof msg !== 'object') return;
-    if (msg.type === 'ready') { send({ type: 'open', id: selected, view }); refresh(); return; }
+    if (msg.type === 'ready') { sendOpen(); refresh(); return; }
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;

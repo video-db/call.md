@@ -13,7 +13,7 @@
 
 const { execFile } = require('child_process');
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 
 const RECORDER_ID = 'io.videodb.callmd.recorder'; // 2.0.0 through 2.0.5
@@ -92,18 +92,20 @@ async function resetOldApp({ checked, packaged, markChecked, ownId = BUNDLE_ID, 
 const run = (file, args) => new Promise((resolve) => execFile(file, args, { timeout: 5000 }, (error, stdout) => resolve(error ? null : String(stdout))));
 
 /** Whether a 1.x app is on this Mac: Spotlight, else a look in the two Applications folders. */
-async function findOldApp({ home = os.homedir(), applications = '/Applications', locate = run } = {}) {
+async function findOldApp({ home = P.userHome(), applications = P.isTestRun() ? path.join(home, 'system-apps') : '/Applications', locate = P.isTestRun() ? async () => '' : run } = {}) {
+  P.userPath(home);
+  P.userPath(applications);
   const hits = await locate('/usr/bin/mdfind', [`kMDItemCFBundleIdentifier == "${OLD_BUNDLE_ID}"`]);
   if (hits && hits.trim()) return true;
   for (const dir of [applications, path.join(home, 'Applications')]) {
     let names = [];
     try {
-      names = fs.readdirSync(dir).filter((n) => n.endsWith('.app') && /call/i.test(n));
+      names = fs.readdirSync(P.userPath(dir)).filter((n) => n.endsWith('.app') && /call/i.test(n));
     } catch {
       continue;
     }
     for (const n of names) {
-      const id = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(dir, n, 'Contents', 'Info.plist')]);
+      const id = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', P.userPath(path.join(dir, n, 'Contents', 'Info.plist'))]);
       if (id && id.trim() === OLD_BUNDLE_ID) return true;
     }
   }

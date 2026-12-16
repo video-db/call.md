@@ -990,6 +990,76 @@ test('A failed read can be retried, and calendar title markup stays text', async
   assert.equal(await setupSheet(s).getByText(title, { exact: true }).count(), 1);
 });
 
+test('very narrow Settings keeps only the active tab label and restores all names when they fit', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  const names = ['General', 'Coach', 'Assistants', 'Recording', 'Account', 'About'];
+  for (const width of [486, 446, 406, 486]) {
+    await p.setViewportSize({ width, height: 460 });
+    const compact = width < 486;
+    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 1 : 6, { timeout: 2000 });
+    for (const name of names) {
+      const tab = p.getByRole('tab', { name, exact: true });
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+      const labels = await p.locator('.tabs button span:visible').allTextContents();
+      assert.deepEqual(labels, compact ? [name] : names);
+      if (!compact) continue;
+      for (const button of await tabs.all()) {
+        assert.ok(await button.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 36 && r.height >= 36 && r.right <= document.body.clientWidth - 12 &&
+            [r.left + 2, r.right - 2].every(x => [r.top + 2, r.bottom - 2].every(y => el.contains(document.elementFromPoint(x, y))));
+        }));
+      }
+    }
+    if (compact) {
+      await p.keyboard.press('ArrowRight');
+      assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
+      const about = tabs.last();
+      await about.hover();
+      assert.equal(await about.evaluate(el => getComputedStyle(el, '::after').content), '"About"');
+      assert.equal(await p.locator('.tabs').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    }
+  }
+  for (const width of [620, 621, 630, 640, 641, 640, 630, 621, 620]) {
+    await p.setViewportSize({ width, height: 460 });
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await p.locator('.tabs button span:visible').allTextContents(), names, `full labels at ${width}`);
+  }
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.setViewportSize({ width: 406, height: 460 });
+  const durations = await p.locator('.tabs.compact').evaluate(row => {
+    window.showTab('coach');
+    return row.getAnimations({ subtree: true })
+      .filter(a => a.effect.target.tagName === 'BUTTON' && a.effect.getKeyframes().some(k => k.width))
+      .map(a => a.effect.getTiming().duration);
+  });
+  assert.deepEqual(durations, [160, 160]);
+});
+
+test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  assert.equal(await tabs.count(), 6);
+  for (const width of [480, 486, 500, 514, 540, 580, 621, 780]) {
+    await p.setViewportSize({ width, height: 460 });
+    await p.waitForFunction(() => !document.querySelector('.tabs.compact'));
+    assert.equal(await p.locator('.tabs button span:visible').count(), 6, `labels at ${width}`);
+    for (const tab of await tabs.all()) {
+      const clear = await tab.evaluate(button => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y => button.contains(document.elementFromPoint(x, y))));
+      });
+      assert.ok(clear, `${await tab.innerText()} at ${width}`);
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+    }
+  }
+});
+
 test('a choice slides at once and stays smooth through main\'s reply and the redraw after it, with an acknowledgement', async (t) => {
   const data = card(settings({ routes: routes() }), { summary: { on: true, engines: [E('videodb'), E('codex'), E('claude-code')] } });
   const s = await page(t, 'settings', data);
@@ -1050,6 +1120,24 @@ test('Saved, Watch and page actions keep the selected call id, and Cancel leaves
     const sent = await p.evaluate(() => qa.sent.filter(m => m.type === 'open-review' || m.type === 'page-action'));
     const wanted = id === 'open-review' ? { type: id, meeting } : { type: 'page-action', id, meeting };
     assert.deepEqual(sent, label === 'Cancel' ? [] : [wanted]);
+  }
+});
+
+test('Screen has the right accessible hint before a call and stays hidden without screen capture', async (t) => {
+  const p = await page(t, 'widget', {});
+  const button = p.locator('#ch-screen');
+  const show = screen => p.evaluate(screen => window.qa.emit({ type: 'state', state: { status: 'idle', visible: true, signedIn: true, screen } }), screen);
+  await show({ available: false });
+  assert.equal(await button.isVisible(), false);
+  for (const [screen, title] of [
+    [{ settings: true, state: 'off' }, 'Screen off. Click to change it in Settings.'],
+    [{ settings: true, state: 'next', display: 2 }, 'Records display 2 when you start. Click to change it in Settings.'],
+    [{ canPick: true, state: 'off' }, 'Screen off. Click to record a window.'],
+  ]) {
+    await show({ available: true, ...screen });
+    await button.waitFor({ state: 'visible' });
+    assert.equal(await button.getAttribute('data-tip'), title);
+    assert.equal(await button.getAttribute('aria-label'), title);
   }
 });
 
@@ -1208,6 +1296,54 @@ for (const motion of ['reduce', 'no-preference']) {
       else assert.notEqual(size, 'small');
     });
   }
+}
+
+for (const [width, height] of [[911, 464], [853, 632], [800, 420], [1200, 800]]) {
+  test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
+    const L = require('../recorder/ui/layout');
+    const area = { x: 0, y: 0, width, height };
+    const bar = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
+    const panel = L.fitPanel(area, L.sidePanel({ area, edge: 'right' }), bar);
+    const p = await page(t, 'sidepanel', {});
+    await p.setViewportSize({ width: panel.width, height: panel.height });
+    await p.evaluate(() => {
+      const emit = window.qa.emit;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 12000 } });
+      emit({ type: 'caption', caption: { uid: 1, src: 'me', text: 'When can we share the notes?', final: true, at: 4000 } });
+      emit({ type: 'caption', caption: { uid: 2, src: 'them', text: 'I can send them this afternoon.', final: true, at: 6000 } });
+    });
+    await p.waitForSelector('.ut');
+    assert.equal(await p.locator('.ut').count(), 2);
+    const tip = await p.locator('#band-t').textContent();
+    assert.match(tip, /^Tip/);
+    assert.equal(await p.locator('#band').isVisible(), panel.height >= 272);
+    assert.equal(await p.locator('.chips').isVisible(), panel.height >= 350);
+    const clickCentre = async id => {
+      const r = await p.locator('#' + id).boundingBox();
+      await p.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    };
+    await clickCentre('stop');
+    assert.equal(await p.evaluate(() => window.qa.sent.filter(m => m.type === 'stop').length), 1);
+    await clickCentre('ask');
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'typing')));
+    await p.evaluate(() => window.qa.emit({ type: 'typing-ready' }));
+    await p.keyboard.type('What changed?');
+    await clickCentre('send');
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'ask' && m.question === 'What changed?')));
+    assert.ok((await p.locator('.mid').boundingBox()).height >= 60);
+    if (panel.height <= 281) {
+      const mid = await p.locator('.mid').boundingBox();
+      for (const row of await p.locator('.ut').all()) {
+        const line = await row.boundingBox();
+        assert.ok(line.y >= mid.y && line.y + line.height <= mid.y + mid.height);
+      }
+      await p.setViewportSize({ width: panel.width, height: 400 });
+      assert.ok(await p.locator('.chips').isVisible());
+      assert.ok(await p.locator('#band').isVisible());
+      assert.equal(await p.locator('#band-t').textContent(), tip, 'the notice was not dismissed');
+    }
+  });
 }
 
 for (const kind of ['limit', 'window-gone']) {
@@ -1380,3 +1516,74 @@ for (const interruption of ['pause', 'sleep']) {
     assert.equal(await countdown.textContent(), ' Stops in 3:00.');
   });
 }
+
+test('Windows reports the painted bar for fallback through reveal, compact Stop and reload', async t => {
+  const { widgetRects } = require('../recorder/windows');
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.reload();
+  const documentId = () => p.evaluate(() => window.qa.sent.find(m => m.type === 'ready').shapeId);
+  const id = await documentId();
+  assert.ok(id);
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: {
+      signedIn: true, status: 'recording', visible: true, captions: false,
+      screen: { available: true, display: 1, state: 'recording', label: 'Display 1' },
+    } });
+    window.qa.emit({ type: 'shape' });
+  });
+  async function checkBar(selectors) {
+    await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.moving === false);
+    const shape = await p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+    assert.equal(shape.shapeId, id);
+    const surfaces = shape.parts.filter(part => part.surface);
+    assert.equal(surfaces.length, 1);
+    const rects = widgetRects(surfaces, p.viewportSize(), 'win32');
+    for (const selector of selectors) {
+      const button = await p.locator(selector).boundingBox();
+      const x = button.x + button.width / 2;
+      const y = button.y + button.height / 2;
+      assert.ok(rects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height), selector);
+    }
+  }
+  await checkBar(['#stop', '#more-btn']);
+  await p.evaluate(() => { window.qa.sent.length = 0; });
+  await p.locator('#ch-screen').hover();
+  await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape' && m.moving));
+  await checkBar(['#stop', '#more-btn']);
+  await p.mouse.move(0, 0);
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { minimised: true } }));
+  await p.locator('#bar[data-size="small"]').waitFor();
+  await checkBar(['#quick-stop:visible, #stop:visible', '#expand']);
+  await p.reload();
+  assert.notEqual(await documentId(), id);
+});
+
+test('Windows registers the bar shape even when hit testing already starts in native mode', async t => {
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.reload();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: { signedIn: true, status: 'recording', visible: true } });
+    window.qa.emit({ type: 'shape' });
+    window.qa.emit({ type: 'shape' });
+  });
+  await p.waitForFunction(() => document.documentElement.classList.contains('shaped') &&
+    window.qa.sent.some(m => m.type === 'shape' && m.parts[0]?.width > 0));
+  const count = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'shape').length);
+  // A replacement question can have exactly the same geometry as its predecessor.
+  const latest = () => p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+  const previous = await latest();
+  const initial = await count();
+  await p.evaluate(() => window.qa.emit({ type: 'shape', refresh: true }));
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, initial);
+  assert.deepEqual(await latest(), previous);
+  const before = await count();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'shape' });
+    window.dispatchEvent(new Event('resize'));
+  });
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, before);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+});

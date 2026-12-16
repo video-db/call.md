@@ -32,14 +32,16 @@ sizes.observe(txBox);
 
 render();
 reportSize();
-send({ type: 'ready' });
+let refreshShape = null;
+const shapeId = document.documentElement.classList.contains('win') ? crypto.randomUUID() : undefined;
+send({ type: 'ready', shapeId });
 
-// X11 only. Position changes and transforms can move a card without resizing it.
+// Position changes and transforms can move a card without resizing it.
 // Electron clips drawing as well as input, so include the tooltip while it is visible.
 function watchShape() {
-  if (nativeHit) return;
+  if (document.documentElement.classList.contains('shaped')) return;
   nativeHit = true;
-  document.documentElement.classList.add('x11-shape');
+  document.documentElement.classList.add('shaped');
   // The banner's round close button straddles the panel's top-left corner.
   const elements = [bar, panel, txBox, msgClose, tipEl];
   // Crossing the shape's edge can leave the window without another mousemove.
@@ -64,7 +66,9 @@ function watchShape() {
       if (!width || !height) continue;
       const r = style.borderTopLeftRadius;
       const radius = r.endsWith('%') ? Math.min(width, height) * parseFloat(r) / 100 : parseFloat(r);
-      parts.push({ x, y, width, height, radius });
+      const part = { x, y, width, height, radius };
+      if (shapeId && el === bar) part.surface = true;
+      parts.push(part);
       if (el === tipEl) {
         // Only half of the tooltip's rotated 8 px square extends beyond its box.
         const center = x + parseFloat(style.getPropertyValue('--ax'));
@@ -75,10 +79,13 @@ function watchShape() {
         }
       }
     }
-    const key = JSON.stringify(parts);
+    // Send the settled frame even if its geometry matches the last moving one.
+    const moving = shapeId && (changing || Boolean(frame) || chScreen.getAnimations().some(a => a.transitionProperty === 'width'));
+    if (moving) schedule();
+    const key = JSON.stringify([parts, moving]);
     if (key === last) return;
     last = key;
-    send({ type: 'shape', parts });
+    send({ type: 'shape', parts, moving, shapeId });
   }
   const moved = new MutationObserver(schedule);
   const resized = new ResizeObserver(report);
@@ -86,9 +93,11 @@ function watchShape() {
     moved.observe(el, { attributes: true });
     resized.observe(el);
   }
-  window.addEventListener('resize', () => {
-    last = ''; // A new display can resize the native window even if the bar stays put.
+  // Both a new display and a replacement question can keep the same DIP bounds.
+  refreshShape = () => {
+    last = '';
     schedule();
-  });
+  };
+  window.addEventListener('resize', refreshShape);
   report();
 }

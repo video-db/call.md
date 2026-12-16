@@ -6,15 +6,67 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import * as C from '../scripts/lib/common.mjs';
-import { downloadFile, explainFailure, npmCommand } from '../scripts/install-runtime.mjs';
-import { COMMON, tmpDir, simEnv, removeAll } from './sim/helpers.mjs';
+import { downloadFile, explainFailure, npmCommand, openInstallLog } from '../scripts/install-runtime.mjs';
+import { COMMON, ROOT, tmpDir, simEnv, plainEnv, inSim, removeAll } from './sim/helpers.mjs';
 
 after(removeAll);
+
+test('the CLI uses temporary data even without a plugin environment', () => {
+  const dir = C.resolveDataDir(undefined, {});
+  assert.ok(dir.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+  assert.throws(() => C.resolveDataDir(os.tmpdir() + '-sibling', {}), /os.tmpdir/);
+});
+
+test('a parent with only Node test flags passes isolation to simulated and plain children', () => {
+  const home = tmpDir();
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.NODE_TEST_CONTEXT;
+  const child = `
+    const P = require(${JSON.stringify(path.join(ROOT, 'recorder/lib/paths.js'))});
+    const assert = require('node:assert/strict');
+    const os = require('node:os');
+    assert.ok(process.env.NODE_TEST_CONTEXT);
+    assert.equal(process.env.HOME, process.env.USERPROFILE);
+    assert.equal(os.tmpdir(), process.env.TMPDIR);
+    for (const dir of [os.homedir(), P.meetingsRoot(), P.standaloneDataDir(), P.resolveDataDir()]) {
+      P.assertTempDir(dir);
+    }
+  `;
+  const parent = `
+    import assert from 'node:assert/strict';
+    import { spawnSync } from 'node:child_process';
+    import { simEnv, plainEnv, tmpDir } from ${JSON.stringify(new URL('./sim/helpers.mjs', import.meta.url).href)};
+    assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
+    for (const env of [simEnv('darwin'), plainEnv(tmpDir(), { CALL_MD_DEV: '0' })]) {
+      assert.notEqual(env.HOME, process.env.HOME);
+      const result = spawnSync(process.execPath, ['-e', ${JSON.stringify(child)}], { env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    }
+  `;
+  const result = spawnSync(process.execPath, ['--test-name-pattern=fixture', '--input-type=module', '-e', parent], { env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('unsafe child overrides fail before launch, including changes after setup', () => {
+  const data = tmpDir();
+  const outside = os.tmpdir() + '-sibling';
+  const env = simEnv('darwin');
+  for (const key of ['NODE_TEST_CONTEXT', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
+    'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'CALL_MD_AGENTS_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME',
+    'CALL_MD_MEETINGS_DIR', 'CALL_MD_APPS_DIR', 'CALL_MD_STANDALONE_DATA', 'CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA']) {
+    const extra = { [key]: key === 'NODE_TEST_CONTEXT' ? '' : outside };
+    assert.throws(() => simEnv('darwin', extra), /Unsafe test child|os.tmpdir/);
+    assert.throws(() => plainEnv(data, extra), /Unsafe test child|os.tmpdir/);
+    assert.throws(() => inSim({ ...env, ...extra }, 'return null'), /Unsafe test child|os.tmpdir/);
+  }
+});
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = (server) => new Promise((resolve) => server.close(() => resolve()));
@@ -321,6 +373,40 @@ test('downloads give up when stalled and follow redirects (INST-26)', async () =
   }
 });
 
+for (const end of ['aborted', 'incomplete', 'error']) {
+  test(`download cleanup rechecks a swapped destination after ${end}`, async (t) => {
+    const root = tmpDir();
+    const outside = tmpDir();
+    const safe = path.join(root, 'safe');
+    const dir = path.join(root, 'output');
+    const dest = path.join(dir, 'capture');
+    const sentinel = path.join(outside, 'capture');
+    fs.mkdirSync(safe);
+    fs.symlinkSync(safe, dir, 'junction');
+    fs.writeFileSync(sentinel, 'unchanged');
+    t.mock.method(os, 'tmpdir', () => root);
+
+    const failure = new Error('response failed');
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200, complete: false, destroy() {},
+      pipe(out) {
+        out.once('open', () => {
+          fs.unlinkSync(dir);
+          fs.symlinkSync(outside, dir, 'junction');
+          if (end === 'incomplete') out.end();
+          else res.emit(end, failure);
+        });
+      },
+    });
+    t.mock.method(http, 'request', (_, respond) => Object.assign(new EventEmitter(), { end: () => respond(res) }));
+    const remove = t.mock.method(fs, 'rm', (_, opts, done) => done());
+    const download = downloadFile('http://fixture.invalid/capture', dest, { env: {} });
+    await assert.rejects(download, end === 'error' ? (err) => err === failure : /was cut off/);
+    assert.equal(remove.mock.callCount(), 0);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged');
+  });
+}
+
 const openssl = spawnSync('openssl', ['version']).status === 0;
 
 test('the capture download goes through HTTPS_PROXY, except for NO_PROXY hosts (INST-20)', { skip: !openssl && 'openssl is needed for a test certificate' }, async () => {
@@ -377,10 +463,37 @@ test('the capture download goes through HTTPS_PROXY, except for NO_PROXY hosts (
   }
 });
 
+test('the installer rejects linked log files before opening them', (t) => {
+  const root = tmpDir();
+  const data = path.join(root, 'data');
+  const logs = path.join(data, 'logs');
+  const target = path.join(tmpDir(), 'outside.log');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(target, 'unchanged');
+  const log = path.join(logs, 'install.log');
+  fs.symlinkSync(target, log, 'file');
+  t.mock.method(os, 'tmpdir', () => root);
+  assert.throws(() => C.installLogFile(data), /os.tmpdir/);
+  assert.throws(() => openInstallLog(data), /os.tmpdir/);
+  fs.renameSync(log, log + '.1');
+  assert.throws(() => openInstallLog(data), /os.tmpdir/);
+  fs.unlinkSync(log + '.1');
+  const append = openInstallLog(data);
+  append('safe');
+  assert.match(fs.readFileSync(log, 'utf8'), /safe/);
+  fs.unlinkSync(log);
+  fs.symlinkSync(target, log, 'file');
+  assert.throws(() => append('unsafe'), /os.tmpdir/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'unchanged');
+});
+
 test('the data folder check explains a folder it cannot write (INST-14)', () => {
-  const r = C.checkDataDir('/etc/passwd/call-md');
+  const file = path.join(tmpDir(), 'file');
+  fs.writeFileSync(file, '');
+  const dir = path.join(file, 'call-md');
+  const r = C.checkDataDir(dir);
   assert.equal(r.ok, false);
-  assert.match(r.message, /Call\.md cannot save files in \/etc\/passwd\/call-md/);
+  assert.ok(r.message.startsWith('Call.md cannot save files in ' + dir));
   assert.match(r.message, /ownership of that folder/);
   assert.equal(C.checkDataDir(tmpDir()).ok, true);
 });
@@ -394,7 +507,7 @@ test('quitting is remembered, and the runtime and app paths come from one place'
   assert.equal(path.dirname(rt), path.join(dir, 'runtimes'));
   const apps = tmpDir();
   assert.equal(C.appPaths(rt, { CALL_MD_APPS_DIR: apps, CALL_MD_DEV: '1' }).app, path.join(apps, 'Call.md.app'));
-  assert.equal(C.appsDir({ HOME: '/Users/x' }).endsWith(`${path.sep}Applications`), true, 'outside tests: the Applications folder in the home folder');
+  C.paths.assertTempDir(C.appsDir({}));
   assert.equal(C.MAC_APP_NAME, 'Call.md');
   assert.equal(C.MAC_BUNDLE_ID, 'com.videodb.call-md', '1.1.0\'s identifier, so 2.0 arrives on 1.1.0 Macs as their update');
   assert.equal(C.runtimeState(dir).ready, false);
@@ -406,7 +519,9 @@ test('tests never build the app in the real ~/Applications', () => {
   const inTests = C.appsDir({ NODE_TEST_CONTEXT: 'child-v8' });
   assert.ok(inTests.startsWith(os.tmpdir()), inTests);
   assert.notEqual(inTests, path.join(os.homedir(), 'Applications'));
-  assert.equal(C.appsDir({ NODE_TEST_CONTEXT: 'child-v8', CALL_MD_APPS_DIR: '/tmp/apps' }), path.resolve('/tmp/apps'));
+  const override = tmpDir();
+  assert.equal(C.appsDir({ NODE_TEST_CONTEXT: 'child-v8', CALL_MD_APPS_DIR: override }), override);
+  assert.throws(() => C.appsDir({ CALL_MD_DEV: '1', CALL_MD_APPS_DIR: os.tmpdir() + '-sibling' }), /os.tmpdir/);
   for (const platform of ['darwin', 'win32']) {
     const env = simEnv(platform);
     assert.ok(env.CALL_MD_APPS_DIR && env.CALL_MD_APPS_DIR.startsWith(fs.realpathSync(os.tmpdir()) + path.sep), platform);
@@ -454,7 +569,35 @@ test('old runtimes go once nothing runs from them; one in use or still installin
   assert.equal(C.anyRuntimeInstalled(tmpDir()), false);
 });
 
-test('the app folder override is honoured only with CALL_MD_DEV=1 or in a test run, so a project cannot move the app', () => {
-  assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps' }), path.join(os.homedir(), 'Applications'));
-  assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps', CALL_MD_DEV: '1' }), path.resolve('/work/repo/apps'));
+test('a Node test flag alone prevents standalone discovery in the home Applications folder', () => {
+  const home = tmpDir();
+  const temp = tmpDir();
+  const config = path.join(home, 'Applications', 'Call.md.app', 'Contents', 'Resources', 'app');
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, 'callmd.json'), JSON.stringify({ standalone: true, version: 'fixture' }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp };
+  delete env.NODE_TEST_CONTEXT;
+  const script = `
+    import assert from 'node:assert/strict';
+    import path from 'node:path';
+    import * as C from ${JSON.stringify(new URL('../scripts/lib/common.mjs', import.meta.url).href)};
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
+    const apps = path.join(process.env.HOME, 'Applications');
+    if (process.execArgv.includes('--test-name-pattern=fixture')) {
+      assert.equal(C.standaloneApp({}), null);
+      for (const dir of [C.appsDir({}), C.resolveDataDir(undefined, {}), C.paths.claudeConfigDir({}), C.paths.userHome({})]) {
+        C.paths.assertTempDir(dir);
+      }
+      assert.throws(() => C.standaloneApp({ CALL_MD_APPS_DIR: apps }), /os.tmpdir/);
+    } else {
+      assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps' }), apps);
+      assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps', CALL_MD_DEV: '1' }), path.resolve('/work/repo/apps'));
+      assert.equal(C.standaloneApp({}).version, 'fixture');
+    }
+  `;
+  for (const flags of [[], ['--test-name-pattern=fixture']]) {
+    const result = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
 });

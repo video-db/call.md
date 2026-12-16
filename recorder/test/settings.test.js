@@ -160,9 +160,12 @@ test('the live transcript height, as resized on the controls: whole px in range,
   assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, edge: 'right' });
 });
 
-test('the transcript side panel: popped out or docked, and the edge it snapped to, remembered; anything else ignored', () => {
+test('the transcript side panel: popped out or docked, and its old edge and display placements, remembered; anything else ignored', () => {
   assert.deepEqual(S.sanitizeTranscript({ popped: true, edge: 'left' }), { popped: true, edge: 'left' });
   assert.deepEqual(S.sanitizeTranscript({ popped: 'yes', edge: 'top' }), {});
+  const saved = { id: 3, x: 0.4, y: 0.1, width: 420, height: 740 };
+  const placements = [null, { ...saved, x: -1 }, { ...saved, width: Infinity }, { ...saved, extra: true }];
+  assert.deepEqual(S.sanitizeTranscript({ placements }), { placements: [saved] });
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 
@@ -320,11 +323,13 @@ test('a damaged settings.json is kept beside it, and settings start again with S
 });
 
 test('a rename the system refuses for a moment is tried again; a lasting refusal still fails', () => {
+  const from = path.join(os.tmpdir(), 'a');
+  const to = path.join(os.tmpdir(), 'b');
   let calls = 0;
-  store.renameRetrying('a', 'b', { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
+  store.renameRetrying(from, to, { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
   assert.equal(calls, 3);
-  assert.throws(() => store.renameRetrying('a', 'b', { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
-  assert.throws(() => store.renameRetrying('a', 'b', { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
+  assert.throws(() => store.renameRetrying(from, to, { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
+  assert.throws(() => store.renameRetrying(from, to, { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
 });
 
 test('a save says whether it was saved: a failed read or write is ok: false with nothing written, and a recovered file says so', () => {

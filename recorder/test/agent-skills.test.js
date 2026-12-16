@@ -29,7 +29,10 @@ test('where: Claude Code reads ~/.claude/skills (or CLAUDE_CONFIG_DIR), Codex ~/
   assert.equal(S.skillsRoot('claude-code', envFor(h, { CLAUDE_CONFIG_DIR: moved })), path.join(moved, 'skills'));
   assert.equal(S.agentDir('codex', envFor(h, { CODEX_HOME: moved })), moved);
   assert.notEqual(S.homeFolder({ NODE_TEST_CONTEXT: 'x' }), os.homedir(), 'a test never uses the real home');
-  assert.equal(S.homeFolder({ CALL_MD_AGENTS_HOME: h }), os.homedir(), 'the override is for developers and tests only');
+  assert.equal(S.homeFolder({ CALL_MD_AGENTS_HOME: h }), h);
+  for (const key of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'CALL_MD_AGENTS_HOME']) {
+    assert.throws(() => S.status({ env: { [key]: os.tmpdir() + '-sibling' } }), /os.tmpdir/);
+  }
 });
 
 test('found: only an app whose folder exists is offered, and Claude Code with Call.md\'s plugin is marked', () => {

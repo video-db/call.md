@@ -15,7 +15,7 @@
  * one to read, so Settings can ask for it before a run (calendar: its health, or null when there's none).
  */
 
-const os = require('os');
+const P = require('./paths');
 const { execFile } = require('child_process');
 
 const TIMEOUT_MS = 30 * 1000;
@@ -59,7 +59,7 @@ function fromList(text) {
  * Asks the person's Claude Code: the result of fromList, or null when it couldn't tell (not installed, too old, too
  * slow). Run in the home folder, so no project's .mcp.json is read.
  */
-function check(file, { run = execFile, timeoutMs = TIMEOUT_MS, env = process.env, cwd = os.homedir() } = {}) {
+function check(file, { run = execFile, timeoutMs = TIMEOUT_MS, env = process.env, cwd = P.userHome(env) } = {}) {
   return new Promise((resolve) => {
     try {
       run(file, ['mcp', 'list'], { timeout: timeoutMs, windowsHide: true, env, cwd, maxBuffer: 1024 * 1024 }, (error, stdout) => {

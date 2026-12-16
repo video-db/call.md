@@ -21,8 +21,8 @@ const { deadline } = require('./deadline');
  *     it became ("processing-complete"), or that it could not be delivered.
  *
  * Only one capture process may run per person on a computer. So the kept
- * process is ended before another one starts (a new recording, the window
- * picker), and the sending goes on in the new process: every capture process
+ * process is ended before a new recording starts (a picker waits), and the
+ * sending goes on in the new process: every capture process
  * asks for a token for each file that is still waiting.
  *
  * Nothing here knows where the file is or how big it is. The capture program
@@ -91,7 +91,8 @@ class Delivery {
   /**
    * deps:
    *   log(level, msg, extra)
-   *   token()              -> Promise<string|null>: a fresh VideoDB token for the capture program, null while signed out
+   *   token(sessionId, recordingId, current) -> a function releasing a token only while its login and job still match
+   *   canSend(sessionId)   -> whether the active account owns the pending file
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
@@ -107,6 +108,7 @@ class Delivery {
     this.watched = new WeakSet();
     this.kept = null; // the capture process kept alive only for sending
     this.keptSince = 0;
+    this.lister = null; // a picker can discover an earlier file when it starts
     this.recording = null; // the capture process of the recording that runs now
     this.live = null; // and its capture session: its files get no token until it stopped
     this.asked = new Map(); // recording id -> { at, client }: when it last got a token, and from which capture process
@@ -114,6 +116,7 @@ class Delivery {
     this.timer = null;
     this.restarts = 0;
     this.opening = null;
+    this.releasing = null;
     this.closed = false;
   }
 
@@ -231,9 +234,25 @@ class Delivery {
     }
   }
 
-  /** The capture process that can send now: the one recording, or the kept one. */
+  /** Attach before the picker asks for permission: capture can request a token on startup. */
+  listingIn(client) {
+    this.lister = client;
+    this.watch(client);
+    client.once('shutdown', () => this.listingOver(client));
+    if (this.busy()) this.schedule(0);
+  }
+
+  listingOver(client) {
+    if (this.lister !== client) return;
+    this.lister = null;
+    if (this.closed || !this.busy()) return;
+    this.waitForSender();
+    this.schedule(this.t.resumeMs);
+  }
+
+  /** The capture process that can send now. */
   sender() {
-    return this.recording || this.kept;
+    return this.recording || this.kept || this.lister;
   }
 
   bySessionOrId(sessionId, recordingId) {
@@ -354,22 +373,26 @@ class Delivery {
     if (!job || !job.recordingId || !client || this.closed) return false;
     const last = this.asked.get(job.recordingId);
     if (!asked && last && last.client === client && Date.now() - last.at < this.t.tokenEveryMs) return false;
-    this.asked.set(job.recordingId, { at: Date.now(), client });
+    const request = { at: Date.now(), client };
+    this.asked.set(job.recordingId, request);
+    const current = () => !this.closed && this.live !== sessionId && this.asked.get(job.recordingId) === request &&
+      this.job(sessionId)?.recordingId === job.recordingId && this.sender() === client;
     let token = null;
     try {
-      token = await this.d.token();
+      const release = await this.d.token(sessionId, job.recordingId, current);
+      if (release && current()) token = release();
     } catch (error) {
       this.log('info', 'recording file: no token for now', { error: String((error && error.message) || error) });
     }
     if (!token) {
-      this.asked.delete(job.recordingId);
+      if (this.asked.get(job.recordingId) === request) this.asked.delete(job.recordingId);
       this.schedule(this.t.lookEveryMs);
       return false;
     }
     try {
       // The token goes to the capture program only, and is never logged.
       await withTimeout(client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token }), this.t.commandMs, 'relayRecording');
-      if (this.jobs.has(sessionId) && this.jobs.get(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
+      if (current() && this.job(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
       this.schedule(this.t.lookEveryMs);
       return true;
     } catch (error) {
@@ -445,10 +468,13 @@ class Delivery {
         continue;
       }
       if (stage === 'failed') {
+        if (!this.d.canSend(sessionId)) continue;
         // Failed with a file: a new token starts the sending again, once. Without a file, it is gone.
         if (num(e.durationSeconds) !== null && job.gaveUp !== recordingId) {
-          this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting', gaveUp: recordingId }, { quiet: true });
-          await this.relay(client, sessionId);
+          this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting' }, { quiet: true });
+          if (await this.relay(client, sessionId) && this.job(sessionId)?.recordingId === recordingId) {
+            this.setJob(sessionId, { gaveUp: recordingId }, { quiet: true });
+          }
         } else this.finish(sessionId, 'onFailed', num(e.durationSeconds) === null ? 'file_failed' : 'delivery_failed');
         continue;
       }
@@ -472,7 +498,7 @@ class Delivery {
     }
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {
-      if (bySession.has(job.sessionId) || job.sessionId === this.live) continue;
+      if (bySession.has(job.sessionId) || job.sessionId === this.live || !this.d.canSend(job.sessionId)) continue;
       if (Date.now() - job.since > this.finishBudget(job)) {
         this.log('warn', 'recording file: the capture program has no file for this meeting');
         this.finish(job.sessionId, 'onFailed', 'file_missing');
@@ -517,7 +543,7 @@ class Delivery {
         this.log('info', 'recording file: no capture process for sending now', { error: String((error && error.message) || error) });
       }
       if (!client) return false;
-      if (this.closed || this.recording || this.kept) {
+      if (this.closed || this.sender()) {
         await this.end(client);
         return false;
       }
@@ -534,12 +560,16 @@ class Delivery {
     return this.opening;
   }
 
+  waitForSender() {
+    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+  }
+
   /** The kept process ended by itself: what waits is taken up again in a while, a few times per launch. */
   onExit(client) {
     if (this.kept !== client) return;
     this.kept = null;
     if (this.closed || !this.jobs.size) return;
-    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+    this.waitForSender();
     // The capture program ends itself after a long quiet time. That is not a failure, so the count starts over.
     if (Date.now() - this.keptSince >= this.t.healthyMs) this.restarts = 0;
     this.restarts += 1;
@@ -572,16 +602,21 @@ class Delivery {
     this.kept = null;
     clearTimeout(this.timer);
     this.timer = null;
-    await this.end(client);
+    this.releasing = this.end(client);
+    try {
+      await this.releasing;
+    } finally {
+      this.releasing = null;
+    }
   }
 
   /**
-   * Another capture process is about to start (a recording, the window
-   * picker): the kept one ends first, because only one may run. What it was
+   * A recording is about to start: the kept one ends first, because only one may run. What it was
    * sending goes on in the new one. Never while a file is being closed:
    * finishing() says so, and the caller waits.
    */
   async makeWay() {
+    if (this.releasing) await this.releasing;
     if (this.opening) await this.opening.catch(() => {});
     const client = this.kept;
     if (!client) return;

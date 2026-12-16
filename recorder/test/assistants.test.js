@@ -2,6 +2,7 @@
 
 // Claude and ChatGPT: which apps are installed, each one's state, where Ask opens it and what it asks.
 
+require('./temp.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ASSISTANTS, installedAssistants } = require('../lib/assistants');
@@ -332,4 +333,24 @@ test("Claude's own setup: found ready in the person's Claude account (Claude Cod
   const { routes } = require('../lib/assistants');
   assert.deepEqual(routes({ saved: {}, found: { claude: 'account' } }).map((r) => [r.id, r.state, r.found]), [['claude', 'setup', 'account'], ['chatgpt', 'none', null]]);
   assert.deepEqual(routes({ saved: {}, found: { claude: null } }).map((r) => r.state), ['none', 'none'], 'not found, or waiting for its sign-in: the flow\'s own states');
+});
+
+test('desktop discovery checks the final candidate on each platform', (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'elsewhere-'));
+  t.mock.method(os, 'tmpdir', () => root);
+  for (const [platform, name] of [['win32', 'AnthropicClaude'], ['darwin', 'Claude.app'], ['linux', 'claude-desktop']]) {
+    const folder = path.join(root, 'Applications');
+    const file = path.join(folder, name);
+    const opts = { platform, home: root, env: { LOCALAPPDATA: folder, PATH: folder } };
+    fs.mkdirSync(folder, { recursive: true });
+    fs.symlinkSync(outside, file, 'junction');
+    assert.deepEqual(installedAssistants(opts), [], platform);
+    fs.unlinkSync(file);
+    fs.mkdirSync(file);
+    assert.deepEqual(installedAssistants(opts), ['claude'], platform);
+  }
 });

@@ -859,12 +859,122 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
   }
 });
 
+for (const scale of [1, 1.5, 2]) {
+  test(`inline transcript and cards use snapped full edges above and below, ${scale}×`, async t => {
+    const page = await fixture(t, 'light', scale);
+    await page.setViewportSize({ width: 752, height: 640 });
+    const live = { captions: true, transcript: true, running: true };
+    await show(page, 'recording', live);
+    await page.evaluate(() => {
+      emit({ type: 'shape' });
+      emit({ type: 'pill', pill: { kind: 'reminder', text: 'Review starts at 3 PM. Record it?' } });
+    });
+    await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1)?.parts.length === 3);
+    for (const h of ['center', 'left', 'right']) for (const v of ['above', 'below']) {
+      for (const work of [752, 330, 752]) {
+        const left = 752 - work;
+        await page.evaluate(layout => emit({ type: 'layout', layout }), {
+          h, v, dock: h, barSide: 24, workLeft: left, workRight: 752,
+        });
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const b = await clientBox(page, '#bar-frame');
+        const parts = await page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts);
+        for (const id of ['#tx', '#panel']) {
+          const r = await clientBox(page, id);
+          const info = JSON.stringify({ h, v, work, id, b, r, parts });
+          const within = (a, b) => Math.abs(a - b) * scale <= .5;
+          assert.ok(within(r.x, work === 330 ? left : b.x), info);
+          assert.ok(within(r.x + r.width, work === 330 ? 752 : b.x + b.width), info);
+          assert.ok(v === 'above' ? r.y + r.height < b.y : r.y > b.y + b.height, info);
+          assert.ok(parts.some(p => within(p.y, r.y) && within(p.x, r.x) && within(p.width, r.width)), info);
+        }
+      }
+    }
+    await show(page, 'recording', { ...live, askUntil: 0, screen: null });
+    assert.equal((await clientBox(page, '#tx')).width, 360);
+    await show(page, 'recording', live);
+    const full = await clientBox(page, '#bar-frame');
+    assert.ok(full.width > 360 && Math.abs((await clientBox(page, '#tx')).width - full.width) * scale <= .5);
+    await page.locator('#more-btn').click();
+    const list = await clientBox(page, '#panel');
+    assert.equal(list.width, 300);
+    assert.ok(Math.abs(list.x + list.width - 728) * scale <= .5);
+  });
+}
+
+test('at 360 DIP the reminder and transcript keep the last two words together', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'idle', { screen: null });
+  await page.evaluate(() => emit({ type: 'pill', pill: {
+    kind: 'reminder', text: 'Quarterly project planning starts at 3:30 PM. Record it?',
+    actions: [{ id: 'record', label: 'Record', primary: true }], closable: true,
+  } }));
+  await page.locator('#panel.show').waitFor();
+  assert.equal((await clientBox(page, '#panel')).width, 360);
+  // Compare the rendered words, including the separate spans used by captions.
+  const checkWrap = async selector => {
+    const tops = await page.locator(selector).evaluate(el => {
+      const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const range = new Range();
+      const lines = [];
+      while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        for (const word of node.data.matchAll(/\S+/g)) {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          lines.push(range.getBoundingClientRect().top);
+        }
+      }
+      return lines;
+    });
+    assert.ok(tops.at(-1) > tops[0], selector);
+    assert.equal(tops.at(-1), tops.at(-2), selector);
+  };
+  await checkWrap('#msg-text');
+  await show(page, 'recording', { captions: true, transcript: true, running: true, askUntil: 0 });
+  await page.evaluate(() => emit({ type: 'caption', caption: {
+    src: 'them', final: true, text: 'Yes. I’ll send the final figures on Thursday so you can review them before we share the draft.',
+  } }));
+  assert.equal((await clientBox(page, '#tx')).width, 360);
+  await checkWrap('#tx .ut');
+});
+
+test('short idle bar uses the 360 floor while Welcome, toasts and the in-call picker keep their widths', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'idle', { screen: null });
+  const question = pill => page.evaluate(pill => emit({ type: 'pill', pill }), pill);
+  await question({ kind: 'setup', step: 0, text: 'Connect your VideoDB account' });
+  await page.locator('#panel.show').waitFor();
+  for (const h of ['center', 'left', 'right']) {
+    await page.evaluate(h => applyLayout({ h, dock: h, barSide: 24 }), h);
+    const r = await clientBox(page, '#panel');
+    const b = await clientBox(page, '#bar-frame');
+    assert.equal(r.width, 360);
+    const fraction = h === 'center' ? .5 : h === 'right' ? 1 : 0;
+    assert.ok(Math.abs(r.x + fraction * r.width - b.x - fraction * b.width) <= .5);
+  }
+  await question({ kind: 'setup', step: 'welcome', text: 'Notes for every call, without taking them' });
+  assert.equal((await clientBox(page, '#panel')).width, 480);
+  await question(null);
+  await page.evaluate(() => emit({ type: 'flash', flash: { text: 'Copied', ms: 5000 } }));
+  await page.locator('#panel.toast.show').waitFor();
+  assert.ok((await clientBox(page, '#panel')).width < 360);
+  await show(page, 'recording');
+  await question({ kind: 'window', mode: 'call', windows: [] });
+  assert.equal((await clientBox(page, '#panel')).width, 320);
+});
+
 for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
   test(`screen name holds its edge without moving the window, ${theme} ${scale}×`, async t => {
     const page = await fixture(t, theme, scale, scale === 1.5 ? 'Win32' : undefined);
-    await page.setViewportSize({ width: 752, height: 160 });
-    await show(page, 'recording');
+    await page.setViewportSize({ width: 752, height: 640 });
+    await show(page, 'recording', { captions: true, transcript: true, running: true });
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'reminder', text: 'Review starts at 3 PM. Record it?' } }));
+    await page.waitForFunction(() => txOn && panel.classList.contains('show') && JSON.parse(lastSize).panel);
     await page.waitForFunction(() => sent.some(m => m.bar?.height === 40 && m.bar.width > 300));
+    await shot(page, theme + '-' + scale * 100 + '-inline');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     for (const [h, width] of [['center', 1440], ['left', 1440], ['right', 1440], ['center', 500], ['center', 780]]) {
       // Feed the actual size reports through the same geometry as placeWidget.
@@ -872,7 +982,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         const L = window.CallmdLayout;
         const area = { x: 100, y: 0, width, height: 900 };
         const dock = { h, v: 'bottom' };
-        window.trace = { edges: [], reports: [], shapeEdges: [], shapes: [] };
+        window.trace = { edges: [], stack: [], reports: [], shapeEdges: [], shapes: [] };
         function placeBar(b) {
           const anchor = L.screenAnchor({ dock }, area, b);
           const next = L.place({ anchor, area, bar: b, panel: { width: 720, height: 700 } });
@@ -901,6 +1011,12 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         window.sample = function frame() {
           const rect = bar.getBoundingClientRect();
           trace.edges.push(trace.x + (h === 'right' ? rect.right : rect.left));
+          for (const el of [panel, txBox]) {
+            if (!el.hidden) {
+              const { left, right } = el.getBoundingClientRect();
+              trace.stack.push([left, right]);
+            }
+          }
           trace.frame = requestAnimationFrame(frame);
         };
         sample();
@@ -910,13 +1026,27 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
       await page.mouse.move(0, 0);
       await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const { edges, reports, shapeEdges, shapes } = await page.evaluate(() => {
+      // Only the name hover has a stationary right shape edge. The
+      // subsequent reveal moves the clip, but never the cards or the host.
+      const { reports: hoverReports, shapeEdges, shapes } = await page.evaluate(() => ({ reports: trace.reports, shapeEdges: trace.shapeEdges, shapes: trace.shapes }));
+      if (width === 1440 && theme === 'light') {
+        await page.evaluate(() => chooseCompact(true));
+        await page.waitForFunction(() => sizeMode === 'small' && !changing && txBox.hidden);
+        await page.locator('#stop').hover();
+        await page.waitForFunction(() => sizeMode === 'peek' && !changing && txOn);
+        await page.evaluate(() => chooseCompact(false));
+        await page.mouse.move(0, 0);
+      }
+      const { edges, stack, reports } = await page.evaluate(() => {
         cancelAnimationFrame(trace.frame);
         return trace;
       });
       const span = Math.max(...edges) - Math.min(...edges);
       const info = JSON.stringify({ h, width, span, reports });
       assert.ok(edges.length > 10 && span <= .5, info);
+      assert.ok(stack.length >= edges.length && stack.every(pair =>
+        pair.every((edge, i) => Math.abs(edge - stack[0][i]) * scale <= .5)), info + JSON.stringify([...new Set(stack.map(String))]));
+      assert.ok(reports.every(r => !r.moved), info);
       if (h === 'right') {
         // Even a subpixel change across a whole DIP would grow the rounded native region.
         assert.ok(shapeEdges.length > 2, info);
@@ -925,12 +1055,12 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
           assert.ok(shapes.some(m => m.moving));
           assert.equal(shapes.at(-1).moving, false);
           for (const m of shapes) {
-            const rows = widgetRects(m.parts.filter(p => p.surface), { width: 752, height: 160 }, 'win32');
+            const rows = widgetRects(m.parts.filter(p => p.surface), { width: 752, height: 640 }, 'win32');
             assert.equal(Math.round(Math.max(...rows.map(r => r.x + r.width)) * scale), 1094);
           }
         }
       }
-      assert.deepEqual(reports, [{ moving: false, moved: false }, { moving: false, moved: false }], info);
+      assert.deepEqual(hoverReports, [{ moving: false, moved: false }, { moving: false, moved: false }], info);
     }
   });
 }

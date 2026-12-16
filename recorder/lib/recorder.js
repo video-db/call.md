@@ -4915,22 +4915,24 @@ class Recorder {
     const name = videoName(info);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
+    let vdb;
     const run = async () => {
       job.guard();
-      const vdb = await this.client();
+      vdb = await this.client();
       if (!vdb) return null;
       const guard = () => job.guard(vdb.apiKey);
       guard();
       const r = await vdb.labelVideo(info.collection_id, videoId, { name, index: true, languageCode: language && language !== 'auto' ? language : null, guard });
-      const now = job.current();
-      if (now) store.writeJson(infoFile, { ...now, label: { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString(), ...(r.named ? { name, v: VIDEO_NAMES_V } : {}) } });
+      const now = guard();
+      store.writeJson(infoFile, { ...now, label: { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString(), ...(r.named ? { name, v: VIDEO_NAMES_V } : {}) } });
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: r.indexed });
       return r;
     };
     return run().catch((error) => {
       if (error instanceof MediaPaused) return null;
+      try { job.guard(vdb?.apiKey); } catch { return null; }
       this.guardCredit(error);
-      this.log('warn', 'could not name or index the video in VideoDB', { meetingId, error: String((error && error.message) || error).slice(0, 300) });
+      this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
   }
@@ -6092,10 +6094,17 @@ class Recorder {
     };
     guard();
     const prompt = AI.titlePrompt({ segments, app: info.title_source === 'card' ? info.title : null });
+    // Timing out does not cancel the SDK's collection lookup.
+    let active = true;
+    const dispatch = () => {
+      if (!active) throw new MediaPaused();
+      guard();
+    };
     let raw, now;
     try {
-      raw = await withTimeout(vdb.generateText(info.collection_id, prompt, { model: AI.TITLE_MODEL, json: true, temperature: 0.2, guard }), 60_000, 'Naming the call');
+      raw = await withTimeout(vdb.generateText(info.collection_id, prompt, { model: AI.TITLE_MODEL, json: true, temperature: 0.2, guard: dispatch }), 60_000, 'Naming the call');
     } finally {
+      active = false;
       now = guard();
     }
     const name = AI.parseTitle(raw);
@@ -6456,16 +6465,16 @@ class Recorder {
     const rs = Math.min(clock.rec(s), Math.max(0, length - 1));
     const re = Math.min(clock.rec(e), length);
     if (re - rs < 1) return { ok: false, message: 'That moment is outside the recording.' };
-    const info = guard();
-    const key = hash('sha256', JSON.stringify(['clip', id, mediaOwner(info), info.capture_session_id,
-      info.started_at, info.collection_id, rec.stream_url, rec.tracks, s, e, rs, re]));
+    const keyFor = info => hash('sha256', JSON.stringify(['clip', id, mediaOwner(info), info.capture_session_id,
+      info.started_at, info.collection_id, info.export.stream_url, info.export.tracks, s, e, rs, re]));
+    const key = keyFor(guard());
     if (this.clipChecks.has(key)) {
       const result = await this.clipChecks.get(key);
       guard();
       return result;
     }
     const when = { start: T.formatClock(s), end: T.formatClock(e) };
-    const run = this.renderClip(id, key, when, title, guard, () => MIX.composition(plan, { from: rs, to: re }));
+    const run = this.renderClip(id, key, keyFor, when, title, guard, () => MIX.composition(plan, { from: rs, to: re }));
     this.clipChecks.set(key, run);
     try {
       return await run;
@@ -6474,7 +6483,7 @@ class Recorder {
     }
   }
 
-  async startClip(receipt, vdb, composition) {
+  async startClip(receipt, vdb, composition, backup) {
     // Record the intent first. If the process exits before the reply,
     // asking for this moment again must not start a second render.
     try {
@@ -6493,46 +6502,63 @@ class Recorder {
         if (refusedMediaWrite(error) || error.terminalJob) receipt.clear();
         throw error;
       }
-      // Only the local receipt may finish after a switch or shutdown.
+      // Only local checkpoints may finish after a switch or shutdown.
+      let backedUp = false;
       for (const delay of [0, 25, 100, 400]) {
         if (delay) await sleep(delay);
         try {
           receipt.write(started);
           return started;
-        } catch (error) {
-          if (!store.TRANSIENT_IO.has(error.code)) throw error;
+        } catch {
+          if (!backedUp) backedUp = backup(started);
         }
       }
-      throw new MediaPaused();
+      return null; // Resume the accepted job on the next explicit request.
     } finally {
       ack.resolve();
       this.mediaWrites.delete(ack);
     }
   }
 
-  async renderClip(id, key, when, title, guard, composition) {
+  async renderClip(id, key, keyFor, when, title, guard, composition) {
     const dir = P.meetingDir(this.d.dataDir, id);
     const receipt = new MediaReceipt(this, key);
     guard();
     let vdb = await this.client();
     const info = guard(vdb?.apiKey);
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    const earlier = (Array.isArray(info.clips) ? info.clips : []).find(c =>
-      c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end && (!c.clip_key || c.clip_key === key));
-    let saved;
+    const backup = started => {
+      const file = path.join(dir, 'info.json');
+      const now = store.readJson(file);
+      if (now?.meeting_id !== id || now.export?.status !== 'ready' || now.export.source !== 'mix' || keyFor(now) !== key) return false;
+      try {
+        store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: started } });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let saved = info.clip_receipts?.[key];
     try {
-      saved = receipt.read();
+      const primary = receipt.read();
+      if (!saved || (primary && primary.status !== 'starting')) saved = primary;
     } catch (error) {
-      if (error instanceof MediaPaused) return clipUnavailable(true);
-      throw error;
+      if (!(error instanceof MediaPaused)) throw error;
+      if (!saved) return clipUnavailable(true);
     }
-    let jobUrl = earlier?.job_url || saved?.jobUrl;
+    // A receipt owns both the reply and the job URL. Never join it to
+    // a separate pending clip just because the two time ranges match.
+    const rows = Array.isArray(info.clips) ? info.clips : [];
+    const matches = c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end;
+    const earlier = saved ? null : rows.find(c => matches(c) && c.clip_key === key) || rows.find(c => matches(c) && !c.clip_key);
+    let jobUrl = saved ? saved.jobUrl : earlier?.job_url;
     let made = saved?.status === 'done' ? saved : null;
     if (saved && !jobUrl && !made) return clipUnavailable(true);
     try {
       if (!jobUrl && !made) {
-        const started = await this.startClip(receipt, vdb, composition());
+        const started = await this.startClip(receipt, vdb, composition(), backup);
         guard();
+        if (!started) return clipUnavailable(true);
         if (started.status === 'done') made = started;
         else if (started.jobUrl) jobUrl = started.jobUrl;
         else return clipUnavailable(true);
@@ -6553,7 +6579,7 @@ class Recorder {
       guard();
       if (jobUrl && !error.terminalJob) return clipUnavailable(true);
       if (jobUrl) {
-        this.saveClip(dir, guard, when, jobUrl, null);
+        this.saveClip(dir, guard, key, when, jobUrl, null);
         receipt.clear();
       }
       const blocked = credits.asInsufficientCredit(error, this.billingUrl());
@@ -6562,29 +6588,31 @@ class Recorder {
     }
     const base = { title: clean(title, 120) || earlier?.title || null, ...when, created_at: new Date().toISOString() };
     if (!made) {
-      this.saveClip(dir, guard, when, jobUrl, { ...base, status: 'rendering', clip_key: key, job_url: jobUrl, player_url: null, stream_url: null });
+      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', clip_key: key, job_url: jobUrl, player_url: null, stream_url: null });
       receipt.clear();
       return { ok: false, status: 'pending', meeting_id: id, message: 'The clip is still being made on VideoDB. Ask for the same clip again in a minute to get its link.' };
     }
     const { playerUrl, streamUrl } = playbackLinks(made);
-    if (!playerUrl) {
-      if (!jobUrl) receipt.clear();
-      return clipUnavailable();
-    }
+    if (!playerUrl) return clipUnavailable();
     const clipInfo = { ...base, player_url: playerUrl, stream_url: streamUrl };
-    this.saveClip(dir, guard, when, jobUrl, clipInfo);
+    this.saveClip(dir, guard, key, when, jobUrl, clipInfo);
     receipt.clear();
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
   }
 
   // Only replace the job whose reply we received. A different request
   // for the same moment can have finished while this one was in flight.
-  saveClip(dir, guard, when, jobUrl, clip) {
+  saveClip(dir, guard, key, when, jobUrl, clip) {
     const file = path.join(dir, 'info.json');
     const info = guard();
     const rest = (Array.isArray(info.clips) ? info.clips : []).filter(c =>
       !(jobUrl && c?.status === 'rendering' && c.start === when.start && c.end === when.end && c.job_url === jobUrl));
     info.clips = clip ? [...rest, clip] : rest;
+    const fallback = info.clip_receipts?.[key];
+    if (fallback && fallback.jobUrl === jobUrl) {
+      delete info.clip_receipts[key];
+      if (!Object.keys(info.clip_receipts).length) delete info.clip_receipts;
+    }
     store.writeJson(file, info);
   }
 

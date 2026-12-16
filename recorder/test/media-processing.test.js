@@ -1132,3 +1132,113 @@ for (const step of ['title', 'label']) {
     assert.match(logs, step === 'title' ? /kept the original title/ : /skipped the video name/);
   });
 }
+
+for (const state of ['done', 'processing']) {
+  test('a ' + state + ' clip receipt takes precedence over an unrelated job for the same moment', async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const started = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.replies.render = () => { started.resolve(); return reply.promise; };
+    const first = f.run();
+    await started.promise;
+    const other = { start: '00:01', end: '00:10', status: 'rendering', job_url: pending('other').jobUrl, title: 'Other' };
+    store.writeJson(f.info, { ...f.read(), clips: [other] });
+    f.sign('b1');
+    reply.resolve(state === 'done' ? clipReady : pending('original'));
+    assert.equal((await first).message, signInForClip);
+    await f.rec.shutdown();
+    f.sign('a2');
+    const next = f.make();
+    next.t.clipPollMs = 1;
+    f.replies.renderStatus = f.replies.render = clipReady;
+    const result = await next.clip(clipRange);
+    assert.ok(result.ok);
+    assert.equal(result.title, null);
+    assert.deepEqual(f.read().clips[0], other);
+    const expected = [['render', 'a1']];
+    if (state === 'processing') expected.push(['renderStatus', 'a2', pending('original').jobUrl]);
+    assert.deepEqual(f.requests, expected);
+    assert.equal((await next.clip(clipRange)).title, other.title);
+    assert.deepEqual(f.requests, [...expected, ['renderStatus', 'a2', other.job_url]]);
+  });
+}
+
+for (const stage of ['rejection', 'switch on rejection', 'switch while indexing', 'switch on credit refusal']) {
+  test('a video arriving after automatic naming keeps the title private on ' + stage, async t => {
+    const f = actionFixture(t, 'title');
+    const log = t.mock.method(f.rec, 'log');
+    const credit = t.mock.method(f.rec, 'guardCredit', () => false);
+    const sdk = { connect: () => ({ getCollection: async () => ({
+      generateText: async () => ({ title: 'Release planning' }),
+      getVideo: async () => ({
+        async update({ name }) {
+          f.requests.push(['update', name]);
+          if (stage === 'switch while indexing') return;
+          if (stage !== 'rejection') f.sign('b1');
+          const status = stage === 'switch on credit refusal' ? 402 : 400;
+          throw Object.assign(new Error('Invalid title ' + name), { response: { status } });
+        },
+        async indexSpokenWords() { f.sign('b1'); return { success: true }; },
+      }),
+    }) }) };
+    f.rec.newClient = apiKey => new V.VideoDB({ sdk, apiKey });
+    assert.equal(await f.run(), 'Release planning');
+    await f.rec.labelVideo(id, video.videoId);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.read().label, undefined);
+    assert.equal(credit.mock.callCount(), stage === 'rejection' ? 1 : 0);
+    assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call => call.arguments)), /Invalid title|Release planning/);
+  });
+}
+
+for (const change of ['busy receipt', 'switch', 'shutdown']) {
+  test('the meeting keeps an accepted clip during a receipt lock and ' + change, async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const write = store.writeJson;
+    let faults = 0;
+    t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+      if (path.basename(path.dirname(dest)) === 'media' && value.next?.jobUrl) {
+        throw Object.assign(new Error('busy'), { code: ++faults % 2 ? 'EBUSY' : 'EAGAIN' });
+      }
+      return write(dest, value, ...args);
+    });
+    f.replies.render = () => {
+      if (change === 'switch') f.sign('b1');
+      if (change === 'shutdown') f.rec.quitting = true;
+      return pending('accepted');
+    };
+    await f.run();
+    await f.rec.shutdown();
+    assert.ok(faults > 1);
+    f.sign('a2');
+    f.replies.renderStatus = clipReady;
+    const next = f.make();
+    next.t.clipPollMs = 1;
+    assert.ok((await next.clip(clipRange)).ok);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a2', pending('accepted').jobUrl]]);
+    assert.equal(f.read().clip_receipts, undefined);
+  });
+}
+
+test('a completed clip with an unusable stream does not repeat the render', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  f.replies.render = () => V.renderAnswer({ status: 'done', data: { streamUrl: 'file:///unusable.m3u8' } });
+  assert.equal((await f.run()).message, 'VideoDB could not make the clip. Try again.');
+  await f.rec.shutdown();
+  assert.equal((await f.make().clip(clipRange)).ok, false);
+  assert.deepEqual(f.requests, [['render', 'a1']]);
+  assert.equal(f.read().clips, undefined);
+});
+
+test('a collection lookup cannot send the transcript after the naming deadline', async t => {
+  const f = actionFixture(t, 'title');
+  const timer = setTimeout;
+  t.mock.method(global, 'setTimeout', (fn, ms, ...args) => timer(fn, ms === 60000 ? 10 : ms, ...args));
+  const lookup = Promise.withResolvers();
+  let calls = 0;
+  f.rec.newClient = apiKey => new V.VideoDB({ apiKey, sdk: { connect: () => ({ getCollection: () => lookup.promise }) } });
+  assert.equal(await f.run(), null);
+  lookup.resolve({ generateText: () => { calls++; } });
+  await tick(1);
+  assert.equal(calls, 0);
+  assert.equal(f.read().title, 'Meeting');
+});

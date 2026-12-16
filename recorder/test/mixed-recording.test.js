@@ -385,6 +385,35 @@ test('meetings from the past week without a link get the mixed recording at laun
   await ctx.rec.shutdown();
 });
 
+for (const failFirstWrite of [false, true]) {
+  test(`repairing an eight-day-old player never starts media work${failFirstWrite ? ' after a failed write' : ''}`, async (t) => {
+    const ctx = setup({ sdkOverrides: { streamExport: 'ready', exportDurations: { 'rts-mic': 600, 'rts-sys': 600 } } });
+    const { rec, state } = ctx;
+    t.after(() => rec.shutdown());
+    const { id, dir } = pastMeeting(ctx, {
+      id: '2026-10-23-1000-old-player',
+      endedAgoMs: 8 * DAY,
+      exp: { status: 'ready', player_url: 'http://console.videodb.io/player?url=legacy' },
+    });
+    const file = path.join(dir, 'info.json');
+    const write = store.writeJson;
+    let writes = 0;
+    t.mock.method(store, 'writeJson', (dest, ...args) => {
+      if (dest === file && ++writes === 1 && failFirstWrite) throw new Error('disk full');
+      return write(dest, ...args);
+    });
+    const save = t.mock.method(rec, 'saveVideo');
+    rec.resumeExportPolls();
+    assert.equal(writes, 1);
+    assert.deepEqual(rec.notReady(), [id]);
+    await until(() => !rec.exportPolls.has(id) && !rec.savePolls.has(id), 1000, 'the last server check');
+    assert.deepEqual([state.exportCalls.length, state.renders.length, save.mock.callCount()], [0, 0, 0]);
+    assert.deepEqual([state.downloads.length, state.uploads.length], [0, 0]);
+    assert.equal(infoOf(dir).export.reason, 'timeout');
+    assert.deepEqual(rec.notReady(), []);
+  });
+}
+
 test('Review last call takes up a mix that ran out of time, but never one that failed', async () => {
   const ctx = setup({ sdkOverrides: { streamExport: 'ready', exportDurations: { 'rts-mic': 600, 'rts-sys': 600 } } });
   const timedOut = pastMeeting(ctx, { id: '2026-11-03-0900-timed-out', exp: { status: 'failed', reason: 'timeout', at: new Date().toISOString(), source: 'mix' } });

@@ -4742,12 +4742,16 @@ class Recorder {
       if (!info) continue;
       if (this.m?.id === id) continue;
       this.indexRecording(id, info);
+      const age = Date.now() - Date.parse(info.ended_at || info.started_at);
+      const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
+      const mix = age < EXPORT_STALE_MS || recent;
+      let retryRepair = false;
       if (info.export?.status === 'ready' && this.pendingRecordings.has(id) && info.status !== 'recording') {
         try {
           this.repairPlayer(id, info);
         } catch (error) {
           this.log('warn', 'could not save pending recording links', { id, error: String(error) });
-          this.pollExport(id);
+          retryRepair = true;
         }
       }
       if (info.page_pending) {
@@ -4764,15 +4768,11 @@ class Recorder {
         }
         continue;
       }
-      const ended = Date.parse(info.ended_at || info.started_at);
-      const age = Date.now() - ended;
-      const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
-      if (info.export?.status === 'pending') {
+      if (retryRepair || info.export?.status === 'pending') {
         // Only the capture journal can tell us if an old local file still exists.
-        const local = info.capture_local && info.capture_session_id && !info.export.video_id;
-        if (local) this.deliveryStep(id, info);
-        const stale = !local && !info.export.video_id && !(age < EXPORT_STALE_MS || recent);
-        this.pollExport(id, { mix: !stale });
+        if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
+        // The first poll owns every retry. A failed repair must never enable a new mix.
+        this.pollExport(id, { mix });
       } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
         // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
         info.export = { status: 'pending', since: Date.now() };

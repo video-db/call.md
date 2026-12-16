@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const windows = require('../windows');
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-const bar = { x: 40, y: 110, width: 200, height: 40, radius: 20 };
+const bar = { surface: true, x: 40, y: 110, width: 200, height: 40, radius: 20 };
 const panel = { x: 10, y: 10, width: 260, height: 90, radius: 14 };
 
 function section(from, end) {
@@ -43,13 +43,13 @@ function boot(show = 'always', platform = 'win32') {
     isVisible() { return this.visible; }
     getContentBounds() { return { width: 280, height: 170 }; }
     setShape(rects) {
-      if (this.rejectShape) throw new Error('no region');
+      if (typeof this.rejectShape === 'function' ? this.rejectShape(rects) : this.rejectShape) throw new Error('no region');
       this.rects = rects;
       calls.push('apply');
     }
     showInactive() { calls.push('show'); this.visible = true; this.emit('show'); }
     hide() { calls.push('hide'); this.visible = false; }
-    send(type, parts) { ipcMain.emit('widget', { sender: this.webContents }, { type, parts }); }
+    send(type, parts, extra) { ipcMain.emit('widget', { sender: this.webContents }, { type, parts, ...extra }); }
     crash() { this.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); }
   }
   const ctx = {
@@ -65,7 +65,7 @@ function boot(show = 'always', platform = 'win32') {
       floatingPreferences: () => windows.floatingPreferences(platform),
       lockNavigation() {}, widgetHit() {}, floatOnTop() {},
     },
-    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+    setTimeout(fn, ms) { timers.set(fn, now + ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
     log(level, name, info) { logs.push({ level, name, info }); },
     getSettings: () => settings, setSettings: patch => Object.assign(settings.widget, patch.widget),
     savedAnchor: () => null, defaultAnchor: () => ({}), computeLayout: () => ({ bounds: {} }),
@@ -74,12 +74,14 @@ function boot(show = 'always', platform = 'win32') {
     CAP: { snapshot() {} }, txModel: {}, setup: { welcome: true }, setupFlow: {},
     setupStepNow: () => 0, setupShowing: () => false, setupPillSeen: () => ({ kind: 'setup' }),
     questions: { current: () => pill, set: (_, p) => { pill = p; } },
-    applyContentProtection() {}, placeWidget() {}, sendLayout() {},
+    applyContentProtection() {}, placeWidget() {}, Layout: { forPage: () => ({}) },
     tipSoon() {}, trackControl() {}, refreshTray() {}, syncCalendarCard() {}, previewsFor() {},
     allowTyping() {}, watchPermissions() {}, pushState() { calls.push(ctx.widget.visible ? 'visible' : 'hidden'); },
   };
   vm.runInNewContext([
     section('let widgetReady =', 'function defaultAnchor('),
+    section('const live = (status)', '// ---'),
+    section('function sendLayout()', 'function placeWidget()'),
     section('function rearmClickThrough(', '// --------------------------------------------------------- questions'),
     section('let lastPillKind', '/**\n * The controls never take'),
     section('function setPill(', '/** Refreshes an open question'),
@@ -100,10 +102,16 @@ function boot(show = 'always', platform = 'win32') {
   return {
     ctx, win: ctx.widget, calls, logs, timers, screen, settings,
     tick(ms) {
-      now += ms;
-      for (const [fn, delay] of [...timers]) {
-        if (delay <= ms) { timers.delete(fn); fn(); } else timers.set(fn, delay - ms);
+      const end = now + ms;
+      // A retry can cancel its watchdog in the same tick.
+      while (timers.size) {
+        const [fn, at] = [...timers].sort((a, b) => a[1] - b[1])[0];
+        if (at > end) break;
+        now = at;
+        timers.delete(fn);
+        fn();
       }
+      now = end;
     },
   };
 }
@@ -338,3 +346,171 @@ for (const platform of ['darwin', 'linux']) {
     assert.equal(timers.size, 0);
   });
 }
+
+for (const paint of [false, true]) {
+  test('Windows bounds the crash burst ' + (paint ? 'immediately after Show' : 'before first paint'), () => {
+    const { win, ctx, tick, timers, calls } = boot();
+    if (paint) win.emit('ready-to-show');
+    for (let i = 0; i < 6; i++) {
+      win.send('ready');
+      win.send('shape', [bar]);
+      win.crash();
+      tick(500);
+    }
+    assert.equal(calls.filter(c => c === 'reload').length, 1);
+    if (!paint) assert.equal(calls.includes('show'), false);
+    assert.equal(win.visible, false);
+    assert.equal(ctx.menuState().widgetVisible, false);
+    assert.equal(timers.size, 0);
+    ctx.actions['show-widget']();
+    win.crash();
+    tick(500);
+    assert.equal(calls.filter(c => c === 'reload').length, 2);
+    assert.equal(ctx.menuState().widgetVisible, false);
+  });
+}
+
+function shown(parts = [bar]) {
+  const f = boot();
+  f.win.emit('ready-to-show');
+  f.win.send('ready');
+  f.win.send('shape', parts);
+  return f;
+}
+
+const compact = { ...bar, x: 137, width: 96 };
+const regionFor = (...parts) => windows.widgetRects(parts, { width: 280, height: 170 }, 'win32');
+
+test('only sustained visible recovery earns a new crash retry, without a running timer', () => {
+  const { win, ctx, tick, timers, calls } = shown();
+  win.crash();
+  tick(499);
+  assert.equal(calls.includes('reload'), false);
+  tick(1);
+  win.send('ready');
+  win.send('shape', [bar]);
+  assert.equal(timers.size, 0);
+  tick(5000);
+  win.crash();
+  tick(500);
+  assert.equal(calls.filter(c => c === 'reload').length, 2);
+  ctx.actions['hide-widget']();
+  win.send('ready');
+  win.send('shape', [bar]);
+  tick(30000);
+  ctx.actions['show-widget']();
+  win.crash();
+  tick(500);
+  assert.equal(calls.filter(c => c === 'reload').length, 2);
+});
+
+test('a rejected panel removal while hidden cannot show or reapply the obsolete panel', () => {
+  const { win, ctx, screen, calls, tick } = shown([bar, panel]);
+  ctx.actions['hide-widget']();
+  win.rejectShape = true;
+  win.send('shape', [bar]);
+  win.rejectShape = false;
+  ctx.actions['show-widget']();
+  assert.equal(win.visible, true);
+  assert.deepEqual(win.rects, regionFor(bar));
+  assert.deepEqual(calls.filter(c => ['apply', 'show'].includes(c)), ['apply', 'show', 'apply', 'show']);
+  screen.emit('display-metrics-changed', {}, { scaleFactor: 1.5 }, ['scaleFactor']);
+  tick(10000);
+  assert.deepEqual(win.rects, regionFor(bar));
+  assert.equal(calls.includes('reload'), false);
+});
+
+test('a rejected same-DIP scale reapply is retried without a renderer update', () => {
+  const { win, screen, calls, tick, timers } = shown();
+  win.rejectShape = true;
+  screen.emit('display-metrics-changed', {}, { scaleFactor: 1.5 }, ['scaleFactor']);
+  win.rejectShape = false;
+  tick(100);
+  assert.equal(calls.filter(c => c === 'apply').length, 2);
+  assert.equal(calls.includes('hide'), false);
+  assert.equal(timers.size, 0);
+});
+
+test('a transient reveal or screen-name change never hides or replays an older region', () => {
+  const { win, tick, calls, timers } = shown();
+  win.rejectShape = true;
+  for (const width of [210, 220, 230]) {
+    win.send('shape', [{ ...bar, width }], { moving: true });
+    tick(200);
+  }
+  win.send('shape', [compact]);
+  win.rejectShape = false;
+  tick(100);
+  assert.deepEqual(win.rects, regionFor(compact));
+  assert.equal(calls.includes('hide'), false);
+  assert.equal(timers.size, 0);
+});
+
+test('a settled idle failure unchecks Show, retries the newest shape and respects Hide', () => {
+  for (const hide of [false, true]) {
+    const { win, ctx, tick, timers, calls } = shown([bar, panel]);
+    win.rejectShape = true;
+    win.send('shape', [bar]);
+    tick(100);
+    assert.equal(win.visible, false);
+    assert.equal(ctx.menuState().widgetVisible, false);
+    if (hide) ctx.actions['hide-widget']();
+    win.send('shape', [compact]);
+    win.rejectShape = false;
+    tick(500);
+    assert.equal(win.visible, !hide);
+    if (hide) ctx.actions['show-widget']();
+    assert.deepEqual(win.rects, regionFor(compact));
+    assert.equal(calls.includes('reload'), false);
+    assert.equal(timers.size, 0);
+  }
+});
+
+for (const status of ['recording', 'paused']) {
+  test(status + ' keeps the current rounded bar on repeated rejection and restores the pending question', () => {
+    const { win, ctx, calls, tick, logs } = shown();
+    ctx.recorder.status = status;
+    const question = { text: 'private text', actions: [{ id: 'stop' }] };
+    ctx.setPill('recorder', question);
+    win.rejectShape = rects => rects.some(r => r.y < bar.y - 2);
+    win.send('shape', [compact, panel]);
+    tick(100);
+    assert.deepEqual(win.rects, regionFor(compact));
+    assert.equal(ctx.questions.current(), question);
+    assert.ok(logs.some(l => l.info?.questionClipped === true));
+    assert.equal(JSON.stringify(logs).includes(question.text), false);
+    win.rejectShape = false;
+    ctx.sendLayout(); // Identical geometry, so the renderer deduplicates it.
+    assert.deepEqual(win.rects, regionFor(compact, panel));
+    assert.equal(ctx.questions.current(), question);
+    tick(10000);
+    assert.equal(calls.includes('hide') || calls.includes('reload'), false);
+  });
+}
+
+test('even rejection of the recording fallback leaves the last good region and never reloads', () => {
+  const { win, ctx, calls, tick } = shown();
+  ctx.recorder.status = 'recording';
+  win.rejectShape = true;
+  win.send('shape', [compact, panel]);
+  tick(100);
+  tick(10000);
+  assert.deepEqual(win.rects, regionFor(bar));
+  assert.equal(calls.includes('hide') || calls.includes('reload'), false);
+  win.rejectShape = false;
+  ctx.sendLayout();
+  assert.deepEqual(win.rects, regionFor(compact, panel));
+});
+
+test('an old document cannot install its shape after the new ready on the same window', () => {
+  const { win, calls } = boot();
+  win.emit('ready-to-show');
+  win.send('ready', null, { shapeId: 'first' });
+  win.loadFile();
+  win.send('ready', null, { shapeId: 'second' });
+  win.send('shape', [bar, panel], { shapeId: 'first' });
+  assert.equal(calls.includes('show'), false);
+  win.send('shape', [bar], { shapeId: 'second' });
+  assert.deepEqual(win.rects, regionFor(bar));
+  assert.equal(win.visible, true);
+});

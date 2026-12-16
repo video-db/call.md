@@ -32,7 +32,8 @@ sizes.observe(txBox);
 
 render();
 reportSize();
-send({ type: 'ready' });
+const shapeId = document.documentElement.classList.contains('win') ? crypto.randomUUID() : undefined;
+send({ type: 'ready', shapeId });
 
 // Position changes and transforms can move a card without resizing it.
 // Electron clips drawing as well as input, so include the tooltip while it is visible.
@@ -64,7 +65,9 @@ function watchShape() {
       if (!width || !height) continue;
       const r = style.borderTopLeftRadius;
       const radius = r.endsWith('%') ? Math.min(width, height) * parseFloat(r) / 100 : parseFloat(r);
-      parts.push({ x, y, width, height, radius });
+      const part = { x, y, width, height, radius };
+      if (shapeId && el === bar) part.surface = true;
+      parts.push(part);
       if (el === tipEl) {
         // Only half of the tooltip's rotated 8 px square extends beyond its box.
         const center = x + parseFloat(style.getPropertyValue('--ax'));
@@ -75,10 +78,13 @@ function watchShape() {
         }
       }
     }
-    const key = JSON.stringify(parts);
+    // Send the settled frame even if its geometry matches the last moving one.
+    const moving = shapeId && (changing || Boolean(frame) || chScreen.getAnimations().some(a => a.transitionProperty === 'width'));
+    if (moving) schedule();
+    const key = JSON.stringify([parts, moving]);
     if (key === last) return;
     last = key;
-    send({ type: 'shape', parts });
+    send({ type: 'shape', parts, moving, shapeId });
   }
   const moved = new MutationObserver(schedule);
   const resized = new ResizeObserver(report);

@@ -454,6 +454,7 @@ let sideTimer = null;
 const SIDE_FADE_MS = 160;
 let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
 let widgetReady = false;
+let widgetShapeId; // A reload reuses the same WebContents but replaces the document.
 let widgetGate = null;
 let widgetQueue = []; // short messages sent before the page could take them
 let contentProtected = true;
@@ -568,6 +569,7 @@ function settleWidget(from, still) {
 }
 
 function sendLayout() {
+  widgetGate?.retryLayout();
   if (layout) sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null } });
 }
 
@@ -626,18 +628,33 @@ function rearmClickThrough(why = 'timer') {
 // A transparent Windows window can take input over its entire rectangle until
 // setShape succeeds. First paint and the renderer's region can arrive in either order.
 function windowsWidgetGate(win, createdAt, autoShow) {
-  let region = null;
+  const deadline = 5000;
+  let desired = null;
+  let installed = null;
   let pending = false;
   let paintAt = null;
+  let shownAt = null;
   let timer = null;
+  let retry = null;
   let retried = false;
   let failed = false;
   let crashed = false;
   let normalStart = autoShow;
 
+  const current = () => desired && desired === installed;
+
   function cancel() {
     clearTimeout(timer);
-    timer = null;
+    clearTimeout(retry);
+    timer = retry = null;
+  }
+
+  function hide() {
+    // A region reply, or even a brief Show, can precede another crash. Only
+    // continuous visible use earns a fresh retry. No timer runs to measure it.
+    if (shownAt !== null && Date.now() - shownAt >= deadline) retried = false;
+    shownAt = null;
+    win.hide();
   }
 
   function recover(reason) {
@@ -645,7 +662,7 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     if (failed || win.isDestroyed()) return;
     if (retried) {
       failed = true;
-      log('error', 'controls still have no Windows region, keeping them hidden', { reason });
+      log('error', 'controls still unavailable on Windows, keeping them hidden', { reason });
       refreshTray(true); // Leave Show unchecked so one click can retry.
       return;
     }
@@ -658,27 +675,90 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   }
 
   function watch() {
-    if (timer || region || failed || !(pending || autoShow)) return;
+    if (timer || current() || failed || !(pending || autoShow)) return;
     // Only a failure deadline. A successful shape releases Show immediately.
-    timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), 5000);
+    timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), deadline);
   }
 
   function reset(gone) {
     widgetReady = false;
-    region = null;
+    desired = installed = null;
+    clearTimeout(retry);
+    retry = null;
     if (win.isVisible()) {
       pending = true;
-      win.hide();
+      hide();
     }
-    if (gone) {
-      crashed = true;
+    crashed = gone;
+    if (gone) cancel();
+    watch();
+  }
+
+  function install(target) {
+    if (!target.rects.length) return false; // An empty shape restores the entire rectangle.
+    try {
+      win.setShape(target.rects);
+      installed = target;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function keepBar() {
+    // setShape clips paint too. Keep the complete live bar, including the
+    // compact Stop, even if the larger region with panels was rejected.
+    const rects = windows.widgetRects([desired.surface], win.getContentBounds());
+    if (!install({ rects })) {
+      log('warn', 'keeping the last Windows controls region');
+      return;
+    }
+    const question = questions.current(['reminder']);
+    log('warn', 'Windows region limited to the floating bar', {
+      questionClipped: Boolean(question?.actions?.length || question?.skip),
+    });
+  }
+
+  function show() {
+    if (win.isVisible()) return;
+    win.showInactive();
+    shownAt = Date.now();
+  }
+
+  function apply(attempt = 0) {
+    clearTimeout(retry);
+    retry = null;
+    if (install(desired)) {
+      failed = false;
       cancel();
+      if (pending) {
+        pending = false;
+        show();
+        pushState();
+        refreshTray(true);
+      }
+      return;
+    }
+
+    // Reports are deduplicated. Retry the newest layout even without another
+    // renderer message. Only a settled second rejection can interrupt idle use.
+    if (!attempt) log('warn', 'could not apply Windows controls region');
+    if (attempt === 1 && !desired.moving && win.isVisible()) {
+      if (live(recorder?.status)) keepBar();
+      else {
+        pending = true;
+        hide();
+        refreshTray(true);
+      }
+    }
+    if (attempt < 2 && !failed && (win.isVisible() || pending || autoShow)) {
+      retry = setTimeout(() => apply(attempt + 1), attempt ? 500 : 100);
     }
     watch();
   }
 
   win.once('show', () => {
-    if (!region) return;
+    if (!current()) return;
     const now = Date.now();
     const readyMs = normalStart && paintAt !== null ? now - paintAt : null;
     log(readyMs > 100 ? 'warn' : 'info', 'first native controls show', {
@@ -689,7 +769,7 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   watch();
   return {
     get pending() { return pending; },
-    get failed() { return failed; },
+    get failed() { return failed || Boolean(desired && !current() && !win.isVisible()); },
     reset,
     painted() {
       paintAt = Date.now();
@@ -697,40 +777,34 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     },
     visible(on, byPerson = false) {
       autoShow = false;
-      pending = on && !region;
+      pending = on && !current() && !win.isVisible();
       if (!on) {
         normalStart = false;
         cancel();
-        win.hide();
+        hide();
       } else if (failed && byPerson) {
         // The person asked to try once more. Spend that retry immediately.
         failed = false;
         retried = false;
         recover('user');
-      } else if (pending) watch();
-      else if (!win.isVisible()) win.showInactive();
+      } else if (current()) show();
+      else if (desired && !failed) apply();
+      else watch();
     },
-    apply(rects) {
+    apply(rects, msg) {
       // Exhausting retries stops reloads. A late reply can still restore input.
-      if (!widgetReady || !rects.length) return;
-      try {
-        win.setShape(rects);
-      } catch {
-        log('warn', 'could not apply Windows controls region');
-        return;
-      }
-      region = rects;
-      failed = false;
-      cancel();
-      retried = false;
-      if (pending) {
-        this.visible(true);
-        pushState();
-        refreshTray(true);
-      }
+      if (!widgetReady || crashed || !rects.length) return;
+      desired = { rects, surface: msg.parts.find(p => p?.surface), moving: msg.moving };
+      apply();
+    },
+    retryLayout() {
+      if (desired && !current() && widgetReady) apply();
     },
     reapply() {
-      if (region) this.apply(region);
+      if (!desired || !widgetReady) return;
+      // Even identical DIPs represent a different native region at the new DPI.
+      desired = { ...desired };
+      apply();
     },
   };
 }
@@ -2658,6 +2732,7 @@ ipcMain.on('widget', (event, msg) => {
   switch (msg.type) {
     case 'ready':
       widgetReady = true;
+      widgetShapeId = msg.shapeId;
       if (windows.shapeWidget()) sendWidget({ type: 'shape' });
       tipSoon(8000); // the controls are up: a tip a little later, once setup or a question has had its say
       // The transcript so far first (a page that reloaded during a recording), then the state it follows.
@@ -2775,8 +2850,9 @@ ipcMain.on('widget', (event, msg) => {
       if (windows.shapeWidget() && !widget.isDestroyed()) {
         const rects = windows.widgetRects(msg.parts, widget.getContentBounds());
         // An empty Electron shape restores the entire rectangular window.
-        if (widgetGate) widgetGate.apply(rects);
-        else if (rects.length) widget.setShape(rects);
+        if (widgetGate) {
+          if (msg.shapeId === widgetShapeId) widgetGate.apply(rects, msg);
+        } else if (rects.length) widget.setShape(rects);
       }
       break;
     case 'hit':

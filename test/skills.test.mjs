@@ -210,7 +210,7 @@ test('the README privacy section says what reaches Claude, the AI coach and Vide
     /to a basic model, for one tip/,
     /to a pro model, for the review/,
     /turn off Coaching tips \(the tips\) or Call review after each call \(the review\)/,
-    /\*\*Deleting a recording\.\*\* First take down the public page.*delete the meeting's folder.*console\.videodb\.io/,
+    /\*\*Deleting a recording\.\*\* First take down the call's page.*delete the meeting's folder.*console\.videodb\.io/,
     /`claude plugin uninstall call-md` removes the plugin and its data folder.*Add `--keep-data` to keep the data folder\. Your meetings are not in it, so they stay either way\./,
     /\*\*Your meetings:\*\* the Call\.md folder in your home folder/,
     /`\/Applications\/Call\.md\.app` from the disk image, or `~\/Applications\/Call\.md\.app` from the plugin\. Quit Call\.md from the menu bar, then move the app to the Trash/,

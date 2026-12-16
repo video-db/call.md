@@ -833,7 +833,7 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  // The public page never names the calendar's invitees: anyone with the link can open it. They stay on this computer
+  // The page never names the calendar's invitees: its owner can share it with anyone. They stay on this computer
   // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
   renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
   askLinks,

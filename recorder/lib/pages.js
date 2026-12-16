@@ -282,7 +282,7 @@ class PageQueue {
       if (client.id && info.page_step === step) {
         return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
       }
-      // No invitees on the public page (lib/review.js renderSharedHtml).
+      // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
       const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
       // A crash after dispatch may leave an untracked page. Only server-side
       // idempotency can make a retry safe when the POST response was lost.

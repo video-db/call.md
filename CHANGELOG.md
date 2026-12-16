@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **New call pages start private.** The page Call.md creates at Stop is now visible only to you. To open it up, choose **Share** on the page in VideoDB and add viewers by email or allow anyone with the link. Copying the link doesn't change who can open it. As the transcript, recording and summary arrive, the same page updates without changing its access, and an open page shows the newer version by itself. Pages made by earlier versions keep the access they had.
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
 - **A roomier Call.md window.** It opens at 1344 × 880, or smaller on smaller screens, leaving a margin around it where space allows.
@@ -19,7 +20,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
-- **Public call pages no longer list who was invited.** Anyone with the link still sees the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
+- **Call pages no longer list who was invited.** Viewers still see the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
 - **Windows floating controls take the first click.** You can open the ⋮ menu even when the pointer is already resting on the bar. Clicks in the transparent space still reach the window behind it.
 - **The floating bar responds to the first click on Linux with X11.** Record, Stop and ⋮ work on the first click, and clicks around the bar still reach the app behind it.
@@ -32,8 +33,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.0.10
 
-- **Every call gets a VideoDB page at Stop.** By default it opens in your browser while the recording processes. New pages are private. In VideoDB, choose Share to add viewers by email or allow anyone with the link. Viewers can see the title, date and length, then the player, transcript and notes as they become ready. Call.md still publishes the page if you choose Call.md app or turn off automatic opening. In Recent Calls you can copy the link or take the page down.
-- **Call pages stay with the recording account.** Pending changes wait for that account. For an older call with neither an owner nor a link, the first account to publish it becomes its owner. Older links without a known owner are read-only. If a new page may already exist, Call.md waits. Choosing Copy link can create another private page. The earlier copy may stay online.
+- **Every call gets a VideoDB page at Stop.** By default it opens in your browser while the recording processes. Anyone with the link can see the title, date and length, then the player, transcript and notes as they become ready. Call.md still publishes the page if you choose Call.md app or turn off automatic opening. In Recent Calls you can copy the link or take the page down.
+- **Call pages stay with the recording account.** Pending changes wait for that account. For an older call with neither an owner nor a link, the first account to publish it becomes its owner. Older links without a known owner are read-only. If a new page may already exist, Call.md waits. Choosing Copy link can create another public page. The earlier copy may stay online.
 - **Sign in with VideoDB.** After sign-in your browser opens the Call.md welcome page on VideoDB. Access lasts up to an hour. Call.md renews it in the background as needed. Sign Out clears your sign-in on this computer and asks VideoDB to revoke access.
 - **Mac permissions after the update.** VideoDB signs Call.md with its Apple Developer ID and Apple notarises it. macOS may ask for microphone or screen access again. Call.md keeps existing grants. If screen access is missing, it resets its Screen & System Audio Recording entry once.
 - **Older Mac copies.** If you still have a separate copy of 2.0.9 or earlier, drag it to the Trash yourself.

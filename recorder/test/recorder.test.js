@@ -4646,6 +4646,8 @@ test('the published page never names the calendar invitees: processing at Stop a
       await ctx.rec.pages.update(meeting, { immediate: true });
       const sent = ctx.fetches.filter((f) => f.body && typeof f.body.content === 'string');
       assert.equal(sent.length, 2, `${label}: published, then updated`);
+      assert.equal(sent[0].body.type, 'private', `${label}: new pages start private`);
+      for (const key of ['type', 'collection_id', 'viewer_emails', 'sharing_revision']) assert.ok(!Object.hasOwn(sent[1].body, key), `${label}: an update leaves access alone (${key})`);
       for (const { body } of sent) {
         assert.doesNotMatch(body.content, absent, `${label}: no invitee on the page`);
         assert.equal(body.name, 'Pricing review', `${label}: the page title is the meeting's title only`);

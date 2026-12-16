@@ -461,7 +461,7 @@ test('in a sandboxed srcdoc frame whose name is denied, the waiting page still a
     await p.waitForFunction(() => window.got.includes('artifact:refresh'));
     assert.equal(frame.url(), 'about:srcdoc', `scrollY ${y}: the frame stays`);
   }
-  const reported = errors.splice(0);
+  const reported = errors.slice(); // read only: the suite's own check at the end still sees every error
   assert.ok(reported.every((m) => !/denied/.test(m)), 'no denial escapes the page: ' + reported.join(' | '));
 });
 
@@ -482,4 +482,14 @@ test('the page header\'s Copy recording link tip stays inside the window and hol
     assert.ok(box.left >= 0 && box.right <= width, `${width}: inside the window (${Math.round(box.left)}–${Math.round(box.right)})`);
     assert.ok(box.scroll <= box.height + 1, `${width}: its box holds its words (${box.scroll} in ${box.height})`);
   }
+  // Kept open by keyboard focus while the window narrows until the header wraps: placed again, still inside.
+  const p = await browser.newPage({ offline: true, reducedMotion: 'reduce', viewport: { width: 1344, height: 700 } });
+  t.after(() => p.close());
+  p.on('pageerror', e => errors.push(e.message));
+  await p.setContent(html);
+  await p.locator('.copy-wrap .top-open').focus();
+  await p.setViewportSize({ width: 680, height: 700 });
+  await p.waitForFunction(() => document.getElementById('copy-tip').getBoundingClientRect().left >= 0);
+  const left = await p.locator('#copy-tip').evaluate((n) => n.getBoundingClientRect().left);
+  assert.ok(left >= 0, `focused, then narrowed to 680: inside the window (${Math.round(left)})`);
 });

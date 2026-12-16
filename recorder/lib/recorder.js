@@ -33,7 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
+const { writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
 const { MediaJob, MediaPaused, MediaReceipt, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
@@ -6467,7 +6467,7 @@ class Recorder {
     // Publishing and other clips can finish while VideoDB cuts this clip.
     const file = path.join(dir, 'info.json');
     const fresh = guard();
-    store.writeJson(file, { ...fresh, clips: [...(fresh.clips || []), clipInfo] });
+    writeClipJson(file, { ...fresh, clips: [...(fresh.clips || []), clipInfo] });
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
   }
 
@@ -6509,7 +6509,7 @@ class Recorder {
 
   // Both an acknowledgement and a definitive refusal must survive a
   // locked receipt. A later request must never depend on unlink succeeding.
-  async checkpointClip(receipt, backup, answer, retire) {
+  async checkpointClip({ receipt, backup, answer, retire }) {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await sleep(delay);
@@ -6525,7 +6525,7 @@ class Recorder {
       // receipt. Its reservation already consumed the confirmation.
       if (!receipt) continue;
       try {
-        receipt.write(answer);
+        receipt.write(answer, writeClipJson);
         return 'primary';
       } catch {
         if (!backedUp) backedUp = backup(answer);
@@ -6543,7 +6543,7 @@ class Recorder {
         receipt.write({ status: 'starting', attempt, dispatched_at: Date.now() });
       } catch (error) {
         const rejected = { status: 'rejected', attempt, beforeDispatch: true };
-        await this.checkpointClip(confirmed ? null : receipt, backup, rejected, () => reject(true));
+        await this.checkpointClip({ receipt: confirmed ? null : receipt, backup, answer: rejected, retire: () => reject(true) });
         throw error;
       }
       let started;
@@ -6551,12 +6551,12 @@ class Recorder {
         started = await vdb.startRender(composition);
       } catch (error) {
         if (!refusedMediaWrite(error) && !error.terminalJob) return { status: 'unknown' };
-        const saved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt });
+        const saved = await this.checkpointClip({ receipt, backup, answer: { status: 'rejected', attempt } });
         if (saved) reject();
         throw error;
       }
       if (started?.status !== 'done' && !started?.jobUrl) return { status: 'unknown' };
-      const saved = await this.checkpointClip(receipt, backup, { ...started, attempt });
+      const saved = await this.checkpointClip({ receipt, backup, answer: { ...started, attempt } });
       return saved === 'primary' ? started : null;
     } finally {
       ack.resolve();
@@ -6579,7 +6579,7 @@ class Recorder {
     // terminal reply was checkpointed. Restore the unresolved predecessor.
     if (decision?.restore) {
       const { attempt, rejectedJob, legacy } = decision.restore;
-      commitClip(file, current, key, attempt, rejectedJob, legacy, null);
+      commitClip(file, current, key, { attempt, jobUrl: rejectedJob, legacy });
       receipt.clear();
       current = guard(vdb?.apiKey);
       decision = decideClip(current, key, when, receipt, makeAgain);
@@ -6597,10 +6597,28 @@ class Recorder {
     }
     let { jobUrl, made } = decision;
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    const attempt = reserveClip(file, current, key, decision);
-    if (!attempt) return clipUnavailable(true);
+    const { attempt, error } = reserveClip(file, current, key, decision);
+    if (error) {
+      // The reservation itself may have landed. Re-read under the owner
+      // guard and retire it only if this exact ID made it to the meeting.
+      if (decision.start) {
+        const retire = () => {
+          const fresh = guard();
+          const active = fresh.clip_attempts?.[key];
+          if (active?.id === attempt || active?.reserved === attempt) {
+            commitClip(file, fresh, key, { attempt, beforeDispatch: true });
+          } else if (decision.confirmed && active?.confirmation === makeAgain) {
+            delete active.confirmation;
+            writeClipJson(file, fresh);
+          }
+        };
+        await this.checkpointClip({ retire });
+      }
+      guard();
+      return clipUnavailable(true);
+    }
     const save = (clip, beforeDispatch) => {
-      commitClip(file, guard(), key, attempt, jobUrl, legacy, clip, beforeDispatch);
+      commitClip(file, guard(), key, { attempt, jobUrl, legacy, clip, beforeDispatch });
       if (!beforeDispatch || !decision.confirmed) receipt.clear();
     };
     const backup = answer => {
@@ -6608,7 +6626,7 @@ class Recorder {
       if (now?.meeting_id !== id || !activateClip(now, key, attempt) || now.export?.status !== 'ready' ||
           now.export.source !== 'mix' || keyFor(now) !== key) return false;
       try {
-        store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
+        writeClipJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
         return true;
       } catch {
         return false;
@@ -6638,7 +6656,7 @@ class Recorder {
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (jobUrl && error.terminalJob) {
-        const resolved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, rejectedJob: jobUrl, legacy });
+        const resolved = await this.checkpointClip({ receipt, backup, answer: { status: 'rejected', attempt, rejectedJob: jobUrl, legacy } });
         guard();
         if (!resolved) return clipUnavailable(true);
         save(null);

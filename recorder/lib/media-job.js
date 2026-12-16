@@ -61,10 +61,10 @@ class MediaReceipt {
     return answer.next;
   }
 
-  write(next) {
+  write(next, persist = store.writeJson) {
     const answer = { revision: this.key, next };
     this.answers.set(this.key, answer);
-    store.writeJson(this.file, answer);
+    persist(this.file, answer);
   }
 
   clear() {

@@ -1927,3 +1927,114 @@ test('a later blocked confirmation preserves the previous rejected receipt until
   assert.ok((await next.clip({ ...clipRange, makeAgain: third.confirmation })).ok);
   assert.equal(f.writes().length, 3);
 });
+
+// A rename can report an error after replacing the destination. Inject it
+// below the JSON writer so the original bytes really have been replaced.
+function renameThenError(t, matches) {
+  const rename = fs.renameSync;
+  let hits = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    const result = rename(from, to);
+    if (!hits && path.extname(to) === '.json' && matches(to, store.readJson(to))) {
+      hits++;
+      throw Object.assign(new Error('busy after rename'), { code: 'EAGAIN' });
+    }
+    return result;
+  });
+  return () => assert.equal(hits, 1);
+}
+
+for (const target of ['warning', 'replacement reservation', 'replacement receipt', 'rollback']) {
+  test('clip matrix / rename reports failure after applying / ' + target, async t => {
+    const f = ambiguousClip(t);
+    await f.run();
+    const key = Object.keys(f.read().clip_attempts)[0];
+    const receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+    const original = store.readJson(receipt).next;
+    const check = renameThenError(t, (file, value) => {
+      const current = value.clip_attempts?.[key];
+      if (target === 'warning') return !!current?.confirmation;
+      if (target === 'replacement reservation') return !!current?.reserved;
+      if (target === 'rollback') return !!current?.before_dispatch;
+      return file === receipt && value.next?.status === 'starting';
+    });
+    f.advance(120000);
+    const first = await f.run();
+    assert.equal(first.message, warningLine);
+    f.replies.render = clipReady;
+    if (target !== 'warning') {
+      if (target === 'rollback') {
+        const write = store.writeJson;
+        const lock = t.mock.method(store, 'writeJson', (file, data, ...args) => {
+          if (file === receipt) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+          return write(file, data, ...args);
+        });
+        await f.rec.clip({ ...clipRange, makeAgain: first.confirmation });
+        lock.mock.restore();
+      } else {
+        await f.rec.clip({ ...clipRange, makeAgain: first.confirmation });
+      }
+      const kept = f.read().clip_attempts[key];
+      assert.equal(kept.id, original.attempt);
+      assert.deepEqual(kept.original, original);
+      if (target === 'replacement receipt') {
+        const landed = store.readJson(receipt).next;
+        assert.notEqual(landed.attempt, original.attempt);
+        assert.ok(kept.never_sent.includes(landed.attempt));
+      }
+    }
+    check();
+    await f.rec.shutdown();
+    const next = f.make();
+    const warning = await next.clip(clipRange);
+    assert.equal(warning.message, warningLine);
+    if (target !== 'warning') {
+      assert.notEqual(warning.confirmation, first.confirmation);
+      assert.deepEqual(await next.clip({ ...clipRange, makeAgain: first.confirmation }), warning);
+    }
+    assert.deepEqual(f.requests, [['render', 'a1']]);
+    assert.ok((await next.clip({ ...clipRange, makeAgain: warning.confirmation })).ok);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a1']]);
+  });
+}
+
+for (const target of ['reservation', 'intent', 'acknowledgement', 'backup', 'pending row', 'completed row', 'native clip']) {
+  test('clip matrix / rename reports failure after applying / ' + target, async t => {
+    const f = actionFixture(t, target === 'native clip' ? 'clip' : 'mixed clip');
+    const check = renameThenError(t, (file, value) => {
+      if (target === 'reservation') return !!value.clip_attempts;
+      if (target === 'intent') return value.next?.status === 'starting';
+      if (target === 'acknowledgement') return value.next?.status === 'done';
+      if (target === 'backup') return !!value.clip_receipts;
+      return !!value.clips?.length;
+    });
+    if (target === 'native clip') {
+      f.rec.newClient = apiKey => ({ apiKey, clip: () => clipReady });
+      assert.ok((await f.run()).ok);
+      check();
+      assert.equal(f.read().clips.length, 1);
+      return;
+    }
+    if (target === 'backup') {
+      const write = store.writeJson;
+      t.mock.method(store, 'writeJson', (file, data, ...args) => {
+        if (data.next?.status === 'done') throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return write(file, data, ...args);
+      });
+    }
+    f.rec.t.clipWaitMs = 0;
+    f.replies.render = target === 'pending row' ? pending('queued') : clipReady;
+    const first = await f.run();
+    check();
+    if (['reservation', 'intent'].includes(target)) assert.deepEqual(f.requests, []);
+    if (['completed row', 'acknowledgement'].includes(target)) assert.ok(first.ok);
+    await f.rec.shutdown();
+    f.replies.renderStatus = clipReady;
+    const next = f.make();
+    next.t.clipPollMs = 1;
+    assert.ok((await next.clip(clipRange)).ok);
+    const gets = target === 'pending row' ? [['renderStatus', 'a1', pending('queued').jobUrl]] : [];
+    assert.deepEqual(f.requests, [['render', 'a1'], ...gets]);
+    assert.equal(f.read().clips.length, 1);
+  });
+}

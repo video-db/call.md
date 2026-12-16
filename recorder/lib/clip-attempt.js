@@ -6,6 +6,17 @@ const store = require('./store');
 
 const HOLD_MS = 120_000;
 
+// A rename can take effect even when it reports an error. For a local
+// result, only an exact read-back establishes that the commit succeeded.
+// Reservations and starting markers instead abort dispatch on any error.
+function writeClipJson(file, value) {
+  try {
+    store.writeJson(file, value);
+  } catch (error) {
+    if (JSON.stringify(store.readJson(file)) !== JSON.stringify(value)) throw error;
+  }
+}
+
 function clipHold() {
   return { ok: false, status: 'pending', message: "Call.md couldn't confirm whether the clip was made. Ask again in two minutes to check." };
 }
@@ -48,6 +59,7 @@ function decideClip(info, key, when, receipt, makeAgain) {
   const active = current?.id;
   // A retired child's receipt may survive best-effort cleanup.
   if (primary?.attempt && current?.retired === primary.attempt) primary = null;
+  if (primary?.status === 'starting' && current?.never_sent?.includes(primary.attempt)) primary = null;
   if (primary?.status === 'rejected' && current?.rejected) return { start: true };
   const attempt = active || primary?.attempt || backup?.attempt;
   const fallback = backup?.attempt === attempt ? backup : null;
@@ -69,12 +81,10 @@ function decideClip(info, key, when, receipt, makeAgain) {
     const row = matching.length === 1 ? matching[0] : null;
     const jobUrl = saved?.jobUrl || row?.job_url;
     if (jobUrl) return { attempt, jobUrl, title: row?.job_url === jobUrl ? row.title : null, legacy: saved?.legacy };
-    // A confirmed replacement preserves the original dispatch time in
-    // the meeting because its starting marker replaces the original one.
-    const dispatchedAt = saved?.status === 'starting' ? saved.dispatched_at : current?.unconfirmed_at;
-    if (!active || !Number.isFinite(dispatchedAt)) return null;
-    if (Date.now() < dispatchedAt + HOLD_MS) return { reply: clipHold() };
-    if (current.confirmation && makeAgain === current.confirmation) return { start: true, confirmed: true, dispatchedAt };
+    const original = saved || current?.original;
+    if (!active || original?.attempt !== active || original.status !== 'starting' || !Number.isFinite(original.dispatched_at)) return null;
+    if (Date.now() < original.dispatched_at + HOLD_MS) return { reply: clipHold() };
+    if (current.confirmation && makeAgain === current.confirmation) return { start: true, confirmed: true, original };
     return { warn: true };
   }
 
@@ -93,7 +103,7 @@ function warnClip(file, info, key) {
   const current = info.clip_attempts[key];
   if (!current.confirmation) {
     current.confirmation = randomUUID().replaceAll('-', '').slice(0, 16);
-    store.writeJson(file, info);
+    writeClipJson(file, info);
   }
   return {
     ok: false, status: 'confirmation_required', confirmation: current.confirmation,
@@ -128,7 +138,8 @@ function reserveClip(file, info, key, decision) {
     if (decision.confirmed) {
       const current = info.clip_attempts[key];
       delete current.confirmation;
-      current.unconfirmed_at = decision.dispatchedAt;
+      // Save the original separately before replacing the shared receipt.
+      current.original = decision.original;
       current.reserved = attempt;
     } else {
       info.clip_attempts = { ...info.clip_attempts, [key]: { id: attempt } };
@@ -140,14 +151,13 @@ function reserveClip(file, info, key, decision) {
     try {
       store.writeJson(file, info);
     } catch (error) {
-      if (!store.TRANSIENT_IO.has(error.code)) throw error;
-      return null;
+      return { attempt, error };
     }
   }
-  return attempt;
+  return { attempt };
 }
 
-function commitClip(file, info, key, attempt, jobUrl, legacy, clip, beforeDispatch) {
+function commitClip(file, info, key, { attempt, jobUrl, legacy, clip, beforeDispatch }) {
   if (!activateClip(info, key, attempt)) throw new MediaPaused();
   const current = info.clip_attempts[key];
   retireRow(info, key, attempt, jobUrl, legacy);
@@ -159,16 +169,18 @@ function commitClip(file, info, key, attempt, jobUrl, legacy, clip, beforeDispat
     // A failed replacement cannot resolve an earlier ambiguous render.
     // The old confirmation was consumed when this attempt was reserved.
     if (current.previous) {
-      // A blocked start left the previous receipt in place, including
-      // any earlier refusal whose removal was also blocked.
-      info.clip_attempts[key] = current.previous;
-      if (!beforeDispatch) current.previous.retired = attempt;
+      const prior = current.previous;
+      info.clip_attempts[key] = prior;
+      // Either marker may still be on disk. Retire only the exact intent
+      // that never dispatched, preserving earlier retirement records.
+      if (beforeDispatch) prior.never_sent = [...(prior.never_sent || []), attempt];
+      else prior.retired = attempt;
     } else {
       current.rejected = true;
     }
     if (beforeDispatch) info.clip_attempts[key].before_dispatch = true;
   }
-  store.writeJson(file, info);
+  writeClipJson(file, info);
 }
 
-module.exports = { activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip };
+module.exports = { writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip };

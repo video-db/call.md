@@ -175,7 +175,7 @@ class MediaJob {
     let answer = this.rec.mediaAnswers.get(this.expected);
     if (!answer) {
       try {
-        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(this.receipt, { throwIfNoEntry: false })) return;
+        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(P.userPath(this.receipt), { throwIfNoEntry: false })) return;
       } catch {
         throw new MediaPaused();
       }
@@ -213,7 +213,7 @@ class MediaJob {
         }
         if (saved) {
           if (this.rec.mediaAnswers.delete(this.expected)) {
-            try { fs.rmSync(receipt, { force: true }); } catch { /* the id is no longer referenced */ }
+            try { fs.rmSync(P.userPath(receipt), { force: true }); } catch { /* the id is no longer referenced */ }
           }
           this.info = info;
           this.expected = revision(info);

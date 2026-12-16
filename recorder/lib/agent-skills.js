@@ -24,7 +24,6 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const P = require('./paths');
 const { COLLECTION } = require('./assistants');
@@ -41,20 +40,14 @@ const AGENTS = Object.freeze([
 const CANT_WRITE = 'Call.md couldn’t add it. Check that the folder can be written to.';
 const ANOTHER = 'Another skill has this name';
 
-let testHome = null;
 /**
  * The home folder. CALL_MD_AGENTS_HOME moves it only for developers and tests; a test run that did not set it
  * gets a throwaway folder, so no test ever writes to a real ~/.claude or ~/.codex.
  */
 function homeFolder(env = process.env) {
-  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
-  const set = allowed && typeof env.CALL_MD_AGENTS_HOME === 'string' ? env.CALL_MD_AGENTS_HOME.trim() : '';
-  if (set) return path.resolve(set);
-  if (env && env.NODE_TEST_CONTEXT) {
-    if (!testHome) testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-test-agents-'));
-    return testHome;
-  }
-  return os.homedir();
+  const set = typeof env?.CALL_MD_AGENTS_HOME === 'string' ? env.CALL_MD_AGENTS_HOME.trim() : '';
+  if (set && (P.isTestRun(env) || env.CALL_MD_DEV === '1')) return P.userPath(path.resolve(set), env);
+  return P.userHome(env);
 }
 
 /** The agent's own folder, which says it is on this computer (see the top of this file). */
@@ -62,7 +55,7 @@ function agentDir(id, env = process.env) {
   const home = homeFolder(env);
   if (id === 'claude-code') return P.claudeConfigDir(env, home);
   const set = env && typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
-  return set ? path.resolve(set) : path.join(home, '.codex');
+  return P.userPath(set ? path.resolve(set) : path.join(home, '.codex'), env);
 }
 /** The folder the agent reads personal skills from. */
 function skillsRoot(id, env = process.env) {
@@ -75,7 +68,7 @@ const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex');
 /** Whether Call.md's plugin is in Claude Code: its installed_plugins.json names call-md or call-md@…. */
 function pluginInstalled(claudeDir) {
   try {
-    const list = JSON.parse(fs.readFileSync(path.join(claudeDir, 'plugins', 'installed_plugins.json'), 'utf8'));
+    const list = JSON.parse(fs.readFileSync(P.userPath(path.join(claudeDir, 'plugins', 'installed_plugins.json')), 'utf8'));
     const plugins = list && typeof list === 'object' ? list.plugins || list : {};
     return Object.keys(plugins).some((k) => k === 'call-md' || k.startsWith('call-md@'));
   } catch {
@@ -134,20 +127,20 @@ function skillText({ meetingsDir, inboxFile = null, appPath = null }) {
 function lookAt(root) {
   let folder;
   try {
-    folder = fs.lstatSync(skillDir(root));
+    folder = fs.lstatSync(P.userPath(skillDir(root)));
   } catch {
     return { kind: 'none' };
   }
   if (!folder.isDirectory() || folder.isSymbolicLink()) return { kind: 'other' };
   let file;
   try {
-    file = fs.lstatSync(skillFile(root));
+    file = fs.lstatSync(P.userPath(skillFile(root)));
   } catch {
     return { kind: 'none' };
   }
   if (!file.isFile() || file.isSymbolicLink()) return { kind: 'other' };
   try {
-    const text = fs.readFileSync(skillFile(root), 'utf8');
+    const text = fs.readFileSync(P.userPath(skillFile(root)), 'utf8');
     return text.includes(MARK) ? { kind: 'ours', hash: hashOf(text) } : { kind: 'other' };
   } catch {
     return { kind: 'other' };
@@ -155,7 +148,7 @@ function lookAt(root) {
 }
 function folderThere(dir) {
   try {
-    return fs.statSync(dir).isDirectory();
+    return fs.statSync(P.userPath(dir)).isDirectory();
   } catch {
     return false;
   }
@@ -173,15 +166,15 @@ function status({ env = process.env } = {}) {
 
 /** Writes the skill as a temporary file in its folder, then renames it into place. Returns its hash. */
 function writeSkill(root, text) {
-  fs.mkdirSync(skillDir(root), { recursive: true });
+  fs.mkdirSync(P.userPath(skillDir(root)), { recursive: true });
   const tmp = path.join(skillDir(root), `.SKILL.md.${process.pid}.${Date.now()}.tmp`);
   try {
-    fs.writeFileSync(tmp, text, { mode: 0o644, flag: 'wx' });
-    fs.chmodSync(tmp, 0o644);
-    fs.renameSync(tmp, skillFile(root));
+    fs.writeFileSync(P.userPath(tmp), text, { mode: 0o644, flag: 'wx' });
+    fs.chmodSync(P.userPath(tmp), 0o644);
+    fs.renameSync(P.userPath(tmp), P.userPath(skillFile(root)));
   } catch (error) {
     try {
-      fs.rmSync(tmp, { force: true });
+      fs.rmSync(P.userPath(tmp), { force: true });
     } catch {
       // nothing more to clean
     }
@@ -214,9 +207,9 @@ function remove(id, { env = process.env } = {}) {
   if (at.kind === 'none') return { ok: true };
   if (at.kind === 'other') return { ok: false, message: `${ANOTHER} in ${a.name}, and it isn’t Call.md’s. It was left as it is.` };
   try {
-    fs.rmSync(skillFile(root), { force: true });
+    fs.rmSync(P.userPath(skillFile(root)), { force: true });
     try {
-      fs.rmdirSync(skillDir(root));
+      fs.rmdirSync(P.userPath(skillDir(root)));
     } catch {
       // other files there: kept
     }

@@ -23,7 +23,7 @@
 const fs = require('fs');
 const store = require('./store');
 const SecretFile = require('./secret-file');
-const { layout } = require('./paths');
+const { layout, userPath } = require('./paths');
 
 const UNAVAILABLE = 'Secure credential storage is not available on this computer.';
 
@@ -71,9 +71,9 @@ function savedValue({ file, box, memory, log, what }) {
     load() {
       if (memory) return cache || null;
       if (cache !== undefined) return cache;
-      const saved = fs.existsSync(file);
+      const saved = fs.existsSync(userPath(file));
       try {
-        cache = saved ? JSON.parse(box.open(fs.readFileSync(file))) : null;
+        cache = saved ? JSON.parse(box.open(fs.readFileSync(userPath(file)))) : null;
       } catch (error) {
         cache = null;
         log('warn', `the saved ${what} could not be read`, { error: String((error && error.message) || error).slice(0, 200) });
@@ -98,7 +98,7 @@ function savedValue({ file, box, memory, log, what }) {
     clear() {
       if (!memory) {
         try {
-          fs.unlinkSync(file);
+          fs.unlinkSync(userPath(file));
         } catch (error) {
           if (error.code !== 'ENOENT') {
             // Some filesystems allow replacing a file even when unlink fails.

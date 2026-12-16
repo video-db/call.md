@@ -96,13 +96,25 @@ function screenListOpen() {
   return panelMode === 'picker' && pick.mode === 'call';
 }
 
+function displayPickerOpen() {
+  return panelMode === 'picker' && pick.mode === 'next' && pick.displaysOnly;
+}
+
+// The Windows host never takes focus. A bar click dismisses the picker before the control acts.
+bar.addEventListener('click', e => {
+  if (!displayPickerOpen()) return;
+  sendPicker({ type: 'window-pick', cancel: true });
+  if (chScreen.contains(e.target)) e.stopPropagation(); // don't reopen it on the same click
+}, true);
+
 /** The pointer left the list and the bar: the list goes a moment later, as a click outside it would close it. */
 function screenListLeft() {
-  if (!screenListOpen()) return;
+  if (!screenListOpen() && !displayPickerOpen()) return;
   clearTimeout(screenListTimer);
   const id = pick.id;
   screenListTimer = setTimeout(() => {
-    if (!hovered && !overControls && screenListOpen() && id === pick.id) sendPicker({ type: 'window-pick', cancel: true });
+    if (id !== pick.id || pick.sent || hovered || overControls) return;
+    if (screenListOpen() || displayPickerOpen()) sendPicker({ type: 'window-pick', cancel: true });
   }, SCREEN_LIST_LEAVE_MS);
 }
 

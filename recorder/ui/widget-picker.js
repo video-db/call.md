@@ -9,12 +9,16 @@ let choiceTimer;
 
 function clearPickerTasks() {
   clearTimeout(choiceTimer);
+  choiceTimer = null;
   screenListBack();
 }
 
 function sendPicker(message) {
   if (!isPicker(pill) || pill.pickerId !== pick.id || panelMode !== 'picker') return;
-  if (message.cancel) clearPickerTasks();
+  if (message.cancel) {
+    clearPickerTasks();
+    pick.sent = true;
+  }
   if (pick.id !== undefined) message.pickerId = pick.id;
   send(message);
 }
@@ -29,6 +33,8 @@ function fillPicker(p) {
   // The same chooser again (its lists arrived, or Refresh): the tab, search and selection stay,
   // also when it opened with no windows yet, so a tab chosen while the lists load does not snap back.
   const same = isPicker(filledWith) && filledWith.mode === p.mode && filledWith.pickerId === p.pickerId;
+  // A refresh must not reset the highlighted choice while it is waiting to be sent.
+  if (same && choiceTimer) return;
   if (!same) clearPickerTasks();
   const kept = same && windows.some((w) => w.token === pick.selected) ? pick.selected : null;
   const current = typeof p.current === 'string' && windows.some((w) => w.token === p.current) ? p.current : null;
@@ -137,6 +143,14 @@ function pickRow(w, title, detail, { disabled = false } = {}) {
   return b;
 }
 
+// Preview images and refreshed lists replace buttons. Restore the same source, even if its position changed.
+function replacePickerItems(list, items, key) {
+  const active = document.activeElement;
+  const focused = filledWith?.pickerId === pick.id && active?.parentElement === list && active.dataset[key];
+  list.replaceChildren(...items);
+  if (focused) items.find(item => item.dataset[key] === focused)?.focus({ preventScroll: true });
+}
+
 /**
  * During a call, the list the screen icon opens (ui/picker.js callList): "Windows", the window recorded now on top
  * marked Recording or Paused, the other open windows, and a quiet line at the foot that pauses the window or
@@ -149,7 +163,7 @@ function renderCallList() {
   head.textContent = list.heading;
   head.setAttribute('role', 'presentation');
   const rows = list.rows.map((r) => pickRow(r.window, PICK.rowText(r.window).title, r.status, { disabled: r.disabled }));
-  pickList.replaceChildren(head, ...rows);
+  replacePickerItems(pickList, [head, ...rows], 'token');
   pickList.hidden = false;
   pickEmpty.hidden = rows.length > 0;
   pickEmpty.textContent = pick.loading ? PICK.TEXT.looking : PICK.TEXT.empty;
@@ -181,7 +195,7 @@ function renderPickList({ reveal = false } = {}) {
       rows.push(b);
     }
   }
-  pickList.replaceChildren(...rows);
+  replacePickerItems(pickList, rows, 'token');
   const shown = PICK.visible(groups);
   pickEmpty.hidden = shown.length > 0;
   pickEmpty.textContent = pick.windows.length ? PICK.TEXT.noMatch : pick.loading ? PICK.TEXT.looking : PICK.TEXT.empty;
@@ -240,11 +254,13 @@ function renderTabs() {
     wait.textContent = pick.loading ? PICK.TEXT.lookingDisplays : PICK.TEXT.noDisplays;
     pickTiles.replaceChildren(wait);
   } else if (tab === 'display') {
-    pickTiles.replaceChildren(
-      ...pick.displays.map((d) => {
+    replacePickerItems(
+      pickTiles,
+      pick.displays.map((d) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'pick-tile';
+        b.dataset.display = d.id;
         b.setAttribute('role', 'option');
         b.setAttribute('aria-selected', String(d.id === pick.display));
         const desk = document.createElement('span');
@@ -269,7 +285,8 @@ function renderTabs() {
           recordPicked();
         });
         return b;
-      })
+      }),
+      'display'
     );
   }
 }
@@ -308,10 +325,7 @@ function recordPicked() {
     if (!pick.display) return;
     if (pick.display === pick.currentDisplay) return unchanged();
     pick.sent = true;
-    // Redrawing the highlight replaces the focused button. Keep Escape in the chooser.
-    const focused = pickTiles.contains(document.activeElement);
     renderTabs();
-    if (focused) pickTiles.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
     chosenThen({ type: 'window-pick', display: pick.display });
     return;
   }
@@ -334,9 +348,7 @@ function recordPicked() {
   if (pick.selected === pick.current) return unchanged();
   pick.sent = true;
   pick.current = pick.selected; // it lights in orange, as chosen
-  const focused = pickList.contains(document.activeElement);
   renderPickList();
-  if (focused) pickList.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
   chosenThen({ type: 'window-pick', token: pick.selected });
 }
 
@@ -346,6 +358,7 @@ function chosenThen(msg) {
   const id = pick.id;
   clearTimeout(choiceTimer);
   choiceTimer = setTimeout(() => {
+    choiceTimer = null;
     if (id === pick.id) sendPicker(msg);
   }, 300);
 }
@@ -366,12 +379,13 @@ pickSearch.addEventListener('keydown', (e) => {
     recordPicked();
   }
 });
-picker.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || panelMode !== 'picker') return;
+// A refreshed source can disappear entirely, leaving focus on the document.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || panelMode !== 'picker' || pick.displaysOnly) return;
   e.preventDefault();
   e.stopPropagation();
   if (!e.repeat) sendPicker({ type: 'window-pick', cancel: true });
-});
+}, true);
 pickAudio.addEventListener('click', (e) => {
   e.stopPropagation();
   if (pick.sent) return;

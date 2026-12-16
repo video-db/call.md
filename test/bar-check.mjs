@@ -1828,7 +1828,7 @@ test('Windows in-call display clicks pause and resume, and audio only stays a la
 });
 
 for (const platform of ['MacIntel', 'Win32']) {
-  test('picker Escape is scoped and a cancelled highlight cannot answer its replacement on ' + platform, async t => {
+  test('a cancelled highlight cannot answer a replacement picker on ' + platform, async t => {
     const page = await fixture(t, 'light', 1.5, platform);
     await page.setViewportSize({ width: 752, height: 780 });
     await show(page, 'idle');
@@ -1848,7 +1848,7 @@ for (const platform of ['MacIntel', 'Win32']) {
     const expected = [];
     await page.evaluate(() => document.addEventListener('keydown', e => { if (e.key === 'Escape') sent.push({ type: 'escaped' }); }));
     let id = 0;
-    for (const selector of ['#pick-tabs [data-tab="display"]', '.pick-tile', '#pick-close']) {
+    for (const selector of platform === 'MacIntel' ? ['#pick-tabs [data-tab="display"]', '.pick-tile', '#pick-close'] : []) {
       await open(++id);
       await page.locator(selector).first().press('Escape');
       expected.push({ type: 'window-pick', pickerId: id, cancel: true });
@@ -1856,11 +1856,12 @@ for (const platform of ['MacIntel', 'Win32']) {
       await close();
     }
     assert.equal(await page.evaluate(() => sent.some(m => m.type === 'escaped')), false);
-    for (const cancel of ['close', 'escape', null]) {
+    for (const cancel of ['close', platform === 'Win32' ? 'screen' : 'escape', null]) {
       await open(++id);
       await page.locator('.pick-tile').nth(1).click();
       if (cancel) {
         if (cancel === 'close') await page.locator('#pick-close').click();
+        else if (cancel === 'screen') await page.locator('#ch-screen').click();
         else await page.keyboard.press('Escape');
         expected.push({ type: 'window-pick', pickerId: id, cancel: true });
         await close();
@@ -1874,3 +1875,83 @@ for (const platform of ['MacIntel', 'Win32']) {
     assert.deepEqual(await replies(), [...expected, { type: 'window-pick', pickerId: id, display: 'display:42' }]);
   });
 }
+
+test('Mac picker keeps the focused source and pending choice through previews and loading updates', async t => {
+  const page = await fixture(t, 'light', 1.5, 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 780 });
+  await show(page, 'idle');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const source of ['display', 'window']) for (const update of ['previews', 'refresh']) {
+    const pickerId = source + update;
+    const displays = [{ id: 'display:7', name: 'Main', index: 1 }, { id: 'display:42', name: 'Studio', index: 2 }];
+    const windows = [{ token: 'win-a', app: 'Notes', title: 'Draft' }, { token: 'win-b', app: 'Notes', title: 'Agenda' }];
+    const pill = { kind: 'window', mode: 'next', pickerId, tab: 'window', offLabel: 'Audio only', displays, windows };
+    await page.evaluate(pill => emit({ type: 'pill', pill: { ...pill, loading: true } }), pill);
+    await page.locator('#pick-search').click();
+    if (source === 'display') await page.getByRole('tab', { name: 'Display' }).click();
+    const target = page.locator(source === 'display' ? '.pick-tile' : '.pick-row').filter({ hasText: source === 'display' ? 'Studio' : 'Agenda' });
+    await target.click();
+    const focus = await page.evaluate(({ update, pill }) => {
+      if (update === 'previews') emit({ type: 'previews', previews: { displays: { 'display:42': { size: '1920 × 1080' } } } });
+      else emit({ type: 'pill', pill: { ...pill, loading: false } });
+      const el = document.activeElement;
+      return [el.dataset.display || el.dataset.token, el.getAttribute('aria-selected'), pick.sent];
+    }, { update, pill });
+    assert.deepEqual(focus, [source === 'display' ? 'display:42' : 'win-b', 'true', true]);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(380);
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'window-pick')),
+      [{ type: 'window-pick', pickerId, cancel: true }]);
+    await page.evaluate(() => { emit({ type: 'pill', pill: null }); sent.length = 0; });
+  }
+});
+
+test('Mac Escape still cancels when a refresh removes the focused tile', async t => {
+  const page = await fixture(t, 'light', 1, 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 780 });
+  await show(page, 'idle');
+  const pill = { kind: 'window', mode: 'next', pickerId: 'refresh', tab: 'display', loading: true };
+  await page.evaluate(pill => emit({ type: 'pill', pill: { ...pill, displays: [{ id: 'display:7', name: 'Main', index: 1 }] } }), pill);
+  await page.locator('.pick-tile').focus();
+  await page.evaluate(pill => emit({ type: 'pill', pill: { ...pill, displays: [] } }), pill);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'window-pick')),
+    [{ type: 'window-pick', pickerId: 'refresh', cancel: true }]);
+});
+
+test('Windows chooser leaves keyboard focus alone, cancels on bar click or leave, and honours a pending choice', async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await page.setViewportSize({ width: 752, height: 780 });
+  await show(page, 'idle', { screen: { available: true, displaysOnly: true, state: 'next', display: 1 } });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const open = async pickerId => {
+    await page.evaluate(() => { emit({ type: 'pill', pill: null }); sent.length = 0; });
+    await page.locator('#ch-screen').click();
+    await page.evaluate(pickerId => emit({ type: 'pill', pill: {
+      kind: 'window', mode: 'next', displaysOnly: true, pickerId, currentDisplay: 'display:7',
+      displays: [{ id: 'display:7', name: 'Main', index: 1 }, { id: 'display:42', name: 'Studio', index: 2 }],
+    } }), pickerId);
+    await page.locator('.pick-tile').first().hover();
+  };
+  const commands = () => page.evaluate(() => sent.filter(m => ['typing', 'window-pick', 'mute'].includes(m.type)));
+  await open(1);
+  await page.keyboard.press('Escape');
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(800);
+  await page.locator('#ch-screen').hover();
+  await page.waitForTimeout(900);
+  assert.deepEqual(await commands(), []);
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(1300);
+  assert.deepEqual(await commands(), []);
+  await page.waitForFunction(() => sent.some(m => m.type === 'window-pick'), null, { timeout: 650 });
+  assert.deepEqual(await commands(), [{ type: 'window-pick', pickerId: 1, cancel: true }]);
+  await open(2);
+  await page.locator('#ch-me').click();
+  assert.deepEqual(await commands(), [{ type: 'window-pick', pickerId: 2, cancel: true }, { type: 'mute', side: 'me' }]);
+  await open(3);
+  await page.locator('.pick-tile').nth(1).click();
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(1600);
+  assert.deepEqual(await commands(), [{ type: 'window-pick', pickerId: 3, display: 'display:42' }]);
+});

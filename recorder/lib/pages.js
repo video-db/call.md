@@ -36,6 +36,11 @@ function pageKey(id, info) {
   return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.shared_page.id, 'page'])).digest('hex');
 }
 
+function matchesRemoval(receipt, target, pageId) {
+  return receipt?.method === 'DELETE' && receipt.status === 'removed' &&
+    target && receipt.target === target && receipt.page_id === pageId;
+}
+
 function missingPage(info) {
   const missing = info?.page_pending?.missing;
   return missing?.target && missing.target === pageKey(info.meeting_id, info) ? missing : null;
@@ -268,12 +273,14 @@ class PageQueue {
     const attempt = attemptKey(id, info);
     const active = this.jobs.get(id);
     const target = pageKey(id, info);
+    // Only the live DELETE may apply its receipt and announce the change.
+    // A reader can reconcile it after a restart, when that owner is gone.
+    if (target && active?.removal?.target === target) return store.READ_BUSY;
     if ((!attempt && !target) || info.page_removed || (attempt && active?.running && active.attempt === attempt)) return info;
     try {
       let ack = store.readInfo(this.acknowledgementFile(id));
       if (ack === store.READ_BUSY) return ack;
-      if (ack?.method === 'DELETE' && ack.status === 'removed' && target && ack.target === target &&
-          ack.page_id === info.shared_page.id && !uncertainPage(info)) {
+      if (matchesRemoval(ack, target, info.shared_page?.id) && !uncertainPage(info)) {
         this.applyRemoval(info);
         store.writeJson(file, info);
         return info;
@@ -344,6 +351,8 @@ class PageQueue {
   // Claim an explicit copy before its first potentially delayed read. Background
   // updates can still mark the job dirty, but cannot inherit that permission.
   copy(id, retryUncertain, expectedPage) {
+    // A click during Take Down cannot copy the dead URL or authorize a restore.
+    if (this.jobs.get(id)?.removing) return { page: pending() };
     const owner = this.owner();
     const active = this.copies.get(id);
     if (retryUncertain && active) return active.owner === owner ? active.promise : { page: this.unavailable() };
@@ -784,6 +793,7 @@ class PageQueue {
         const result = await this.send(id, { remove: current });
         if (!result?.ok) return result || pending();
         const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: current.shared_page.id, target: pageKey(id, current) };
+        job.removal = ack;
         return this.saveResponse(id, ack, info => {
           // A late DELETE acknowledges only the ID it targeted.
           const newer = uncertainPage(info);
@@ -791,13 +801,23 @@ class PageQueue {
             job.dirty = false;
             return newer;
           }
-          if (!info || info.page_owner !== current.page_owner || info.shared_page?.id !== current.shared_page?.id) return pending('invalid');
-          this.applyRemoval(info);
-          try {
-            store.writeJson(this.file(id), info);
-          } catch (error) {
-            if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
-            throw error;
+          if (!info || info.page_owner !== current.page_owner) return pending('invalid');
+          if (info.page_removed) {
+            // A write may have landed before reporting a transient error.
+            // Accept only this receipt, with no replacement or newer work.
+            const saved = store.readInfo(this.acknowledgementFile(id));
+            if (saved === store.READ_BUSY) return saved;
+            if (info.shared_page || info.page_pending || !matchesRemoval(saved, ack.target, ack.page_id) ||
+                saved.ts !== ack.ts) return pending('invalid');
+          } else {
+            if (info.shared_page?.id !== ack.page_id) return pending('invalid');
+            this.applyRemoval(info);
+            try {
+              store.writeJson(this.file(id), info);
+            } catch (error) {
+              if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+              throw error;
+            }
           }
           job.dirty = false;
           if (!this.closed) this.changed(id, pending('removed'), info);
@@ -805,6 +825,7 @@ class PageQueue {
         });
       }, { cancelled: () => this.closed });
     } finally {
+      delete job.removal;
       job.removing = false;
       if (job.dirty) this.schedule(id, job);
       else this.jobs.delete(id);

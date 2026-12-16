@@ -2476,6 +2476,55 @@ function reopenPages(t, ctx) {
   return rec;
 }
 
+for (const during of ['state', 'update', 'copy', 'already applied', 'replacement']) {
+  test(`a live take-down owns its receipt through a busy metadata write (${during})`, async t => {
+    const ctx = pageCall(t);
+    const { rec, requests } = ctx;
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered();
+    await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+    const file = rec.pages.file(m.id);
+    const busy = Promise.withResolvers();
+    const write = store.writeJson;
+    const changes = t.mock.method(rec.pages, 'changed');
+    let writes = 0;
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (dest === file && info.page_removed && ++writes === 1) {
+        if (during === 'already applied') write(dest, info, ...args);
+        busy.resolve();
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(dest, info, ...args);
+    });
+    const removing = rec.unsharePage({ meeting: m.id });
+    await busy.promise; // Enter the first backoff before the removal's next local attempt.
+    let reader;
+    if (during === 'state') reader = rec.pages.state(m.id);
+    if (during === 'update') reader = rec.pages.update(m.id);
+    if (during === 'copy') reader = rec.copyCallPage(m.id);
+    if (during === 'replacement') {
+      const newer = { ...infoOf(m.dir), shared_page: { id: 'replacement' } };
+      write(file, newer);
+      assert.equal((await removing).ok, false);
+      assert.deepEqual(rec.pages.readForResume(m.id), newer);
+      assert.equal(changes.mock.callCount(), 0);
+      return;
+    }
+    if (during !== 'already applied') assert.equal(infoOf(m.dir).shared_page?.id, 'one');
+    const result = await removing;
+    assert.equal(result.ok, true);
+    assert.equal(result.message, 'Page taken down');
+    if (reader) assert.equal((await reader).ok, false);
+    assert.deepEqual(changes.mock.calls.map(call => call.arguments[1].status), ['removed']);
+    assert.equal(writes, during === 'already applied' ? 1 : 2);
+    assert.equal(rec.pages.state(m.id).status, 'removed');
+    assert.deepEqual(requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+  });
+}
+
 test('a confirmed removal survives a meeting lock through shutdown and belongs only to the original page', async t => {
   const ctx = pageCall(t);
   const { m, c } = await recordAndStop(ctx);

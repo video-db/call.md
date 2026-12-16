@@ -70,6 +70,8 @@ function copyLink() {
     if (tip.getBoundingClientRect().left < 8) tip.classList.add('tip-start');
   }
   if (wrap) { wrap.addEventListener('mouseenter', placeTip); wrap.addEventListener('focusin', placeTip); }
+  // Shown while the window changes size (kept open by focus or the pointer): placed again.
+  window.addEventListener('resize', function () { if (tip && getComputedStyle(tip).display !== 'none') placeTip(); });
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
       function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },

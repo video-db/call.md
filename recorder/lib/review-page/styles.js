@@ -128,6 +128,10 @@ h1 { margin-top: 14px; font-size: 40px; line-height: 1.08; font-weight: 500; let
 .btn-wait { background: transparent; color: var(--ink-2); border: 1px dashed var(--dash); cursor: default; }
 .btn-note { font-size: 13px; color: var(--muted); }
 .btn-note a { color: inherit; }
+.actions .btn[hidden], .actions .btn-note[hidden], .play-copy[hidden] { display: none; }
+/* Where no new tab may open: the player's link, one click selects all of it, with a line saying what to do. */
+.play-copy { flex-basis: 100%; margin: 0; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.play-url { user-select: all; -webkit-user-select: all; font: 13px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; cursor: text; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); }
 /* Copy link: the same width for "Copy link" and "Copied". */
 .top-open { flex: none; min-width: 120px; justify-content: center; }

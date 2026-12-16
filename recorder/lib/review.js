@@ -34,7 +34,7 @@ const SUMMARY = require('./summary-ai');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
 const { SERVERS } = require('./release');
-const { safeUrl, playerHosts, playerLink } = require('./player');
+const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
 const { appPath } = require('./assistants');
 
 const COACH_MD = 'coach-review.md';
@@ -798,7 +798,8 @@ module.exports = {
   renderCoachMarkdown,
   // The page never names the calendar's invitees: its owner can share it with anyone. They stay on this computer
   // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
-  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
+  // The page plays a stream only when lib/pages.js would count it as played (pageStream); else the player link shows.
+  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, pageStream(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

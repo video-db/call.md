@@ -294,11 +294,70 @@ function localLinks() {
   }, true);
 }
 
+/**
+ * A ready recording with no stream here but a VideoDB player link: shown with the script, opened in a new tab. A frame
+ * that allows no new tab (VideoDB shows the page in one today) makes window.open return null: then the link is shown in
+ * place, selected, to copy into a new tab, and copied for the person where the frame allows it.
+ */
+function sharedPlayerLink() {
+  var link = document.querySelector('a[data-player]');
+  if (!link) return;
+  var note = document.querySelector('[data-player-note]');
+  var box = document.getElementById('play-copy');
+  var url = link.getAttribute('href');
+  var verb = link.getAttribute('data-player') === 'listen' ? 'listen' : 'watch';
+  link.hidden = false;
+  if (note) note.hidden = false;
+  var early = document.querySelector('[data-player-early]');
+  if (early) early.hidden = false;
+  var hint = box.querySelector('.play-hint');
+  var text = box.querySelector('.play-url');
+  var revealed = false;
+  var attempt = 0;
+  // Selects the shown link and tries the clipboard: on the first blocked click, and on every click after it.
+  function offer() {
+    var mine = ++attempt;
+    // Each attempt starts from the instruction; only its own answer may say the link was copied.
+    hint.textContent = 'Copy this link into a new tab to ' + verb + '.';
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(text);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* selecting is a help, not a must */ }
+    try {
+      navigator.clipboard.writeText(url).then(function () {
+        if (mine === attempt) hint.textContent = 'Link copied. Paste it into a new tab to ' + verb + '.';
+      }, function () {});
+    } catch (e) { /* no clipboard here: the selected link is enough */ }
+  }
+  function reveal() {
+    revealed = true;
+    text.textContent = url;
+    if (note) note.hidden = true; // it no longer opens in the player from here
+    box.hidden = false;
+    offer();
+  }
+  link.addEventListener('click', function (e) {
+    if (e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (revealed) return offer(); // blocked once: no new tab will open, so the link is offered again
+    var w = null;
+    try { w = window.open(url, '_blank'); } catch (err) { w = null; }
+    if (w) {
+      try { w.opener = null; } catch (err) { /* opened elsewhere already */ }
+      return;
+    }
+    reveal();
+  });
+}
+
 const PARTS = [theme, copier, copyLink, offlinePlayer, askFallback, connectMenu, tabSpy, copyTranscript];
 const scriptOf = (parts) => parts.map((part) => `(${part.toString()})();`).join('\n');
 const SCRIPT = scriptOf(PARTS);
 const STATUS_SCRIPT = scriptOf([theme, localLinks, restoreReadingPosition]);
-const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, localLinks, tabSpy, copyTranscript, restoreReadingPosition]);
+const SHARED_SCRIPT = scriptOf([sharedPlayer, sharedPlayerLink, theme, copier, localLinks, tabSpy, copyTranscript, restoreReadingPosition]);
 /** The script's hash for the page's content policy: 'sha256-…'. */
 const SCRIPT_HASH = `'sha256-${crypto.createHash('sha256').update(SCRIPT, 'utf8').digest('base64')}'`;
 

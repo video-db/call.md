@@ -493,3 +493,128 @@ test('the page header\'s Copy recording link tip stays inside the window and hol
   const left = await p.locator('#copy-tip').evaluate((n) => n.getBoundingClientRect().left);
   assert.ok(left >= 0, `focused, then narrowed to 680: inside the window (${Math.round(left)})`);
 });
+
+test('a recording with a player but no stream: in VideoDB\'s frame the link opens a new tab where allowed, else shows itself to copy', async t => {
+  const t0 = now - 10 * 60000;
+  const player = 'https://player.videodb.io/watch?v=EXAMPLE_vid';
+  const info = (exp) => ({ meeting_id: 'pl', title: 'Synthetic player check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 200000).toISOString(), duration_sec: 200, status: 'done', screen: { recorded: true }, export: { status: 'ready', length_sec: 200, ...exp } });
+  const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }, { t: 'transcript', ts: t0 + 8000, src: 'them', text: 'A synthetic line.', start: t0 + 4000, end: t0 + 8000 }, { t: 'ended', ts: t0 + 200000, duration_sec: 200 }];
+  const htmlFor = (exp, streamUrl) => renderSharedHtml(buildReview({ info: info(exp), events, summary: '' }, { now, claudeApp: false }), { streamUrl });
+  const frameOf = async (p, sandbox, html) => {
+    await p.goto('https://console.example/artifact/test');
+    await p.locator('iframe').evaluate((f, [sandbox, html]) => { f.setAttribute('sandbox', sandbox); f.srcdoc = html; }, [sandbox, html]);
+    return (await p.locator('iframe').elementHandle()).contentFrame();
+  };
+  const setup = async (theme = 'light') => {
+    const ctx = await browser.newContext({ colorScheme: theme, reducedMotion: 'reduce', viewport: { width: 900, height: 520 } });
+    t.after(() => ctx.close());
+    // Every page in this context, the player's new tab included, is served here: nothing reaches the network.
+    await ctx.route('**/*', (route) => {
+      const url = route.request().url();
+      if (url.startsWith('https://console.example/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Host</title><style>body{margin:0}iframe{width:880px;height:500px;border:0}</style><iframe></iframe>' });
+      if (url.startsWith('https://player.videodb.io/')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Stub player</title><p id="stub">stub player page</p>' });
+      if (url.startsWith('data:')) return route.continue();
+      return route.abort();
+    });
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errors.push(e.message));
+    return { ctx, p };
+  };
+  const only = htmlFor({ player_url: player }, null);
+
+  // Popups allowed (what VideoDB's frame needs): a click opens the player in a new tab, with no way back to the page.
+  {
+    const { ctx, p } = await setup();
+    const frame = await frameOf(p, 'allow-scripts allow-popups allow-popups-to-escape-sandbox', only);
+    const link = frame.locator('a[data-player]');
+    await link.waitFor();
+    assert.equal(await link.innerText(), 'Watch the recording');
+    const [tab] = await Promise.all([ctx.waitForEvent('page'), link.click()]);
+    await tab.waitForLoadState();
+    assert.equal(tab.url(), player);
+    assert.equal(await tab.title(), 'Stub player', 'the stub served, not a live page or an error page');
+    assert.equal(await tab.locator('#stub').innerText(), 'stub player page');
+    assert.equal(await tab.evaluate(() => window.opener), null, 'opener cleared');
+    assert.equal(await frame.locator('#play-copy').isHidden(), true, 'nothing else shows');
+    assert.equal(frame.url(), 'about:srcdoc');
+  }
+  // VideoDB's frame today, scripts only: nothing opens; the link shows in place, selected, to copy into a new tab.
+  for (const theme of ['light', 'dark']) {
+    const { ctx, p } = await setup(theme);
+    let tabs = 0;
+    ctx.on('page', () => tabs++);
+    const frame = await frameOf(p, 'allow-scripts', only);
+    const link = frame.locator('a[data-player]');
+    await link.waitFor();
+    await shot(p, 'player-link', theme, { x: 0, y: 0, width: 880, height: 420 });
+    await link.click();
+    await frame.locator('#play-copy').waitFor();
+    assert.equal(tabs, 0, 'no tab opened');
+    assert.equal(frame.url(), 'about:srcdoc', 'the frame stays');
+    assert.equal(await frame.locator('.play-url').innerText(), player);
+    assert.match(await frame.locator('.play-hint').innerText(), /^(Copy this link into a new tab to watch\.|Link copied\. Paste it into a new tab to watch\.)$/);
+    assert.equal(await frame.evaluate(() => String(getSelection())), player, 'selected for the person');
+    assert.equal(await frame.locator('.play-url').evaluate(n => getComputedStyle(n).userSelect), 'all');
+    assert.equal(await frame.locator('[data-player-note]').isHidden(), true, 'the player note goes once the link shows');
+    assert.equal(await frame.locator('.play-hint').getAttribute('aria-live'), 'polite');
+    let opens = 0;
+    await frame.evaluate(() => { const open = window.open; window.open = (...a) => { window.opened = (window.opened || 0) + 1; return open.apply(window, a); }; });
+    await frame.evaluate(() => getSelection().removeAllRanges());
+    await link.click();
+    opens = await frame.evaluate(() => window.opened || 0);
+    assert.equal(opens, 0, 'a second click offers the link again, never another new tab');
+    assert.equal(await frame.evaluate(() => String(getSelection())), player, 'selected again');
+    assert.equal(tabs, 0);
+    await shot(p, 'player-link-blocked', theme, { x: 0, y: 0, width: 880, height: 420 });
+  }
+  // Narrow (a phone): a long player link wraps inside the card.
+  {
+    const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 360, height: 640 } });
+    t.after(() => ctx.close());
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errors.push(e.message));
+    await p.route('https://console.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>body{margin:0}iframe{width:360px;height:640px;border:0}</style><iframe></iframe>' }));
+    await p.route(/^(?!https:\/\/console\.example\/).*/, route => (route.request().url().startsWith('data:') ? route.continue() : route.abort()));
+    const long = 'https://console.videodb.io/player?url=' + encodeURIComponent('https://stream.videodb.io/v3/published/manifests/' + 'a1b2c3d4e5f6'.repeat(6) + '.m3u8');
+    const frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: long }, null));
+    await frame.locator('a[data-player]').click();
+    await frame.locator('#play-copy').waitFor();
+    const fit = await frame.evaluate(() => {
+      const url = document.querySelector('.play-url').getBoundingClientRect();
+      const card = document.querySelector('header.top').getBoundingClientRect();
+      return { url: [url.left, url.right], card: [card.left, card.right], page: document.documentElement.scrollWidth, width: innerWidth };
+    });
+    assert.ok(fit.url[1] <= fit.card[1] + 0.5 && fit.url[0] >= fit.card[0] - 0.5, 'the link stays inside the card: ' + JSON.stringify(fit));
+    assert.ok(fit.page <= fit.width, 'no sideways scroll');
+    await shot(p, 'player-link-blocked-360', 'light', { x: 0, y: 0, width: 360, height: 560 });
+  }
+  // A recording that stopped early keeps its warning when the link shows; and a clipboard that took the link once and
+  // refuses it the next time never leaves "Link copied." behind.
+  {
+    const { p } = await setup();
+    const frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: player, partial: 'stopped early' }, null));
+    await frame.locator('a[data-player]').waitFor();
+    await frame.evaluate(() => {
+      let n = 0;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => (++n === 1 ? Promise.resolve() : Promise.reject(new Error('denied'))) } });
+    });
+    await frame.locator('a[data-player]').click();
+    await frame.locator('.play-hint', { hasText: 'Link copied. Paste it into a new tab to watch.' }).waitFor();
+    assert.equal(await frame.locator('[data-player-note]').isHidden(), true);
+    assert.equal(await frame.locator('[data-player-early]').isVisible(), true, 'the early-stop warning stays');
+    assert.equal(await frame.locator('[data-player-early]').innerText(), 'It stopped early, so the end of the call may be missing.');
+    await frame.locator('a[data-player]').click();
+    await frame.waitForTimeout(50);
+    assert.equal(await frame.locator('.play-hint').innerText(), 'Copy this link into a new tab to watch.', 'a refused copy says what to do, not "copied"');
+  }
+  // A stream: the video, no link. A player Calls would not open: neither.
+  {
+    const { p } = await setup();
+    let frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: player }, 'https://stream.example/a.m3u8'));
+    await frame.locator('video').waitFor({ state: 'attached' });
+    assert.equal(await frame.locator('a[data-player]').count(), 0);
+    frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: 'https://evil.example/watch?v=x' }, null));
+    await frame.locator('main#content').waitFor();
+    assert.equal(await frame.locator('a[data-player], video, #play-copy').count(), 0);
+  }
+});

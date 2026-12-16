@@ -1183,3 +1183,45 @@ test('in VideoDB\'s frame, a refresh keeps the reader\'s place without touching 
   assert.doesNotThrow(() => denied(false, true));
   assert.deepEqual(calls.splice(0), [360], 'a name that cannot be cleared: the place is still restored');
 });
+
+test('the call page in VideoDB plays a stream, else links to a player Calls would open, else shows neither', () => {
+  const page = (exp, streamUrl) => {
+    const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+    raw.info.export = { status: 'ready', length_sec: 200, ...exp };
+    return R.renderSharedHtml(R.buildReview(raw, { now: at(300) }), { streamUrl });
+  };
+  const video = /<video controls playsinline preload="metadata" data-src=/;
+  const link = /<a class="btn" href="([^"]+)" target="_blank" rel="noopener noreferrer" data-player="(watch|listen)" hidden>.*?<span>(Watch|Listen to) the recording<\/span><\/a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player\.<\/span><p class="play-copy" id="play-copy" hidden>/;
+  // A stream: the player, as before, with no link.
+  const streamed = page({ player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' }, 'https://stream.example/a.m3u8');
+  assert.match(streamed, video);
+  assert.doesNotMatch(streamed, link);
+  // No stream, a player Calls opens: the link, in a new tab.
+  for (const url of ['https://player.videodb.io/watch?v=EXAMPLE_vid', 'https://console.videodb.io/player?url=https%3A%2F%2Fs.example%2Fv.m3u8']) {
+    const only = page({ player_url: url }, null);
+    assert.doesNotMatch(only, video);
+    const m = link.exec(only);
+    assert.ok(m, url);
+    assert.equal(m[1].replace(/&amp;/g, '&'), new URL(url).href);
+  }
+  // No stream and a player Calls would not open: neither.
+  for (const url of ['https://evil.example/watch?v=x', 'http://player.videodb.io/watch?v=x', 'https://user:pw@player.videodb.io/watch?v=x', 'javascript:alert(1)', 'https://player.videodb.io/watch?v="x"']) {
+    const none = page({ player_url: url }, null);
+    assert.doesNotMatch(none, video, url);
+    assert.doesNotMatch(none, /<a class="btn" href=/, url);
+  }
+  // Not ready yet: still the processing page, never the link.
+  const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+  raw.info.export = { status: 'pending', player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' };
+  assert.doesNotMatch(R.renderSharedHtml(R.buildReview(raw, { now: at(300) })), /<a class="btn" href=/);
+});
+
+test('one rule decides whether the page plays a stream itself: the page and the queue share it', () => {
+  const P = require('../lib/player');
+  const pages = fs.readFileSync(path.join(__dirname, '..', 'lib', 'pages.js'), 'utf8');
+  const review = fs.readFileSync(path.join(__dirname, '..', 'lib', 'review.js'), 'utf8');
+  assert.match(review, /renderSharedHtml: \(model, \{ streamUrl \} = \{\}\) => page\(\)\.renderSharedHtml\(\{ \.\.\.model, attendees: \[\] \}, pageStream\(streamUrl\)\)/);
+  assert.match(pages, /const own = pageStream\(stream\);/);
+  assert.doesNotMatch(pages, /validStream\(|safeUrl\(stream/, 'no second rule beside it');
+  for (const [url, ok] of [['https://stream.example/a.m3u8', true], ['https://?missing-host', false], ['http://stream.example/a', false], ['https://s.example/a b', false], [null, false]]) assert.equal(Boolean(P.pageStream(url)), ok, String(url));
+});

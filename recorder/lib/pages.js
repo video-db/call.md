@@ -13,7 +13,7 @@ const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
 const R = require('./review');
-const { playable, playerLink, safeUrl, validStream } = require('./player');
+const { playable, playerLink, pageStream } = require('./player');
 const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
@@ -107,8 +107,8 @@ function recordingOnPage(info) {
 
 // Verify the control in the actual document we are about to send.
 function sharedPlayback(html, model, stream) {
-  if (safeUrl(stream) && validStream(stream) && (html.match(/<video\b[^>]*>/g) || [])
-    .some(tag => tag.includes(` data-src="${R.esc(stream)}"`))) return true;
+  const own = pageStream(stream);
+  if (own && (html.match(/<video\b[^>]*>/g) || []).some(tag => tag.includes(` data-src="${R.esc(own)}"`))) return true;
   const player = playerLink(model.recording.playerUrl, model.servers);
   return Boolean(player && (html.match(/<a\b[^>]*\bdata-player="(?:watch|listen)"[^>]*>/g) || [])
     .some(tag => tag.includes(` href="${R.esc(player)}"`)));

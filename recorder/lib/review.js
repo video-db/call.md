@@ -412,8 +412,10 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     const endsAt = typeof d.ends_at === 'string' ? Date.parse(d.ends_at) : NaN;
     recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(Number.isFinite(endsAt) ? { endsAt } : {}) };
   }
-  // It stopped early (the capture ended by itself): the end of the call may be missing.
-  if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) recording.partial = true;
+  if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
+    recording.partial = true;
+    recording.partialReason = exp.partial;
+  }
   // The link opens a video of the window only in VideoDB's own export; Call.md's mixed recording (mix.js) is the audio over a card, so it is Listen.
   const video = windowRecorded && !(exp && exp.source === 'mix');
 

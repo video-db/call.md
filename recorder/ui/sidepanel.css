@@ -19,9 +19,6 @@
   animation: side-in 0.38s var(--ease-out) both;
 }
 @keyframes side-in { from { opacity: 0; transform: scale(0.98); } }
-/* Docked back by the full bar: it fades as the transcript fades in above the bar (sidepanel.js destroy). */
-.side.leaving { animation: side-out 0.12s ease both; }
-@keyframes side-out { to { opacity: 0; transform: scale(0.98); } }
 /* Buttons and fields take the panel's type and ink unless their own rule says otherwise (:where adds no weight). */
 :where(.side) button, :where(.side) input { font: inherit; color: inherit; outline: none; }
 .side [hidden] { display: none; }
@@ -198,7 +195,7 @@
   .pinlist { top: 68px; max-height: calc(100% - 116px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .side, .side.leaving, .grp.fresh, .ut .w.new, .who.named, .ut .pin.fresh, .coach-row.fresh, .coach-row .nice.fresh, .band .t.breathe, .pinlist { animation: none; }
+  .side, .grp.fresh, .ut .w.new, .who.named, .ut .pin.fresh, .coach-row.fresh, .coach-row .nice.fresh, .band .t.breathe, .pinlist { animation: none; }
   .ut.flash, .coach-row.flash { animation: none; background-color: var(--coach-bg); }
   .live-chip, .uline, .band, .toast, .who::after { transition: none; }
   .live-chip { transform: none; }

@@ -21,8 +21,6 @@ const Layout = require('./ui/layout');
 
 const QUESTION_LIMIT = 4000; // longer than this is not a question typed in the side panel (main.js cuts it to 500)
 
-const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the transcript back (ui/sidepanel.css)
-
 function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, placements = [], raiseBar = () => {}, onPlace = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
   let win = null;
   let ready = false;
@@ -192,7 +190,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
     win.on('hide', () => { if (win === own) drag = null; });
     for (const event of ['move', 'resize', 'show']) win.on(event, scheduleOrder);
     win.on('closed', () => {
-      if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
+      if (win !== own) return; // A late close must not clear its replacement.
       cancelGrowth();
       const byItself = !docking;
       win = null;
@@ -311,19 +309,11 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       if (win && !win.isDestroyed() && win.isVisible()) win.hide();
     },
     /** Closed: the transcript is back on the controls. */
-    destroy({ fade = false } = {}) {
+    destroy() {
       if (!win || win.isDestroyed()) return;
       cancelGrowth();
       docking = true;
-      if (!fade || !ready || !win.isVisible()) return win.destroy();
-      // Fades as the transcript comes back above the bar (the bar's FADE_MS), then goes; a new pop makes a new window.
-      const old = win;
-      win = null;
-      ready = over = typing = false;
-      drag = null;
-      docking = false;
-      old.webContents.send('transcript', { type: 'leave' });
-      setTimeout(() => !old.isDestroyed() && old.destroy(), LEAVE_MS);
+      win.destroy();
     },
     // A bar move only displaces an overlapping panel. Restore fractions when the work area changes.
     replace() {

@@ -101,8 +101,9 @@ function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
       const player = model.recording.status === 'ready' ? playerLink(model.recording.playerUrl, model.servers) : null;
       if (player) {
         const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
-        const early = model.recording.partial ? ' It stopped early, so the end of the call may be missing.' : '';
-        action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.${early}</span><p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status" aria-live="polite"></span><span class="play-url"></span></p>`;
+        // The early-stop warning stays when the player note hides (the link to copy then replaces only the note).
+        const early = model.recording.partial ? '<span class="btn-note" data-player-early hidden>It stopped early, so the end of the call may be missing.</span>' : '';
+        action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.</span>${early}<p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status" aria-live="polite"></span><span class="play-url"></span></p>`;
       }
     }
   } else if (model.recording.status === 'ready') {

@@ -1298,6 +1298,39 @@ for (const motion of ['reduce', 'no-preference']) {
   }
 }
 
+test('a pop-out drag ends once when its pointer loses capture away from the header', async t => {
+  const p = await page(t, 'sidepanel', {});
+  await p.setViewportSize({ width: 410, height: 600 });
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'snapshot', opening: 1, snapshot: null });
+    const header = document.getElementById('txh');
+    header.addEventListener('gotpointercapture', e => { window.qa.pointer = e.pointerId; });
+  });
+  const header = await p.locator('#txh').boundingBox();
+  const x = header.x + 10;
+  const y = header.y + header.height / 2;
+  const phases = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'drag').map(m => m.phase));
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  await p.mouse.move(x + 11, y);
+  assert.deepEqual(await phases(), ['start', 'move']);
+  await p.evaluate(() => {
+    const header = document.getElementById('txh');
+    const other = { pointerId: window.qa.pointer + 1, clientX: 1, clientY: 1 };
+    header.dispatchEvent(new PointerEvent('pointerdown', other));
+    header.dispatchEvent(new PointerEvent('pointermove', other));
+    header.dispatchEvent(new PointerEvent('lostpointercapture', other));
+  });
+  assert.deepEqual(await phases(), ['start', 'move'], 'an unrelated pointer cannot move or finish the drag');
+  await p.evaluate(() => document.getElementById('txh').releasePointerCapture(window.qa.pointer));
+  await p.mouse.move(x, y + 150);
+  assert.deepEqual(await phases(), ['start', 'move', 'end']);
+  assert.equal(await p.locator('body.moving').count(), 0);
+  await p.mouse.up();
+  await p.mouse.move(x, y);
+  assert.deepEqual(await phases(), ['start', 'move', 'end'], 'release outside and returning cannot restart the drag');
+});
+
 for (const [width, height] of [[911, 464], [853, 632], [800, 420], [1200, 800]]) {
   test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
     const L = require('../recorder/ui/layout');

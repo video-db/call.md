@@ -424,3 +424,25 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     });
   }
 }
+
+test('losing capture over the transcript settles ordering and allows Settings to regain focus', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness({ platform: 'win32', displays: [laptop], area: () => laptop.workArea });
+  const main = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea,
+  });
+  h.panel.show('left');
+  h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 20 });
+  h.send({ type: 'drag', phase: 'move', screenX: 420, screenY: 70 });
+  const dropped = h.win().getBounds();
+  h.panel.setActiveWindow(main);
+  assert.deepEqual(h.win().level, [true, 'floating']);
+  h.send({ type: 'drag', phase: 'end' }); // Capture loss has no final screen coordinates.
+  t.mock.timers.tick(17);
+  assert.deepEqual(h.win().level, [false]);
+  h.panel.setActiveWindow(null);
+  assert.deepEqual(h.win().level, [true, 'floating']);
+  h.panel.setActiveWindow(main);
+  assert.deepEqual(h.win().level, [false]);
+  assert.deepEqual(h.win().getBounds(), dropped);
+});

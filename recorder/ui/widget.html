@@ -32,18 +32,25 @@
   /* While the list's width eases (widget.js resizeSmoothly), its rows keep their final width against its right edge. */
   #panel.more-open.morphing > .more { width: var(--more-w, auto); margin-left: calc(100% - var(--more-w, 100%)); }
   #panel.more-open.recent-right.morphing > .more { margin-left: 0; }
-  /* Only the menu sets the height. The attached pane fills it without sizing it. */
-  .more-cols { position: relative; }
-  .more-main { margin-left: 260px; max-height: calc(var(--room, 100vh) - 14px); overflow-y: auto; }
-  .more-recent { position: absolute; inset: 0 auto 0 0; width: 254px; display: flex; flex-direction: column; padding-right: 6px; border-right: 1px solid rgb(var(--fg) / 0.08); }
+  /* The panel keeps scrolling the main menu. Only that column sizes the shared grid row. */
+  .more-cols { display: grid; }
+  .more-main, .more-recent { grid-area: 1 / 1; }
+  .more-main { margin-left: 260px; }
+  .more-recent { position: sticky; top: 0; contain: size; max-height: calc(var(--room, 100vh) - 14px); width: 254px; display: flex; flex-direction: column; padding-right: 6px; border-right: 1px solid rgb(var(--fg) / 0.08); }
   .recent-right .more-main { margin-left: 0; margin-right: 260px; }
-  .recent-right .more-recent { inset: 0 0 0 auto; padding: 0 0 0 6px; border: none; border-left: 1px solid rgb(var(--fg) / 0.08); }
+  .recent-right .more-recent { justify-self: end; padding: 0 0 0 6px; border: none; border-left: 1px solid rgb(var(--fg) / 0.08); }
   .recent-overlay .more-main { visibility: hidden; margin: 0; }
   .recent-overlay .more-recent { width: 100%; padding: 0; border: none; }
+  #panel.with-recent.recent-overlay { overflow: hidden; }
   #panel .more-recent .recent-back { display: none; }
   #panel.recent-overlay .recent-back { display: flex; flex: none; }
   .more-recent > :not(.recent-scroll) { flex: none; }
-  .recent-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.22) transparent; padding: 16px 0; mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+  .more .more-recent .ms { margin: 0 6px; height: 11px; border-block: 5px solid transparent; background-clip: padding-box; }
+  .recent-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.22) transparent; }
+  .recent-scroll.more-below { mask-image: linear-gradient(#000 calc(100% - 12px), transparent); }
+  .recent-scroll + .mi { position: relative; }
+  .recent-scroll + .mi::before { content: ""; position: absolute; inset: 0 6px auto; height: 1px; background: rgb(var(--fg) / 0.1); }
+  .recent-scroll.faded { padding: 16px 0; mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 16px), transparent); }
   .more-recent .mi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 32px; }
   .recent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; transition: background 0.15s ease; }
   .recent-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.25 var(--font); }

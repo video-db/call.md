@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Choosing a screen on Mac no longer interrupts processing.** The chooser shows its last list of windows and displays and refreshes when the recording is ready.
 - **New call pages start private.** The page Call.md creates at Stop is now visible only to you. To open it up, choose **Share** on the page in VideoDB and add viewers by email or allow anyone with the link. Copying the link doesn't change who can open it. As the transcript, recording and summary arrive, the same page updates without changing its access, and an open page shows the newer version by itself. Pages made by earlier versions keep the access they had.
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.

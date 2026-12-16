@@ -47,18 +47,24 @@ function refreshPending(until) {
       const transcript = document.getElementById('transcript');
       const anchor = open && transcript.getBoundingClientRect().top < innerHeight
         ? transcript : sections.findLast(el => el.getBoundingClientRect().top <= 128);
-      try {
-        const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top, mode: history.scrollRestoration };
-        if (framed) {
-          // A sandboxed srcdoc cannot replace its history entry. Keep only
-          // the scroll coordinates and section id in this browsing context.
+      const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top };
+      if (framed) {
+        // A sandboxed srcdoc cannot replace its history entry (nor is history read here). Keep only the scroll
+        // coordinates and section id in this browsing context. If even that fails, the page still asks for its next
+        // version: the reader's place is lost, never the update.
+        try {
           window.name = 'call-position:' + JSON.stringify(place);
-        } else {
+        } catch {
+          window.name = '';
+        }
+      } else {
+        try {
+          place.mode = history.scrollRestoration;
           history.replaceState({ ...history.state, callReadingPosition: place }, '');
           history.scrollRestoration = 'manual';
+        } catch {
+          return; // A page that denies history cannot restore the reader's place: it waits rather than jump.
         }
-      } catch {
-        return; // A sandbox that denies history cannot restore the reader's place.
       }
     }
     // Reloading srcdoc repeats the same HTML. Only the parent can fetch

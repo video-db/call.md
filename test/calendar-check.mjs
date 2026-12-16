@@ -52,7 +52,7 @@ async function shot(p, name, theme, clip) {
 }
 
 for (const theme of ['light', 'dark']) {
-  test('the public call page names no invitees, ' + theme, async t => {
+  test('the call page in VideoDB names no invitees, ' + theme, async t => {
     const p = await page(t, null, theme);
     const info = { meeting_id: 'review', title: meeting.title, started_at: at(-6), ended_at: at(-1), duration_sec: 300 };
     const show = async attendees => {
@@ -409,3 +409,28 @@ test('inside a sandboxed srcdoc frame, as VideoDB shows a call page, links withi
     assert.equal(await focused(), 'top');
   }
 });
+
+for (const theme of ['light', 'dark']) {
+  test('the call\'s Copy recording link says what it copies, with its tip on hover and focus, ' + theme, async t => {
+    const p = await page(t, null, theme);
+    await p.goto(new URL('../recorder/ui/app.html', import.meta.url).href);
+    const button = p.locator('#copy-link');
+    await button.evaluate((b) => { b.hidden = false; for (let n = b.parentElement; n; n = n.parentElement) n.hidden = false; });
+    assert.equal(await button.getAttribute('aria-label'), 'Copy recording link');
+    assert.equal((await button.innerText()).trim(), 'Copy recording link');
+    assert.equal(await button.getAttribute('aria-description'), 'Anyone with this link can play the recording');
+    const tip = () => button.evaluate((b) => getComputedStyle(b, '::after').content);
+    await button.hover();
+    assert.equal(await tip(), '"Anyone with this link can play the recording"', 'the tip on hover');
+    const fits = await button.evaluate((b) => { const r = b.getBoundingClientRect(); const after = getComputedStyle(b, '::after'); return after.right === '0px' && r.right <= innerWidth; });
+    assert.ok(fits, 'the tip lines up with the button\'s end, inside the window');
+    const box = await button.boundingBox();
+    const width = p.viewportSize().width;
+    await shot(p, 'copy-recording-link', theme, { x: width - 460, y: Math.max(0, box.y - 12), width: 460, height: box.height + 70 });
+    await p.mouse.move(0, 0);
+    await button.focus();
+    await p.keyboard.press('Shift+Tab');
+    await p.keyboard.press('Tab');
+    assert.equal(await tip(), '"Anyone with this link can play the recording"', 'and on keyboard focus');
+  });
+}

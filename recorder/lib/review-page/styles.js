@@ -131,6 +131,10 @@ h1 { margin-top: 14px; font-size: 40px; line-height: 1.08; font-weight: 500; let
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); }
 /* Copy link: the same width for "Copy link" and "Copied". */
 .top-open { flex: none; min-width: 120px; justify-content: center; }
+/* Its tip, under the button: what the recording link lets anyone do. */
+.copy-wrap { position: relative; flex: none; display: inline-flex; }
+.copy-tip { bottom: auto; top: calc(100% + 8px); }
+.copy-wrap:hover .copy-tip, .copy-wrap:focus-within .copy-tip { display: block; }
 .top-open:hover { background: var(--hover); }
 .top-open .ic-done, .top-open .lbl-done, .top-open[data-state="done"] .ic-link, .top-open[data-state="done"] .lbl-copy { display: none; }
 .top-open[data-state="done"] .ic-done { display: block; stroke-width: 2.2; }

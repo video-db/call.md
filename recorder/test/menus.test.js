@@ -76,7 +76,7 @@ test('Microphone is the bar switch, checked is on; there is no Computer Audio sw
 });
 
 test('Recent Calls: the last calls with when and how long, each to its page, then share the newest finished call and All Calls…', () => {
-  const share = "Copy Last Call's Link";
+  const share = "Copy Last Call's Page Link"; // the page's link, not the recording's
   const calls = sub(trayMenu(base), 'Recent Calls');
   assert.equal(item(calls, share).action, 'copy-page');
   assert.equal(item(calls, share).id, 'm1');
@@ -429,4 +429,17 @@ test('the Mac app menu and the menu bar menu share their Help items', () => {
     for (const label of ['Export Diagnostics…', 'Check for Updates…']) assert.deepEqual(pick(item(app, label)), pick(item(tray, label)));
     assert.deepEqual(pick(item(app, 'Restart Call.md')), { label: 'Restart Call.md', action: 'restart', enabled: status === 'idle' });
   }
+});
+
+test('each copy says what it copies: the recording link on a call, the page link in Recent Calls and beside a page message', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
+  const main = read('main.js');
+  assert.match(main, /case 'copy-link': \{[\s\S]*?return \{ ok: true, message: 'Recording link copied' \};/);
+  assert.match(main, /async function copyCallPage\(id\) \{[\s\S]*?'Page link copied\. The page is back up\.' : 'Page link copied'/);
+  assert.doesNotMatch(main, /'Link copied/);
+  const html = read('ui/app.html');
+  assert.match(html, /id="copy-link" aria-label="Copy recording link" aria-description="Anyone with this link can play the recording" data-tip="Anyone with this link can play the recording"/);
+  assert.match(html, /<span class="tool-label">Copy recording link<\/span>/);
+  // The page message's own quiet action keeps its short label: it only shows beside the page's message.
+  assert.match(read('lib/recorder.js'), /actions: \[\{ id: 'copy-page', label: 'Copy link', quiet: true \}\]/);
 });

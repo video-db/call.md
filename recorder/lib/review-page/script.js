@@ -56,14 +56,14 @@ function copier() {
   };
 }
 
-/** Copy link: the recording's player link, written into the button by the page. */
+/** Copy recording link: the recording's player link, written into the button by the page. */
 function copyLink() {
   var button = document.querySelector('.top-open[data-copy]');
   if (!button) return;
   var status = document.getElementById('link-copy-status');
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
-      function () { window.callmdCopied(button, status, 'done', 'Link copied'); },
+      function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },
       function () { window.callmdCopied(button, status, 'fail', 'Couldn’t copy the link'); }
     );
   });
@@ -243,14 +243,14 @@ function restoreReadingPosition() {
   const details = document.querySelector('#transcript details');
   if (details && place.open) details.open = true;
   const restore = () => {
-    const anchor = place.id && document.getElementById(place.id);
+    const anchor = place.id && Number.isFinite(place.top) && document.getElementById(place.id);
     const top = anchor ? scrollY + anchor.getBoundingClientRect().top - place.top : place.y;
     window.scrollTo({ top, behavior: 'instant' });
   };
   restore();
   window.addEventListener('pageshow', () => {
     restore();
-    if (window.parent === window) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
+    if (window.parent === window && place.mode) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
   }, { once: true });
 }
 

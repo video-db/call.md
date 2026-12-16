@@ -824,7 +824,7 @@ test('a ready recording plays on the page: VideoDB player links become an embedd
   assert.match(other, /Watch the recording|Listen to the recording/);
   assert.doesNotMatch(html('javascript:alert(1)'), /<iframe/);
   // Copy link copies the recording's player link, only one the app window's Copy link would give out too.
-  const copy = (h) => (/<button class="btn btn-ask top-open" type="button" data-copy="([^"]*)">/.exec(h) || [])[1] || null;
+  const copy = (h) => (/<button class="btn btn-ask top-open" type="button" data-copy="([^"]*)" aria-describedby="copy-tip">/.exec(h) || [])[1] || null;
   assert.equal(copy(page), 'https://player.videodb.io/watch?v=EXAMPLE_vid');
   assert.equal(copy(other), 'https://console.videodb.io/player?url=https://s.example/v.m3u8');
   assert.equal(copy(devPage), 'https://player.dev.example/watch?v=EXAMPLE_vid');
@@ -1088,4 +1088,73 @@ test('a placeholder summary.md saved with Windows line ends or a byte-order mark
     assert.notEqual(model.summaryStatus, 'ready', label);
     assert.doesNotMatch(R.renderSharedHtml(model), /Not written yet/, `${label}: the page never shows the placeholder`);
   }
+});
+
+test('the call page names its copy: Copy recording link, a tip saying anyone with it can play the recording, and the confirmation', () => {
+  const html = renderFixture(R.buildReview(meeting(), { now: at(300) }));
+  assert.match(html, /<button class="btn btn-ask top-open" type="button" data-copy="[^"]+" aria-describedby="copy-tip">.*?<span class="lbl-copy">Copy recording link<\/span>/);
+  assert.match(html, /<span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording<\/span>/);
+  assert.match(html, /'done', 'Recording link copied'/);
+  assert.doesNotMatch(html, />Copy link</);
+});
+
+test('in VideoDB\'s frame, a refresh keeps the reader\'s place without touching history, and never skips the refresh', () => {
+  const vm = require('node:vm');
+  const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+  raw.info.export = { status: 'pending' };
+  const model = R.buildReview(raw, { now: at(300) });
+  model.pending.summary = true;
+  const html = R.renderSharedHtml({ ...R.buildReview(meeting({ lines: [line('them', 2, 12, 'Hello')] }), { now: at(300) }), pending: { summary: true } }, { streamUrl: 'https://stream.example/a.m3u8' });
+  const script = html.match(/[(]function refreshPending[\s\S]*?(?=<\/script>)/)[0];
+  const run = ({ nameThrows = false } = {}) => {
+    let tick;
+    const posted = [];
+    const section = { id: 'summary', getBoundingClientRect: () => ({ top: 40 }) };
+    const transcript = { id: 'transcript', getBoundingClientRect: () => ({ top: 900 }) };
+    const win = { parent: { postMessage: (m) => posted.push(m.kind) } };
+    let name = '';
+    Object.defineProperty(win, 'name', { get: () => name, set: (v) => { if (nameThrows && v) throw new Error('denied'); name = v; } });
+    const history = {};
+    Object.defineProperty(history, 'scrollRestoration', { get: () => { throw new Error('history is not read in a frame'); } });
+    vm.runInNewContext(script, {
+      window: win, history, scrollY: 640, innerHeight: 600,
+      Date: { now: () => model.generatedAt },
+      document: {
+        querySelector: (s) => (s === '#transcript details' ? { open: true } : null),
+        querySelectorAll: () => [section],
+        getElementById: (id) => (id === 'transcript' ? transcript : null),
+      },
+      location: { reload: () => posted.push('reload') },
+      setInterval: (fn) => { tick = fn; }, clearInterval() {}, JSON,
+    });
+    tick();
+    return { posted, name };
+  };
+  const saved = run();
+  assert.deepEqual(saved.posted, ['artifact:refresh'], 'asks the console for the next version');
+  const place = JSON.parse(saved.name.slice('call-position:'.length));
+  assert.deepEqual(place, { open: true, y: 640, id: 'summary', top: 40 }, 'the place, and nothing read from history');
+  assert.deepEqual(run({ nameThrows: true }).posted, ['artifact:refresh'], 'saving the place failed: the refresh still goes');
+
+  // The next version restores it: by the section when its offset is known, else by the saved scroll.
+  const restoreSrc = require('../lib/review-page/script').SHARED_SCRIPT.match(/[(]function restoreReadingPosition\(\) \{[\s\S]*?\n\}[)][(][)];/)[0];
+  const calls = [];
+  const ctx = (stored, sectionTop) => {
+    const win = { parent: {}, name: 'call-position:' + JSON.stringify(stored), addEventListener() {}, scrollTo: (o) => calls.push(o.top) };
+    const details = { open: false };
+    vm.runInNewContext(restoreSrc, {
+      window: win, scrollY: 100, JSON, Number,
+      history: { get state() { throw new Error('history is not read in a frame'); } },
+      document: { querySelector: (s) => (s === '#transcript details' ? details : null), getElementById: (id) => (id === 'summary' ? { getBoundingClientRect: () => ({ top: sectionTop }) } : null) },
+    });
+    return { details, name: win.name };
+  };
+  const one = ctx({ open: true, y: 640, id: 'summary', top: 40 }, 300);
+  assert.deepEqual(calls.splice(0), [360], 'by the section: scrollY + its top now - its top then');
+  assert.equal(one.details.open, true, 'the transcript open again');
+  assert.equal(one.name, '', 'the place is used once');
+  ctx({ open: false, y: 640, id: 'summary' }, 300);
+  assert.deepEqual(calls.splice(0), [640], 'no saved offset: the saved scroll, never NaN');
+  ctx({ open: false, y: 640, id: 'summary', top: null }, 300);
+  assert.deepEqual(calls.splice(0), [640]);
 });

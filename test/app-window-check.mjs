@@ -677,9 +677,11 @@ try {
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
-  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy link once the recording has a link');
+  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy recording link once the recording has a link');
+  assert.equal(await page.locator('#copy-link').getAttribute('aria-label'), 'Copy recording link');
+  assert.equal(await page.locator('#copy-link').getAttribute('data-tip'), 'Anyone with this link can play the recording');
   await page.locator('#copy-link').click();
-  await page.locator('#notice', { hasText: 'Link copied.' }).waitFor();
+  await page.locator('#notice', { hasText: 'Recording link copied' }).waitFor();
   if (clipboard) { assert.equal(clipboard.read(), 'https://player.videodb.io/watch?v=fixture123'); clipboard.write(clipBefore); }
   assert.equal(await frame.evaluate(() => typeof window.callmd), 'undefined', 'remote iframe has no preload bridge');
   await shot('call-dark');

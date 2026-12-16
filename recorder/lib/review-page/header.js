@@ -102,7 +102,7 @@ function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {
       if (player) {
         const verb = model.video ? 'Watch the recording' : 'Listen to the recording';
         const early = model.recording.partial ? ' It stopped early, so the end of the call may be missing.' : '';
-        action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.${early}</span><p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status"></span><span class="play-url"></span></p>`;
+        action = `<a class="btn" href="${esc(player)}" target="_blank" rel="noopener noreferrer" data-player="${model.video ? 'watch' : 'listen'}" hidden>${ICONS.play}<span>${verb}</span></a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player.${early}</span><p class="play-copy" id="play-copy" hidden><span class="play-hint" role="status" aria-live="polite"></span><span class="play-url"></span></p>`;
       }
     }
   } else if (model.recording.status === 'ready') {

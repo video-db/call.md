@@ -548,7 +548,38 @@ test('a recording with a player but no stream: in VideoDB\'s frame the link open
     assert.match(await frame.locator('.play-hint').innerText(), /^(Copy this link into a new tab to watch\.|Link copied\. Paste it into a new tab to watch\.)$/);
     assert.equal(await frame.evaluate(() => String(getSelection())), player, 'selected for the person');
     assert.equal(await frame.locator('.play-url').evaluate(n => getComputedStyle(n).userSelect), 'all');
+    assert.equal(await frame.locator('[data-player-note]').isHidden(), true, 'the player note goes once the link shows');
+    assert.equal(await frame.locator('.play-hint').getAttribute('aria-live'), 'polite');
+    let opens = 0;
+    await frame.evaluate(() => { const open = window.open; window.open = (...a) => { window.opened = (window.opened || 0) + 1; return open.apply(window, a); }; });
+    await frame.evaluate(() => getSelection().removeAllRanges());
+    await link.click();
+    opens = await frame.evaluate(() => window.opened || 0);
+    assert.equal(opens, 0, 'a second click offers the link again, never another new tab');
+    assert.equal(await frame.evaluate(() => String(getSelection())), player, 'selected again');
+    assert.equal(tabs, 0);
     await shot(p, 'player-link-blocked', theme, { x: 0, y: 0, width: 880, height: 420 });
+  }
+  // Narrow (a phone): a long player link wraps inside the card.
+  {
+    const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 360, height: 640 } });
+    t.after(() => ctx.close());
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errors.push(e.message));
+    await p.route('https://console.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>body{margin:0}iframe{width:360px;height:640px;border:0}</style><iframe></iframe>' }));
+    await p.route(/^(?!https:\/\/console\.example\/).*/, route => (route.request().url().startsWith('data:') ? route.continue() : route.abort()));
+    const long = 'https://console.videodb.io/player?url=' + encodeURIComponent('https://stream.videodb.io/v3/published/manifests/' + 'a1b2c3d4e5f6'.repeat(6) + '.m3u8');
+    const frame = await frameOf(p, 'allow-scripts', htmlFor({ player_url: long }, null));
+    await frame.locator('a[data-player]').click();
+    await frame.locator('#play-copy').waitFor();
+    const fit = await frame.evaluate(() => {
+      const url = document.querySelector('.play-url').getBoundingClientRect();
+      const card = document.querySelector('header.top').getBoundingClientRect();
+      return { url: [url.left, url.right], card: [card.left, card.right], page: document.documentElement.scrollWidth, width: innerWidth };
+    });
+    assert.ok(fit.url[1] <= fit.card[1] + 0.5 && fit.url[0] >= fit.card[0] - 0.5, 'the link stays inside the card: ' + JSON.stringify(fit));
+    assert.ok(fit.page <= fit.width, 'no sideways scroll');
+    await shot(p, 'player-link-blocked-360', 'light', { x: 0, y: 0, width: 360, height: 560 });
   }
   // A stream: the video, no link. A player Calls would not open: neither.
   {

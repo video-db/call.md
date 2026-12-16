@@ -308,12 +308,11 @@ function sharedPlayerLink() {
   var verb = link.getAttribute('data-player') === 'listen' ? 'listen' : 'watch';
   link.hidden = false;
   if (note) note.hidden = false;
-  function reveal() {
-    var hint = box.querySelector('.play-hint');
-    var text = box.querySelector('.play-url');
-    hint.textContent = 'Copy this link into a new tab to ' + verb + '.';
-    text.textContent = url;
-    box.hidden = false;
+  var hint = box.querySelector('.play-hint');
+  var text = box.querySelector('.play-url');
+  var revealed = false;
+  // Selects the shown link and tries the clipboard: on the first blocked click, and on every click after it.
+  function offer() {
     try {
       var range = document.createRange();
       range.selectNodeContents(text);
@@ -327,9 +326,18 @@ function sharedPlayerLink() {
       }, function () {});
     } catch (e) { /* no clipboard here: the selected link is enough */ }
   }
+  function reveal() {
+    revealed = true;
+    hint.textContent = 'Copy this link into a new tab to ' + verb + '.';
+    text.textContent = url;
+    if (note) note.hidden = true; // it no longer opens in the player from here
+    box.hidden = false;
+    offer();
+  }
   link.addEventListener('click', function (e) {
     if (e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    if (revealed) return offer(); // blocked once: no new tab will open, so the link is offered again
     var w = null;
     try { w = window.open(url, '_blank'); } catch (err) { w = null; }
     if (w) {

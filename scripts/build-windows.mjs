@@ -23,14 +23,14 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { assemble, sha256Of, APP_ICON } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
 const SELF = fileURLToPath(import.meta.url);
 const BUILDER_TOOLS = path.join(PLUGIN_ROOT, 'build', 'dmg'); // the electron-builder the disk image uses
 const RECORDER_DIR = path.join(PLUGIN_ROOT, 'recorder');
-const CACHE = path.join(os.homedir(), 'Library', 'Caches', 'call-md-release');
+const CACHE = path.join(paths.userHome(), 'Library', 'Caches', 'call-md-release');
 const { winInstallerName } = require('../recorder/lib/updates.js');
 const ARCH = 'x64';
 export const UNINSTALL_NSH = path.join(PLUGIN_ROOT, 'build', 'windows', 'uninstall.nsh');

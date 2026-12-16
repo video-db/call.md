@@ -34,7 +34,7 @@
  */
 
 const nodeFs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 const { execFile } = require('child_process');
 const { newer } = require('./updates');
@@ -74,7 +74,7 @@ function runFile(file, args, timeout = 10_000) {
 function withDefaults(ctx) {
   return {
     platform: process.platform,
-    home: os.homedir(),
+    home: P.userHome(),
     fs: nodeFs,
     run: runFile,
     trash: async () => {
@@ -87,7 +87,7 @@ function withDefaults(ctx) {
 
 const errorText = (error) => String((error && error.message) || error).slice(0, 200);
 // The two Applications folders (appDirs: the tests' own).
-const applicationsDirs = (ctx) => ctx.appDirs || ['/Applications', path.join(ctx.home, 'Applications')];
+const applicationsDirs = (ctx) => ctx.appDirs || [P.isTestRun() ? path.join(ctx.home, 'system-apps') : '/Applications', path.join(ctx.home, 'Applications')];
 
 /** The .app this executable belongs to (…/Call.md.app/Contents/MacOS/Call.md), or null. */
 function bundleOf(exe) {

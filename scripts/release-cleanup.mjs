@@ -17,7 +17,7 @@ import { compareVersions, SIGNING_HOME } from './release-preflight.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOME = os.homedir();
+const HOME = require('../recorder/lib/paths.js').userHome();
 const BUILD_CACHE = path.join(HOME, 'Library', 'Caches', 'call-md-build');
 const ELECTRON_CACHE = path.join(HOME, 'Library', 'Caches', 'call-md-release');
 /** Ignored files that are build output; any other ignored file (such as .dev-data) may be someone's data. */

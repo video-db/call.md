@@ -65,7 +65,12 @@ function assertTempDir(dir) {
 const testFolders = new Map();
 function testDir(kind, override) {
   const prefix = path.join(os.tmpdir(), 'callmd-test-' + kind + '-');
-  if (!override && !testFolders.has(prefix)) testFolders.set(prefix, fs.mkdtempSync(prefix));
+  if (!override && !testFolders.has(prefix)) {
+    const dir = fs.mkdtempSync(prefix);
+    testFolders.set(prefix, dir);
+    // Some tools import these defaults before the test harness sets up its own tree.
+    process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  }
   const dir = override ? path.resolve(override) : testFolders.get(prefix);
   assertTempDir(dir);
   return dir;
@@ -76,7 +81,7 @@ function meetingsRoot(env = process.env) {
   const set = typeof env?.[MEETINGS_ENV] === 'string' ? env[MEETINGS_ENV].trim() : '';
   if (isTestRun(env)) return testDir('meetings', set);
   if (set && env.CALL_MD_DEV === '1') return path.resolve(set);
-  return path.join(os.homedir(), MEETINGS_FOLDER);
+  return path.join(userHome(env), MEETINGS_FOLDER);
 }
 
 /**
@@ -88,7 +93,7 @@ function meetingsRoot(env = process.env) {
  * project's settings must not move it. A test run that did not set it gets a folder in the temp
  * folder, so no test ever writes to the real one.
  */
-function standaloneDataDir(env = process.env, { platform = process.platform, home = os.homedir() } = {}) {
+function standaloneDataDir(env = process.env, { platform = process.platform, home = userHome(env) } = {}) {
   const set = typeof env?.[STANDALONE_ENV] === 'string' ? env[STANDALONE_ENV].trim() : '';
   if (isTestRun(env)) return testDir('standalone', set);
   if (set && env.CALL_MD_DEV === '1') return path.resolve(set);
@@ -133,13 +138,23 @@ function resolveDataDir(argv = process.argv, env = process.env) {
   const dir = flag ? flag.slice('--data-dir='.length) : env.CLAUDE_PLUGIN_DATA || env.CALL_MD_DATA;
   if (isTestRun(env)) return realFolder(testDir('data', dir));
   if (flag || dir) return realFolder(dir);
-  return realFolder(findInstalledDataDir(env) || path.join(os.homedir(), '.claude', 'plugins', 'data', PLUGIN_NAME));
+  return realFolder(findInstalledDataDir(env) || path.join(userHome(env), '.claude', 'plugins', 'data', PLUGIN_NAME));
+}
+
+// Resolve filesystem defaults here, including when a caller supplies a reduced environment.
+function userHome(env = process.env) {
+  return isTestRun(env) ? testDir('home') : os.homedir();
+}
+
+function userPath(dir, env = process.env) {
+  if (isTestRun(env)) assertTempDir(dir);
+  return dir;
 }
 
 /** Claude Code's own folder: CLAUDE_CONFIG_DIR when set, else .claude in the home folder (on Windows %USERPROFILE%\.claude). */
-function claudeConfigDir(env = process.env, home = os.homedir()) {
+function claudeConfigDir(env = process.env, home = userHome(env)) {
   const set = env && typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
-  return set ? path.resolve(set) : path.join(home, '.claude');
+  return userPath(set ? path.resolve(set) : path.join(home, '.claude'), env);
 }
 
 /**
@@ -175,7 +190,7 @@ function findInstalledDataDir(env = process.env) {
 }
 
 function layout(dataDir) {
-  if (isTestRun()) assertTempDir(dataDir);
+  userPath(dataDir);
   const meetings = meetingsRoot();
   return {
     root: dataDir,
@@ -188,8 +203,8 @@ function layout(dataDir) {
     calendar: path.join(dataDir, 'calendar.enc'),
     credentialsKey: path.join(dataDir, 'credentials.key'),
     runtime: path.join(dataDir, 'runtime'),
-    logs: path.join(dataDir, 'logs'),
-    log: path.join(dataDir, 'logs', 'recorder.log'),
+    logs: userPath(path.join(dataDir, 'logs')),
+    log: userPath(path.join(dataDir, 'logs', 'recorder.log')),
     meetings,
     index: path.join(meetings, 'index.md'),
   };
@@ -353,6 +368,8 @@ function recentMeetings(dataDir, n = 5) {
 module.exports = {
   PLUGIN_NAME,
   isTestRun,
+  userHome,
+  userPath,
   assertTempDir,
   claudeConfigDir,
   MEETINGS_FOLDER,

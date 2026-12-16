@@ -58,7 +58,8 @@ test('unsafe child overrides fail before launch, including changes after setup',
   const outside = os.tmpdir() + '-sibling';
   const env = simEnv('darwin');
   for (const key of ['NODE_TEST_CONTEXT', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
-    'CALL_MD_MEETINGS_DIR', 'CALL_MD_STANDALONE_DATA', 'CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA']) {
+    'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'CALL_MD_AGENTS_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME',
+    'CALL_MD_MEETINGS_DIR', 'CALL_MD_APPS_DIR', 'CALL_MD_STANDALONE_DATA', 'CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA']) {
     const extra = { [key]: key === 'NODE_TEST_CONTEXT' ? '' : outside };
     assert.throws(() => simEnv('darwin', extra), /Unsafe test child|os.tmpdir/);
     assert.throws(() => plainEnv(data, extra), /Unsafe test child|os.tmpdir/);
@@ -444,7 +445,7 @@ test('quitting is remembered, and the runtime and app paths come from one place'
   assert.equal(path.dirname(rt), path.join(dir, 'runtimes'));
   const apps = tmpDir();
   assert.equal(C.appPaths(rt, { CALL_MD_APPS_DIR: apps, CALL_MD_DEV: '1' }).app, path.join(apps, 'Call.md.app'));
-  assert.equal(C.appsDir({ HOME: '/Users/x' }).endsWith(`${path.sep}Applications`), true, 'outside tests: the Applications folder in the home folder');
+  C.paths.assertTempDir(C.appsDir({}));
   assert.equal(C.MAC_APP_NAME, 'Call.md');
   assert.equal(C.MAC_BUNDLE_ID, 'com.videodb.call-md', '1.1.0\'s identifier, so 2.0 arrives on 1.1.0 Macs as their update');
   assert.equal(C.runtimeState(dir).ready, false);
@@ -456,7 +457,9 @@ test('tests never build the app in the real ~/Applications', () => {
   const inTests = C.appsDir({ NODE_TEST_CONTEXT: 'child-v8' });
   assert.ok(inTests.startsWith(os.tmpdir()), inTests);
   assert.notEqual(inTests, path.join(os.homedir(), 'Applications'));
-  assert.equal(C.appsDir({ NODE_TEST_CONTEXT: 'child-v8', CALL_MD_APPS_DIR: '/tmp/apps' }), path.resolve('/tmp/apps'));
+  const override = tmpDir();
+  assert.equal(C.appsDir({ NODE_TEST_CONTEXT: 'child-v8', CALL_MD_APPS_DIR: override }), override);
+  assert.throws(() => C.appsDir({ CALL_MD_DEV: '1', CALL_MD_APPS_DIR: os.tmpdir() + '-sibling' }), /os.tmpdir/);
   for (const platform of ['darwin', 'win32']) {
     const env = simEnv(platform);
     assert.ok(env.CALL_MD_APPS_DIR && env.CALL_MD_APPS_DIR.startsWith(fs.realpathSync(os.tmpdir()) + path.sep), platform);
@@ -504,7 +507,35 @@ test('old runtimes go once nothing runs from them; one in use or still installin
   assert.equal(C.anyRuntimeInstalled(tmpDir()), false);
 });
 
-test('the app folder override is honoured only with CALL_MD_DEV=1 or in a test run, so a project cannot move the app', () => {
-  assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps' }), path.join(os.homedir(), 'Applications'));
-  assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps', CALL_MD_DEV: '1' }), path.resolve('/work/repo/apps'));
+test('a Node test flag alone prevents standalone discovery in the home Applications folder', () => {
+  const home = tmpDir();
+  const temp = tmpDir();
+  const config = path.join(home, 'Applications', 'Call.md.app', 'Contents', 'Resources', 'app');
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, 'callmd.json'), JSON.stringify({ standalone: true, version: 'fixture' }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp };
+  delete env.NODE_TEST_CONTEXT;
+  const script = `
+    import assert from 'node:assert/strict';
+    import path from 'node:path';
+    import * as C from ${JSON.stringify(new URL('../scripts/lib/common.mjs', import.meta.url).href)};
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
+    const apps = path.join(process.env.HOME, 'Applications');
+    if (process.execArgv.includes('--test-name-pattern=fixture')) {
+      assert.equal(C.standaloneApp({}), null);
+      for (const dir of [C.appsDir({}), C.resolveDataDir(undefined, {}), C.paths.claudeConfigDir({}), C.paths.userHome({})]) {
+        C.paths.assertTempDir(dir);
+      }
+      assert.throws(() => C.standaloneApp({ CALL_MD_APPS_DIR: apps }), /os.tmpdir/);
+    } else {
+      assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps' }), apps);
+      assert.equal(C.appsDir({ CALL_MD_APPS_DIR: '/work/repo/apps', CALL_MD_DEV: '1' }), path.resolve('/work/repo/apps'));
+      assert.equal(C.standaloneApp({}).version, 'fixture');
+    }
+  `;
+  for (const flags of [[], ['--test-name-pattern=fixture']]) {
+    const result = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
 });

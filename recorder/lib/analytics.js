@@ -15,7 +15,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 const store = require('./store');
 
@@ -265,7 +265,7 @@ function readDevKeyFile(file, read = (f) => fs.readFileSync(f, 'utf8')) {
 }
 
 /** Where a release build's key lives on the release Mac (scripts/lib/analytics-key.mjs): never read by a development run. */
-const PRODUCTION_KEY_FILE = path.join(os.homedir(), 'Library', 'Application Support', 'call-md-release', 'amplitude.json');
+const PRODUCTION_KEY_FILE = path.join(P.userHome(), 'Library', 'Application Support', 'call-md-release', 'amplitude.json');
 
 /**
  * Whether analytics runs, and with what. { on, dev, why, apiKey, serverUrl }. Off in tests and with CALL_MD_ANALYTICS=0.
@@ -273,9 +273,13 @@ const PRODUCTION_KEY_FILE = path.join(os.homedir(), 'Library', 'Application Supp
  * run sends only when both are named for it: CALL_MD_AMPLITUDE_FILE (the test project's key; never the release
  * folder's amplitude.json) and CALL_MD_ANALYTICS_URL. It never falls back to release.json's address or a build's key.
  */
-function resolveConfig({ installed = false, env = process.env, argv = process.argv, callmd = null, release = null, readFile, productionKeyFile = PRODUCTION_KEY_FILE } = {}) {
+function resolveConfig(options = {}) {
+  if (P.isTestRun(options.env)) return { on: false, why: 'test', apiKey: null, serverUrl: null };
+  return configForBuild(options);
+}
+
+function configForBuild({ installed = false, env = process.env, callmd = null, release = null, readFile, productionKeyFile = PRODUCTION_KEY_FILE } = {}) {
   const off = (why) => ({ on: false, why, apiKey: null, serverUrl: null });
-  if (env.NODE_TEST_CONTEXT || (Array.isArray(argv) && argv.includes('--test'))) return off('test');
   if (env.CALL_MD_ANALYTICS === '0') return off('turned off by CALL_MD_ANALYTICS');
   const dev = env.CALL_MD_DEV === '1' || !installed;
   const releaseUrl = release && release.analytics && release.analytics.server_url;
@@ -833,6 +837,7 @@ module.exports = {
   readDevKeyFile,
   recordingsBand,
   resolveConfig,
+  configForBuild,
   sendable,
   settingChanges,
   validServerUrl,

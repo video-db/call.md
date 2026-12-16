@@ -9,7 +9,7 @@
  */
 
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 
 /**
@@ -48,9 +48,10 @@ function downloadPage(id, platform = process.platform) {
  *   packages:    Windows package names found by a lookup that runs in the background (main.js), or null
  *   env:         for %LOCALAPPDATA% on Windows and PATH on Linux
  */
-function installedAssistants({ platform = process.platform, home = os.homedir(), exists = fs.existsSync, protocolApp = null, packages = null, env = process.env } = {}) {
+function installedAssistants({ platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, protocolApp = null, packages = null } = {}) {
   const there = (file) => {
     try {
+      if (exists === fs.existsSync && platform === 'darwin') P.userPath(file, env);
       return Boolean(exists(file));
     } catch {
       return false;
@@ -69,6 +70,7 @@ function installedAssistants({ platform = process.platform, home = os.homedir(),
     if (platform === 'darwin') return byLink(a) || a.macApps.some((app) => ['/Applications', path.join(home, 'Applications')].some((folder) => there(path.join(folder, app))));
     if (platform === 'win32') {
       const local = env && env.LOCALAPPDATA;
+      if (local && exists === fs.existsSync) P.userPath(local, env);
       return byLink(a) || (Array.isArray(packages) && a.packages.some((p) => packages.includes(p))) || Boolean(local && a.localFolders.some((f) => there(path.join(local, f))));
     }
     const dirs = [...String((env && env.PATH) || '').split(path.delimiter), '/usr/bin', '/usr/local/bin', path.join(home, '.local', 'bin')].filter(Boolean);
@@ -228,11 +230,12 @@ function askLink({ id, question, app = false, paste = true }) {
  * Where an assistant's desktop app is, or null: on a Mac the app, on Linux its program. Ask opens ChatGPT's app
  * itself there, with the question on the clipboard. On Windows the app is reached by its link (codex://).
  */
-function appPath({ id, platform = process.platform, home = os.homedir(), exists = fs.existsSync, env = process.env } = {}) {
+function appPath({ id, platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync } = {}) {
   const a = ASSISTANTS[id];
   if (!a) return null;
   const there = (file) => {
     try {
+      if (exists === fs.existsSync && platform === 'darwin') P.userPath(file, env);
       return Boolean(exists(file));
     } catch {
       return false;

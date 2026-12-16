@@ -1361,7 +1361,7 @@ function installedNow() {
   if (Date.now() - installedCache.at > 60_000) {
     // On Linux only the files are looked at: the link lookup there runs xdg-mime on the main thread.
     const protocolApp = IS_LINUX ? null : (url) => app.getApplicationNameForProtocol(url);
-    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: os.homedir(), protocolApp, packages: windowsPackages, env: process.env }) };
+    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: P.userHome(), protocolApp, packages: windowsPackages, env: process.env }) };
   }
   return installedCache.ids;
 }
@@ -2849,7 +2849,7 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
  * stop taking clicks. The zip goes to Downloads under a name no file there has, and the controls say so.
  */
 async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
-  const downloads = app.getPath('downloads');
+  const downloads = P.isTestRun() ? path.join(P.userHome(), 'Downloads') : app.getPath('downloads');
   const named = (id) => path.join(downloads, `Call.md Diagnostics ${id}.zip`);
   let reportId = Diagnostics.newReportId();
   let filePath = null;
@@ -5563,7 +5563,7 @@ function windowsIdentity() {
   try {
     const icon = path.join(DATA, 'electron', 'call-md.ico');
     if (!fs.existsSync(icon)) store.writeFileAtomic(icon, appIco());
-    const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
+    const link = path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
     const args = process.argv
       .slice(1)
       .filter((a) => !/^--(remote-debugging|inspect)/.test(a))

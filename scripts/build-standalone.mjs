@@ -42,7 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs';
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const INSTALLER = path.join(PLUGIN_ROOT, 'scripts', 'install-runtime.mjs');
@@ -349,7 +349,7 @@ export function codeToSign(app) {
  */
 function releaseIdentity() {
   // Tests (node --test) build ad hoc on any Mac, so what they check never depends on this Mac's keychain.
-  if (process.env.CALL_MD_ADHOC === '1' || process.env.NODE_TEST_CONTEXT) return null;
+  if (process.env.CALL_MD_ADHOC === '1' || paths.isTestRun()) return null;
   const identity = signingIdentity();
   if (!identity && process.env.CALL_MD_LOCAL_SIGN === '1') throw new Error(`CALL_MD_LOCAL_SIGN=1, but this Mac's keychain has no valid "${SIGNING_NAME}".`);
   return identity;
@@ -483,7 +483,7 @@ async function main(args) {
     const signed = finish({ app, run, identity });
     say(signed === 'developer-id' ? `   signed with ${SIGNING_NAME}, hardened runtime` : '   signed ad hoc (no Developer ID on this Mac)');
     // Tests (node --test) build from a stand-in Electron, which is no Mach-O and makes no disk image worth checking.
-    const testRun = Boolean(process.env.NODE_TEST_CONTEXT);
+    const testRun = paths.isTestRun();
     if (!testRun) checkArch({ app, run });
     const notarise = Boolean(identity) && !args.includes('--no-notarize') && !testRun;
     if (notarise) {

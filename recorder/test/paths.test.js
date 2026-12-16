@@ -148,6 +148,7 @@ test('application arguments never select test paths', () => {
       const P = require('../lib/paths');
       const dir = path.join(os.tmpdir(), 'meetings');
       assert.equal(P.isTestRun(), false);
+      assert.equal(require('../lib/agent-skills').homeFolder({ CALL_MD_AGENTS_HOME: dir }), os.homedir());
       assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir }), path.join(os.homedir(), 'Call.md'));
       assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir, CALL_MD_DEV: '1' }), dir);
       assert.equal(P.resolveDataDir(process.argv, {}), P.realFolder(path.join(os.homedir(), '.claude', 'plugins', 'data', 'call-md')));
@@ -170,4 +171,10 @@ test('a runner rejects non-temp paths, including links and missing descendants',
     assert.throws(() => P.resolveDataDir([`--data-dir=${dir}`]), /os.tmpdir/);
     assert.throws(() => P.layout(dir), /os.tmpdir/);
   }
+});
+
+test('a logs link cannot take a fixture outside its data tree into the parent of temp', () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
+  fs.symlinkSync(path.dirname(os.tmpdir()), path.join(data, 'logs'), 'junction');
+  assert.throws(() => P.layout(data), /os.tmpdir/);
 });

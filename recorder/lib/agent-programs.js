@@ -8,7 +8,7 @@
  */
 
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 
 const PROGRAMS = Object.freeze({
@@ -21,7 +21,7 @@ function nvmBins(home, { readdir = fs.readdirSync, env = process.env } = {}) {
   const root = (env && env.NVM_DIR) || path.join(home, '.nvm');
   let versions = [];
   try {
-    versions = readdir(path.join(root, 'versions', 'node')).filter((v) => /^v\d+\.\d+\.\d+$/.test(v));
+    versions = readdir(P.userPath(path.join(root, 'versions', 'node'), env)).filter((v) => /^v\d+\.\d+\.\d+$/.test(v));
   } catch {
     return [];
   }
@@ -37,7 +37,7 @@ function nvmBins(home, { readdir = fs.readdirSync, env = process.env } = {}) {
  * The folders looked in, in order: the PATH first, then where installers put these programs on each system: the
  * official installer, Homebrew, npm (global, nvm, Volta), bun and pnpm.
  */
-function searchFolders({ platform = process.platform, home = os.homedir(), env = process.env, readdir = fs.readdirSync } = {}) {
+function searchFolders({ platform = process.platform, env = process.env, home = P.userHome(env), readdir = fs.readdirSync } = {}) {
   const fromPath = String((env && env.PATH) || '').split(platform === 'win32' ? ';' : path.delimiter).filter(Boolean);
   if (platform === 'win32') {
     const appData = env && env.APPDATA;
@@ -75,12 +75,15 @@ function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = 
  * The program's path, or null. id: 'codex' or 'claude'. On Windows, an npm codex.cmd is resolved to its codex.exe;
  * one that can't be is passed over.
  */
-function findProgram(id, { platform = process.platform, home = os.homedir(), env = process.env, exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
+function findProgram(id, { platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
   const p = PROGRAMS[id];
   if (!p) return null;
   // Development and the app checks only: CALL_MD_AGENT_PROGRAMS=codex,claude (or empty, for none) limits what is
   // looked for, so a check can stand for a computer with nothing installed.
   if (env && env.CALL_MD_DEV === '1' && typeof env.CALL_MD_AGENT_PROGRAMS === 'string' && !env.CALL_MD_AGENT_PROGRAMS.split(',').map((x) => x.trim()).includes(id)) return null;
+  if (P.isTestRun(env) && exists === fs.existsSync) {
+    for (const dir of [env?.APPDATA, env?.LOCALAPPDATA, env?.PNPM_HOME]) if (dir) P.assertTempDir(dir);
+  }
   for (const dir of searchFolders({ platform, home, env, readdir })) {
     if (/ChatGPT\.app/i.test(dir)) continue;
     for (const name of platform === 'win32' ? p.winBins : p.bins) {

@@ -24,7 +24,6 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const P = require('./paths');
 const { COLLECTION } = require('./assistants');
@@ -41,20 +40,14 @@ const AGENTS = Object.freeze([
 const CANT_WRITE = 'Call.md couldn’t add it. Check that the folder can be written to.';
 const ANOTHER = 'Another skill has this name';
 
-let testHome = null;
 /**
  * The home folder. CALL_MD_AGENTS_HOME moves it only for developers and tests; a test run that did not set it
  * gets a throwaway folder, so no test ever writes to a real ~/.claude or ~/.codex.
  */
 function homeFolder(env = process.env) {
-  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
-  const set = allowed && typeof env.CALL_MD_AGENTS_HOME === 'string' ? env.CALL_MD_AGENTS_HOME.trim() : '';
-  if (set) return path.resolve(set);
-  if (env && env.NODE_TEST_CONTEXT) {
-    if (!testHome) testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-test-agents-'));
-    return testHome;
-  }
-  return os.homedir();
+  const set = typeof env?.CALL_MD_AGENTS_HOME === 'string' ? env.CALL_MD_AGENTS_HOME.trim() : '';
+  if (set && (P.isTestRun(env) || env.CALL_MD_DEV === '1')) return P.userPath(path.resolve(set), env);
+  return P.userHome(env);
 }
 
 /** The agent's own folder, which says it is on this computer (see the top of this file). */
@@ -62,7 +55,7 @@ function agentDir(id, env = process.env) {
   const home = homeFolder(env);
   if (id === 'claude-code') return P.claudeConfigDir(env, home);
   const set = env && typeof env.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
-  return set ? path.resolve(set) : path.join(home, '.codex');
+  return P.userPath(set ? path.resolve(set) : path.join(home, '.codex'), env);
 }
 /** The folder the agent reads personal skills from. */
 function skillsRoot(id, env = process.env) {

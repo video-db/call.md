@@ -63,12 +63,19 @@ const temp = os.tmpdir();
 const home = tmpDir('callmd-home-');
 const isolation = { NODE_TEST_CONTEXT: 'callmd-fixture', HOME: home, USERPROFILE: home, TMPDIR: temp, TEMP: temp, TMP: temp };
 
+// Keep inherited agent and platform settings out of the child as well.
+const locations = {
+  APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local', 'share'),
+  CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), CALL_MD_AGENTS_HOME: home,
+};
+
 function checkedChild(env, data) {
   for (const [key, value] of Object.entries(isolation)) {
     if (env[key] !== value) throw new Error('Unsafe test child environment: ' + key);
   }
   // Check every override, even if a flag or another variable currently takes precedence.
-  for (const dir of [env.HOME, env.CLAUDE_PLUGIN_DATA, env.CALL_MD_DATA, env.CALL_MD_APPS_DIR, data]) {
+  for (const dir of [env.HOME, ...Object.keys(locations).map((key) => env[key]), env.CLAUDE_PLUGIN_DATA, env.CALL_MD_DATA, env.CALL_MD_APPS_DIR, data]) {
     if (dir) P.assertTempDir(dir);
   }
   P.assertTempDir(P.meetingsRoot(env));
@@ -86,6 +93,7 @@ export function simEnv(platform, extra = {}) {
   const env = {
     ...process.env,
     ...isolation,
+    ...locations,
     PATH: `${path.join(SIM, 'bin')}${path.delimiter}${process.env.PATH}`,
     NODE_OPTIONS: `--require ${path.join(SIM, 'platform.cjs')}`,
     CALL_MD_DEV: '0', // Simulate an installed copy even when the suite runs in development.
@@ -132,7 +140,7 @@ export function meetingFolder(meetingsDir, id) {
 export function plainEnv(data, extra = {}) {
   const env = { ...process.env, CALL_MD_MEETINGS_DIR: meetingsOf(data), CALL_MD_APPS_DIR: path.join(os.tmpdir(), 'callmd-test-apps') };
   for (const k of ['CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR']) delete env[k];
-  return checkedChild({ ...env, ...isolation, ...extra }, data);
+  return checkedChild({ ...env, ...isolation, ...locations, ...extra }, data);
 }
 
 /** The SessionStart hook: { notice, context, out }. */

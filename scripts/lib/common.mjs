@@ -87,7 +87,7 @@ export function resolveDataDir(flagValue, env = process.env) {
   if (usable(env.CALL_MD_DATA)) return paths.realFolder(env.CALL_MD_DATA);
   const fromCache = dataDirFromCachePath(PLUGIN_ROOT, env);
   if (fromCache) return paths.realFolder(fromCache);
-  return paths.realFolder(paths.findInstalledDataDir(env) || path.join(os.homedir(), '.claude', 'plugins', 'data', paths.PLUGIN_NAME));
+  return paths.realFolder(paths.findInstalledDataDir(env) || path.join(paths.userHome(env), '.claude', 'plugins', 'data', paths.PLUGIN_NAME));
 }
 
 /** Two spellings of one folder (through a link or not). */
@@ -789,7 +789,7 @@ export function standaloneApp(env = process.env) {
   if (process.platform !== 'darwin') return null;
   if (env.CALL_MD_DEV === '1' && env.CALL_MD_PLUGIN_RECORDER === '1') return null;
   const { app } = appPaths('', env);
-  const config = bootConfig(app);
+  const config = bootConfig(app, env);
   if (!config || config.standalone !== true) return null;
   return { app, version: typeof config.version === 'string' && config.version ? config.version : null, dataDir: paths.realFolder(paths.standaloneDataDir(env)) };
 }
@@ -832,16 +832,14 @@ export const BOOT_CONFIG = 'callmd.json';
 /** ~/Applications, or CALL_MD_APPS_DIR with CALL_MD_DEV=1 or in a test run. Under node --test without it: a folder in the temp folder, never the real one. */
 export function appsDir(env = process.env) {
   // Honoured only for developers and tests: a project's settings must not move the app into its folder.
-  const allowed = env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT;
-  if (allowed && usable(env.CALL_MD_APPS_DIR)) return path.resolve(env.CALL_MD_APPS_DIR);
-  if (env.NODE_TEST_CONTEXT) return path.join(os.tmpdir(), `call-md-test-apps-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
-  return path.join(os.homedir(), 'Applications');
+  const override = usable(env.CALL_MD_APPS_DIR) && (paths.isTestRun(env) || env.CALL_MD_DEV === '1');
+  return paths.userPath(override ? path.resolve(env.CALL_MD_APPS_DIR) : path.join(paths.userHome(env), 'Applications'), env);
 }
 
 /** Where the recorder's app files are. The one place these paths are spelled out. */
 export function appPaths(runtime, env = process.env) {
   return {
-    app: path.join(appsDir(env), `${MAC_APP_NAME}.app`),
+    app: paths.userPath(path.join(appsDir(env), `${MAC_APP_NAME}.app`), env),
     electronApp: path.join(runtime, 'node_modules', 'electron', 'dist', 'Electron.app'),
     electronExe: path.join(runtime, 'node_modules', 'electron', 'dist', 'electron.exe'),
   };
@@ -858,8 +856,8 @@ export function runtimeElectron(runtime) {
 }
 
 /** The starter's settings in an app ({ data_dir }), or null. */
-export function bootConfig(app) {
-  return store.readJson(path.join(app, 'Contents', 'Resources', 'app', BOOT_CONFIG));
+export function bootConfig(app, env = process.env) {
+  return store.readJson(paths.userPath(path.join(app, 'Contents', 'Resources', 'app', BOOT_CONFIG), env));
 }
 
 const FUSE_SENTINEL = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX', 'latin1');

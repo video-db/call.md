@@ -1446,6 +1446,161 @@ for (const site of ['boot', 'update', 'sign-in during update', 'sign-in', 'state
   });
 }
 
+for (const permanent of [false, true]) {
+  test(`an accepted page survives a lock ${permanent ? 'through shutdown' : 'cleared before shutdown'}`, async t => {
+    const create = Promise.withResolvers();
+    const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({}));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+    c.fileReady();
+    c.delivered();
+    await until(() => infoOf(m.dir).export.status === 'ready');
+    let locked = true;
+    const since = Date.now();
+    const failures = failMeetingRead(t, m.dir, () => locked && (permanent || Date.now() - since < 1450), 'EBUSY', Infinity);
+    create.resolve(Response.json({ id: 'accepted' }));
+    await tick(1530);
+    assert.ok(failures() >= 8);
+    if (!permanent) assert.ok(infoOf(m.dir).page_pending.post_in_flight);
+    const closing = Date.now();
+    await ctx.rec.shutdown();
+    assert.ok(Date.now() - closing < 2000, 'shutdown is bounded even with a permanent lock');
+    locked = false;
+    if (!permanent) assert.equal(infoOf(m.dir).shared_page?.id, 'accepted');
+    else {
+      const file = path.join(m.dir, 'info.json');
+      const saved = infoOf(m.dir);
+      const receipt = eventsIn(m.dir).find(event => event.t === 'page_created');
+      assert.equal(receipt?.page_id, 'accepted', 'the accepted ID survives a lock through exit');
+      assert.ok(Date.now() - closing >= 950, 'grace starts at close even after a long preceding lock');
+      // Even the same meeting cannot reuse a receipt for a different owner or attempt.
+      for (const changed of [{ page_owner: 'B' }, { page_pending: { post_in_flight: true, post_id: 'later' } }]) {
+        store.writeJson(file, { ...saved, ...changed });
+        assert.equal(ctx.rec.pages.readForResume(m.id).shared_page, undefined);
+      }
+      store.writeJson(file, saved);
+    }
+    assert.equal(ctx.requests.length, 1);
+
+    const { rec } = setup({ dataDir: ctx.dataDir });
+    t.after(() => rec.shutdown());
+    rec.d.auth.pageOwner = () => 'A';
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.resumeExportPolls();
+    await until(() => /^ready:/.test(infoOf(m.dir).page_step), 2000, 'ready on the original page');
+    assert.equal(infoOf(m.dir).shared_page.id, 'accepted');
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    assert.match(ctx.requests[1].url, /\/accepted$/);
+  });
+}
+
+for (const production of [false, true]) {
+  test(`overlapping page reads respect the stored ${production ? '60 s' : '600 ms'} rate limit`, async t => {
+    const attempts = [];
+    const ctx = pageCall(t, n => {
+      if (n > 1) attempts.push(Date.now());
+      return n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' });
+    });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    const pages = ctx.rec.pages;
+    pages.delay = production ? 500 : 15;
+    pages.rateLimit = production ? 60_000 : 600;
+    c.fileReady();
+    c.delivered();
+    await until(() => infoOf(m.dir).export.status === 'ready');
+    // Drive real queue timers with a virtual clock, including the full production deadline.
+    const advance = async ms => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    try {
+      ctx.rec.rerenderReview(m.id);
+      const start = Date.now() + pages.delay;
+      const failures = failMeetingRead(t, m.dir, s => s.includes('at readInfo (') && Date.now() >= start &&
+        Date.now() < start + (production ? 690 : 31), 'EBUSY', Infinity);
+      await advance(pages.delay);
+      for (const ms of production ? [10, 20, 40, 80, 160, 320, 80] : [10, 20, 1]) await advance(ms);
+      assert.equal(failures(), production ? 7 : 3);
+      assert.equal(Date.now() - start, production ? 710 : 31);
+      ctx.rec.rerenderReview(m.id);
+      await advance(pages.delay);
+      const { retryAt } = infoOf(m.dir).page_pending;
+      assert.equal(retryAt, attempts[0] + pages.rateLimit);
+      await advance(start + (production ? 1270 : 70) - Date.now());
+      await advance(retryAt - Date.now() - 1);
+      assert.equal(attempts.length, 1, 'no stale dispatch before the persisted deadline');
+      await advance(1);
+      assert.deepEqual(attempts, [retryAt - pages.rateLimit, retryAt]);
+      assert.match(infoOf(m.dir).page_step, /^ready:/);
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
+
+test('two clicks during a delayed manual recovery share one creation and the same URL', async t => {
+  const recovery = Promise.withResolvers();
+  const ctx = pageCall(t, n => {
+    if (n === 1) throw new Error('lost reply');
+    return n === 2 ? recovery.promise : Response.json({ id: 'duplicate' });
+  });
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.status === 'uncertain');
+  c.fileReady();
+  c.delivered();
+  await until(() => infoOf(m.dir).export.status === 'ready');
+  const failures = failMeetingRead(t, m.dir, s => s.includes('PageQueue.run') || s.includes('at readInfo (') && !s.includes('Object.withInfo'), 'EBUSY', 4);
+  ctx.rec.pages.delay = 500;
+  const first = ctx.rec.copyCallPage(m.id);
+  await until(() => failures() === 4);
+  const second = ctx.rec.copyCallPage(m.id);
+  await until(() => ctx.requests.length === 2);
+  ctx.rec.rerenderReview(m.id);
+  recovery.resolve(Response.json({ id: 'accepted' }));
+  const copies = await Promise.all([first, second]);
+  await until(() => !infoOf(m.dir).page_pending);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'POST']);
+  assert.equal(infoOf(m.dir).shared_page.id, 'accepted');
+  assert.match(copies[0].page.url, /\/accepted$/);
+  assert.equal(copies[1].page.url, copies[0].page.url);
+});
+
+for (const change of ['accepted', 'another attempt']) {
+  test(`delayed manual recovery rechecks the original hold after a credential wait: ${change}`, async t => {
+    const ctx = pageCall(t, n => {
+      if (n === 1) throw new Error('lost reply');
+      return Response.json({ id: 'duplicate' });
+    });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_pending?.status === 'uncertain');
+    c.fileReady();
+    c.delivered();
+    await until(() => infoOf(m.dir).export.status === 'ready');
+    const key = Promise.withResolvers();
+    ctx.rec.d.auth.credential = () => key.promise;
+    const copy = ctx.rec.copyCallPage(m.id);
+    await until(() => Boolean(ctx.rec.pages.jobs.get(m.id)?.running));
+    const latest = infoOf(m.dir);
+    if (change === 'accepted') {
+      latest.shared_page = { id: 'accepted' };
+      latest.page_step = 'ready:none:none';
+      delete latest.page_pending;
+    } else {
+      latest.page_pending = { status: 'uncertain', post_id: 'newer' };
+    }
+    store.writeJson(path.join(m.dir, 'info.json'), latest);
+    key.resolve('key-123');
+    const reply = await copy;
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
+    if (change === 'accepted') assert.match(reply.page.url, /\/accepted$/);
+    else assert.equal(reply.status, 'uncertain');
+    assert.deepEqual(infoOf(m.dir).page_pending, latest.page_pending);
+    assert.deepEqual(infoOf(m.dir).shared_page, latest.shared_page);
+  });
+}
+
 test('local contention after a successful creation preserves its reply without repeating the request', async t => {
   const create = Promise.withResolvers();
   const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({}));

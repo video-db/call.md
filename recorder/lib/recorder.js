@@ -4777,6 +4777,7 @@ class Recorder {
         }
         return this.resumeMeeting(id, index, info);
       }, {
+        read: () => this.pages.readForResume(id),
         waiting: () => this.pendingRecordings.set(id, 'checking'),
         cancelled: () => this.closed,
       });
@@ -5939,13 +5940,10 @@ class Recorder {
     const base = { meeting_id: id, transcript_file: path.join(dir, 'transcript.md'), summary_file: path.join(dir, 'summary.md') };
     if (what === 'transcript') return { ok: true, ...base, title: (store.readJson(path.join(dir, 'info.json')) || {}).title };
     if (what === 'page') {
-      const info = store.readInfo(path.join(dir, 'info.json'));
-      if (info === store.READ_BUSY) return { ok: false, message: 'Could not copy the link. Try again later.' };
-      if (!info) return { ok: false, message: `No meeting ${id}.` };
-      const page = Pages.pageUrl(info) ? this.pages.state(id) : await this.pages.update(id, { restore: true, immediate: true, retryUncertain });
+      const { page, title, restored } = await this.pages.copy(id, retryUncertain) || {};
       if (!page) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!page.ok) return page;
-      return { ok: true, ...base, title: info.title, page: { url: page.url, restored: Boolean(info.page_removed) },
+      return { ok: true, ...base, title, page: { url: page.url, restored: Boolean(restored) },
         access: "Open Share in VideoDB to check or change who can open this page. New pages start private; pages made by earlier versions keep the access they had. Viewers can see the recording, transcript, summary and coach's take." };
     }
     const { info, rec, live } = await this.readyRecording(id);

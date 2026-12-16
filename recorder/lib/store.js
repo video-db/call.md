@@ -77,16 +77,19 @@ function readInfo(file) {
 
 // Retry only the local read. Run the consumer in the same turn as the successful
 // read so an acknowledgement never writes back a stale copy after an await.
-function withInfo(file, consume, { waiting, cancelled } = {}) {
-  const info = readInfo(file);
+function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo } = {}) {
+  const info = read(file);
   if (info !== READ_BUSY) return consume(info);
   waiting?.();
   return (async () => {
     for (let delay = 10; ; delay = Math.min(1000, delay * 2)) {
-      await new Promise(resolve => setTimeout(resolve, delay));
-      if (cancelled?.(delay)) return;
-      const next = readInfo(file);
+      const left = (deadline?.() ?? Infinity) - performance.now();
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, left)));
+      if (cancelled?.()) return;
+      // A close deadline bounds the wait, but always give the disk one last try.
+      const next = read(file);
       if (next !== READ_BUSY) return consume(next);
+      if (deadline && performance.now() >= deadline()) return;
     }
   })();
 }
@@ -106,9 +109,16 @@ function appendJsonLine(file, value) {
 }
 
 /** Parse a JSONL file, skipping blank or half-written lines. */
-function readJsonLines(file) {
+function readJsonLines(file, { strict = false } = {}) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw error;
+    return [];
+  }
   const out = [];
-  for (const line of readText(file).split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
       out.push(JSON.parse(line));
@@ -123,6 +133,7 @@ module.exports = {
   FILE_MODE,
   DIR_MODE,
   TRANSIENT,
+  TRANSIENT_READ,
   ensureDir,
   renameRetrying,
   sleepSync,

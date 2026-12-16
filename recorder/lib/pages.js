@@ -11,12 +11,24 @@
  */
 
 const path = require('path');
+const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
 const R = require('./review');
 const { playable } = require('./player');
 const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
+const CLOSE_GRACE_MS = 1000;
+
+// A receipt belongs to exactly one create, even if a meeting is moved between accounts.
+function attemptKey(id, info) {
+  return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.page_pending.post_id])).digest('hex');
+}
+
+function heldKey(info) {
+  if (!uncertainPage(info)) return null;
+  return JSON.stringify([info.page_owner, info.shared_page?.id, info.page_pending]);
+}
 
 class PageError extends Error {
   constructor(message, { status = 0, code = 'failed' } = {}) {
@@ -27,7 +39,7 @@ class PageError extends Error {
 }
 
 function validId(id, credential) {
-  return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id) && !id.includes(credential);
+  return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id) && (!credential || !id.includes(credential));
 }
 
 // Never pass a transport error or a response body through to diagnostics. Either can quote the request.
@@ -151,6 +163,7 @@ class PageQueue {
     this.warnUncertain = warnUncertain;
     this.jobs = new Map();
     this.reads = new Map();
+    this.copies = new Map();
     this.delay = timing.pageDebounceMs ?? 500;
     this.resumeGap = timing.pageResumeGapMs ?? 2000;
     this.nextResume = 0;
@@ -223,6 +236,51 @@ class PageQueue {
     return pending(job?.status || info?.page_pending?.status);
   }
 
+  // If info.json stayed locked through exit, finish the local commit before
+  // classifying an interrupted create or authorizing a replacement.
+  readForResume(id, explicit = false) {
+    const file = this.file(id);
+    const info = store.readInfo(file);
+    const work = info?.page_pending;
+    if (!work?.post_in_flight || !work.post_id || info.page_removed || this.jobs.get(id)?.posting) return info;
+    try {
+      const key = attemptKey(id, info);
+      const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
+      const receipt = events.find(e => e?.t === 'page_created' && e.attempt === key);
+      if (!receipt || !validId(receipt.page_id)) return info;
+      const page = { id: receipt.page_id, url: `${SERVERS.console}/artifact/${receipt.page_id}`, shared_at: new Date(receipt.ts).toISOString() };
+      const saved = { ...info, shared_page: page, page_step: receipt.step, page_pending: {} };
+      store.writeJson(file, saved);
+      return saved;
+    } catch (error) {
+      // A hard disk error leaves the marker intact. Refuse manual replacement
+      // until we can check the receipt, without blocking unrelated media work.
+      if (store.TRANSIENT_READ.has(error.code)) return store.READ_BUSY;
+      if (explicit) throw error;
+      return info;
+    }
+  }
+
+  // Claim an explicit copy before its first potentially delayed read. Background
+  // updates can still mark the job dirty, but cannot inherit that permission.
+  copy(id, retryUncertain) {
+    const owner = this.owner();
+    const active = this.copies.get(id);
+    if (retryUncertain && active) return active.owner === owner ? active.promise : { page: this.unavailable() };
+    const request = store.withInfo(this.file(id), async info => {
+      if (!info) return { page: { ok: false, message: `No meeting ${id}.` } };
+      if (retryUncertain && owner !== this.owner()) return { page: this.unavailable() };
+      const url = pageUrl(info);
+      const { title, page_removed: restored } = info;
+      const page = url ? { ok: true, url } : await this.queue(id, info, { restore: true, immediate: true, retryUncertain });
+      return { page, title, restored };
+    }, { read: retryUncertain ? () => this.readForResume(id, true) : store.readInfo, cancelled: () => this.closed });
+    if (!retryUncertain) return request;
+    const promise = request.finally(() => this.copies.delete(id));
+    this.copies.set(id, { owner, promise });
+    return promise;
+  }
+
   update(id, options = {}) {
     const read = Symbol();
     return store.withInfo(this.file(id), info => {
@@ -267,22 +325,22 @@ class PageQueue {
     job.dirty = true;
     if (job.removing) return pending();
     if (job.running) return job.running;
-    if (held) {
-      clearTimeout(job.timer);
-      return this.run(id, job, true);
-    }
-    return this.schedule(id, job, immediate);
+    return this.schedule(id, job, immediate, held && heldKey(info));
   }
 
-  schedule(id, job, immediate = false) {
-    clearTimeout(job.timer);
-    if (this.closed || job.removing) return pending();
+  schedule(id, job, immediate = false, recovery = null) {
+    if (this.closed || job.removing || job.running) return pending();
     const wait = Math.min(3600000, Math.max(0, (job.retryAt || 0) - Date.now()));
+    // A timer and its delayed reads have one owner. Once dispatched, the
+    // owner keeps the slot through commit and further edits only mark it dirty.
+    const generation = Symbol();
+    job.generation = generation;
+    clearTimeout(job.timer);
     if (immediate && !wait) {
       job.resumed = false;
-      return this.run(id, job);
+      return this.run(id, job, generation, recovery);
     }
-    job.timer = setTimeout(() => this.run(id, job), Math.max(wait, this.delay));
+    job.timer = setTimeout(() => this.run(id, job, generation), Math.max(wait, this.delay));
     job.timer.unref();
     return this.state(id);
   }
@@ -303,21 +361,28 @@ class PageQueue {
     }
   }
 
-  async send(id, { remove, job, retryHeld }) {
+  async send(id, { remove, job, recovery, current = () => true }) {
     let credential;
     try {
       credential = await this.auth.credential();
-      if (this.closed && job?.optionalPatch) return pending();
+      if (!current() || this.closed) return;
       return await store.withInfo(this.file(id), async info => {
+        if (!current()) return;
         const held = uncertainPage(info);
-        if (held && !retryHeld) return held;
+        if (held && !recovery) return held;
         if (!credential) return pending(this.auth.status().signedIn ? 'failed' : 'signed_out');
         if (!info) return pending('invalid');
         if (info.page_removed) return pending('removed');
         // The login may have changed while the credential was being renewed.
         if (!this.owns(info, credential)) return this.unavailable();
-        const client = { fetch: this.fetch, base: SERVERS.pages, console: SERVERS.console, credential, id: retryHeld ? null : info.shared_page?.id };
-        if (info.shared_page && !retryHeld && !client.id) return pending('invalid');
+        // Recheck the exact hold after credential renewal, immediately before
+        // dispatch. A newer acknowledgement already supplies the requested URL.
+        if (recovery && recovery !== heldKey(info)) {
+          const url = pageUrl(info);
+          return { superseded: url ? { ok: true, url } : held || pending('invalid') };
+        }
+        const client = { fetch: this.fetch, base: SERVERS.pages, console: SERVERS.console, credential, id: recovery ? null : info.shared_page?.id };
+        if (info.shared_page && !recovery && !client.id) return pending('invalid');
         if (remove) {
           if (!client.id || client.id !== remove.shared_page?.id || info.page_owner !== remove.page_owner) return pending('invalid');
           const deleted = await unpublishPage(client);
@@ -339,15 +404,17 @@ class PageQueue {
         const beforePost = () => {
           // No await between the verified snapshot and this marker.
           if (!this.owns(info, credential)) throw new PageError('Page owner changed.', { code: 'invalid' });
-          info.page_pending = { post_in_flight: true };
+          info.page_pending = { post_in_flight: true, post_id: randomUUID() };
+          job.attempt = attemptKey(id, info);
           store.writeJson(this.file(id), info);
           job.optionalPatch = false;
           job.posting = true;
         };
         const page = await publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
         return { ok: true, ...page, step };
-      }, { cancelled: () => this.closed });
+      }, { cancelled: () => this.closed || !current() });
     } catch (error) {
+      if (!current()) return;
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');
       // Only explicit pre-insert rejections clear the marker. A failed fetch,
       // server error or unusable success response cannot rule out acceptance.
@@ -357,24 +424,31 @@ class PageQueue {
       // As for recording writes, renew for the next attempt without replaying this write.
       if (error instanceof PageError && error.status === 401) {
         await store.withInfo(this.file(id), info => {
-          if (this.owns(info, credential)) this.auth.credential({ refresh: true, used: credential }).catch(() => {});
-        }, { cancelled: () => this.closed });
+          if (current() && this.owns(info, credential)) this.auth.credential({ refresh: true, used: credential }).catch(() => {});
+        }, { cancelled: () => this.closed || !current() });
+        if (!current()) return;
         if (this.auth.status().signedIn) return pending('failed');
       }
       return pending(error instanceof PageError ? error.code : 'failed');
     }
   }
 
-  run(id, job, retryHeld = false) {
-    const file = this.file(id);
-    return store.withInfo(file, info => {
-      if (this.closed || this.jobs.get(id) !== job || job.removing) return pending();
+  run(id, job, generation, recovery = null) {
+    const current = () => this.jobs.get(id) === job && job.generation === generation;
+    const cancelled = () => this.closed || job.removing || !current();
+    if (cancelled()) return pending();
+    return store.withInfo(this.file(id), info => {
+      if (cancelled()) return pending();
       if (job.running) return job.running;
-      return this.dispatch(id, job, retryHeld, info);
-    }, { cancelled: () => this.closed || this.jobs.get(id) !== job });
+      if (info?.page_pending?.status === 'rate_limited') {
+        job.retryAt = Math.max(job.retryAt || 0, info.page_pending.retryAt || 0);
+      }
+      if (job.retryAt > Date.now()) return this.schedule(id, job);
+      return this.dispatch(id, job, generation, current, recovery, info);
+    }, { cancelled });
   }
 
-  dispatch(id, job, retryHeld, info) {
+  dispatch(id, job, generation, current, recovery, info) {
     const file = this.file(id);
     // A legacy call queued while signed out can now acquire its first owner.
     if (info && !uncertainPage(info)) {
@@ -392,7 +466,7 @@ class PageQueue {
     if (job.resumed) {
       const now = Date.now();
       if (now < this.nextResume) {
-        job.timer = setTimeout(() => this.run(id, job), this.nextResume - now);
+        job.timer = setTimeout(() => this.run(id, job, generation), this.nextResume - now);
         job.timer.unref();
         return;
       }
@@ -400,14 +474,23 @@ class PageQueue {
     }
     clearTimeout(job.timer);
     job.dirty = false;
-    job.optionalPatch = Boolean(!retryHeld && info?.shared_page?.id && recordingOnPage(info));
-    job.running = this.send(id, { job, retryHeld }).then(result => {
-      if (!result || (this.closed && job.optionalPatch)) return pending();
-      // Retain the exact response, including a newly created ID, across local read failures.
-      return store.withInfo(file, current => this.commit(id, job, retryHeld, result, current), {
-        cancelled: delay => this.closed && (job.optionalPatch || delay >= 1000),
+    job.optionalPatch = Boolean(!recovery && info?.shared_page?.id && recordingOnPage(info));
+    job.running = this.send(id, { job, recovery, current }).then(result => {
+      if (!current() || !result || (this.closed && job.optionalPatch)) return pending();
+      if (result.superseded) return result.superseded;
+      const cancelled = () => !current() || (this.closed && job.optionalPatch);
+      // Retain the exact response across local read failures. If the lock
+      // outlasts shutdown, the meeting log can still identify this one POST.
+      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest), {
+        cancelled, deadline: () => this.commitDeadline,
+        waiting: () => this.saveReceipt(id, job, result),
+      });
+      return Promise.resolve(commit).then(saved => {
+        if (!saved && current()) this.saveReceipt(id, job, result);
+        return saved;
       });
     }).catch(() => pending('failed')).finally(() => {
+      if (!current()) return;
       job.posting = false;
       job.running = null;
       if (job.dirty && !job.removing) this.schedule(id, job);
@@ -416,10 +499,26 @@ class PageQueue {
     return job.running;
   }
 
-  commit(id, job, retryHeld, result, info) {
+  saveReceipt(id, job, result) {
+    if (!job.posting || !result.ok || result.updated || job.receipt === job.attempt) return;
+    try {
+      store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), {
+        t: 'page_created', ts: Date.now(), attempt: job.attempt, page_id: result.id, step: result.step,
+      });
+      job.receipt = job.attempt;
+    } catch {
+      // Keep trying the primary commit. The in-flight marker still prevents automatic recreation.
+    }
+  }
+
+  commit(id, job, recovery, result, info) {
     const file = this.file(id);
     // Only the create that wrote a live marker can complete it. A late PATCH
     // must not consume a newer hold, even when its own response was successful.
+    if (job.posting && info && (info.page_removed || !info.page_pending?.post_in_flight || job.attempt !== attemptKey(id, info))) {
+      return pending('invalid');
+    }
+    if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');
     const held = this.held(id, info);
     if (held || !info) {
       job.dirty = false;
@@ -445,10 +544,10 @@ class PageQueue {
       // that ID again, but a missing page is not a reason to retry on a timer.
       info.page_pending = { status: 'invalid' };
       result = { ...pending('invalid'), missing: true };
-    } else if (result.status === 'uncertain' || retryHeld) {
+    } else if (result.status === 'uncertain' || recovery) {
       // A rejection of a manual retry says nothing about the earlier POST.
       job.dirty = false;
-      info.page_pending = { status: 'uncertain' };
+      info.page_pending = { status: 'uncertain', post_id: info.page_pending?.post_id };
       if (result.status === 'rate_limited') info.page_pending.retryAt = Date.now() + this.rateLimit;
       result = pending('uncertain');
     } else {
@@ -465,6 +564,7 @@ class PageQueue {
     } catch (error) {
       // Only a dispatched create can have left an ambiguous marker.
       if (!job.posting) throw error;
+      this.saveReceipt(id, job, result);
       job.dirty = false;
       result = pending('uncertain');
       info = null; // The proposed state was not committed.
@@ -527,6 +627,7 @@ class PageQueue {
   }
 
   async close() {
+    this.commitDeadline ??= performance.now() + CLOSE_GRACE_MS;
     this.closed = true;
     for (const job of this.jobs.values()) clearTimeout(job.timer);
     // Let an accepted POST save its id before exit. Queued changes resume at launch.

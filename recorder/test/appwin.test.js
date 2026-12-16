@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env } = {}) {
+function harness({ select, onActiveWindow, platform, capturing, screenApi, env } = {}) {
   const created = [];
   const views = [];
   const settingsEvents = [];
@@ -72,6 +72,7 @@ function harness({ select, platform, capturing, screenApi, env } = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
   const controller = context.module.exports.createAppWindow({
+    onActiveWindow,
     state: () => { calls.push('state'); return { calls: [] }; },
     detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
@@ -386,6 +387,19 @@ test('openBounds and placedByCompositor', () => {
   assert.equal(windows.placedByCompositor('linux', { WAYLAND_DISPLAY: 'wayland-0' }), true, 'no session type, but a Wayland display');
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false, 'the session type wins');
   assert.equal(windows.placedByCompositor('linux', {}), false);
+});
+
+test('Settings shares the app window focus lifecycle', () => {
+  const active = [];
+  const h = harness({ onActiveWindow: win => active.push(win) });
+  h.controller.openSettings({ tab: 'recording' });
+  const win = h.current();
+  for (const event of ['blur', 'minimize', 'hide', 'closed']) {
+    win.emit('focus');
+    assert.equal(active.at(-1), win);
+    win.emit(event);
+    assert.equal(active.at(-1), null);
+  }
 });
 
 test('a processing failure opens Calls on the requested row, including on first load', () => {

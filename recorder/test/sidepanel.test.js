@@ -48,7 +48,7 @@ function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, .
     loadFile() {}
     setContentProtection() {}
     setIgnoreMouseEvents() {}
-    setAlwaysOnTop() {}
+    setAlwaysOnTop(...args) { this.level = args; }
     setVisibleOnAllWorkspaces() {}
     setHiddenInMissionControl() {}
     // As Electron on Windows: making a window focusable also brings its taskbar button back.
@@ -321,3 +321,26 @@ test('on Windows, typing in the pop-out keeps it off the taskbar', () => {
   h.send({ type: 'typing-done' });
   assert.equal(h.win().skipTaskbar, true, 'nor after');
 });
+
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`the transcript yields to the active app window without moving on ${platform}`, () => {
+    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
+    let raises = 0;
+    const main = { isDestroyed: () => false, moveTop: () => raises++ };
+    h.panel.setActiveWindow(main);
+    h.panel.show('left');
+    const bounds = h.win().getBounds();
+    const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
+    assert.deepEqual(h.win().level, behind);
+    h.panel.setActiveWindow(null);
+    assert.deepEqual(h.win().level, [true, 'floating']);
+    h.panel.setActiveWindow(main);
+    assert.deepEqual(h.win().level, behind);
+    h.panel.hide();
+    h.panel.show('left');
+    assert.deepEqual(h.win().level, behind);
+    assert.equal(raises, platform === 'darwin' ? 0 : 3);
+    assert.deepEqual(h.win().getBounds(), bounds);
+    assert.equal(h.win().isFocused(), false);
+  });
+}

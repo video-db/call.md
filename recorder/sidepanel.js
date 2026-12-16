@@ -26,6 +26,7 @@ const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the t
 function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, placements = [], raiseBar = () => {}, onPlace = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
   let win = null;
   let ready = false;
+  let activeWindow = null;
   let over = false; // Windows: the pointer is on the panel, so the window takes clicks
   let edge = 'right';
   let drag = null; // pointer offset and logical size for this drag
@@ -33,6 +34,22 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   let last = null; // the state the page last got
   let typing = false; // a field on it has the keyboard
   let openings = 0; // how often it opened in this run: its notice line shows a different tip each time
+
+  // The transcript keeps its place, but must not cover controls in the active Call.md window.
+  function orderPanel() {
+    if (!win || win.isDestroyed()) return;
+    if (activeWindow && !activeWindow.isDestroyed()) {
+      if (platform === 'darwin') {
+        // A newly shown macOS panel still covers the active window at the same level.
+        win.setAlwaysOnTop(true, 'normal', -1);
+      } else {
+        win.setAlwaysOnTop(false);
+        activeWindow.moveTop();
+      }
+    } else {
+      win.setAlwaysOnTop(true, 'floating');
+    }
+  }
 
   /** Takes the keyboard for a field that was clicked, or gives it back to the app in front. */
   function allowTyping(on) {
@@ -242,6 +259,11 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
   });
 
   return {
+    setActiveWindow(next) {
+      if (activeWindow === next) return;
+      activeWindow = next;
+      orderPanel();
+    },
     /** Show the last placement, or the original edge for a panel that has never moved. */
     show(at) {
       if (at === 'left' || at === 'right') edge = at;
@@ -249,6 +271,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       else if (!win.isVisible() && !compositor) win.setBounds(restore());
       if (!win.isVisible()) {
         win.showInactive();
+        if (activeWindow) orderPanel();
         if (!compositor) keepBarAbove();
       }
     },

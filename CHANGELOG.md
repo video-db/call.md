@@ -26,7 +26,9 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
 - **The Screen button on Windows tells you where to change the source.** Before a call, its hint says whether you’ll record your display or audio only and points to Settings.
 - **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
+- **Call.md's window comes in front of the pop-out transcript.** While you use the Call.md window or Settings, the transcript stays behind it, then returns on top when you switch to another app.
 - **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
+- **All six Settings tabs fit in a narrow window.** The About tab stays clear of the scrollbar.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Call pages no longer list who was invited.** Viewers still see the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.

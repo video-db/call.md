@@ -2,6 +2,7 @@
 // Checks that this checkout is fit to build a Call.md release from, before any build starts.
 // Read-only: it fetches origin and the live feed, and changes nothing.
 //
+//   npm ci --prefix tools/ui-states --ignore-scripts
 //   node scripts/release-preflight.mjs [--trial] [--no-fetch]
 //
 // --trial reports a checkout that is not origin/main as a warning instead of a failure, for a

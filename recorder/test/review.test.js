@@ -937,7 +937,7 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   const full = R.buildReview({ ...meeting(), summary: '# Pricing call\n\n## Overview\n\nWe went through the price and agreed a pilot.\n' }, { now: at(300) });
   assert.deepEqual(P.sectionsOf(full).map((s) => [s.id, s.label]), [['summary', 'Summary'], ['coach', 'Coach'], ['moments', 'Moments'], ['numbers', 'Numbers'], ['who', 'Who spoke when'], ['transcript', 'Transcript']]);
   const html = R.renderSharedHtml(full);
-  const nav = /<nav class="jump" aria-label="On this page"><ul>(.*?)<\/ul><\/nav>/.exec(html)[1];
+  const nav = /<nav class="jump" aria-label="On this page"><div class="jump-track"><ul>(.*?)<\/ul><\/div><\/nav>/.exec(html)[1];
   assert.deepEqual([...nav.matchAll(/href="#([a-z]+)"/g)].map((m) => m[1]), ['summary', 'coach', 'moments', 'numbers', 'who', 'transcript']);
   assert.ok(nav.startsWith('<li><a href="#summary" aria-current="true">Summary</a></li>'));
   assert.ok(html.includes('<a href="#top">Back to top ↑</a>'));
@@ -949,7 +949,7 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   const quiet = R.buildReview(bare({ events: [] }), { now: at(400) });
   assert.deepEqual(P.sectionsOf(quiet).map((s) => s.id), ['coach']);
   // A tab's name is the page's own words, escaped all the same.
-  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><ul><li><a href="#x" aria-current="true">&lt;b&gt;</a></li></ul></nav>');
+  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><div class="jump-track"><ul><li><a href="#x" aria-current="true">&lt;b&gt;</a></li></ul></div></nav>');
   // The bar sticks under the app bar; the script raises the tab of the section being read.
   assert.match(html, /\.jump \{ position: sticky; top: 56px;/);
   assert.match(require('../lib/review-page/script').SCRIPT, /function tabSpy\(\)/);

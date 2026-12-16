@@ -618,3 +618,119 @@ test('a recording with a player but no stream: in VideoDB\'s frame the link open
     assert.equal(await frame.locator('a[data-player], video, #play-copy').count(), 0);
   }
 });
+
+test('the section tabs fade at the edge with more tabs behind it, and only there; the tab being read is never under the fade', async t => {
+  const t0 = now - 10 * 60000;
+  const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }];
+  for (let i = 0; i < 30; i++) events.push({ t: 'transcript', ts: t0 + (i * 6 + 4) * 1000, src: i % 2 ? 'them' : 'me', text: `Line ${i} of a synthetic call with enough words in it.`, start: t0 + i * 6000, end: t0 + (i * 6 + 4) * 1000 });
+  events.push({ t: 'ended', ts: t0 + 200000, duration_sec: 200 });
+  const html = renderSharedHtml(buildReview({ info: { meeting_id: 'tabs', title: 'Synthetic tabs check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 200000).toISOString(), duration_sec: 200, status: 'done', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } }, events, summary: '## Overview\n\nA synthetic summary of the call.' }, { now, claudeApp: false }), { streamUrl: 'https://stream.example/a.m3u8' });
+  const open = async (theme, width) => {
+    const ctx = await browser.newContext({ colorScheme: theme, reducedMotion: 'reduce', viewport: { width, height: 640 }, hasTouch: width < 600, isMobile: width < 600 });
+    t.after(() => ctx.close());
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errors.push(e.message));
+    await p.route('**/*', route => route.abort());
+    await p.setContent(html);
+    return p;
+  };
+  const state = (p) => p.locator('nav.jump ul').evaluate((u) => ({ start: u.classList.contains('fade-start'), end: u.classList.contains('fade-end'), mask: getComputedStyle(u).maskImage || getComputedStyle(u).webkitMaskImage, left: u.scrollLeft, max: u.scrollWidth - u.clientWidth }));
+  const nav = async (p) => { const b = await p.locator('nav.jump').boundingBox(); return { x: 0, y: Math.max(0, b.y - 8), width: p.viewportSize().width, height: b.height + 16 }; };
+  for (const theme of ['light', 'dark']) {
+    const p = await open(theme, 360);
+    const ul = p.locator('nav.jump ul');
+    let s = await state(p);
+    assert.ok(s.max > 0, 'the tabs do not all fit at 360 px');
+    assert.deepEqual([s.start, s.end], [false, true], 'at the start: the end fades');
+    assert.notEqual(s.mask, 'none');
+    await p.locator('nav.jump').scrollIntoViewIfNeeded();
+    await shot(p, 'tabs-360-start', theme, await nav(p));
+    await ul.evaluate((u) => { u.scrollLeft = (u.scrollWidth - u.clientWidth) / 2; });
+    await p.waitForFunction(() => document.querySelector('nav.jump ul').classList.contains('fade-start'));
+    s = await state(p);
+    assert.deepEqual([s.start, s.end], [true, true], 'in the middle: both edges');
+    const track = await p.locator('nav.jump .jump-track').evaluate((n) => ({ mask: getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage, radius: getComputedStyle(n).borderTopLeftRadius, bg: getComputedStyle(n).backgroundColor }));
+    assert.equal(track.mask, 'none', 'the track itself never fades: only the tabs inside it');
+    assert.equal(track.radius, '8px');
+    assert.notEqual(track.bg, 'rgba(0, 0, 0, 0)');
+    await shot(p, 'tabs-360-middle', theme, await nav(p));
+    await ul.evaluate((u) => { u.scrollLeft = u.scrollWidth; });
+    await p.waitForFunction(() => !document.querySelector('nav.jump ul').classList.contains('fade-end'));
+    s = await state(p);
+    assert.deepEqual([s.start, s.end], [true, false], 'at the end: the start fades');
+    await shot(p, 'tabs-360-end', theme, await nav(p));
+    // The tab being read moves clear of the fade: here, the last one, then back to the first.
+    for (const id of ['transcript', 'summary']) {
+      await p.evaluate((id) => document.querySelector(`nav.jump a[href="#${id}"]`).click(), id);
+      await p.waitForTimeout(50);
+      const clear = await p.evaluate((id) => {
+        const u = document.querySelector('nav.jump ul').getBoundingClientRect();
+        const a = document.querySelector(`nav.jump a[href="#${id}"]`).getBoundingClientRect();
+        return a.left >= u.left + 24 - 1 || document.querySelector('nav.jump ul').scrollLeft === 0 ? a.right <= u.right - 24 + 1 || document.querySelector('nav.jump ul').scrollLeft >= document.querySelector('nav.jump ul').scrollWidth - document.querySelector('nav.jump ul').clientWidth - 1 : false;
+      }, id);
+      assert.ok(clear, `${theme}: ${id} is clear of the fade`);
+    }
+    // A wide window: everything fits, no fade.
+    const wide = await open(theme, 1280);
+    s = await state(wide);
+    assert.equal(s.max <= 1, true);
+    assert.deepEqual([s.start, s.end], [false, false], 'nothing to scroll: no fade');
+    assert.equal(s.mask, 'none');
+    await wide.locator('nav.jump').scrollIntoViewIfNeeded();
+    await shot(wide, 'tabs-desktop', theme, await nav(wide));
+  }
+});
+
+test('the tab being read comes back clear of the fade after the window narrows, and when clicked again; a free swipe is left alone', async t => {
+  const t0 = now - 10 * 60000;
+  const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }];
+  for (let i = 0; i < 30; i++) events.push({ t: 'transcript', ts: t0 + (i * 6 + 4) * 1000, src: i % 2 ? 'them' : 'me', text: `Line ${i} of a synthetic call with enough words in it.`, start: t0 + i * 6000, end: t0 + (i * 6 + 4) * 1000 });
+  events.push({ t: 'ended', ts: t0 + 200000, duration_sec: 200 });
+  const html = renderSharedHtml(buildReview({ info: { meeting_id: 'tabs2', title: 'Synthetic tabs check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 200000).toISOString(), duration_sec: 200, status: 'done', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } }, events, summary: '## Overview\n\nA synthetic summary of the call.' }, { now, claudeApp: false }), { streamUrl: 'https://stream.example/a.m3u8' });
+  const open = async (width, theme = 'light') => {
+    const ctx = await browser.newContext({ colorScheme: theme, reducedMotion: 'reduce', viewport: { width, height: 640 } });
+    t.after(() => ctx.close());
+    const p = await ctx.newPage();
+    p.on('pageerror', e => errors.push(e.message));
+    await p.route('**/*', route => route.abort());
+    await p.setContent(html);
+    return p;
+  };
+  // Room between the tab and each edge, less the fade where that edge fades: both at least 0 means whole and unfaded.
+  const clearOf = (p, id) => p.evaluate((id) => {
+    const list = document.querySelector('nav.jump ul');
+    const u = list.getBoundingClientRect();
+    const a = document.querySelector(`nav.jump a[href="#${id}"]`).getBoundingClientRect();
+    return { left: a.left - u.left - (list.classList.contains('fade-start') ? 24 : 0), right: u.right - a.right - (list.classList.contains('fade-end') ? 24 : 0) };
+  }, id);
+  const nav = async (p) => { const b = await p.locator('nav.jump').boundingBox(); return { x: 0, y: Math.max(0, b.y - 8), width: p.viewportSize().width, height: b.height + 16 }; };
+  const click = (p, id) => p.evaluate((id) => document.querySelector(`nav.jump a[href="#${id}"]`).click(), id);
+  // Chosen wide, then the window narrows: the tab comes back clear of the 24 px fade, whole.
+  for (const [id, width] of [['who', 440], ['transcript', 360]]) {
+    for (const theme of ['light', 'dark']) {
+      const p = await open(1280, theme);
+      await click(p, id);
+      await p.waitForTimeout(50);
+      await p.setViewportSize({ width, height: 640 });
+      await p.waitForFunction(() => true);
+      await p.waitForTimeout(50);
+      const c = await clearOf(p, id);
+      assert.ok(c.left >= -1 && c.right >= -1, `${id} at 1280 then ${width}: whole and clear of any fade (${Math.round(c.left)}, ${Math.round(c.right)})`);
+      await p.locator('nav.jump').scrollIntoViewIfNeeded();
+      await shot(p, `tabs-resized-${id}-${width}`, theme, await nav(p));
+    }
+  }
+  // At 360: a free swipe of the row stays where it was put, until the tab being read is clicked again.
+  const p = await open(360);
+  const ul = p.locator('nav.jump ul');
+  await click(p, 'summary');
+  await ul.evaluate((u) => { u.scrollLeft = 16; });
+  await p.evaluate(() => window.dispatchEvent(new Event('scroll')));
+  await p.waitForTimeout(80);
+  assert.equal(await ul.evaluate((u) => Math.round(u.scrollLeft)), 16, 'a swipe is left alone');
+  await click(p, 'summary');
+  await p.waitForTimeout(50);
+  const c = await clearOf(p, 'summary');
+  assert.ok(c.left >= 0, `clicked again while active: brought back into view (${Math.round(c.left)})`);
+  assert.equal(await ul.evaluate((u) => u.scrollLeft), 0, 'the first tab sits at the start of the row');
+});

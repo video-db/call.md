@@ -18,7 +18,8 @@ const { SHARED_SCRIPT, STATUS_SCRIPT } = require('./script');
 function jumpNav(sections) {
   if (!sections.length) return '';
   const tabs = sections.map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
-  return `<nav class="jump" aria-label="On this page"><ul>${tabs.join('')}</ul></nav>`;
+  // The track is the wrapper, so a fade inside it (the scrolling list's mask) never touches the track's rounded ends.
+  return `<nav class="jump" aria-label="On this page"><div class="jump-track"><ul>${tabs.join('')}</ul></div></nav>`;
 }
 
 /** The sections under the header, in the page's order, each with its tab's name; a section with nothing to show is left out. */

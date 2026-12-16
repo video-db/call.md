@@ -145,6 +145,13 @@ function openRecent() {
     }
   });
 }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !recentOpen || panelMode !== 'more') return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeRecent();
+});
+
 function closeRecent() {
   if (!recentOpen) return;
   recentOpen = false;

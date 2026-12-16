@@ -1976,3 +1976,57 @@ for (const scale of [1, 1.5]) {
       [{ type: 'window-pick', pickerId: 'opening', cancel: true }]);
   });
 }
+
+for (const [dock, width, side] of [['left', 752, 'right'], ['center', 752, 'left'], ['right', 752, 'left'], ['left', 410, 'overlay']]) {
+  test(`Recent calls keeps the menu in place and scrolls only calls (${dock}, ${width})`, async t => {
+    const page = await fixture(t, 'light', 1.5, 'Win32');
+    await page.setViewportSize({ width: 752, height: 640 });
+    await page.evaluate(({ dock, width }) => {
+      window.callmd.invoke = async (_, msg) => {
+        if (msg.type === 'recent-run') return sent.push(msg);
+        return [
+          ...Array.from({ length: 5 }, (_, i) => ({ label: 'Planning ' + i + ' · Today · 2 min', id: i, action: 'review-meeting' })),
+          { label: "Copy Last Call's Page Link", action: 'copy-page' },
+          { label: 'All Calls…', action: 'all-calls' },
+        ].map(item => ({ ...item, enabled: true }));
+      };
+      emit({ type: 'shape' });
+      applyLayout({ h: dock, dock, barSide: 24, workLeft: innerWidth - width, workRight: innerWidth });
+    }, { dock, width });
+    await show(page, 'idle', { screen: { available: true, display: 1, state: 'next', label: 'Built-in Display' } });
+    await page.locator('#more-btn').click();
+    const recent = page.locator('.recent-item');
+    await page.waitForFunction(() => panel.classList.contains('show') && panel.getBoundingClientRect().width === 300);
+    const menu = await clientBox(page, '#panel');
+    const row = await clientBox(page, '.recent-item');
+    assert.equal(await recent.locator('.k').textContent(), side === 'right' ? '›' : '‹');
+    await recent.click();
+    await page.locator('.recent-card').last().waitFor();
+    const open = await clientBox(page, '#panel');
+    assert.equal(open.height, menu.height);
+    assert.equal(open.y, menu.y);
+    assert.equal(open.width, side === 'overlay' ? menu.width : 560);
+    assert.ok(open.x >= 752 - width && open.x + open.width <= 752);
+    assert.deepEqual(await clientBox(page, '.recent-item'), row);
+    const footer = () => page.locator('.more-recent > .mi:not(.recent-back)').evaluateAll(els => els.map(el => {
+      const r = el.getBoundingClientRect();
+      return [el.textContent, r.top, r.bottom];
+    }));
+    const fixed = await footer();
+    assert.equal(fixed.length, 2);
+    assert.ok(fixed[1][2] <= open.y + open.height);
+    await page.waitForFunction(({ x, width }) => sent.filter(m => m.type === 'shape').at(-1)?.parts.some(p => p.x === x && p.width === width), open);
+    const scroll = page.locator('.recent-scroll');
+    assert.equal(await scroll.evaluate(el => getComputedStyle(el).scrollbarWidth), 'thin');
+    await scroll.hover();
+    await page.mouse.wheel(0, 500);
+    await page.waitForFunction(() => document.querySelector('.recent-scroll').scrollTop > 0);
+    assert.deepEqual(await footer(), fixed);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await clientBox(page, '#panel'), menu);
+    await recent.click();
+    if (side === 'overlay') await page.locator('.recent-back').click();
+    else await recent.click();
+    assert.deepEqual(await clientBox(page, '#panel'), menu);
+  });
+}

@@ -211,6 +211,12 @@ for (const scale of [1, 1.5]) test('Windows margins stay transparent during a co
     // A paused alpha probe and colour transitions must not leak into the next gallery image.
     await page.evaluate(() => { delete bar.dataset.glow; });
     await page.waitForTimeout(700);
+    const edges = await page.evaluate(() =>
+      [tipEl, msgClose, panel, txBox].map(el => getComputedStyle(el).boxShadow));
+    assert.equal(edges[2], edges[3]);
+    assert.match(edges[2], /0\.16\)/);
+    const darkEdge = colorScheme === 'light' ? 'rgba(255, 255, 255, 0.14) 0px 0px 0px 1px inset' : edges[2];
+    assert.deepEqual(edges.slice(0, 2), [darkEdge, darkEdge]);
     const fills = await page.evaluate(() => [surface, mainBtn, chMe].map(el => getComputedStyle(el).backgroundColor));
     assert.deepEqual(fills, colorScheme === 'dark'
       ? ['rgb(42, 33, 30)', 'rgb(131, 45, 12)', 'rgb(87, 58, 48)']
@@ -589,6 +595,91 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), []);
   await page.mouse.click(...point);
   assert.deepEqual(await actions(page), ['main']);
+});
+
+for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
+  test(`screen name holds its edge and commits once per ease, ${theme} ${scale}×`, async t => {
+    const page = await fixture(t, theme, scale);
+    await page.setViewportSize({ width: 752, height: 160 });
+    await show(page, 'recording');
+    await page.waitForFunction(() => sent.some(m => m.bar?.height === 40 && m.bar.width > 300));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const [h, width] of [['center', 1440], ['left', 1440], ['right', 1440], ['center', 500], ['center', 780]]) {
+      // Feed the actual size reports through the same geometry as placeWidget.
+      await page.evaluate(({ h, width }) => {
+        const L = window.CallmdLayout;
+        const area = { x: 100, y: 0, width, height: 900 };
+        const dock = { h, v: 'bottom' };
+        window.trace = { edges: [], reports: [] };
+        function placeBar(b) {
+          const anchor = L.screenAnchor({ dock }, area, b);
+          const next = L.place({ anchor, area, bar: b, panel: { width: 720, height: 700 } });
+          const x = next.bounds.x;
+          if (trace.x != null) trace.reports.push({ moving: widthTransitions().length > 0, dx: x - trace.x });
+          trace.x = x;
+          const workLeft = Math.max(0, area.x - x);
+          const workRight = Math.min(innerWidth, area.x + width - x);
+          emit({ type: 'layout', layout: { ...L.forPage(next), dock: h, workLeft, workRight } });
+        }
+        window.callmd.send = (_, msg) => {
+          sent.push(msg);
+          if (msg.type === 'size') placeBar(msg.bar);
+        };
+        placeBar(JSON.parse(lastSize).bar);
+        window.sample = function frame() {
+          const rect = bar.getBoundingClientRect();
+          trace.edges.push(trace.x + (h === 'right' ? rect.right : rect.left));
+          trace.frame = requestAnimationFrame(frame);
+        };
+        sample();
+      }, { h, width });
+      await page.mouse.move(...await center(page, '#ch-screen'));
+      await page.waitForFunction(() => chScreen.offsetWidth > 50 && !chScreen.style.width);
+      await page.mouse.move(0, 0);
+      await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const { edges, reports } = await page.evaluate(() => {
+        cancelAnimationFrame(trace.frame);
+        return trace;
+      });
+      const span = Math.max(...edges) - Math.min(...edges);
+      const info = JSON.stringify({ h, width, span, reports });
+      assert.ok(edges.length > 10 && span <= .5, info);
+      assert.deepEqual(reports.map(r => r.moving), [false, false], info);
+      assert.equal(reports[0].dx + reports[1].dx, 0, info);
+      assert.equal(reports[0].dx > 0, h === 'center' && width > 752, info);
+    }
+  });
+}
+
+test('speaker, warning release and interrupted name changes keep intermediate sizes local', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 160 });
+  await show(page, 'recording', { storageLeftMs: 120000 });
+  await page.waitForFunction(() => leftEl.textContent === '2 min' && JSON.parse(lastSize).bar.width > 400);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    window.reports = [];
+    window.callmd.send = (_, m) => {
+      sent.push(m);
+      if (m.type === 'size') reports.push(Boolean(releasingStop || settleBar || widthTransitions().length));
+    };
+  });
+  for (const them of [true, false]) {
+    await page.evaluate(them => emit({ type: 'state', state: { muted: { them } } }), them);
+    await page.waitForFunction(() => reports.length > 0);
+    assert.deepEqual(await page.evaluate(() => reports.splice(0)), [false]);
+  }
+  await page.mouse.move(...await center(page, '#stop'));
+  await page.evaluate(() => emit({ type: 'state', state: { storageLeftMs: null } }));
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() => reports.length > 0);
+  assert.deepEqual(await page.evaluate(() => reports.splice(0)), [false]);
+  await page.mouse.move(...await center(page, '#ch-screen'));
+  await page.waitForFunction(() => chScreen.offsetWidth > 40);
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() => !chScreen.style.width && chScreen.offsetWidth === 30);
+  assert.deepEqual(await page.evaluate(() => reports), []);
 });
 
 test('shrinking from an open or opening screen name holds Stop until the reveal finishes', async t => {

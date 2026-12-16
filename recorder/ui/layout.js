@@ -39,6 +39,7 @@
    *   held                               freeze size reports only until release
    *   h: 'center' | 'left' | 'right'     how the parts are pinned sideways
    *   v: 'above' | 'below'               where the panel opens
+   *   nameShift                          settled name offset already included in the native anchor
    *   barSide, panelSide                 distance from the pinned side (left or right modes)
    *   panelCenter                        the bar's centre, from the pinned side: a narrower panel centres on it
    *   room                               the panel's height that fits on that side (a taller panel scrolls)
@@ -51,8 +52,15 @@
     const pw = panel ? Math.max(1, Number(panel.width) || 1) : 0;
     const want = panel ? Math.max(1, Number(panel.height) || 1) : 0;
 
+    // Keep the host centred if the name would push it against a display
+    // edge. The renderer takes up any remaining growth inside the frame.
+    const width = Math.ceil((Math.max(bw, pw) + 2 * margin) / 2) * 2;
+    const spare = area.x + area.width - width / 2 - anchor.x;
+    const growth = anchor.nameShift || 0;
+    const pinned = growth > 0 && (anchor.x - width / 2 < area.x || spare < 0);
+    const nameShift = pinned && area.width >= width ? (spare < 0 ? -growth : growth) : clamp(growth, 0, spare);
     // The bar itself always stays on screen, wherever it is put.
-    const cx = Math.round(clamp(anchor.x, area.x + margin + bw / 2, area.x + area.width - margin - bw / 2));
+    const cx = Math.round(clamp(anchor.x + nameShift, area.x + margin + bw / 2, area.x + area.width - margin - bw / 2));
     let barBottom = Math.round(clamp(anchor.bottom - margin, area.y + margin + bh, area.y + area.height - margin));
 
     // During a drag the native window spans both sides so the old card can fade
@@ -85,14 +93,13 @@
     const preferred = firstRoom >= shown || secondRoom < shown ? first : second;
     const v = !panel ? 'above' : side || (inBand && previous) || preferred;
     const ph = frozen > 0 ? frozen : panel ? Math.max(1, Math.min(want, v === 'above' ? roomAbove : roomBelow)) : 0;
-    // Even, so the centre of the window is a whole point and a centred bar sits exactly on its anchor.
-    const width = Math.ceil((Math.max(bw, pw) + 2 * margin) / 2) * 2;
     // At the very edge even the gap can run out while the side is held.
     const available = v === 'above' ? barBottom - bh - margin - area.y : area.y + area.height - barBottom - margin;
     const height = Math.ceil(bh + 2 * margin + (panel ? Math.min(ph + gap, Math.max(0, available)) : 0));
 
     // Sideways: centred on the bar, or against the screen edge it would cross.
-    let x = Math.round(cx - width / 2);
+    // A freely placed bar near an edge keeps the same pin as it opens.
+    let x = Math.round((pinned ? anchor.x : cx) - width / 2);
     let h = 'center';
     if (x < area.x) {
       x = area.x;
@@ -126,6 +133,7 @@
       held: frozen > 0,
       h,
       v,
+      nameShift,
       barSide: Math.round(barSide),
       panelSide: Math.round(panelSide),
       panelCenter: h === 'left' ? Math.round(cx - x) : h === 'right' ? Math.round(x + width - cx) : 0,
@@ -139,7 +147,7 @@
    * field left out is undefined on the page: without panelCenter, a card near an edge sits where a panel as wide
    * as the window's room would, well off to the edge's side.
    */
-  const PAGE_KEYS = Object.freeze(['h', 'v', 'barSide', 'panelSide', 'panelCenter', 'room', 'barTop', 'held']);
+  const PAGE_KEYS = Object.freeze(['h', 'v', 'barSide', 'panelSide', 'panelCenter', 'room', 'barTop', 'held', 'nameShift']);
   function forPage(layout) {
     return Object.fromEntries(PAGE_KEYS.map((k) => [k, layout[k]]));
   }
@@ -191,7 +199,10 @@
   function screenAnchor(anchor, area, bar) {
     const at = anchor.dock ? dockAnchor({ dock: anchor.dock, area, bar }) : anchor;
     if (anchor.dock && anchor.dock.h !== 'center') return at;
-    return { ...at, x: at.x + (bar.nameWidth || 0) / 2 };
+    // A pinned inset rounds distance - width/2 up at half points. Use
+    // the difference of the two rounded halves so odd widths agree.
+    const nameShift = Math.floor(bar.width / 2) - Math.floor((bar.width - (bar.nameWidth || 0)) / 2);
+    return { ...at, nameShift };
   }
 
   /** The anchor that puts the bar at a dock ({ h: 'left' | 'center' | 'right', v: 'top' | 'bottom' }) on a work area. */

@@ -4,8 +4,21 @@
 
 // The main process sizes the window to the bar and the panel and keeps the bar in place.
 let lastSize = '';
+let pendingWidth;
 function reportSize() {
   if (place.held) return;
+  // Paint and shape every frame locally. Moving the native window to match
+  // intermediate widths would chase the renderer a frame behind.
+  const motion = releasingStop?.motion || settleBar || widthTransitions()[0];
+  if (motion) {
+    if (motion !== pendingWidth) {
+      pendingWidth = motion;
+      const retry = () => requestAnimationFrame(reportSize);
+      motion.finished.then(retry, retry);
+    }
+    return;
+  }
+  pendingWidth = null;
   const b = bar.getBoundingClientRect();
   const p = panel.hidden ? null : panel.getBoundingClientRect();
   // The ⋯ list hangs from the bar's right end, not its centre: a window centred on the bar needs
@@ -16,7 +29,7 @@ function reportSize() {
   // The transcript's wanted height, not the one the room allows now: a window too short for it then grows.
   const t = txOn ? { width: txBox.offsetWidth, height: Math.max(txBox.offsetHeight, txWant) } : null;
   const ph = (p ? Math.ceil(p.height) : 0) + (t ? Math.ceil(t.height) + (p ? GAP : 0) : 0);
-  const nameWidth = chScreen.classList.contains('live') ? Math.max(0, Math.round(chScreen.getBoundingClientRect().width - 30)) : 0;
+  const nameWidth = Math.ceil(b.width) - Math.ceil(b.width - screenGrowth());
   const size = { type: 'size', bar: { width: Math.ceil(b.width), height: Math.ceil(b.height), nameWidth }, panel: p || t ? { width: Math.ceil(Math.max(pw, t ? t.width : 0)), height: ph } : null };
   const key = JSON.stringify(size);
   if (key === lastSize) return;

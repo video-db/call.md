@@ -63,3 +63,16 @@ test('opening and closing the display name keeps the same outside edge at every 
     assert.equal(new Set(edges).size, 1);
   }
 });
+
+test('a free bar keeps its pin and inset when the name crosses a half point', () => {
+  const area = { x: 0, y: 0, width: 1440, height: 900 };
+  for (const x of [230, 356, 1090, 1210]) for (const width of [369, 370]) {
+    const edges = [0, 59, 58, 0].map(nameWidth => {
+      const bar = { width: width + nameWidth, height: 40, nameWidth };
+      const anchor = Layout.screenAnchor({ x, bottom: 860 }, area, bar);
+      const { bounds, h, barSide } = Layout.place({ anchor, area, bar, panel: { width: 720, height: 700 } });
+      return [bounds.x, h, barSide];
+    });
+    for (const edge of edges) assert.deepEqual(edge, edges[0]);
+  }
+});

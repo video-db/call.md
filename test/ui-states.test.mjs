@@ -38,6 +38,26 @@ test('Mermaid fences accept indentation and tildes, checking only quoted UI text
   }
 });
 
+test('a Mermaid opener inside an example cannot hide later prose', () => {
+  const guide = [link(sha), '“Open”', '~~~text', '```mermaid', '~~~', '"Removed label"'].join('\n');
+  assert.throws(() => checkGuide(guide, sha, () => 'Open'), /:6 missing “Removed label”/);
+});
+
+test('unfinished Mermaid fences fail at the opening line, including a short closing marker', () => {
+  for (const block of [['```mermaid'], ['~~~mermaid', 'A["Control “Open”"]'], ['````mermaid', 'A["Node"]', '```']]) {
+    const guide = [link(sha), '“Open”', ...block].join('\n');
+    assert.throws(() => checkGuide(guide, sha, () => 'Open'), /:3 unclosed Mermaid fence/);
+  }
+});
+
+test('chart diagnostics retain source lines after references and inside containers', () => {
+  const guide = ['[Release][pin]', '', '[pin]: https://github.com/video-db/call.md/tree/' + sha, '',
+    '> ~~~mermaid', '> A["Control “Open”"]', '> ~~~', '', '- ```mermaid', '  A["Control “Next”"]',
+    '  ```', '', '"Save"'].join('\r\n');
+  assert.match(checkGuide(guide, sha, () => ['Open', 'Next', 'Save']), /3 interface strings/);
+  assert.throws(() => checkGuide(guide, sha, () => 'Open'), /:10 missing “Next”\nui-states.md:13 missing “Save”/);
+});
+
 test('checks straight and curly UI quotes, including chart copy, and reports every missing line', () => {
   const guide = [link(sha), '“Open” and "Save"', '```mermaid', 'A["Choose “Next”"]', '```'].join('\n');
   assert.match(checkGuide(guide, sha, () => 'Open Save Next'), /3 interface strings/);

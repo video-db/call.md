@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
 const tree = 'https://github.com/video-db/call.md/tree/';
 
-function guidePin(guide) {
+function guidePin(tokens) {
   const { marked } = require('marked');
   const { parseFragment } = require('parse5');
   const pins = [];
@@ -26,7 +26,7 @@ function guidePin(guide) {
     for (const child of node.childNodes || []) anchors(child);
   }
   // Markdown resolves reference links, bracketed destinations and optional titles.
-  marked.walkTokens(marked.lexer(guide), token => {
+  marked.walkTokens(tokens, token => {
     if (token.type === 'link') destination(token.href);
     if (token.type === 'html') anchors(parseFragment(token.text));
   });
@@ -35,6 +35,39 @@ function guidePin(guide) {
     throw Error('Expected one Call.md tree link with a full commit SHA in ui-states.md');
   }
   return pin;
+}
+
+function mermaidLines(guide, tokens) {
+  const { marked } = require('marked');
+  const lines = new Set();
+  // Marked drops link definitions and strips container prefixes. Locate each block
+  // in its parent's source, keeping the line offset through lists and blockquotes.
+  function visit(text, blocks, base) {
+    let cursor = 0;
+    for (const block of blocks) {
+      const start = text.indexOf(block.raw, cursor);
+      if (start < 0) throw Error('Cannot locate Markdown block in ui-states.md');
+      cursor = start + block.raw.length;
+      const chart = block.type === 'code' && block.lang === 'mermaid';
+      if (!chart && !['list', 'list_item', 'blockquote'].includes(block.type)) continue;
+      const first = base + text.slice(0, start).split('\n').length - 1;
+      if (chart) {
+        // Marked allows EOF to end a fence. Only an unfinished block consumes
+        // an extra line when the same token is lexed with text after it.
+        if (marked.lexer(block.raw + '\n\nend')[0].text !== block.text) {
+          throw Error(`ui-states.md:${first} unclosed Mermaid fence`);
+        }
+        const last = first + block.raw.trimEnd().split('\n').length - 1;
+        for (let line = first + 1; line < last; line++) lines.add(line);
+      } else if (block.type === 'list') {
+        visit(block.raw, block.items, first);
+      } else {
+        visit(block.text, block.tokens, first);
+      }
+    }
+  }
+  visit(guide, tokens, 1);
+  return lines;
 }
 
 function runtimeStrings(git, pin) {
@@ -77,19 +110,19 @@ function runtimeStrings(git, pin) {
 }
 
 export function checkGuide(guide, releaseHead, source) {
-  const pin = guidePin(guide);
+  // Terminate the last line so even a lone opener can interrupt a paragraph.
+  guide = guide.replace(/\r\n?/g, '\n') + '\n';
+  const tokens = require('marked').marked.lexer(guide);
+  const pin = guidePin(tokens);
   if (pin !== releaseHead) throw Error(`ui-states.md pins ${pin}, expected release head ${releaseHead}`);
+  const chartLines = mermaidLines(guide, tokens);
   const values = source(pin);
   const literals = typeof values === 'string' ? [values] : values;
   const missing = [];
   let count = 0;
-  let fence = null;
-  for (const [index, line] of guide.split(/\r?\n/).entries()) {
+  for (const [index, line] of guide.split('\n').entries()) {
     // Double quotes delimit Mermaid nodes. Quoted UI copy uses curly quotes in charts.
-    const marker = /^ {0,3}(`{3,}|~{3,})\s*(.*)$/.exec(line);
-    if (marker && !fence && marker[2].trim() === 'mermaid') fence = marker[1];
-    else if (marker && fence && marker[1].startsWith(fence) && !marker[2]) fence = null;
-    const prose = fence ? line.replaceAll('"', '') : line;
+    const prose = chartLines.has(index + 1) ? line.replaceAll('"', '') : line;
     const quotes = /“([^”]+)”|"([^"]+)"/g;
     for (const match of prose.matchAll(quotes)) {
       const text = match[1] ?? match[2];

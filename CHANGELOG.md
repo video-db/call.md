@@ -6,6 +6,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 - **Calls explains when only the video stopped early.** The note under the player says “The video stopped partway. The audio runs to the end.”
 - **Windows recordings keep their audio and video** when the video format changes mid-recording (recorder 0.3.9).
+- **Recent calls keeps the ⋮ menu in place.** Scroll through calls while the last call’s actions and All calls… stay in view.
 - **Clips and automatic titles stay with the recording account.** If you switch accounts, sign back in with the account that recorded the call to make a clip. The call keeps its original title if naming was still in progress.
 - **Call pages without an in-page player link to the recording.** When a recording can't play on its page in VideoDB, the page shows **Watch the recording** (or **Listen to the recording**). Where VideoDB doesn't let the page open a new tab, choosing it shows the player link under the button, already selected: copy it into a new tab to watch.
 - **The call page's section tabs show when there are more.** On a narrow screen, the row of tabs under the recording fades at the edge where more tabs are hidden, and the tab you're reading moves clear of the fade. Swipe the row to see the rest.

@@ -3734,6 +3734,144 @@ for (const method of ['POST', 'PATCH', 'DELETE']) {
   });
 }
 
+for (const response of ['DELETE', 'PATCH 200', 'PATCH 429']) {
+  test(`Take Down matrix, unreadable meeting through shutdown after ${response}`, async t => {
+    const { ctx, rec, id, file, read, requests, reply, remove } = await removalFixture(t, 'live');
+    rec.pages.rateLimit = 60000;
+    rec.pages.fetch = async (_, init) => { requests.push(init.method); return reply.promise; };
+    const running = response === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    const before = read();
+    let busy = true;
+    const failures = failMeetingRead(t, path.dirname(file), () => busy, 'EBUSY', Infinity);
+    const start = Date.now();
+    reply.resolve(new Response(null, { status: response === 'PATCH 429' ? 429 : 200 }));
+    await until(() => failures() > 0);
+    const received = Date.now();
+    await rec.shutdown();
+    await running;
+    busy = false;
+    assert.deepEqual(read(), before);
+    if (response === 'DELETE') {
+      const link = require('../lib/pages').pageBinding(path.dirname(file), id, read());
+      assert.equal(link.url, undefined, 'offline lookup must not offer the dead link');
+    }
+    const next = reopenPages(t, ctx);
+    await tick(125);
+    const saved = read();
+    const ack = store.readJson(next.pages.acknowledgementFile(id));
+    if (response === 'DELETE') {
+      assert.ok(saved.page_removed);
+      assert.equal(next.pages.state(id).url, undefined);
+    } else if (response === 'PATCH 429') {
+      assert.ok(ack.retryAt >= start + 60000 && ack.retryAt <= received + 60000);
+      assert.equal(saved.page_pending.retryAt, ack.retryAt);
+    } else {
+      assert.notEqual(saved.page_step, before.page_step);
+      assert.equal(saved.page_step, ack.step);
+    }
+    assert.deepEqual(requests, [response.split(' ')[0]]);
+  });
+}
+
+test('a staged page reply requires the original marker, page, owner and receipt on relaunch', async t => {
+  const { ctx, rec, id, file, read, save, requests, reply } = await removalFixture(t, 'live');
+  const receipt = rec.pages.acknowledgementFile(id);
+  const prior = store.readJson(receipt);
+  const running = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  const original = read();
+  let busy = true;
+  const failures = failMeetingRead(t, path.dirname(file), () => busy, 'EBUSY', Infinity);
+  reply.resolve(new Response(null, { status: 429 }));
+  await until(() => failures() > 0);
+  await rec.shutdown({ deadline: performance.now() + 100 });
+  await running;
+  busy = false;
+  const { rec: next } = setup({ dataDir: ctx.dataDir });
+  t.after(() => next.shutdown());
+  for (const change of [
+    { page_pending: { patch_id: 'newer' } },
+    { shared_page: { id: 'different' } },
+    { page_owner: 'B' },
+    { page_creation: { ...original.page_creation, attempt: 'different' } },
+  ]) {
+    const newer = { ...original, ...change };
+    save(newer);
+    assert.deepEqual(next.pages.readForResume(id), newer);
+    assert.deepEqual(store.readJson(receipt), prior);
+  }
+  save(original);
+  const advanced = { ...prior, ts: prior.ts + 1 };
+  store.writeJson(receipt, advanced);
+  assert.deepEqual(next.pages.readForResume(id), original);
+  assert.deepEqual(store.readJson(receipt), advanced);
+  store.writeJson(receipt, prior);
+  const recovered = next.pages.readForResume(id);
+  assert.equal(recovered.page_pending.status, 'rate_limited');
+  assert.equal(recovered.page_pending.retryAt, store.readJson(receipt).retryAt);
+  assert.deepEqual(requests, ['PATCH one']);
+});
+
+for (const phase of ['acquire', 'release']) {
+  test(`Take Down matrix, busy holder during lock ${phase}`, async t => {
+    const { rec, id, file, read, requests, reply, remove } = await removalFixture(t, 'live');
+    const lock = path.join(path.dirname(file), '.page-ack.lock');
+    const method = phase === 'acquire' ? 'mkdirSync' : 'rmdirSync';
+    const original = fs[method];
+    let faults = 0;
+    t.mock.method(fs, method, (dest, ...args) => {
+      if (path.dirname(dest) === lock && !faults) {
+        faults++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return original(dest, ...args);
+    });
+    reply.resolve(Response.json({}));
+    const patch = rec.pages.update(id, { immediate: true });
+    await until(() => faults);
+    if (phase === 'acquire') await rec.shutdown({ deadline: performance.now() + 200 });
+    assert.ok((await patch)?.ok);
+    if (phase === 'release') {
+      const removing = remove();
+      await until(() => requests.includes('DELETE one'));
+      await rec.shutdown({ deadline: performance.now() + 200 });
+      assert.ok((await removing)?.ok);
+      assert.ok(read().page_removed);
+    } else assert.equal(store.readJson(rec.pages.acknowledgementFile(id)).method, 'PATCH');
+    assert.equal(fs.existsSync(lock), false);
+  });
+}
+
+test('Take Down matrix, a saved DELETE cannot clear a newer PATCH during retry or relaunch', async t => {
+  const { ctx, rec, id, file, read, requests, remove } = await removalFixture(t, 'live');
+  const blocked = Promise.withResolvers();
+  const write = store.writeJson;
+  let busy = true;
+  t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+    if (busy && dest === file && value.page_removed) {
+      blocked.resolve();
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return write(dest, value, ...args);
+  });
+  const removing = remove();
+  await blocked.promise;
+  const newer = { ...read(), page_pending: { patch_id: 'next' } };
+  // Keep the unrelated player-link migration out of the relaunch diff.
+  newer.export.player_url = 'https://console.videodb.io/player?url=https%3A%2F%2Fexample.invalid%2Frecording.m3u8';
+  write(file, newer);
+  busy = false;
+  assert.equal((await removing).ok, false);
+  assert.deepEqual(read(), newer);
+  await rec.shutdown();
+  const next = reopenPages(t, ctx);
+  assert.deepEqual(next.pages.readForResume(id), newer);
+  assert.equal(next.pages.state(id).url, undefined);
+  assert.deepEqual(read(), newer);
+  assert.deepEqual(requests, ['DELETE one']);
+});
+
 test('a busy receipt lock delays comparison and a dead holder is reclaimed', async t => {
   const { rec, id, read, reply } = await removalFixture(t, 'live');
   const file = rec.pages.acknowledgementFile(id);

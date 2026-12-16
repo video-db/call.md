@@ -26,15 +26,39 @@ function receiptVersion(receipt) {
   return receipt && createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
 }
 
+// Only tokens whose critical section has ended may be cleaned up by a
+// later operation in this process. A live PID alone cannot tell us that.
+const finishedHolders = new Map();
+
+function releaseReceiptLock(lock, holder) {
+  finishedHolders.delete(lock);
+  try {
+    if (holder) {
+      fs.rmdirSync(holder);
+      holder = null;
+    }
+    fs.rmdirSync(lock);
+  } catch (error) {
+    if (store.TRANSIENT_IO.has(error.code)) finishedHolders.set(lock, holder);
+  }
+}
+
 // A rename alone cannot stop two processes from replacing the same version.
 // Release the lock between attempts, including while waiting for disk access.
 function withReceiptLock(dir, action) {
   const lock = path.join(dir, '.page-ack.lock');
   const holder = path.join(lock, `${process.pid}-${randomUUID()}`);
+  if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
+  let created = false;
   try {
     fs.mkdirSync(lock, { mode: store.DIR_MODE });
+    created = true;
     fs.mkdirSync(holder, { mode: store.DIR_MODE });
   } catch (error) {
+    if (created) {
+      releaseReceiptLock(lock, null);
+      return store.READ_BUSY;
+    }
     if (error.code === 'ENOENT' && !fs.existsSync(dir)) return SUPERSEDED;
     if (error.code === 'EEXIST') {
       // Reap only the observed dead holder. A second cleanup cannot
@@ -60,12 +84,8 @@ function withReceiptLock(dir, action) {
   try {
     return action();
   } finally {
-    try {
-      fs.rmdirSync(holder);
-      fs.rmdirSync(lock);
-    } catch {
-      // A locked directory is reclaimed separately from the saved reply.
-    }
+    releaseReceiptLock(lock, holder);
+    if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
   }
 }
 
@@ -83,6 +103,31 @@ function attemptKey(id, info) {
 function pageKey(id, info) {
   if (!id || !info?.page_owner || !info.shared_page?.id) return null;
   return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.shared_page.id, 'page'])).digest('hex');
+}
+
+// Pin the dispatch snapshot before the network wait. Even a DELETE with
+// no pending update must distinguish that from a later PATCH of the same ID.
+function requestBinding(id, info) {
+  const creation = info.page_creation;
+  return receiptVersion([id, info.page_owner, info.media_owner, info.shared_page?.id,
+    creation?.attempt, creation?.target, creation?.page, info.page_pending?.post_id,
+    info.page_pending?.patch_id, attemptKey(id, info)]);
+}
+
+function stagedFile(dir, binding, version) {
+  return path.join(dir, `.page-reply-${receiptVersion([binding, version])}.json`);
+}
+
+// Never replace the current receipt on an unverified read. Only the exact
+// request and predecessor that were observed at dispatch can find this reply.
+function stagedReply(dir, id, info, current) {
+  const binding = requestBinding(id, info);
+  const version = receiptVersion(current);
+  const file = stagedFile(dir, binding, version);
+  const staged = store.readInfo(file);
+  if (staged === store.READ_BUSY) return staged;
+  if (staged?.binding !== binding || staged.version !== version || !staged.ack) return null;
+  return { binding, version, file, ack: staged.ack };
 }
 
 function patchConflict(id, info, receipt) {
@@ -261,9 +306,14 @@ function hasPage(info) {
 // stored URL, or infer a creation receipt from the meeting's own copy.
 function pageBinding(dir, id, info, receipt) {
   if (!info || info.page_removed || uncertainPage(info)) return {};
-  const ack = receipt === undefined ? store.readInfo(path.join(dir, 'page-ack.json')) : receipt;
+  let ack = receipt === undefined ? store.readInfo(path.join(dir, 'page-ack.json')) : receipt;
   if (ack === store.READ_BUSY) return ack;
-  if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) return { removed: true };
+  const staged = stagedReply(dir, id, info, ack);
+  if (staged === store.READ_BUSY) return staged;
+  if (staged) ack = staged.ack;
+  if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) {
+    return { removed: true, superseded: Boolean(ack.binding && ack.binding !== requestBinding(id, info)) };
+  }
   if (patchConflict(id, info, ack) || !matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
   const url = hasPage(info) ? `${SERVERS.console}/artifact/${info.shared_page.id}` : null;
   return { creation: ack?.creation, url };
@@ -394,7 +444,9 @@ class PageQueue {
       if (current === store.READ_BUSY || info === store.READ_BUSY) return store.READ_BUSY;
       const version = receiptVersion(current);
       const next = receiptVersion(ack);
-      if (!info || (version !== next && (version !== guard.version || !guard.owns(info)))) {
+      const alreadyRemoved = version === next && ack.method === 'DELETE' && info?.page_removed &&
+        !info.shared_page && !info.page_pending && info.page_owner === guard.owner;
+      if (!info || (version !== next && version !== guard.version) || (!alreadyRemoved && !guard.owns(info))) {
         guard.superseded = uncertainPage(info) || pending('invalid');
         return SUPERSEDED;
       }
@@ -408,6 +460,14 @@ class PageQueue {
       }
       guard.version = next;
       guard.saved = ack;
+      if (guard.staged) {
+        try {
+          fs.unlinkSync(guard.staged);
+        } catch {
+          // The previous version no longer matches, so this file is inert.
+        }
+        delete guard.staged;
+      }
       return info;
     });
   }
@@ -425,7 +485,18 @@ class PageQueue {
     try {
       let ack = store.readInfo(this.acknowledgementFile(id));
       if (ack === store.READ_BUSY) return ack;
+      const staged = stagedReply(this.dir(id), id, info, ack);
+      if (staged === store.READ_BUSY) return staged;
+      if (staged) {
+        const guard = { version: staged.version, staged: staged.file,
+          owns: latest => requestBinding(id, latest) === staged.binding };
+        const latest = this.compareAndSwapReceipt(id, guard, staged.ack);
+        if (!guard.saved) return store.READ_BUSY;
+        info = latest;
+        ack = staged.ack;
+      }
       if (matchesRemoval(ack, target, info.shared_page?.id, info.page_creation?.attempt) && !uncertainPage(info)) {
+        if (ack.binding && ack.binding !== requestBinding(id, info)) return info;
         this.applyRemoval(info);
         store.writeJson(file, info);
         return info;
@@ -435,8 +506,10 @@ class PageQueue {
         // Older builds saved interrupted creates in the meeting log.
         const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
         const event = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
-        if (!event || receiptVersion(ack) !== (event.previousReceipt ?? null)) return info;
-        const guard = { version: receiptVersion(ack), owns: latest => attemptKey(id, latest) === attempt };
+        if (!event || receiptVersion(ack) !== (event.previousReceipt ?? null) ||
+            (event.binding && event.binding !== requestBinding(id, info))) return info;
+        const guard = { version: receiptVersion(ack), owns: latest => attemptKey(id, latest) === attempt &&
+          (!event.binding || event.binding === requestBinding(id, latest)) };
         ack = { ...event, method: 'POST', creation: creationReceipt(id, info.page_owner, event) };
         const latest = this.compareAndSwapReceipt(id, guard, ack);
         if (latest === SUPERSEDED) return info;
@@ -504,6 +577,7 @@ class PageQueue {
 
   updateBinding(id, info, receipt) {
     const binding = pageBinding(this.dir(id), id, info, receipt);
+    if (binding.superseded) return { conflict: pending('conflict') };
     if (binding === store.READ_BUSY || binding.removed) return store.READ_BUSY;
     if (!binding.conflict) return binding;
     const conflict = this.parkConflict(id, info);
@@ -743,8 +817,9 @@ class PageQueue {
         if (remove) {
           const target = removalTarget(id, remove, info);
           if (!target) return pending('invalid');
-          const marker = attemptKey(id, info);
-          remove.guard = { version, owns: latest => removalTarget(id, remove, latest) === target && attemptKey(id, latest) === marker };
+          const binding = requestBinding(id, info);
+          remove.guard = { version, binding, owner: info.page_owner,
+            owns: latest => removalTarget(id, remove, latest) === target && requestBinding(id, latest) === binding };
           const deleted = await unpublishPage({ ...client, id: target });
           if (!deleted && !this.owns(info, credential)) return pending('invalid');
           return { ok: true };
@@ -779,7 +854,7 @@ class PageQueue {
           job.optionalPatch = false;
           const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
           job.posting = posting;
-          job.guard = { version, owns: latest => posting.accepted
+          job.guard = { version, binding: requestBinding(id, info), owns: latest => posting.accepted
             ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
             : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
         };
@@ -793,7 +868,7 @@ class PageQueue {
           info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
           store.writeJson(this.file(id), info);
           job.patchId = request;
-          job.guard = { version, owns: latest => latest.page_pending?.patch_id === request };
+          job.guard = { version, binding: requestBinding(id, info), owns: latest => latest.page_pending?.patch_id === request };
           job.attempt = attemptKey(id, info);
           job.pageId = client.id;
         }
@@ -891,7 +966,9 @@ class PageQueue {
         if (!job.posting || !result.ok || logged) return;
         try {
           // Keep interrupted POSTs recoverable by builds using the older marker.
-          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), { t: 'page_created', previousReceipt, ...ack });
+          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), {
+            t: 'page_created', previousReceipt, binding: job.guard.binding, ...ack,
+          });
           logged = true;
         } catch {
           // Try again at the next local commit.
@@ -928,7 +1005,21 @@ class PageQueue {
       const ack = receipt();
       if (!ack) return store.readInfo(file);
       if (guard.superseded) return SUPERSEDED;
-      return this.compareAndSwapReceipt(id, guard, ack);
+      const info = this.compareAndSwapReceipt(id, guard, ack);
+      if (info === store.READ_BUSY && guard.saved !== ack && guard.stagedAck !== ack) {
+        // Save the response even when the meeting or prior receipt cannot
+        // be verified yet. Preserve the original deadline across relaunch.
+        const { binding, version } = guard;
+        const staged = stagedFile(this.dir(id), binding, version);
+        try {
+          store.writeJson(staged, { binding, version, ack });
+          guard.staged = staged;
+          guard.stagedAck = ack;
+        } catch {
+          // Both paths are busy. The bounded commit loop retries them together.
+        }
+      }
+      return info;
     };
     onPersist?.(persist);
     let committed;
@@ -1197,7 +1288,7 @@ class PageQueue {
       const result = await this.send(id, { remove: intent, current: isCurrent });
       if (!isCurrent() || !result?.ok) return result || pending();
       const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: target,
-        target: pageKey(id, current), creationAttempt: current.page_creation?.attempt };
+        target: pageKey(id, current), creationAttempt: current.page_creation?.attempt, binding: intent.guard.binding };
       job.removal = ack;
       return this.saveResponse(id, intent.guard, () => ack, info => {
         if (!isCurrent()) return pending();

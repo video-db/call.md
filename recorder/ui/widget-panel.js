@@ -304,7 +304,7 @@ txGrip.addEventListener('pointerup', endTxResize);
 txGrip.addEventListener('pointercancel', endTxResize);
 txGrip.addEventListener('lostpointercapture', e => {
   if (txResize?.id !== e.pointerId) return;
-  pressing = false;
+  pressedPointers.delete(e.pointerId);
   endTxResize(e);
 });
 

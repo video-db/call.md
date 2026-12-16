@@ -11,7 +11,7 @@ let reveal = null;
 let frozenWidths = null;
 let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
-let pressing = false;
+const pressedPointers = new Set();
 let minuteLabel = '';
 let resumeSmall = false;
 const peek = window.CallmdPeek.create(changeSize);
@@ -40,6 +40,7 @@ function chooseCompact(on) {
     txResize.minimise = true;
     return;
   }
+  if (txResize) txResize.minimise = false;
   setMinimised(on);
   const next = on ? 'small' : 'full';
   peek.reset(next);
@@ -67,6 +68,8 @@ function toggleCompact() {
 }
 
 function compactState(before) {
+  // A later Settings choice supersedes a shortcut queued during a resize.
+  if (txResize && (before.minimised !== state.minimised || !inRecording(state))) txResize.minimise = false;
   if (!inRecording(state)) {
     // Stopping expands the bar for Saving and Saved. The next recording shrinks unless turned off in Settings › General.
     clearTimeout(restoreTimer);
@@ -116,7 +119,7 @@ function compactState(before) {
 
 function holdPeek() {
   const busy = sizeMode === 'peek' && (moreOpen || Boolean(panelMode));
-  peek.hold(changing || pressing || Boolean(press) || busy || !state.visible);
+  peek.hold(changing || pressedPointers.size > 0 || Boolean(txResize) || Boolean(press) || busy || !state.visible);
 }
 
 function renderCompact(now) {
@@ -290,13 +293,13 @@ new ResizeObserver(() => {
 }).observe(surface);
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
-document.addEventListener('pointerdown', () => {
-  pressing = true;
+document.addEventListener('pointerdown', e => {
+  pressedPointers.add(e.pointerId);
   holdPeek();
 }, true);
-for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, () => {
-  pressing = false;
-  if (!changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
+for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, e => {
+  pressedPointers.delete(e.pointerId);
+  if (!pressedPointers.size && !changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
   holdPeek();
 });
 bar.addEventListener('click', e => {

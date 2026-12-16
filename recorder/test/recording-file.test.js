@@ -2456,14 +2456,14 @@ async function pageRow(rec, id) {
   const appData = require('../lib/app-data');
   const { callMenuItems } = require('../ui/app');
   const DATA = rec.d.dataDir;
-  const copied = [];
+  const copied = [], flashes = [];
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const run = name => require('node:vm').runInNewContext(main.match(new RegExp('^async function ' + name + '\\([^]*?^}', 'm'))[0] + '\n' + name, {
-    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) }, flash() {},
+    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) }, flash: item => flashes.push(item.text),
   });
   const row = (await appData.listCalls(DATA, rec.pages)).find(r => r.id === id);
   const items = callMenuItems(row, assert.fail, run('appAction'));
-  return { labels: items.map(([label]) => label), copy: items[1][1], tray: () => run('copyCallPage')(id), copied };
+  return { labels: items.map(([label]) => label), copy: items[1][1], tray: () => run('copyCallPage')(id), copied, flashes };
 }
 
 function reopenPages(t, ctx) {
@@ -2475,6 +2475,106 @@ function reopenPages(t, ctx) {
   rec.resumeExportPolls();
   return rec;
 }
+
+for (const order of ['copy first', 'remove first', 'slow removal']) {
+  test(`Take Down invalidates a delayed tray copy without touching the clipboard (${order})`, async t => {
+    const ctx = pageCall(t);
+    const { rec, requests } = ctx;
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered();
+    await until(() => /^ready:/.test(infoOf(m.dir).page_step) && !rec.pages.hasWork(m.id));
+    const row = await pageRow(rec, m.id);
+    const file = rec.pages.file(m.id);
+    const read = store.readInfo, write = store.writeJson;
+    let busy = order === 'copy first' ? 1 : 2, once = true;
+    t.mock.method(store, 'readInfo', (dest, ...args) => {
+      if (dest === file && busy > 0) {
+        busy--;
+        return store.READ_BUSY;
+      }
+      return read(dest, ...args);
+    });
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (dest === file && info.page_removed && once) {
+        once = false;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(dest, info, ...args);
+    });
+    rec.pages.fetch = async (url, init) => {
+      requests.push({ method: init.method, url });
+      if (order === 'slow removal') await tick(35);
+      return Response.json({ id: 'restored' });
+    };
+    const remove = () => rec.unsharePage({ meeting: m.id });
+    const first = order === 'copy first';
+    const actions = first ? [row.tray(), remove()] : [remove(), row.tray()];
+    const results = await Promise.all(actions);
+    assert.equal(results[first ? 1 : 0].ok, true);
+    assert.equal(busy, 0);
+    assert.equal(once, false);
+    assert.deepEqual(row.copied, []);
+    assert.deepEqual(row.flashes, ["This call's page is taken down"]);
+    assert.deepEqual(requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+    assert.ok(infoOf(m.dir).page_removed);
+    await row.tray();
+    assert.deepEqual(requests.map(r => r.method), ['POST', 'PATCH', 'DELETE', 'POST']);
+    assert.equal(row.copied.length, 1);
+    assert.match(row.copied[0], /\/artifact\/restored$/);
+  });
+}
+
+test('an update waiting for its initial read cannot act on a freshly restored page', async t => {
+  const ctx = pageCall(t, n => Response.json({ id: n > 3 ? 'fresh' : 'one' }));
+  const { rec } = ctx;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step) && !rec.pages.hasWork(m.id));
+  const failed = failMeetingRead(t, m.dir, stack => stack.includes('PageQueue.update'), 'EBUSY');
+  const old = rec.pages.update(m.id, { immediate: true });
+  assert.equal(failed(), 1);
+  assert.ok((await rec.unsharePage({ meeting: m.id })).ok);
+  assert.ok((await rec.copyCallPage(m.id)).ok);
+  fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nLater notes.');
+  await old;
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'DELETE', 'POST']);
+  assert.equal(infoOf(m.dir).shared_page.id, 'fresh');
+  assert.equal(rec.pages.reads.size, 0);
+});
+
+test('Take Down supersedes an update still waiting for its credential, even before that credential returns', async t => {
+  const ctx = pageCall(t, n => Response.json({ id: n > 3 ? 'fresh' : 'one' }));
+  const { rec } = ctx;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step) && !rec.pages.hasWork(m.id));
+  const held = Promise.withResolvers();
+  const original = rec.d.auth.credential;
+  rec.d.auth.credential = () => held.promise;
+  const old = rec.pages.update(m.id, { immediate: true });
+  rec.d.auth.credential = original;
+  try {
+    const removal = rec.unsharePage({ meeting: m.id });
+    await until(() => infoOf(m.dir).page_removed, 500);
+    assert.ok((await removal).ok);
+    assert.ok((await rec.copyCallPage(m.id)).ok);
+    fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nLater notes.');
+  } finally {
+    held.resolve('key-123');
+    await old;
+  }
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'DELETE', 'POST']);
+  assert.equal(infoOf(m.dir).shared_page.id, 'fresh');
+});
 
 for (const during of ['state', 'update', 'copy', 'already applied', 'replacement']) {
   test(`a live take-down owns its receipt through a busy metadata write (${during})`, async t => {

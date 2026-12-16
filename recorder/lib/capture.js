@@ -814,7 +814,7 @@ class AudioCapture {
     const client = withCapturePin(new this.CaptureClient({ sessionToken, ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}), restartOnError: false, clientName: CLIENT_NAME }));
     this.client = client;
     this.programLog.attach(client); // the lister says what it says about itself in recorder.log too; the list itself is a command's answer, never logged
-    if (this.delivery) this.delivery.watch(client); // it may ask for a token for a file of an earlier call
+    if (this.delivery) this.delivery.listingIn(client);
     this.busyElsewhere = false;
     client.on('error', (e) => {
       if (saysBusy(e) && this.client === client) this.busyElsewhere = true;
@@ -983,6 +983,7 @@ class AudioCapture {
 
   /** Ends a capture process; one that does not answer is killed. */
   async quietShutdown(client) {
+    if (this.delivery) this.delivery.listingOver(client);
     if (this.delivery) this.delivery.recordingOver(client);
     try {
       // SDK 0.4.3's shutdown waits for every recording it knows of to finish processing unless told not to;

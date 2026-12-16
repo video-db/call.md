@@ -449,6 +449,7 @@ class Recorder {
     this.listing = null; // that pick, while its capture process lists the windows
     this.screenLister = null; // { capture, timer }: the process that listed, kept a while for the next click
     this.screenLists = null; // { windows, displays }: the last lists, so the chooser opens at once
+    this.listGeneration = 0;
     this.warming = null; // a fetch of the lists started by pointing at the screen button; a click waits for it, never for nothing
     this.warm = null; // the first steps of a start, begun while Record counts in (warmStart); the start takes them over
     this.warmEnds = 0; // count-ins ended: one that ends while its warm-up waits for the sign-in leaves nothing behind
@@ -1144,6 +1145,7 @@ class Recorder {
     const answer = new Promise((resolve) => {
       picker.done = (a) => {
         if (picker.answered) return;
+        if (mode === 'next') this.listGeneration++;
         picker.answered = true;
         resolve(a || { cancel: true });
       };
@@ -1580,26 +1582,28 @@ class Recorder {
     const picker = this.picker;
     const close = () => picker && !picker.answered && picker.done({ cancel: true });
     try {
-      const got = await this.ensureLister(key);
-      lister = got.capture;
-      const found = got.found;
-      this.noteWindowSupport(found);
-      if (!found.supported) {
-        close();
-        await answer;
-        this.publish();
-        return say(found.reason === 'old_binary' ? "This version of Call.md's recorder can't record a window yet." : found.reason === 'platform' ? 'Recording a window works on macOS only for now.' : "Couldn't list the windows. Try again.");
-      }
-      const windows = Picker.cleanWindows(found.windows);
-      const displays = Array.isArray(found.displays) ? found.displays : [];
-      this.screenLists = { windows, displays };
-      if (picker && !picker.answered && this.picker === picker) {
-        picker.windows = windows;
-        picker.displays = displays;
-        picker.current = currentOf(windows);
-        picker.currentDisplay = displayOf(displays);
-        picker.loading = false;
-        this.showPicker();
+      const got = await this.ensureLister(key, picker, answer);
+      if (got) {
+        lister = got.capture;
+        const found = got.found;
+        this.noteWindowSupport(found);
+        if (!found.supported) {
+          close();
+          await answer;
+          this.publish();
+          return say(found.reason === 'old_binary' ? "This version of Call.md's recorder can't record a window yet." : found.reason === 'platform' ? 'Recording a window works on macOS only for now.' : "Couldn't list the windows. Try again.");
+        }
+        const windows = Picker.cleanWindows(found.windows);
+        const displays = Array.isArray(found.displays) ? found.displays : [];
+        this.screenLists = { windows, displays };
+        if (picker && !picker.answered && this.picker === picker) {
+          picker.windows = windows;
+          picker.displays = displays;
+          picker.current = currentOf(windows);
+          picker.currentDisplay = displayOf(displays);
+          picker.loading = false;
+          this.showPicker();
+        }
       }
     } catch (error) {
       close();
@@ -1645,9 +1649,11 @@ class Recorder {
    * the last click when it still runs (no new token, process or permission question), otherwise
    * a new one. Resolves to { capture, found }.
    */
-  async ensureLister(key) {
+  async ensureLister(key, picker, answer) {
+    const current = () => picker && !picker.answered && this.picker === picker;
     // Pointing at the button started a fetch: its process is the one to use.
     if (this.warming) await this.warming.catch(() => {});
+    if (!current()) return null;
     const kept = this.screenLister;
     if (kept && kept.capture.client && !kept.capture.closed) {
       clearTimeout(kept.timer);
@@ -1659,17 +1665,27 @@ class Recorder {
         await this.dropLister();
       }
     }
-    return this.startLister(key);
+    if (this.screenLister) await this.dropLister();
+    // Keep cached choices usable. A waiting sender must be able to restart even with the picker open.
+    while (current()) {
+      const result = await this.startLister(key);
+      if (result || !current() || this.pending || this.quitting) return result;
+      await Promise.race([answer, sleep(500)]);
+    }
+    return null;
   }
 
   /** A new capture process that lists windows and displays (nothing records). Resolves to { capture, found }. */
   async startLister(key) {
+    const generation = this.listGeneration;
+    const available = () => generation === this.listGeneration && !this.quitting && !this.m && !this.pending &&
+      !this.screenLister && !this.delivery.busy() && !this.delivery.kept && !this.delivery.opening && !this.delivery.releasing;
+    if (!available()) return null;
     const token = await this.newClient(key).clientToken();
-    if (this.m || this.pending) throw Object.assign(new Error('a recording started'), { say: 'A recording is starting.' });
-    if (this.delivery.finishing()) throw Object.assign(new Error('finishing'), { say: 'The last recording is still being saved. Try again in a few seconds.' });
+    if (!available()) return null;
     await this.quietCallWatch();
-    await this.delivery.makeWay();
-    const capture = new AudioCapture({ CaptureClient: this.d.CaptureClient, apiUrl: this.apiBase(), log: this.d.log, platform: this.d.platform, commandTimeoutMs: this.t.captureCommandMs, whoHolds: this.d.whoHolds, onMeeting: (signal) => this.onMeetingSignal(null, signal) });
+    if (!available()) return null;
+    const capture = new AudioCapture({ delivery: this.delivery, CaptureClient: this.d.CaptureClient, apiUrl: this.apiBase(), log: this.d.log, platform: this.d.platform, commandTimeoutMs: this.t.captureCommandMs, whoHolds: this.d.whoHolds, onMeeting: (signal) => this.onMeetingSignal(null, signal) });
     this.screenLister = { capture, timer: null };
     const found = await capture.peek(token);
     return { capture, found };
@@ -1680,7 +1696,11 @@ class Recorder {
     const kept = this.screenLister;
     if (!kept) return;
     clearTimeout(kept.timer);
-    kept.timer = setTimeout(() => this.dropLister().catch(() => {}), this.t.listerKeepMs);
+    kept.timer = setTimeout(() => {
+      if (this.screenLister !== kept) return;
+      if (this.delivery.busy() && kept.capture.client) this.keepLister();
+      else this.dropLister().catch(() => {});
+    }, this.t.listerKeepMs);
     if (kept.timer.unref) kept.timer.unref();
   }
 
@@ -1695,6 +1715,7 @@ class Recorder {
 
   /** Pointing at the screen button: the lists are fetched ahead of the click, when nothing else runs. */
   async warmScreen() {
+    const generation = this.listGeneration;
     if (this.m || this.pending || this.listing || this.warming || this.picker || this.screenLister || !this.windowAvailable()) return;
     if (this.permissionOff() === 'screen-capture') return; // nothing to list without it, and no question to raise
     let key = null;
@@ -1703,11 +1724,13 @@ class Recorder {
     } catch {
       key = null;
     }
-    if (!key || this.delivery.finishing() || this.delivery.busy()) return;
+    if (!key || generation !== this.listGeneration || this.listing || this.warming || this.delivery.busy()) return;
     // Its own promise, not this.listing: a click meanwhile opens the chooser at once and waits for this fetch inside.
     this.warming = (async () => {
       try {
-        const { found } = await this.startLister(key);
+        const result = await this.startLister(key);
+        if (!result) return;
+        const { found } = result;
         if (found && found.supported) this.screenLists = { windows: Picker.cleanWindows(found.windows), displays: Array.isArray(found.displays) ? found.displays : [] };
         this.keepLister();
       } catch {
@@ -4517,7 +4540,7 @@ class Recorder {
    * while signed out: the delivery asks again later.
    */
   async openSender() {
-    const taken = () => this.closed || this.m || this.pending || this.startPromise || this.stopPromise || this.listing || this.picker || this.screenLister;
+    const taken = () => this.closed || this.m || this.pending || this.startPromise || this.stopPromise || this.screenLister?.capture.client;
     if (taken() || !this.d.CaptureClient) return null;
     await this.quietCallWatch();
     let token = null;

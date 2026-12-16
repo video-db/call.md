@@ -701,3 +701,88 @@ test('a lost Stop reply holds every later step, including Ready and a summary', 
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
   assert.deepEqual(ctx.opened, []);
 });
+
+test('opening and closing the picker at 80% leaves the same sender running through Ready', async (t) => {
+  const ctx = setup();
+  const { rec } = ctx;
+  t.after(() => rec.shutdown());
+  const first = await recordAndStop(ctx);
+  first.c.fileReady();
+  await until(() => relays(first.c).length);
+  first.c.delivered();
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.progress(64);
+  rec.d.windowRecording = true;
+  rec.screenLists = { windows: [], displays: [{ id: 'display:1', name: 'Main', index: 1 }] };
+  const pick = rec.pickNext();
+  await until(() => rec.picker);
+  c.progress(80);
+  assert.equal(rec.picker.displays[0].id, 'display:1');
+  rec.answerWindow({ cancel: true });
+  await pick;
+  assert.equal(rec.delivery.sender(), c);
+  assert.equal(did(c, 'shutdown'), false);
+  assert.equal(FakeCaptureClient.instances.length, 2);
+  assert.equal(relays(c).length, 1);
+  c.delivered();
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+});
+
+test('closing the picker while its token is in flight cancels the listing before it takes the slot', async (t) => {
+  const { rec } = setup();
+  t.after(() => rec.shutdown());
+  rec.d.windowRecording = true;
+  const token = Promise.withResolvers();
+  rec.newClient = () => ({ clientToken: () => token.promise });
+  const pick = rec.pickNext();
+  await until(() => rec.picker);
+  rec.answerWindow({ cancel: true });
+  token.resolve('unused');
+  await pick;
+  assert.equal(FakeCaptureClient.instances.length, 0);
+});
+
+test('a picker already running supplies only the owned token and its keep timer cannot end delivery', async (t) => {
+  const ctx = setup();
+  const { rec } = ctx;
+  t.after(() => rec.shutdown());
+  rec.d.windowRecording = true;
+  rec.t.listerKeepMs = 20;
+  const pick = rec.pickNext();
+  await until(() => rec.picker && !rec.picker.loading);
+  const c = client();
+  const file = { sessionId: 'ours', recordingId: 'known', stage: 'awaiting_token', durationSeconds: 20 };
+  FakeCaptureClient.files.push(file);
+  rec.delivery.expect(file.sessionId);
+  c.askToken(file);
+  c.askToken({ sessionId: 'foreign', recordingId: 'stranger' });
+  rec.answerWindow({ cancel: true });
+  await pick;
+  await tick(80);
+  assert.equal(rec.delivery.sender(), c);
+  assert.equal(did(c, 'shutdown'), false);
+  assert.deepEqual(relays(c).map((r) => r.recordingId), ['known']);
+  c.delivered({ sessionId: file.sessionId });
+  await until(() => did(c, 'shutdown'));
+});
+
+test('a cached picker defers refresh and never blocks a replacement sender', async (t) => {
+  const ctx = setup();
+  const { rec } = ctx;
+  t.after(() => rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  const file = c.fileReady();
+  await until(() => relays(c).length);
+  rec.d.windowRecording = true;
+  const pick = rec.pickNext();
+  await until(() => rec.picker);
+  c.crash(0);
+  await until(() => client() !== c && relays(client()).length, 1000, 'replacement sender before the picker closes');
+  assert.equal(rec.delivery.sender(), client());
+  client().delivered({ sessionId: file.sessionId });
+  await until(() => rec.picker && !rec.picker.loading && rec.picker.windows.length);
+  rec.answerWindow({ cancel: true });
+  await pick;
+});

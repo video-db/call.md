@@ -178,3 +178,18 @@ test('a logs link cannot take a fixture outside its data tree into the parent of
   fs.symlinkSync(path.dirname(os.tmpdir()), path.join(data, 'logs'), 'junction');
   assert.throws(() => P.layout(data), /os.tmpdir/);
 });
+
+test('a linked data file cannot redirect shared reads, writes or appends', (t) => {
+  const store = require('../lib/store');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'store-'));
+  const target = path.join(os.tmpdir(), 'outside.json');
+  fs.writeFileSync(target, '{"outside":true}\n');
+  t.mock.method(os, 'tmpdir', () => root);
+  const data = fs.mkdtempSync(path.join(root, 'data-'));
+  const file = path.join(data, 'settings.json');
+  fs.symlinkSync(target, file, 'file');
+  assert.equal(store.readJson(file), null);
+  assert.throws(() => store.writeJson(file, {}), /os.tmpdir/);
+  assert.throws(() => store.appendJsonLine(file, {}), /os.tmpdir/);
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"outside":true}\n');
+});

@@ -100,12 +100,12 @@ async function findOldApp({ home = P.userHome(), applications = P.isTestRun() ? 
   for (const dir of [applications, path.join(home, 'Applications')]) {
     let names = [];
     try {
-      names = fs.readdirSync(dir).filter((n) => n.endsWith('.app') && /call/i.test(n));
+      names = fs.readdirSync(P.userPath(dir)).filter((n) => n.endsWith('.app') && /call/i.test(n));
     } catch {
       continue;
     }
     for (const n of names) {
-      const id = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(dir, n, 'Contents', 'Info.plist')]);
+      const id = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', P.userPath(path.join(dir, n, 'Contents', 'Info.plist'))]);
       if (id && id.trim() === OLD_BUNDLE_ID) return true;
     }
   }

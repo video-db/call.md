@@ -53,7 +53,7 @@ function searchFolders({ platform = process.platform, env = process.env, home = 
  * started without a shell, and a multi-line prompt can't go through one, so Call.md runs that codex.exe itself: where
  * @openai/codex's launcher (bin/codex.js) finds it, in its platform package's vendor/<target>/bin. Null if it isn't there.
  */
-function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = {}) {
+function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync, env = process.env } = {}) {
   const dir = path.dirname(cmdFile);
   const [pkg, triple] = arch === 'arm64' ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc'] : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
   const codex = path.join(dir, 'node_modules', '@openai', 'codex');
@@ -62,6 +62,7 @@ function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = 
     for (const sub of ['bin', 'codex']) {
       const file = path.join(vendor, triple, sub, 'codex.exe');
       try {
+        if (exists === fs.existsSync) P.userPath(file, env);
         if (exists(file)) return file;
       } catch {
         // unreadable: the next
@@ -81,17 +82,15 @@ function findProgram(id, { platform = process.platform, env = process.env, home 
   // Development and the app checks only: CALL_MD_AGENT_PROGRAMS=codex,claude (or empty, for none) limits what is
   // looked for, so a check can stand for a computer with nothing installed.
   if (env && env.CALL_MD_DEV === '1' && typeof env.CALL_MD_AGENT_PROGRAMS === 'string' && !env.CALL_MD_AGENT_PROGRAMS.split(',').map((x) => x.trim()).includes(id)) return null;
-  if (P.isTestRun(env) && exists === fs.existsSync) {
-    for (const dir of [env?.APPDATA, env?.LOCALAPPDATA, env?.PNPM_HOME]) if (dir) P.assertTempDir(dir);
-  }
   for (const dir of searchFolders({ platform, home, env, readdir })) {
     if (/ChatGPT\.app/i.test(dir)) continue;
     for (const name of platform === 'win32' ? p.winBins : p.bins) {
       const file = path.join(dir, name);
       try {
+        if (exists === fs.existsSync) P.userPath(file, env);
         if (!exists(file)) continue;
         if (platform === 'win32' && id === 'codex' && /\.cmd$/i.test(file)) {
-          const exe = npmCodexExe(file, { arch, exists });
+          const exe = npmCodexExe(file, { arch, exists, env });
           if (exe) return exe;
           continue;
         }

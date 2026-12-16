@@ -811,7 +811,7 @@ const commands = {
   show() {
     const id = pickMeeting(meetingQuery());
     const dir = paths.meetingDir(dataDir, id);
-    const files = ['transcript.md', 'summary.md', 'metrics.md', 'coach-review.md', 'events.jsonl', 'info.json'].filter((f) => fs.existsSync(path.join(dir, f)));
+    const files = ['transcript.md', 'summary.md', 'metrics.md', 'coach-review.md', 'events.jsonl', 'info.json'].filter((f) => fs.existsSync(paths.userPath(path.join(dir, f))));
     const info = store.readJson(path.join(dir, 'info.json'), {}) || {};
     print(
       [`${q(info.title || id)} (${id})`, `Folder: ${dir}`, ...files.map((f) => `- ${path.join(dir, f)}`), info.export && info.export.player_url ? `Recording: ${info.export.player_url}` : '']
@@ -1045,7 +1045,7 @@ const commands = {
     add(true, 'Data folder', dataDir);
     add(true, 'Meetings folder', L.meetings);
     const lines = checks.map((c) => `${c.ok ? 'ok ' : 'fix'}  ${c.label}: ${c.detail}`);
-    const logs = [installLogFile(dataDir), `${installLogFile(dataDir)}.1`, path.join(L.logs, 'boot.log'), L.log].filter((f) => fs.existsSync(f));
+    const logs = [installLogFile(dataDir), `${installLogFile(dataDir)}.1`, path.join(L.logs, 'boot.log'), L.log].filter((f) => fs.existsSync(paths.userPath(f)));
     if (logs.length) lines.push(`Logs: ${logs.join(', ')}`);
     print(lines.join('\n'), { checks, logs, supported: support.ok, platform: support, node, ...extra });
   },

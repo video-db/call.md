@@ -33,6 +33,7 @@
  */
 
 const fs = require('fs');
+const { userPath, isTestRun } = require('./paths');
 const path = require('path');
 
 const RELEASE = require('./release.json');
@@ -126,9 +127,9 @@ function serverSet(value, from = 'the servers file') {
  * used, this throws and says what to set: a run that asked for the development servers never goes
  * on to the real ones by itself.
  */
-function serversFromFile(env = process.env, { teamFile = TEAM_SERVERS_FILE } = {}) {
+function serversFromFile(env = process.env, { teamFile = isTestRun(env) ? null : TEAM_SERVERS_FILE } = {}) {
   const named = typeof env[SERVERS_FILE_ENV] === 'string' && env[SERVERS_FILE_ENV].trim() ? path.resolve(env[SERVERS_FILE_ENV].trim()) : null;
-  const file = named || (teamFile && fs.existsSync(teamFile) ? teamFile : null);
+  const file = named || (teamFile && fs.existsSync(userPath(teamFile, env)) ? teamFile : null);
   if (!file) {
     throw serversError(
       `the development servers were asked for, and their addresses are not part of this copy of Call.md. Set ${SERVERS_FILE_ENV} to a servers file (JSON with name, api, connector and player), or leave CALL_MD_SERVERS unset to use the production servers.`
@@ -137,7 +138,7 @@ function serversFromFile(env = process.env, { teamFile = TEAM_SERVERS_FILE } = {
   const from = named ? `${SERVERS_FILE_ENV} (${file})` : file;
   let value;
   try {
-    value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    value = JSON.parse(fs.readFileSync(userPath(file, env), 'utf8'));
   } catch (e) {
     throw serversError(`${from} could not be read as JSON: ${e.code === 'ENOENT' ? 'there is no such file' : e.message}`);
   }

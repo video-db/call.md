@@ -348,7 +348,7 @@ function handle(e) {
 function readNew() {
   let size;
   try {
-    size = fs.statSync(tail.file).size;
+    size = fs.statSync(paths.userPath(tail.file)).size;
   } catch {
     return;
   }
@@ -357,7 +357,7 @@ function readNew() {
     tail.rest = Buffer.alloc(0);
   }
   if (size <= tail.offset) return;
-  const fd = fs.openSync(tail.file, 'r');
+  const fd = fs.openSync(paths.userPath(tail.file), 'r');
   let data;
   try {
     const buf = Buffer.alloc(size - tail.offset);
@@ -395,7 +395,7 @@ function begin(current, how) {
   let lines = 0;
   if (!fromStart) {
     try {
-      const buf = fs.readFileSync(file);
+      const buf = fs.readFileSync(paths.userPath(file));
       offset = buf.lastIndexOf(0x0a) + 1;
       lines = buf
         .subarray(0, offset)

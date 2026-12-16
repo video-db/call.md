@@ -181,7 +181,7 @@ if (refused) {
  */
 const KEYCHAIN_NAME = 'call-md';
 app.setName(KEYCHAIN_NAME);
-app.setPath('userData', path.join(DATA, 'electron'));
+app.setPath('userData', P.userPath(path.join(DATA, 'electron')));
 
 /** The system's certificates join Node's, for company networks that inspect TLS (see lib/startup.js). */
 function trustSystemCertificates() {
@@ -2850,7 +2850,7 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
  */
 async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   const downloads = P.isTestRun() ? path.join(P.userHome(), 'Downloads') : app.getPath('downloads');
-  const named = (id) => path.join(downloads, `Call.md Diagnostics ${id}.zip`);
+  const named = (id) => P.userPath(path.join(downloads, `Call.md Diagnostics ${id}.zip`));
   let reportId = Diagnostics.newReportId();
   let filePath = null;
   if (parent) {
@@ -2865,11 +2865,11 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   try {
     const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
     const data = Diagnostics.zip(files);
-    if (filePath) fs.writeFileSync(filePath, data, { mode: 0o600 });
+    if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {
       filePath = named(reportId);
       fs.mkdirSync(downloads, { recursive: true });
-      fs.writeFileSync(filePath, data, { mode: 0o600, flag: 'wx' }); // never over another file
+      fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600, flag: 'wx' }); // never over another file
     }
     log('info', 'diagnostics saved', { reportId, bytes: data.length });
     track('callmd_diagnostics_exported', { from });
@@ -4965,7 +4965,7 @@ function takeMeetingsInbox() {
   const taking = `${inbox}.taking`;
   let text;
   try {
-    const st = fs.lstatSync(inbox);
+    const st = fs.lstatSync(P.userPath(inbox));
     if (!st.isFile()) return void fs.rmSync(inbox, { force: true, recursive: true });
     const age = Date.now() - st.mtimeMs;
     if (age < INBOX_STILL_MS) {
@@ -4974,7 +4974,7 @@ function takeMeetingsInbox() {
       return;
     }
     fs.renameSync(inbox, taking);
-    text = fs.readFileSync(taking, 'utf8');
+    text = fs.readFileSync(P.userPath(taking), 'utf8');
   } catch {
     return; // nothing there, or held: the next look takes it
   } finally {
@@ -5277,7 +5277,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       if (!file) return failed('not found');
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
-      fs.writeFileSync(schemaFile, JSON.stringify(meetingsJob.ANSWER_SCHEMA));
+      fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
       const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
       let ended = false;
       let limit;
@@ -5291,7 +5291,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
         }
         let answer = '';
         try {
-          answer = fs.readFileSync(outFile, 'utf8');
+          answer = fs.readFileSync(P.userPath(outFile), 'utf8');
         } catch {
           answer = '';
         }
@@ -5561,9 +5561,9 @@ function windowsIdentity() {
   // The installed app: its installer made the Start Menu shortcut, with this ID, and removes it on uninstall.
   if (standaloneAppPath()) return;
   try {
-    const icon = path.join(DATA, 'electron', 'call-md.ico');
+    const icon = P.userPath(path.join(DATA, 'electron', 'call-md.ico'));
     if (!fs.existsSync(icon)) store.writeFileAtomic(icon, appIco());
-    const link = path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
+    const link = P.userPath(path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk'));
     const args = process.argv
       .slice(1)
       .filter((a) => !/^--(remote-debugging|inspect)/.test(a))

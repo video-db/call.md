@@ -4,12 +4,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const { userPath } = require('./paths');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
 function ensureDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  fs.mkdirSync(userPath(dir), { recursive: true, mode: DIR_MODE });
 }
 
 // Windows: a file another process has open (an antivirus scan, the indexer, a reader) refuses a rename for a moment.
@@ -35,8 +36,9 @@ function renameRetrying(from, to, { tries = 5, rename = (a, b) => fs.renameSync(
 
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE) {
+  userPath(file);
   ensureDir(path.dirname(file));
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = userPath(`${file}.${process.pid}.${Date.now()}.tmp`);
   try {
     fs.writeFileSync(tmp, data, { mode });
     renameRetrying(tmp, file);
@@ -49,7 +51,7 @@ function writeFileAtomic(file, data, mode = FILE_MODE) {
     throw error;
   }
   try {
-    fs.chmodSync(file, mode);
+    fs.chmodSync(userPath(file), mode);
   } catch {
     // Windows ACLs do not map onto POSIX modes
   }
@@ -65,7 +67,7 @@ const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 
 
 function readJson(file, fallback = null, busy = fallback) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
   } catch (error) {
     return TRANSIENT_IO.has(error?.code) ? busy : fallback;
   }
@@ -98,7 +100,7 @@ function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo
 
 function readText(file, fallback = '') {
   try {
-    return fs.readFileSync(file, 'utf8');
+    return fs.readFileSync(userPath(file), 'utf8');
   } catch {
     return fallback;
   }
@@ -106,6 +108,7 @@ function readText(file, fallback = '') {
 
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
 function appendJsonLine(file, value) {
+  userPath(file);
   ensureDir(path.dirname(file));
   fs.appendFileSync(file, `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }
@@ -114,7 +117,7 @@ function appendJsonLine(file, value) {
 function readJsonLines(file, { strict = false } = {}) {
   let text;
   try {
-    text = fs.readFileSync(file, 'utf8');
+    text = fs.readFileSync(userPath(file), 'utf8');
   } catch (error) {
     if (strict && error.code !== 'ENOENT') throw error;
     return [];

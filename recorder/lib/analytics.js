@@ -224,7 +224,7 @@ function settingChanges(before = {}, after = {}) {
 // file means first launch here. Unknown consent must neither enable sending nor erase data.
 function launchSettings(file) {
   try {
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(P.userPath(file), 'utf8'));
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null;
     if (Object.hasOwn(saved, 'share_usage') && typeof saved.share_usage !== 'boolean') return null;
     return saved;
@@ -398,14 +398,15 @@ function amplitudeAccepted(text, count) {
 
 /** JSON written beside the file, then renamed over it, owner-only, off the main path (fs.promises). */
 async function writeJsonAsync(file, value) {
+  P.userPath(file);
   await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
-    await fs.promises.writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+    await fs.promises.writeFile(P.userPath(tmp), JSON.stringify(value), { mode: 0o600 });
     // Windows refuses a rename for a moment while another process has the file open: tried again before giving up.
     for (let attempt = 1; ; attempt++) {
       try {
-        await fs.promises.rename(tmp, file);
+        await fs.promises.rename(tmp, P.userPath(file));
         break;
       } catch (error) {
         if (attempt >= 5 || !store.TRANSIENT.has(error && error.code)) throw error;

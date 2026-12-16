@@ -20,6 +20,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+// The plugin starter ships with a copy of the shared path guard beside it.
+const { userPath } = require(path.basename(__dirname) === 'app' ? './paths.js' : '../lib/paths.js');
 
 const CONFIG = 'callmd.json';
 const REMOVED_MESSAGE = 'Call.md was removed from Claude Code. Reinstall the plugin to use it.';
@@ -29,10 +31,10 @@ const RECORDER_MAIN = /[\\/]recorder[\\/]main\.js$/;
 /** <cache>/<marketplace>/<plugin>: the most recently installed version's recorder/main.js. */
 function newestMain(pluginCacheDir) {
   let best = null;
-  for (const name of fs.readdirSync(pluginCacheDir)) {
+  for (const name of fs.readdirSync(userPath(pluginCacheDir))) {
     const candidate = path.join(pluginCacheDir, name, 'recorder', 'main.js');
     try {
-      const mtime = fs.statSync(candidate).mtimeMs;
+      const mtime = fs.statSync(userPath(candidate)).mtimeMs;
       if (!best || mtime > best.mtime) best = { file: candidate, mtime };
     } catch {
       // not a plugin version folder
@@ -54,7 +56,7 @@ function inside(file, dir) {
 /** The starter's settings, written into the app before it was signed: { dataDir }, or null. */
 function readConfig(here, readFile = fs.readFileSync) {
   try {
-    const c = JSON.parse(readFile(path.join(here, CONFIG), 'utf8'));
+    const c = JSON.parse(readFile(userPath(path.join(here, CONFIG)), 'utf8'));
     return c && typeof c.data_dir === 'string' && path.isAbsolute(c.data_dir) ? { dataDir: path.resolve(c.data_dir) } : null;
   } catch {
     return null;
@@ -64,7 +66,7 @@ function readConfig(here, readFile = fs.readFileSync) {
 /**
  * What a capture program pinned by this recorder (lib/release.json beside main.js) adds to its
  * runtime's identity, or ''. The same text as captureIdentity in lib/release.js, built here
- * because this file is copied into the app on its own: a pin with a version, and a sha256
+ * because the starter ships without lib/release.js: a pin with a version, and a sha256
  * checksum for this computer.
  */
 function pinnedCapture(recorderDir, readFile = fs.readFileSync) {
@@ -97,7 +99,7 @@ function runtimeFor(dataDir, main, named, deps = {}) {
   const runtimes = path.join(dataDir, 'runtimes');
   const marker = (dir) => {
     try {
-      return JSON.parse(readFile(path.join(dir, '.installed.json'), 'utf8'));
+      return JSON.parse(readFile(userPath(path.join(dir, '.installed.json')), 'utf8'));
     } catch {
       return null;
     }
@@ -127,7 +129,7 @@ function runtimeFor(dataDir, main, named, deps = {}) {
   let best = null;
   let names = [];
   try {
-    names = readdir(runtimes);
+    names = readdir(userPath(runtimes));
   } catch {
     names = [];
   }
@@ -157,7 +159,7 @@ function planStart(argv, here, deps = {}) {
   const extra = rest.filter((a) => !named.includes(a) && !/^--(data-dir|runtime)=/.test(a) && !/^-psn_/.test(a));
   if (extra.length || named.length > 1) return { main: null, refused: true, removed: false, reason: `unexpected arguments: ${[...extra, ...named.slice(1)].join(' ')}`, dataDir };
   if (!dataDir) return { main: null, refused: false, removed: true, reason: `${CONFIG} is missing from the app`, dataDir: null };
-  if (!exists(dataDir)) return { main: null, refused: false, removed: true, reason: `the data folder ${dataDir} is gone`, dataDir: null };
+  if (!exists(userPath(dataDir))) return { main: null, refused: false, removed: true, reason: `the data folder ${dataDir} is gone`, dataDir: null };
   const real = (p) => {
     try {
       return realpath(p);
@@ -167,7 +169,7 @@ function planStart(argv, here, deps = {}) {
   };
   let pointer = null;
   try {
-    pointer = JSON.parse(readFile(path.join(dataDir, 'launch.json'), 'utf8')) || null;
+    pointer = JSON.parse(readFile(userPath(path.join(dataDir, 'launch.json')), 'utf8')) || null;
   } catch {
     pointer = null;
   }
@@ -216,8 +218,9 @@ function planStart(argv, here, deps = {}) {
 
 function note(dataDir, line) {
   try {
-    fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(dataDir, 'logs', 'boot.log'), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    const file = userPath(path.join(dataDir, 'logs', 'boot.log'));
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
   } catch {
     // nowhere to write
   }

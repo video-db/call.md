@@ -110,3 +110,19 @@ test('redaction catches every form a stored key or token takes in a log line, wh
   // Names that only contain a secret word are left alone.
   assert.equal(D.redact('{"token_count":3,"tokens":"few"}', '/Users/alex'), '{"token_count":3,"tokens":"few"}');
 });
+
+test('logging and diagnostics recheck a linked log leaf even after setup', (t) => {
+  const root = tmp();
+  const file = path.join(root, 'recorder.log');
+  const target = path.join(tmp(), 'outside.log');
+  fs.writeFileSync(target, 'unchanged');
+  t.mock.method(os, 'tmpdir', () => root);
+  const log = LF.createLogger(file);
+  fs.symlinkSync(target, file, 'file');
+  fs.symlinkSync(target, path.join(root, 'boot.log'), 'file');
+  log('info', 'fixture');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'unchanged');
+  assert.deepEqual(LF.listLogFiles(root), []);
+  const files = D.collectReport('test', { logDir: root, extraLogs: [path.join(root, 'boot.log')] });
+  assert.equal(Object.keys(files).some((name) => name.startsWith('logs/')), false);
+});

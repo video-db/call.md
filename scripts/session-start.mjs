@@ -84,7 +84,7 @@ async function main() {
   // The calendar check: new sessions only, only while meeting reminders are on and the recorder
   // was not quit, and only through a calendar connector that is already connected.
   const reminders = (store.readJson(L.settings, {}) || {}).reminders || {};
-  const quit = fs.existsSync(path.join(dataDir, 'quit.json'));
+  const quit = fs.existsSync(paths.userPath(path.join(dataDir, 'quit.json')));
   if (recorder !== 'unsupported' && !quit && reminders.enabled !== false && (input.source === undefined || input.source === 'startup')) {
     const upcoming = store.readJson(L.upcoming, null);
     const age = upcoming && upcoming.generated_at ? Date.now() - Date.parse(upcoming.generated_at) : Infinity;

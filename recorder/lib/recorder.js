@@ -3092,7 +3092,7 @@ class Recorder {
     const meta = { title: m.title, startedAt: m.startedAt, durationSec, attendees: m.attendees, recordingPending: true };
     store.writeFileAtomic(path.join(m.dir, 'metrics.md'), md.renderMetricsMarkdown(meta, metrics));
     const summaryFile = path.join(m.dir, 'summary.md');
-    if (!fs.existsSync(summaryFile)) store.writeFileAtomic(summaryFile, md.renderSummaryMarkdown(meta));
+    if (!fs.existsSync(P.userPath(summaryFile))) store.writeFileAtomic(summaryFile, md.renderSummaryMarkdown(meta));
     // index.md only lists the meetings: a broken one never keeps a meeting from being saved.
     try {
       const index = md.updateIndex(store.readText(this.paths.index), {
@@ -5166,7 +5166,7 @@ class Recorder {
   rerenderReview(id) {
     const dir = P.meetingDir(this.d.dataDir, id);
     return store.withInfo(path.join(dir, 'info.json'), info => {
-      if (info?.export?.status === 'ready' || info?.shared_page || info?.page_pending || fs.existsSync(path.join(dir, R.COACH_MD))) return this.renderReview(id, true, info);
+      if (info?.export?.status === 'ready' || info?.shared_page || info?.page_pending || fs.existsSync(P.userPath(path.join(dir, R.COACH_MD)))) return this.renderReview(id, true, info);
       return null;
     }, { cancelled: () => this.closed });
   }
@@ -5805,7 +5805,7 @@ class Recorder {
     }
     if (result.ok && !result.updated) {
       const notice = path.join(this.d.dataDir, 'private-page-notice.json');
-      if (!fs.existsSync(notice)) {
+      if (!fs.existsSync(P.userPath(notice))) {
         this.d.ui.flash({ kind: 'notice', text: "Your call page is private. Open Share in VideoDB to give others access.", ms: 10000 });
         store.writeJson(notice, { shown: true });
       }
@@ -6191,7 +6191,7 @@ class Recorder {
     const id = meeting ? this.resolveMeetingId(meeting) : this.latestFinishedMeetingId();
     if (!id) return { ok: false, message: meeting ? this.notFound(meeting) : 'No recorded meetings yet.' };
     const dir = P.meetingDir(this.d.dataDir, id);
-    if (!fs.existsSync(path.join(dir, 'info.json'))) return { ok: false, message: `No meeting ${id}.` };
+    if (!fs.existsSync(P.userPath(path.join(dir, 'info.json')))) return { ok: false, message: `No meeting ${id}.` };
     if (refreshOnly) {
       const info = store.readJson(path.join(dir, 'info.json'));
       if (!info?.shared_page && !info?.page_pending) return { ok: true, meeting_id: id, skipped: true, message: 'This meeting has no review page.' };

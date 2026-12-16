@@ -146,7 +146,9 @@ test('notarising: the app goes up as a zip, Accepted is stapled and checked, any
 });
 
 test('the app carries the packages the recorder reaches, never Electron\'s download chain', () => {
-  const { packages, known } = runtimePackages(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'recorder'));
+  const recorder = fs.mkdtempSync(path.join(os.tmpdir(), 'recorder-'));
+  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(new URL('../recorder/' + file, import.meta.url), path.join(recorder, file));
+  const { packages, known } = runtimePackages(recorder);
   assert.ok(packages.has('node_modules/videodb'));
   assert.ok(packages.has('node_modules/ws'), 'the SDK\'s own dependencies');
   for (const left of ['node_modules/electron', 'node_modules/@electron/get', 'node_modules/@electron-internal/extract-zip', 'node_modules/sumchecker']) {

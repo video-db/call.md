@@ -192,21 +192,22 @@ function findInstalledDataDir(env = process.env) {
 function layout(dataDir) {
   userPath(dataDir);
   const meetings = meetingsRoot();
+  const dataPath = (...parts) => userPath(path.join(dataDir, ...parts));
   return {
     root: dataDir,
-    recorderJson: path.join(dataDir, 'recorder.json'),
-    state: path.join(dataDir, 'state.json'),
-    current: path.join(dataDir, 'current.json'),
-    upcoming: path.join(dataDir, 'upcoming.json'),
-    settings: path.join(dataDir, 'settings.json'),
-    auth: path.join(dataDir, 'auth.enc'),
-    calendar: path.join(dataDir, 'calendar.enc'),
-    credentialsKey: path.join(dataDir, 'credentials.key'),
-    runtime: path.join(dataDir, 'runtime'),
-    logs: userPath(path.join(dataDir, 'logs')),
-    log: userPath(path.join(dataDir, 'logs', 'recorder.log')),
+    recorderJson: dataPath('recorder.json'),
+    state: dataPath('state.json'),
+    current: dataPath('current.json'),
+    upcoming: dataPath('upcoming.json'),
+    settings: dataPath('settings.json'),
+    auth: dataPath('auth.enc'),
+    calendar: dataPath('calendar.enc'),
+    credentialsKey: dataPath('credentials.key'),
+    runtime: dataPath('runtime'),
+    logs: dataPath('logs'),
+    log: dataPath('logs', 'recorder.log'),
     meetings,
-    index: path.join(meetings, 'index.md'),
+    index: userPath(path.join(meetings, 'index.md')),
   };
 }
 
@@ -266,9 +267,7 @@ function isMeetingId(id) {
  */
 function meetingDir(dataDir, meetingId) {
   if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
-  const dir = path.join(meetingsRoot(), meetingId);
-  if (isTestRun()) assertTempDir(dir);
-  return dir;
+  return userPath(path.join(meetingsRoot(), meetingId));
 }
 
 /** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */
@@ -280,7 +279,7 @@ function meetingRelPath(meetingId) {
 /** A meeting's info.json, or null. */
 function readInfo(dataDir, meetingId) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(meetingDir(dataDir, meetingId), 'info.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(userPath(path.join(meetingDir(dataDir, meetingId), 'info.json')), 'utf8'));
   } catch {
     return null;
   }

@@ -51,7 +51,7 @@ function downloadPage(id, platform = process.platform) {
 function installedAssistants({ platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, protocolApp = null, packages = null } = {}) {
   const there = (file) => {
     try {
-      if (exists === fs.existsSync && platform === 'darwin') P.userPath(file, env);
+      if (exists === fs.existsSync) P.userPath(file, env);
       return Boolean(exists(file));
     } catch {
       return false;
@@ -70,7 +70,6 @@ function installedAssistants({ platform = process.platform, env = process.env, h
     if (platform === 'darwin') return byLink(a) || a.macApps.some((app) => ['/Applications', path.join(home, 'Applications')].some((folder) => there(path.join(folder, app))));
     if (platform === 'win32') {
       const local = env && env.LOCALAPPDATA;
-      if (local && exists === fs.existsSync) P.userPath(local, env);
       return byLink(a) || (Array.isArray(packages) && a.packages.some((p) => packages.includes(p))) || Boolean(local && a.localFolders.some((f) => there(path.join(local, f))));
     }
     const dirs = [...String((env && env.PATH) || '').split(path.delimiter), '/usr/bin', '/usr/local/bin', path.join(home, '.local', 'bin')].filter(Boolean);
@@ -235,7 +234,7 @@ function appPath({ id, platform = process.platform, env = process.env, home = P.
   if (!a) return null;
   const there = (file) => {
     try {
-      if (exists === fs.existsSync && platform === 'darwin') P.userPath(file, env);
+      if (exists === fs.existsSync) P.userPath(file, env);
       return Boolean(exists(file));
     } catch {
       return false;

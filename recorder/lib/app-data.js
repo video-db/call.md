@@ -32,14 +32,14 @@ function callInfo(dataDir, id) {
  */
 const rowCache = new Map(); // dir -> { key, row, pending }
 const stampOf = async (file) => {
-  try { const s = await fs.promises.stat(file); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
+  try { const s = await fs.promises.stat(P.userPath(file)); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
 };
 async function readJsonAsync(file) {
-  try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch { return null; }
+  try { return JSON.parse(await fs.promises.readFile(P.userPath(file), 'utf8')); } catch { return null; }
 }
 async function readLinesAsync(file) {
   let text = '';
-  try { text = await fs.promises.readFile(file, 'utf8'); } catch { return []; }
+  try { text = await fs.promises.readFile(P.userPath(file), 'utf8'); } catch { return []; }
   const out = [];
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* a half-written last line */ } }
   return out;
@@ -116,7 +116,7 @@ function callDetail(dataDir, id, options = {}) {
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
   const now = options.now || Date.now();
   const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', 'coach.json', ACTIONS_JSON].map(name => {
-    try { const s = fs.statSync(path.join(found.dir, name)); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
+    try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
   const cached = detailCache.get(found.dir);
   if (cached && cached.stamp === stamp && now < cached.until) return cached.model;

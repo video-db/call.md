@@ -175,7 +175,7 @@ class MediaJob {
     let answer = this.rec.mediaAnswers.get(this.expected);
     if (!answer) {
       try {
-        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(this.receipt, { throwIfNoEntry: false })) return;
+        if (!Object.hasOwn(this.info, 'media_pending') && !fs.statSync(P.userPath(this.receipt), { throwIfNoEntry: false })) return;
       } catch {
         throw new MediaPaused();
       }

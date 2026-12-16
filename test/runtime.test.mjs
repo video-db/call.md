@@ -11,7 +11,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import * as C from '../scripts/lib/common.mjs';
-import { downloadFile, explainFailure, npmCommand } from '../scripts/install-runtime.mjs';
+import { downloadFile, explainFailure, npmCommand, openInstallLog } from '../scripts/install-runtime.mjs';
 import { COMMON, ROOT, tmpDir, simEnv, plainEnv, inSim, removeAll } from './sim/helpers.mjs';
 
 after(removeAll);
@@ -428,10 +428,37 @@ test('the capture download goes through HTTPS_PROXY, except for NO_PROXY hosts (
   }
 });
 
+test('the installer rejects linked log files before opening them', (t) => {
+  const root = tmpDir();
+  const data = path.join(root, 'data');
+  const logs = path.join(data, 'logs');
+  const target = path.join(tmpDir(), 'outside.log');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(target, 'unchanged');
+  const log = path.join(logs, 'install.log');
+  fs.symlinkSync(target, log, 'file');
+  t.mock.method(os, 'tmpdir', () => root);
+  assert.throws(() => C.installLogFile(data), /os.tmpdir/);
+  assert.throws(() => openInstallLog(data), /os.tmpdir/);
+  fs.renameSync(log, log + '.1');
+  assert.throws(() => openInstallLog(data), /os.tmpdir/);
+  fs.unlinkSync(log + '.1');
+  const append = openInstallLog(data);
+  append('safe');
+  assert.match(fs.readFileSync(log, 'utf8'), /safe/);
+  fs.unlinkSync(log);
+  fs.symlinkSync(target, log, 'file');
+  assert.throws(() => append('unsafe'), /os.tmpdir/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'unchanged');
+});
+
 test('the data folder check explains a folder it cannot write (INST-14)', () => {
-  const r = C.checkDataDir('/etc/passwd/call-md');
+  const file = path.join(tmpDir(), 'file');
+  fs.writeFileSync(file, '');
+  const dir = path.join(file, 'call-md');
+  const r = C.checkDataDir(dir);
   assert.equal(r.ok, false);
-  assert.match(r.message, /Call\.md cannot save files in \/etc\/passwd\/call-md/);
+  assert.ok(r.message.startsWith('Call.md cannot save files in ' + dir));
   assert.match(r.message, /ownership of that folder/);
   assert.equal(C.checkDataDir(tmpDir()).ok, true);
 });

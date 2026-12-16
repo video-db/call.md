@@ -68,7 +68,7 @@ const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex');
 /** Whether Call.md's plugin is in Claude Code: its installed_plugins.json names call-md or call-md@…. */
 function pluginInstalled(claudeDir) {
   try {
-    const list = JSON.parse(fs.readFileSync(path.join(claudeDir, 'plugins', 'installed_plugins.json'), 'utf8'));
+    const list = JSON.parse(fs.readFileSync(P.userPath(path.join(claudeDir, 'plugins', 'installed_plugins.json')), 'utf8'));
     const plugins = list && typeof list === 'object' ? list.plugins || list : {};
     return Object.keys(plugins).some((k) => k === 'call-md' || k.startsWith('call-md@'));
   } catch {
@@ -127,20 +127,20 @@ function skillText({ meetingsDir, inboxFile = null, appPath = null }) {
 function lookAt(root) {
   let folder;
   try {
-    folder = fs.lstatSync(skillDir(root));
+    folder = fs.lstatSync(P.userPath(skillDir(root)));
   } catch {
     return { kind: 'none' };
   }
   if (!folder.isDirectory() || folder.isSymbolicLink()) return { kind: 'other' };
   let file;
   try {
-    file = fs.lstatSync(skillFile(root));
+    file = fs.lstatSync(P.userPath(skillFile(root)));
   } catch {
     return { kind: 'none' };
   }
   if (!file.isFile() || file.isSymbolicLink()) return { kind: 'other' };
   try {
-    const text = fs.readFileSync(skillFile(root), 'utf8');
+    const text = fs.readFileSync(P.userPath(skillFile(root)), 'utf8');
     return text.includes(MARK) ? { kind: 'ours', hash: hashOf(text) } : { kind: 'other' };
   } catch {
     return { kind: 'other' };
@@ -148,7 +148,7 @@ function lookAt(root) {
 }
 function folderThere(dir) {
   try {
-    return fs.statSync(dir).isDirectory();
+    return fs.statSync(P.userPath(dir)).isDirectory();
   } catch {
     return false;
   }
@@ -166,12 +166,12 @@ function status({ env = process.env } = {}) {
 
 /** Writes the skill as a temporary file in its folder, then renames it into place. Returns its hash. */
 function writeSkill(root, text) {
-  fs.mkdirSync(skillDir(root), { recursive: true });
+  fs.mkdirSync(P.userPath(skillDir(root)), { recursive: true });
   const tmp = path.join(skillDir(root), `.SKILL.md.${process.pid}.${Date.now()}.tmp`);
   try {
-    fs.writeFileSync(tmp, text, { mode: 0o644, flag: 'wx' });
-    fs.chmodSync(tmp, 0o644);
-    fs.renameSync(tmp, skillFile(root));
+    fs.writeFileSync(P.userPath(tmp), text, { mode: 0o644, flag: 'wx' });
+    fs.chmodSync(P.userPath(tmp), 0o644);
+    fs.renameSync(tmp, P.userPath(skillFile(root)));
   } catch (error) {
     try {
       fs.rmSync(tmp, { force: true });

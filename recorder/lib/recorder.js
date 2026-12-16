@@ -33,7 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError, playerUrlFor } = require('./videodb');
+const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError, playerUrlFor, usableLink } = require('./videodb');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
 const { Delivery } = require('./delivery');
 const { createCaptureLog } = require('./capture-log');
@@ -423,15 +423,6 @@ function unreachable(error) {
   const message = String(error.message || error);
   const cause = String((error.cause && (error.cause.message || error.cause)) || '');
   return error.code === 'timeout' || /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|socket hang up|fetch failed|network|Request failed/i.test(`${message} ${cause}`);
-}
-
-function usableLink(value) {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
-  try {
-    return Boolean(new URL(value).hostname);
-  } catch {
-    return false;
-  }
 }
 
 function playable(record) {
@@ -3984,9 +3975,9 @@ class Recorder {
     }
   }
 
-  pollExport(meetingId, { giveUpMs = this.t.exportGiveUpMs } = {}) {
+  pollExport(meetingId, { giveUpMs = this.t.exportGiveUpMs, mix = true } = {}) {
     if (this.closed || this.exportPolls.has(meetingId)) return;
-    const poll = { began: Date.now(), timer: null, checking: false, asked: false };
+    const poll = { began: Date.now(), timer: null, checking: false, mix };
     this.exportPolls.set(meetingId, poll);
     const schedule = (delay) => {
       if (this.closed) return this.exportPolls.delete(meetingId);
@@ -3996,23 +3987,25 @@ class Recorder {
     };
     const run = async () => {
       poll.checking = true;
-      const result = await this.checkExport(meetingId).catch((e) => {
+      const result = await this.checkExport(meetingId, { mix }).catch((e) => {
         this.log('warn', 'export check failed', { meetingId, error: String(e) });
         return null;
       });
       poll.checking = false;
-      if (result && result.status) poll.asked = true;
       if (result && (result.status === 'ready' || result.status === 'failed')) return this.exportPolls.delete(meetingId);
-      if (this.processingAuth.has(meetingId)) return schedule(this.t.exportSlowMs);
+      // Unavailable credentials or an unsuccessful read tell us nothing about the recording.
+      // Keep the same poll (including the no-mix rule for old calls) until the server answers.
+      if (!result || this.processingAuth.has(meetingId)) return schedule(this.t.exportSlowMs);
       if (Date.now() - poll.began > giveUpMs) {
+        // A video already exists. A late player link cannot turn it into a failed export.
+        if (result.video_id) return schedule(this.t.exportSlowMs);
         // The mixed recording is rendering: that can take longer, and the job is waited for up to two hours.
         // A recording file on its way from this computer is waited for as long as the capture program keeps trying.
         if (this.mixRendering(meetingId) || this.delivering(meetingId)) return schedule(this.t.exportSlowMs);
         this.exportPolls.delete(meetingId);
         this.log('warn', 'export still pending, giving up polling', { meetingId });
         // VideoDB answered "not yet" all along: say so on the page instead of "preparing" for ever.
-        if (poll.asked) this.exportFailed(meetingId, 'timeout');
-        else this.rerenderReview(meetingId);
+        this.exportFailed(meetingId, 'timeout');
         return null;
       }
       return schedule(Date.now() - poll.began < 2 * 60 * 1000 ? this.t.exportFastMs : this.t.exportSlowMs);
@@ -4050,7 +4043,7 @@ class Recorder {
    * never does, so once the meeting has ended Call.md makes the recording
    * itself (mixStep).
    */
-  async runCheckExport(meetingId, { mix = true } = {}) {
+  async runCheckExport(meetingId, { mix = this.exportPolls.get(meetingId)?.mix ?? true } = {}) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const info = store.readJson(path.join(dir, 'info.json'));
     if (!info || (!info.capture_session_id && !info.export?.video_id)) return null;
@@ -4061,7 +4054,7 @@ class Recorder {
     if (info.export?.video_id) {
       const { stage, ...record } = info.export;
       const links = await this.processingRequest(meetingId, vdb, (client) => client.videoLinks(info.collection_id, record.video_id), { read: true });
-      if (!links) return { status: 'pending' };
+      if (!links) return { status: 'pending', video_id: record.video_id };
       return this.recordingReady(meetingId, { ...record, status: 'ready', stream_url: links.streamUrl, player_url: links.playerUrl, length_sec: links.lengthSec || record.length_sec });
     }
     let rec;
@@ -4084,7 +4077,8 @@ class Recorder {
     const live = info.status === 'recording' || Boolean(this.m && this.m.id === meetingId);
     // The recording is a file the capture program sends: there is nothing to mix, VideoDB kept no audio of the call.
     if (info.capture_local) return live || !exp || exp.status !== 'pending' ? { status: 'pending' } : this.deliveryStep(meetingId, info);
-    if (!mix) return rec.status === 'failed' ? this.exportFailed(meetingId, 'failed') : { status: 'pending' };
+    // For an old server export only a successful lookup can establish that there is no result.
+    if (!mix) return this.exportFailed(meetingId, rec.status === 'failed' ? 'failed' : 'timeout');
     if (live || !exp || exp.status !== 'pending') return { status: 'pending' };
     return this.mixStep(meetingId, vdb, info, rec.streams || []);
   }
@@ -4428,7 +4422,7 @@ class Recorder {
     const exp = info && info.export;
     if (!exp || exp.status !== 'pending' || exp.stage !== 'delivering') return false;
     const since = Number(exp.since) || Date.parse(info.ended_at) || 0;
-    return Date.now() - since < DELIVERY_WAIT_MS;
+    return Boolean(this.delivery.job(info.capture_session_id)) || Date.now() - since < DELIVERY_WAIT_MS;
   }
 
   /**
@@ -4757,15 +4751,12 @@ class Recorder {
       const ended = Date.parse(info.ended_at || info.started_at);
       const age = Date.now() - ended;
       const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
-      // A recording file that was not delivered before Call.md closed: the capture program still has it. It is
-      // expected from here, whatever VideoDB answers about the meeting, so a capture process is started to send it.
-      if (info.capture_local && info.capture_session_id && info.export && info.export.status === 'pending' && this.delivering(id)) {
-        this.sessions.set(info.capture_session_id, id);
-        this.delivery.expect(info.capture_session_id);
-      }
-      if (info.export && info.export.status === 'pending') {
-        if (info.export.video_id || age < EXPORT_STALE_MS || recent) this.pollExport(id);
-        else this.checkStaleExport(id);
+      if (info.export?.status === 'pending') {
+        // Only the capture journal can tell us if an old local file still exists.
+        const local = info.capture_local && info.capture_session_id && !info.export.video_id;
+        if (local) this.deliveryStep(id, info);
+        const stale = !local && !info.export.video_id && !(age < EXPORT_STALE_MS || recent);
+        this.pollExport(id, { mix: !stale });
       } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
         // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
         info.export = { status: 'pending', since: Date.now() };
@@ -4791,15 +4782,6 @@ class Recorder {
     const info = store.readJson(path.join(dir, 'info.json'));
     if (info?.export?.status === 'ready' || info?.shared_page || info?.page_pending || fs.existsSync(path.join(dir, R.COACH_MD))) return this.renderReview(id);
     return null;
-  }
-
-  /** A recording still "pending" long after its meeting: one more look at VideoDB's own export, then the page stops waiting. */
-  checkStaleExport(id) {
-    this.checkExport(id, { mix: false })
-      .then((r) => {
-        if (r && r.status === 'pending' && !r.video_id) this.exportFailed(id, 'timeout');
-      })
-      .catch((e) => this.log('info', 'old export check failed', { id, error: String(e) }));
   }
 
   /** A review the recorder was writing when it quit: say so on the page. True when it did. */

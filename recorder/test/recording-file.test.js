@@ -604,6 +604,33 @@ test('Quit waits for a usable link after processing completes, including across 
   assert.equal(infoOf(m.dir).export.status, 'ready');
 });
 
+for (const local of [false, true]) {
+  test(`an invalid stream cannot make a ${local ? 'delivered' : 'server'} recording ready`, async (t) => {
+    const ctx = setup({ local });
+    const { rec, state } = ctx;
+    t.after(() => rec.shutdown());
+    const { m, c } = await recordAndStop(ctx);
+    const menu = quitMenu(rec);
+    await menu.quit();
+    state.video.playerUrl = null;
+    state.video.streamUrl = 'not-a-url';
+    if (local) {
+      c.fileReady();
+      c.delivered({ playerUrl: null, streamUrl: null });
+    } else state.exported = true;
+    await until(() => infoOf(m.dir).export.video_id);
+    rec.exportPolls.get(m.id).began -= 2 * 60 * MIN;
+    await tick(50);
+    menu.advance();
+    assert.equal(infoOf(m.dir).export.status, 'pending');
+    assert.deepEqual(menu.events, ['hidden']);
+    state.video.streamUrl = 'https://stream.example/valid.m3u8';
+    await until(() => menu.exits.length);
+    assert.equal(infoOf(m.dir).export.player_url, 'https://console.videodb.io/player?url=https%3A%2F%2Fstream.example%2Fvalid.m3u8');
+    assert.deepEqual(menu.exits, ['quit']);
+  });
+}
+
 test('Quit, installer, restart, sign-out and update agree across old pending phases without a poll', async (t) => {
   const ctx = setup({ signedIn: false });
   const { rec } = ctx;
@@ -643,6 +670,67 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   menu.timers.shift()();
   assert.deepEqual(menu.exits, ['installer']);
   assert.equal(rec.start().status, 'quitting');
+});
+
+async function oldPendingRecording(t, local) {
+  const first = setup({ local });
+  const { m, c } = await recordAndStop(first);
+  if (local) {
+    c.fileReady();
+    await until(() => relays(c).length);
+  }
+  await first.rec.shutdown();
+  const info = infoOf(m.dir);
+  info.export.since = Date.now() - 8 * 24 * 60 * MIN;
+  info.ended_at = new Date(info.export.since).toISOString();
+  store.writeJson(path.join(m.dir, 'info.json'), info);
+  const ctx = setup({ dataDir: first.dataDir, keepCapture: true, signedIn: local });
+  t.after(() => ctx.rec.shutdown());
+  return { ...ctx, m, menu: quitMenu(ctx.rec) };
+}
+
+test('an eight-day-old local file blocks Quit and installation until its sender finishes', async (t) => {
+  const { m, rec, menu } = await oldPendingRecording(t, true);
+  rec.t.exportGiveUpMs = 1;
+  rec.resumeExportPolls();
+  await until(() => client() !== client(1) && relays(client()).length);
+  await tick(60);
+  assert.equal(rec.delivery.summary().state, 'sending');
+  assert.equal(infoOf(m.dir).export.status, 'pending');
+  assert.deepEqual(rec.notReady(), [m.id]);
+  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  await menu.quit();
+  menu.advance(100_000);
+  assert.deepEqual(menu.events, ['hidden']);
+  client().delivered({ sessionId: m.captureSessionId });
+  await until(() => menu.exits.length);
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+  assert.deepEqual(menu.exits, ['quit']);
+  assert.equal(menu.status().busy, false);
+});
+
+test('an eight-day-old server check resumes after sign-in and a failed read without starting a mix', async (t) => {
+  const { m, rec, menu, account, state } = await oldPendingRecording(t, false);
+  const attempts = [];
+  const check = rec.checkExport.bind(rec);
+  rec.checkExport = (id, options) => {
+    attempts.push(options?.mix);
+    return check(id, options);
+  };
+  rec.t.exportGiveUpMs = 1;
+  rec.resumeExportPolls();
+  await until(() => rec.processingAuth.has(m.id));
+  await menu.quit();
+  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  state.fail.getCaptureSession = [new Error('offline')];
+  state.exported = true;
+  account.signedIn = true;
+  await until(() => menu.exits.length, 1000, 'the recovered server result');
+  assert.ok(attempts.length >= 3 && attempts.every(mix => mix === false));
+  assert.equal(state.exportCalls.length, 0);
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+  assert.deepEqual(rec.notReady(), []);
+  assert.deepEqual(menu.exits, ['quit']);
 });
 
 test('Quit intent is cancelled on reopen and on an accepted start, including stale card answers', async (t) => {

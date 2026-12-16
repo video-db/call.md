@@ -371,7 +371,8 @@ test('meetings from the past week without a link get the mixed recording at laun
   const page = renderFixture(R.buildReview(R.loadMeeting(timedOut.dir)));
   assert.match(page, /Processing the recording/, 'the page says the recording is on its way, two days later');
   assert.match(page, /http-equiv="refresh"/);
-  assert.deepEqual([...ctx.rec.exportPolls.keys()].sort(), [pending.id, timedOut.id].sort());
+  assert.deepEqual([...ctx.rec.exportPolls.keys()].sort(), [pending.id, timedOut.id, oldPending.id].sort());
+  assert.equal(ctx.rec.exportPolls.get(oldPending.id).mix, false, 'older meetings only look for an existing export');
   await until(() => infoOf(timedOut.dir).export.status === 'ready' && infoOf(pending.dir).export.status === 'ready', 2000, 'both links');
   await until(() => infoOf(oldPending.dir).export.status === 'failed', 1000, 'the old pending one given up');
   assert.equal(infoOf(oldPending.dir).export.reason, 'timeout');

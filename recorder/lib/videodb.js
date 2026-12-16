@@ -295,8 +295,18 @@ function streamKind(stream) {
   return null;
 }
 
+function usableLink(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
+  try {
+    return Boolean(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** A player link for any stream, in the same player the account's own links use. */
 function playerUrlFor(streamUrl, examplePlayerUrl) {
+  if (!usableLink(streamUrl)) return null;
   if (examplePlayerUrl) {
     try {
       const u = new URL(examplePlayerUrl);
@@ -313,6 +323,12 @@ function playerUrlFor(streamUrl, examplePlayerUrl) {
     }
   }
   return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
+}
+
+function playbackLinks(video) {
+  const streamUrl = usableLink(video?.streamUrl) ? video.streamUrl : null;
+  const playerUrl = usableLink(video?.playerUrl) ? video.playerUrl : playerUrlFor(streamUrl);
+  return { streamUrl, playerUrl };
 }
 
 class VideoDB {
@@ -520,8 +536,7 @@ class VideoDB {
     return {
       ready: true,
       videoId: video.id,
-      streamUrl: video.streamUrl || null,
-      playerUrl: video.playerUrl || (video.streamUrl ? playerUrlFor(video.streamUrl) : null),
+      ...playbackLinks(video),
       lengthSec: Number(video.length) || null,
     };
   }
@@ -553,8 +568,7 @@ class VideoDB {
   async videoLinks(collectionId, videoId) {
     const coll = await this.conn.getCollection(collectionId);
     const video = await coll.getVideo(videoId);
-    const streamUrl = (video && video.streamUrl) || null;
-    const playerUrl = (video && video.playerUrl) || (streamUrl ? playerUrlFor(streamUrl) : null);
+    const { streamUrl, playerUrl } = playbackLinks(video);
     if (!streamUrl && !playerUrl) return null;
     return { streamUrl, playerUrl, lengthSec: Number(video.length) || null };
   }
@@ -728,6 +742,7 @@ module.exports = {
   WS_CONNECT_MS,
   WS_CLOSE_MS,
   playerUrlFor,
+  usableLink,
   renderAnswer,
   jobAnswer,
   downloadAnswer,

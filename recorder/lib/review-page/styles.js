@@ -222,6 +222,10 @@ main > section, header.top { scroll-margin-top: 128px; }
 .jump { position: sticky; top: 56px; z-index: 20; margin: 28px -32px 0; padding: 10px 32px; background: color-mix(in srgb, var(--page) 90%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 .jump ul { display: inline-flex; vertical-align: top; max-width: 100%; gap: 2px; margin: 0; padding: 4px; list-style: none; border-radius: 8px; background: var(--tabs-track); overflow-x: auto; scrollbar-width: none; }
 .jump ul::-webkit-scrollbar { display: none; }
+/* More tabs to one side: that edge fades over 24px (the script sets fade-start and fade-end only when the row scrolls). */
+.jump ul.fade-end { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.jump ul.fade-start { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); }
+.jump ul.fade-start.fade-end { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
 .jump a { display: flex; align-items: center; height: 28px; padding: 0 12px; font: 500 14px/20px var(--sans); color: var(--ink-2); text-decoration: none; white-space: nowrap; border-radius: 8px; transition: color 0.15s, background-color 0.15s, box-shadow 0.15s; }
 .jump a[aria-current] { color: var(--ink); background: var(--tabs-active); box-shadow: var(--tabs-shadow); }
 .jump a:hover { color: var(--ink); }

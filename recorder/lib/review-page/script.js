@@ -166,6 +166,7 @@ function tabSpy() {
   var targets = links.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); });
   var current = -1;
   var pinned = -1;
+  var FADE = 24;
   var queued = false;
   function raise(i) {
     if (i === current) return;
@@ -174,9 +175,18 @@ function tabSpy() {
       if (k === i) a.setAttribute('aria-current', 'true');
       else a.removeAttribute('aria-current');
     });
+    // The tab being read stays clear of the row's edges and their fade (FADE px), never half hidden under it.
     var lr = list.getBoundingClientRect();
     var ar = links[i].getBoundingClientRect();
-    if (ar.left < lr.left || ar.right > lr.right) list.scrollLeft += ar.left - lr.left - 16;
+    if (ar.left < lr.left + FADE) list.scrollLeft += ar.left - lr.left - FADE - 4;
+    else if (ar.right > lr.right - FADE) list.scrollLeft += ar.right - lr.right + FADE + 4;
+    fade();
+  }
+  // The row scrolls sideways when its tabs don't fit: a fade on the side that has more, none when they all show.
+  function fade() {
+    var max = list.scrollWidth - list.clientWidth;
+    list.classList.toggle('fade-start', max > 1 && list.scrollLeft > 1);
+    list.classList.toggle('fade-end', max > 1 && list.scrollLeft < max - 1);
   }
   function spy() {
     queued = false;
@@ -204,7 +214,11 @@ function tabSpy() {
   document.addEventListener('keydown', function (e) { if (/^(Arrow|Page|Home|End)/.test(e.key) || e.key === ' ') unpin(); });
   window.addEventListener('scroll', soon, { passive: true });
   window.addEventListener('resize', soon);
+  list.addEventListener('scroll', fade, { passive: true });
+  window.addEventListener('resize', fade, { passive: true });
+  window.addEventListener('load', fade);
   spy();
+  fade();
 }
 
 /** Copy transcript: every line on the page as "[time] who: words", whether the transcript is open or not. */

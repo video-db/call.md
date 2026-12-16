@@ -3869,6 +3869,155 @@ for (const timing of ['before exit', 'after exit', 'full resume']) {
   });
 }
 
+test('Take Down matrix, two queues advance the same creation before DELETE returns', async t => {
+  const { ctx, rec, id, file, read, save, requests, remove } = await removalFixture(t, 'live');
+  const receipt = rec.pages.acknowledgementFile(id);
+  const first = store.readJson(receipt);
+  const deletion = Promise.withResolvers();
+  rec.pages.fetch = async (_, init) => {
+    requests.push(init.method);
+    return init.method === 'DELETE' ? deletion.promise : Response.json({});
+  };
+  const removing = remove();
+  await until(() => requests.length);
+  const { rec: concurrent } = setup({ dataDir: ctx.dataDir });
+  t.after(() => concurrent.shutdown());
+  concurrent.d.auth.pageOwner = () => 'A';
+  concurrent.pages.fetch = rec.pages.fetch;
+  assert.ok((await concurrent.pages.update(id, { immediate: true })).ok);
+  const revised = read();
+  const updated = store.readJson(receipt);
+  assert.equal(updated.method, 'PATCH');
+  assert.deepEqual(updated.creation, first.creation);
+  deletion.resolve(new Response(null, { status: 204 }));
+  await removing;
+  await rec.shutdown();
+  const { rec: next } = setup({ dataDir: ctx.dataDir });
+  t.after(() => next.shutdown());
+  next.d.auth.pageOwner = () => 'A';
+  next.pages.fetch = rec.pages.fetch;
+  const link = require('../lib/pages').pageBinding(path.dirname(file), id, read());
+  assert.equal(link.url, undefined);
+  assert.equal(next.pages.state(id).status, 'conflict');
+  assert.equal((await next.copyCallPage(id)).ok, false);
+  fs.writeFileSync(path.join(path.dirname(file), 'summary.md'), '## Overview\nAnother edit.');
+  assert.equal((await next.pages.update(id, { immediate: true })).status, 'conflict');
+  assert.deepEqual(store.readJson(receipt), updated);
+  assert.deepEqual(read(), revised);
+  assert.deepEqual(requests, ['DELETE', 'PATCH']);
+  // Reuse of a page ID by another creation is outside the tombstone.
+  const creation = { ...updated.creation, attempt: 'new-creation' };
+  store.writeJson(receipt, { ...first, attempt: creation.attempt, creation });
+  save({ ...revised, page_creation: creation });
+  assert.match(next.pages.state(id).url, /\/one$/);
+});
+
+function blockReceiptVerification(t, file, once = false) {
+  const write = store.writeJson;
+  const read = fs.readFileSync;
+  const hit = Promise.withResolvers();
+  let busy = false, first = true;
+  t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+    const result = write(dest, value, ...args);
+    if (first && dest === file) {
+      first = false;
+      busy = true;
+    }
+    return result;
+  });
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    if (busy && source === file) {
+      hit.resolve();
+      if (once) busy = false;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return read(source, ...args);
+  });
+  return { hit: hit.promise, unlock: () => { busy = false; } };
+}
+
+for (const timing of ['one read', 'through exit']) {
+  test(`Take Down matrix, cancel a restore after the 429 verification misses ${timing}`, async t => {
+    const { ctx, rec, id, file, read, requests, remove, row, reply } = await removalFixture(t, 'restore');
+    rec.pages.rateLimit = 50;
+    const receipt = rec.pages.acknowledgementFile(id);
+    const lock = blockReceiptVerification(t, receipt, timing === 'one read');
+    const copy = row.tray();
+    await until(() => requests.length);
+    reply.resolve(new Response(null, { status: 429 }));
+    await lock.hit;
+    const removal = remove();
+    await rec.shutdown({ deadline: performance.now() + 150 });
+    await Promise.all([removal, copy]);
+    lock.unlock();
+    if (timing === 'through exit') {
+      const rejected = store.readJson(receipt);
+      const newer = { ...rejected, attempt: 'unrelated' };
+      const original = read();
+      store.writeJson(receipt, newer);
+      assert.deepEqual(rec.pages.readForResume(id), original);
+      assert.deepEqual(store.readJson(receipt), newer);
+      store.writeJson(receipt, rejected);
+    }
+    const next = reopenPages(t, ctx);
+    await tick(200);
+    assert.deepEqual(requests, ['POST']);
+    assert.equal(next.pages.state(id).status, 'removed');
+    assert.equal(store.readJson(receipt).status, 'cancelled');
+    assert.deepEqual(pageStages(file), []);
+    assert.ok(read().page_removed && !read().page_pending && !read().shared_page);
+    assert.deepEqual(row.copied, []);
+  });
+}
+
+for (const response of ['DELETE', 'PATCH 200', 'PATCH 429']) {
+  test(`Take Down matrix, retire only verified stages after an unreadable ${response} receipt`, async t => {
+    const { ctx, rec, id, file, read, requests, remove, reply } = await removalFixture(t, 'live');
+    const receipt = rec.pages.acknowledgementFile(id);
+    const lock = blockReceiptVerification(t, receipt);
+    rec.pages.rateLimit = 60000;
+    reply.resolve(new Response(null, { status: response === 'PATCH 429' ? 429 : 200 }));
+    const task = response === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await lock.hit;
+    await rec.shutdown({ deadline: performance.now() + 130 });
+    await task;
+    lock.unlock();
+    const saved = store.readJson(receipt);
+    const [stage] = pageStages(file);
+    assert.deepEqual(stage.ack, saved);
+    const unrelated = { ...stage, identity: 'unrelated', binding: 'other' };
+    store.writeJson(path.join(path.dirname(file), '.page-reply-unrelated.json'), unrelated);
+    const next = reopenPages(t, ctx);
+    await tick(125);
+    if (response === 'DELETE') {
+      assert.equal(next.pages.state(id).status, 'removed');
+      assert.ok(read().page_removed);
+    } else if (response === 'PATCH 429') assert.equal(read().page_pending.retryAt, saved.retryAt);
+    else assert.equal(read().page_step, saved.step);
+    assert.deepEqual(pageStages(file), [unrelated]);
+    assert.deepEqual(requests, [response.split(' ')[0] + ' one']);
+  });
+}
+
+test('a verified tombstone survives a later same-creation receipt without removing newer edits', async t => {
+  const { rec, id, file, read, save, requests, remove } = await removalFixture(t, 'live');
+  const receipt = rec.pages.acknowledgementFile(id);
+  const earlier = store.readJson(receipt);
+  const original = read();
+  assert.ok((await remove()).ok);
+  assert.deepEqual(pageStages(file), []);
+  const newer = { ...original, title: 'New notes', page_pending: { patch_id: 'later' } };
+  const updated = { ...earlier, method: 'PATCH', attempt: 'later' };
+  store.writeJson(receipt, updated);
+  save(newer);
+  assert.equal(rec.pages.state(id).status, 'conflict');
+  assert.equal((await rec.copyCallPage(id)).ok, false);
+  assert.equal((await rec.pages.update(id, { immediate: true })).status, 'conflict');
+  assert.deepEqual(read(), newer);
+  assert.deepEqual(store.readJson(receipt), updated);
+  assert.deepEqual(requests, ['DELETE one']);
+});
+
 test('a late 404 cannot move the receipt past a write-ahead deletion', async t => {
   const { ctx, rec, id, file, read, requests, reply } = await removalFixture(t, 'live');
   const { rec: other } = setup({ dataDir: ctx.dataDir });

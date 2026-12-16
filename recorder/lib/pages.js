@@ -123,8 +123,15 @@ function pageIdentity(id, info) {
   return receiptVersion([id, info.page_owner, info.shared_page?.id, info.page_creation?.attempt]);
 }
 
-function stagePrefix(identity, version) {
-  return `.page-reply-${receiptVersion([identity, version])}-`;
+function tombstoneFile(dir, identity) {
+  return path.join(dir, `.page-removed-${identity}.json`);
+}
+
+// A failed readback can leave either the old receipt or this POST's
+// exact rejection on disk. No other receipt authorizes cancellation.
+function cancelsRejection(ack, current) {
+  return ack.status === 'cancelled' && current?.method === 'POST' && current.status === 'rate_limited' &&
+    ack.attempt === current.attempt && ack.rejected === receiptVersion(current);
 }
 
 function ownsStage(id, info, staged) {
@@ -138,13 +145,20 @@ function ownsStage(id, info, staged) {
     ack.page_id === info.shared_page?.id && matchesCreation(id, info, ack.creation);
 }
 
-// Independent writers can finish out of order. Give each response its own
-// file within the same page and receipt version so neither can erase the other.
-function stagedReply(dir, id, info, current) {
+// Receipt versions control committing a response. A confirmed deletion
+// suppresses links and updates for the entire creation, even across versions.
+function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
   const identity = pageIdentity(id, info);
   const version = receiptVersion(current);
-  const prefixes = [stagePrefix(identity, version)];
-  if (info.page_creation?.attempt && !attemptKey(id, info)) prefixes.push(stagePrefix(info.page_creation.attempt, version));
+  const deletion = staged => {
+    if (staged?.identity !== identity || !matchesRemoval(staged.ack, pageKey(id, info),
+      info.shared_page?.id, info.page_creation?.attempt)) return null;
+    return { ...staged, superseded: staged.version !== version && receiptVersion(staged.ack) !== version };
+  };
+  const removed = store.readInfo(tombstoneFile(dir, identity));
+  if (removed === store.READ_BUSY) return removed;
+  const tombstone = deletion(removed);
+  if (tombstone) return { ...tombstone, archived: true, superseded: receiptVersion(tombstone.ack) !== version };
   let names;
   try {
     names = fs.readdirSync(dir);
@@ -153,17 +167,38 @@ function stagedReply(dir, id, info, current) {
   }
   let matching = null;
   for (const name of names) {
-    if (!name.endsWith('.json') || !prefixes.some(prefix => name.startsWith(prefix))) continue;
+    if (!name.startsWith('.page-reply-') || !name.endsWith('.json')) continue;
     const file = path.join(dir, name);
     const staged = store.readInfo(file);
     if (staged === store.READ_BUSY) return staged;
-    if (!staged?.ack || staged.version !== version ||
-        !name.startsWith(stagePrefix(staged.identity, version))) continue;
+    if (!staged?.ack) continue;
+    if (staged.ack.method === 'DELETE') {
+      const removal = deletion(staged);
+      if (removal) return { ...removal, file };
+      continue;
+    }
+    if (staged.identity !== identity && staged.identity !== info.page_creation?.attempt) continue;
+    if (verifiedOnly && receiptVersion(staged.ack) !== version) continue;
+    if (staged.version !== version && receiptVersion(staged.ack) !== version && !cancelsRejection(staged.ack, current)) continue;
     const reply = { ...staged, file };
-    if (staged.ack.method === 'DELETE' && staged.identity === identity) return reply;
     if (ownsStage(id, info, staged) && (!matching || staged.ack.status === 'cancelled')) matching = reply;
   }
   return matching;
+}
+
+// Retain the fact of deletion after the ordinary receipt advances again.
+// Never clean up a response just because its filename looks familiar.
+function retireStage(dir, id, info, file, current) {
+  const staged = store.readInfo(file);
+  if (!staged?.ack || receiptVersion(staged.ack) !== receiptVersion(current) || !ownsStage(id, info, staged)) return;
+  try {
+    if (current.method === 'DELETE') {
+      const identity = pageIdentity(id, info);
+      if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
+    } else fs.unlinkSync(file);
+  } catch {
+    // Failed cleanup leaves the same verified evidence available to readers.
+  }
 }
 
 function patchConflict(id, info, receipt) {
@@ -348,7 +383,9 @@ function pageBinding(dir, id, info, receipt) {
   if (staged === store.READ_BUSY) return staged;
   if (staged) ack = staged.ack;
   if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) {
-    if (ack.binding && ack.binding !== requestBinding(id, info)) return { conflict: pending('conflict'), superseded: true };
+    if (staged?.superseded || (ack.binding && ack.binding !== requestBinding(id, info))) {
+      return { conflict: pending('conflict'), superseded: true };
+    }
     return { removed: true };
   }
   if (patchConflict(id, info, ack) || !matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
@@ -483,20 +520,26 @@ class PageQueue {
       const next = receiptVersion(ack);
       const alreadyRemoved = version === next && ack.method === 'DELETE' && info?.page_removed &&
         !info.shared_page && !info.page_pending && info.page_owner === guard.owner;
-      if (!info || (version !== next && version !== guard.version) || (!alreadyRemoved && !guard.owns(info))) {
+      const advanced = version !== next && version !== guard.version && !cancelsRejection(ack, current);
+      if (!info || advanced || (!alreadyRemoved && !guard.owns(info))) {
         guard.superseded = uncertainPage(info) || pending('invalid');
         return SUPERSEDED;
       }
+      // A deletion also wins over a 404 waiting for local verification.
+      if (ack.method === 'PATCH') {
+        const staged = stagedReply(this.dir(id), id, info, current);
+        if (staged === store.READ_BUSY) return staged;
+        if (staged?.ack.method === 'DELETE') {
+          guard.superseded = pending('conflict');
+          return SUPERSEDED;
+        }
+      }
       if (version !== next) {
-        // An older in-flight PATCH (including a 404) cannot advance the
-        // receipt past a confirmed deletion of this same page.
-        if (ack.method === 'PATCH') {
-          const staged = stagedReply(this.dir(id), id, info, current);
-          if (staged === store.READ_BUSY) return staged;
-          if (staged?.ack.method === 'DELETE') {
-            guard.superseded = pending('conflict');
-            return SUPERSEDED;
-          }
+        if (cancelsRejection(ack, current)) {
+          // The rejected POST is now verified. Retire its matching stage
+          // before the cancellation supersedes the receipt.
+          const prior = stagedReply(this.dir(id), id, info, current, { verifiedOnly: true });
+          if (prior?.file) retireStage(this.dir(id), id, info, prior.file, current);
         }
         try {
           store.writeJson(file, ack);
@@ -510,11 +553,7 @@ class PageQueue {
       guard.version = next;
       guard.saved = ack;
       if (guard.staged) {
-        try {
-          fs.unlinkSync(guard.staged);
-        } catch {
-          // The previous version no longer matches, so this file is inert.
-        }
+        retireStage(this.dir(id), id, info, guard.staged, ack);
         delete guard.staged;
       }
       return info;
@@ -536,8 +575,8 @@ class PageQueue {
       if (ack === store.READ_BUSY) return ack;
       const staged = stagedReply(this.dir(id), id, info, ack);
       if (staged === store.READ_BUSY) return staged;
-      if (staged) {
-        if (!ownsStage(id, info, staged)) return info;
+      if (staged && (staged.superseded || !ownsStage(id, info, staged))) return info;
+      if (staged && !staged.archived) {
         const guard = { version: staged.version, staged: staged.file,
           owns: latest => ownsStage(id, latest, staged) };
         const latest = this.compareAndSwapReceipt(id, guard, staged.ack);
@@ -1009,7 +1048,8 @@ class PageQueue {
       // Only a definite pre-insert rejection can be cancelled. A lost
       // reply remains uncertain even when Take Down is waiting.
       const rejection = job.posting && !job.posting.prior && !recovery && !result.ok && result.status !== 'uncertain';
-      const cancelled = rejection && { method: 'POST', status: 'cancelled', attempt: job.attempt, ts: receivedAt };
+      const cancelled = rejection && { method: 'POST', status: 'cancelled', attempt: job.attempt, ts: receivedAt,
+        rejected: ack?.status === 'rate_limited' ? receiptVersion(ack) : undefined };
       const receipt = () => cancelled && job.posting?.takeDown ? cancelled : ack;
       const previousReceipt = job.guard?.version;
       let logged = false;
@@ -1059,7 +1099,7 @@ class PageQueue {
       if (guard.stagedAck !== ack) {
         // Write ahead of both regular files, even when every read succeeds.
         const { identity, binding, version } = guard;
-        const staged = path.join(this.dir(id), `${stagePrefix(identity, version)}${randomUUID()}.json`);
+        const staged = path.join(this.dir(id), `.page-reply-${identity}-${randomUUID()}.json`);
         try {
           store.writeJson(staged, { identity, binding, version, ack });
           guard.staged = staged;

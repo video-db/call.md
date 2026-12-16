@@ -1021,7 +1021,7 @@ let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_B
 let barSmall = !qaFullBar;
 let minimiseWas = null; // Minimise the bar while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
-const minimiseOn = () => getSettings().minimise_bar === true; // off unless turned on in Settings › General
+const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
 let lastSignedIn = null;
 let idleWaiters = [];

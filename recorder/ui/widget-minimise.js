@@ -48,7 +48,7 @@ function toggleCompact() {
 
 function compactState(before) {
   if (!inRecording(state)) {
-    // Stopping expands the bar for Saving and Saved. The next recording shrinks to the pill again (main.js barSmall).
+    // Stopping expands the bar for Saving and Saved. The next recording shrinks unless turned off in Settings › General.
     clearTimeout(restoreTimer);
     resumeSmall = false;
     peek.reset('full');

@@ -57,6 +57,26 @@ export function alive(pid) {
   }
 }
 
+// Child processes do not inherit the parent's Node flags. Give every child
+// the same private test tree and require its own marker, even in installed mode.
+const temp = os.tmpdir();
+const home = tmpDir('callmd-home-');
+const isolation = { NODE_TEST_CONTEXT: 'callmd-fixture', HOME: home, USERPROFILE: home, TMPDIR: temp, TEMP: temp, TMP: temp };
+
+function checkedChild(env, data) {
+  for (const [key, value] of Object.entries(isolation)) {
+    if (env[key] !== value) throw new Error('Unsafe test child environment: ' + key);
+  }
+  // Check every override, even if a flag or another variable currently takes precedence.
+  for (const dir of [env.HOME, env.CLAUDE_PLUGIN_DATA, env.CALL_MD_DATA, env.CALL_MD_APPS_DIR, data]) {
+    if (dir) P.assertTempDir(dir);
+  }
+  P.assertTempDir(P.meetingsRoot(env));
+  P.assertTempDir(P.resolveDataDir([], env));
+  P.assertTempDir(P.standaloneDataDir(env));
+  return env;
+}
+
 /**
  * The environment of a session on another computer. It has its own Applications folder
  * (CALL_MD_APPS_DIR, where Call.md.app is built) and meetings folder (CALL_MD_MEETINGS_DIR), so
@@ -65,6 +85,7 @@ export function alive(pid) {
 export function simEnv(platform, extra = {}) {
   const env = {
     ...process.env,
+    ...isolation,
     PATH: `${path.join(SIM, 'bin')}${path.delimiter}${process.env.PATH}`,
     NODE_OPTIONS: `--require ${path.join(SIM, 'platform.cjs')}`,
     CALL_MD_DEV: '0', // Simulate an installed copy even when the suite runs in development.
@@ -74,14 +95,9 @@ export function simEnv(platform, extra = {}) {
     CALL_MD_NPM_CLI: path.join(SIM, 'npm-cli.js'),
     CALL_MD_APPS_DIR: tmpDir('callmd-apps-'),
     CALL_MD_MEETINGS_DIR: tmpDir('callmd-meetings-'),
-    ...extra,
-    CALL_MD_ANALYTICS: '0',
   };
   for (const k of ['CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']) delete env[k];
-  P.assertTempDir(P.meetingsRoot(env));
-  P.assertTempDir(P.resolveDataDir([], env));
-  P.assertTempDir(P.standaloneDataDir(env));
-  return env;
+  return checkedChild({ ...env, ...extra, CALL_MD_ANALYTICS: '0' });
 }
 
 /** Where a simulated Mac builds Call.md.app. */
@@ -116,15 +132,12 @@ export function meetingFolder(meetingsDir, id) {
 export function plainEnv(data, extra = {}) {
   const env = { ...process.env, CALL_MD_MEETINGS_DIR: meetingsOf(data), CALL_MD_APPS_DIR: path.join(os.tmpdir(), 'callmd-test-apps') };
   for (const k of ['CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR']) delete env[k];
-  const session = { ...env, ...extra };
-  P.assertTempDir(P.meetingsRoot(session));
-  P.assertTempDir(P.resolveDataDir([`--data-dir=${data}`], session));
-  return session;
+  return checkedChild({ ...env, ...isolation, ...extra }, data);
 }
 
 /** The SessionStart hook: { notice, context, out }. */
 export function runHook(data, env, input = { source: 'startup' }) {
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...env, CLAUDE_PLUGIN_DATA: data }, timeout: 15_000 });
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: checkedChild({ ...env, CLAUDE_PLUGIN_DATA: data }), timeout: 15_000 });
   if (r.status !== 0) throw new Error(`hook exited ${r.status}: ${r.stderr}`);
   const out = JSON.parse(r.stdout);
   return { notice: out.systemMessage || null, context: (out.hookSpecificOutput && out.hookSpecificOutput.additionalContext) || '', out };
@@ -132,19 +145,19 @@ export function runHook(data, env, input = { source: 'startup' }) {
 
 /** The installer, to the end. */
 export function runInstaller(data, env, args = [], { node = process.execPath, timeout = 60_000 } = {}) {
-  const r = spawnSync(node, [INSTALLER, '--data', data, ...args], { encoding: 'utf8', env, timeout });
+  const r = spawnSync(node, [INSTALLER, '--data', data, ...args], { encoding: 'utf8', env: checkedChild(env, data), timeout });
   return { code: r.status, err: r.stderr, out: r.stdout };
 }
 
 /** The installer in the background (for the waits). */
 export function startInstaller(data, env, args = []) {
-  return spawn(process.execPath, [INSTALLER, '--data', data, ...args], { env, stdio: 'ignore' });
+  return spawn(process.execPath, [INSTALLER, '--data', data, ...args], { env: checkedChild(env, data), stdio: 'ignore' });
 }
 
 /** Run code that imports common.mjs as C, on the simulated computer; returns what it prints as JSON. */
 export function inSim(env, code) {
   const src = `import * as C from ${JSON.stringify(COMMON)};\nconst out = await (async () => { ${code} })();\nprocess.stdout.write(JSON.stringify(out === undefined ? null : out));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', src], { encoding: 'utf8', env, timeout: 60_000 });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', src], { encoding: 'utf8', env: checkedChild(env), timeout: 60_000 });
   if (r.status !== 0) throw new Error(`sim code failed (${r.status}): ${r.stderr}`);
   return JSON.parse(r.stdout || 'null');
 }
@@ -153,7 +166,7 @@ export function inSim(env, code) {
 export function inSimAsync(env, code) {
   const src = `import * as C from ${JSON.stringify(COMMON)};\nconst out = await (async () => { ${code} })();\nprocess.stdout.write(JSON.stringify(out === undefined ? null : out));`;
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', src], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', src], { env: checkedChild(env), stdio: ['ignore', 'pipe', 'pipe'] });
     const limit = setTimeout(() => child.kill(), 90_000); // a hang becomes a failure, not a stuck run
     let out = '';
     let err = '';
@@ -170,7 +183,7 @@ export function inSimAsync(env, code) {
 /** The installer in the background, awaited: { code }. */
 export function runInstallerAsync(data, env, args = []) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [INSTALLER, '--data', data, ...args], { env, stdio: 'ignore' });
+    const child = spawn(process.execPath, [INSTALLER, '--data', data, ...args], { env: checkedChild(env, data), stdio: 'ignore' });
     const limit = setTimeout(() => child.kill(), 90_000);
     child.on('close', (code) => {
       clearTimeout(limit);
@@ -199,7 +212,7 @@ export async function fakeRecorder(data, routes, version) {
     srv.listen(0, '127.0.0.1', () => {
       fs.writeFileSync(path.join(dataDir, 'recorder.json'), JSON.stringify({ pid: process.pid, port: srv.address().port, token: 't'.repeat(48), version, started_at: new Date().toISOString() }));
     });`;
-  const child = spawn(process.execPath, ['-e', src, data, JSON.stringify({ 'GET /status': { status: 'idle', meeting: null }, ...routes }), version], { stdio: 'ignore' });
+  const child = spawn(process.execPath, ['-e', src, data, JSON.stringify({ 'GET /status': { status: 'idle', meeting: null }, ...routes }), version], { env: plainEnv(data), stdio: 'ignore' });
   for (let i = 0; i < 100 && !fs.existsSync(path.join(data, 'recorder.json')); i += 1) await wait(50);
   return {
     child,
@@ -213,9 +226,10 @@ export async function fakeRecorder(data, routes, version) {
 
 /** A recorder of another version already running, as after a plugin update. Returns the child. */
 export function startOldRecorder(data, { version = '0.0.1', runtime = path.join(data, 'runtime'), control } = {}) {
+  const env = plainEnv(data, { SIM_RECORDER_VERSION: version, NODE_OPTIONS: '' });
   if (control) fs.writeFileSync(path.join(data, 'sim-recorder.json'), JSON.stringify(control));
   const child = spawn(process.execPath, [path.join(SIM, 'recorder.mjs'), MAIN, `--data-dir=${data}`, `--runtime=${runtime}`], {
-    env: { ...process.env, SIM_RECORDER_VERSION: version, NODE_OPTIONS: '' },
+    env,
     stdio: 'ignore',
   });
   return child;

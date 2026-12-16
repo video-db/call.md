@@ -106,7 +106,7 @@ function runFixture(args, input) {
 }
 
 test('stdin test flags alone keep meeting, plugin and standalone writes in temp', () => {
-  for (const args of [['--test-name-pattern=fixture', '-'], ['-', '--test']]) {
+  for (const args of [['--test-name-pattern=fixture', '-'], ['--test-name-pattern', 'fixture', '-']]) {
     runFixture(args, `
       const assert = require('node:assert/strict');
       const fs = require('node:fs');
@@ -139,16 +139,20 @@ test('the shared fixture refuses plain stdin before running fixture code', () =>
   `);
 });
 
-test('installed defaults ignore a meetings override and development honours it', () => {
-  runFixture(['-'], `
-    const assert = require('node:assert/strict');
-    const path = require('node:path');
-    const os = require('node:os');
-    const P = require('../lib/paths');
-    const dir = path.join(os.tmpdir(), 'meetings');
-    assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir }), path.join(os.homedir(), 'Call.md'));
-    assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir, CALL_MD_DEV: '1' }), dir);
-  `);
+test('application arguments never select test paths', () => {
+  for (const args of [[], ['start', '--title', '--testing'], ['start', '--title', '--test'], ['--', '--test-name-pattern=fixture']]) {
+    runFixture(['-', ...args], `
+      const assert = require('node:assert/strict');
+      const path = require('node:path');
+      const os = require('node:os');
+      const P = require('../lib/paths');
+      const dir = path.join(os.tmpdir(), 'meetings');
+      assert.equal(P.isTestRun(), false);
+      assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir }), path.join(os.homedir(), 'Call.md'));
+      assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir, CALL_MD_DEV: '1' }), dir);
+      assert.equal(P.resolveDataDir(process.argv, {}), P.realFolder(path.join(os.homedir(), '.claude', 'plugins', 'data', 'call-md')));
+    `);
+  }
 });
 
 test('a runner rejects non-temp paths, including links and missing descendants', () => {

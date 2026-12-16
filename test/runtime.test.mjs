@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as C from '../scripts/lib/common.mjs';
 import { downloadFile, explainFailure, npmCommand } from '../scripts/install-runtime.mjs';
-import { COMMON, tmpDir, simEnv, removeAll } from './sim/helpers.mjs';
+import { COMMON, ROOT, tmpDir, simEnv, plainEnv, inSim, removeAll } from './sim/helpers.mjs';
 
 after(removeAll);
 
@@ -20,6 +20,50 @@ test('the CLI uses temporary data even without a plugin environment', () => {
   const dir = C.resolveDataDir(undefined, {});
   assert.ok(dir.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
   assert.throws(() => C.resolveDataDir(os.tmpdir() + '-sibling', {}), /os.tmpdir/);
+});
+
+test('a parent with only Node test flags passes isolation to simulated and plain children', () => {
+  const home = tmpDir();
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.NODE_TEST_CONTEXT;
+  const child = `
+    const P = require(${JSON.stringify(path.join(ROOT, 'recorder/lib/paths.js'))});
+    const assert = require('node:assert/strict');
+    const os = require('node:os');
+    assert.ok(process.env.NODE_TEST_CONTEXT);
+    assert.equal(process.env.HOME, process.env.USERPROFILE);
+    assert.equal(os.tmpdir(), process.env.TMPDIR);
+    for (const dir of [os.homedir(), P.meetingsRoot(), P.standaloneDataDir(), P.resolveDataDir()]) {
+      P.assertTempDir(dir);
+    }
+  `;
+  const parent = `
+    import assert from 'node:assert/strict';
+    import { spawnSync } from 'node:child_process';
+    import { simEnv, plainEnv, tmpDir } from ${JSON.stringify(new URL('./sim/helpers.mjs', import.meta.url).href)};
+    assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
+    for (const env of [simEnv('darwin'), plainEnv(tmpDir(), { CALL_MD_DEV: '0' })]) {
+      assert.notEqual(env.HOME, process.env.HOME);
+      const result = spawnSync(process.execPath, ['-e', ${JSON.stringify(child)}], { env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    }
+  `;
+  const result = spawnSync(process.execPath, ['--test-name-pattern=fixture', '--input-type=module', '-e', parent], { env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('unsafe child overrides fail before launch, including changes after setup', () => {
+  const data = tmpDir();
+  const outside = os.tmpdir() + '-sibling';
+  const env = simEnv('darwin');
+  for (const key of ['NODE_TEST_CONTEXT', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
+    'CALL_MD_MEETINGS_DIR', 'CALL_MD_STANDALONE_DATA', 'CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA']) {
+    const extra = { [key]: key === 'NODE_TEST_CONTEXT' ? '' : outside };
+    assert.throws(() => simEnv('darwin', extra), /Unsafe test child|os.tmpdir/);
+    assert.throws(() => plainEnv(data, extra), /Unsafe test child|os.tmpdir/);
+    assert.throws(() => inSim({ ...env, ...extra }, 'return null'), /Unsafe test child|os.tmpdir/);
+  }
 });
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));

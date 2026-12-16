@@ -48,10 +48,10 @@ const STANDALONE_ENV = 'CALL_MD_STANDALONE_DATA'; // tests and development: the 
 
 // A stdin fixture can have --test-name-pattern without NODE_TEST_CONTEXT.
 // A caller passing a reduced environment must not turn off the process guard.
-function isTestRun(env = process.env, argv = process.argv) {
-  const testFlag = (arg) => arg.startsWith('--test');
+function isTestRun(env = process.env) {
+  // App arguments can contain literal titles such as "--test".
   return Boolean(process.env.NODE_TEST_CONTEXT || env?.NODE_TEST_CONTEXT ||
-    process.execArgv.some(testFlag) || process.argv.some(testFlag) || argv.some(testFlag));
+    process.execArgv.some((arg) => /^--test(?:$|[-=])/.test(arg)));
 }
 
 function assertTempDir(dir) {
@@ -131,7 +131,7 @@ function realFolder(dir, strict = false) {
 function resolveDataDir(argv = process.argv, env = process.env) {
   const flag = argv.find((a) => a.startsWith('--data-dir='));
   const dir = flag ? flag.slice('--data-dir='.length) : env.CLAUDE_PLUGIN_DATA || env.CALL_MD_DATA;
-  if (isTestRun(env, argv)) return realFolder(testDir('data', dir));
+  if (isTestRun(env)) return realFolder(testDir('data', dir));
   if (flag || dir) return realFolder(dir);
   return realFolder(findInstalledDataDir(env) || path.join(os.homedir(), '.claude', 'plugins', 'data', PLUGIN_NAME));
 }

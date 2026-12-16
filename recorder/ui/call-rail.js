@@ -61,6 +61,15 @@
     return { byShare, line: top.map((r) => `${r.name} ${r.percent}%`).join(' · ') + (more ? ` · +${more} more` : ''), expandable: byShare.length > 2 };
   }
 
+  function partialWarning({ recording, video }, platform) {
+    if (!recording?.partial) return null;
+    // A general writer failure can also cut off the audio.
+    if (video && (platform === 'darwin' || platform === 'win32') && recording.partialReason === 'video_dropout') {
+      return 'The video stopped partway. The audio and transcript run to the end.';
+    }
+    return 'The recording ended early. The end of this call may be missing.';
+  }
+
   function renderPlayer(ctx) {
     const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = ctx.safeEmbed(m), recording = m.recording || {};
     if (url && url === S.playerUrl && slot.querySelector('iframe')) return;
@@ -68,7 +77,8 @@
     if (url) {
       const frame = el('iframe', 'player'); frame.title = 'Call recording'; frame.id = 'recording-player';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation'); frame.setAttribute('allow', 'autoplay; fullscreen'); frame.referrerPolicy = 'no-referrer'; frame.allowFullscreen = true; frame.src = url; slot.append(frame);
-      if (recording.partial) slot.append(el('p', 'fine failure', 'The recording ended early. The end of this call may be missing.'));
+      const warning = partialWarning(m, S.state.platform);
+      if (warning) slot.append(el('p', 'fine failure', warning));
       return;
     }
     const box = el('div', 'player-placeholder');
@@ -244,7 +254,7 @@
   }
   function render(ctx) { renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx); renderRest(ctx); }
 
-  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, render, updateAsk };
+  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, partialWarning, render, updateAsk };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).rail = api;
 })(typeof window !== 'undefined' ? window : null);

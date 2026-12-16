@@ -464,3 +464,22 @@ test('in a sandboxed srcdoc frame whose name is denied, the waiting page still a
   const reported = errors.splice(0);
   assert.ok(reported.every((m) => !/denied/.test(m)), 'no denial escapes the page: ' + reported.join(' | '));
 });
+
+test('the page header\'s Copy recording link tip stays inside the window and holds its words, from narrow to wide', async t => {
+  const renderFixture = require('../recorder/test/review-fixture');
+  const t0 = now - 10 * 60000;
+  const model = buildReview({ info: { meeting_id: 'tip', title: 'Synthetic tip check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 120000).toISOString(), duration_sec: 120, status: 'done', export: { status: 'ready', player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' } }, events: [], summary: '' }, { now, claudeApp: false });
+  const html = renderFixture(model);
+  assert.match(html, /copy-tip/);
+  for (const width of [680, 900, 1344]) {
+    const p = await browser.newPage({ offline: true, reducedMotion: 'reduce', viewport: { width, height: 700 } });
+    t.after(() => p.close());
+    p.on('pageerror', e => errors.push(e.message));
+    await p.setContent(html);
+    await p.locator('.copy-wrap .top-open').hover();
+    const box = await p.locator('#copy-tip').evaluate((n) => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, height: r.height, scroll: n.scrollHeight, shown: getComputedStyle(n).display }; });
+    assert.equal(box.shown, 'block', `${width}: shown on hover`);
+    assert.ok(box.left >= 0 && box.right <= width, `${width}: inside the window (${Math.round(box.left)}–${Math.round(box.right)})`);
+    assert.ok(box.scroll <= box.height + 1, `${width}: its box holds its words (${box.scroll} in ${box.height})`);
+  }
+});

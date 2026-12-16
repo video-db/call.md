@@ -61,6 +61,15 @@ function copyLink() {
   var button = document.querySelector('.top-open[data-copy]');
   if (!button) return;
   var status = document.getElementById('link-copy-status');
+  // The tip lines up with the button's end; when the header wraps and the button sits at the start, with its start.
+  var tip = document.getElementById('copy-tip');
+  var wrap = button.parentElement;
+  function placeTip() {
+    if (!tip) return;
+    tip.classList.remove('tip-start');
+    if (tip.getBoundingClientRect().left < 8) tip.classList.add('tip-start');
+  }
+  if (wrap) { wrap.addEventListener('mouseenter', placeTip); wrap.addEventListener('focusin', placeTip); }
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
       function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },

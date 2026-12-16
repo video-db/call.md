@@ -2037,12 +2037,14 @@ try {
     const keptSmall = await separate('small');
     await move(-12);
     const keptPeek = await separate('peek');
-    // A pending card holds a peek open until it closes.
-    await until(() => w.isHidden('#panel'), 20000);
-    await move(325);
+    // Explicit size changes work even when a notification is holding the peek open.
+    await doubleClickGap();
+    const keptFull = await separate('full');
+    await doubleClickGap();
     const foldedAgain = await separate('small');
-    await w.click('#expand', { force: true });
-    check('UI-MN18', 'a manual pop-out stays separate through shrink, hover and Expand', keptSmall && keptPeek && foldedAgain && await separate('peek'));
+    await w.locator('#expand').click({ timeout: 4000 });
+    check('UI-MN18', 'a manual pop-out stays separate through shrink, hover and Expand',
+      keptSmall && keptPeek && keptFull && foldedAgain && await separate('peek'));
   }
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();

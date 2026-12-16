@@ -463,7 +463,7 @@ class Recorder {
       dir: id => P.meetingDir(deps.dataDir, id),
       auth: deps.auth, fetch: deps.fetch, timing: this.t,
       changed: (id, result) => this.pageChanged(id, result),
-      warnUncertain: () => this.log('warn', 'Page publication interrupted. A public page may already exist.'),
+      warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
     });
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
@@ -5373,9 +5373,9 @@ class Recorder {
       this.openReviewPage(id);
     }
     if (result.ok && !result.updated) {
-      const notice = path.join(this.d.dataDir, 'public-page-notice.json');
+      const notice = path.join(this.d.dataDir, 'private-page-notice.json');
       if (!fs.existsSync(notice)) {
-        this.d.ui.flash({ kind: 'notice', text: "Your call's page is on VideoDB. Anyone with its link can open it.", ms: 10000 });
+        this.d.ui.flash({ kind: 'notice', text: "Your call page is private. Open Share in VideoDB to give others access.", ms: 10000 });
         store.writeJson(notice, { shown: true });
       }
     }
@@ -5825,7 +5825,7 @@ class Recorder {
       const page = Pages.pageUrl(info) ? this.pages.state(id) : await this.pages.update(id, { restore: true, immediate: true, retryUncertain });
       if (!page.ok) return page;
       return { ok: true, ...base, title: info.title, page: { url: page.url, restored: Boolean(info.page_removed) },
-        access: "Anyone with the link can play the recording and read the full transcript, summary and coach's take." };
+        access: "Open Share in VideoDB to check or change who can open this page. New pages start private; pages made by earlier versions keep the access they had. Viewers can see the recording, transcript, summary and coach's take." };
     }
     const { info, rec, live } = await this.readyRecording(id);
     if (!info) return { ok: false, message: `No meeting ${id}.` };

@@ -61,7 +61,7 @@ Who gets the feed: the session that started the recording with the `record` skil
 
 ## After a meeting
 
-When the recording is ready, Call.md publishes the call's page on VideoDB. Anyone with the link can play the recording and read the transcript, summary and coach's take. Recent Calls or `review` opens it again. The user can turn automatic opening off in Settings.
+When the recording is ready, Call.md publishes the call's page on VideoDB. New pages are private by default. Use Share in VideoDB to grant access by email or link. Viewers can play the recording and read the transcript, summary and coach's take. Recent Calls or `review` opens it again. The user can turn automatic opening off in Settings.
 
 The coach's review comes from the AI coach, which follows the coach prompt the user can edit in Settings and runs on VideoDB's text generation in the user's account. Until it lands, and if it fails, the page shows a quick take from the call's numbers. The AI coach writes only when the call had 45 seconds of speech, 20 of them the user's; otherwise the page says they spoke too little for one.
 

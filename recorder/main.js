@@ -6033,7 +6033,7 @@ async function boot() {
   recorder = new Recorder({
     dataDir: DATA,
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
-    // the person's own names, so a call never copies stale or self entries and the public page never names them.
+    // the person's own names, so a call never copies stale or self entries and the call's page never names them.
     upcomingEvents: () => upcomingMeetings(),
     selfNames: () => selfNames(),
     codexText: codexSummaryText, // Summary › Codex (lib/recorder.js summarizeMeeting)

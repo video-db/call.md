@@ -19,8 +19,8 @@
  * hidden, or the screen off) and where the recording moved to another
  * window. Only app names are known here.
  *
- * A shared page (renderSharedHtml) is the same page published for anyone
- * with the link: it plays the stream itself, since the published page may
+ * A shared page (renderSharedHtml) is the same page on VideoDB. The owner
+ * controls access in the console: it plays the stream itself, since the published page may
  * not embed the player, and leaves out what only works on this computer
  * (the Ask links and local files).
  *
@@ -833,7 +833,7 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  // The public page never names the calendar's invitees: anyone with the link can open it. They stay on this computer
+  // The page never names the calendar's invitees: its owner can share it with anyone. They stay on this computer
   // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
   renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
   askLinks,

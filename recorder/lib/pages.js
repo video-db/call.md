@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Shared call pages: a call's page published as a public VideoDB page that
- * anyone with the link opens at <console>/artifact/<id>. The page is HTML
+ * New call pages are private. The owner manages access at
+ * <console>/artifact/<id>. Updates preserve that choice. The page is HTML
  * only; it makes no calls to VideoDB, and the recording plays from its
  * stream link.
  *
@@ -61,8 +61,8 @@ async function request({ fetch, base, credential }, method, id, body) {
   throw new PageError(`VideoDB could not share the page (${res.status}).`, { status: res.status });
 }
 
-/** Publish the HTML or update the existing link. A failed PATCH must never create a second public page. */
-async function publishPage({ title, html, id = null, beforePost, ...client }) {
+/** Publish the HTML or update the existing link. A failed PATCH must never create a second page. */
+async function publishPage({ title, html, collectionId, id = null, beforePost, ...client }) {
   const page = { name: String(title || 'Call').slice(0, MAX_TITLE), content: html };
   if (id) {
     const res = await request(client, 'PATCH', id, page);
@@ -70,7 +70,7 @@ async function publishPage({ title, html, id = null, beforePost, ...client }) {
     return { id, url: `${client.console}/artifact/${id}`, updated: true };
   }
   beforePost?.();
-  const res = await request(client, 'POST', null, { type: 'public', ...page });
+  const res = await request(client, 'POST', null, { type: 'private', collection_id: collectionId, ...page });
   const body = await res.json().catch(() => null);
   if (!validId(body?.id, client.credential)) throw new PageError('VideoDB did not return the page.');
   return { id: body.id, url: `${client.console}/artifact/${body.id}`, updated: false };
@@ -282,7 +282,7 @@ class PageQueue {
       if (client.id && info.page_step === step) {
         return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
       }
-      // No invitees on the public page (lib/review.js renderSharedHtml).
+      // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
       const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
       // A crash after dispatch may leave an untracked page. Only server-side
       // idempotency can make a retry safe when the POST response was lost.
@@ -295,7 +295,7 @@ class PageQueue {
         store.writeJson(file, fresh);
         job.posting = true;
       };
-      const page = await publishPage({ ...client, title: info.title, html, beforePost });
+      const page = await publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
       return { ok: true, ...page, step };
     } catch (error) {
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');

@@ -2223,6 +2223,26 @@ async function runTo(ctx, m, from, to) {
   }
 }
 
+test('only an accepted automatic stop notifies the UI before clearing the question, even if the observer throws', async (t) => {
+  for (const auto of [true, false]) {
+    const ctx = setup(STILL);
+    t.after(() => ctx.rec.shutdown());
+    const m = await started(ctx);
+    await ctx.rec.checkLimit(m, later(m, 85));
+    const events = [];
+    ctx.rec.d.ui.autoStop = reason => {
+      events.push([reason, lastPill(ctx)?.kind, m.stopping]);
+      throw new Error('observer failed');
+    };
+    const stop = ctx.rec.stop(auto ? 'limit' : 'user', { auto });
+    await ctx.rec.stop('idle', { auto: true }); // a racing stop does not win
+    await stop;
+    assert.deepEqual(events, auto ? [['limit', 'limit', true]] : []);
+    assert.equal(eventsOf(m).filter(e => e.t === 'ended').length, 1);
+    assert.equal(ctx.rec.status, 'idle');
+  }
+});
+
 test('the length limit: 90 minutes unless Settings says otherwise; five minutes before, Keep going adds 30 minutes, any number of times (REC-63, REC-95, UI-29)', async () => {
   const ctx = setup(STILL);
   const m = await started(ctx, { title: 'Board meeting' });

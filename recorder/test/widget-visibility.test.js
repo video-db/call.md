@@ -27,7 +27,6 @@ function boot(show = 'always', platform = 'win32') {
   const timers = new Map();
   const logs = [];
   const calls = [];
-  let pill = null;
   let now = 0;
   class Window extends EventEmitter {
     constructor(opts) {
@@ -49,11 +48,11 @@ function boot(show = 'always', platform = 'win32') {
     }
     showInactive() { calls.push('show'); this.visible = true; this.emit('show'); }
     hide() { calls.push('hide'); this.visible = false; }
-    send(type, parts, extra) { ipcMain.emit('widget', { sender: this.webContents }, { type, parts, ...extra }); }
+    send(type, parts, extra, senderFrame) { ipcMain.emit('widget', { sender: this.webContents, senderFrame }, { type, parts, ...extra }); }
     crash() { this.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); }
   }
   const ctx = {
-    app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), process: { env: {} },
+    setImmediate, app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), process: { env: {} },
     callOffQuit() {}, ensureRecorderJson() {}, settingsChanged() {}, track() {},
     notifications: new Set(), NAME: 'Call.md', trayImages: null,
     Notification: class extends EventEmitter { static isSupported() { return true; } show() {} },
@@ -73,7 +72,7 @@ function boot(show = 'always', platform = 'win32') {
     auth: { status: () => ({}) }, chosenAssistant() {}, askTopic() {}, activeKeys: {}, BILLING_URL: '', SERVERS: {}, updater: null,
     CAP: { snapshot() {} }, txModel: {}, setup: { welcome: true }, setupFlow: {},
     setupStepNow: () => 0, setupShowing: () => false, setupPillSeen: () => ({ kind: 'setup' }),
-    questions: { current: () => pill, set: (_, p) => { pill = p; } },
+    questions: new (require('../lib/prompts').Questions)(),
     applyContentProtection() {}, placeWidget() {}, Layout: { forPage: () => ({}) },
     tipSoon() {}, trackControl() {}, refreshTray() {}, syncCalendarCard() {}, previewsFor() {},
     allowTyping() {}, watchPermissions() {}, pushState() { calls.push(ctx.widget.visible ? 'visible' : 'hidden'); },
@@ -84,7 +83,7 @@ function boot(show = 'always', platform = 'win32') {
     section('function sendLayout()', 'function placeWidget()'),
     section('function rearmClickThrough(', '// --------------------------------------------------------- questions'),
     section('let lastPillKind', '/**\n * The controls never take'),
-    section('function setPill(', '/** Refreshes an open question'),
+    section('function setPill(', '/** The recorder\'s questions arrive here'),
     section('function showSetup()', '/** Something changed'),
     section('function showControls(', '/**'),
     section('function routes()', 'const BUSY_WORDS'),
@@ -101,6 +100,7 @@ function boot(show = 'always', platform = 'win32') {
   ].join('\n'), ctx);
   return {
     ctx, win: ctx.widget, calls, logs, timers, screen, settings,
+    autoStop: vm.runInContext('reason => widgetGate.autoStop(reason)', ctx),
     tick(ms) {
       const end = now + ms;
       // A retry can cancel its watchdog in the same tick.
@@ -472,17 +472,18 @@ for (const status of ['recording', 'paused']) {
     ctx.recorder.status = status;
     const question = { text: 'private text', actions: [{ id: 'stop' }] };
     ctx.setPill('recorder', question);
+    const pending = ctx.questions.current();
     win.rejectShape = rects => rects.some(r => r.y < bar.y - 2);
     win.send('shape', [compact, panel]);
     tick(100);
     assert.deepEqual(win.rects, regionFor(compact));
-    assert.equal(ctx.questions.current(), question);
+    assert.equal(ctx.questions.current(), pending);
     assert.ok(logs.some(l => l.info?.questionClipped === true));
     assert.equal(JSON.stringify(logs).includes(question.text), false);
     win.rejectShape = false;
     ctx.sendLayout(); // Identical geometry, so the renderer deduplicates it.
     assert.deepEqual(win.rects, regionFor(compact, panel));
-    assert.equal(ctx.questions.current(), question);
+    assert.equal(ctx.questions.current(), pending);
     tick(10000);
     assert.equal(calls.includes('hide') || calls.includes('reload'), false);
   });
@@ -513,4 +514,181 @@ test('an old document cannot install its shape after the new ready on the same w
   win.send('shape', [bar], { shapeId: 'second' });
   assert.deepEqual(win.rects, regionFor(bar));
   assert.equal(win.visible, true);
+});
+
+function clippedQuestion(status = 'recording', kind = 'limit', ask) {
+  const f = shown();
+  const { win, ctx } = f;
+  ctx.recorder.status = status;
+  ctx.setPill('recorder', { kind, ask, text: 'private title', actions: [{ id: 'keep' }] });
+  f.attempts = [];
+  win.rejectShape = rects => {
+    const full = rects.some(r => r.y < 100);
+    f.attempts.push(full ? 'full' : 'bar');
+    return full && !f.recovered;
+  };
+  win.send('shape', [compact, panel]);
+  f.tick(650);
+  assert.deepEqual(win.rects, regionFor(compact));
+  return f;
+}
+
+test('a static question recovers after 650 ms of rejection without a new layout', () => {
+  for (const status of ['recording', 'paused']) {
+    const f = clippedQuestion(status);
+    f.recovered = true;
+    f.tick(949);
+    assert.deepEqual(f.win.rects, regionFor(compact));
+    f.tick(1);
+    assert.deepEqual(f.win.rects, regionFor(compact, panel));
+    f.tick(10000);
+    assert.deepEqual(f.attempts, ['full', 'full', 'bar', 'full', 'full']);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.calls.includes('hide') || f.calls.includes('reload'), false);
+  }
+});
+
+test('permanent rejection ends question retries at 7.6 s and a later layout still restores it', () => {
+  const f = clippedQuestion();
+  const question = f.ctx.questions.current();
+  for (const delay of [950, 2000, 4000]) {
+    const n = f.attempts.length;
+    f.tick(delay - 1);
+    assert.equal(f.attempts.length, n);
+    f.tick(1);
+    assert.equal(f.attempts.length, n + 1);
+  }
+  f.tick(60000);
+  assert.equal(f.attempts.length, 7);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.win.visible, true);
+  assert.deepEqual(f.win.rects, regionFor(compact));
+  assert.equal(f.ctx.questions.current(), question);
+  assert.equal(f.logs.filter(l => l.name === 'Windows controls question still clipped').length, 1);
+  assert.equal(JSON.stringify(f.logs).includes(question.text), false);
+  f.recovered = true;
+  f.ctx.sendLayout();
+  assert.deepEqual(f.win.rects, regionFor(compact, panel));
+});
+
+test('resolution, a different panel, Hide, reload, close and full recovery cancel question retries', () => {
+  for (const cancel of [
+    f => f.ctx.setPill('recorder', null),
+    f => f.ctx.setPill('recorder', { kind: 'end', actions: [{ id: 'keep' }] }),
+    f => f.ctx.setPill('quit', { actions: [{ id: 'quit-cancel' }] }),
+    f => f.ctx.actions['hide-widget'](),
+    f => f.win.loadFile(),
+    f => f.win.emit('closed'),
+    f => { f.recovered = true; f.ctx.sendLayout(); },
+  ]) {
+    const f = clippedQuestion();
+    assert.equal(f.timers.size, 1);
+    cancel(f);
+    const attempts = f.attempts.length;
+    f.tick(4000);
+    assert.equal(f.attempts.length, attempts, String(cancel));
+    assert.equal(f.logs.some(l => l.name === 'Windows controls question still clipped'), false);
+  }
+});
+
+test('only a matching automatic stop with a still-clipped recorder question is logged', async () => {
+  for (const [kind, ask, reason] of [['limit', undefined, 'limit'], ['end', 'idle', 'idle'], ['end', 'quiet', 'ended']]) {
+    for (const state of ['clipped', 'restored', 'hidden', 'replaced']) {
+      const f = clippedQuestion('recording', kind, ask);
+      f.tick(10000);
+      if (state === 'restored') { f.recovered = true; f.ctx.sendLayout(); }
+      if (state === 'hidden') f.ctx.actions['hide-widget']();
+      if (state === 'replaced') f.ctx.setPill('recorder', { ...f.ctx.questions.current() });
+      for (const stop of ['user', 'quit', 'failed', 'limit', 'idle', 'ended']) f.autoStop(stop);
+      await new Promise(setImmediate);
+      const events = f.logs.filter(l => l.name === 'automatic stop while Windows controls question clipped');
+      assert.deepEqual(events.map(e => e.info.reason), state === 'clipped' ? [reason] : []);
+      assert.equal(JSON.stringify(f.logs).includes('private title'), false);
+    }
+  }
+});
+
+test('a delayed ready and shape cannot replace the current Windows document on the same WebContents', () => {
+  for (const oldFirst of [false, true]) {
+    const { win, calls } = boot();
+    win.emit('ready-to-show');
+    win.send('ready', null, { shapeId: 'old' });
+    win.loadFile();
+    if (oldFirst) win.send('ready', null, { shapeId: 'old' });
+    win.send('ready', null, { shapeId: 'new' });
+    win.send('ready', null, { shapeId: 'old' });
+    win.send('shape', [bar, panel], { shapeId: 'old' });
+    assert.equal(win.visible, false);
+    assert.equal(calls.filter(c => c === 'request').length, 2);
+    win.send('shape', [compact], { shapeId: 'new' });
+    assert.deepEqual(win.rects, regionFor(compact));
+    assert.equal(win.visible, true);
+  }
+});
+
+test('the clipped Quit confirmation is identified without answering it or logging its text', () => {
+  const f = shown();
+  f.ctx.recorder.status = 'recording';
+  f.ctx.setPill('quit', require('../lib/prompts').quitPill());
+  const prompt = f.ctx.questions.current();
+  f.win.rejectShape = rects => rects.some(r => r.y < 100);
+  f.win.send('shape', [compact, panel]);
+  f.tick(60000);
+  const warning = f.logs.find(l => l.name === 'Windows region limited to the floating bar');
+  assert.equal(warning.info.quitClipped, true);
+  assert.equal(JSON.stringify(f.logs).includes(prompt.tag), false);
+  assert.equal(f.ctx.questions.current(), prompt);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.win.visible, true);
+  assert.deepEqual(f.win.rects, regionFor(compact));
+});
+
+test('only the current main frame can announce ready for a Windows load', () => {
+  const { win, calls } = boot();
+  win.emit('ready-to-show');
+  win.webContents.mainFrame = { frameToken: 'current' };
+  for (const senderFrame of [null, { frameToken: 'previous' }, { frameToken: 'current', detached: true }]) {
+    win.send('ready', null, { shapeId: 'wrong' }, senderFrame);
+  }
+  assert.equal(calls.includes('request'), false);
+  win.send('ready', null, { shapeId: 'right' }, win.webContents.mainFrame);
+  win.send('shape', [bar], { shapeId: 'right' });
+  assert.equal(win.visible, true);
+});
+
+test('a new or updated question with identical geometry gets a fresh budget even after exhaustion', () => {
+  for (const method of ['setPill', 'updatePill']) {
+    for (const delay of [0, 10000]) {
+      const f = clippedQuestion();
+      f.tick(delay);
+      const previous = f.ctx.questions.current();
+      f.ctx[method]('recorder', { ...previous, text: 'replacement' });
+      assert.notEqual(f.ctx.questions.current(), previous);
+      assert.equal(f.calls.at(-1), 'request');
+      f.tick(800);
+      f.recovered = true;
+      f.tick(10000);
+      assert.deepEqual(f.win.rects, regionFor(compact, panel));
+      assert.equal(f.timers.size, 0);
+      assert.equal(f.calls.includes('hide') || f.calls.includes('reload'), false);
+    }
+  }
+});
+
+test('new geometry supersedes a queued question retry and a different panel never inherits old bounds', () => {
+  for (const kind of ['limit', 'end']) {
+    const f = clippedQuestion();
+    f.ctx.setPill('recorder', { kind, actions: [{ id: 'stop' }] });
+    f.recovered = true;
+    if (kind === 'end') {
+      f.ctx.sendLayout();
+      f.tick(10000);
+      assert.deepEqual(f.win.rects, regionFor(compact));
+    }
+    const replacement = { ...panel, x: 80, width: 128 };
+    f.win.send('shape', [bar, replacement]);
+    f.tick(20000);
+    assert.deepEqual(f.win.rects, regionFor(bar, replacement));
+    assert.equal(f.timers.size, 0);
+  }
 });

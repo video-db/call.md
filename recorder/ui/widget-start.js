@@ -32,6 +32,7 @@ sizes.observe(txBox);
 
 render();
 reportSize();
+let refreshShape = null;
 const shapeId = document.documentElement.classList.contains('win') ? crypto.randomUUID() : undefined;
 send({ type: 'ready', shapeId });
 
@@ -92,9 +93,11 @@ function watchShape() {
     moved.observe(el, { attributes: true });
     resized.observe(el);
   }
-  window.addEventListener('resize', () => {
-    last = ''; // A new display can resize the native window even if the bar stays put.
+  // Both a new display and a replacement question can keep the same DIP bounds.
+  refreshShape = () => {
+    last = '';
     schedule();
-  });
+  };
+  window.addEventListener('resize', refreshShape);
   report();
 }

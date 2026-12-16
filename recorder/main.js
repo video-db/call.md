@@ -629,6 +629,9 @@ function rearmClickThrough(why = 'timer') {
 // setShape succeeds. First paint and the renderer's region can arrive in either order.
 function windowsWidgetGate(win, createdAt, autoShow) {
   const deadline = 5000;
+  const questionDelays = [1000, 2000, 4000];
+  let clipped = null;
+  let awaitingReady = false;
   let desired = null;
   let installed = null;
   let pending = false;
@@ -643,10 +646,16 @@ function windowsWidgetGate(win, createdAt, autoShow) {
 
   const current = () => desired && desired === installed;
 
+  function cancelRetry() {
+    clearTimeout(retry);
+    retry = null;
+    clipped = null;
+  }
+
   function cancel() {
     clearTimeout(timer);
-    clearTimeout(retry);
-    timer = retry = null;
+    timer = null;
+    cancelRetry();
   }
 
   function hide() {
@@ -683,8 +692,8 @@ function windowsWidgetGate(win, createdAt, autoShow) {
   function reset(gone) {
     widgetReady = false;
     desired = installed = null;
-    clearTimeout(retry);
-    retry = null;
+    awaitingReady = !gone;
+    cancelRetry();
     if (win.isVisible()) {
       pending = true;
       hide();
@@ -714,8 +723,12 @@ function windowsWidgetGate(win, createdAt, autoShow) {
       return;
     }
     const question = questions.current(['reminder']);
+    if (question?.actions?.length || question?.skip) {
+      clipped ??= { question, retries: 0 };
+      clipped.confirmed = true;
+    }
     log('warn', 'Windows region limited to the floating bar', {
-      questionClipped: Boolean(question?.actions?.length || question?.skip),
+      questionClipped: Boolean(clipped), quitClipped: clipped?.question.slot === 'quit',
     });
   }
 
@@ -753,6 +766,18 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     }
     if (attempt < 2 && !failed && (win.isVisible() || pending || autoShow)) {
       retry = setTimeout(() => apply(attempt + 1), attempt ? 500 : 100);
+    } else if (clipped && win.isVisible() && live(recorder?.status)) {
+      // A stationary question may never produce another layout. Spend a finite
+      // budget per question, without touching the recorder's answer deadline.
+      if (clipped.retries < questionDelays.length) {
+        retry = setTimeout(() => {
+          if (!win.isVisible() || !live(recorder?.status)) return;
+          clipped.retries++;
+          apply(3);
+        }, questionDelays[clipped.retries]);
+      } else if (attempt === 3) {
+        log('warn', 'Windows controls question still clipped', { quitClipped: clipped.question.slot === 'quit' });
+      }
     }
     watch();
   }
@@ -771,6 +796,39 @@ function windowsWidgetGate(win, createdAt, autoShow) {
     get pending() { return pending; },
     get failed() { return failed || Boolean(desired && !current() && !win.isVisible()); },
     reset,
+    ready(frame, id) {
+      // One ready per main-frame load. A late ready from the old page must
+      // neither claim this load nor replace the accepted document's token.
+      if (!awaitingReady || frame === null || frame?.detached || frame?.frameToken !== win.webContents.mainFrame?.frameToken) return false;
+      if (id && id === widgetShapeId) return false;
+      awaitingReady = false;
+      return true;
+    },
+    questionChanged(pill) {
+      if (!clipped || clipped.question === pill) return false;
+      const previous = clipped.question;
+      cancelRetry();
+      // Rewording an existing card need not change a single pixel. Allow a
+      // fresh layout to win first, then retry its settled bounds independently.
+      if (pill && pill.slot === previous.slot && pill.kind === previous.kind &&
+          (pill.actions?.length || pill.skip) && !desired.moving) {
+        clipped = { question: pill, retries: 0, confirmed: false };
+        retry = setTimeout(() => apply(), 100);
+      } else {
+        // Never restore a different or departed panel using the old bounds.
+        desired = installed;
+      }
+      return true;
+    },
+    autoStop(reason) {
+      const q = clipped?.question;
+      if (!clipped?.confirmed || q.slot !== 'recorder' || q !== questions.current(['reminder']) || !win.isVisible()) return;
+      if ((reason === 'limit' && q.kind === 'limit') ||
+          (q.kind === 'end' && ((reason === 'idle' && q.ask === 'idle') || (reason === 'ended' && q.ask === 'quiet')))) {
+        // Match before the recorder clears the question, but keep log I/O off the stop path.
+        setImmediate(() => log('warn', 'automatic stop while Windows controls question clipped', { reason }));
+      }
+    },
     painted() {
       paintAt = Date.now();
       if (autoShow) this.visible(true);
@@ -894,6 +952,7 @@ let lastPillKind = null; // for the log: what the panel above the bar shows, whe
 function renderPill(fresh) {
   // The calendar reminder shows in the call card at the top right, not here.
   const pill = questions.current(['reminder']);
+  const refreshShape = widgetGate?.questionChanged(pill);
   syncCalendarCard();
   // A card that closes and comes straight back is otherwise invisible in the log.
   const kind = pill ? `${pill.kind || 'question'}${pill.slot ? `:${pill.slot}` : ''}` : null;
@@ -902,6 +961,7 @@ function renderPill(fresh) {
     lastPillKind = kind;
   }
   sendWidget({ type: 'pill', pill });
+  if (refreshShape) sendWidget({ type: 'shape', refresh: true });
   previewsFor(pill);
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
@@ -2731,6 +2791,7 @@ ipcMain.on('widget', (event, msg) => {
   trackControl(msg);
   switch (msg.type) {
     case 'ready':
+      if (widgetGate && !widgetGate.ready(event.senderFrame, msg.shapeId)) return;
       widgetReady = true;
       widgetShapeId = msg.shapeId;
       if (windows.shapeWidget()) sendWidget({ type: 'shape' });
@@ -6274,6 +6335,7 @@ async function boot() {
         refreshTray();
       },
       pill: onRecorderPill,
+      autoStop: reason => widgetGate?.autoStop(reason),
       flash,
       caption,
       tipNice: niceCoachTip,

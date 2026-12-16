@@ -1454,6 +1454,13 @@ test('Windows registers the bar shape even when hit testing already starts in na
   await p.waitForFunction(() => document.documentElement.classList.contains('shaped') &&
     window.qa.sent.some(m => m.type === 'shape' && m.parts[0]?.width > 0));
   const count = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'shape').length);
+  // A replacement question can have exactly the same geometry as its predecessor.
+  const latest = () => p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+  const previous = await latest();
+  const initial = await count();
+  await p.evaluate(() => window.qa.emit({ type: 'shape', refresh: true }));
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, initial);
+  assert.deepEqual(await latest(), previous);
   const before = await count();
   await p.evaluate(() => {
     window.qa.emit({ type: 'shape' });

@@ -3640,9 +3640,10 @@ async function appAction(msg) {
     case 'copy-call-page': {
       // A stale row must never restore a page that has since been taken down.
       const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
-      if (!recorder.pages.held(msg.id, appData.callInfo(DATA, msg.id)?.info)) return failure;
+      const expectedPage = appData.callInfo(DATA, msg.id)?.info;
+      if (!recorder.pages.held(msg.id, expectedPage)) return failure;
       try {
-        const result = await recorder.copyCallPage(msg.id);
+        const result = await recorder.copyCallPage(msg.id, expectedPage);
         if (!result.ok) return { ok: false, message: result.message };
         clipboard.writeText(result.page.url);
         return { ok: true, message: 'Call page link copied' };

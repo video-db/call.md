@@ -6266,19 +6266,19 @@ class Recorder {
     return 'The recording is still being prepared. It takes a few minutes after the meeting ends. Try again shortly.';
   }
 
-  // Only an explicit page-copy action may authorize another create after a lost reply.
-  copyCallPage(id) {
-    return this.share({ meeting: id, what: 'page', retryUncertain: true });
+  // Only an explicit copy can replace a missing page or resolve a lost reply.
+  copyCallPage(id, expectedPage) {
+    return this.share({ meeting: id, what: 'page', retryUncertain: true, expectedPage });
   }
 
-  async share({ meeting, what = 'recording', retryUncertain = false }) {
+  async share({ meeting, what = 'recording', retryUncertain = false, expectedPage }) {
     const id = this.resolveMeetingId(meeting);
     if (!id) return { ok: false, message: this.notFound(meeting) };
     const dir = P.meetingDir(this.d.dataDir, id);
     const base = { meeting_id: id, transcript_file: path.join(dir, 'transcript.md'), summary_file: path.join(dir, 'summary.md') };
     if (what === 'transcript') return { ok: true, ...base, title: (store.readJson(path.join(dir, 'info.json')) || {}).title };
     if (what === 'page') {
-      const { page, title, restored } = await this.pages.copy(id, retryUncertain) || {};
+      const { page, title, restored } = await this.pages.copy(id, retryUncertain, expectedPage) || {};
       if (!page) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!page.ok) return page;
       return { ok: true, ...base, title, page: { url: page.url, restored: Boolean(restored) },

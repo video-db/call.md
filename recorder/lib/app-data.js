@@ -70,7 +70,8 @@ async function callRow(dataDir, id) {
       percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null,
     };
   }
-  const entry = { key, row, pending: info?.page_pending };
+  const page = info?.page_pending && { meeting_id: id, page_owner: info.page_owner, shared_page: info.shared_page, page_pending: info.page_pending };
+  const entry = { key, row, page };
   rowCache.set(dir, entry);
   return entry;
 }
@@ -81,7 +82,7 @@ async function listCalls(dataDir, pages) {
     const entry = await callRow(dataDir, id); // one call at a time: never a burst of reads during a recording
     if (!entry?.row) continue;
     // Check live creates outside the disk cache. A lost reply and an in-flight create share a marker.
-    const held = entry.pending && pages?.held(id, { page_pending: entry.pending });
+    const held = entry.page && pages?.held(id, entry.page);
     rows.push(held ? { ...entry.row, unresolvedPage: true } : entry.row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));

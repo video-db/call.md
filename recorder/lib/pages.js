@@ -29,8 +29,20 @@ function attemptKey(id, info) {
   return target && createHash('sha256').update(JSON.stringify([id, info.page_owner, ...target])).digest('hex');
 }
 
+// A removal or missing-page reply concerns one page, even if the meeting
+// later changes accounts or receives a replacement.
+function pageKey(id, info) {
+  if (!id || !info?.page_owner || !info.shared_page?.id) return null;
+  return createHash('sha256').update(JSON.stringify([id, info.page_owner, info.shared_page.id, 'page'])).digest('hex');
+}
+
+function missingPage(info) {
+  const missing = info?.page_pending?.missing;
+  return missing?.target && missing.target === pageKey(info.meeting_id, info) ? missing : null;
+}
+
 function heldKey(info) {
-  if (!uncertainPage(info)) return null;
+  if (!uncertainPage(info) && !missingPage(info)?.confirmed) return null;
   return JSON.stringify([info.page_owner, info.shared_page?.id, info.page_pending]);
 }
 
@@ -115,7 +127,7 @@ function sharedPlayback(html, model, stream) {
 }
 
 function needsRecordingUpdate(info, { legacy = false } = {}) {
-  if (!info || (!legacy && readOnlyPage(info)) || info.page_removed || recordingOnPage(info)) return false;
+  if (!info || (!legacy && readOnlyPage(info)) || info.page_removed || missingPage(info)?.confirmed || recordingOnPage(info)) return false;
   // An older response could erase page_pending even though its page still shows a waiting step.
   const waiting = info.shared_page?.id && /^(uploading|processing|failed|ready)(:|$)/.test(info.page_step);
   return Boolean((info.page_pending || waiting) && playable(info.export));
@@ -143,7 +155,7 @@ function readOnlyPage(info) {
 }
 
 function pageUrl(info) {
-  if (uncertainPage(info)) return null;
+  if (uncertainPage(info) || missingPage(info)?.confirmed) return null;
   const id = info?.shared_page?.id;
   return !info?.page_removed && SERVERS.console && typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)
     ? `${SERVERS.console}/artifact/${id}` : null;
@@ -176,6 +188,7 @@ class PageQueue {
     this.changed = changed;
     this.resuming = resuming;
     this.warnUncertain = warnUncertain;
+    this.launch = randomUUID();
     this.jobs = new Map();
     this.reads = new Map();
     this.copies = new Map();
@@ -214,6 +227,7 @@ class PageQueue {
   }
 
   held(id, info) {
+    if (missingPage(info)?.confirmed) return pending('invalid');
     return uncertainPage(info, this.jobs.get(id)?.posting);
   }
 
@@ -227,7 +241,7 @@ class PageQueue {
   }
 
   state(id) {
-    const info = store.readInfo(this.file(id));
+    const info = this.readForResume(id);
     if (info === store.READ_BUSY) return pending();
     const held = this.held(id, info);
     if (held) return held;
@@ -243,7 +257,7 @@ class PageQueue {
   }
 
   // A meeting has one current page. Replace its acknowledgement atomically,
-  // independently of info.json. A stale file cannot match a new request.
+  // independently of info.json. Removals bind to the page, updates to the request.
   acknowledgementFile(id) {
     return path.join(this.dir(id), 'page-ack.json');
   }
@@ -253,20 +267,30 @@ class PageQueue {
     const file = this.file(id);
     const attempt = attemptKey(id, info);
     const active = this.jobs.get(id);
-    if (!attempt || info.page_removed || (active?.running && active.attempt === attempt)) return info;
+    const target = pageKey(id, info);
+    if ((!attempt && !target) || info.page_removed || (attempt && active?.running && active.attempt === attempt)) return info;
     try {
       let ack = store.readInfo(this.acknowledgementFile(id));
       if (ack === store.READ_BUSY) return ack;
+      if (ack?.method === 'DELETE' && ack.status === 'removed' && target && ack.target === target &&
+          ack.page_id === info.shared_page.id && !uncertainPage(info)) {
+        this.applyRemoval(info);
+        store.writeJson(file, info);
+        return info;
+      }
+      if (!attempt) return info;
       if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
         // Older builds saved interrupted creates in the meeting log.
         const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
         ack = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
       }
       if (ack?.attempt !== attempt || (info.page_pending.patch_id && ack.page_id !== info.shared_page.id)) return info;
-      if (ack.retryAt) {
+      if (ack.status === 'missing') {
+        info.page_pending = { status: 'invalid', missing: ack.missing };
+      } else if (ack.retryAt) {
         info.page_pending = ack.manual
           ? { status: 'uncertain', post_id: info.page_pending.post_id, retryAt: ack.retryAt }
-          : { status: 'rate_limited', retryAt: ack.retryAt };
+          : { status: 'rate_limited', retryAt: ack.retryAt, missing: missingPage(info) || undefined };
       } else {
         if (!validId(ack.page_id) || !ack.step) return info;
         this.applyPage(info, ack);
@@ -281,6 +305,14 @@ class PageQueue {
       // Never let an unreadable acknowledgement authorize a new request.
       return store.READ_BUSY;
     }
+  }
+
+  applyRemoval(info) {
+    delete info.shared_page;
+    delete info.page_step;
+    delete info.page_playback_version;
+    delete info.page_pending;
+    info.page_removed = true;
   }
 
   applyPage(info, ack) {
@@ -311,13 +343,15 @@ class PageQueue {
 
   // Claim an explicit copy before its first potentially delayed read. Background
   // updates can still mark the job dirty, but cannot inherit that permission.
-  copy(id, retryUncertain) {
+  copy(id, retryUncertain, expectedPage) {
     const owner = this.owner();
     const active = this.copies.get(id);
     if (retryUncertain && active) return active.owner === owner ? active.promise : { page: this.unavailable() };
     const request = store.withInfo(this.file(id), async info => {
       if (!info) return { page: { ok: false, message: `No meeting ${id}.` } };
       if (retryUncertain && owner !== this.owner()) return { page: this.unavailable() };
+      // A row can resolve or be taken down while its click waits for the disk.
+      if (expectedPage && (!this.held(id, info) || heldKey(info) !== heldKey(expectedPage))) return { page: pending('invalid') };
       const url = pageUrl(info);
       if (!url && !info.media_owner && !uncertainPage(info)) {
         try {
@@ -329,7 +363,14 @@ class PageQueue {
       const { title, page_removed: restored } = info;
       const page = url ? { ok: true, url } : await this.queue(id, info, { restore: true, immediate: true, retryUncertain });
       return { page, title, restored };
-    }, { read: retryUncertain ? () => this.readForResume(id, true) : store.readInfo, cancelled: () => this.closed });
+    }, {
+      read: file => {
+        const info = store.readInfo(file);
+        if (!retryUncertain && uncertainPage(info)) return info;
+        return this.readForResume(id, retryUncertain, info);
+      },
+      cancelled: () => this.closed,
+    });
     if (!retryUncertain) return request;
     const promise = request.finally(() => this.copies.delete(id));
     this.copies.set(id, { owner, promise });
@@ -462,7 +503,7 @@ class PageQueue {
         // Regeneration can also come from progress, title changes or notes arriving
         // before the player. Send only visible steps, folding those changes into the next one.
         const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
-        if (client.id && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
+        if (client.id && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
           return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
         }
         // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
@@ -486,7 +527,10 @@ class PageQueue {
           job.posting = true;
         };
         if (client.id) {
-          info.page_pending = { patch_id: randomUUID() };
+          const previous = missingPage(info);
+          job.pageOwner = info.page_owner;
+          job.missing = { target: pageKey(id, info), launch: this.launch, confirmed: Boolean(previous?.launch && previous.launch !== this.launch) };
+          info.page_pending = { patch_id: randomUUID(), missing: previous || undefined };
           store.writeJson(this.file(id), info);
           job.attempt = attemptKey(id, info);
           job.pageId = client.id;
@@ -500,6 +544,8 @@ class PageQueue {
       }, { read: () => this.readForResume(id, true), cancelled: () => this.closed || !current() });
     } catch (error) {
       if (!current()) return;
+      // A 404 can also mean this login cannot see the original page.
+      if (error instanceof PageError && error.code === 'missing' && job.pageOwner !== this.owner(credential)) return pending('invalid');
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');
       // Only explicit pre-insert rejections clear the marker. A failed fetch,
       // server error or unusable success response cannot rule out acceptance.
@@ -536,7 +582,6 @@ class PageQueue {
   }
 
   dispatch(id, job, generation, current, recovery, info) {
-    const file = this.file(id);
     // Park without disturbing durable pending work or the original retry deadline.
     job.waitingForOwner = this.auth.status().signedIn && !this.owns(info);
     if (job.waitingForOwner) return pending('invalid');
@@ -558,17 +603,7 @@ class PageQueue {
       if (result.superseded) return result.superseded;
       const receivedAt = Date.now();
       const ack = this.acknowledgement(job, recovery, result, receivedAt);
-      let saved = false, logged = false;
-      const persist = () => {
-        if (!ack || saved) return;
-        try {
-          store.writeJson(this.acknowledgementFile(id), ack);
-          saved = true;
-        } catch {
-          // Still try the primary metadata. If both paths are busy, the
-          // next local attempt uses this exact reply and deadline.
-        }
-      };
+      let logged = false;
       const interruptedCreate = () => {
         if (!job.posting || !result.ok || logged) return;
         try {
@@ -579,19 +614,12 @@ class PageQueue {
           // Try again at the next local commit.
         }
       };
-      const commit = this.saveResponse(file, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
-        read: () => {
-          persist();
-          return store.readInfo(file);
-        },
+      const commit = this.saveResponse(id, ack, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
         waiting: interruptedCreate,
         cancelled: () => !current(),
       });
       return Promise.resolve(commit).then(outcome => {
-        if (current()) {
-          persist();
-          if (!outcome || outcome.status === 'uncertain') interruptedCreate();
-        }
+        if (current() && (!outcome || outcome.status === 'uncertain')) interruptedCreate();
         return outcome;
       });
     }).catch(() => pending('failed')).finally(() => {
@@ -606,23 +634,45 @@ class PageQueue {
 
   // Keep received replies separate from outstanding network work. A late
   // optional update or removal still gets its bounded local commit.
-  saveResponse(file, consume, options) {
+  saveResponse(id, ack, consume, options) {
+    const file = this.file(id);
     const replyAt = performance.now();
+    let saved = false;
+    const persist = () => {
+      if (!ack || saved) return;
+      try {
+        store.writeJson(this.acknowledgementFile(id), ack);
+        saved = true;
+      } catch {
+        // Still try the meeting file. Retry the same receipt on local contention.
+      }
+    };
     const result = store.withInfo(file, consume, {
       ...options,
+      read: () => {
+        persist();
+        return store.readInfo(file);
+      },
       deadline: () => this.closed
         ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
         : Infinity,
     });
-    if (!result?.then) return result;
+    if (!result?.then) {
+      persist();
+      return result;
+    }
     this.commits.add(result);
-    return result.finally(() => this.commits.delete(result));
+    return result.finally(() => {
+      persist();
+      this.commits.delete(result);
+    });
   }
 
   acknowledgement(job, recovery, result, ts) {
     if (!job.attempt || result.unchanged) return null;
     const ack = { ts, attempt: job.attempt, page_id: result.id || job.pageId, method: job.posting ? 'POST' : 'PATCH' };
     if (result.ok) return { ...ack, status: 'accepted', step: result.step, playback: result.step.startsWith('ready:') ? PLAYBACK_VERSION : 0 };
+    if (result.status === 'missing' && job.pageId) return { ...ack, status: 'missing', missing: job.missing };
     if (result.status !== 'rate_limited') return null;
     const attempts = !recovery && job.status === result.status ? job.attempts : 0;
     return { ...ack, status: result.status, step: job.previousStep, playback: job.previousPlayback,
@@ -659,9 +709,10 @@ class PageQueue {
       next.attempts = next.retryAt = 0;
       next.status = null;
     } else if (result.status === 'missing') {
-      // Retain the target even after an account switch. A later step can try
-      // that ID again, but a missing page is not a reason to retry on a timer.
-      info.page_pending = { status: 'invalid' };
+      // A second launch must independently confirm the same missing page.
+      // Only an explicit copy can replace it, using the ordinary private POST.
+      info.page_pending = { status: 'invalid', missing: ack.missing };
+      next.dirty = false;
       result = { ...pending('invalid'), missing: true };
     } else if (result.status === 'uncertain' || recovery) {
       // A rejection of a manual retry says nothing about the earlier POST.
@@ -674,7 +725,7 @@ class PageQueue {
       next.attempts = attempts + 1;
       next.retryAt = ack?.retryAt ?? receivedAt + Math.min(60000, this.retry * 2 ** attempts);
       next.status = result.status;
-      info.page_pending = { status: next.status, retryAt: next.retryAt };
+      info.page_pending = { status: next.status, retryAt: next.retryAt, missing: missingPage(info) || undefined };
       next.dirty = true;
     }
     try {
@@ -696,11 +747,13 @@ class PageQueue {
 
   async remove(id) {
     // An interrupted create cannot be taken down by guessing at an earlier ID.
-    return store.withInfo(this.file(id), initial => this.removeOwned(id, initial), { cancelled: () => this.closed });
+    return store.withInfo(this.file(id), initial => this.removeOwned(id, initial), {
+      read: () => this.readForResume(id), cancelled: () => this.closed,
+    });
   }
 
   async removeOwned(id, initial) {
-    const blocked = this.held(id, initial);
+    const blocked = uncertainPage(initial, this.jobs.get(id)?.posting);
     if (blocked) return blocked;
     if (initial && !initial.media_owner) {
       try {
@@ -730,7 +783,8 @@ class PageQueue {
         if (!this.owns(current) || initial.shared_page?.id !== current.shared_page?.id) return this.unavailable();
         const result = await this.send(id, { remove: current });
         if (!result?.ok) return result || pending();
-        return this.saveResponse(this.file(id), info => {
+        const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: current.shared_page.id, target: pageKey(id, current) };
+        return this.saveResponse(id, ack, info => {
           // A late DELETE acknowledges only the ID it targeted.
           const newer = uncertainPage(info);
           if (newer) {
@@ -738,11 +792,7 @@ class PageQueue {
             return newer;
           }
           if (!info || info.page_owner !== current.page_owner || info.shared_page?.id !== current.shared_page?.id) return pending('invalid');
-          delete info.shared_page;
-          delete info.page_step;
-          delete info.page_playback_version;
-          delete info.page_pending;
-          info.page_removed = true;
+          this.applyRemoval(info);
           try {
             store.writeJson(this.file(id), info);
           } catch (error) {

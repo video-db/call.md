@@ -1233,7 +1233,7 @@ function pageCall(t, respond = () => Response.json({ id: 'one' })) {
   ctx.rec.d.auth.pageOwner = () => ctx.account.owner;
   ctx.rec.d.openReview = url => opened.push(url);
   ctx.rec.pages.fetch = async (url, init) => {
-    requests.push({ method: init.method, url, owner: ctx.account.owner, html: JSON.parse(init.body || '{}').content });
+    requests.push({ method: init.method, url, owner: ctx.account.owner, type: JSON.parse(init.body || '{}').type, html: JSON.parse(init.body || '{}').content });
     return respond(requests.length);
   };
   return { ...ctx, requests, opened };
@@ -2451,6 +2451,201 @@ test('switching accounts during processing parks the PATCH until the recording a
   assert.deepEqual(ctx.requests.map(r => [r.method, r.owner]), [['POST', 'A'], ['PATCH', 'A']]);
   assert.match(ctx.requests[1].html, /<video/);
 });
+
+async function pageRow(rec, id) {
+  const appData = require('../lib/app-data');
+  const { callMenuItems } = require('../ui/app');
+  const DATA = rec.d.dataDir;
+  const copied = [];
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const run = name => require('node:vm').runInNewContext(main.match(new RegExp('^async function ' + name + '\\([^]*?^}', 'm'))[0] + '\n' + name, {
+    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) }, flash() {},
+  });
+  const row = (await appData.listCalls(DATA, rec.pages)).find(r => r.id === id);
+  const items = callMenuItems(row, assert.fail, run('appAction'));
+  return { labels: items.map(([label]) => label), copy: items[1][1], tray: () => run('copyCallPage')(id), copied };
+}
+
+function reopenPages(t, ctx) {
+  const { rec } = setup({ dataDir: ctx.dataDir });
+  t.after(() => rec.shutdown());
+  rec.d.auth.pageOwner = () => ctx.account.owner;
+  rec.pages.fetch = ctx.rec.pages.fetch;
+  rec.pages.resumeGap = 0;
+  rec.resumeExportPolls();
+  return rec;
+}
+
+test('a confirmed removal survives a meeting lock through shutdown and belongs only to the original page', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+  const file = ctx.rec.pages.file(m.id);
+  const write = store.writeJson;
+  let locked = true, faults = 0, receipts = 0;
+  t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+    if (dest === ctx.rec.pages.acknowledgementFile(m.id) && info.method === 'DELETE' && ++receipts === 1) {
+      throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+    }
+    if (locked && dest === file && info.page_removed) {
+      faults++;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return write(dest, info, ...args);
+  });
+  const removing = ctx.rec.unsharePage({ meeting: m.id });
+  await until(() => faults);
+  await ctx.rec.shutdown({ deadline: performance.now() + 120 });
+  await removing;
+  locked = false;
+  assert.equal(receipts, 2);
+  const saved = infoOf(m.dir);
+  assert.equal(saved.shared_page.id, 'one');
+  const { rec } = setup({ dataDir: ctx.dataDir });
+  t.after(() => rec.shutdown());
+  rec.d.auth.pageOwner = () => 'A';
+  rec.pages.fetch = ctx.rec.pages.fetch;
+  const other = '2026-12-16-1001-other';
+  const copy = { ...saved, meeting_id: other };
+  store.writeJson(rec.pages.file(other), copy);
+  store.writeJson(rec.pages.acknowledgementFile(other), store.readJson(rec.pages.acknowledgementFile(m.id)));
+  assert.deepEqual(rec.pages.readForResume(other), copy);
+  for (const change of [{ page_owner: 'B' }, { shared_page: { id: 'other' } }, { page_pending: { post_in_flight: true, post_id: 'new' } }]) {
+    store.writeJson(file, { ...saved, ...change });
+    assert.deepEqual(rec.pages.readForResume(m.id), { ...saved, ...change });
+  }
+  store.writeJson(file, saved);
+  rec.resumeExportPolls();
+  assert.ok(infoOf(m.dir).page_removed);
+  assert.equal(rec.pages.state(m.id).status, 'removed');
+  assert.deepEqual((await pageRow(rec, m.id)).labels, ['Open', 'Show files']);
+  rec.rerenderReview(m.id);
+  await rec.pages.update(m.id, { immediate: true });
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+});
+
+test('two missing replies on different launches offer one explicit private replacement on the original row', async t => {
+  const ctx = pageCall(t, n => n === 1 ? Response.json({ id: 'one' })
+    : n <= 4 ? new Response(null, { status: 404 }) : Response.json({ id: 'new-page' }));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  const first = quitMenu(ctx.rec);
+  await first.quit();
+  c.delivered();
+  await until(() => first.exits.length);
+  assert.equal(first.notices.length, 2);
+  const normal = ['Open', 'Show files'];
+  assert.deepEqual((await pageRow(ctx.rec, m.id)).labels, normal);
+  await ctx.rec.pages.update(m.id, { immediate: true });
+  assert.deepEqual((await pageRow(ctx.rec, m.id)).labels, normal, 'two attempts in one launch are insufficient');
+  await ctx.rec.shutdown();
+  const rec = reopenPages(t, ctx);
+  const menu = quitMenu(rec);
+  await menu.quit();
+  await until(() => menu.exits.length);
+  assert.equal(menu.notices.length, 1, 'only the wait notice');
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH', 'PATCH']);
+  assert.ok(ctx.requests.slice(1).every(r => r.url.endsWith('/one')));
+  await rec.shutdown();
+  const next = reopenPages(t, ctx);
+  next.rerenderReview(m.id);
+  await next.pages.update(m.id, { immediate: true });
+  assert.equal(next.pages.state(m.id).url, undefined);
+  assert.equal((await next.share({ meeting: m.id, what: 'page' })).ok, false);
+  assert.equal(ctx.requests.length, 4, 'no automatic create or further update');
+  const row = await pageRow(next, m.id);
+  assert.deepEqual(row.labels, ['Open', 'Copy call page link', 'Show files']);
+  ctx.account.owner = 'B';
+  assert.equal((await row.copy()).ok, false);
+  assert.equal(ctx.requests.length, 4);
+  ctx.account.owner = 'A';
+  const results = await Promise.all([row.copy(), row.copy()]);
+  assert.ok(results.every(r => r.ok && r.message === 'Call page link copied'));
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH', 'PATCH', 'POST']);
+  assert.equal(ctx.requests.at(-1).type, 'private');
+  assert.equal(infoOf(m.dir).shared_page.id, 'new-page');
+  assert.deepEqual((await pageRow(next, m.id)).labels, normal);
+  assert.equal((await row.copy()).ok, false);
+  await row.tray();
+  assert.equal(row.copied.length, 3);
+  assert.ok(row.copied.every(link => link.endsWith('/artifact/new-page')));
+  assert.equal(next.pages.state(m.id).url, row.copied[0]);
+  await next.shutdown();
+  const final = reopenPages(t, ctx);
+  assert.equal((await final.share({ meeting: m.id, what: 'page' })).page.url, row.copied[0]);
+  assert.equal(ctx.requests.length, 5);
+});
+
+for (const lockedReply of [1, 2]) {
+  test(`the missing-page check survives a lock through exit on reply ${lockedReply} and take-down cancels replacement`, async t => {
+    const ctx = pageCall(t, n => n === 1 ? Response.json({ id: 'one' }) : new Response(null, { status: 404 }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    const file = ctx.rec.pages.file(m.id);
+    const write = store.writeJson;
+    let locked = true, faults = 0;
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (locked && dest === file && info.page_pending?.status === 'invalid' && ctx.requests.length === lockedReply + 1) {
+        faults++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(dest, info, ...args);
+    });
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered();
+    for (let i = 1; i <= 2; i++) {
+      const rec = i === 1 ? ctx.rec : reopenPages(t, ctx);
+      if (i === lockedReply) await until(() => faults);
+      else await until(() => ctx.requests.length === i + 1 && !rec.pages.hasWork(m.id));
+      await rec.shutdown({ deadline: performance.now() + 120 });
+      if (i === lockedReply) locked = false;
+    }
+    const rec = reopenPages(t, ctx);
+    const row = await pageRow(rec, m.id);
+    assert.deepEqual(row.labels, ['Open', 'Copy call page link', 'Show files']);
+    const prior = infoOf(m.dir);
+    assert.equal((await rec.unsharePage({ meeting: m.id })).ok, true);
+    assert.equal((await row.copy()).ok, false);
+    assert.equal((await rec.copyCallPage(m.id, prior)).ok, false);
+    assert.deepEqual((await pageRow(rec, m.id)).labels, ['Open', 'Show files']);
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH', 'DELETE']);
+    assert.ok(infoOf(m.dir).page_removed);
+  });
+}
+
+for (const change of ['account', 'page', 'restored']) {
+  test(`a missing reply does not combine across a changed ${change}`, async t => {
+    const ctx = pageCall(t, n => n === 1 ? Response.json({ id: 'one' })
+      : change === 'restored' && n === 3 ? Response.json({}) : new Response(null, { status: 404 }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.delivered();
+    await until(() => ctx.requests.length === 2 && !ctx.rec.pages.hasWork(m.id));
+    await ctx.rec.shutdown();
+    const saved = infoOf(m.dir);
+    if (change === 'account') saved.page_owner = ctx.account.owner = 'B';
+    if (change === 'page') saved.shared_page.id = 'different';
+    store.writeJson(ctx.rec.pages.file(m.id), saved);
+    const rec = reopenPages(t, ctx);
+    await until(() => ctx.requests.length === 3 && !rec.pages.hasWork(m.id));
+    if (change === 'restored') {
+      assert.equal(infoOf(m.dir).page_pending, undefined);
+      fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nFinal notes.');
+      await rec.pages.update(m.id, { immediate: true });
+    }
+    assert.deepEqual((await pageRow(rec, m.id)).labels, ['Open', 'Show files']);
+    assert.equal(ctx.requests.filter(r => r.method === 'POST').length, 1);
+  });
+}
 
 test('a page taken down while processing stays down when the recording becomes ready', async t => {
   const ctx = pageCall(t);

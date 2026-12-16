@@ -5825,7 +5825,7 @@ class Recorder {
       const page = Pages.pageUrl(info) ? this.pages.state(id) : await this.pages.update(id, { restore: true, immediate: true, retryUncertain });
       if (!page.ok) return page;
       return { ok: true, ...base, title: info.title, page: { url: page.url, restored: Boolean(info.page_removed) },
-        access: "New pages are private. Open Share in VideoDB to add viewers by email or allow anyone with the link. Viewers can see the recording, transcript, summary and coach's take." };
+        access: "Open Share in VideoDB to check or change who can open this page. New pages start private; pages made by earlier versions keep the access they had. Viewers can see the recording, transcript, summary and coach's take." };
     }
     const { info, rec, live } = await this.readyRecording(id);
     if (!info) return { ok: false, message: `No meeting ${id}.` };

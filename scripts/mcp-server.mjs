@@ -262,7 +262,7 @@ export function buildTools({ windowRecording = WINDOW_RECORDING } = {}) {
     name: 'share_meeting',
     title: 'Share a meeting',
     description:
-      'Get a player link to a meeting\'s recording, a link to its page (recording, coach\'s take, summary and transcript) with access controlled in VideoDB, or the paths of its transcript and summary files. Requesting a page restores it if taken down. Use only when the user asks to share or send a meeting. The reply says who can open the link. The `share` command.',
+      'Get a player link to a meeting\'s recording, a link to its page (recording, coach\'s take, summary and transcript) with access controlled in VideoDB, or the paths of its transcript and summary files. Requesting a page restores it if taken down. Use only when the user asks to share or send a meeting. For a page, the reply says to open Share in VideoDB to check or change who can open it: new pages start private, and older pages keep the access they had. The `share` command.',
     inputSchema: object({ meeting: MEETING, what: { type: 'string', enum: ['recording', 'transcript', 'page'], description: 'A link to the recording (the default), the meeting\'s page as a link, or the transcript files.' } }),
     annotations: REACHES_VIDEODB,
     argv: (a) => ['share', ...meetingArgs(a), ...opt('what', a.what)],

@@ -352,3 +352,60 @@ test('meetings setup: Continue is faded and inert until an app is chosen, then g
   await next.click();
   await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'meetings-set-up-again' && m.engine === 'codex'));
 });
+
+test('inside a sandboxed srcdoc frame, as VideoDB shows a call page, links within the page scroll and focus there and never navigate', async t => {
+  const p = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 900, height: 600 } });
+  t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  p.on('pageerror', e => errors.push(e.message));
+  const host = 'https://console.example/artifact/test';
+  await p.route('https://console.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Host</title><iframe sandbox="allow-scripts" style="width:880px;height:560px;border:0"></iframe>' }));
+  await p.route(/^(?!https:\/\/console\.example\/).*/, route => (route.request().url().startsWith('data:') ? route.continue() : route.abort()));
+  const t0 = now - 30 * 60000;
+  const line = (src, text, s) => ({ t: 'transcript', ts: t0 + (s + 4) * 1000, src, text, start: t0 + s * 1000, end: t0 + (s + 4) * 1000 });
+  const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }];
+  for (let i = 0; i < 40; i++) events.push(line(i % 2 ? 'them' : 'me', `Line ${i} of a synthetic call, long enough to fill the page.`, i * 6));
+  events.push({ t: 'ended', ts: t0 + 300000, duration_sec: 300 });
+  const info = (exp) => ({ meeting_id: 'frame', title: 'Synthetic frame check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 300000).toISOString(), duration_sec: 300, status: 'done', export: exp });
+  const ready = renderSharedHtml(buildReview({ info: info({ status: 'ready', stream_url: 'https://stream.example/a.m3u8', player_url: 'https://console.videodb.io/player' }), events, summary: '## Overview\n\nA synthetic summary.' }, { now, claudeApp: false }), { streamUrl: 'https://stream.example/a.m3u8' });
+  const processing = renderSharedHtml(buildReview({ info: { ...info({ status: 'pending' }), status: 'processing' }, events: [], summary: '' }, { now, claudeApp: false }));
+  for (const [label, html] of [['ready page', ready], ['processing page', processing]]) {
+    await p.goto(host);
+    await p.locator('iframe').evaluate((f, html) => { f.srcdoc = html; }, html);
+    const frame = await (await p.locator('iframe').elementHandle()).contentFrame();
+    await frame.waitForSelector('main#content');
+    const stays = async (what) => {
+      assert.equal(p.url(), host, `${label}, ${what}: the host page stays`);
+      assert.equal(frame.url(), 'about:srcdoc', `${label}, ${what}: the frame never navigates`);
+      assert.equal(await frame.locator('main#content').count(), 1, `${label}, ${what}: the call page is still there`);
+      if (label === 'ready page') assert.equal(await frame.locator('video').count(), 1, `${label}, ${what}: the video is still there`);
+    };
+    const focused = () => frame.evaluate(() => document.activeElement && document.activeElement.id);
+    const top = (id) => frame.evaluate(id => Math.round(document.getElementById(id).getBoundingClientRect().top), id);
+    // Skip to the call, by keyboard.
+    await frame.locator('a.skip').focus();
+    await p.keyboard.press('Enter');
+    await stays('Skip to the call');
+    assert.equal(await focused(), 'content');
+    if (label === 'ready page') {
+      // A section tab, by keyboard: Numbers.
+      await frame.locator('nav.jump a[href="#numbers"]').focus();
+      await p.keyboard.press('Enter');
+      await stays('the Numbers tab');
+      assert.equal(await focused(), 'numbers');
+      assert.ok(Math.abs(await top('numbers')) < 200, 'Numbers is brought into view');
+      assert.ok(await frame.evaluate(() => scrollY > 0));
+      // Back to top, by click.
+      await frame.locator('footer a[href="#top"]').click();
+      await stays('Back to top');
+      assert.equal(await frame.evaluate(() => scrollY), 0);
+      assert.equal(await focused(), 'top');
+    }
+    // The logo, by click.
+    await frame.evaluate(() => scrollTo(0, 200));
+    await frame.locator('a.logo').click();
+    await stays('the logo');
+    assert.equal(await frame.evaluate(() => scrollY), 0);
+    assert.equal(await focused(), 'top');
+  }
+});

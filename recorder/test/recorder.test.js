@@ -3648,7 +3648,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests[0].headers['x-access-token'], 'key-123');
   assert.equal(ctx.fetches[0].body.type, 'private');
   assert.equal(ctx.fetches[0].body.collection_id, 'c-meeting');
-  assert.match(first.access, /private/);
+  assert.match(first.access, /^Open Share in VideoDB to check or change who can open this page\. New pages start private; pages made by earlier versions keep the access they had\./);
   assert.ok(ctx.fetches[0].body.content.includes('<video'));
   assert.ok(!requests[0].body.includes('key-123'));
   const saved = store.readJson(file);

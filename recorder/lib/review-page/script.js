@@ -254,11 +254,33 @@ function restoreReadingPosition() {
   }, { once: true });
 }
 
+/**
+ * Links within the page (the logo, Skip to the call, the section tabs, Back to top). In VideoDB the page is a srcdoc
+ * frame, whose base address is the console's: left alone, "#top" would load the console's own page inside the frame.
+ * So each one scrolls to its target here, and moves focus there for keyboard and screen-reader users. It listens first
+ * (capture, on the window), so a host's own fragment handler, which only scrolls, leaves the link to it.
+ */
+function localLinks() {
+  window.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]');
+    if (!a || e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    var id = a.getAttribute('href').slice(1);
+    try { id = decodeURIComponent(id); } catch (error) { return; }
+    var target = id && document.getElementById(id);
+    if (!target) return;
+    if (id === 'top') window.scrollTo(0, 0);
+    else target.scrollIntoView({ block: 'start' });
+    if (!target.matches('a[href], button, input, select, textarea, summary, [tabindex]')) target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+  }, true);
+}
+
 const PARTS = [theme, copier, copyLink, offlinePlayer, askFallback, connectMenu, tabSpy, copyTranscript];
 const scriptOf = (parts) => parts.map((part) => `(${part.toString()})();`).join('\n');
 const SCRIPT = scriptOf(PARTS);
-const STATUS_SCRIPT = scriptOf([theme, restoreReadingPosition]);
-const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, tabSpy, copyTranscript, restoreReadingPosition]);
+const STATUS_SCRIPT = scriptOf([theme, localLinks, restoreReadingPosition]);
+const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, localLinks, tabSpy, copyTranscript, restoreReadingPosition]);
 /** The script's hash for the page's content policy: 'sha256-…'. */
 const SCRIPT_HASH = `'sha256-${crypto.createHash('sha256').update(SCRIPT, 'utf8').digest('base64')}'`;
 

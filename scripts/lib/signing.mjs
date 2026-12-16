@@ -7,7 +7,7 @@
 //
 // The identity is in the login keychain of the Mac that builds releases; notarisation uses a
 // notarytool keychain profile there. The signing folder keeps the update key. Never commit either.
-import os from 'node:os';
+import paths from '../../recorder/lib/paths.js';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -20,7 +20,7 @@ export const SIGNING_NAME = `Developer ID Application: SPEXT LABS INDIA PRIVATE 
 /** The notarytool keychain profile (`xcrun notarytool store-credentials`): a name, never the credentials. */
 export const NOTARY_PROFILE = process.env.CALL_MD_NOTARY_PROFILE || 'record-md-notary';
 /** The update key (scripts/publish-update.mjs) and, until every copy is past 2.0.9, the old certificate. */
-export const SIGNING_HOME = path.join(os.homedir(), 'Library', 'Application Support', 'call-md-release');
+export const SIGNING_HOME = path.join(paths.userHome(), 'Library', 'Application Support', 'call-md-release');
 
 const security = (...args) => execFileSync('/usr/bin/security', args, { stdio: 'pipe' }).toString();
 

@@ -17,7 +17,8 @@ import { compareVersions, SIGNING_HOME } from './release-preflight.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOME = os.homedir();
+const { userPath, userHome } = require('../recorder/lib/paths.js');
+const HOME = userHome();
 const BUILD_CACHE = path.join(HOME, 'Library', 'Caches', 'call-md-build');
 const ELECTRON_CACHE = path.join(HOME, 'Library', 'Caches', 'call-md-release');
 /** Ignored files that are build output; any other ignored file (such as .dev-data) may be someone's data. */
@@ -130,6 +131,7 @@ function buildRunning() {
 async function main() {
   const args = new Set(process.argv.slice(2));
   const apply = args.has('--apply');
+  if (apply || !args.has('--no-fetch')) userPath(ROOT);
   if (!args.has('--no-fetch')) git(ROOT, 'fetch', '-q', '--prune', 'origin');
   const { FEED_BASE, PREVIOUS_FEED_BASE } = require('../recorder/lib/updates.js');
   // The newest 2.0 published in either project (call.md held 1.1.0 until 2.0 replaced it).
@@ -224,12 +226,12 @@ async function main() {
   if (!apply) return;
   for (const r of rows.filter((x) => x.action !== 'keep')) {
     if (r.kind === 'worktree' && r.prune) git(ROOT, 'worktree', 'prune');
-    else if (r.kind === 'worktree' && r.action === 'update') git(r.target, 'merge', '--ff-only', 'origin/main');
+    else if (r.kind === 'worktree' && r.action === 'update') git(userPath(r.target), 'merge', '--ff-only', 'origin/main');
     else if (r.kind === 'worktree') {
-      git(ROOT, 'worktree', 'remove', '--force', r.target);
+      git(ROOT, 'worktree', 'remove', '--force', userPath(r.target));
       if (r.branch) git(ROOT, 'branch', '-D', r.branch);
     } else if (r.kind === 'branch') git(ROOT, 'branch', '-D', r.target);
-    else if (r.kind === 'cache') r.targets.forEach((t) => fs.rmSync(t, { recursive: true, force: true }));
+    else if (r.kind === 'cache') r.targets.forEach((t) => fs.rmSync(userPath(t), { recursive: true, force: true }));
     console.log(`done     ${tilde(r.target)}`);
   }
   git(ROOT, 'worktree', 'prune');

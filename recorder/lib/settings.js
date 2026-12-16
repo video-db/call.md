@@ -3,6 +3,7 @@
 /** settings.json with defaults. */
 
 const fs = require('fs');
+const { userPath } = require('./paths');
 const path = require('path');
 const { readJson, writeJson, sleepSync, TRANSIENT } = require('./store');
 const { defaultHotkeys } = require('./keys');
@@ -194,7 +195,7 @@ function loadSettings(file) {
  * error } when it could not be read (tried again a few times when the system refuses it for a moment) or is not a JSON
  * object. A change is never built on a read that failed: that would save the defaults over every choice made.
  */
-function readSaved(file, { read = (f) => fs.readFileSync(f, 'utf8'), tries = 3 } = {}) {
+function readSaved(file, { read = (f) => fs.readFileSync(userPath(f), 'utf8'), tries = 3 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       const saved = JSON.parse(read(file));
@@ -259,7 +260,7 @@ function saveSettingsFile(file, patch, { read, write = writeJson } = {}) {
   let recovered = false;
   try {
     if (!r.ok && r.error.code === 'EBADSETTINGS') {
-      fs.copyFileSync(file, `${file}.damaged-${Date.now()}`);
+      fs.copyFileSync(userPath(file), userPath(`${file}.damaged-${Date.now()}`));
       saved = { share_usage: false };
       recovered = true;
     } else if (!r.ok) {

@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const { userPath } = require('./paths');
 const { listLogFiles } = require('./log-files');
 
 const REPORT_DAYS = 7;
@@ -88,7 +89,7 @@ function recentRecordings(meetingsDir, listIds, n = 20) {
   for (const id of listIds().slice(0, n)) {
     let info = null;
     try {
-      info = JSON.parse(fs.readFileSync(path.join(meetingsDir(id), 'info.json'), 'utf8'));
+      info = JSON.parse(fs.readFileSync(userPath(path.join(meetingsDir(id), 'info.json')), 'utf8'));
     } catch {
       info = null;
     }
@@ -123,7 +124,7 @@ function collectReport(reportId, { facts = {}, logDir = null, extraLogs = [], no
     if (budget <= 0) return;
     let text;
     try {
-      text = fs.readFileSync(file, 'utf8');
+      text = fs.readFileSync(userPath(file), 'utf8');
     } catch {
       return;
     }
@@ -139,7 +140,7 @@ function collectReport(reportId, { facts = {}, logDir = null, extraLogs = [], no
   }
   for (const file of extraLogs) {
     try {
-      if (fs.statSync(file).mtime < since) continue;
+      if (fs.statSync(userPath(file)).mtime < since) continue;
     } catch {
       continue;
     }

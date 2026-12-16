@@ -132,7 +132,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       show: false,
       backgroundColor: '#00000000',
       ...(platform === 'darwin' ? { type: 'panel' } : {}),
-      webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+      webPreferences: windows.floatingPreferences(platform),
     }));
     // The Windows constructor can add a few pixels at fractional DPI. Start at the same size as every move.
     if (platform === 'win32') win.setBounds(placed.bounds);

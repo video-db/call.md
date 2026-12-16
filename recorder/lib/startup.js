@@ -7,6 +7,7 @@
  */
 
 const fs = require('fs');
+const { userPath } = require('./paths');
 const path = require('path');
 const store = require('./store');
 
@@ -29,7 +30,7 @@ function refusedSwitch({ argv = [], execArgv = [], env = {}, platform = process.
  * writes launch.json before each launch, so it names the newest copy, and an
  * update may have removed this one.
  */
-function relaunchArgs(dataDir, { self, runtime, exists = fs.existsSync, readJson = store.readJson } = {}) {
+function relaunchArgs(dataDir, { self, runtime, exists = (file) => fs.existsSync(userPath(file)), readJson = store.readJson } = {}) {
   const pointer = readJson(path.join(dataDir, 'launch.json'), null) || {};
   const main = typeof pointer.main === 'string' && /[\\/]recorder[\\/]main\.js$/.test(pointer.main) && exists(pointer.main) ? pointer.main : self;
   const rt = typeof pointer.runtime === 'string' && pointer.runtime && exists(pointer.runtime) ? pointer.runtime : runtime;

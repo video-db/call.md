@@ -55,7 +55,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       show: false,
       backgroundColor: '#00000000',
       ...(platform === 'darwin' ? { type: 'panel' } : {}),
-      webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+      webPreferences: windows.floatingPreferences(platform),
     });
     // On top, on every desktop, and not among the windows in Mission Control, as the floating controls.
     windows.floatOnTop(win, platform);

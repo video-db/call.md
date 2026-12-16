@@ -409,7 +409,7 @@ function notify({ body, onClick, actions, onAction }) {
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      showControls();
+      showControls({ byPerson: true });
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -454,6 +454,7 @@ let sideTimer = null;
 const SIDE_FADE_MS = 160;
 let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
 let widgetReady = false;
+let widgetGate = null;
 let widgetQueue = []; // short messages sent before the page could take them
 let contentProtected = true;
 
@@ -622,7 +623,120 @@ function rearmClickThrough(why = 'timer') {
   if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: windows.length, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
 }
 
+// A transparent Windows window can take input over its entire rectangle until
+// setShape succeeds. First paint and the renderer's region can arrive in either order.
+function windowsWidgetGate(win, createdAt, autoShow) {
+  let region = null;
+  let pending = false;
+  let paintAt = null;
+  let timer = null;
+  let retried = false;
+  let failed = false;
+  let crashed = false;
+  let normalStart = autoShow;
+
+  function cancel() {
+    clearTimeout(timer);
+    timer = null;
+  }
+
+  function recover(reason) {
+    cancel();
+    if (failed || win.isDestroyed()) return;
+    if (retried) {
+      failed = true;
+      log('error', 'controls still have no Windows region, keeping them hidden', { reason });
+      refreshTray(true); // Leave Show unchecked so one click can retry.
+      return;
+    }
+    retried = true;
+    log(reason === 'user' ? 'info' : 'warn', 'reloading controls without a Windows region', { reason });
+    widgetReady = false;
+    crashed = false;
+    watch();
+    win.webContents.reload();
+  }
+
+  function watch() {
+    if (timer || region || failed || !(pending || autoShow)) return;
+    // Only a failure deadline. A successful shape releases Show immediately.
+    timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), 5000);
+  }
+
+  function reset(gone) {
+    widgetReady = false;
+    region = null;
+    if (win.isVisible()) {
+      pending = true;
+      win.hide();
+    }
+    if (gone) {
+      crashed = true;
+      cancel();
+    }
+    watch();
+  }
+
+  win.once('show', () => {
+    if (!region) return;
+    const now = Date.now();
+    const readyMs = normalStart && paintAt !== null ? now - paintAt : null;
+    log(readyMs > 100 ? 'warn' : 'info', 'first native controls show', {
+      createdToShowMs: now - createdAt, readyToShowMs: readyMs, normalStart,
+    });
+  });
+  win.once('closed', cancel);
+  watch();
+  return {
+    get pending() { return pending; },
+    get failed() { return failed; },
+    reset,
+    painted() {
+      paintAt = Date.now();
+      if (autoShow) this.visible(true);
+    },
+    visible(on, byPerson = false) {
+      autoShow = false;
+      pending = on && !region;
+      if (!on) {
+        normalStart = false;
+        cancel();
+        win.hide();
+      } else if (failed && byPerson) {
+        // The person asked to try once more. Spend that retry immediately.
+        failed = false;
+        retried = false;
+        recover('user');
+      } else if (pending) watch();
+      else if (!win.isVisible()) win.showInactive();
+    },
+    apply(rects) {
+      // Exhausting retries stops reloads. A late reply can still restore input.
+      if (!widgetReady || !rects.length) return;
+      try {
+        win.setShape(rects);
+      } catch {
+        log('warn', 'could not apply Windows controls region');
+        return;
+      }
+      region = rects;
+      failed = false;
+      cancel();
+      retried = false;
+      if (pending) {
+        this.visible(true);
+        pushState();
+        refreshTray(true);
+      }
+    },
+    reapply() {
+      if (region) this.apply(region);
+    },
+  };
+}
+
 function createWidget() {
+  const createdAt = Date.now();
   anchor = savedAnchor() || defaultAnchor();
   layout = computeLayout();
   widgetReady = false;
@@ -657,24 +771,36 @@ function createWidget() {
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
   windows.floatOnTop(widget);
   windows.lockNavigation(widget);
-  widget.webContents.on('did-start-loading', () => {
+  const win = widget;
+  const autoShow = () => getSettings().widget.visible !== false && getSettings().widget.show !== 'recording';
+  const gate = IS_WIN && windows.shapeWidget() ? windowsWidgetGate(win, createdAt, autoShow()) : null;
+  widgetGate = gate;
+  win.webContents.on('did-start-loading', () => {
+    if (widget !== win) return;
     widgetReady = false;
+    gate?.reset(false);
   });
-  widget.webContents.on('render-process-gone', (_e, details) => {
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (widget !== win) return;
     widgetReady = false;
-    log('warn', 'the controls page stopped, reloading it', { reason: details && details.reason });
-    setTimeout(() => widget && !widget.isDestroyed() && widget.webContents.reload(), 500);
+    log('warn', 'the controls page stopped', { reason: details && details.reason });
+    if (gate) gate.reset(true);
+    else setTimeout(() => widget === win && !win.isDestroyed() && win.webContents.reload(), 500);
   });
-  widget.loadFile(path.join(__dirname, 'ui', 'widget.html'));
-  widget.once('ready-to-show', () => {
+  win.once('ready-to-show', () => {
+    if (widget !== win || win.isDestroyed()) return;
     // "While recording" shows them only for a recording or a question (setup brings them up by itself).
-    if (getSettings().widget.visible !== false && getSettings().widget.show !== 'recording') widget.showInactive();
+    if (gate) gate.painted();
+    else if (autoShow()) win.showInactive();
     pushState();
   });
+  win.loadFile(path.join(__dirname, 'ui', 'widget.html'));
   // Windows: the session is ending (shut down, restart, sign out).
   widget.on('query-session-end', (e) => onSessionEnd(e, 'query'));
   widget.on('session-end', (e) => onSessionEnd(e, 'end'));
-  widget.on('closed', () => {
+  win.on('closed', () => {
+    if (widget !== win) return;
+    widgetGate = null;
     widget = null;
     widgetReady = false;
   });
@@ -764,8 +890,8 @@ function onRecorderPill(p) {
 }
 
 /** The controls on screen, with whatever question is open. */
-function showControls() {
-  if (widget && !widget.isDestroyed()) setWidgetVisible(true);
+function showControls({ byPerson = false } = {}) {
+  if (widget && !widget.isDestroyed()) setWidgetVisible(true, { byPerson });
   renderPill(false);
 }
 
@@ -1186,11 +1312,12 @@ function niceCoachTip(id) {
   if (sidePanel) sidePanel.send({ type: 'tip-nice', id });
 }
 
-function setWidgetVisible(visible) {
+function setWidgetVisible(visible, { byPerson = false } = {}) {
   setSettings({ widget: { visible } });
   if (!widget || widget.isDestroyed()) return;
   if (visible && recorder && recorder.status === 'idle') tipSoon(3000);
-  if (visible) widget.showInactive();
+  if (widgetGate) widgetGate.visible(visible, byPerson);
+  else if (visible) widget.showInactive();
   else widget.hide();
   pushState();
   refreshTray(true);
@@ -1223,6 +1350,7 @@ function setOption(key, value) {
     if (was !== show) track('callmd_settings_changed', { setting: 'controls_show', value: show });
     log('info', 'controls show', { show });
     if (show === 'recording') hideWhenIdle({ delayMs: 1500 });
+    else if (widgetGate?.failed) setWidgetVisible(true, { byPerson: true });
   } else if (key === 'captions') setCaptions(Boolean(value));
   else if (key === 'coaching' || key === 'share') saveFromSettings(key === 'coaching' ? { coaching: Boolean(value) } : { controls_in_screen_share: Boolean(value) });
   else if (key === 'names') saveFromSettings({ speaker_names: Boolean(value) });
@@ -1287,8 +1415,9 @@ function hideWhenIdle({ delayMs = 5000 } = {}) {
   hideWhenIdleTimer = setTimeout(() => {
     if (getSettings().widget.show !== 'recording') return;
     if (!recorder || recorder.status !== 'idle' || questions.current()) return;
-    if (widget && !widget.isDestroyed() && widget.isVisible()) {
-      widget.hide();
+    if (widgetShown() || widgetGate?.pending) {
+      if (widgetGate) widgetGate.visible(false);
+      else widget.hide();
       pushState();
       refreshTray(true);
     }
@@ -2022,7 +2151,7 @@ function answerReminder(eventId, choice, source = 'reminder') {
   }
   // A notification answered after its meeting's late window: just show the controls.
   if (!open || !Q.reminderLive(open, Date.now())) {
-    showControls();
+    showControls({ byPerson: true });
     return;
   }
   recordMeeting(eventId, source);
@@ -2151,7 +2280,7 @@ function menuState() {
     signingIn: Boolean(auth.pending),
     email: account.email || null,
     outOfCredits: Boolean(snap.account),
-    widgetVisible: settings.widget.visible !== false,
+    widgetVisible: !widgetGate?.failed && settings.widget.visible !== false,
     captions: settings.captions !== false,
     hasFinishedMeeting: Boolean(recorder.latestFinishedMeetingId()),
     recentCalls: recorder.recentCalls(5), // Recent Calls ▸ (the menus say Today or a weekday against the time they are built)
@@ -2422,9 +2551,9 @@ const menuAction = (source) => ({
   microphone: (item) => act(recorder.setMuted('me', !item.checked), 'switch the microphone'),
   // Only "Turn Computer Audio On" now: there is no switch to turn it off.
   'computer-audio': () => act(recorder.setMuted('them', false), "turn the computer's audio on"),
-  'show-widget': () => setWidgetVisible(true),
+  'show-widget': () => setWidgetVisible(true, { byPerson: true }),
   'hide-widget': () => setWidgetVisible(false),
-  'toggle-widget': (item) => setWidgetVisible(item.checked),
+  'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
   'toggle-captions': (item) => setCaptions(item.checked),
   review: () => reviewLastCall(),
   'copy-page': (item, it) => copyCallPage(it.id),
@@ -2450,7 +2579,7 @@ const menuAction = (source) => ({
   'report-issue': () => openWeb(HELP_LINKS.issues),
   setup: () => {
     setup.step = 0;
-    showControls();
+    showControls({ byPerson: true });
     showSetup();
   },
   restart: () => restartApp(),
@@ -2646,7 +2775,8 @@ ipcMain.on('widget', (event, msg) => {
       if (windows.shapeWidget() && !widget.isDestroyed()) {
         const rects = windows.widgetRects(msg.parts, widget.getContentBounds());
         // An empty Electron shape restores the entire rectangular window.
-        if (rects.length) widget.setShape(rects);
+        if (widgetGate) widgetGate.apply(rects);
+        else if (rects.length) widget.setShape(rects);
       }
       break;
     case 'hit':
@@ -4099,7 +4229,7 @@ function saveFromSettings(patch) {
   if (rest.video_quality && rest.video_quality !== before.video_quality && recorder.m) note = 'Saved. It applies from your next recording.';
   // The screen by default shows on the screen icon at once.
   if (rest.screen_default && rest.screen_default !== before.screen_default) recorder.publish();
-  if (rest.widget) setWidgetVisible(rest.widget.visible);
+  if (rest.widget) setWidgetVisible(rest.widget.visible, { byPerson: true });
   pushState();
   refreshTray(true);
   log('info', 'settings saved', { fields: Object.keys(patch || {}), warning: Boolean(warning) });
@@ -5437,7 +5567,7 @@ function routes() {
       return { ok: true };
     },
     'POST /show': () => {
-      showControls();
+      showControls({ byPerson: true });
       return { ok: true };
     },
     'POST /settings': (b) => {
@@ -6147,6 +6277,8 @@ async function boot() {
     // The transcript's side panel too, on its display as it is now, or beside the controls when its display is gone.
     // placeWidget already replaces it, except while the bar is dragged or gone: only then here, so it moves once.
     if (sidePanel && (dragging || !widget || widget.isDestroyed())) sidePanel.replace();
+    // A scale change can leave the DIP layout unchanged, without a renderer resize.
+    widgetGate?.reapply();
     rearmClickThrough('display'); // a Remote Desktop reconnect changes the display too
   };
   screen.on('display-added', replaceWidget); // back to the saved place when its display returns
@@ -6365,10 +6497,11 @@ if (!app.requestSingleInstanceLock()) {
     // Opened again from Finder, Spotlight, the Start Menu or a relaunch: show the controls. Opened again while it waits
     // to close for a recording still processing, by a person or by the plugin asking for it, Call.md stays open.
     callOffQuit('reopened');
-    if (widget) showControls();
+    const byPerson = Startup.openedByPerson(argv);
+    if (widget) showControls({ byPerson });
     // A person opening it (on Windows and Linux, a pinned taskbar icon too) also gets the window back; the plugin
     // starting the recorder in the background does not.
-    if (appWindow && Startup.openedByPerson(argv)) appWindow.reveal();
+    if (appWindow && byPerson) appWindow.reveal();
     // Something started a second copy because it could not find this one: make sure it can.
     try {
       ensureRecorderJson();
@@ -6396,7 +6529,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => {
     // The Dock icon: the controls, and the window as it was left; Call.md no longer closes once a recording is ready.
     callOffQuit('reopened');
-    if (widget) showControls();
+    if (widget) showControls({ byPerson: true });
     if (appWindow) appWindow.reveal();
   });
   // A signal (a Linux logout, an older copy's "Quit it") saves a recording and quits, as a menu Quit does, but never

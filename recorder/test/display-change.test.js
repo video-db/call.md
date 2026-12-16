@@ -20,7 +20,7 @@ for (const [label, dragging, widgetGone] of [['at rest', false, false], ['while 
   test(`a display change moves the side panel once, ${label}`, () => {
     let replaced = 0;
     const ctx = {
-      dragging, anchor: null, widget: widgetGone ? null : { isDestroyed: () => false },
+      dragging, anchor: null, widgetGate: null, widget: widgetGone ? null : { isDestroyed: () => false },
       sidePanel: { replace: () => { replaced += 1; } },
       savedAnchor: () => null, defaultAnchor: () => ({}), rearmClickThrough: () => {},
     };

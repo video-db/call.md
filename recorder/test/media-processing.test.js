@@ -71,6 +71,126 @@ function fixture(t, saving = false) {
   };
 }
 
+const signInForClip = 'Sign in with the account that recorded this call to make a clip.';
+
+function actionFixture(t, op) {
+  const f = fixture(t);
+  const recording = op === 'mixed clip'
+    ? { ...mix, tracks: [{ side: 'me', rtstream_id: 'mic', state: 'ready', asset_id: asset.assetId, duration: 120 }] }
+    : { status: 'ready', video_id: video.videoId, stream_url: stream };
+  store.writeJson(f.info, { ...f.read(), status: 'complete', title: 'Meeting', title_source: 'time', export: { ...recording, length_sec: 120 } });
+  for (let i = 0; i < 5; i++) {
+    store.appendJsonLine(path.join(path.dirname(f.info), 'events.jsonl'), {
+      t: 'transcript', src: 'me', ts: Date.now() + 1000 * i, text: 'This call covers the upcoming release and the work planned for this week ' + i,
+    });
+  }
+  f.rec.t.clipPollMs = 1;
+  f.rec.renderReview = f.rec.publish = () => {};
+  const run = () => op === 'title' ? f.rec.nameMeeting(id) : f.rec.clip({ meeting: id, start: '00:01', end: '00:10' });
+  return { ...f, run };
+}
+
+for (const op of ['clip', 'mixed clip', 'title']) {
+  for (const change of ['before', 'during', 'replacement']) {
+    const reason = { before: 'another account at launch', during: 'an account switch during the request', replacement: 'a replacement capture' };
+    test(op + ' stops for ' + reason[change], async t => {
+      const f = actionFixture(t, op);
+      const calls = [];
+      const flash = t.mock.method(f.rec.d.ui, 'flash');
+      const log = t.mock.method(f.rec, 'log');
+      const credential = t.mock.method(f.rec.d.auth, 'credential');
+      f.rec.newClient = apiKey => {
+        const answer = async (...args) => {
+          calls.push([apiKey, ...args]);
+          if (change === 'during') f.sign('b1');
+          if (change === 'replacement') store.writeJson(f.info, { ...f.read(), capture_session_id: 'other' });
+          return { status: 'done', streamUrl: stream, playerUrl: 'https://example.invalid/player', title: 'Release planning' };
+        };
+        return {
+          apiKey, startRender: () => answer(), generateText: collection => answer(collection),
+          clip: (collection, video) => answer(collection, video),
+        };
+      };
+      if (change === 'before') f.sign('b1');
+      const result = await f.run();
+      const args = op === 'mixed clip' ? [] : op === 'title' ? ['collection-a'] : ['collection-a', video.videoId];
+      assert.deepEqual(calls, change === 'before' ? [] : [['a1', ...args]]);
+      if (change === 'before') assert.equal(credential.mock.callCount(), 0);
+      assert.equal(f.read().title, 'Meeting');
+      assert.equal(f.read().clips, undefined);
+      if (op === 'title') {
+        assert.equal(result, null);
+        assert.equal(flash.mock.callCount(), 0);
+        assert.ok(log.mock.calls.some(({ arguments: [, message] }) => /kept the original title/.test(message)));
+      } else {
+        assert.equal(result.ok, false);
+        assert.equal(result.message, signInForClip);
+      }
+    });
+  }
+}
+
+for (const [op, boundary] of [['title', 'collection'], ['clip', 'collection'], ['clip', 'video']]) {
+  test(op + ' stops when the account changes during the ' + boundary + ' lookup', async t => {
+    const f = actionFixture(t, op);
+    const calls = [];
+    const sdk = { connect: ({ apiKey }) => ({
+      async getCollection(collection) {
+        calls.push([apiKey, collection]);
+        if (boundary === 'collection') f.sign('b1');
+        return {
+          generateText() { calls.push('title'); },
+          async getVideo(id) {
+            calls.push([apiKey, id]);
+            f.sign('b1');
+            return { generateStream() { calls.push('clip'); } };
+          },
+        };
+      },
+    }) };
+    f.rec.newClient = apiKey => new V.VideoDB({ sdk, apiKey });
+    const result = await f.run();
+    assert.deepEqual(calls, [['a1', 'collection-a'], ...(boundary === 'video' ? [['a1', video.videoId]] : [])]);
+    if (op === 'clip') assert.equal(result.message, signInForClip);
+    assert.equal(f.read().title, 'Meeting');
+    assert.equal(f.read().clips, undefined);
+  });
+}
+
+test('a mixed clip refuses renewal after an account switch and keeps the pending clip', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const clips = [{ start: '00:01', end: '00:10', status: 'rendering', job_url: pending('clip').jobUrl }];
+  store.writeJson(f.info, { ...f.read(), clips });
+  const credential = t.mock.method(f.rec.d.auth, 'credential');
+  f.replies.renderStatus = () => {
+    f.sign('b1');
+    throw Object.assign(new Error('expired'), { status: 401 });
+  };
+  const result = await f.run();
+  assert.equal(result.message, signInForClip);
+  assert.equal(credential.mock.callCount(), 1);
+  assert.deepEqual(f.requests, [['renderStatus', 'a1', clips[0].job_url]]);
+  assert.deepEqual(f.read().clips, clips);
+});
+
+test('a video name received after an account switch cannot update the saved label', async t => {
+  const f = actionFixture(t, 'title');
+  const label = { video_id: video.videoId, name: 'Meeting' };
+  store.writeJson(f.info, { ...f.read(), label });
+  f.rec.newClient = apiKey => ({
+    apiKey,
+    generateText: async () => ({ title: 'Release planning' }),
+    labelVideo: async (collection, id) => {
+      f.requests.push(['label', apiKey, collection, id]);
+      f.sign('b1');
+      return { named: true };
+    },
+  });
+  await f.run();
+  assert.deepEqual(f.requests, [['label', 'a1', 'collection-a', video.videoId]]);
+  assert.deepEqual(f.read().label, label);
+});
+
 const lookup = ['lookup', 'a1', 'session-a', 'collection-a'];
 const exportsAndRender = [['export', 'a1', 'mic'], ['render', 'a1']];
 const downloadAndSave = [['download', 'a1', stream], ['upload', 'a1', 'collection-a', mp4]];

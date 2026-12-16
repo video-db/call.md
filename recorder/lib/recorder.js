@@ -6030,6 +6030,22 @@ class Recorder {
     return job;
   }
 
+  // A recording may finish saving while a title or clip is in flight.
+  // Pin the capture and account without freezing unrelated progress.
+  async recordingGuard(id, info) {
+    const job = new MediaJob(this, id, info);
+    await job.verifyOwner();
+    const owner = mediaOwner(job.info);
+    return (key) => {
+      job.guardAccount(key, owner);
+      const now = store.readJson(job.file);
+      if (!now || mediaOwner(now) !== owner || now.meeting_id !== info.meeting_id ||
+          now.started_at !== info.started_at || now.capture_session_id !== info.capture_session_id ||
+          now.collection_id !== info.collection_id) throw new MediaPaused();
+      return now;
+    };
+  }
+
   /**
    * A call without a real name ("Meeting at 11:02", or the call card's "Zoom call") is named from its transcript
    * when it ends, in a few words. A name from the calendar or
@@ -6037,6 +6053,16 @@ class Recorder {
    * Returns the new name, or null.
    */
   async nameMeeting(meetingId) {
+    try {
+      return await this.nameFromTranscript(meetingId);
+    } catch (error) {
+      if (!(error instanceof MediaPaused)) throw error;
+      this.log('info', 'kept the original title because the recording or account changed');
+      return null;
+    }
+  }
+
+  async nameFromTranscript(meetingId) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const info = store.readJson(infoFile, null);
@@ -6046,14 +6072,17 @@ class Recorder {
     const segments = T.segmentsFrom(events, startedAt);
     const words = segments.reduce((n, x) => n + String(x.text || '').split(/\s+/).filter(Boolean).length, 0);
     if (segments.length < 4 || words < 40) return null; // too little said to name it
+    const current = await this.recordingGuard(meetingId, info);
+    current();
     const vdb = await this.client();
+    current(vdb?.apiKey);
     if (!vdb) return null;
+    const guard = () => current(vdb.apiKey);
     const prompt = AI.titlePrompt({ segments, app: info.title_source === 'card' ? info.title : null });
-    const raw = await withTimeout(vdb.generateText(info.collection_id, prompt, { model: AI.TITLE_MODEL, json: true, temperature: 0.2 }), 60_000, 'Naming the call');
+    const raw = await withTimeout(vdb.generateText(info.collection_id, prompt, { model: AI.TITLE_MODEL, json: true, temperature: 0.2, guard }), 60_000, 'Naming the call');
+    const now = current();
     const name = AI.parseTitle(raw);
-    if (!name) return null;
-    const now = store.readJson(infoFile, null);
-    if (!now || !['time', 'card'].includes(now.title_source)) return null; // named meanwhile
+    if (!name || now.title !== info.title || now.title_source !== info.title_source) return null;
     const next = { ...now, title: name, title_was: now.title, title_source: 'ai' };
     store.writeJson(infoFile, next);
     this.log('info', 'meeting named from its transcript', { meetingId }); // never the name: the log goes into Export Diagnostics
@@ -6063,10 +6092,24 @@ class Recorder {
     this.renderReview(meetingId);
     // A video VideoDB already named takes the new name too (the spoken words are indexed already).
     if (next.label && next.label.video_id) {
-      const name = videoName(next);
-      const r = await vdb.labelVideo(next.collection_id, next.label.video_id, { name, index: false }).catch((e) => this.log('warn', 'renaming the video failed', { error: String(e) }));
-      const later = store.readJson(infoFile, null);
-      if (r && r.named && later && later.label) store.writeJson(infoFile, { ...later, label: { ...later.label, name, v: VIDEO_NAMES_V } });
+      const sameVideo = () => {
+        const fresh = guard();
+        if (fresh.label?.video_id !== next.label.video_id || fresh.title !== next.title) throw new MediaPaused();
+        return fresh;
+      };
+      try {
+        const name = videoName(next);
+        sameVideo();
+        const r = await vdb.labelVideo(next.collection_id, next.label.video_id, { name, index: false, guard: sameVideo });
+        const later = sameVideo();
+        if (r?.named) store.writeJson(infoFile, { ...later, label: { ...later.label, name, v: VIDEO_NAMES_V } });
+      } catch (error) {
+        if (error instanceof MediaPaused) {
+          this.log('info', 'skipped the video name because the recording or account changed');
+          return name;
+        }
+        this.log('warn', 'renaming the video failed', { error: String(error) });
+      }
     }
     this.publish();
     return name;
@@ -6311,13 +6354,36 @@ class Recorder {
     const s = T.parseClock(start);
     const e = T.parseClock(end);
     if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return { ok: false, message: 'Give a start and an end, like --start 12:30 --end 14:10.' };
-    const { info, rec, live } = await this.readyRecording(id);
+    const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'));
     if (!info) return { ok: false, message: `No meeting ${id}.` };
-    if (!rec) {
-      const failed = Boolean(info.export && info.export.status === 'failed') && !live;
-      return { ok: false, status: failed ? 'failed' : 'pending', message: this.noLinkMessage(info, live, true) };
+    try {
+      const current = await this.recordingGuard(id, info);
+      current();
+      const { live } = info.export?.status === 'ready' ? {} : await this.readyRecording(id);
+      const fresh = current();
+      const source = info.export?.status === 'ready' ? info.export : fresh.export;
+      const rec = source?.status === 'ready' ? source : null;
+      if (!rec) {
+        const failed = fresh.export?.status === 'failed' && !live;
+        return { ok: false, status: failed ? 'failed' : 'pending', message: this.noLinkMessage(fresh, live, true) };
+      }
+      const guard = key => {
+        const now = current(key);
+        const latest = now.export;
+        if (latest?.status !== 'ready' || latest.source !== rec.source || latest.stream_url !== rec.stream_url ||
+            (rec.source === 'mix' ? JSON.stringify(latest.tracks) !== JSON.stringify(rec.tracks) : latest.video_id !== rec.video_id)) throw new MediaPaused();
+        return now;
+      };
+      return await this.makeClip(id, rec, { s, e, title, guard });
+    } catch (error) {
+      if (!(error instanceof MediaPaused)) throw error;
+      return { ok: false, status: 'invalid', message: 'Sign in with the account that recorded this call to make a clip.' };
     }
-    if (rec.source === 'mix') return this.mixClip(id, rec, { s, e, title });
+  }
+
+  async makeClip(id, rec, { s, e, title, guard }) {
+    if (rec.source === 'mix') return this.mixClip(id, rec, { s, e, title, guard });
+    const info = guard();
     const dir = P.meetingDir(this.d.dataDir, id);
     const events = store.readJsonLines(path.join(dir, 'events.jsonl'));
     const startedAt = Date.parse(info.started_at);
@@ -6328,12 +6394,15 @@ class Recorder {
       re = Math.min(re, rec.length_sec);
     }
     if (re - rs < 1) return { ok: false, message: 'That moment is outside the recording.' };
+    guard();
     const vdb = await this.client();
+    guard(vdb?.apiKey);
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
     let made;
     try {
-      made = await vdb.clip(info.collection_id, rec.video_id, rs, re);
+      made = await vdb.clip(info.collection_id, rec.video_id, rs, re, () => guard(vdb.apiKey));
     } catch (error) {
+      guard();
       const blocked = credits.asInsufficientCredit(error, this.billingUrl());
       if (blocked) return this.blockAccount(blocked);
       throw error;
@@ -6341,8 +6410,8 @@ class Recorder {
     const clipInfo = { title: clean(title, 120) || null, start: T.formatClock(s), end: T.formatClock(e), player_url: made.playerUrl, stream_url: made.streamUrl, created_at: new Date().toISOString() };
     // Publishing and other clips can finish while VideoDB cuts this clip.
     const file = path.join(dir, 'info.json');
-    const fresh = store.readJson(file);
-    if (fresh) store.writeJson(file, { ...fresh, clips: [...(fresh.clips || []), clipInfo] });
+    const fresh = guard();
+    store.writeJson(file, { ...fresh, clips: [...(fresh.clips || []), clipInfo] });
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
   }
 
@@ -6354,7 +6423,7 @@ class Recorder {
    * same clip again picks that job up instead of making another.
    * s, e: transcript times (seconds from the meeting start).
    */
-  async mixClip(id, rec, { s, e, title }) {
+  async mixClip(id, rec, { s, e, title, guard }) {
     const dir = P.meetingDir(this.d.dataDir, id);
     const raw = R.loadMeeting(dir);
     const plan = MIX.planMix(raw, rec.tracks);
@@ -6363,7 +6432,9 @@ class Recorder {
     const rs = Math.min(clock.rec(s), Math.max(0, length - 1));
     const re = Math.min(clock.rec(e), length);
     if (re - rs < 1) return { ok: false, message: 'That moment is outside the recording.' };
-    const vdb = await this.client();
+    guard();
+    let vdb = await this.client();
+    guard(vdb?.apiKey);
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
     const when = { start: T.formatClock(s), end: T.formatClock(e) };
     const earlier = (Array.isArray(raw.info.clips) ? raw.info.clips : []).find((c) => c && c.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end);
@@ -6372,6 +6443,7 @@ class Recorder {
     try {
       if (!jobUrl) {
         const started = await vdb.startRender(MIX.composition(plan, { from: rs, to: re }));
+        guard();
         if (started.status === 'done') made = started;
         else if (started.jobUrl) jobUrl = started.jobUrl;
         else throw new Error('VideoDB did not say where to find the clip it is making.');
@@ -6379,35 +6451,41 @@ class Recorder {
       const until = mono() + this.t.clipWaitMs;
       while (!made && mono() < until) {
         await sleep(this.t.clipPollMs);
-        const r = await this.readClient(vdb, (client) => client.renderStatus(jobUrl)).catch((error) => {
+        const r = await this.readClient(vdb, (client) => {
+          guard(client.apiKey);
+          vdb = client;
+          return client.renderStatus(jobUrl);
+        }, () => guard()).catch((error) => {
           if (unreachable(error)) return null;
           throw error;
         });
+        guard();
         if (r && r.status === 'done') made = r;
       }
     } catch (error) {
+      if (error instanceof MediaPaused) throw error;
+      guard();
       const blocked = credits.asInsufficientCredit(error, this.billingUrl());
       if (blocked) return this.blockAccount(blocked);
       this.log('warn', 'a clip of the mixed recording failed', { meetingId: id, error: String(error) });
-      this.saveClip(dir, when, null);
+      this.saveClip(dir, guard, when, null);
       return { ok: false, status: 'failed', message: 'VideoDB could not make the clip. Try again.' };
     }
     const base = { title: clean(title, 120) || (earlier && earlier.title) || null, ...when };
     const created_at = new Date().toISOString();
     if (!made) {
-      this.saveClip(dir, when, { ...base, status: 'rendering', job_url: jobUrl, player_url: null, stream_url: null, created_at });
+      this.saveClip(dir, guard, when, { ...base, status: 'rendering', job_url: jobUrl, player_url: null, stream_url: null, created_at });
       return { ok: false, status: 'pending', meeting_id: id, message: 'The clip is still being made on VideoDB. Ask for the same clip again in a minute to get its link.' };
     }
     const clipInfo = { ...base, player_url: made.playerUrl, stream_url: made.streamUrl, created_at };
-    this.saveClip(dir, when, clipInfo);
+    this.saveClip(dir, guard, when, clipInfo);
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
   }
 
   /** Adds a clip to info.json, in place of one of the same moment still being made (null only removes that one). Reads the file again first. */
-  saveClip(dir, when, clip) {
+  saveClip(dir, guard, when, clip) {
     const file = path.join(dir, 'info.json');
-    const info = store.readJson(file, null);
-    if (!info) return;
+    const info = guard();
     const rest = (Array.isArray(info.clips) ? info.clips : []).filter((c) => !(c && c.status === 'rendering' && c.start === when.start && c.end === when.end));
     info.clips = clip ? [...rest, clip] : rest;
     store.writeJson(file, info);

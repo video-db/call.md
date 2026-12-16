@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Clips and automatic titles stay with the recording account.** If you switch accounts, sign back in with the account that recorded the call to make a clip. The call keeps its original title if naming was still in progress.
 - **Call pages without an in-page player link to the recording.** When a recording can't play on its page in VideoDB, the page shows **Watch the recording** (or **Listen to the recording**). Where VideoDB doesn't let the page open a new tab, choosing it shows the player link under the button, already selected: copy it into a new tab to watch.
 - **The call page's section tabs show when there are more.** On a narrow screen, the row of tabs under the recording fades at the edge where more tabs are hidden, and the tab you're reading moves clear of the fade. Swipe the row to see the rest.
 - **Recordings stay with the account that made them.** If you switch accounts while a call is processing, sign back in to the original account to continue. A busy disk no longer makes Call.md spend credits twice on the same work.

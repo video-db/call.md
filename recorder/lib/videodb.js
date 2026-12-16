@@ -676,9 +676,11 @@ class VideoDB {
   }
 
   /** A clip of the exported recording between two offsets (seconds). */
-  async clip(collectionId, videoId, start, end) {
+  async clip(collectionId, videoId, start, end, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     const video = await coll.getVideo(videoId);
+    guard();
     const streamUrl = await video.generateStream([[start, end]]);
     return { streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) };
   }
@@ -688,8 +690,9 @@ class VideoDB {
    * coach's tips and reviews. Returns the model's output (text, or an object
    * when json is set).
    */
-  async generateText(collectionId, prompt, { model = 'basic', json = false, maxTokens, temperature } = {}) {
+  async generateText(collectionId, prompt, { model = 'basic', json = false, maxTokens, temperature, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
+    guard();
     if (!coll || typeof coll.generateText !== 'function') throw new Error('This version of the VideoDB SDK cannot generate text.');
     const out = await coll.generateText(prompt, model, json ? 'json' : 'text', { maxTokens, temperature });
     return out && typeof out === 'object' && !Array.isArray(out) && 'output' in out ? out.output : out;

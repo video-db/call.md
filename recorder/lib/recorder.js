@@ -33,7 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
+const { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, clipHold, warnClip } = require('./clip-attempt');
 const { MediaJob, MediaPaused, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
@@ -6498,7 +6498,12 @@ class Recorder {
       return result;
     }
     const when = { start: T.formatClock(s), end: T.formatClock(e) };
-    const run = this.renderClip(id, key, keyFor, when, title, guard, makeAgain, () => MIX.composition(plan, { from: rs, to: re }));
+    const run = this.renderClip(id, key, keyFor, when, title, guard, makeAgain, () => MIX.composition(plan, { from: rs, to: re }))
+      .catch(error => {
+        if (!(error instanceof SupersededClip)) throw error;
+        guard();
+        return clipUnavailable(true);
+      });
     this.clipChecks.set(key, run);
     try {
       return await run;
@@ -6510,9 +6515,11 @@ class Recorder {
   // Both an acknowledgement and a definitive refusal must survive a
   // locked receipt. A later request must never depend on unlink succeeding.
   async checkpointClip({ receipt, backup, answer, retire }) {
-    let backedUp = false;
+    let backedUp = false, staged = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await sleep(delay);
+      // Save the reply before either shared location needs to be read.
+      if (receipt && !retire && !staged) staged = receipt.stage(answer);
       // If the intent could not be written, try retiring the exact
       // reservation in the meeting first. The receipt may still be busy.
       if (retire) {
@@ -6528,7 +6535,10 @@ class Recorder {
         receipt.write(answer, writeClipJson);
         return 'primary';
       } catch (error) {
-        if (error instanceof SupersededClip) return null;
+        if (error instanceof SupersededClip) {
+          receipt.discard(answer.attempt);
+          return null;
+        }
         if (!backedUp) backedUp = backup(answer);
       }
     }
@@ -6543,7 +6553,6 @@ class Recorder {
       try {
         receipt.write({ status: 'starting', attempt, dispatched_at: Date.now() });
       } catch (error) {
-        if (error instanceof SupersededClip) throw error;
         const rejected = { status: 'rejected', attempt, beforeDispatch: true };
         await this.checkpointClip({ receipt: confirmed ? null : receipt, backup, answer: rejected, retire: () => reject(true) });
         throw error;
@@ -6582,8 +6591,7 @@ class Recorder {
     // terminal reply was checkpointed. Restore the unresolved predecessor.
     if (decision?.restore) {
       const { attempt, rejectedJob, legacy } = decision.restore;
-      commitClip(file, current, key, { attempt, jobUrl: rejectedJob, legacy });
-      receipt.clear();
+      receipt.commit(guard, { attempt, jobUrl: rejectedJob, legacy });
       current = guard(vdb?.apiKey);
       decision = decideClip(current, key, when, receipt, makeAgain);
     }
@@ -6609,7 +6617,7 @@ class Recorder {
           const fresh = guard();
           const active = fresh.clip_attempts?.[key];
           if (active?.id === attempt || active?.reserved === attempt) {
-            commitClip(file, fresh, key, { attempt, beforeDispatch: true });
+            receipt.commit(guard, { attempt, beforeDispatch: true });
           } else if (decision.confirmed && active?.confirmation === makeAgain) {
             delete active.confirmation;
             writeClipJson(file, fresh);
@@ -6621,12 +6629,11 @@ class Recorder {
       return clipUnavailable(true);
     }
     const save = (clip, beforeDispatch) => {
-      commitClip(file, guard(), key, { attempt, jobUrl, legacy, clip, beforeDispatch });
-      if (!beforeDispatch || !decision.confirmed) receipt.clear();
+      receipt.commit(guard, { attempt, jobUrl, legacy, clip, beforeDispatch });
     };
     const backup = answer => {
       try {
-        const now = receipt.snapshot(answer);
+        const { info: now } = receipt.snapshot(answer);
         if (!activateClip(now, key, attempt)) return false;
         writeClipJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
         return true;
@@ -6652,8 +6659,15 @@ class Recorder {
           vdb = client;
           return client.renderStatus(jobUrl);
         }, () => guard());
+        if (r?.status === 'done') {
+          const saved = await this.checkpointClip({ receipt, backup, answer: { ...r, attempt, checkedJob: jobUrl, legacy } });
+          if (!saved) {
+            guard();
+            return clipUnavailable(true);
+          }
+          made = r;
+        }
         guard();
-        if (r?.status === 'done') made = r;
       }
     } catch (error) {
       if (error instanceof MediaPaused) throw error;

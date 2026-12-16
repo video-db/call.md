@@ -2093,7 +2093,7 @@ for (const fault of ['reservation landed', 'starting write blocked', 'unrelated 
   });
 }
 
-for (const newer of ['accepted replacement', 'reservation only', 'receipt only']) {
+for (const newer of ['accepted replacement', 'reservation only', 'receipt only', 'recoverable stage']) {
   test('clip matrix / late checkpoint cannot replace a newer ' + newer, async t => {
     const f = ambiguousClip(t);
     const write = store.writeJson;
@@ -2102,8 +2102,11 @@ for (const newer of ['accepted replacement', 'reservation only', 'receipt only']
     let locked = true, receipt, key;
     t.mock.method(store, 'writeJson', (target, data, ...args) => {
       if (data.next?.status === 'starting') { receipt = target; key = data.revision; }
-      if (locked && (data.next?.jobUrl === oldJob.jobUrl || data.clip_receipts?.[key]?.jobUrl === oldJob.jobUrl)) {
-        firstWrite.resolve();
+      // With a stage, the second recorder finds A. Lock both stage
+      // locations too to keep exercising A's late retry against B.
+      const blocked = newer !== 'recoverable stage' || target === receipt;
+      if (locked && ((blocked && data.next?.jobUrl === oldJob.jobUrl) || data.clip_receipts?.[key]?.jobUrl === oldJob.jobUrl)) {
+        if (target === receipt) firstWrite.resolve();
         throw Object.assign(new Error('busy'), { code: 'EBUSY' });
       }
       return write(target, data, ...args);
@@ -2114,6 +2117,21 @@ for (const newer of ['accepted replacement', 'reservation only', 'receipt only']
     await f.rec.shutdown({ deadline: performance.now() + 5 });
     f.advance(120001);
     const expected = [['render', 'a1']];
+    if (newer === 'recoverable stage') {
+      const next = f.make();
+      next.t.clipPollMs = 1;
+      f.replies.renderStatus = () => { throw Object.assign(new Error('busy'), { response: { status: 503 } }); };
+      const result = await next.clip(clipRange);
+      assert.equal(result.status, 'pending');
+      assert.equal(result.confirmation, undefined);
+      assert.deepEqual(f.requests, [...expected, ['renderStatus', 'a1', oldJob.jobUrl]]);
+      locked = false;
+      await old;
+      f.replies.renderStatus = clipReady;
+      assert.ok((await next.clip(clipRange)).ok);
+      assert.deepEqual(f.requests, [...expected, ['renderStatus', 'a1', oldJob.jobUrl], ['renderStatus', 'a1', oldJob.jobUrl]]);
+      return;
+    }
     if (newer === 'accepted replacement') {
       const replacement = f.make();
       replacement.t.clipPollMs = 1;
@@ -2144,5 +2162,149 @@ for (const newer of ['accepted replacement', 'reservation only', 'receipt only']
       expected.push(['renderStatus', 'a1', newJob.jobUrl]);
     }
     assert.deepEqual(f.requests, expected);
+  });
+}
+
+for (const locked of ['meeting', 'receipt', 'both writes', 'first stage and meeting']) {
+  for (const reply of ['job', 'result']) {
+    test('clip matrix / stage through busy ' + locked + ' / ' + reply, async t => {
+      const f = ambiguousClip(t);
+      const write = store.writeJson, read = fs.readFileSync;
+      let busy = false, receipt, stage, hits = 0;
+      const block = () => { hits++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+      t.mock.method(fs, 'readFileSync', (file, ...args) => {
+        if (busy && ((locked.includes('meeting') && file === f.info) || (locked === 'receipt' && file === receipt))) block();
+        return read(file, ...args);
+      });
+      t.mock.method(store, 'writeJson', (file, data, ...args) => {
+        if (busy && locked === 'both writes' && (file === receipt || file === f.info)) block();
+        if (busy && locked === 'first stage and meeting' && data.next && file !== receipt) {
+          stage ??= file;
+          if (stage === file) block();
+        }
+        return write(file, data, ...args);
+      });
+      const job = pending('accepted');
+      f.replies.render = () => {
+        const key = Object.keys(f.read().clip_attempts)[0];
+        receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+        busy = true;
+        return reply === 'job' ? job : clipReady;
+      };
+      await f.run();
+      assert.ok(hits);
+      if (locked.startsWith('first stage')) assert.ok(stage);
+      await f.rec.shutdown();
+      busy = false;
+      f.advance(120001);
+      const next = f.make();
+      next.t.clipPollMs = 1;
+      f.replies.renderStatus = clipReady;
+      assert.ok((await next.clip(clipRange)).ok);
+      assert.deepEqual(f.requests, [['render', 'a1'], ...(reply === 'job' ? [['renderStatus', 'a1', job.jobUrl]] : [])]);
+    });
+  }
+}
+
+for (const replace of [false, true]) {
+  test('clip matrix / parent accepted at reservation / ' + (replace ? 'another reservation' : 'blocked replacement'), async t => {
+    const f = ambiguousClip(t);
+    await f.run();
+    f.advance(120000);
+    const { confirmation } = await f.run();
+    const [key, { id: attempt }] = Object.entries(f.read().clip_attempts)[0];
+    const receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+    const write = store.writeJson;
+    const late = pending('late');
+    let blocked;
+    t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      write(file, data, ...args);
+      if (!blocked && file === f.info && data.clip_attempts?.[key]?.reserved) {
+        blocked = data.clip_attempts[key].reserved;
+        write(receipt, { revision: key, next: { ...late, attempt } });
+        if (replace) {
+          const info = f.read();
+          info.clip_attempts[key].reserved = 'other';
+          write(file, info);
+        }
+      }
+    });
+    f.replies.render = clipReady;
+    await f.rec.clip({ ...clipRange, makeAgain: confirmation });
+    await f.rec.shutdown();
+    assert.ok(blocked);
+    assert.equal(store.readJson(receipt).next.jobUrl, late.jobUrl);
+    assert.deepEqual(f.requests, [['render', 'a1']]);
+    assert.equal(f.read().clip_attempts[key].reserved, replace ? 'other' : undefined);
+    if (replace) return;
+    assert.equal(f.read().clip_retired[key][blocked], 'unsent');
+    const next = f.make();
+    next.t.clipPollMs = 1;
+    f.replies.renderStatus = () => V.renderAnswer({ status: 'failed' });
+    assert.equal((await next.clip(clipRange)).status, 'failed');
+    assert.ok((await next.clip(clipRange)).ok);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', late.jobUrl], ['render', 'a1']]);
+  });
+}
+
+for (const outcome of ['done', 'timeout', 'terminal']) {
+  for (const newer of ['reservation', 'receipt', 'both', 'different job']) {
+    test('clip matrix / delayed status ' + outcome + ' / ' + newer, async t => {
+      const f = actionFixture(t, 'mixed clip');
+      const old = pending('old');
+      f.rec.t.clipWaitMs = 100;
+      f.replies.render = old;
+      let receipt, snapshot, info;
+      f.replies.renderStatus = async () => {
+        info = f.read();
+        const [key, current] = Object.entries(info.clip_attempts)[0];
+        receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+        if (newer === 'reservation' || newer === 'both') {
+          current.reserved = 'other';
+          store.writeJson(f.info, info);
+        }
+        if (newer !== 'reservation') {
+          const attempt = newer === 'different job' ? current.id : 'other';
+          store.writeJson(receipt, { revision: key, next: { ...pending('new'), attempt } });
+        }
+        snapshot = store.readJson(receipt);
+        if (outcome === 'timeout') await new Promise(resolve => setTimeout(resolve, 115));
+        if (outcome === 'terminal') return V.renderAnswer({ status: 'failed' });
+        return outcome === 'done' ? clipReady : old;
+      };
+      assert.equal((await f.run()).ok, false);
+      assert.deepEqual(store.readJson(receipt), snapshot);
+      assert.deepEqual(f.read(), info);
+      assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', old.jobUrl]]);
+    });
+  }
+}
+
+for (const change of ['reservation', 'receipt', 'job']) {
+  test('clip matrix / replacement before unlink / ' + change, async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const write = store.writeJson;
+    let receipt, expected;
+    t.mock.method(store, 'writeJson', (file, data, ...args) => {
+      write(file, data, ...args);
+      if (file !== f.info || !data.clips?.length) return;
+      const [{ clip_key: key, clip_attempt: attempt }] = data.clips;
+      receipt = path.join(f.rec.d.dataDir, 'media', key + '.json');
+      if (change === 'reservation') {
+        const now = f.read();
+        now.clip_attempts[key].reserved = 'newer';
+        write(file, now);
+      } else {
+        const next = { ...pending('newer'), attempt: change === 'job' ? attempt : 'newer' };
+        write(receipt, { revision: key, next });
+      }
+      expected = store.readJson(receipt);
+    });
+    f.rec.t.clipWaitMs = 0;
+    f.replies.render = pending('first');
+    assert.equal((await f.run()).status, 'pending');
+    assert.ok(expected);
+    assert.deepEqual(store.readJson(receipt), expected);
+    assert.deepEqual(f.requests, [['render', 'a1']]);
   });
 }

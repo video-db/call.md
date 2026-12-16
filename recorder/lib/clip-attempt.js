@@ -1,6 +1,7 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const { hash, randomUUID } = require('node:crypto');
 const { MediaPaused, MediaReceipt } = require('./media-job');
 const store = require('./store');
 
@@ -35,23 +36,79 @@ function retired(info, key, attempt) {
 
 class SupersededClip extends MediaPaused {}
 
+function jobOf(answer) {
+  return answer?.checkedJob || answer?.rejectedJob || answer?.jobUrl;
+}
+
+// Never share a write-ahead file between attempts or let a delayed POST
+// replace the final result of a GET. Either location can carry the reply.
+class ClipStage extends MediaReceipt {
+  constructor(recorder, key, attempt, final, backup) {
+    super(recorder, hash('sha256', JSON.stringify([key, attempt, final])));
+    this.file = path.join(recorder.d.dataDir, backup ? 'clip-backup' : 'media/clip-stages', this.key + '.json');
+  }
+}
+
 // A second recorder may resume the range after the quit deadline. Check
 // the meeting and the actual file on every write, including delayed replies.
 // The in-memory answer is never evidence of ownership.
 class ClipReceipt extends MediaReceipt {
   constructor(recorder, key, file, matches) {
     super(recorder, key);
+    this.recorder = recorder;
     this.meeting = file;
     this.matches = matches;
   }
 
-  read(current) {
-    this.cacheKey = this.key + ':' + (current?.reserved || current?.id);
-    return super.read();
+  stages(attempt, final) {
+    return [false, true].map(backup => new ClipStage(this.recorder, this.key, attempt, final, backup));
   }
 
-  snapshot(answer) {
-    const info = store.readInfo(this.meeting);
+  stage(answer) {
+    for (const file of this.stages(answer.attempt, !!(answer.checkedJob || answer.rejectedJob))) {
+      try {
+        file.write(answer, writeClipJson);
+        return true;
+      } catch { /* the other location may still be writable */ }
+    }
+    return false;
+  }
+
+  discard(attempt) {
+    for (const final of [false, true]) {
+      for (const file of this.stages(attempt, final)) file.clear();
+    }
+  }
+
+  staged(attempt) {
+    if (!attempt) return null;
+    for (const final of [true, false]) {
+      let unreadable = false;
+      for (const file of this.stages(attempt, final)) {
+        try {
+          const answer = file.read();
+          if (answer?.attempt === attempt) return answer;
+          if (answer) unreadable = true;
+        } catch { unreadable = true; }
+      }
+      if (unreadable) throw new MediaPaused();
+    }
+    return null;
+  }
+
+  read(current) {
+    const disk = this.stored();
+    const attempt = current?.reserved || current?.id;
+    if (!attempt || current.rejected) return disk;
+    const reply = this.staged(attempt);
+    if (!reply) return disk;
+    // A staged reply can advance only its own intent or exact job.
+    if (disk && (disk.attempt !== attempt || (jobOf(disk) && jobOf(disk) !== jobOf(reply)))) return disk;
+    if (disk?.status === 'done' || disk?.status === 'rejected') return disk;
+    return reply;
+  }
+
+  snapshot(answer, info = store.readInfo(this.meeting)) {
     if (!info || info === store.READ_BUSY) {
       this.interrupted = true;
       throw new MediaPaused();
@@ -66,13 +123,65 @@ class ClipReceipt extends MediaReceipt {
       // but never an acknowledged job or a different reservation.
       if (answer.status !== 'starting' || disk.attempt !== current.id || disk.status !== 'starting') throw new SupersededClip();
     }
-    return info;
+    const backup = info.clip_receipts?.[key];
+    if (answer.status === 'starting' && current.reserved &&
+        (this.staged(current.id) || backup?.attempt === current.id ||
+          info.clips?.some(c => c.clip_key === key && c.clip_attempt === current.id))) throw new SupersededClip();
+    const row = info.clips?.find(c => c.clip_key === key && c.clip_attempt === answer.attempt);
+    const saved = disk?.attempt === answer.attempt && disk.status !== 'starting' ? disk :
+      backup?.attempt === answer.attempt ? backup : null;
+    const job = jobOf(saved) || row?.job_url;
+    if ((job && job !== jobOf(answer)) ||
+        (saved && ['done', 'rejected'].includes(saved.status) && saved.status !== answer.status)) throw new SupersededClip();
+    return { info, disk };
+  }
+
+  // Status, timeout and terminal outcomes all use this same comparison.
+  // Re-read after the row write too. Cleanup never owns a newer receipt.
+  commit(guard, change) {
+    const { attempt, jobUrl, clip, beforeDispatch } = change;
+    const { key } = this;
+    const info = guard();
+    if (beforeDispatch) {
+      const current = info.clip_attempts?.[key];
+      if ((current?.reserved || current?.id) !== attempt) return;
+      if (current.reserved) {
+        retire(info, key, attempt, 'unsent');
+        delete current.reserved;
+        current.before_dispatch = true;
+        writeClipJson(this.meeting, info);
+        return;
+      }
+    }
+    const status = !clip ? 'rejected' : clip.status ? 'processing' : 'done';
+    const disk = beforeDispatch ? null : this.snapshot({ attempt, jobUrl, status }, info).disk;
+    commitClip(this.meeting, info, key, change);
+    try {
+      const now = guard();
+      const active = now.clip_attempts?.[key];
+      if (active?.reserved || active?.id !== info.clip_attempts?.[key]?.id) return;
+      if (clip) {
+        const saved = now.clips?.find(c => c.clip_key === key && c.clip_attempt === attempt);
+        if (!saved || saved.job_url !== clip.job_url || saved.stream_url !== clip.stream_url) return;
+      } else if (!retired(now, key, attempt)) return;
+      this.discard(attempt);
+      const latest = this.stored(false, store.readInfo);
+      if (!latest) return;
+      if (beforeDispatch) {
+        if (!retired(now, key, latest.attempt) || (latest.attempt !== attempt && latest.status !== 'rejected')) return;
+      } else if (latest.attempt !== attempt || JSON.stringify(latest) !== JSON.stringify(disk)) return;
+      super.clear();
+    } catch { /* cleanup is optional once the exact result is committed */ }
   }
 
   write(answer, persist) {
     this.cacheKey = this.key + ':' + answer.attempt;
     this.snapshot(answer);
     super.write(answer, persist);
+    if (answer.status !== 'starting') {
+      if (JSON.stringify(this.stored(true, store.readInfo)) !== JSON.stringify(answer)) throw new MediaPaused();
+      this.discard(answer.attempt);
+    }
   }
 }
 
@@ -117,6 +226,7 @@ function decideClip(info, key, when, receipt, makeAgain) {
   const attempt = active || primary?.attempt || backup?.attempt;
   const fallback = backup?.attempt === attempt ? backup : null;
   if (primary && (!primary.attempt || primary.attempt !== attempt)) return null;
+  if (current?.reserved) return null;
   if (current?.rejected) return { start: true };
   let saved = primary || fallback;
   if (fallback && (primary?.status === 'starting' || fallback.status === 'rejected')) saved = fallback;
@@ -124,7 +234,7 @@ function decideClip(info, key, when, receipt, makeAgain) {
     if (current?.previous) return { restore: saved };
     return { start: true, rejected: saved };
   }
-  if (saved?.status === 'done') return { attempt, made: saved };
+  if (saved?.status === 'done') return { attempt, made: saved, jobUrl: saved.checkedJob, legacy: saved.legacy };
   const pending = rows.filter(c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end);
   if (attempt) {
     const matching = pending.filter(c => c.clip_key === key && c.clip_attempt === attempt);
@@ -230,4 +340,4 @@ function commitClip(file, info, key, { attempt, jobUrl, legacy, clip, beforeDisp
   writeClipJson(file, info);
 }
 
-module.exports = { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, commitClip, clipHold, warnClip };
+module.exports = { ClipReceipt, SupersededClip, writeClipJson, activateClip, decideClip, reserveClip, clipHold, warnClip };

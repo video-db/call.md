@@ -61,7 +61,7 @@ function setup({ sdkOverrides, timing, dataDir: reuse } = {}) {
     dataDir,
     sdk,
     CaptureClient: FakeCaptureClient,
-    auth: { credential: async () => 'key-123', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: () => 'owner-a', credential: async () => 'key-123', status: () => ({ signedIn: true, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
     getSettings: () => loadSettings(path.join(dataDir, 'settings.json')),
     patchSettings: () => {},
     log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
@@ -103,6 +103,7 @@ function pastMeeting(ctx, { id, endedAgoMs = 10 * MIN, lengthSec = 600, events =
     ended_at: new Date(ended).toISOString(),
     duration_sec: lengthSec,
     collection_id: 'c-1',
+    page_owner: 'owner-a', media_owner: 'owner-a',
     capture_session_id: 'cap-1',
     rtstreams: { me: 'rts-mic', them: 'rts-sys' },
     watchers: [],
@@ -226,7 +227,7 @@ test('an export answer without a length gets it from the asset, and a stream who
       exportPlan: { 'rts-mic': [{ success: true, data: { videoId: 'a-rts-mic', name: 'mic - Recording' } }] },
       audioLengths: { 'a-rts-mic': 600 },
       streamExport: (id) => {
-        throw new Error(`Error 500: ${id}`);
+        throw httpError(400, 'Invalid stream ' + id);
       },
     },
   });
@@ -599,13 +600,13 @@ test('a restart goes on from the job it was following and saves nothing twice (V
   await fourth.rec.shutdown();
 });
 
-test('a step that fails is tried once more from the start; after the second failure it is given up and the recording link stays (VID-06, VID-07)', async () => {
+test('only the step that fails is tried once more; after the second failure it is given up and the recording link stays (VID-06, VID-07)', async () => {
   // The upload job fails once: a new file, a new upload, saved.
   let asked = 0;
   const once = setup({ sdkOverrides: { ...BOTH_READY, uploadResult: () => ((asked += 1) === 1 ? 'failed' : 'done') } });
   const mt = await mixed(once);
   await until(() => saveOf(mt).status === 'done', 2000, 'the saved video');
-  assert.deepEqual([once.state.downloads.length, once.state.uploads.length], [2, 2]);
+  assert.deepEqual([once.state.downloads.length, once.state.uploads.length], [1, 2]);
   assert.equal(infoOf(mt.dir).export.video_id, 'm-mix-1');
   assert.ok(once.logs.some((l) => l.msg === 'saving the recording as a video failed' && l.attempt === 1 && l.stage === 'video'));
   await once.rec.shutdown();
@@ -631,16 +632,18 @@ test('a step that fails is tried once more from the start; after the second fail
   await later.rec.shutdown();
 });
 
-test('an answer without a video id, or without a file link, counts as a failure (VID-08)', async () => {
+test('an answer without a video id or file link keeps the accepted job (VID-08)', async () => {
   const noVideo = setup({ sdkOverrides: { ...BOTH_READY, uploadResult: { success: true, status: 'done', response: { success: true, data: { id: 'a-123' } } } } });
   const mt = await mixed(noVideo);
-  await until(() => saveOf(mt).status === 'failed', 2000, 'the save to be given up');
+  await until(() => noVideo.state.uploadPolls.length >= 2);
+  assert.equal(saveOf(mt).stage, 'video');
   assert.equal(infoOf(mt.dir).export.video_id, undefined);
-  assert.equal(noVideo.state.uploads.length, 2);
+  assert.equal(noVideo.state.uploads.length, 1);
   await noVideo.rec.shutdown();
   const noFile = setup({ sdkOverrides: { ...BOTH_READY, downloadResult: { success: true, status: 'done', response: { success: true, data: { download_url: 'javascript:alert(1)' } } } } });
   const other = await mixed(noFile);
-  await until(() => saveOf(other).status === 'failed', 2000, 'the save to be given up');
+  await until(() => noFile.state.downloadPolls.length >= 2);
+  assert.equal(noFile.state.downloads.length, 1);
   assert.equal(noFile.state.uploads.length, 0, 'nothing but an https file link is handed on');
   await noFile.rec.shutdown();
 });

@@ -33,6 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
+const { MediaJob, MediaPaused, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
@@ -59,6 +60,7 @@ const EXPORT_STALE_MS = 24 * 60 * 60 * 1000;
 const MIX_PAST_MS = 7 * 24 * 60 * 60 * 1000; // at launch, meetings this recent without a recording link get the mixed recording
 const MIX_TRACK_ERRORS = 5; // a stream whose export keeps failing is left out of the mix after this many tries
 const MIX_RENDER_TRIES = 2; // a mix render that fails is tried once more
+const STATUS_BACKOFF_MS = [30_000, 120_000, 600_000];
 const SAVE_VIDEO_TRIES = 2; // saving the mixed recording as a video is tried once more when a step fails
 const FOLLOW_NEXT_MS = 24 * 60 * 60 * 1000; // `follow` with no meeting running waits this long for the next one
 const FOLLOW_START_MS = 10 * 60 * 1000; // a `start` entry that never got its meeting is dropped after this
@@ -426,9 +428,18 @@ function unreachable(error) {
   return error.code === 'timeout' || /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|socket hang up|fetch failed|network|Request failed/i.test(`${message} ${cause}`);
 }
 
+// Only a refusal or failure before connecting establishes that a write
+// did not run. A lost response can represent a completed, billable request.
+function refusedMediaWrite(error) {
+  if (error.unknownOutcome) return false;
+  if (isAuthError(error) || [400, 402, 403, 404, 422, 429].includes(Number(error.response?.status))) return true;
+  return /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED)\b/.test([error.code, error.cause?.code, error.cause].join(' '));
+}
+
 // Derive the gate from the meeting marker and export, independent of workers and polling intervals.
 function pendingPhase(info) {
   if (info.status === 'recording') return 'saving';
+  if (!info.media_owner || (info.export?.status_check && !playable(info.export))) return null;
   const exp = info.export;
   if (playable(exp)) return Pages.needsRecordingUpdate(info) ? 'page' : null;
   if (exp?.status === 'failed') return null;
@@ -470,9 +481,18 @@ class Recorder {
     this.pendingRecordings = new Map(); // meeting id -> checking, saving, delivery, export or page
     this.exportPolls = new Map();
     this.exportChecks = new Map(); // meeting id -> the look at its recording under way: one at a time
+    this.mediaAnswers = new Map();
+    this.mediaWrites = new Set();
+    this.ownerChecks = new Map();
+    this.saveChecks = new Map();
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.openWhenReady = new Set();
     this.pages = new Pages.PageQueue({
+      verifyLegacy: async (id, info) => {
+        const job = new MediaJob(this, id, info);
+        await job.verifyOwner({ explicit: true });
+        return () => job.guard();
+      },
       dir: id => P.meetingDir(deps.dataDir, id),
       auth: deps.auth, fetch: deps.fetch, timing: this.t,
       changed: (id, result, info) => this.pageChanged(id, result, info),
@@ -489,10 +509,8 @@ class Recorder {
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
     this.delivery = new Delivery({
       log: deps.log,
-      token: async () => {
-        const vdb = await this.client();
-        return vdb ? vdb.clientToken() : null;
-      },
+      canSend: sessionId => this.ownsDelivery(sessionId),
+      token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
       onReady: (sessionId, record) => {
@@ -566,11 +584,12 @@ class Recorder {
 
   // Standalone reads (before a meeting and while processing) have no live
   // streams to rebind. A second refusal goes straight back to the caller.
-  async readClient(vdb, read) {
+  async readClient(vdb, read, beforeRefresh = () => {}) {
     try {
       return await read(vdb);
     } catch (error) {
       if (!isAuthError(error)) throw error;
+      beforeRefresh(error);
       const key = await this.d.auth.credential({ refresh: true, used: vdb.apiKey });
       if (!key || key === vdb.apiKey) throw error;
       return read(this.newClient(key));
@@ -2324,6 +2343,7 @@ class Recorder {
     m.info = {
       meeting_id: m.id,
       page_owner: m.pageOwner,
+      media_owner: m.pageOwner,
       title: m.title,
       status: 'recording',
       started_at: new Date(m.startedAt).toISOString(),
@@ -4037,14 +4057,14 @@ class Recorder {
 
   // Keep the job at its current stage until a usable credential is back.
   // A refused write must not run again on every poll with the same credential.
-  async processingClient(meetingId) {
+  async processingClient(job) {
+    const meetingId = job.id;
+    job.guard();
     const key = await this.d.auth.credential();
-    if (!key) {
-      if (!this.processingAuth.has(meetingId)) this.processingAuth.set(meetingId, null);
-      return null;
-    }
+    if (!key) throw new MediaPaused();
+    job.guard(key);
     const refused = this.processingAuth.get(meetingId);
-    if (refused && refused === hash('sha256', key)) return null;
+    if (refused && refused === hash('sha256', key)) throw new MediaPaused();
     if (this.processingAuth.delete(meetingId)) {
       const poll = this.savePolls.get(meetingId) || this.exportPolls.get(meetingId);
       if (poll) poll.began = Date.now();
@@ -4052,22 +4072,121 @@ class Recorder {
     return this.newClient(key);
   }
 
-  async processingRequest(meetingId, vdb, operation, { read = false } = {}) {
-    let used = vdb;
+  async processingRequest(job, operation, { statusRead = false, read = statusRead } = {}) {
+    const client = await this.processingClient(job);
+    let used = client;
+    // Until another GET actually starts, a blocked renewal or a stale
+    // credential cannot replace the original status response.
+    let refusal;
+    const beforeRefresh = error => {
+      if (statusRead) refusal = error;
+      job.guard();
+    };
+    const request = (vdb) => {
+      const guard = () => job.guard(vdb.apiKey);
+      if (read) guard();
+      else {
+        job.begin(vdb.apiKey);
+        this.mediaWrites.add(job);
+      }
+      used = vdb;
+      refusal = null;
+      return operation(vdb, guard);
+    };
     try {
-      if (!read) return await operation(vdb);
-      return await this.readClient(vdb, (client) => {
-        used = client;
-        return operation(client);
-      });
-    } catch (error) {
+      return await (read ? this.readClient(client, request, beforeRefresh) : request(client));
+    } catch (cause) {
+      const error = refusal || cause;
+      if (error instanceof MediaPaused) throw error;
+      if (!read) {
+        if (!refusedMediaWrite(error)) throw new MediaPaused();
+        await job.commit(job.info.export);
+      }
+      // A status refusal still needs its local checkpoint when the
+      // meeting is unreadable. commit validates the revision on each try.
+      try {
+        job.guard();
+      } catch (paused) {
+        const status = Number(error.response?.status || error.status);
+        if (statusRead && status >= 400 && status < 500 && !error.terminalJob) throw error;
+        throw paused;
+      }
       if (isAuthError(error)) {
-        this.processingAuth.set(meetingId, hash('sha256', used.apiKey));
-        // Reads already requested renewal. For a write, renew for the next
-        // poll without repeating the operation in this request.
+        this.processingAuth.set(job.id, hash('sha256', used.apiKey));
         if (!read) this.d.auth.credential({ refresh: true, used: used.apiKey }).catch(() => {});
       }
       throw error;
+    }
+  }
+
+  // An HTTP refusal to read a job tells us nothing about its outcome.
+  // Persist the schedule so relaunch and manual refresh cannot reset it.
+  async mediaStatus(job, url, request) {
+    const exp = job.info.export;
+    const previous = exp.status_check?.url === url ? exp.status_check : null;
+    let result;
+    try {
+      result = await this.processingRequest(job, request, { statusRead: true });
+    } catch (error) {
+      // The caller checkpoints the terminal transition. Remove its wait
+      // in that same write, before a replacement can inherit the budget.
+      if (error.terminalJob) {
+        delete exp.status_check;
+        throw error;
+      }
+      const status = Number(error.response?.status || error.status);
+      if (error instanceof MediaPaused || error.unknownOutcome || !(status >= 400 && status < 500)) throw error;
+      // A new sign-in may resume a 401 sooner. The refused credential
+      // remains blocked by processingClient, even while the timer runs.
+      const attempt = previous?.attempt || 0;
+      const wait = STATUS_BACKOFF_MS[attempt];
+      const next = { ...exp, status_check: { url, auth: status === 401, attempt: attempt + 1, next_at: wait ? Date.now() + wait : null } };
+      if (!wait) {
+        const stopped = { status: 'failed', reason: 'status_unavailable', at: new Date().toISOString() };
+        if (exp.status === 'ready') next.save = { ...exp.save, ...stopped };
+        else Object.assign(next, stopped, { source: 'mix' });
+      }
+      await job.commit(next);
+      if (!wait) {
+        this.log('warn', 'could not confirm recording progress', { meetingId: job.id, status });
+        job.guard();
+        if (next.status === 'failed') this.rerenderReview(job.id);
+      }
+      throw new MediaPaused();
+    }
+    if (previous) {
+      delete exp.status_check;
+      await job.commit(exp);
+    }
+    return result;
+  }
+
+  async mediaStep(id, saving, run) {
+    let job;
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+    try {
+      const info = store.readJson(file);
+      if (!info) throw new MediaPaused();
+      if (!saving && info.export?.status === 'ready') {
+        if (!playable(info.export) && info.status !== 'recording') this.repairPlayer(id, info);
+        if (playable(info.export)) return info.export;
+      }
+      job = new MediaJob(this, id, info);
+      await job.recover();
+      const check = job.info.export?.status_check;
+      if (check && !check.next_at) return saving ? 'failed' : job.info.export;
+      if (check?.next_at > Date.now() && !(check.auth && this.processingAuth.get(id))) throw new MediaPaused();
+      await job.verifyOwner();
+      job.guard();
+      return await run(job);
+    } catch (error) {
+      if (!(error instanceof MediaPaused)) throw error;
+      if (!this.closed && !this.processingAuth.has(id)) this.processingAuth.set(id, null);
+      const exp = this.exportNow(id);
+      if (saving) return exp?.save?.status === 'failed' ? 'failed' : 'pending';
+      return exp?.status === 'failed' || exp?.status === 'ready' ? exp : null;
+    } finally {
+      this.mediaWrites.delete(job);
     }
   }
 
@@ -4088,7 +4207,10 @@ class Recorder {
         return null;
       });
       poll.checking = false;
+      if (this.quitting || this.closed) return this.exportPolls.delete(meetingId);
       if (result && (result.status === 'ready' || result.status === 'failed')) return this.exportPolls.delete(meetingId);
+      const wake = this.exportNow(meetingId)?.status_check?.next_at;
+      if (wake > Date.now() && !this.processingAuth.get(meetingId)) return schedule(wake - Date.now());
       // Unavailable credentials or an unsuccessful read tell us nothing about the recording.
       // Keep the same poll (including the no-mix rule for old calls) until the server answers.
       if (!result || this.processingAuth.has(meetingId)) return schedule(this.t.exportSlowMs);
@@ -4125,7 +4247,7 @@ class Recorder {
   checkExport(meetingId, opts = {}) {
     const running = this.exportChecks.get(meetingId);
     if (running) return running;
-    const job = this.runCheckExport(meetingId, opts).finally(() => this.exportChecks.delete(meetingId));
+    const job = this.mediaStep(meetingId, false, job => this.runCheckExport(job, opts)).finally(() => this.exportChecks.delete(meetingId));
     this.exportChecks.set(meetingId, job);
     return job;
   }
@@ -4136,37 +4258,34 @@ class Recorder {
    * never does, so once the meeting has ended Call.md makes the recording
    * itself (mixStep).
    */
-  async runCheckExport(meetingId, { mix = this.exportPolls.get(meetingId)?.mix ?? true } = {}) {
-    const dir = P.meetingDir(this.d.dataDir, meetingId);
-    const info = store.readJson(path.join(dir, 'info.json'));
-    if (!info) return null;
-    if (info.export?.status === 'ready' && !playable(info.export) && info.status !== 'recording') this.repairPlayer(meetingId, info);
+  async runCheckExport(job, { mix = this.exportPolls.get(job.id)?.mix ?? true } = {}) {
+    const { id: meetingId, info } = job;
+    if (info.export?.stage === 'rendered') return this.finishMedia(job);
     if (playable(info.export) || (info.export?.status === 'failed' && this.exportPolls.has(meetingId))) return info.export;
     if (!info.capture_session_id && !info.export?.video_id) return null;
-    let vdb = await this.processingClient(meetingId);
-    if (!vdb) return null;
     // Capture already has a video. Ask for its links without starting another delivery.
     if (info.export?.video_id) {
       const { stage, ...record } = info.export;
-      const links = await this.processingRequest(meetingId, vdb, (client) => client.videoLinks(info.collection_id, record.video_id), { read: true });
+      const links = await this.processingRequest(job, (client, guard) => client.videoLinks(info.collection_id, record.video_id, guard), { read: true });
+      job.guard();
       if (!links) return { status: 'pending', video_id: record.video_id };
-      return this.recordingReady(meetingId, { ...record, status: 'ready', stream_url: links.streamUrl, player_url: links.playerUrl, length_sec: links.lengthSec || record.length_sec });
+      return this.recordingReady(meetingId, { ...record, status: 'ready', stream_url: links.streamUrl, player_url: links.playerUrl, length_sec: links.lengthSec || record.length_sec }, { job });
     }
     let rec;
     try {
-      rec = await this.processingRequest(meetingId, vdb, (client) => {
-        vdb = client;
-        return client.exportedRecording(info.capture_session_id, info.collection_id);
-      }, { read: true });
+      rec = await this.processingRequest(job, (client, guard) =>
+        client.exportedRecording(info.capture_session_id, info.collection_id, guard), { read: true });
     } catch (error) {
+      if (error instanceof MediaPaused) throw error;
       if (isAuthError(error) || this.guardCredit(error)) return null;
       throw error;
     }
     // A delivery event can commit while the server check is in flight.
     const latest = this.exportNow(meetingId);
     if (playable(latest) || latest?.video_id || (latest?.status === 'failed' && info.export?.status !== 'failed')) return latest;
+    job.guard();
     if (rec.ready) {
-      return this.recordingReady(meetingId, { status: 'ready', video_id: rec.videoId, stream_url: rec.streamUrl, player_url: rec.playerUrl, length_sec: rec.lengthSec });
+      return this.recordingReady(meetingId, { status: 'ready', video_id: rec.videoId, stream_url: rec.streamUrl, player_url: rec.playerUrl, length_sec: rec.lengthSec }, { job });
     }
     const exp = info.export && typeof info.export === 'object' ? info.export : null;
     const live = info.status === 'recording' || Boolean(this.m && this.m.id === meetingId);
@@ -4175,7 +4294,7 @@ class Recorder {
     // For an old server export only a successful lookup can establish that there is no result.
     if (!mix) return this.exportFailed(meetingId, rec.status === 'failed' ? 'failed' : 'timeout');
     if (live || !exp || exp.status !== 'pending') return { status: 'pending' };
-    return this.mixStep(meetingId, vdb, info, rec.streams || []);
+    return this.mixStep(job, rec.streams || []);
   }
 
   // ------------------------------------------------------- the mixed recording
@@ -4186,13 +4305,15 @@ class Recorder {
    *   { status: 'pending' }                                   nothing asked yet
    *   { status: 'pending', stage: 'exporting', since, tracks } each audio stream exported, or still being finished
    *   { ..., stage: 'mixing', renders, render: { job_url, started_at, length_sec } } VideoDB's editor renders the mix
+   *   { ..., stage: 'rendered', result }                  the mix is ready to publish
    *   { status: 'ready', source: 'mix', stream_url, player_url, length_sec, tracks }
    * A step never waits on VideoDB: it asks, writes down the answer and returns.
    */
-  mixStep(meetingId, vdb, info, streams) {
-    const exp = info.export;
-    if (exp.stage === 'mixing' && exp.render && exp.render.job_url) return this.mixRenderCheck(meetingId, vdb, exp);
-    return this.mixExports(meetingId, vdb, info, streams);
+  mixStep(job, streams) {
+    const exp = job.info.export;
+    if (exp.stage === 'mixing' && !exp.render?.job_url) throw new MediaPaused();
+    if (exp.stage === 'mixing') return this.mixRenderCheck(job, exp);
+    return this.mixExports(job, streams);
   }
 
   /**
@@ -4201,7 +4322,8 @@ class Recorder {
    * stream that recorded nothing is left out. When every stream has an
    * answer, the mix is started; with no audio at all there is nothing to make.
    */
-  async mixExports(meetingId, vdb, info, streams) {
+  async mixExports(job, streams) {
+    const { id: meetingId, info } = job;
     const exp = info.export;
     const tracks = Array.isArray(exp.tracks) ? exp.tracks.map((t) => ({ ...t })) : [];
     const known = new Set(tracks.map((t) => t.rtstream_id));
@@ -4215,31 +4337,55 @@ class Recorder {
     if (!streams.length && info.rtstreams) for (const side of SIDES) add(info.rtstreams[side], side, null);
     const first = !exp.stage;
     const since = Number(exp.since) > 0 ? Number(exp.since) : Date.now();
+    const checkpoint = () => job.commit({ ...exp, status: 'pending', stage: 'exporting', since, tracks: tracks.map(t => ({ ...t })) });
     for (const t of tracks) {
       if (t.state !== 'pending') continue;
+      if (exp.status_check && t.job_url !== exp.status_check.url) continue;
       try {
         if (!t.asset_id) {
-          const r = await this.processingRequest(meetingId, vdb, () => vdb.exportStream(t.rtstream_id));
+          const r = t.job_url
+            ? await this.mediaStatus(job, t.job_url, client => client.exportStatus(t.job_url))
+            : await this.processingRequest(job, client => client.exportStream(t.rtstream_id));
+          if (r?.state === 'processing') {
+            if (t.job_url) continue;
+            if (!r.jobUrl) throw new MediaPaused();
+            t.job_url = r.jobUrl;
+            await checkpoint();
+            job.guard();
+            continue;
+          }
+          if (!r || !['pending', 'none', 'ready'].includes(r.state) || (r.state === 'ready' && !r.assetId)) throw new MediaPaused();
+          if (r.state !== 'pending') delete t.job_url;
           if (r.state === 'none') t.state = 'none';
+          if (r.state === 'ready') {
+            Object.assign(t, { asset_id: r.assetId, duration: r.duration, start_ms: r.startMs ?? null, fields: r.fields || [] });
+            if (t.duration) t.state = 'ready';
+          }
+          await checkpoint();
+          job.guard();
           if (r.state !== 'ready') continue;
-          Object.assign(t, { asset_id: r.assetId, duration: r.duration, start_ms: r.startMs ?? null, fields: r.fields || [] });
         }
         // A failed length lookup must not export an already completed track again.
         if (!t.duration) {
-          t.duration = await this.processingRequest(meetingId, vdb, (client) => client.assetLength(info.collection_id, t.asset_id), { read: true });
+          t.duration = await this.processingRequest(job, (client, guard) => client.assetLength(info.collection_id, t.asset_id, guard), { read: true });
           if (!t.duration) throw new Error('VideoDB did not say how long the exported recording is.');
         }
         t.state = 'ready';
       } catch (error) {
+        if (error instanceof MediaPaused) throw error;
         if (isAuthError(error) || this.guardCredit(error)) {
-          return this.writeExport(meetingId, { ...exp, status: 'pending', stage: 'exporting', since, tracks }) ? null : this.exportNow(meetingId);
+          await checkpoint();
+          return null;
         }
+        if (t.job_url && !error.terminalJob) continue;
+        delete t.job_url;
         t.errors = (Number(t.errors) || 0) + 1;
         this.log('warn', 'a recording export failed', { meetingId, rtstream: t.rtstream_id, attempt: t.errors, error: String(error) });
         if (t.errors >= MIX_TRACK_ERRORS) t.state = 'none';
       }
     }
-    if (!this.writeExport(meetingId, { ...exp, status: 'pending', stage: 'exporting', since, tracks })) return this.exportNow(meetingId);
+    await checkpoint();
+    job.guard();
     if (first) {
       this.log('info', 'making the recording from both sides of the call', { meetingId, streams: tracks.length });
       // A meeting from before this version waits from now: its page says the recording is on its way.
@@ -4247,58 +4393,67 @@ class Recorder {
     }
     if (tracks.some((t) => t.state === 'pending')) return { status: 'pending', stage: 'exporting' };
     if (!tracks.some((t) => t.state === 'ready')) return this.exportFailed(meetingId, 'no_audio');
-    return this.startMix(meetingId, vdb);
+    return this.startMix(job);
   }
 
   /** Has VideoDB's editor render the mix (mix.composition), and keeps the job's address in info.json. */
-  async startMix(meetingId, vdb) {
+  async startMix(job) {
+    const meetingId = job.id;
     const raw = R.loadMeeting(P.meetingDir(this.d.dataDir, meetingId));
-    const exp = raw.info.export;
-    if (!exp || exp.status !== 'pending') return exp || null;
+    job.guard();
+    if (!raw.info.export) throw new MediaPaused();
+    const exp = job.info.export;
     const tries = (Number(exp.renders) || 0) + 1;
     const plan = MIX.planMix(raw, exp.tracks);
     for (const line of plan.log) this.log(line.level, line.msg, { meetingId, ...line.extra });
     if (!plan.audible) return this.exportFailed(meetingId, 'no_audio');
     let started;
     try {
-      started = await this.processingRequest(meetingId, vdb, () => vdb.startRender(MIX.composition(plan)));
-      if (started.status !== 'done' && !started.jobUrl) throw new Error('VideoDB did not say where to find the recording it is making.');
+      started = await this.processingRequest(job, vdb => vdb.startRender(MIX.composition(plan)));
+      if (started?.status === 'done' ? !started.streamUrl : !started?.jobUrl) throw new MediaPaused();
     } catch (error) {
+      if (error instanceof MediaPaused) throw error;
       if (this.guardCredit(error)) return null;
       // Not reachable: every stream is exported, so the next check starts the mix again.
       if (unreachable(error)) return { status: 'pending', stage: 'exporting' };
-      return this.mixFailed(meetingId, vdb, { ...exp, renders: tries }, error);
+      return this.mixFailed(job, { ...exp, renders: tries }, error);
     }
-    if (started.status === 'done') return this.mixReady(meetingId, this.mixRecord(exp, started, plan.lengthSec));
+    if (started.status === 'done') return this.mediaReady(job, this.mixRecord(exp, started, plan.lengthSec));
     const render = { job_url: started.jobUrl, started_at: Date.now(), length_sec: plan.lengthSec };
-    if (!this.writeExport(meetingId, { ...exp, stage: 'mixing', renders: tries, render })) return this.exportNow(meetingId);
+    await job.commit({ ...exp, stage: 'mixing', renders: tries, render });
+    job.guard();
     this.log('info', 'the recording is being mixed', { meetingId, attempt: tries, tracks: plan.tracks.length, length_sec: plan.lengthSec });
     return { status: 'pending', stage: 'mixing' };
   }
 
   /** Asks about the mix being rendered: done, still going, or failed. A network blip only means asking again. */
-  async mixRenderCheck(meetingId, vdb, exp) {
+  async mixRenderCheck(job, exp) {
     let r;
     try {
-      r = await this.processingRequest(meetingId, vdb, (client) => client.renderStatus(exp.render.job_url), { read: true });
+      r = await this.mediaStatus(job, exp.render.job_url, client => client.renderStatus(exp.render.job_url));
     } catch (error) {
+      if (error instanceof MediaPaused) throw error;
       if (this.guardCredit(error)) return null;
-      if (unreachable(error)) return { status: 'pending', stage: 'mixing' };
-      return this.mixFailed(meetingId, vdb, exp, error);
+      if (!error.terminalJob) return { status: 'pending', stage: 'mixing' };
+      return this.mixFailed(job, exp, error);
     }
-    if (r.status === 'done') return this.mixReady(meetingId, this.mixRecord(exp, r, Number(exp.render.length_sec) || null));
+    if (r.status === 'done') return this.mediaReady(job, this.mixRecord(exp, r, Number(exp.render.length_sec) || null));
+    job.guard();
     return { status: 'pending', stage: 'mixing' };
   }
 
   /** A mix render failed: tried once more, then the recording could not be made. */
-  mixFailed(meetingId, vdb, exp, error) {
+  async mixFailed(job, exp, error) {
+    if (error instanceof MediaPaused) throw error;
+    const meetingId = job.id;
+    job.guard();
     if (isAuthError(error)) return this.exportNow(meetingId);
     const tries = Number(exp.renders) || 1;
     this.log('warn', 'the recording mix failed', { meetingId, attempt: tries, error: String(error) });
     if (tries >= MIX_RENDER_TRIES) return this.exportFailed(meetingId, 'mix_failed');
     const { render, ...rest } = exp;
-    if (!this.writeExport(meetingId, { ...rest, stage: 'exporting', renders: tries })) return this.exportNow(meetingId);
-    return this.startMix(meetingId, vdb);
+    await job.commit({ ...rest, stage: 'exporting', renders: tries });
+    return this.startMix(job);
   }
 
   /**
@@ -4310,11 +4465,28 @@ class Recorder {
     return { status: 'ready', source: 'mix', stream_url: r.streamUrl, player_url: r.playerUrl, length_sec: lengthSec, tracks: exp.tracks || [], save: { since: Date.now(), tries: 0 } };
   }
 
-  /** The mix is done: the link is ready for everyone now, and the recording starts being saved as a video. */
-  async mixReady(meetingId, record) {
-    const ready = await this.recordingReady(meetingId, record);
-    if (ready) this.saveVideo(meetingId);
-    return ready;
+  async mediaReady(job, record) {
+    // Make a synchronous render answer recoverable before publishing the link.
+    await job.commit({ status: 'pending', stage: 'rendered', result: record });
+    return this.finishMedia(job);
+  }
+
+  async finishMedia(job) {
+    const record = job.info.export.result;
+    if (!record?.stream_url) throw new MediaPaused();
+    for (const delay of [0, 25, 100, 400]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      job.guard();
+      try {
+        const ready = await this.recordingReady(job.id, record, { job });
+        if (!ready) throw new MediaPaused();
+        this.saveVideo(job.id);
+        return ready;
+      } catch (error) {
+        if (!(error instanceof MediaPaused) && !store.TRANSIENT_IO.has(error.code)) throw error;
+      }
+    }
+    throw new MediaPaused();
   }
 
   // ------------------------------------------ the recording as a video in the account
@@ -4330,14 +4502,15 @@ class Recorder {
    * from where it was and nothing is saved twice:
    *   { since, tries }                                  to be saved
    *   { since, tries, stage: 'file', job_url }          VideoDB makes an MP4 of the render
-   *   { since, tries, stage: 'video', job_url }         VideoDB takes that file in as a video
+   *   { ..., stage: 'file', download_url }              the file is ready to save
+   *   { ..., stage: 'video', download_url, job_url }    VideoDB takes that file in as a video
    *   { status: 'done', at } with export.video_id set   saved
    *   { status: 'failed', reason, at }                  not saved: the recording stays as it was
    * Only a recording that carries save is saved, so meetings from before this
    * are left alone.
    */
   saveVideo(meetingId) {
-    if (this.closed || this.savePolls.has(meetingId)) return;
+    if (this.closed || this.quitting || this.savePolls.has(meetingId)) return;
     const poll = { began: Date.now(), timer: null };
     this.savePolls.set(meetingId, poll);
     const later = (delay) => {
@@ -4351,7 +4524,9 @@ class Recorder {
         this.log('warn', 'saving the recording as a video: a step failed', { meetingId, error: String(error) });
         return 'pending';
       });
-      if (state !== 'pending' || this.closed) return this.savePolls.delete(meetingId);
+      if (state !== 'pending' || this.closed || this.quitting) return this.savePolls.delete(meetingId);
+      const wake = this.exportNow(meetingId)?.status_check?.next_at;
+      if (wake > Date.now() && !this.processingAuth.get(meetingId)) return later(wake - Date.now());
       if (this.processingAuth.has(meetingId)) return later(this.t.exportSlowMs);
       if (Date.now() - poll.began > this.t.saveVideoWaitMs) {
         this.savePolls.delete(meetingId);
@@ -4363,8 +4538,7 @@ class Recorder {
   }
 
   /** The export record of a mixed recording that is still to be saved as a video, or null. */
-  saveRecord(meetingId) {
-    const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null);
+  saveRecord(meetingId, info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'))) {
     const exp = info && info.export;
     if (!exp || exp.status !== 'ready' || exp.source !== 'mix' || exp.video_id) return null;
     if (!exp.save || exp.save.status || !exp.stream_url || !info.collection_id) return null;
@@ -4377,63 +4551,88 @@ class Recorder {
     const now = this.saveRecord(meetingId);
     if (!now) return false;
     now.info.export = { ...now.exp, ...extra, save };
+    delete now.info.export.status_check;
     store.writeJson(file, now.info);
     return true;
   }
 
   /** One step of saving: 'pending' (ask again), 'done', 'failed', or null when there is nothing to save. */
-  async saveStep(meetingId) {
-    const rec = this.saveRecord(meetingId);
+  saveStep(meetingId) {
+    if (!this.saveChecks.has(meetingId)) {
+      const step = this.mediaStep(meetingId, true, job => this.runSaveStep(job))
+        .finally(() => this.saveChecks.delete(meetingId));
+      this.saveChecks.set(meetingId, step);
+    }
+    return this.saveChecks.get(meetingId);
+  }
+
+  async runSaveStep(job) {
+    const meetingId = job.id;
+    const rec = this.saveRecord(meetingId, job.info);
     if (!rec) return null;
     const { info, exp, save } = rec;
-    let vdb = await this.processingClient(meetingId);
-    if (!vdb) return 'pending'; // signed out for now: asked again later, and on the next launch
+    let checking = Boolean(save.job_url);
+    let url = save.download_url;
     try {
-      if (save.stage === 'video' && save.job_url) {
-        const upload = await this.processingRequest(meetingId, vdb, (client) => client.uploadStatus(save.job_url), { read: true });
-        return this.saveUploaded(meetingId, upload);
+      if (save.stage === 'video') {
+        if (!save.job_url) throw new MediaPaused();
+        const upload = await this.mediaStatus(job, save.job_url, client => client.uploadStatus(save.job_url));
+        return this.saveUploaded(job, upload);
       }
-      let file;
-      if (save.stage === 'file' && save.job_url) file = await this.processingRequest(meetingId, vdb, (client) => client.downloadStatus(save.job_url), { read: true });
-      else {
-        file = await this.processingRequest(meetingId, vdb, () => vdb.startDownload(exp.stream_url));
+      if (!url) {
+        if (save.stage && (save.stage !== 'file' || !save.job_url)) throw new MediaPaused();
+        const file = save.job_url
+          ? await this.mediaStatus(job, save.job_url, client => client.downloadStatus(save.job_url))
+          : await this.processingRequest(job, client => client.startDownload(exp.stream_url));
+        if (!file || (file.status === 'done' && !file.downloadUrl)) throw new MediaPaused();
         if (file.status !== 'done') {
-          if (!file.jobUrl) throw new Error('VideoDB did not say where to find the file it is making.');
-          this.writeSave(meetingId, { ...save, stage: 'file', job_url: file.jobUrl });
-          this.log('info', 'the recording is being saved as a video', { meetingId, attempt: (Number(save.tries) || 0) + 1 });
+          if (!save.job_url) {
+            if (!file.jobUrl) throw new MediaPaused();
+            await job.commit({ ...exp, save: { ...save, stage: 'file', job_url: file.jobUrl } });
+          }
+          job.guard();
+          return 'pending';
         }
+        url = file.downloadUrl;
+        await job.commit({ ...exp, save: { since: save.since, tries: save.tries, stage: 'file', download_url: url } });
       }
-      if (file.status !== 'done') return 'pending';
+      if (!/^https:\/\/[^\s"'<>]+$/i.test(url)) throw new MediaPaused();
       const name = clean(info.title, 120) || 'Meeting';
-      vdb = await this.processingClient(meetingId);
-      if (!vdb) return 'pending';
-      const started = await this.processingRequest(meetingId, vdb, () =>
-        vdb.startUpload(info.collection_id, { url: file.downloadUrl, name, description: `Recorded with Call.md. Meeting ${meetingId}.` })
+      checking = false;
+      const started = await this.processingRequest(job, client =>
+        client.startUpload(info.collection_id, { url, name, description: `Recorded with Call.md. Meeting ${meetingId}.` })
       );
-      if (started.status === 'done') return this.saveUploaded(meetingId, started);
-      if (!started.jobUrl) throw new Error('VideoDB did not say where to find the video it is saving.');
-      this.writeSave(meetingId, { ...save, stage: 'video', job_url: started.jobUrl });
+      if (started?.status === 'done' ? !started.videoId : !started?.jobUrl) throw new MediaPaused();
+      if (started.status === 'done') return this.saveUploaded(job, started);
+      await job.commit({ ...exp, save: { since: save.since, tries: save.tries, stage: 'video', download_url: url, job_url: started.jobUrl } });
+      job.guard();
       return 'pending';
     } catch (error) {
+      if (error instanceof MediaPaused) throw error;
       if (isAuthError(error)) return 'pending';
-      // Out of credits, or VideoDB not reachable: not a failed try. It is asked again, as the mix is.
-      if (this.guardCredit(error)) return 'pending';
-      if (unreachable(error)) return 'pending';
+      if (this.guardCredit(error) || unreachable(error)) return 'pending';
+      if (checking && !error.terminalJob) return 'pending';
       const tries = (Number(save.tries) || 0) + 1;
       this.log('warn', 'saving the recording as a video failed', { meetingId, attempt: tries, stage: save.stage || 'start', error: String(error) });
       if (tries >= SAVE_VIDEO_TRIES) return this.saveFailed(meetingId, 'failed');
-      // Once more, from the start: the file's link from a failed try is not kept.
-      this.writeSave(meetingId, { since: save.since, tries });
+      // A refused save or failed video job says nothing about the MP4.
+      // Keep its confirmed address when replacing only the failed step.
+      const next = url ? { stage: 'file', download_url: url } : {};
+      await job.commit({ ...exp, save: { since: save.since, tries, ...next } });
       return 'pending';
     }
   }
 
-  /** The upload job's answer: the video is in the account, or still on its way. */
-  saveUploaded(meetingId, r) {
-    if (r.status !== 'done') return 'pending';
-    if (!this.writeSave(meetingId, { status: 'done', at: new Date().toISOString() }, { video_id: r.videoId })) return null;
+  async saveUploaded(job, r) {
+    if (r.status !== 'done') {
+      job.guard();
+      return 'pending';
+    }
+    if (!r.videoId) throw new MediaPaused();
+    const meetingId = job.id;
+    await job.commit({ ...job.info.export, video_id: r.videoId, save: { status: 'done', at: new Date().toISOString() } });
+    job.guard();
     this.log('info', 'the recording is saved as a video', { meetingId, video_id: r.videoId });
-    // The saved video is now available to assistants.
     this.rerenderReview(meetingId);
     this.labelVideo(meetingId, r.videoId);
     return 'done';
@@ -4585,7 +4784,7 @@ class Recorder {
       player_url: record.player_url || null,
       length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
-    });
+    }, { sessionId });
     if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
     this.publish();
     return ready;
@@ -4619,6 +4818,29 @@ class Recorder {
     return info.export;
   }
 
+  // A process can discover files from several logins, including when the
+  // picker starts it. A known session alone never authorizes a relay.
+  ownsDelivery(sessionId, key) {
+    if (this.closed || this.quitting) return false;
+    const id = this.folderOfSession(sessionId);
+    const info = id && store.readJson(this.pages.file(id));
+    return info?.capture_session_id === sessionId && info.capture_local &&
+      info.export?.status === 'pending' && info.export.stage === 'delivering' && Boolean(mediaOwner(info)) && mediaOwner(info) === this.pages.owner(key);
+  }
+
+  async deliveryToken(sessionId, recordingId, current) {
+    const generation = this.balanceAccount;
+    const valid = key => generation === this.balanceAccount && current() &&
+      this.delivery.job(sessionId)?.recordingId === recordingId && this.ownsDelivery(sessionId, key);
+    if (!valid()) return null;
+    const vdb = await this.client();
+    if (!vdb || !valid(vdb.apiKey)) return null;
+    const token = await vdb.clientToken();
+    // Check again in the caller's turn, immediately before handing it over.
+    if (!token || !valid(vdb.apiKey)) return null;
+    return () => valid(vdb.apiKey) ? token : null;
+  }
+
   /** What arrived about the file while runStop was still writing the meeting's files. */
   settleEarly(m) {
     const early = m.early;
@@ -4634,18 +4856,24 @@ class Recorder {
    * while signed out: the delivery asks again later.
    */
   async openSender() {
-    const taken = () => this.closed || this.m || this.pending || this.startPromise || this.stopPromise || this.screenLister?.capture.client;
-    if (taken() || !this.d.CaptureClient) return null;
+    const taken = () => this.closed || this.quitting || this.m || this.pending || this.startPromise || this.stopPromise || this.screenLister?.capture.client;
+    const generation = this.balanceAccount;
+    const allowed = key => !taken() && generation === this.balanceAccount &&
+      [...this.delivery.jobs.keys()].some(id => this.ownsDelivery(id, key));
+    if (!allowed() || !this.d.CaptureClient) return null;
     await this.quietCallWatch();
+    if (!allowed()) return null;
     let token = null;
+    let vdb;
     try {
-      const vdb = await this.client();
-      token = vdb ? await vdb.clientToken() : null;
+      vdb = await this.client();
+      if (!vdb || !allowed(vdb.apiKey)) return null;
+      token = await vdb.clientToken();
     } catch (error) {
       // VideoDB cannot be reached, or the sign-in ran out: asked again later, for as long as it takes.
       this.log('info', 'no token to send the waiting recording yet', { error: String((error && error.message) || error) });
     }
-    if (!token || taken()) return null;
+    if (!token || !allowed(vdb.apiKey)) return null;
     const client = withCapturePin(new this.d.CaptureClient({ sessionToken: token, apiUrl: this.apiBase(), restartOnError: false, clientName: CLIENT_NAME }));
     createCaptureLog(this.d.log).attach(client);
     client.on('error', (e) => this.log('error', 'capture client error', { error: String((e && e.message) || e) }));
@@ -4653,7 +4881,7 @@ class Recorder {
     this.delivery.watch(client);
     const begin = typeof client.ensureInitialized === 'function' ? () => client.ensureInitialized() : () => client.binaryManager.start({ sessionToken: token, apiUrl: this.apiBase(), clientName: CLIENT_NAME });
     try {
-      await withTimeout(Promise.resolve().then(begin), SENDER_START_MS, 'Starting the capture');
+      await withTimeout(begin(), SENDER_START_MS, 'Starting the capture');
     } catch (error) {
       try {
         if (client.binaryManager && typeof client.binaryManager.kill === 'function') client.binaryManager.kill();
@@ -4679,16 +4907,21 @@ class Recorder {
     if (info.label && info.label.video_id === videoId) return Promise.resolve(info.label);
     const name = videoName(info);
     const language = this.d.getSettings().language;
+    const job = new MediaJob(this, meetingId, info);
     const run = async () => {
+      job.guard();
       const vdb = await this.client();
       if (!vdb) return null;
-      const r = await vdb.labelVideo(info.collection_id, videoId, { name, index: true, languageCode: language && language !== 'auto' ? language : null });
-      const now = store.readJson(infoFile, null);
+      const guard = () => job.guard(vdb.apiKey);
+      guard();
+      const r = await vdb.labelVideo(info.collection_id, videoId, { name, index: true, languageCode: language && language !== 'auto' ? language : null, guard });
+      const now = job.current();
       if (now) store.writeJson(infoFile, { ...now, label: { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString(), ...(r.named ? { name, v: VIDEO_NAMES_V } : {}) } });
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: r.indexed });
       return r;
     };
     return run().catch((error) => {
+      if (error instanceof MediaPaused) return null;
       this.guardCredit(error);
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId, error: String((error && error.message) || error).slice(0, 300) });
       return null;
@@ -4698,9 +4931,18 @@ class Recorder {
   // ------------------------------------------------------- the recording link
 
   /** The recording is ready (VideoDB's own export, or the mix): info.json, events.jsonl, summary.md and the review page say so. */
-  recordingReady(meetingId, record) {
+  recordingReady(meetingId, record, { job, sessionId } = {}) {
     const file = this.pages.file(meetingId);
-    return store.withInfo(file, info => this.commitRecording(meetingId, record, info), { cancelled: () => this.closed });
+    return store.withInfo(file, info => {
+      // A busy read can yield to sign-out or a replacement capture.
+      // Check the exact snapshot about to be committed on every attempt.
+      if (sessionId && info?.capture_session_id !== sessionId) return null;
+      if (job) {
+        job.guardAccount(undefined, job.info.media_owner);
+        job.current(info);
+      }
+      return this.commitRecording(meetingId, record, info);
+    }, { cancelled: () => this.closed });
   }
 
   commitRecording(meetingId, record, info) {
@@ -4787,7 +5029,10 @@ class Recorder {
     // A recording that was to come as a file from this computer is told apart: there was never a mix to try.
     const file = Boolean(info.capture_local || (info.export && info.export.stage === 'delivering'));
     const mixed = !file && (Boolean(info.export && (info.export.stage || info.export.source === 'mix')) || reason === 'mix_failed' || reason === 'no_audio');
-    info.export = { status: 'failed', reason, at: new Date().toISOString(), ...(file ? { source: 'file' } : mixed ? { source: 'mix' } : {}) };
+    // A wait expiring does not cancel any accepted track or render.
+    // Opening the call later must resume the same work.
+    const resume = mixed && reason === 'timeout' && info.export?.status === 'pending' ? info.export : null;
+    info.export = { status: 'failed', reason, at: new Date().toISOString(), ...(resume ? { resume } : {}), ...(file ? { source: 'file' } : mixed ? { source: 'mix' } : {}) };
     if (info.status === 'processing') info.status = 'complete';
     try {
       store.writeJson(infoFile, info);
@@ -4864,6 +5109,12 @@ class Recorder {
 
   resumeMeeting(id, index, info) {
     this.indexRecording(id, info);
+    if (!info.media_owner && info.status !== 'recording' &&
+        (info.page_pending || Pages.needsRecordingUpdate(info, { legacy: true }) || info.export?.status === 'pending' || this.saveRecord(id, info))) {
+      const job = new MediaJob(this, id, info);
+      job.verifyOwner().then(() => this.resumeMeeting(id, index, job.guard())).catch(() => {});
+      return;
+    }
     const age = Date.now() - Date.parse(info.ended_at || info.started_at);
     const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
     const mix = age < EXPORT_STALE_MS || recent;
@@ -5845,30 +6096,45 @@ class Recorder {
     if (this.renaming) return this.renaming;
     this.renaming = (async () => {
       const counts = { renamed: 0, kept: 0, gone: 0, failed: 0 };
-      const vdb = await this.client();
-      if (!vdb) return counts;
       for (const id of P.listMeetingIds(this.d.dataDir)) {
         if (this.m) break; // a recording started: the rest waits for the next launch
         const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
         const info = store.readJson(file, null);
         const label = info && info.label;
         if (!label || !label.video_id || !label.named || !info.collection_id || label.v >= VIDEO_NAMES_V) continue;
+        const job = new MediaJob(this, id, info);
+        let client;
+        const guard = () => {
+          const now = job.guard(client?.apiKey);
+          if (this.m || now.label?.video_id !== label.video_id || now.label.v >= VIDEO_NAMES_V) throw new MediaPaused();
+          return now;
+        };
         try {
+          await job.verifyOwner();
+          guard();
+          client = await this.client();
+          if (!client) break;
           const name = videoName(info);
-          const current = await this.readClient(vdb, (client) => client.videoName(info.collection_id, label.video_id));
+          const current = await this.readClient(client, fresh => {
+            client = fresh;
+            guard();
+            return client.videoName(info.collection_id, label.video_id, guard);
+          }, guard);
           const ours = current !== null && earlierVideoNames(info).has(current);
+          guard();
           if (ours && current !== name) {
-            await vdb.labelVideo(info.collection_id, label.video_id, { name, index: false });
+            await client.labelVideo(info.collection_id, label.video_id, { name, index: false, guard });
             counts.renamed++;
           } else counts.kept++;
-          const now = store.readJson(file, null);
-          if (now && now.label) store.writeJson(file, { ...now, label: { ...now.label, v: VIDEO_NAMES_V, ...(ours ? { name } : { kept_name: true }) } });
+          const now = guard();
+          store.writeJson(file, { ...now, label: { ...now.label, v: VIDEO_NAMES_V, ...(ours ? { name } : { kept_name: true }) } });
         } catch (error) {
+          if (error instanceof MediaPaused) continue;
           if (isGoneError(error)) {
-            // Deleted from VideoDB, or in another account now: nothing to rename, and asking again won't change that.
+            let now;
+            try { now = guard(); } catch { continue; }
             counts.gone++;
-            const now = store.readJson(file, null);
-            if (now && now.label) store.writeJson(file, { ...now, label: { ...now.label, v: VIDEO_NAMES_V, gone: true } });
+            store.writeJson(file, { ...now, label: { ...now.label, v: VIDEO_NAMES_V, gone: true } });
           } else {
             counts.failed++; // a network failure or a 5xx: the next launch tries again
             this.guardCredit(error);
@@ -5907,7 +6173,7 @@ class Recorder {
     if (!now || !now.export) return;
     if (now.export.status === 'failed' && now.export.reason === 'timeout' && r && r.status === 'pending') {
       // Still not there: wait for it again, from now.
-      now.export = { status: 'pending', since: Date.now() };
+      now.export = now.export.resume || { status: 'pending', since: Date.now() };
       if (now.status === 'complete') now.status = 'processing';
       store.writeJson(file, now);
       this.indexRecording(id, now);
@@ -6148,6 +6414,7 @@ class Recorder {
   }
 
   async shutdown({ deadline } = {}) {
+    const mediaDeadline = deadline ?? mono() + 1500;
     this.quitting = true; // from here on start() refuses
     clearInterval(this.ticker);
     this.coolStart();
@@ -6171,7 +6438,13 @@ class Recorder {
     for (const poll of this.savePolls.values()) clearTimeout(poll.timer);
     this.savePolls.clear();
     this.processingAuth.clear();
-    await this.pages.close({ deadline });
+    // Already-dispatched replies can finish their local commits while pages
+    // close. An unresolved write retains its durable intent at the deadline.
+    const media = Promise.allSettled([...this.mediaWrites].flatMap(({ id }) => [this.exportChecks.get(id), this.saveChecks.get(id)]));
+    await Promise.all([
+      this.pages.close({ deadline }),
+      withTimeout(media, Math.max(0, mediaDeadline - mono()), 'Saving recording progress').catch(() => {}),
+    ]);
   }
 }
 

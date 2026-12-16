@@ -244,10 +244,10 @@ test("a stream export goes through the SDK's own client without its wait, and ke
 });
 
 test('export answers in every shape: still running, refused, without an asset yet, without a length, or failed', () => {
-  assert.deepEqual(V.exportAnswer({ status: 'processing', data: { outputUrl: 'https://x' } }), { state: 'pending' });
+  assert.deepEqual(V.exportAnswer({ status: 'processing', data: { outputUrl: 'https://x' } }), { state: 'processing', jobUrl: 'https://x' });
   assert.deepEqual(V.exportAnswer({ success: false, message: 'Recording is still finalizing. Try again shortly.' }), { state: 'pending' });
   assert.deepEqual(V.exportAnswer({ success: false, message: 'No recording found for this stream.' }), { state: 'none' });
-  assert.deepEqual(V.exportAnswer({ success: true, data: {} }), { state: 'pending' });
+  assert.throws(() => V.exportAnswer({ success: true, data: {} }), /did not confirm/);
   assert.deepEqual(V.exportAnswer({ success: true, data: { audioId: 'a-9', name: 'x' } }), { state: 'ready', assetId: 'a-9', duration: null, startMs: null, fields: ['audioId', 'name'] });
   assert.throws(() => V.exportAnswer({ success: false, message: 'Something broke.' }), /Something broke/);
   assert.equal(V.exportRefusal('Error 400: Recording is still finalising'), 'pending');

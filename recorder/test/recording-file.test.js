@@ -63,14 +63,14 @@ function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, 
   const logs = [];
   const notes = [];
   const ui = { flashes: [] };
-  const account = { signedIn };
+  const account = { signedIn, owner: 'owner-a', key: 'key-123' };
   if (!keepCapture) FakeCaptureClient.reset();
   FakeCaptureClient.local = local;
   const rec = new Recorder({
     dataDir,
     sdk,
     CaptureClient: FakeCaptureClient,
-    auth: { credential: async () => (account.signedIn ? 'key-123' : null), status: () => ({ signedIn: account.signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: (key = account.key) => account.signedIn && key === account.key ? account.owner : null, credential: async () => (account.signedIn ? account.key : null), status: () => ({ signedIn: account.signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
     getSettings: () => loadSettings(settingsFile),
     patchSettings: (p) => patchSettings(settingsFile, p),
     log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
@@ -755,7 +755,7 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
     const dir = P.meetingDir(ctx.dataDir, id);
     fs.mkdirSync(dir, { recursive: true });
     const date = new Date(Date.now() - n * MIN).toISOString();
-    store.writeJson(path.join(dir, 'info.json'), { started_at: date, ended_at: date, capture_session_id: 'session-' + n, status: 'complete', export: exp });
+    store.writeJson(path.join(dir, 'info.json'), { started_at: date, ended_at: date, capture_session_id: 'session-' + n, media_owner: 'owner-a', status: 'complete', export: exp });
     return id;
   };
   for (let n = 0; n < 31; n++) add(n, { status: 'failed' });
@@ -1292,6 +1292,7 @@ for (const limited of [false, true]) {
       return write(dest, data, ...args);
     });
     c.fileReady();
+    await until(() => relays(c).length);
     c.delivered();
     const menu = quitMenu(ctx.rec);
     await menu.quit();
@@ -1480,6 +1481,7 @@ test('console settings cannot finish a recording or become its page playback lin
   ctx.state.video.playerUrl = 'https://console.videodb.io/settings';
   ctx.state.video.streamUrl = null;
   c.fileReady();
+  await until(() => relays(c).length);
   c.delivered({ playerUrl: ctx.state.video.playerUrl, streamUrl: null });
   await ctx.rec.checkExport(m.id);
   assert.equal(infoOf(m.dir).export.stage, 'linking');
@@ -1605,6 +1607,7 @@ test('a player-only page holds Quit until the shared renderer provides playback'
   });
   ctx.rec.pages.retry = 100;
   c.fileReady();
+  await until(() => relays(c).length);
   c.delivered({ streamUrl: null, playerUrl: player });
   await until(() => ctx.rec.pages.jobs.get(m.id)?.retryAt || ctx.requests.length > 1);
   menu.advance();
@@ -2024,7 +2027,7 @@ test('a temporary meeting read failure at delivery preserves the result and the 
   await menu.quit();
   c.fileReady();
   await until(() => relays(c).length);
-  const failures = failMeetingRead(t, m.dir, stack => stack.includes('Recorder.recordingReady'), 'EMFILE', 2);
+  const failures = failMeetingRead(t, m.dir, stack => stack.includes('Recorder.recordingReady') || stack.includes('Recorder.deliveryReady'), 'EMFILE', 2);
   const load = R.loadMeeting;
   let verified = false;
   t.mock.method(R, 'loadMeeting', (dir, snapshot) => {
@@ -2434,9 +2437,9 @@ test('switching accounts during processing parks the PATCH until the recording a
   const ctx = pageCall(t);
   const { m, c } = await recordAndStop(ctx);
   await until(() => ctx.opened.length);
-  ctx.account.owner = 'B';
   const file = c.fileReady();
   await until(() => relays(c).length);
+  ctx.account.owner = 'B';
   file.stage = 'processing';
   await until(() => ctx.rec.pages.jobs.get(m.id)?.waitingForOwner);
   c.delivered();
@@ -2578,6 +2581,15 @@ test('closing the picker while its token is in flight cancels the listing before
   assert.equal(FakeCaptureClient.instances.length, 0);
 });
 
+function expectFile(rec, sessionId) {
+  const id = '2026-11-03-1000-picker';
+  store.writeJson(rec.pages.file(id), {
+    meeting_id: id, capture_session_id: sessionId, capture_local: true, page_owner: 'owner-a', media_owner: 'owner-a',
+    export: { status: 'pending', stage: 'delivering' },
+  });
+  rec.delivery.expect(sessionId);
+}
+
 test('a picker already running supplies only the owned token and its keep timer cannot end delivery', async (t) => {
   const ctx = setup();
   const { rec } = ctx;
@@ -2589,7 +2601,7 @@ test('a picker already running supplies only the owned token and its keep timer 
   const c = client();
   const file = { sessionId: 'ours', recordingId: 'known', stage: 'awaiting_token', durationSeconds: 20 };
   FakeCaptureClient.files.push(file);
-  rec.delivery.expect(file.sessionId);
+  expectFile(rec, file.sessionId);
   c.askToken(file);
   c.askToken({ sessionId: 'foreign', recordingId: 'stranger' });
   rec.answerWindow({ cancel: true });
@@ -2638,7 +2650,7 @@ for (const closeFirst of [false, true]) {
     const original = client();
     const file = { sessionId: 'ours', recordingId: 'known', stage: 'awaiting_token', durationSeconds: 20 };
     FakeCaptureClient.files.push(file);
-    rec.delivery.expect(file.sessionId);
+    expectFile(rec, file.sessionId);
     original.askToken(file);
     await until(() => relays(original).length);
     original.progress(40, file.sessionId);
@@ -2808,4 +2820,49 @@ test('relaunch: a legacy ready page whose stream the page cannot play gets one c
     await rec.pages.update(m.id, { immediate: true });
     assert.equal(ctx.requests.length, 2, `${label}: confirmed once, not again`);
   }
+});
+
+test('a waiting capture file on relaunch gets a token only from its original account', async t => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  const file = c.fileReady();
+  await until(() => relays(c).length);
+  await first.rec.shutdown();
+  file.stage = 'awaiting_token';
+  const next = setup({ dataDir: first.dataDir, keepCapture: true });
+  t.after(() => next.rec.shutdown());
+  const keys = [];
+  const make = next.rec.newClient.bind(next.rec);
+  next.rec.newClient = key => Object.assign(make(key), { clientToken: async () => { keys.push(key); return 'token-' + key; } });
+  Object.assign(next.account, { key: 'b1', owner: 'owner-b' });
+  next.rec.resumeExportPolls();
+  await tick(120);
+  assert.deepEqual(keys, []);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(infoOf(m.dir).export.status, 'pending');
+  Object.assign(next.account, { key: 'a2', owner: 'owner-a' });
+  await until(() => client() !== c && relays(client()).length);
+  assert.deepEqual(relays(client()), [{ recordingId: file.recordingId, uploadToken: 'token-a2' }]);
+  assert.deepEqual(keys, ['a2', 'a2']);
+});
+
+test('capture cannot use a late token after the recording account changes', async t => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+  const make = ctx.rec.newClient.bind(ctx.rec);
+  ctx.rec.newClient = key => Object.assign(make(key), { clientToken: () => { entered.resolve(key); return reply.promise; } });
+  const file = c.fileReady();
+  assert.equal(await entered.promise, 'key-123');
+  Object.assign(ctx.account, { key: 'b1', owner: 'owner-b' });
+  reply.resolve('old');
+  c.askToken(file);
+  await tick(100);
+  assert.deepEqual(relays(c), []);
+  assert.equal(ctx.rec.delivery.job(file.sessionId).state, 'waiting');
+  ctx.rec.newClient = key => Object.assign(make(key), { clientToken: async () => key });
+  Object.assign(ctx.account, { key: 'a2', owner: 'owner-a' });
+  await until(() => relays(c).length);
+  assert.deepEqual(relays(c), [{ recordingId: file.recordingId, uploadToken: 'a2' }]);
 });

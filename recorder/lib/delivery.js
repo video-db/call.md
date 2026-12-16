@@ -91,7 +91,8 @@ class Delivery {
   /**
    * deps:
    *   log(level, msg, extra)
-   *   token()              -> Promise<string|null>: a fresh VideoDB token for the capture program, null while signed out
+   *   token(sessionId, recordingId, current) -> a function releasing a token only while its login and job still match
+   *   canSend(sessionId)   -> whether the active account owns the pending file
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
@@ -372,22 +373,26 @@ class Delivery {
     if (!job || !job.recordingId || !client || this.closed) return false;
     const last = this.asked.get(job.recordingId);
     if (!asked && last && last.client === client && Date.now() - last.at < this.t.tokenEveryMs) return false;
-    this.asked.set(job.recordingId, { at: Date.now(), client });
+    const request = { at: Date.now(), client };
+    this.asked.set(job.recordingId, request);
+    const current = () => !this.closed && this.live !== sessionId && this.asked.get(job.recordingId) === request &&
+      this.job(sessionId)?.recordingId === job.recordingId && this.sender() === client;
     let token = null;
     try {
-      token = await this.d.token();
+      const release = await this.d.token(sessionId, job.recordingId, current);
+      if (release && current()) token = release();
     } catch (error) {
       this.log('info', 'recording file: no token for now', { error: String((error && error.message) || error) });
     }
     if (!token) {
-      this.asked.delete(job.recordingId);
+      if (this.asked.get(job.recordingId) === request) this.asked.delete(job.recordingId);
       this.schedule(this.t.lookEveryMs);
       return false;
     }
     try {
       // The token goes to the capture program only, and is never logged.
       await withTimeout(client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token }), this.t.commandMs, 'relayRecording');
-      if (this.jobs.has(sessionId) && this.jobs.get(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
+      if (current() && this.job(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
       this.schedule(this.t.lookEveryMs);
       return true;
     } catch (error) {
@@ -463,10 +468,13 @@ class Delivery {
         continue;
       }
       if (stage === 'failed') {
+        if (!this.d.canSend(sessionId)) continue;
         // Failed with a file: a new token starts the sending again, once. Without a file, it is gone.
         if (num(e.durationSeconds) !== null && job.gaveUp !== recordingId) {
-          this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting', gaveUp: recordingId }, { quiet: true });
-          await this.relay(client, sessionId);
+          this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting' }, { quiet: true });
+          if (await this.relay(client, sessionId) && this.job(sessionId)?.recordingId === recordingId) {
+            this.setJob(sessionId, { gaveUp: recordingId }, { quiet: true });
+          }
         } else this.finish(sessionId, 'onFailed', num(e.durationSeconds) === null ? 'file_failed' : 'delivery_failed');
         continue;
       }
@@ -490,7 +498,7 @@ class Delivery {
     }
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {
-      if (bySession.has(job.sessionId) || job.sessionId === this.live) continue;
+      if (bySession.has(job.sessionId) || job.sessionId === this.live || !this.d.canSend(job.sessionId)) continue;
       if (Date.now() - job.since > this.finishBudget(job)) {
         this.log('warn', 'recording file: the capture program has no file for this meeting');
         this.finish(job.sessionId, 'onFailed', 'file_missing');

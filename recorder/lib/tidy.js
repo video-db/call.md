@@ -34,7 +34,7 @@
  */
 
 const nodeFs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 const { execFile } = require('child_process');
 const { newer } = require('./updates');
@@ -74,7 +74,7 @@ function runFile(file, args, timeout = 10_000) {
 function withDefaults(ctx) {
   return {
     platform: process.platform,
-    home: os.homedir(),
+    home: P.userHome(),
     fs: nodeFs,
     run: runFile,
     trash: async () => {
@@ -87,7 +87,7 @@ function withDefaults(ctx) {
 
 const errorText = (error) => String((error && error.message) || error).slice(0, 200);
 // The two Applications folders (appDirs: the tests' own).
-const applicationsDirs = (ctx) => ctx.appDirs || ['/Applications', path.join(ctx.home, 'Applications')];
+const applicationsDirs = (ctx) => ctx.appDirs || [P.isTestRun() ? path.join(ctx.home, 'system-apps') : '/Applications', path.join(ctx.home, 'Applications')];
 
 /** The .app this executable belongs to (…/Call.md.app/Contents/MacOS/Call.md), or null. */
 function bundleOf(exe) {
@@ -98,8 +98,8 @@ function bundleOf(exe) {
 
 function sameFile(fs, a, b) {
   try {
-    const x = fs.statSync(a);
-    const y = fs.statSync(b);
+    const x = fs.statSync(P.userPath(a));
+    const y = fs.statSync(P.userPath(b));
     return x.dev === y.dev && x.ino === y.ino;
   } catch {
     return false;
@@ -107,14 +107,14 @@ function sameFile(fs, a, b) {
 }
 
 async function plistValue(ctx, app, key) {
-  const out = await ctx.run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', path.join(app, 'Contents', 'Info.plist')]);
+  const out = await ctx.run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', P.userPath(path.join(app, 'Contents', 'Info.plist'))]);
   return out === null ? null : out.trim();
 }
 
 /** The app the Claude plugin builds for itself: its callmd.json names a data folder and is not standalone. */
 function pluginBuilt(fs, app) {
   try {
-    const config = JSON.parse(fs.readFileSync(path.join(app, 'Contents', 'Resources', 'app', 'callmd.json'), 'utf8'));
+    const config = JSON.parse(fs.readFileSync(P.userPath(path.join(app, 'Contents', 'Resources', 'app', 'callmd.json')), 'utf8'));
     return !(config && config.standalone === true);
   } catch {
     return false; // none (Call.md 1.x has none) or unreadable
@@ -129,7 +129,7 @@ async function findCopies(ctx) {
   for (const dir of dirs) {
     try {
       // As spelled on disk: call.md.app and Call.md.app are one folder on most Macs.
-      for (const name of ctx.fs.readdirSync(dir)) if (wanted.includes(name.toLowerCase())) found.push(path.join(dir, name));
+      for (const name of ctx.fs.readdirSync(P.userPath(dir))) if (wanted.includes(name.toLowerCase())) found.push(path.join(dir, name));
     } catch {
       // no such folder
     }
@@ -145,7 +145,7 @@ async function findCopies(ctx) {
   for (const app of found) {
     let stat;
     try {
-      stat = ctx.fs.statSync(app);
+      stat = ctx.fs.statSync(P.userPath(app));
     } catch {
       continue;
     }
@@ -174,8 +174,8 @@ async function teamOf(ctx, app) {
 
 function writable(fs, app) {
   try {
-    fs.accessSync(path.dirname(app), fs.constants.W_OK);
-    fs.accessSync(app, fs.constants.W_OK);
+    fs.accessSync(P.userPath(path.dirname(app)), fs.constants.W_OK);
+    fs.accessSync(P.userPath(app), fs.constants.W_OK);
     return true;
   } catch {
     return false;
@@ -272,7 +272,7 @@ async function tidyCopies(input) {
     const result = { path: app, version: copy.version, ...decision, moved: false };
     if (decision.move) {
       try {
-        await ctx.trash(app);
+        await ctx.trash(P.userPath(app));
         result.moved = true;
         ctx.log('info', 'tidy: moved an older copy of Call.md to the Trash', { app, version: copy.version });
       } catch (error) {
@@ -290,11 +290,11 @@ async function tidyCopies(input) {
 async function tidyKeychain(input) {
   const ctx = withDefaults(input);
   if (ctx.platform !== 'darwin') return null;
-  if (ctx.fs.existsSync(path.join(ctx.home, 'Library', 'Application Support', 'call-md'))) {
+  if (ctx.fs.existsSync(P.userPath(path.join(ctx.home, 'Library', 'Application Support', 'call-md')))) {
     ctx.log('info', "tidy: kept the keychain item, as Call.md 1.x's data folder is here");
     return null;
   }
-  const keychain = path.join(ctx.home, 'Library', 'Keychains', 'login.keychain-db');
+  const keychain = P.userPath(path.join(ctx.home, 'Library', 'Keychains', 'login.keychain-db'));
   const status = Number(String((await ctx.run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', KEYCHAIN_STATUS_SCRIPT, keychain])) || '').trim());
   // Locked (or unknown): deleting would ask for the keychain's password, so it waits for another version.
   if (!Number.isInteger(status) || status <= 0 || (status & UNLOCKED) === 0 || (status & WRITABLE) === 0) {
@@ -317,7 +317,7 @@ async function tidyPreferences(input) {
   if (ctx.platform !== 'darwin') return false;
   const own = bundleOf(ctx.exe);
   if (!own || (await plistValue(ctx, own, 'CFBundleIdentifier')) !== NEW_ID) return false;
-  const file = path.join(ctx.home, 'Library', 'Preferences', `${OLD_ID}.plist`);
+  const file = P.userPath(path.join(ctx.home, 'Library', 'Preferences', `${OLD_ID}.plist`));
   if (!ctx.fs.existsSync(file)) return false;
   for (const app of await findCopies(ctx)) {
     if (sameFile(ctx.fs, app, own)) continue;
@@ -327,7 +327,7 @@ async function tidyPreferences(input) {
     }
   }
   await ctx.run('/usr/bin/defaults', ['delete', OLD_ID]); // the preferences service forgets them too; fails when it holds none
-  ctx.fs.rmSync(file, { force: true });
+  ctx.fs.rmSync(P.userPath(file), { force: true });
   ctx.log('info', 'tidy: removed the old preferences file', { file });
   return true;
 }
@@ -339,7 +339,7 @@ async function tidyUpdates(input) {
   const dir = path.join(ctx.dataDir, 'updates');
   let names = [];
   try {
-    names = ctx.fs.readdirSync(dir);
+    names = ctx.fs.readdirSync(P.userPath(dir));
   } catch {
     return [];
   }
@@ -348,8 +348,8 @@ async function tidyUpdates(input) {
     if (!VERSION.test(name) || newer(name, ctx.version)) continue; // a newer one may be ready or still downloading
     const folder = path.join(dir, name);
     try {
-      if (!ctx.fs.lstatSync(folder).isDirectory()) continue;
-      ctx.fs.rmSync(folder, { recursive: true, force: true });
+      if (!ctx.fs.lstatSync(P.userPath(folder)).isDirectory()) continue;
+      ctx.fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       removed.push(name);
     } catch (error) {
       ctx.log('warn', 'tidy: could not remove an installed update', { version: name, error: errorText(error) });

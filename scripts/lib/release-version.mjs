@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import paths from '../../recorder/lib/paths.js';
 
 const manifests = ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json',
   'recorder/package.json', 'recorder/package-lock.json'];
@@ -70,7 +71,7 @@ export function bump(root, { base, next }) {
     .replaceAll('"version": "' + base + '"', '"version": "' + next + '"');
   if (json(JSON.parse(market)) !== json(marketplace)) throw Error('Unexpected marketplace formatting');
   const output = [json(plugin), market, json(recorder), json(lock), files.readme, files.changelog];
-  [...manifests, 'README.md', 'CHANGELOG.md'].forEach((name, i) => writeFileSync(join(root, name), output[i]));
+  [...manifests, 'README.md', 'CHANGELOG.md'].forEach((name, i) => writeFileSync(paths.userPath(join(root, name)), output[i]));
 }
 
 export function releaseNotes(changelog, version) {

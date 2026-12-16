@@ -574,7 +574,7 @@
   const RECENT_ROWS = {
     'No Calls Yet': 'No calls yet',
     'All Calls…': 'All calls…',
-    "Copy Last Call's Link": "Copy last call's link",
+    "Copy Last Call's Page Link": "Copy last call's page link",
     "Take Down Last Call's Page…": "Take down last call's page…",
   };
 

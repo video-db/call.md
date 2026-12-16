@@ -15,6 +15,7 @@
  */
 
 const S = require('./schedule');
+const { userPath } = require('./paths');
 const { findProgram, searchFolders } = require('./agent-programs');
 
 const EVERY_MS = 4 * 60 * 60 * 1000; // how often, while on
@@ -371,7 +372,7 @@ function sweepFolders({ tmp, keep = null, now = Date.now(), fs = require('fs'), 
         if (now - st.mtimeMs < SWEEP_AFTER_MS) continue;
         if (!fs.readdirSync(dir).every((f) => f === 'answer-schema.json' || f === 'answer.json')) continue;
       }
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+      fs.rmSync(userPath(dir), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
       swept += 1;
     } catch {
       // held or gone: the next launch

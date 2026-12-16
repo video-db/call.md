@@ -8,7 +8,7 @@
  */
 
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 
 const PROGRAMS = Object.freeze({
@@ -21,7 +21,7 @@ function nvmBins(home, { readdir = fs.readdirSync, env = process.env } = {}) {
   const root = (env && env.NVM_DIR) || path.join(home, '.nvm');
   let versions = [];
   try {
-    versions = readdir(path.join(root, 'versions', 'node')).filter((v) => /^v\d+\.\d+\.\d+$/.test(v));
+    versions = readdir(P.userPath(path.join(root, 'versions', 'node'), env)).filter((v) => /^v\d+\.\d+\.\d+$/.test(v));
   } catch {
     return [];
   }
@@ -37,7 +37,7 @@ function nvmBins(home, { readdir = fs.readdirSync, env = process.env } = {}) {
  * The folders looked in, in order: the PATH first, then where installers put these programs on each system: the
  * official installer, Homebrew, npm (global, nvm, Volta), bun and pnpm.
  */
-function searchFolders({ platform = process.platform, home = os.homedir(), env = process.env, readdir = fs.readdirSync } = {}) {
+function searchFolders({ platform = process.platform, env = process.env, home = P.userHome(env), readdir = fs.readdirSync } = {}) {
   const fromPath = String((env && env.PATH) || '').split(platform === 'win32' ? ';' : path.delimiter).filter(Boolean);
   if (platform === 'win32') {
     const appData = env && env.APPDATA;
@@ -53,7 +53,7 @@ function searchFolders({ platform = process.platform, home = os.homedir(), env =
  * started without a shell, and a multi-line prompt can't go through one, so Call.md runs that codex.exe itself: where
  * @openai/codex's launcher (bin/codex.js) finds it, in its platform package's vendor/<target>/bin. Null if it isn't there.
  */
-function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = {}) {
+function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync, env = process.env } = {}) {
   const dir = path.dirname(cmdFile);
   const [pkg, triple] = arch === 'arm64' ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc'] : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
   const codex = path.join(dir, 'node_modules', '@openai', 'codex');
@@ -62,6 +62,7 @@ function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = 
     for (const sub of ['bin', 'codex']) {
       const file = path.join(vendor, triple, sub, 'codex.exe');
       try {
+        if (exists === fs.existsSync) P.userPath(file, env);
         if (exists(file)) return file;
       } catch {
         // unreadable: the next
@@ -75,7 +76,7 @@ function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync } = 
  * The program's path, or null. id: 'codex' or 'claude'. On Windows, an npm codex.cmd is resolved to its codex.exe;
  * one that can't be is passed over.
  */
-function findProgram(id, { platform = process.platform, home = os.homedir(), env = process.env, exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
+function findProgram(id, { platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
   const p = PROGRAMS[id];
   if (!p) return null;
   // Development and the app checks only: CALL_MD_AGENT_PROGRAMS=codex,claude (or empty, for none) limits what is
@@ -86,9 +87,10 @@ function findProgram(id, { platform = process.platform, home = os.homedir(), env
     for (const name of platform === 'win32' ? p.winBins : p.bins) {
       const file = path.join(dir, name);
       try {
+        if (exists === fs.existsSync) P.userPath(file, env);
         if (!exists(file)) continue;
         if (platform === 'win32' && id === 'codex' && /\.cmd$/i.test(file)) {
-          const exe = npmCodexExe(file, { arch, exists });
+          const exe = npmCodexExe(file, { arch, exists, env });
           if (exe) return exe;
           continue;
         }

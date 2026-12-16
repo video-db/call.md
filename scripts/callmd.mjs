@@ -54,7 +54,7 @@ import {
 } from './lib/common.mjs';
 
 const require = createRequire(import.meta.url);
-const { pageUrl, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
+const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
 const { mutedNote } = require('../recorder/lib/export-md.js');
 
@@ -81,7 +81,7 @@ export const SPEC = {
   unwatch: { options: { id: 'value' }, words: 'the live agent id' },
   share: { options: { meeting: 'value', what: 'value' }, words: 'the meeting' },
   unshare: { options: { meeting: 'value' }, words: 'the meeting' },
-  clip: { options: { meeting: 'value', start: 'value', end: 'value', title: 'value' }, words: 'the meeting' },
+  clip: { options: { meeting: 'value', start: 'value', end: 'value', title: 'value', 'make-again': 'value' }, words: 'the meeting' },
   meetings: { options: { limit: 'value' } },
   show: { options: { meeting: 'value' }, words: 'the meeting' },
   upcoming: { options: { set: 'value' } },
@@ -424,7 +424,7 @@ const commands = {
         'watch "what to flag" [--label L] | watchers | unwatch ID   live agents',
         'share [--meeting M] [--what recording|transcript|page]',
         'unshare [--meeting M]',
-        'clip --start 12:30 --end 14:10 [--meeting M] [--title T]',
+        'clip --start 12:30 --end 14:10 [--meeting M] [--title T] [--make-again CODE]',
         'meetings [--limit N] | show [M]',
         'upcoming [--set FILE|-]             show or replace upcoming meetings (JSON)',
         'invite-note                         the "Note in calendar invites" setting, and the calendar event being recorded',
@@ -707,7 +707,14 @@ const commands = {
       const info = store.readJson(file);
       const held = uncertainPage(info);
       if (held) return fail(held.message, { ...held, meeting_id: id, opened: false });
-      const url = pageUrl(info);
+      const link = pageBinding(path.dirname(file), id, info);
+      if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
+      if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
+      if (link.conflict) {
+        if (!link.superseded && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
+      }
+      const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
       if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
@@ -774,7 +781,8 @@ const commands = {
     if (e <= s) return fail('--end must come after --start.');
     const meeting = pickMeeting(meetingQuery());
     // A clip of a mixed recording is rendered by VideoDB, and the recorder waits up to two minutes for it.
-    const r = await call('POST', '/clip', { meeting, start: String(opts.start), end: String(opts.end), title: typeof opts.title === 'string' ? opts.title : undefined }, 180_000);
+    const r = await call('POST', '/clip', { meeting, start: String(opts.start), end: String(opts.end), title: typeof opts.title === 'string' ? opts.title : undefined, makeAgain: opts['make-again'] }, 180_000);
+    if (r.status === 'confirmation_required') return fail(`${r.message}\nTo confirm, add --make-again ${r.confirmation} to the same command.`, r);
     if (r.status === 'insufficient_credit') return fail(creditMessage(r), r);
     if (r.ok === false) return fail(r.message, r);
     return print(`Clip ${r.start} to ${r.end}${r.title ? ` (${q(r.title)})` : ''}: ${r.player_url}\n${r.access}`, r);
@@ -811,13 +819,21 @@ const commands = {
   show() {
     const id = pickMeeting(meetingQuery());
     const dir = paths.meetingDir(dataDir, id);
-    const files = ['transcript.md', 'summary.md', 'metrics.md', 'coach-review.md', 'events.jsonl', 'info.json'].filter((f) => fs.existsSync(path.join(dir, f)));
+    const files = ['transcript.md', 'summary.md', 'metrics.md', 'coach-review.md', 'events.jsonl', 'info.json'].filter((f) => fs.existsSync(paths.userPath(path.join(dir, f))));
     const info = store.readJson(path.join(dir, 'info.json'), {}) || {};
+    // Showing a meeting is read-only. Sanitize only the returned snapshot.
+    let message;
+    if (info.shared_page) {
+      const link = pageBinding(dir, id, info);
+      message = link.conflict?.message;
+      if (link.url) info.shared_page.url = link.url;
+      else delete info.shared_page.url;
+    }
     print(
-      [`${q(info.title || id)} (${id})`, `Folder: ${dir}`, ...files.map((f) => `- ${path.join(dir, f)}`), info.export && info.export.player_url ? `Recording: ${info.export.player_url}` : '']
+      [`${q(info.title || id)} (${id})`, `Folder: ${dir}`, ...files.map((f) => `- ${path.join(dir, f)}`), info.export && info.export.player_url ? `Recording: ${info.export.player_url}` : '', message]
         .filter(Boolean)
         .join('\n'),
-      { id, dir, files, info }
+      { id, dir, files, info, message }
     );
   },
 
@@ -845,7 +861,7 @@ const commands = {
       // The file the upcoming skill writes is used once, so the next refresh starts fresh.
       // Match the real data folder even through a link. Never follow a file link to decide what to delete.
       if (input && path.basename(input) === 'upcoming-input.json' && paths.realFolder(path.dirname(input)) === dataDir) {
-        fs.rmSync(path.join(dataDir, 'upcoming-input.json'), { force: true });
+        fs.rmSync(paths.userPath(path.join(dataDir, 'upcoming-input.json')), { force: true });
       }
       const endpoint = recorderEndpoint(dataDir);
       if (endpoint) await request(endpoint, 'POST', '/upcoming', {}, 5000).catch(() => null);
@@ -1045,7 +1061,7 @@ const commands = {
     add(true, 'Data folder', dataDir);
     add(true, 'Meetings folder', L.meetings);
     const lines = checks.map((c) => `${c.ok ? 'ok ' : 'fix'}  ${c.label}: ${c.detail}`);
-    const logs = [installLogFile(dataDir), `${installLogFile(dataDir)}.1`, path.join(L.logs, 'boot.log'), L.log].filter((f) => fs.existsSync(f));
+    const logs = [installLogFile(dataDir), `${installLogFile(dataDir)}.1`, path.join(L.logs, 'boot.log'), L.log].filter((f) => fs.existsSync(paths.userPath(f)));
     if (logs.length) lines.push(`Logs: ${logs.join(', ')}`);
     print(lines.join('\n'), { checks, logs, supported: support.ok, platform: support, node, ...extra });
   },

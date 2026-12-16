@@ -178,7 +178,7 @@ askBtn.addEventListener('click', (e) => {
 msgClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (panelMode === 'msg' && pill) {
-    send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null });
+    send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null, intent: pill.intent });
     return;
   }
   if (flash && flash.kind === 'tip' && flash.id) send({ type: 'tip-close', id: flash.id });

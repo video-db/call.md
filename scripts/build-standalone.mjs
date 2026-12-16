@@ -42,7 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs';
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const INSTALLER = path.join(PLUGIN_ROOT, 'scripts', 'install-runtime.mjs');
@@ -114,22 +114,22 @@ export function diskImage({ app, out, work, version = PLUGIN_VERSION, arch = pro
   const builder = path.join(DMG_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
   if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', DMG_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
   const project = path.join(work, 'dmg');
-  fs.rmSync(project, { recursive: true, force: true });
-  fs.mkdirSync(project, { recursive: true });
-  fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version, private: true, description: 'Call.md', author: 'VideoDB' }, null, 2)}\n`);
+  fs.rmSync(paths.userPath(project), { recursive: true, force: true });
+  fs.mkdirSync(paths.userPath(project), { recursive: true });
+  fs.writeFileSync(paths.userPath(path.join(project, 'package.json')), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version, private: true, description: 'Call.md', author: 'VideoDB' }, null, 2)}\n`);
   const configFile = path.join(project, 'builder.json');
-  fs.writeFileSync(configFile, `${JSON.stringify(diskImageConfig({ version, arch, electron }), null, 2)}\n`);
+  fs.writeFileSync(paths.userPath(configFile), `${JSON.stringify(diskImageConfig({ version, arch, electron }), null, 2)}\n`);
   // Under Rosetta (an Intel build on Apple silicon) this takes well over the usual 10 minutes.
   run(process.execPath, [builder, '--mac', 'dmg', `--${arch}`, '--prepackaged', app, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
   const built = path.join(project, 'out', diskImageName(version, arch));
   if (!fs.existsSync(built)) throw new Error(`electron-builder made no ${diskImageName(version, arch)}`);
-  fs.mkdirSync(out, { recursive: true });
+  fs.mkdirSync(paths.userPath(out), { recursive: true });
   const dmg = path.join(out, diskImageName(version, arch));
-  fs.rmSync(dmg, { force: true });
-  fs.renameSync(built, dmg);
+  fs.rmSync(paths.userPath(dmg), { force: true });
+  fs.renameSync(paths.userPath(built), paths.userPath(dmg));
 
   const requirement = designatedRequirement(app, run);
-  const mount = fs.mkdtempSync(path.join(work, 'mount-'));
+  const mount = fs.mkdtempSync(paths.userPath(path.join(work, 'mount-')));
   run('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mount, dmg]);
   try {
     const inside = path.join(mount, `${MAC_APP_NAME}.app`);
@@ -152,7 +152,7 @@ function designatedRequirement(app, run) {
 }
 
 function copyTree(src, dest, skip) {
-  fs.cpSync(src, dest, {
+  fs.cpSync(src, paths.userPath(dest), {
     recursive: true,
     verbatimSymlinks: true, // links inside a package stay links to the same place inside it
     filter: (from) => !skip(from),
@@ -169,13 +169,13 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
   const appDir = into || path.join(app, 'Contents', 'Resources', 'app');
   if (!into && !fs.existsSync(path.join(app, 'Contents'))) throw new Error(`${app} is not an app`);
   if (!fs.existsSync(path.join(runtime, 'node_modules', 'videodb', 'package.json'))) throw new Error(`the VideoDB SDK is missing from ${runtime}`);
-  fs.rmSync(appDir, { recursive: true, force: true });
-  fs.mkdirSync(appDir, { recursive: true });
-  fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version, private: true, main: 'boot.js' }, null, 2)}\n`);
-  fs.copyFileSync(path.join(pluginRoot, 'recorder', 'boot', 'standalone.js'), path.join(appDir, 'boot.js'));
+  fs.rmSync(paths.userPath(appDir), { recursive: true, force: true });
+  fs.mkdirSync(paths.userPath(appDir), { recursive: true });
+  fs.writeFileSync(paths.userPath(path.join(appDir, 'package.json')), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version, private: true, main: 'boot.js' }, null, 2)}\n`);
+  fs.copyFileSync(path.join(pluginRoot, 'recorder', 'boot', 'standalone.js'), paths.userPath(path.join(appDir, 'boot.js')));
 
   const plugin = path.join(appDir, 'plugin');
-  fs.mkdirSync(plugin);
+  fs.mkdirSync(paths.userPath(plugin));
   for (const part of PLUGIN_PARTS) {
     const from = path.join(pluginRoot, part);
     if (!fs.existsSync(from)) throw new Error(`${part} is missing from the plugin`);
@@ -184,9 +184,9 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
 
   const modules = path.join(runtime, 'node_modules');
   const out = path.join(appDir, 'runtime');
-  fs.mkdirSync(out);
+  fs.mkdirSync(paths.userPath(out));
   // main.js asks for the SDK from here; the lock says exactly which packages these are.
-  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(pluginRoot, 'recorder', file), path.join(out, file));
+  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(pluginRoot, 'recorder', file), paths.userPath(path.join(out, file)));
   const keep = runtimePackages(path.join(pluginRoot, 'recorder'));
   copyTree(modules, path.join(out, 'node_modules'), (file) => {
     if (path.dirname(file) === modules && SKIPPED_MODULES.has(path.basename(file))) return true;
@@ -211,7 +211,7 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
     ...(analyticsKey && address ? { analytics_key: analyticsKey } : {}),
   };
   // How the plugin knows this app (standaloneApp in scripts/lib/common.mjs), and the starter that it is whole.
-  fs.writeFileSync(path.join(appDir, BOOT_CONFIG), `${JSON.stringify(config, null, 2)}\n`);
+  fs.writeFileSync(paths.userPath(path.join(appDir, BOOT_CONFIG)), `${JSON.stringify(config, null, 2)}\n`);
   return { appDir, config };
 }
 
@@ -270,7 +270,7 @@ export function finish({ app, version = PLUGIN_VERSION, run, identity = null, en
   const plist = path.join(app, 'Contents', 'Info.plist');
   // The Call.md icon (Call.md 1.1.0's), in place of Electron's: Finder, the Dock and the permission prompts show it.
   if (fs.existsSync(APP_ICON) && fs.existsSync(path.join(app, 'Contents', 'Resources'))) {
-    fs.copyFileSync(APP_ICON, path.join(app, 'Contents', 'Resources', 'Call.md.icns'));
+    fs.copyFileSync(APP_ICON, paths.userPath(path.join(app, 'Contents', 'Resources', 'Call.md.icns')));
     run('plutil', ['-replace', 'CFBundleIconFile', '-string', 'Call.md.icns', plist]);
   }
   run('plutil', ['-replace', 'CFBundleShortVersionString', '-string', version, plist]);
@@ -349,7 +349,7 @@ export function codeToSign(app) {
  */
 function releaseIdentity() {
   // Tests (node --test) build ad hoc on any Mac, so what they check never depends on this Mac's keychain.
-  if (process.env.CALL_MD_ADHOC === '1' || process.env.NODE_TEST_CONTEXT) return null;
+  if (process.env.CALL_MD_ADHOC === '1' || paths.isTestRun()) return null;
   const identity = signingIdentity();
   if (!identity && process.env.CALL_MD_LOCAL_SIGN === '1') throw new Error(`CALL_MD_LOCAL_SIGN=1, but this Mac's keychain has no valid "${SIGNING_NAME}".`);
   return identity;
@@ -364,7 +364,7 @@ export function notarize({ file, work, run, profile = NOTARY_PROFILE }) {
   let upload = file;
   if (file.endsWith('.app')) {
     upload = path.join(work, `${path.basename(file, '.app')}-notarize.zip`);
-    fs.rmSync(upload, { force: true });
+    fs.rmSync(paths.userPath(upload), { force: true });
     run('ditto', ['-c', '-k', '--keepParent', file, upload]);
   }
   const json = (text) => JSON.parse(String(text || '').trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}');
@@ -406,7 +406,7 @@ export function notarize({ file, work, run, profile = NOTARY_PROFILE }) {
     } catch { /* the log is a courtesy */ }
     throw new Error(`Apple did not notarise ${path.basename(file)} (${result.status || 'no answer'}${result.id ? `, submission ${result.id}` : ''})${why ? `: ${why}` : ''}`);
   }
-  if (upload !== file) fs.rmSync(upload, { force: true });
+  if (upload !== file) fs.rmSync(paths.userPath(upload), { force: true });
   run('xcrun', ['stapler', 'staple', file]);
   run('xcrun', ['stapler', 'validate', file]);
   return result.id;
@@ -432,10 +432,10 @@ export function sha256Of(file) {
 
 /** Step 4: the zip, with its name, checksum and size. */
 export function pack({ app, out, version = PLUGIN_VERSION, arch = process.arch, run }) {
-  fs.mkdirSync(out, { recursive: true });
+  fs.mkdirSync(paths.userPath(out), { recursive: true });
   const file = archiveName(version, arch);
   const zip = path.join(out, file);
-  fs.rmSync(zip, { force: true });
+  fs.rmSync(paths.userPath(zip), { force: true });
   // ditto keeps what an app needs (links, permissions, extended attributes) and makes a zip macOS opens as is.
   run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
   const entry = { file, sha256: sha256Of(zip), size: fs.statSync(zip).size };
@@ -454,7 +454,7 @@ async function main(args) {
     return;
   }
   const out = path.resolve(flag('--out') || 'dist');
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-standalone-')));
+  const work = fs.realpathSync(fs.mkdtempSync(paths.userPath(path.join(os.tmpdir(), 'callmd-standalone-'))));
   const data = path.join(work, 'data');
   // Its own Applications folder: the build never touches the Call.md in ~/Applications. Set for this
   // process too: whether the runtime is complete depends on the app that was built from it.
@@ -483,7 +483,7 @@ async function main(args) {
     const signed = finish({ app, run, identity });
     say(signed === 'developer-id' ? `   signed with ${SIGNING_NAME}, hardened runtime` : '   signed ad hoc (no Developer ID on this Mac)');
     // Tests (node --test) build from a stand-in Electron, which is no Mach-O and makes no disk image worth checking.
-    const testRun = Boolean(process.env.NODE_TEST_CONTEXT);
+    const testRun = paths.isTestRun();
     if (!testRun) checkArch({ app, run });
     const notarise = Boolean(identity) && !args.includes('--no-notarize') && !testRun;
     if (notarise) {
@@ -513,7 +513,7 @@ async function main(args) {
       say(`  size    ${(image.size / (1024 * 1024)).toFixed(1)} MB`);
       say(`  sha256  ${image.sha256}`);
     }
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(paths.userPath(work), { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
     process.stderr.write(`\nThe build failed: ${error.message}\nThe work folder is kept: ${work}\n`);
     process.exitCode = 1;

@@ -75,7 +75,7 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       show: false,
       backgroundColor: '#00000000',
       ...(platform === 'darwin' ? { type: 'panel' } : {}),
-      webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+      webPreferences: windows.floatingPreferences(platform),
     }));
     displayId = screen.getDisplayMatching(win.getBounds()).id;
     windows.floatOnTop(win, platform);

@@ -14,10 +14,12 @@ const { renderCoach, renderMoments, renderSummary, renderTranscript } = require(
 const { CSS } = require('./styles');
 const { SHARED_SCRIPT, STATUS_SCRIPT } = require('./script');
 
-/** The tab bar over the sections: one tab for each section the page has, Recording (the top) first. */
+/** The tab bar over the sections: one tab for each section below the recording. */
 function jumpNav(sections) {
-  const tabs = [{ id: 'top', label: 'Recording' }, ...sections].map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
-  return `<nav class="jump" aria-label="On this page"><ul>${tabs.join('')}</ul></nav>`;
+  if (!sections.length) return '';
+  const tabs = sections.map((t, i) => `<li><a href="#${t.id}"${i ? '' : ' aria-current="true"'}>${esc(t.label)}</a></li>`);
+  // The track is the wrapper, so a fade inside it (the scrolling list's mask) never touches the track's rounded ends.
+  return `<nav class="jump" aria-label="On this page"><div class="jump-track"><ul>${tabs.join('')}</ul></div></nav>`;
 }
 
 /** The sections under the header, in the page's order, each with its tab's name; a section with nothing to show is left out. */
@@ -39,21 +41,39 @@ function refreshPending(until) {
     const video = document.querySelector('video');
     if (video && !video.paused && !video.ended) return;
     const open = document.querySelector('#transcript details')?.open;
+    const framed = window.parent !== window;
+    // The frame's name carries the reader's place to the next version. A host may deny it: every use is best effort.
+    const setName = (value) => { try { window.name = value; } catch {} };
     if (scrollY || open) {
       // Notes can grow above the reader. Save the section's position, not just scrollY.
       const sections = [...document.querySelectorAll('#content > section[id]')];
       const transcript = document.getElementById('transcript');
       const anchor = open && transcript.getBoundingClientRect().top < innerHeight
         ? transcript : sections.findLast(el => el.getBoundingClientRect().top <= 128);
-      try {
-        const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top, mode: history.scrollRestoration };
-        history.replaceState({ ...history.state, callReadingPosition: place }, '');
-        history.scrollRestoration = 'manual';
-      } catch {
-        return; // A sandbox that denies history cannot restore the reader's place.
+      const place = { open, y: scrollY, id: anchor?.id, top: anchor?.getBoundingClientRect().top };
+      if (framed) {
+        // A sandboxed srcdoc cannot replace its history entry (nor is history read here). Keep only the scroll
+        // coordinates and section id in this browsing context. If even that fails, the page still asks for its next
+        // version: the reader's place is lost, never the update.
+        setName('call-position:' + JSON.stringify(place));
+      } else {
+        try {
+          place.mode = history.scrollRestoration;
+          history.replaceState({ ...history.state, callReadingPosition: place }, '');
+          history.scrollRestoration = 'manual';
+        } catch {
+          return; // A page that denies history cannot restore the reader's place: it waits rather than jump.
+        }
       }
     }
-    location.reload();
+    // Reloading srcdoc repeats the same HTML. Only the parent can fetch
+    // the next version, and it needs no meeting data or token from us.
+    if (framed) {
+      if (!scrollY && !open) setName('');
+      window.parent.postMessage({ kind: 'artifact:refresh' }, '*');
+    } else {
+      location.reload();
+    }
   }, 20000);
 }
 
@@ -88,6 +108,7 @@ ${renderHeader(snapshot, { shared: true, streamUrl, statusLine })}
 ${statusLine ? '' : jumpNav(sections)}
 ${sections.map((s) => s.html).join('\n')}
 <footer>
+  <a href="#top">Back to top ↑</a>
   <p>Made with Call.md · Powered by VideoDB. Updated ${esc(new Date(model.generatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}.</p>
 </footer>
 </main>

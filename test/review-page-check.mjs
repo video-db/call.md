@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Render public call pages with a fake console and stream. No account, Electron or external requests.
+// Render call pages as VideoDB shows them, with a fake console and stream. No account, Electron or external requests.
 // NODE_PATH=<a node_modules with playwright> node test/review-page-check.mjs
 // Optional CALL_MD_SCREENSHOTS saves light and dark captures of each part of the page to that folder.
 import '../recorder/test/temp.cjs';

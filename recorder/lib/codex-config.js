@@ -10,7 +10,7 @@
  */
 
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 
 const MAX_BYTES = 1024 * 1024; // a config.toml is a few kB; anything this big is not read
@@ -54,15 +54,15 @@ function listsServer(text, address) {
 }
 
 /** Where Codex keeps config.toml: CODEX_HOME when set, else ~/.codex. */
-function configFile({ env = process.env, home = os.homedir() } = {}) {
+function configFile({ env = process.env, home = P.userHome(env) } = {}) {
   const dir = env && typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim() ? env.CODEX_HOME.trim() : path.join(home, '.codex');
-  return path.join(dir, 'config.toml');
+  return P.userPath(path.join(dir, 'config.toml'), env);
 }
 
 /**
  * 'codex' when Codex's config lists VideoDB's address, else null. stat and read stand in for fs in tests.
  */
-function videodbInCodex({ address, env = process.env, home = os.homedir(), stat = fs.statSync, read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
+function videodbInCodex({ address, env = process.env, home = P.userHome(env), stat = fs.statSync, read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
   try {
     const file = configFile({ env, home });
     const s = stat(file);

@@ -171,10 +171,10 @@ function writeSkill(root, text) {
   try {
     fs.writeFileSync(P.userPath(tmp), text, { mode: 0o644, flag: 'wx' });
     fs.chmodSync(P.userPath(tmp), 0o644);
-    fs.renameSync(tmp, P.userPath(skillFile(root)));
+    fs.renameSync(P.userPath(tmp), P.userPath(skillFile(root)));
   } catch (error) {
     try {
-      fs.rmSync(tmp, { force: true });
+      fs.rmSync(P.userPath(tmp), { force: true });
     } catch {
       // nothing more to clean
     }
@@ -207,9 +207,9 @@ function remove(id, { env = process.env } = {}) {
   if (at.kind === 'none') return { ok: true };
   if (at.kind === 'other') return { ok: false, message: `${ANOTHER} in ${a.name}, and it isn’t Call.md’s. It was left as it is.` };
   try {
-    fs.rmSync(skillFile(root), { force: true });
+    fs.rmSync(P.userPath(skillFile(root)), { force: true });
     try {
-      fs.rmdirSync(skillDir(root));
+      fs.rmdirSync(P.userPath(skillDir(root)));
     } catch {
       // other files there: kept
     }

@@ -121,7 +121,7 @@ function otherSessionsOpen() {
       if (!(here.claudePid && info.claude_pid === here.claudePid)) count += 1;
     } else if (!alive) {
       try {
-        fs.unlinkSync(file);
+        fs.unlinkSync(paths.userPath(file));
       } catch {
         // already gone
       }
@@ -132,7 +132,7 @@ function otherSessionsOpen() {
 
 function removeBeat() {
   try {
-    fs.unlinkSync(beatFile);
+    fs.unlinkSync(paths.userPath(beatFile));
   } catch {
     // already gone
   }

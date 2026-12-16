@@ -54,8 +54,9 @@ function isTestRun(env = process.env) {
     process.execArgv.some((arg) => /^--test(?:$|[-=])/.test(arg)));
 }
 
-function assertTempDir(dir) {
-  const temp = fs.realpathSync(os.tmpdir());
+function assertTempDir(dir, temp = fs.realpathSync(os.tmpdir())) {
+  // Normalising a raw path containing link/.. can change which file an OS operation reaches.
+  if (dir.split(path.sep).includes('..')) throw new Error('Cannot verify test path with parent traversal under os.tmpdir(): ' + dir);
   const relative = path.relative(temp, realFolder(dir, true));
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw new Error('Refusing to use a test folder outside os.tmpdir(): ' + dir);
@@ -66,10 +67,19 @@ const testFolders = new Map();
 function testDir(kind, override) {
   const prefix = path.join(os.tmpdir(), 'callmd-test-' + kind + '-');
   if (!override && !testFolders.has(prefix)) {
+    const temp = fs.realpathSync(os.tmpdir());
     const dir = fs.mkdtempSync(prefix);
     testFolders.set(prefix, dir);
     // Some tools import these defaults before the test harness sets up its own tree.
-    process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+    process.once('exit', () => {
+      // TMPDIR may have changed. Check against the original root before deleting.
+      try {
+        assertTempDir(dir, temp);
+      } catch {
+        return;
+      }
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    });
   }
   const dir = override ? path.resolve(override) : testFolders.get(prefix);
   assertTempDir(dir);

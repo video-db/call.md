@@ -2868,7 +2868,7 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
     if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {
       filePath = named(reportId);
-      fs.mkdirSync(downloads, { recursive: true });
+      fs.mkdirSync(P.userPath(downloads), { recursive: true });
       fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600, flag: 'wx' }); // never over another file
     }
     log('info', 'diagnostics saved', { reportId, bytes: data.length });
@@ -3351,7 +3351,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
 function codexSummaryText(prompt, log) {
   let folder;
   try {
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-summary-'));
+    folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), 'callmd-summary-')));
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
@@ -3359,7 +3359,7 @@ function codexSummaryText(prompt, log) {
     .catch(() => ({ ok: false, reason: 'failed' }))
     .finally(() => {
       try {
-        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       } catch {
         // a leftover empty folder in the temporary folder
       }
@@ -4932,12 +4932,12 @@ function registerHotkeys({ fallback = true } = {}) {
  */
 function dropGoogleCalendar() {
   try {
-    fs.rmSync(L.calendar, { force: true });
+    fs.rmSync(P.userPath(L.calendar), { force: true });
     const doc = store.readJson(L.upcoming, null);
     if (!doc || doc.source !== 'google') return;
     const kept = (Array.isArray(doc.events) ? doc.events : []).filter((e) => e && e.from !== 'google');
     if (kept.length) store.writeJson(L.upcoming, { ...S.upcomingDoc(kept), generated_at: doc.claude_at || doc.generated_at });
-    else fs.rmSync(L.upcoming, { force: true });
+    else fs.rmSync(P.userPath(L.upcoming), { force: true });
     log('info', 'removed the Google Calendar list from an earlier build', { kept: kept.length });
   } catch (error) {
     log('warn', 'could not remove the Google Calendar connection from an earlier build', { error: String((error && error.message) || error).slice(0, 200) });
@@ -4966,20 +4966,20 @@ function takeMeetingsInbox() {
   let text;
   try {
     const st = fs.lstatSync(P.userPath(inbox));
-    if (!st.isFile()) return void fs.rmSync(inbox, { force: true, recursive: true });
+    if (!st.isFile()) return void fs.rmSync(P.userPath(inbox), { force: true, recursive: true });
     const age = Date.now() - st.mtimeMs;
     if (age < INBOX_STILL_MS) {
       clearTimeout(inboxRetry);
       inboxRetry = setTimeout(takeMeetingsInbox, INBOX_STILL_MS - age + 100);
       return;
     }
-    fs.renameSync(inbox, taking);
+    fs.renameSync(P.userPath(inbox), P.userPath(taking));
     text = fs.readFileSync(P.userPath(taking), 'utf8');
   } catch {
     return; // nothing there, or held: the next look takes it
   } finally {
     try {
-      fs.rmSync(taking, { force: true });
+      fs.rmSync(P.userPath(taking), { force: true });
     } catch {
       // held: removed with the next one
     }
@@ -5192,12 +5192,16 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
   let folder = null;
   // Removed once nothing works in it (ask resolves after Codex has exited), with retries for a Windows that still
   // holds it a moment; what is left (a quit during a run, too) is swept at the next launch (sweepMeetingsFolders).
-  const tidy = () => {
+  const tidy = async () => {
     if (!folder) return;
     const gone = folder;
     folder = null;
     if (meetingsJobFolder === gone) meetingsJobFolder = null;
-    fs.promises.rm(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) }));
+    try {
+      await fs.promises.rm(P.userPath(gone), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) });
+    }
   };
   meetingsJobRun = new Promise((resolve) => {
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
@@ -5243,7 +5247,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       resolve(true);
     };
     try {
-      folder = fs.mkdtempSync(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX));
+      folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX)));
       meetingsJobFolder = folder;
       // Codex over ACP (lib/acp.js), as Answer in Call.md: read-only mode in an empty folder, every permission it asks
       // for refused, its own connectors kept (the calendar is read through one), stopped by a recording or a quit.
@@ -5535,7 +5539,7 @@ function removeRecorderJson() {
   const current = store.readJson(L.recorderJson);
   if (current && current.pid === process.pid) {
     try {
-      fs.unlinkSync(L.recorderJson);
+      fs.unlinkSync(P.userPath(L.recorderJson));
     } catch {
       // already gone
     }
@@ -6006,7 +6010,7 @@ async function boot() {
   store.writeJson(L.current, {});
   // Running again: the user's Quit from the menu no longer applies (scripts/lib/common.mjs quitByUser).
   try {
-    fs.unlinkSync(path.join(DATA, 'quit.json'));
+    fs.unlinkSync(P.userPath(path.join(DATA, 'quit.json')));
   } catch {
     // not quit by the user
   }

@@ -100,14 +100,14 @@ function createLogger(file, { echo = false, fields = {}, now = () => new Date() 
   const dir = path.dirname(file);
   const current = path.basename(file);
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(userPath(dir), { recursive: true });
   } catch {
     // logging must never break recording
   }
   // Versions up to 2.0 kept one file and its .1: the .1 becomes a dated file, so it is pruned like the rest.
   try {
     const legacy = userPath(`${file}.1`);
-    if (fs.existsSync(legacy)) fs.renameSync(legacy, userPath(path.join(dir, dayFileName(dir, logDay(fs.statSync(legacy).mtime)))));
+    if (fs.existsSync(legacy)) fs.renameSync(userPath(legacy), userPath(path.join(dir, dayFileName(dir, logDay(fs.statSync(legacy).mtime)))));
   } catch {
     // left where it is
   }

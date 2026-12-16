@@ -2390,7 +2390,7 @@ class Recorder {
     const dir = m.dir;
     m.dir = null;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(P.userPath(dir), { recursive: true, force: true });
     } catch (error) {
       this.log('warn', 'could not remove the unfinished meeting folder', { error: String(error) });
     }
@@ -2400,7 +2400,7 @@ class Recorder {
       const rel = path.relative(root, parent);
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) break;
       try {
-        fs.rmdirSync(parent);
+        fs.rmdirSync(P.userPath(parent));
       } catch {
         break;
       }

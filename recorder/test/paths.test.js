@@ -160,6 +160,7 @@ test('a runner rejects non-temp paths, including links and missing descendants',
   const outside = os.tmpdir() + '-sibling';
   const link = path.join(os.tmpdir(), 'escape');
   fs.symlinkSync(path.dirname(os.tmpdir()), link, 'junction');
+  assert.throws(() => P.userPath([link, '..', 'file'].join(path.sep)), /os.tmpdir/);
   const dangling = path.join(os.tmpdir(), 'dangling');
   fs.symlinkSync(outside, dangling, 'junction');
   for (const dir of [outside, path.join(link, 'missing'), path.join(dangling, 'missing'), os.tmpdir()]) {
@@ -177,6 +178,27 @@ test('a logs link cannot take a fixture outside its data tree into the parent of
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'app-'));
   fs.symlinkSync(path.dirname(os.tmpdir()), path.join(data, 'logs'), 'junction');
   assert.throws(() => P.layout(data), /os.tmpdir/);
+});
+
+test('a rename retry rechecks both the source and destination', (t) => {
+  const store = require('../lib/store');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rename-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-'));
+  t.mock.method(os, 'tmpdir', () => root);
+  for (const side of ['from', 'to']) {
+    const dir = path.join(root, side);
+    fs.mkdirSync(dir);
+    const moved = path.join(dir, 'file');
+    const other = path.join(root, 'other');
+    const rename = t.mock.fn(() => {
+      fs.rmdirSync(dir);
+      fs.symlinkSync(outside, dir, 'junction');
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    });
+    const [from, to] = side === 'from' ? [moved, other] : [other, moved];
+    assert.throws(() => store.renameRetrying(from, to, { rename }), /os.tmpdir/);
+    assert.equal(rename.mock.callCount(), 1);
+  }
 });
 
 test('a linked data file cannot redirect shared reads, writes or appends', (t) => {

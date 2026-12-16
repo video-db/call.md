@@ -845,7 +845,7 @@ const commands = {
       // The file the upcoming skill writes is used once, so the next refresh starts fresh.
       // Match the real data folder even through a link. Never follow a file link to decide what to delete.
       if (input && path.basename(input) === 'upcoming-input.json' && paths.realFolder(path.dirname(input)) === dataDir) {
-        fs.rmSync(path.join(dataDir, 'upcoming-input.json'), { force: true });
+        fs.rmSync(paths.userPath(path.join(dataDir, 'upcoming-input.json')), { force: true });
       }
       const endpoint = recorderEndpoint(dataDir);
       if (endpoint) await request(endpoint, 'POST', '/upcoming', {}, 5000).catch(() => null);

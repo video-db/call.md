@@ -333,7 +333,7 @@ function createUpdater({
       // Windows' installer writes no result: tried, and this is still the older version, is a failure.
       if (!result && fs.existsSync(userPath(path.join(dir, 'tried')))) {
         result = newer(name, version) ? 'not-installed' : 'installed';
-        fs.rmSync(path.join(dir, 'tried'), { force: true });
+        fs.rmSync(userPath(path.join(dir, 'tried')), { force: true });
       }
       if (result && result !== 'installed') {
         if (result !== 'timeout') {
@@ -345,7 +345,7 @@ function createUpdater({
           }
         }
         log(`update ${name} did not go in: ${result}`);
-        fs.rmSync(path.join(dir, 'result'), { force: true });
+        fs.rmSync(userPath(path.join(dir, 'result')), { force: true });
       }
       // Discard a repeatedly failed install, but keep a fresh retry staged across restarts.
       if (
@@ -353,7 +353,7 @@ function createUpdater({
         (result && counts[name] >= MAX_FAILURES) ||
         result === 'installed'
       )
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(userPath(dir), { recursive: true, force: true });
     }
     fs.writeFileSync(userPath(failuresFile), JSON.stringify(counts));
   }
@@ -399,7 +399,7 @@ function createUpdater({
     )
       throw new Error('the downloaded update does not match the feed');
     const unpacked = path.join(dir, 'unpacked');
-    fs.rmSync(unpacked, { recursive: true, force: true });
+    fs.rmSync(userPath(unpacked), { recursive: true, force: true });
     if (WIN) {
       fs.mkdirSync(userPath(unpacked), { recursive: true });
       await run(tarPath, ['-xf', zip, '-C', unpacked]);
@@ -468,7 +468,12 @@ function createUpdater({
     let app;
     try {
       app = await unpack(dir, payload, file);
-    } catch {
+    } catch (error) {
+      try {
+        userPath(zip);
+      } catch {
+        throw error;
+      }
       fs.rmSync(zip, { force: true });
       await download(file, zip);
       app = await unpack(dir, payload, file);
@@ -548,7 +553,7 @@ function createUpdater({
       }
       const script = path.join(ready.dir, 'install.sh');
       fs.writeFileSync(userPath(script), LINUX ? LINUX_INSTALL_SCRIPT : INSTALL_SCRIPT, { mode: 0o700 });
-      fs.rmSync(path.join(ready.dir, 'result'), { force: true });
+      fs.rmSync(userPath(path.join(ready.dir, 'result')), { force: true });
       if (LINUX) {
         // The feed's checksum is the zip's; the helper checks the package itself, unpacked from that zip just now.
         const debSha = await sha256Of(app);

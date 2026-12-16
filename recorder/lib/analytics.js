@@ -399,14 +399,14 @@ function amplitudeAccepted(text, count) {
 /** JSON written beside the file, then renamed over it, owner-only, off the main path (fs.promises). */
 async function writeJsonAsync(file, value) {
   P.userPath(file);
-  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fs.promises.mkdir(P.userPath(path.dirname(file)), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     await fs.promises.writeFile(P.userPath(tmp), JSON.stringify(value), { mode: 0o600 });
     // Windows refuses a rename for a moment while another process has the file open: tried again before giving up.
     for (let attempt = 1; ; attempt++) {
       try {
-        await fs.promises.rename(tmp, P.userPath(file));
+        await fs.promises.rename(P.userPath(tmp), P.userPath(file));
         break;
       } catch (error) {
         if (attempt >= 5 || !store.TRANSIENT.has(error && error.code)) throw error;
@@ -414,7 +414,11 @@ async function writeJsonAsync(file, value) {
       }
     }
   } catch (error) {
-    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    try {
+      await fs.promises.rm(P.userPath(tmp), { force: true });
+    } catch {
+      // Keep the original write error if cleanup is unsafe or fails.
+    }
     throw error;
   }
 }
@@ -607,14 +611,14 @@ function createAnalytics({
     blockedUntil = backoffMs = 0;
     if (!dir) return;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(P.userPath(dir), { recursive: true, force: true });
     } catch (error) {
       say('warn', 'analytics: could not delete its folder', { error: String((error && error.code) || error) });
     }
     writes = writes.then(async () => {
       for (let attempt = 0; ; attempt++) {
         try {
-          await fs.promises.rm(dir, { recursive: true, force: true });
+          await fs.promises.rm(P.userPath(dir), { recursive: true, force: true });
           return;
         } catch (error) {
           if (attempt >= 3 || !['EBUSY', 'EPERM', 'ENOTEMPTY', 'EMFILE', 'ENFILE'].includes(error.code)) throw error;

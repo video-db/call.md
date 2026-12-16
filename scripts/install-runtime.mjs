@@ -146,7 +146,7 @@ export async function downloadFile(url, dest, { stallMs = 60_000, totalMs = 15 *
     throw new Error(`Failed to download: ${res.statusCode} from ${u.hostname}`);
   }
   await new Promise((resolve, reject) => {
-    const out = fs.createWriteStream(paths.userPath(dest));
+    const out = fs.createWriteStream(paths.userPath(dest, env));
     let stall = null;
     let done = false;
     const total = setTimeout(() => fail(Object.assign(new Error(`the download from ${u.hostname} took too long`), { code: 'ETIMEDOUT' })), totalMs);
@@ -157,7 +157,12 @@ export async function downloadFile(url, dest, { stallMs = 60_000, totalMs = 15 *
       clearTimeout(total);
       res.destroy();
       out.destroy();
-      fs.rm(dest, { force: true }, () => reject(error));
+      // The destination may have changed since the stream opened. Never mask the download error.
+      try {
+        fs.rm(paths.userPath(dest, env), { force: true }, () => reject(error));
+      } catch {
+        reject(error);
+      }
     }
     const arm = () => {
       clearTimeout(stall);
@@ -170,13 +175,12 @@ export async function downloadFile(url, dest, { stallMs = 60_000, totalMs = 15 *
     out.on('error', fail);
     out.on('finish', () => {
       if (done) return;
+      if (res.complete === false) return fail(stalled || new Error(`the download from ${u.hostname} was cut off`));
       done = true;
       clearTimeout(stall);
       clearTimeout(total);
-      const complete = res.complete !== false;
       res.destroy();
-      if (complete) resolve();
-      else fs.rm(dest, { force: true }, () => reject(stalled || new Error(`the download from ${u.hostname} was cut off`)));
+      resolve();
     });
     res.pipe(out);
   });
@@ -378,7 +382,7 @@ async function install({ dataDir, log, status, stallMs }) {
       for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, f), paths.userPath(path.join(runtime, f)));
       // A package the lockfile takes from the recorder's vendor folder (the SDK before its release) goes along.
       if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
-      fs.rmSync(path.join(runtime, '.installed.json'), { force: true });
+      fs.rmSync(paths.userPath(path.join(runtime, '.installed.json')), { force: true });
       const npm = npmCommand();
       // --ignore-scripts: Electron and the capture program are separate steps below, with their own time limits
       await run(npm.cmd, [...npm.args, 'ci', '--omit=dev', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { viaCmd: npm.viaCmd });
@@ -387,7 +391,7 @@ async function install({ dataDir, log, status, stallMs }) {
 
     mark('electron');
     const temp = path.join(runtime, '.tmp');
-    fs.rmSync(temp, { recursive: true, force: true }); // a half download from a try that failed
+    fs.rmSync(paths.userPath(temp), { recursive: true, force: true }); // a half download from a try that failed
     store.ensureDir(temp);
     const electronDir = path.join(runtime, 'node_modules', 'electron');
     // A private temp folder, so the progress check sees only this download.
@@ -397,7 +401,7 @@ async function install({ dataDir, log, status, stallMs }) {
       stallMs,
       probe: () => sizeOf(temp) + sizeOf(path.join(electronDir, 'dist')),
     });
-    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(paths.userPath(temp), { recursive: true, force: true });
 
     if (!fs.existsSync(paths.userPath(runtimeFiles(runtime).capture))) {
       mark('capture');
@@ -431,7 +435,7 @@ async function install({ dataDir, log, status, stallMs }) {
     });
     const missing = runtimeProblems(runtime, hash, dataDir);
     if (missing.length) {
-      fs.rmSync(path.join(runtime, '.installed.json'), { force: true });
+      fs.rmSync(paths.userPath(path.join(runtime, '.installed.json')), { force: true });
       throw Object.assign(new Error(`the install finished, but ${missing.join(', ')}`), { plain: true });
     }
     log('runtime ready');
@@ -493,7 +497,7 @@ export function openInstallLog(dataDir) {
   const previousLog = paths.userPath(`${logFile}.1`);
   store.ensureDir(path.dirname(logFile));
   try {
-    if (fs.statSync(paths.userPath(logFile)).size > 512 * 1024) fs.renameSync(logFile, previousLog);
+    if (fs.statSync(paths.userPath(logFile)).size > 512 * 1024) fs.renameSync(paths.userPath(logFile), paths.userPath(previousLog));
   } catch {
     // no log yet
   }

@@ -53,7 +53,7 @@ async function main() {
   const check = await sessionCheck(dataDir);
   // Earlier versions saved where the claude command was, for an Ask button that no longer opens a terminal.
   try {
-    fs.rmSync(path.join(dataDir, 'claude.json'), { force: true });
+    fs.rmSync(paths.userPath(path.join(dataDir, 'claude.json')), { force: true });
   } catch {
     // nothing reads it
   }

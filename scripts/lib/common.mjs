@@ -208,19 +208,19 @@ function parseJson(text) {
 function removeIfUnchanged(file, text) {
   const aside = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.old`;
   try {
-    fs.renameSync(file, aside);
+    fs.renameSync(paths.userPath(file), paths.userPath(aside));
   } catch {
     return false;
   }
   if (readText(aside) !== text) {
     try {
-      fs.linkSync(aside, file);
+      fs.linkSync(paths.userPath(aside), paths.userPath(file));
     } catch {
       // a newer one is already in place
     }
   }
   try {
-    fs.unlinkSync(aside);
+    fs.unlinkSync(paths.userPath(aside));
   } catch {
     // already gone
   }
@@ -267,7 +267,7 @@ export function acquireLock(file, { staleMs = LOCK_STALE_MS, info = {} } = {}) {
         release() {
           if (readText(file) !== mine) return;
           try {
-            fs.unlinkSync(file);
+            fs.unlinkSync(paths.userPath(file));
           } catch {
             // already gone
           }
@@ -435,7 +435,7 @@ export function quitByUser(dataDir) {
 
 function clearQuit(dataDir) {
   try {
-    fs.unlinkSync(path.join(dataDir, 'quit.json'));
+    fs.unlinkSync(paths.userPath(path.join(dataDir, 'quit.json')));
   } catch {
     // not quit by the user
   }
@@ -464,8 +464,8 @@ export function checkDataDir(dataDir) {
   try {
     const probe = paths.userPath(path.join(dataDir, `.write-check-${process.pid}`));
     store.ensureDir(dataDir);
-    fs.writeFileSync(probe, '');
-    fs.unlinkSync(probe);
+    fs.writeFileSync(paths.userPath(probe), '');
+    fs.unlinkSync(paths.userPath(probe));
     return { ok: true };
   } catch (error) {
     return {
@@ -603,12 +603,12 @@ export function removeOldRuntimes(dataDir, keep) {
     }
     const aside = `${dir}.old-${process.pid}`;
     try {
-      fs.renameSync(dir, aside);
+      fs.renameSync(paths.userPath(dir), paths.userPath(aside));
     } catch {
       continue; // in use: next time
     }
     try {
-      fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+      fs.rmSync(paths.userPath(aside), { recursive: true, force: true, maxRetries: 3 });
     } catch {
       // the rest goes next time
     }
@@ -1001,8 +1001,8 @@ function recoverBuilds(apps, app, log) {
     const old = path.join(dir, 'old.app');
     if (!fs.existsSync(paths.userPath(path.join(app, 'Contents', 'Info.plist'))) && fs.existsSync(paths.userPath(path.join(old, 'Contents', 'Info.plist')))) {
       try {
-        if (fs.existsSync(paths.userPath(app))) fs.rmSync(app, { recursive: true, force: true }); // a broken remnant, never a working app
-        fs.renameSync(old, app);
+        if (fs.existsSync(paths.userPath(app))) fs.rmSync(paths.userPath(app), { recursive: true, force: true }); // a broken remnant, never a working app
+        fs.renameSync(paths.userPath(old), paths.userPath(app));
         log(`put back ${app} from a build that did not finish`);
       } catch (error) {
         log(`could not put back ${app} from ${dir}: ${error.message}`);
@@ -1010,7 +1010,7 @@ function recoverBuilds(apps, app, log) {
       }
     }
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      fs.rmSync(paths.userPath(dir), { recursive: true, force: true, maxRetries: 3 });
       log(`removed ${dir}, left by a build that did not finish`);
     } catch (error) {
       log(`could not remove ${dir}: ${error.message}`);
@@ -1064,26 +1064,26 @@ export function buildMacApp(dataDir, runtime, { log = () => {}, env = process.en
     const fromRuntime = fs.existsSync(paths.userPath(path.join(electronApp, 'Contents', 'Info.plist')));
     const source = fromRuntime ? electronApp : before.exists && before.ours && electron && before.electron === electron ? app : null;
     if (!source) throw new Error('Electron.app is missing from the runtime');
-    fs.mkdirSync(apps, { recursive: true });
+    fs.mkdirSync(paths.userPath(apps), { recursive: true });
     // An old.app still here is a working app recoverBuilds could not put back: never deleted, the build waits for the next try.
     if (fs.existsSync(paths.userPath(old))) throw new Error(`the earlier app is still in ${work} and could not be put back`);
-    fs.rmSync(work, { recursive: true, force: true });
-    fs.mkdirSync(work, { recursive: true });
+    fs.rmSync(paths.userPath(work), { recursive: true, force: true });
+    fs.mkdirSync(paths.userPath(work), { recursive: true });
     const next = path.join(work, `${MAC_APP_NAME}.app`);
-    run('ditto', ['--noqtn', source, next]);
+    run('ditto', ['--noqtn', source, paths.userPath(next)]);
     // The starter: Electron runs Resources/app instead of its demo window, so the app starts the
     // recorder even when macOS opens it without arguments (Quit & Reopen, Finder, Spotlight).
     // Keep its bytes stable: the same files sign to the same identity, so macOS keeps its permissions.
     const appDir = path.join(next, 'Contents', 'Resources', 'app');
-    fs.rmSync(appDir, { recursive: true, force: true });
-    fs.mkdirSync(appDir, { recursive: true });
-    fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: '1.0.0', private: true, main: 'boot.js' }, null, 2)}\n`);
-    fs.copyFileSync(path.join(RECORDER_DIR, 'boot', 'boot.js'), path.join(appDir, 'boot.js'));
-    fs.copyFileSync(path.join(RECORDER_DIR, 'lib', 'paths.js'), path.join(appDir, 'paths.js'));
+    fs.rmSync(paths.userPath(appDir), { recursive: true, force: true });
+    fs.mkdirSync(paths.userPath(appDir), { recursive: true });
+    fs.writeFileSync(paths.userPath(path.join(appDir, 'package.json')), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: '1.0.0', private: true, main: 'boot.js' }, null, 2)}\n`);
+    fs.copyFileSync(path.join(RECORDER_DIR, 'boot', 'boot.js'), paths.userPath(path.join(appDir, 'boot.js')));
+    fs.copyFileSync(path.join(RECORDER_DIR, 'lib', 'paths.js'), paths.userPath(path.join(appDir, 'paths.js')));
     // Where the app is no longer says where the data folder is, so the starter reads it from here.
-    fs.writeFileSync(path.join(appDir, BOOT_CONFIG), `${JSON.stringify({ data_dir: path.resolve(dataDir) }, null, 2)}\n`);
+    fs.writeFileSync(paths.userPath(path.join(appDir, BOOT_CONFIG)), `${JSON.stringify({ data_dir: path.resolve(dataDir) }, null, 2)}\n`);
     const plist = path.join(next, 'Contents', 'Info.plist');
-    const set = (key, type, value) => run('plutil', ['-replace', key, `-${type}`, value, plist]);
+    const set = (key, type, value) => run('plutil', ['-replace', key, `-${type}`, value, paths.userPath(plist)]);
     set('CFBundleName', 'string', MAC_APP_NAME);
     set('CFBundleDisplayName', 'string', MAC_APP_NAME);
     set('CFBundleIdentifier', 'string', MAC_BUNDLE_ID);
@@ -1100,16 +1100,16 @@ export function buildMacApp(dataDir, runtime, { log = () => {}, env = process.en
       log(`fuses ${fuses}`);
     }
     try {
-      run('xattr', ['-cr', next]); // quarantine and Finder data a host app may have added; codesign refuses some
+      run('xattr', ['-cr', paths.userPath(next)]); // quarantine and Finder data a host app may have added; codesign refuses some
     } catch (error) {
       log(`xattr: ${error.message}`);
     }
-    run('codesign', ['--force', '--deep', '--sign', '-', next]);
+    run('codesign', ['--force', '--deep', '--sign', '-', paths.userPath(next)]);
     // The app's identity, which macOS keeps its permissions for and the keychain its "Always
     // Allow": ad-hoc signing's own is a fingerprint of the exact bytes, which every build changes,
     // so each one made macOS ask for everything again. The bundle identifier does not change.
     // The helpers inside keep the signatures from the pass above; this pass signs only the app.
-    run('codesign', ['--force', '--sign', '-', '--requirements', APP_IDENTITY_REQUIREMENT, next]);
+    run('codesign', ['--force', '--sign', '-', '--requirements', APP_IDENTITY_REQUIREMENT, paths.userPath(next)]);
     // The signature, and that the app satisfies its own identity: one that did not would be
     // refused by macOS at every permission check, so the build fails and the earlier app stays.
     run('codesign', ['--verify', next]);
@@ -1119,15 +1119,20 @@ export function buildMacApp(dataDir, runtime, { log = () => {}, env = process.en
     const refused = (error) => (process.platform === 'darwin' && ['EPERM', 'EACCES'].includes(error && error.code) ? Object.assign(new Error(APP_MANAGEMENT_ERROR), { hint: APP_MANAGEMENT_HINT, blocked: 'app_management', cause: error }) : error);
     if (fs.existsSync(paths.userPath(app))) {
       try {
-        fs.renameSync(app, old);
+        fs.renameSync(paths.userPath(app), paths.userPath(old));
       } catch (error) {
         throw refused(error);
       }
     }
     try {
-      fs.renameSync(next, app);
+      fs.renameSync(paths.userPath(next), paths.userPath(app));
     } catch (error) {
-      if (fs.existsSync(paths.userPath(old))) fs.renameSync(old, app); // if this fails too, old.app stays in the build folder, and the next build puts it back
+      try {
+        if (fs.existsSync(paths.userPath(old))) fs.renameSync(paths.userPath(old), paths.userPath(app));
+      } catch (rollbackError) {
+        if (!paths.isTestRun()) throw rollbackError;
+        // Keep the swap error. The next build can recover old.app.
+      }
       throw refused(error);
     }
     swapped = true;
@@ -1140,7 +1145,7 @@ export function buildMacApp(dataDir, runtime, { log = () => {}, env = process.en
       // Call.md.app is now the one copy of Electron.app on disk. A later build starts from the app
       // itself, or the installer puts Electron.app back from Electron's download cache.
       try {
-        fs.rmSync(electronApp, { recursive: true, force: true, maxRetries: 3 });
+        fs.rmSync(paths.userPath(electronApp), { recursive: true, force: true, maxRetries: 3 });
       } catch (error) {
         log(`could not remove Electron.app from the runtime: ${error.message}`);
       }
@@ -1157,12 +1162,10 @@ export function buildMacApp(dataDir, runtime, { log = () => {}, env = process.en
   } finally {
     // old.app is deleted only after a swap that worked. If it could not be put back, the build
     // folder stays, and the next build (recoverBuilds) puts it in place.
-    if (swapped || !fs.existsSync(paths.userPath(old))) {
-      try {
-        fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
-      } catch (error) {
-        log(`could not remove ${work}: ${error.message}`);
-      }
+    try {
+      if (swapped || !fs.existsSync(paths.userPath(old))) fs.rmSync(paths.userPath(work), { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      log(`could not remove ${work}: ${error.message}`);
     }
     lock.release();
   }
@@ -1812,11 +1815,11 @@ export function claimInviteNote(dataDir, meetingId) {
   if (!paths.isMeetingId(meetingId)) return false;
   const dir = inviteClaimsDir(dataDir);
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(paths.userPath(dir), { recursive: true });
     for (const name of fs.readdirSync(paths.userPath(dir))) {
       const file = path.join(dir, name);
       try {
-        if (Date.now() - fs.statSync(paths.userPath(file)).mtimeMs > INVITE_CLAIM_KEEP_MS) fs.unlinkSync(file);
+        if (Date.now() - fs.statSync(paths.userPath(file)).mtimeMs > INVITE_CLAIM_KEEP_MS) fs.unlinkSync(paths.userPath(file));
       } catch {
         // gone already
       }

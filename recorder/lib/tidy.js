@@ -272,7 +272,7 @@ async function tidyCopies(input) {
     const result = { path: app, version: copy.version, ...decision, moved: false };
     if (decision.move) {
       try {
-        await ctx.trash(app);
+        await ctx.trash(P.userPath(app));
         result.moved = true;
         ctx.log('info', 'tidy: moved an older copy of Call.md to the Trash', { app, version: copy.version });
       } catch (error) {
@@ -327,7 +327,7 @@ async function tidyPreferences(input) {
     }
   }
   await ctx.run('/usr/bin/defaults', ['delete', OLD_ID]); // the preferences service forgets them too; fails when it holds none
-  ctx.fs.rmSync(file, { force: true });
+  ctx.fs.rmSync(P.userPath(file), { force: true });
   ctx.log('info', 'tidy: removed the old preferences file', { file });
   return true;
 }
@@ -349,7 +349,7 @@ async function tidyUpdates(input) {
     const folder = path.join(dir, name);
     try {
       if (!ctx.fs.lstatSync(P.userPath(folder)).isDirectory()) continue;
-      ctx.fs.rmSync(folder, { recursive: true, force: true });
+      ctx.fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       removed.push(name);
     } catch (error) {
       ctx.log('warn', 'tidy: could not remove an installed update', { version: name, error: errorText(error) });

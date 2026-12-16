@@ -22,10 +22,10 @@ function sleepSync(ms) {
 }
 
 /** fs.renameSync, tried again a few times when the system refuses it for a moment. */
-function renameRetrying(from, to, { tries = 5, rename = (a, b) => fs.renameSync(a, b) } = {}) {
+function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
-      rename(from, to);
+      rename(userPath(from), userPath(to));
       return;
     } catch (error) {
       if (attempt >= tries || !TRANSIENT.has(error && error.code)) throw error;
@@ -38,13 +38,13 @@ function renameRetrying(from, to, { tries = 5, rename = (a, b) => fs.renameSync(
 function writeFileAtomic(file, data, mode = FILE_MODE) {
   userPath(file);
   ensureDir(path.dirname(file));
-  const tmp = userPath(`${file}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(tmp, data, { mode });
+    fs.writeFileSync(userPath(tmp), data, { mode });
     renameRetrying(tmp, file);
   } catch (error) {
     try {
-      fs.unlinkSync(tmp);
+      fs.unlinkSync(userPath(tmp));
     } catch {
       // keep the original error
     }
@@ -110,7 +110,7 @@ function readText(file, fallback = '') {
 function appendJsonLine(file, value) {
   userPath(file);
   ensureDir(path.dirname(file));
-  fs.appendFileSync(file, `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
+  fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }
 
 /** Parse a JSONL file, skipping blank or half-written lines. */

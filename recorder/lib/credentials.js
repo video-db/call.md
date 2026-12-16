@@ -98,7 +98,7 @@ function savedValue({ file, box, memory, log, what }) {
     clear() {
       if (!memory) {
         try {
-          fs.unlinkSync(file);
+          fs.unlinkSync(userPath(file));
         } catch (error) {
           if (error.code !== 'ENOENT') {
             // Some filesystems allow replacing a file even when unlink fails.

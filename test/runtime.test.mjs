@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
@@ -371,6 +372,40 @@ test('downloads give up when stalled and follow redirects (INST-26)', async () =
     await close(srv);
   }
 });
+
+for (const end of ['aborted', 'incomplete', 'error']) {
+  test(`download cleanup rechecks a swapped destination after ${end}`, async (t) => {
+    const root = tmpDir();
+    const outside = tmpDir();
+    const safe = path.join(root, 'safe');
+    const dir = path.join(root, 'output');
+    const dest = path.join(dir, 'capture');
+    const sentinel = path.join(outside, 'capture');
+    fs.mkdirSync(safe);
+    fs.symlinkSync(safe, dir, 'junction');
+    fs.writeFileSync(sentinel, 'unchanged');
+    t.mock.method(os, 'tmpdir', () => root);
+
+    const failure = new Error('response failed');
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200, complete: false, destroy() {},
+      pipe(out) {
+        out.once('open', () => {
+          fs.unlinkSync(dir);
+          fs.symlinkSync(outside, dir, 'junction');
+          if (end === 'incomplete') out.end();
+          else res.emit(end, failure);
+        });
+      },
+    });
+    t.mock.method(http, 'request', (_, respond) => Object.assign(new EventEmitter(), { end: () => respond(res) }));
+    const remove = t.mock.method(fs, 'rm', (_, opts, done) => done());
+    const download = downloadFile('http://fixture.invalid/capture', dest, { env: {} });
+    await assert.rejects(download, end === 'error' ? (err) => err === failure : /was cut off/);
+    assert.equal(remove.mock.callCount(), 0);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged');
+  });
+}
 
 const openssl = spawnSync('openssl', ['version']).status === 0;
 

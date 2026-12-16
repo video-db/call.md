@@ -219,8 +219,8 @@ function planStart(argv, here, deps = {}) {
 function note(dataDir, line) {
   try {
     const file = userPath(path.join(dataDir, 'logs', 'boot.log'));
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    fs.mkdirSync(userPath(path.dirname(file)), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(userPath(file), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
   } catch {
     // nowhere to write
   }

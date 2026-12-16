@@ -2936,7 +2936,7 @@ function reviewLastCall() {
 async function copyCallPage(id) {
   if (!P.isMeetingId(id)) return;
   try {
-    const result = await recorder.share({ meeting: id, what: 'page', retryUncertain: true });
+    const result = await recorder.copyCallPage(id);
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
     flash({ kind: 'hint', text: result.page.restored ? 'Link copied. The page is back up.' : 'Link copied' });
@@ -3549,7 +3549,7 @@ function askHere(msg) {
 }
 
 async function appState() {
-  const calls = await appData.listCalls(DATA);
+  const calls = await appData.listCalls(DATA, recorder?.pages);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -3636,6 +3636,19 @@ async function appAction(msg) {
       if (!dir) return { ok: false, message: 'This call is no longer on this computer.' };
       const error = await shell.openPath(dir);
       return { ok: !error, ...(error ? { message: 'Could not open the call folder.' } : {}) };
+    }
+    case 'copy-call-page': {
+      // A stale row must never restore a page that has since been taken down.
+      const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
+      if (!recorder.pages.held(msg.id, appData.callInfo(DATA, msg.id)?.info)) return failure;
+      try {
+        const result = await recorder.copyCallPage(msg.id);
+        if (!result.ok) return { ok: false, message: result.message };
+        clipboard.writeText(result.page.url);
+        return { ok: true, message: 'Call page link copied' };
+      } catch {
+        return failure;
+      }
     }
     case 'copy-link': {
       // Copy link on a call's page: the recording's own player link, checked as Open recording checks it.
@@ -5651,11 +5664,12 @@ function recordingChanged(failedId, pageIssue) {
   if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
     const { id, status } = pageIssue;
     quitPending.pageNotices.add(id);
-    const body = status === 'uncertain'
-      ? 'Your recording is ready. Copy its link in Calls to finish its call page.'
-      : status === 'signed_out'
-        ? 'Your recording is ready. Sign in to Call.md to finish its call page.'
-        : 'Your recording is ready. Its call page will finish when you next open Call.md.';
+    const body = {
+      uncertain: 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.',
+      signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
+      missing: 'Your recording is ready. Call.md will check its call page again next time it opens.',
+      deferred: 'Your recording is ready. Its call page will finish when you next open Call.md.',
+    }[status];
     notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });
   }
   if (!failedId) {

@@ -56,7 +56,13 @@
       return u.href;
     } catch { return null; }
   }
-  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed };
+  function callMenuItems({ id, unresolvedPage }, open, act) {
+    const items = [['Open', () => open(id)]];
+    if (unresolvedPage) items.push(['Copy call page link', () => act({ type: 'copy-call-page', id })]);
+    items.push(['Show files', () => act({ type: 'open-folder', id })]);
+    return items;
+  }
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, callMenuItems };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!root || !root.document || !root.callmd) return;
 
@@ -484,7 +490,6 @@
     rowMenu.menu.remove();
     rowMenu = null;
   }
-  function openRowMenu(more, id) { openMenu(more, [['Open', () => openCall(id)], ['Show files', () => action({ type: 'open-folder', id })]]); }
   /** A ⋯ menu under its button: [label, run] items; a second click, Esc or a click elsewhere closes it. */
   function openMenu(more, items) {
     const wasOpen = rowMenu?.more === more; closeRowMenu(); if (wasOpen) return;
@@ -493,12 +498,11 @@
       const item = button(label, '', () => { closeRowMenu(); run(); }); item.setAttribute('role', 'menuitem'); menu.append(item);
     }
     const r = more.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, r.right - 150)}px`; menu.style.top = `${r.bottom + 4}px`;
+    menu.style.top = `${r.bottom + 4}px`;
     doc.body.append(menu);
-    if (more.matches('.cu-more')) {
-      menu.classList.add('calendar');
-      menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
-    }
+    if (more.matches('.cu-more')) menu.classList.add('calendar');
+    menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+    if (r.bottom + 4 + menu.offsetHeight > root.innerHeight) menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
     more.classList.add('open'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
@@ -543,7 +547,7 @@
           const link = button('Open folder', 'pill-link', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
           pill.append(link);
         }
-        const more = button('', 'row-more', (e) => { e.stopPropagation(); openRowMenu(more, call.id); });
+        const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
         more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.tabIndex = -1; more.append(icon('more'));
         row.append(glyph(call.app), title, pill, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)), more);
         content.append(row); S.arrived.delete(call.id);

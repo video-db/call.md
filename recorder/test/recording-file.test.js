@@ -1263,14 +1263,15 @@ test('Quit after local readiness waits through a rate limit and updates the same
 });
 
 for (const [reason, message] of [
-  ['missing', 'Your recording is ready. Its call page will finish when you next open Call.md.'],
+  ['missing', 'Your recording is ready. Call.md will check its call page again next time it opens.'],
+  ['invalid', 'Your recording is ready. Its call page will finish when you next open Call.md.'],
   ['signed_out', 'Your recording is ready. Sign in to Call.md to finish its call page.'],
-  ['uncertain', 'Your recording is ready. Copy its link in Calls to finish its call page.'],
+  ['uncertain', 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.'],
 ]) {
   test(`Quit releases once and preserves page work when the page is ${reason}`, async t => {
     const ctx = pageCall(t, n => {
       if (reason === 'uncertain') throw new Error('reply lost');
-      return n === 1 ? Response.json({ id: 'one' }) : new Response(null, { status: 404 });
+      return n === 1 ? Response.json({ id: 'one' }) : new Response(null, { status: reason === 'invalid' ? 400 : 404 });
     });
     const { m, c } = await recordAndStop(ctx);
     await until(() => reason === 'uncertain' ? infoOf(m.dir).page_pending?.status === 'uncertain' : infoOf(m.dir).page_step === 'uploading');
@@ -1290,7 +1291,7 @@ for (const [reason, message] of [
     assert.deepEqual(menu.rows, [m.id]);
     assert.ok(infoOf(m.dir).page_pending);
     assert.equal(infoOf(m.dir).export.status, 'ready');
-    assert.equal(ctx.requests.length, reason === 'missing' ? 2 : 1);
+    assert.equal(ctx.requests.length, ['missing', 'invalid'].includes(reason) ? 2 : 1);
   });
 }
 
@@ -1639,6 +1640,57 @@ test('a page taken down while processing stays down when the recording becomes r
   await tick(50);
   assert.equal(infoOf(m.dir).page_removed, true);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'DELETE']);
+});
+
+test('a lost creation reply followed by another call can be resolved only from the original Calls row', async t => {
+  const appData = require('../lib/app-data');
+  const { callMenuItems } = require('../ui/app');
+  const firstReply = Promise.withResolvers();
+  const ctx = pageCall(t, n => n === 1 ? firstReply.promise : Response.json({ id: n === 2 ? 'second' : 'first' }));
+  const { rec, dataDir: DATA } = ctx;
+  const copied = [];
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const route = main.match(/^async function appAction\([^]*?^}/m)[0];
+  const invoke = require('node:vm').runInNewContext(route + '\nappAction', {
+    appData, DATA, recorder: rec, P, clipboard: { writeText: text => copied.push(text) },
+  });
+  const items = async id => {
+    const row = (await appData.listCalls(DATA, rec.pages)).find(r => r.id === id);
+    return callMenuItems(row, assert.fail, invoke);
+  };
+  const labels = async id => (await items(id)).map(([label]) => label);
+  const normal = ['Open', 'Show files'];
+  const first = await recordAndStop(ctx, 'First call');
+  await until(() => infoOf(first.m.dir).page_pending?.post_in_flight);
+  assert.deepEqual(await labels(first.m.id), normal, 'a live create is not a lost reply');
+  firstReply.reject(new Error('reply lost'));
+  await until(() => infoOf(first.m.dir).page_pending?.status === 'uncertain');
+  first.c.fileReady();
+  first.c.delivered();
+  const second = await recordAndStop(ctx, 'Second call');
+  await until(() => infoOf(second.m.dir).shared_page);
+  second.c.fileReady();
+  second.c.delivered();
+  await until(() => !infoOf(second.m.dir).page_pending);
+  assert.deepEqual(await labels(second.m.id), normal);
+  assert.deepEqual(await labels(first.m.id), ['Open', 'Copy call page link', 'Show files']);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'POST', 'PATCH']);
+  const copy = (await items(first.m.id))[1][1];
+  ctx.account.owner = 'B';
+  assert.equal((await copy()).ok, false, 'another account cannot claim the page');
+  assert.equal(copied.length, 0);
+  assert.equal(ctx.requests.length, 3);
+  ctx.account.owner = 'A';
+  const reply = await copy();
+  assert.equal(reply.ok, true);
+  assert.equal(reply.message, 'Call page link copied');
+  assert.match(copied[0], /\/artifact\/first$/);
+  assert.equal(infoOf(first.m.dir).shared_page.id, 'first');
+  assert.equal(infoOf(second.m.dir).shared_page.id, 'second');
+  assert.deepEqual(await labels(first.m.id), normal);
+  assert.equal((await copy()).ok, false, 'stale clicks are ignored');
+  assert.equal(copied.length, 1);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'POST', 'PATCH', 'POST']);
 });
 
 test('a lost Stop reply holds every later step, including Ready and a summary', async t => {

@@ -5907,6 +5907,11 @@ class Recorder {
     return 'The recording is still being prepared. It takes a few minutes after the meeting ends. Try again shortly.';
   }
 
+  // Only an explicit page-copy action may authorize another create after a lost reply.
+  copyCallPage(id) {
+    return this.share({ meeting: id, what: 'page', retryUncertain: true });
+  }
+
   async share({ meeting, what = 'recording', retryUncertain = false }) {
     const id = this.resolveMeetingId(meeting);
     if (!id) return { ok: false, message: this.notFound(meeting) };

@@ -197,7 +197,7 @@ class PageQueue {
     if (this.held(id, info) || result?.status === 'uncertain') return 'uncertain';
     if (!result && this.jobs.get(id)?.running) return null;
     if (!this.auth.status().signedIn || !this.owns(info)) return 'signed_out';
-    if (result?.status === 'invalid') return 'deferred';
+    if (result?.status === 'invalid') return result.missing ? 'missing' : 'deferred';
     return null;
   }
 
@@ -399,7 +399,7 @@ class PageQueue {
         // Retain the target even after an account switch. A later step can try
         // that ID again, but a missing page is not a reason to retry on a timer.
         info.page_pending = { status: 'invalid' };
-        result = pending('invalid');
+        result = { ...pending('invalid'), missing: true };
       } else if (result.status === 'uncertain' || retryHeld) {
         // A rejection of a manual retry says nothing about the earlier POST.
         job.dirty = false;

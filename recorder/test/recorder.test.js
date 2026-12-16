@@ -3703,7 +3703,8 @@ test('page sharing keeps transport errors and reflected credentials out of repli
     assert.ok(!/key-123|artifact|<video/.test(JSON.stringify([reply, ctx.logs])));
     const { page_pending, ...saved } = store.readJson(fixture);
     assert.deepEqual(saved, { ...info, meeting_id: id });
-    assert.deepEqual(page_pending, { status: 'uncertain' });
+    assert.deepEqual(page_pending, { status: 'uncertain', post_id: page_pending.post_id });
+    assert.match(page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(ctx.rec.pages.jobs.has(id), false);
   }
 });
@@ -3947,7 +3948,7 @@ test('launch staggers queued pages and holds a POST interrupted before the id wa
     const file = path.join(P.meetingDir(ctx.dataDir, id), 'info.json');
     files.push(file);
     const page_pending = suffix === 'one' ? { post_in_flight: true } : {};
-    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready' }, page_pending });
+    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready', stream_url: 'https://stream.example/one.m3u8' }, page_pending });
   }
   ctx.rec.resumeExportPolls();
   await until(() => starts.length === 3, 2000, 'backlog');
@@ -3993,7 +3994,8 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   assert.deepEqual(ctx.reviews, []);
   assert.equal(ctx.rec.pages.jobs.size, 0);
   const saved = store.readJson(ctx.file);
-  assert.deepEqual(saved.page_pending, { status: 'uncertain' });
+  assert.deepEqual(saved.page_pending, { status: 'uncertain', post_id: saved.page_pending.post_id });
+  assert.match(saved.page_pending.post_id, /^[0-9a-f-]{36}$/);
   assert.ok(!saved.page_removed);
   await ctx.rec.shutdown();
   const next = setup({ dataDir: ctx.dataDir, signedIn: false });
@@ -4075,7 +4077,10 @@ test('pre-create refusals keep backoff and can succeed on a later attempt', asyn
     assert.ok(work.retryAt > Date.now() && !work.post_in_flight);
     assert.equal((await send()).status, expected);
     assert.equal(ctx.fetches.length, 1);
-    ctx.rec.pages.jobs.get(ctx.id).retryAt = 0;
+    // Simulate expiry of both the in-memory and persisted deadline.
+    const info = store.readJson(ctx.file);
+    info.page_pending.retryAt = ctx.rec.pages.jobs.get(ctx.id).retryAt = 0;
+    store.writeJson(ctx.file, info);
     assert.equal((await send()).id, 'confirmed');
     assert.equal(ctx.fetches.length, 2);
     await ctx.rec.shutdown();
@@ -4343,7 +4348,8 @@ for (const kind of ['first page', 'restore', 'replacement']) {
     assert.equal(c.rec.openWhenReady.has(meeting), false);
     assert.deepEqual(c.reviews, []);
     const held = c.read();
-    assert.deepEqual(held.page_pending, { status: 'uncertain' });
+    assert.deepEqual(held.page_pending, { status: 'uncertain', post_id: held.page_pending.post_id });
+    assert.match(held.page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(held.shared_page?.id, kind === 'replacement' ? 'prior' : undefined);
     assert.ok(!held.page_removed);
     await c.rec.shutdown();

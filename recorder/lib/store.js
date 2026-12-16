@@ -59,12 +59,41 @@ function writeJson(file, value, mode = FILE_MODE) {
   writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode);
 }
 
-function readJson(file, fallback = null) {
+// A temporarily unreadable meeting is different from a missing or invalid one.
+const READ_BUSY = Symbol('read busy');
+const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
+
+function readJson(file, fallback = null, busy = fallback) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
+  } catch (error) {
+    return TRANSIENT_IO.has(error?.code) ? busy : fallback;
   }
+}
+
+function readInfo(file) {
+  return readJson(file, null, READ_BUSY);
+}
+
+// A synchronous local commit can return READ_BUSY to repeat the read and
+// merge against fresh data. Never replay a network operation here.
+function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo } = {}) {
+  const info = read(file);
+  const first = info === READ_BUSY ? READ_BUSY : consume(info);
+  if (first !== READ_BUSY) return first;
+  waiting?.();
+  return (async () => {
+    for (let delay = 10; ; delay = Math.min(1000, delay * 2)) {
+      const left = (deadline?.() ?? Infinity) - performance.now();
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, left)));
+      if (cancelled?.()) return;
+      // A close deadline bounds the wait, but always give the disk one last try.
+      const next = read(file);
+      const result = next === READ_BUSY ? READ_BUSY : consume(next);
+      if (result !== READ_BUSY) return result;
+      if (deadline && performance.now() >= deadline()) return;
+    }
+  })();
 }
 
 function readText(file, fallback = '') {
@@ -82,9 +111,16 @@ function appendJsonLine(file, value) {
 }
 
 /** Parse a JSONL file, skipping blank or half-written lines. */
-function readJsonLines(file) {
+function readJsonLines(file, { strict = false } = {}) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw error;
+    return [];
+  }
   const out = [];
-  for (const line of readText(file).split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
       out.push(JSON.parse(line));
@@ -99,12 +135,16 @@ module.exports = {
   FILE_MODE,
   DIR_MODE,
   TRANSIENT,
+  TRANSIENT_IO,
   ensureDir,
   renameRetrying,
   sleepSync,
   writeFileAtomic,
   writeJson,
   readJson,
+  READ_BUSY,
+  readInfo,
+  withInfo,
   readText,
   appendJsonLine,
   readJsonLines,

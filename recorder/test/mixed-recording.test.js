@@ -371,7 +371,8 @@ test('meetings from the past week without a link get the mixed recording at laun
   const page = renderFixture(R.buildReview(R.loadMeeting(timedOut.dir)));
   assert.match(page, /Processing the recording/, 'the page says the recording is on its way, two days later');
   assert.match(page, /http-equiv="refresh"/);
-  assert.deepEqual([...ctx.rec.exportPolls.keys()].sort(), [pending.id, timedOut.id].sort());
+  assert.deepEqual([...ctx.rec.exportPolls.keys()].sort(), [pending.id, timedOut.id, oldPending.id].sort());
+  assert.equal(ctx.rec.exportPolls.get(oldPending.id).mix, false, 'older meetings only look for an existing export');
   await until(() => infoOf(timedOut.dir).export.status === 'ready' && infoOf(pending.dir).export.status === 'ready', 2000, 'both links');
   await until(() => infoOf(oldPending.dir).export.status === 'failed', 1000, 'the old pending one given up');
   assert.equal(infoOf(oldPending.dir).export.reason, 'timeout');
@@ -383,6 +384,35 @@ test('meetings from the past week without a link get the mixed recording at laun
   assert.match(renderFixture(R.buildReview(R.loadMeeting(timedOut.dir))), /Listen to the recording/);
   await ctx.rec.shutdown();
 });
+
+for (const failFirstWrite of [false, true]) {
+  test(`repairing an eight-day-old player never starts media work${failFirstWrite ? ' after a failed write' : ''}`, async (t) => {
+    const ctx = setup({ sdkOverrides: { streamExport: 'ready', exportDurations: { 'rts-mic': 600, 'rts-sys': 600 } } });
+    const { rec, state } = ctx;
+    t.after(() => rec.shutdown());
+    const { id, dir } = pastMeeting(ctx, {
+      id: '2026-10-23-1000-old-player',
+      endedAgoMs: 8 * DAY,
+      exp: { status: 'ready', player_url: 'http://console.videodb.io/player?url=legacy' },
+    });
+    const file = path.join(dir, 'info.json');
+    const write = store.writeJson;
+    let writes = 0;
+    t.mock.method(store, 'writeJson', (dest, ...args) => {
+      if (dest === file && ++writes === 1 && failFirstWrite) throw new Error('disk full');
+      return write(dest, ...args);
+    });
+    const save = t.mock.method(rec, 'saveVideo');
+    rec.resumeExportPolls();
+    assert.equal(writes, 1);
+    assert.deepEqual(rec.notReady(), [id]);
+    await until(() => !rec.exportPolls.has(id) && !rec.savePolls.has(id), 1000, 'the last server check');
+    assert.deepEqual([state.exportCalls.length, state.renders.length, save.mock.callCount()], [0, 0, 0]);
+    assert.deepEqual([state.downloads.length, state.uploads.length], [0, 0]);
+    assert.equal(infoOf(dir).export.reason, 'timeout');
+    assert.deepEqual(rec.notReady(), []);
+  });
+}
 
 test('Review last call takes up a mix that ran out of time, but never one that failed', async () => {
   const ctx = setup({ sdkOverrides: { streamExport: 'ready', exportDurations: { 'rts-mic': 600, 'rts-sys': 600 } } });

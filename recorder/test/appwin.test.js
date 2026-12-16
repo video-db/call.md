@@ -387,3 +387,38 @@ test('openBounds and placedByCompositor', () => {
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false, 'the session type wins');
   assert.equal(windows.placedByCompositor('linux', {}), false);
 });
+
+test('a processing failure opens Calls on the requested row, including on first load', () => {
+  const h = harness();
+  h.controller.open(null, { row: 'failed-call' });
+  const w = h.current();
+  w.webContents.emit('did-finish-load');
+  h.controller.open(null, { row: 'second-call' });
+  const opened = w.sent.filter(([, m]) => m.type === 'open').map(([, m]) => [m.view, m.row, m.id]);
+  assert.deepEqual(opened, [['calls', 'failed-call', null], ['calls', 'second-call', null]]);
+  assert.deepEqual(h.selections, []);
+});
+
+test('a page notice opens the matching Calls row after relaunch without exposing a meeting title', async () => {
+  const PageNotice = require('../lib/page-notice');
+  const row = '2026-12-16-1215-private-call';
+  const mac = PageNotice.options('darwin', row, 'Call.md', 'Ready');
+  const windows = PageNotice.options('win32', row, 'Call.md', 'Ready');
+  assert.ok(!mac.id.includes('private-call'));
+  assert.ok(windows.toastXml.includes(`launch="${mac.id}"`));
+  for (const platform of ['darwin', 'win32']) {
+    const app = new EventEmitter();
+    const opened = [];
+    let ready = false;
+    const restore = PageNotice.listen({
+      app, platform, report: assert.fail, list: () => ['another', row],
+      Notification: { handleActivation: activate => activate({ arguments: mac.id }) },
+      open: id => ready && opened.push(id),
+    });
+    app.emit('ready', {}, { identifier: mac.id });
+    assert.deepEqual(opened, []);
+    ready = true;
+    await restore();
+    assert.deepEqual(opened, [row]);
+  }
+});

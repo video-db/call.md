@@ -2423,7 +2423,7 @@ for (const platform of ['darwin', 'win32']) {
     assert.equal(loadSettings(ctx.settingsFile).display_last.id, 'display:42');
   });
 
-  for (const code of ['TARGET_NOT_FOUND', 'INVALID_CHANNELS', 'WINDOW_CAPTURE_UNSUPPORTED']) {
+  for (const code of ['TARGET_NOT_FOUND', 'INVALID_CHANNELS', 'WINDOW_CAPTURE_UNSUPPORTED', 'EAGAIN']) {
     test('an explicit display failure gives a Screen notice on ' + platform + ' for ' + code, async t => {
       const ctx = setup({ platform, screenDefault: code === 'INVALID_CHANNELS' ? 'off' : 'display' });
       t.after(() => ctx.rec.shutdown());
@@ -2434,7 +2434,12 @@ for (const platform of ['darwin', 'win32']) {
       ctx.rec.answerWindow({ display: 'display:42' });
       await result;
       if (code === 'TARGET_NOT_FOUND') FakeCaptureClient.displays.pop();
-      else FakeCaptureClient.windowStartErrors = [code];
+      else if (code === 'EAGAIN') {
+        // Both displays are still connected when the start-time query fails.
+        t.mock.method(FakeCaptureClient.prototype, 'listChannels', async () => {
+          throw Object.assign(new Error('Busy'), { code });
+        });
+      } else FakeCaptureClient.windowStartErrors = [code];
       await recording(ctx);
       assert.equal(startCall()[1].channels.some(c => c.type === 'video'), false);
       const text = code === 'TARGET_NOT_FOUND' ? "Studio isn't connected. Recording audio only." : "Couldn't record " + (name || 'Display 2') + '. Recording audio only.';

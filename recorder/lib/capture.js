@@ -488,12 +488,14 @@ class AudioCapture {
     let mic = null;
     let system = null;
     let displays = [];
+    let channelListFailed = false;
     try {
       const channels = await withTimeout(client.listChannels(), LIST_CHANNELS_TIMEOUT_MS, 'listChannels timed out');
       mic = channels.mics && channels.mics.default;
       system = channels.systemAudio && channels.systemAudio.default;
       displays = displaysOf(channels);
     } catch (e) {
+      channelListFailed = true;
       this.log('warn', 'listChannels failed, using default channel ids', { error: String((e && e.message) || e) });
     }
     if (gone()) return bail();
@@ -529,7 +531,8 @@ class AudioCapture {
       display = window.display.main ? displays[0] || null : displays.find((d) => d.id === window.display.id) || null;
       // A display remembered from an earlier choice: by its name when its id changed, else the main one.
       if (!display && window.display.remembered) display = (window.display.name && displays.find((d) => d.name === window.display.name)) || displays[0] || null;
-      if (!display) displayError = 'TARGET_NOT_FOUND';
+      // A failed query says nothing about whether the display is still connected.
+      if (!display) displayError = channelListFailed ? 'LIST_CHANNELS_FAILED' : 'TARGET_NOT_FOUND';
       window = null;
     }
     // No window chosen: the gray card, when the binary can start with it and move it to a window later.

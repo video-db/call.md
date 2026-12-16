@@ -946,15 +946,14 @@ function renderPill(fresh) {
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
   if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
-  // The keyboard is taken only once a text field is clicked (widget 'typing'), and let go when no card needs it:
-  // switching it on macOS redraws the window, and doing it on every open and close flickered.
-  if (!(pill && pill.kind === 'window')) allowTyping(false);
+  // Only the user-opened Mac chooser takes Escape. Refreshing the list never takes focus back.
+  if (pill?.kind !== 'window') allowTyping(false);
+  else if (IS_MAC && pill.mode === 'next' && !pill.displaysOnly && !typing) focusWidget();
 }
 
 /**
- * The controls never take the keyboard, so typing stays in the meeting app.
- * The window picker has a search box: while it shows, a click there can take
- * the keyboard; once it closes, the controls let go of it again.
+ * The controls normally leave the keyboard with the meeting app. Text fields
+ * and the pre-call Mac chooser borrow it until the card closes.
  */
 let typing = false;
 function allowTyping(on) {
@@ -967,6 +966,15 @@ function allowTyping(on) {
     if (!on && widget.isFocused()) widget.blur();
   } catch (error) {
     log('warn', 'could not change whether the controls take the keyboard', { error: String(error) });
+  }
+}
+
+function focusWidget() {
+  allowTyping(true);
+  try {
+    widget.focus();
+  } catch {
+    // The widget closed or could not take focus.
   }
 }
 
@@ -2899,21 +2907,8 @@ ipcMain.on('widget', (event, msg) => {
     case 'typing': {
       // A text field on the card was clicked: the controls take the keyboard, then the field gets it.
       const card = questions.current();
-      if (msg.for === 'people' && recorder && recorder.m && recorder.m.dir) {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
-        sendWidget({ type: 'typing-ready' });
-      } else if (card && card.kind === 'window') {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
+      if ((msg.for === 'people' && recorder?.m?.dir) || (card?.kind === 'window' && !card.displaysOnly)) {
+        focusWidget();
         sendWidget({ type: 'typing-ready' });
       }
       break;

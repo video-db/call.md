@@ -2619,6 +2619,13 @@ class Recorder {
 
   async runStop(m, reason, { auto, message, text }) {
     m.stopping = true;
+    // Observe only the stop that won, before its question is cleared. A
+    // diagnostic must never hold up or prevent saving the recording.
+    if (auto) {
+      try {
+        this.d.ui.autoStop?.(reason);
+      } catch {}
+    }
     if (this.picker && this.picker.m === m) this.picker.done({ cancel: true });
     m.windowPrompt = null;
     this.setStatus('stopping');

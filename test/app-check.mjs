@@ -130,6 +130,8 @@ const freePort = () =>
     });
   });
 const PORT = await freePort();
+// Fixtures that exercise full controls throughout a recording opt out just as Settings does.
+const fullBarSettings = { minimise_bar: false, minimise_bar_chosen: true };
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-'));
 // Meetings go to a throwaway folder: the app check never touches the real ~/Call.md.
 const MEETINGS = path.join(data, 'Call.md');
@@ -161,7 +163,7 @@ const CHECK_SERVERS = { name: 'dev', api: 'https://api.callmd-check.example', co
 const SERVERS_FILE = path.join(data, 'servers.json');
 fs.writeFileSync(SERVERS_FILE, JSON.stringify(CHECK_SERVERS));
 // CALL_MD_QA_PERMISSIONS: macOS's answers from a file (none here: both granted), so setup's steps do not depend on this computer.
-const env = { ...process.env, CALL_MD_QA_PERMISSIONS: path.join(data, 'qa-permissions.json'), CALL_MD_MEETINGS_DIR: MEETINGS, CALL_MD_APPS_DIR: path.join(data, 'Applications'), CALL_MD_DEV: '1', CALL_MD_QA_FULL_BAR: '1', CALL_MD_QA_NO_BROWSER: '1', CALL_MD_SIGN_IN: 'console', CALL_MD_SERVERS: 'dev', CALL_MD_SERVERS_FILE: SERVERS_FILE };
+const env = { ...process.env, CALL_MD_QA_PERMISSIONS: path.join(data, 'qa-permissions.json'), CALL_MD_MEETINGS_DIR: MEETINGS, CALL_MD_APPS_DIR: path.join(data, 'Applications'), CALL_MD_DEV: '1', CALL_MD_QA_FULL_BAR: '0', CALL_MD_QA_NO_BROWSER: '1', CALL_MD_SIGN_IN: 'console', CALL_MD_SERVERS: 'dev', CALL_MD_SERVERS_FILE: SERVERS_FILE };
 // The clipboard, as other apps see it: written and read by a small Electron program of its own on the same display.
 const CLIP = path.join(data, 'clip.js');
 fs.writeFileSync(
@@ -801,7 +803,7 @@ const pasted = () =>
       resolve(m ? JSON.parse(m[0]).text : null);
     });
   });
-fs.writeFileSync(path.join(dataC, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, minimise_bar: true, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(dataC, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const settingsC = () => JSON.parse(fs.readFileSync(path.join(dataC, 'settings.json'), 'utf8'));
 const PORTC = await freePort();
 const envC = { ...env, CALL_MD_MEETINGS_DIR: path.join(dataC, 'Call.md'), CALL_MD_APPS_DIR: path.join(dataC, 'Applications'), CALL_MD_QA_PLATFORM: 'darwin' };
@@ -810,7 +812,7 @@ const dataAI = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-setup-'));
 const portAI = await freePort();
 const fileAI = path.join(dataAI, 'settings.json');
 fs.writeFileSync(fileAI, JSON.stringify({ auth: settingsC().auth, assistants: { chatgpt: 'setup' } }));
-const envAI = { ...envC, CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: dataAI, CODEX_HOME: path.join(dataAI, '.codex') };
+const envAI = { ...envC, CALL_MD_MEETINGS_DIR: path.join(dataAI, 'Call.md'), CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: dataAI, CODEX_HOME: path.join(dataAI, '.codex') };
 const appAI = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${portAI}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataAI}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: envAI });
 let epAI;
 try {
@@ -835,6 +837,12 @@ try {
   const ready = await until(() => widget.locator('#setup .su-text').filter({ hasText: "You're ready" }).isVisible());
   const web = await until(() => fs.readFileSync(path.join(dataAI, 'logs', 'recorder.log'), 'utf8').split('\n').some((line) => line.includes('a chat would open here') && line.includes('"assistant":"claude"') && line.includes('"opens":"web"')));
   check('UI-W56', 'confirming Claude and trying it opens the web chat with no app installed and advances to Ready', ready && web && assistants().claude === 'setup' && assistants().asked.count === 1);
+  // First recording on this profile, with no saved bar choice or full-bar override.
+  await request(epAI, 'POST', '/start', { title: 'QA first recording' });
+  await widget.mouse.move(1, 1);
+  const small = await until(() => widget.evaluate(() => state.status === 'recording' && document.querySelector('#bar[data-size="small"]:not([data-changing])') !== null), 10_000);
+  check('UI-MN13', 'a fresh profile shrinks to the small bar on its first recording', small && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).minimise_bar_chosen);
+  await request(epAI, 'POST', '/stop', {}, 30_000);
   await browserAI.close();
 } catch (error) {
   failed += 1;
@@ -843,7 +851,8 @@ try {
   await closeApp(appAI, epAI);
 }
 
-const appC = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORTC}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataC}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: envC });
+// Hold the full bar for the consent and tooltip checks until UI-MN01 exercises manual minimising.
+const appC = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORTC}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataC}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: { ...envC, CALL_MD_QA_FULL_BAR: '1' } });
 let epC = null;
 try {
   for (let i = 0; i < 60 && !(epC = recorderEndpoint(dataC)); i += 1) await wait(500);
@@ -866,6 +875,7 @@ try {
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  check('UI-MN14', 'Minimise the bar while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
   const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').textContent }));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
@@ -2007,7 +2017,7 @@ try {
     await recording();
     await wait(3500);
     const later = await size();
-    check('UI-MN12', 'Minimise the bar while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+    check('UI-MN12', 'Minimise the bar while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
   }
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();
@@ -2044,7 +2054,7 @@ const tipEventsT = () => {
 };
 fs.writeFileSync(
   path.join(dataT, 'settings.json'),
-  JSON.stringify({ signin_prompted: true, recording_notice: false, detect_calls: false, welcomed: true, setup: { done: true }, assistants: { asked: CONNECT_DUE() }, tips: { seen: onlyDue('connect'), idle_at: Date.now() }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
+  JSON.stringify({ ...fullBarSettings, signin_prompted: true, recording_notice: false, detect_calls: false, welcomed: true, setup: { done: true }, assistants: { asked: CONNECT_DUE() }, tips: { seen: onlyDue('connect'), idle_at: Date.now() }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
 );
 fs.writeFileSync(FEED, ''); // the consent app's words are done with: this app's transcript starts empty
 // The windows on screen, as macOS would list them (CALL_MD_QA_WINDOWS, development only): none sharing, until UI-TP11.
@@ -2439,7 +2449,7 @@ setInterval(() => {
 require(${JSON.stringify(path.join(ROOT, 'recorder', 'main.js'))});
 `
 );
-fs.writeFileSync(path.join(dataQ, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, recording_notice: false, detect_calls: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(dataQ, 'settings.json'), JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, recording_notice: false, detect_calls: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const settingsQ = () => JSON.parse(fs.readFileSync(path.join(dataQ, 'settings.json'), 'utf8'));
 const dialogsQ = () => (fs.existsSync(DIALOGS) ? fs.readFileSync(DIALOGS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const logQ = () => { try { return fs.readFileSync(path.join(dataQ, 'logs', 'recorder.log'), 'utf8'); } catch { return ''; } };
@@ -2805,7 +2815,7 @@ module.exports = { CaptureClient };
 fs.writeFileSync(
   path.join(data3, 'settings.json'),
   // Detected calls off for the window checks: their tokens count the capture processes started; on for the call card's checks.
-  JSON.stringify({ signin_prompted: true, show_tips: false, detect_calls: false, window_last_app: 'Google Chrome', auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
+  JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, detect_calls: false, window_last_app: 'Google Chrome', auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
 );
 const PORT3 = await freePort();
 const MEETINGS3 = path.join(data3, 'Call.md');
@@ -3683,7 +3693,7 @@ try {
 const data4 = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-assistants-'));
 const HOME4 = path.join(data4, 'home');
 fs.mkdirSync(HOME4);
-fs.writeFileSync(path.join(data4, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, detect_calls: false, setup: { done: true }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(data4, 'settings.json'), JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, detect_calls: false, setup: { done: true }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const PORT4 = await freePort();
 const env4 = { ...env3, CALL_MD_MEETINGS_DIR: path.join(data4, 'Call.md'), CALL_MD_APPS_DIR: path.join(data4, 'Applications'), CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: HOME4, CODEX_HOME: path.join(HOME4, '.codex') };
 const app4 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT4}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${data4}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env4 });

@@ -12,6 +12,36 @@ const S = require('../lib/settings');
 
 const opts = { languages: [{ code: 'auto' }, { code: 'hi' }], maxPrompt: 2000, defaultPrompt: 'Default prompt.' };
 
+test('the bar shrinks on a fresh profile and after an unmarked full-bar setting', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.equal(S.loadSettings(file).minimise_bar, true);
+  assert.equal(S.loadSettings(file).minimise_bar_chosen, false);
+  for (const saved of [{ minimise_bar: false }, { minimise_bar: false, minimise_bar_chosen: false }]) {
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.equal(S.loadSettings(file).minimise_bar, true);
+    S.patchSettings(file, { coaching: false });
+    assert.equal(S.loadSettings(file).minimise_bar_chosen, false);
+  }
+});
+
+test('only the Settings switch marks the bar size preference and both choices survive later saves', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.deepEqual(S.sanitizePatch({ minimise_bar: 'false', minimise_bar_chosen: true }, opts), {});
+  for (const on of [false, true]) {
+    const patch = S.sanitizePatch({ minimise_bar: on }, opts);
+    assert.deepEqual(patch, { minimise_bar: on, minimise_bar_chosen: true });
+    S.patchSettings(file, patch);
+    S.patchSettings(file, { coaching: false });
+    const settings = S.loadSettings(file);
+    assert.equal(settings.minimise_bar, on);
+    assert.equal(settings.minimise_bar_chosen, true);
+  }
+});
+
 test('quiet stop defaults to Never and migrates an unmarked two once, preserving later choices', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

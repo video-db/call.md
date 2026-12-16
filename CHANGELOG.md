@@ -6,7 +6,6 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 - **Calls explains when only the video stopped early.** The note under the player says “The video stopped partway. The audio runs to the end.”
 - **Windows recordings keep their audio and video** when the video format changes mid-recording (recorder 0.3.9).
-- **Recent calls keeps the ⋮ menu in place.** Scroll through calls while the last call’s actions and All calls… stay in view.
 - **Clips and automatic titles stay with the recording account.** If you switch accounts, sign back in with the account that recorded the call to make a clip. The call keeps its original title if naming was still in progress.
 - **Call pages without an in-page player link to the recording.** When a recording can't play on its page in VideoDB, the page shows **Watch the recording** (or **Listen to the recording**). Where VideoDB doesn't let the page open a new tab, choosing it shows the player link under the button, already selected: copy it into a new tab to watch.
 - **The call page's section tabs show when there are more.** On a narrow screen, the row of tabs under the recording fades at the edge where more tabs are hidden, and the tab you're reading moves clear of the fade. Swipe the row to see the rest.
@@ -14,6 +13,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Choosing a screen on Mac no longer interrupts processing.** The chooser shows its last list of windows and displays and refreshes when the recording is ready.
 - **New call pages start private.** The page Call.md creates at Stop is now visible only to you. To open it up, choose **Share** on the page in VideoDB and add viewers by email or allow anyone with the link. Copying the link doesn't change who can open it. As the transcript, recording and summary arrive, the same page updates without changing its access, and an open page shows the newer version by itself. Pages made by earlier versions keep the access they had.
 - **A smaller, calmer floating bar.** The bar is shorter, with rounder shapes and softer colours, and the time and Stop are now one button: click the time to stop. Minimising reveals the bar from the time and folds it back the same way.
+- **Recent calls keeps the ⋮ menu in place.** Scroll through calls while the last call’s actions and All calls… stay in view.
 - **Choose a display on Windows.** Before recording, click the screen button on the floating bar to choose a connected display or Audio only. During the call, the same button pauses and resumes the display while audio keeps recording.
 - **The bar shrinks by default.** A moment into each recording, the bar shrinks to ■ time. This also applies after upgrading. The live transcript hides with the bar and returns when you peek or expand. A transcript you pop out stays separate. Turn off Minimise the bar while recording in Settings › General to keep it full.
 - **Cards line up with the bar.** The inline transcript and cards match the full controls and keep their width when you peek or hover over the screen icon. Short bars give the text a little extra room.

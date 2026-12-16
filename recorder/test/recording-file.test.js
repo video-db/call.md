@@ -631,6 +631,121 @@ for (const local of [false, true]) {
   });
 }
 
+const legacyPlayer = 'http://console.videodb.io/player?url=legacy';
+const supportedPlayer = 'https://player.videodb.io/watch?v=playable';
+const validStream = 'https://stream.example/valid.m3u8';
+const fallbackPlayer = 'https://console.videodb.io/player?url=https%3A%2F%2Fstream.example%2Fvalid.m3u8';
+
+function assertPlayable(dir, player) {
+  const exp = infoOf(dir).export;
+  assert.equal(exp.status, 'ready');
+  assert.equal(exp.player_url, player);
+  const { recording } = R.buildReview(R.loadMeeting(dir));
+  assert.equal(recording.status, 'ready');
+  assert.equal(R.playerLink(recording.playerUrl), player);
+}
+
+for (const source of ['delivery', 'videoLinks', 'exportedRecording']) {
+  test(`Quit waits for a player that Calls can open after ${source} returns an HTTP player`, async (t) => {
+    const ctx = setup({ local: source !== 'exportedRecording' });
+    const { rec, state } = ctx;
+    t.after(() => rec.shutdown());
+    const { m, c } = await recordAndStop(ctx);
+    const menu = quitMenu(rec);
+    await menu.quit();
+    state.video.playerUrl = legacyPlayer;
+    state.video.streamUrl = null;
+    if (source === 'exportedRecording') state.exported = true;
+    else {
+      c.fileReady();
+      c.delivered({ streamUrl: null, playerUrl: source === 'delivery' ? legacyPlayer : null });
+    }
+    await until(() => infoOf(m.dir).export.video_id);
+    await rec.checkExport(m.id);
+    menu.advance();
+    assert.deepEqual(menu.events, ['hidden']);
+    assert.deepEqual(rec.notReady(), [m.id]);
+    assert.equal(infoOf(m.dir).export.status, 'pending');
+    state.video.playerUrl = supportedPlayer;
+    await until(() => menu.exits.length);
+    assertPlayable(m.dir, supportedPlayer);
+    assert.deepEqual(menu.exits, ['quit']);
+  });
+}
+
+test('an unsupported player with a valid stream gets a playable fallback before Quit', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  c.delivered({ streamUrl: validStream, playerUrl: 'https://unsupported.example/watch?v=video' });
+  await until(() => menu.exits.length);
+  assertPlayable(m.dir, fallbackPlayer);
+});
+
+test('relaunch keeps a saved HTTP player pending until the existing video gets a supported link', async (t) => {
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady();
+  c.delivered();
+  await first.rec.shutdown();
+  const info = infoOf(m.dir);
+  info.export.player_url = legacyPlayer;
+  info.export.stream_url = null;
+  store.writeJson(path.join(m.dir, 'info.json'), info);
+  const { rec, state } = setup({ dataDir: first.dataDir });
+  t.after(() => rec.shutdown());
+  state.video.playerUrl = legacyPlayer;
+  state.video.streamUrl = null;
+  rec.resumeExportPolls();
+  const menu = quitMenu(rec);
+  await menu.quit();
+  await rec.checkExport(m.id);
+  assert.deepEqual(menu.events, ['hidden']);
+  assert.deepEqual(rec.notReady(), [m.id]);
+  state.video.streamUrl = validStream;
+  await until(() => menu.exits.length);
+  assertPlayable(m.dir, fallbackPlayer);
+  assert.deepEqual(menu.exits, ['quit']);
+  assert.equal(FakeCaptureClient.instances.length, 0);
+});
+
+for (const failWrite of [false, true]) {
+  test(`relaunch persists a player from the saved stream before Quit${failWrite ? ' even after a failed write' : ''}`, async (t) => {
+    const first = setup();
+    const { m } = await recordAndStop(first, 'Stored stream');
+    await first.rec.shutdown();
+    const info = infoOf(m.dir);
+    const file = path.join(m.dir, 'info.json');
+    info.status = 'complete';
+    info.export = { status: 'ready', video_id: 'saved', player_url: null, stream_url: validStream };
+    store.writeJson(file, info);
+    const { rec } = setup({ dataDir: first.dataDir, signedIn: false });
+    t.after(() => rec.shutdown());
+    const menu = quitMenu(rec);
+    let blocked = failWrite;
+    const write = store.writeJson;
+    t.mock.method(store, 'writeJson', (dest, value) => {
+      if (blocked && dest === file) throw new Error('disk full');
+      return write(dest, value);
+    });
+    rec.resumeExportPolls();
+    await menu.quit();
+    if (failWrite) {
+      assert.deepEqual(menu.events, ['hidden']);
+      assert.deepEqual(rec.notReady(), [m.id]);
+      assert.equal(infoOf(m.dir).export.player_url, null);
+      blocked = false;
+      await until(() => menu.exits.length);
+    } else assert.equal(rec.exportPolls.size, 0);
+    assertPlayable(m.dir, fallbackPlayer);
+    assert.deepEqual(menu.exits, ['quit']);
+    assert.equal(FakeCaptureClient.instances.length, 0);
+  });
+}
+
 test('Quit, installer, restart, sign-out and update agree across old pending phases without a poll', async (t) => {
   const ctx = setup({ signedIn: false });
   const { rec } = ctx;

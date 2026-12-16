@@ -33,7 +33,8 @@ const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
-const { SERVERS, SERVER_SETS } = require('./release');
+const { SERVERS } = require('./release');
+const { safeUrl, playerHosts, playerLink } = require('./player');
 const { appPath } = require('./assistants');
 
 const COACH_MD = 'coach-review.md';
@@ -100,10 +101,6 @@ function bucketize(segments, spanSec) {
   }
   for (const b of buckets) b.wpm = b.me >= 15 ? Math.round(b.meWords / (b.me / 60)) : null;
   return { size, buckets };
-}
-
-function safeUrl(u) {
-  return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null;
 }
 
 /**
@@ -513,40 +510,6 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   // A page with the player never reloads by itself: that would stop the recording mid-play.
   model.refresh = !live && !model.embed && (model.pending.recording || model.pending.coach || model.pending.summary || model.pending.video);
   return model;
-}
-
-/**
- * The sites a call's page may embed a player from: VideoDB's own player, and the player of the
- * servers this copy runs against when those are another set (a development run). The page's
- * content policy lists the same hosts and no other, so a page written on the real servers can
- * frame nothing but VideoDB's player.
- */
-function playerHosts(servers = SERVERS) {
-  const hosts = [];
-  for (const set of [SERVER_SETS.production, servers]) {
-    try {
-      const u = new URL(set && set.player);
-      if (u.protocol === 'https:' && !hosts.includes(u.host)) hosts.push(u.host);
-    } catch {
-      // a set without a player adds nothing
-    }
-  }
-  return hosts;
-}
-
-/**
- * The recording's own link as Copy link gives it out (here, on the browser call page, and in the app window), or null:
- * https on VideoDB's player or console, or the servers this copy runs against, with no user name or password.
- */
-function playerLink(url, servers = SERVERS) {
-  try {
-    const u = new URL(url);
-    const hosts = new Set([...playerHosts(servers), 'console.videodb.io']);
-    if (servers?.console) hosts.add(new URL(servers.console).host);
-    return u.protocol === 'https:' && !u.username && !u.password && hosts.has(u.host) ? u.href : null;
-  } catch {
-    return null;
-  }
 }
 
 // Coaching needs a conversation you took part in: enough speech in all, and some of it yours.

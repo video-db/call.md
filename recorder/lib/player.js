@@ -1,0 +1,82 @@
+'use strict';
+
+// Calls, recording recovery and video reads share the same player policy.
+const { SERVERS, SERVER_SETS } = require('./release');
+const PLAYER_BASE = 'https://console.videodb.io/player';
+
+function safeUrl(u) {
+  return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null;
+}
+
+/**
+ * The sites a call's page may embed a player from: VideoDB's own player, and the player of the
+ * servers this copy runs against when those are another set (a development run). The page's
+ * content policy lists the same hosts and no other, so a page written on the real servers can
+ * frame nothing but VideoDB's player.
+ */
+function playerHosts(servers = SERVERS) {
+  const hosts = [];
+  for (const set of [SERVER_SETS.production, servers]) {
+    try {
+      const u = new URL(set && set.player);
+      if (u.protocol === 'https:' && !hosts.includes(u.host)) hosts.push(u.host);
+    } catch {
+      // a set without a player adds nothing
+    }
+  }
+  return hosts;
+}
+
+/**
+ * The recording's own link as Copy link gives it out (here, on the browser call page, and in the app window), or null:
+ * https on VideoDB's player or console, or the servers this copy runs against, with no user name or password.
+ */
+function playerLink(url, servers = SERVERS) {
+  if (!safeUrl(url)) return null;
+  try {
+    const u = new URL(url);
+    const hosts = new Set([...playerHosts(servers), 'console.videodb.io']);
+    if (servers?.console) hosts.add(new URL(servers.console).host);
+    return u.protocol === 'https:' && !u.username && !u.password && hosts.has(u.host) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function validStream(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
+  try {
+    return Boolean(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** A player link for any stream, in the same player the account's own links use. */
+function playerUrlFor(streamUrl, examplePlayerUrl) {
+  if (!validStream(streamUrl)) return null;
+  if (examplePlayerUrl) {
+    try {
+      const u = new URL(examplePlayerUrl);
+      if (u.searchParams.has('v')) {
+        u.searchParams.set('v', streamUrl);
+        return u.toString();
+      }
+      if (u.searchParams.has('url')) {
+        u.searchParams.set('url', streamUrl);
+        return u.toString();
+      }
+    } catch {
+      // fall through to the default player
+    }
+  }
+  return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
+}
+
+function playbackLinks(video) {
+  const streamUrl = validStream(video?.streamUrl) ? video.streamUrl : null;
+  const playerUrl = playerLink(video?.playerUrl) || playerUrlFor(streamUrl);
+  return { streamUrl, playerUrl };
+}
+
+module.exports = { safeUrl, playerHosts, playerLink, PLAYER_BASE, playerUrlFor, playbackLinks };

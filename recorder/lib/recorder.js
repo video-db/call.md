@@ -33,7 +33,8 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError, playerUrlFor, usableLink } = require('./videodb');
+const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
+const { playerLink, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
 const { Delivery } = require('./delivery');
 const { createCaptureLog } = require('./capture-log');
@@ -426,7 +427,7 @@ function unreachable(error) {
 }
 
 function playable(record) {
-  return record?.status === 'ready' && (usableLink(record.player_url) || usableLink(record.stream_url));
+  return record?.status === 'ready' && Boolean(playerLink(record.player_url));
 }
 
 // Derive the gate from the meeting marker and export, independent of workers and polling intervals.
@@ -435,7 +436,7 @@ function pendingPhase(info) {
   const exp = info.export;
   if (playable(exp) || exp?.status === 'failed') return null;
   if (exp?.stage === 'delivering' && !exp.delivery?.uploaded) return 'delivery';
-  if (exp?.status === 'pending' || (exp?.status === 'ready' && (exp.video_id || info.capture_session_id)) || info.status === 'processing') return 'export';
+  if (exp?.status === 'pending' || (exp?.status === 'ready' && (exp.video_id || info.capture_session_id || exp.stream_url)) || info.status === 'processing') return 'export';
   return null;
 }
 
@@ -4046,8 +4047,10 @@ class Recorder {
   async runCheckExport(meetingId, { mix = this.exportPolls.get(meetingId)?.mix ?? true } = {}) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const info = store.readJson(path.join(dir, 'info.json'));
-    if (!info || (!info.capture_session_id && !info.export?.video_id)) return null;
+    if (!info) return null;
+    if (info.export?.status === 'ready' && !playable(info.export) && info.status !== 'recording') this.repairPlayer(meetingId, info);
     if (playable(info.export) || (info.export?.status === 'failed' && this.exportPolls.has(meetingId))) return info.export;
+    if (!info.capture_session_id && !info.export?.video_id) return null;
     let vdb = await this.processingClient(meetingId);
     if (!vdb) return null;
     // Capture already has a video. Ask for its links without starting another delivery.
@@ -4619,7 +4622,8 @@ class Recorder {
     const was = info.export;
     if (playable(was)) return was;
     if (was?.stage === 'linking' && was.video_id && was.video_id !== record.video_id) return was;
-    if (!usableLink(record.player_url) && usableLink(record.stream_url)) record = { ...record, player_url: playerUrlFor(record.stream_url) };
+    const { streamUrl, playerUrl } = playbackLinks({ streamUrl: record.stream_url, playerUrl: record.player_url });
+    record = { ...record, stream_url: streamUrl, player_url: playerUrl };
     if (!playable(record)) {
       if (!record.video_id) return { status: 'pending' };
       info.status = 'processing';
@@ -4711,6 +4715,19 @@ class Recorder {
     if (next !== text) store.writeFileAtomic(file, next);
   }
 
+  // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.
+  repairPlayer(id, info) {
+    const { playerUrl } = playbackLinks({ streamUrl: info.export.stream_url });
+    if (playerUrl) {
+      info.export.player_url = playerUrl;
+    } else {
+      info.status = 'processing';
+      info.export = { ...info.export, player_url: null, status: 'pending', stage: 'linking' };
+    }
+    store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info);
+    this.indexRecording(id, info);
+  }
+
   /**
    * On launch: finish meetings the recorder was recording when it closed,
    * and keep waiting for recordings that finished while it was closed. A
@@ -4726,12 +4743,11 @@ class Recorder {
       if (this.m?.id === id) continue;
       this.indexRecording(id, info);
       if (info.export?.status === 'ready' && this.pendingRecordings.has(id) && info.status !== 'recording') {
-        info.status = 'processing';
-        info.export = { ...info.export, status: 'pending', stage: 'linking' };
         try {
-          store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info);
+          this.repairPlayer(id, info);
         } catch (error) {
           this.log('warn', 'could not save pending recording links', { id, error: String(error) });
+          this.pollExport(id);
         }
       }
       if (info.page_pending) {

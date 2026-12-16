@@ -11,6 +11,7 @@
 const credits = require('./credits');
 const MIX = require('./mix');
 const { deadline } = require('./deadline');
+const { PLAYER_BASE, playerUrlFor, playbackLinks } = require('./player');
 
 const COLLECTION_NAME = 'call.md Recordings';
 // What the collection says it is: Claude, ChatGPT and other assistants read it when they list the person's collections.
@@ -23,7 +24,6 @@ function describeNeeded(description) {
   const d = typeof description === 'string' ? description.trim() : '';
   return d !== COLLECTION_DESCRIPTION && OLD_DESCRIPTIONS.includes(d);
 }
-const PLAYER_BASE = 'https://console.videodb.io/player';
 const LIVE_INDEX_PROMPT =
   'Summarize what was said in this part of a meeting in one or two sentences. Keep names, companies, products, numbers, dates and questions exactly as spoken.';
 
@@ -293,42 +293,6 @@ function streamKind(stream) {
   if (id.startsWith('mic')) return 'me';
   if (id.includes('system_audio') || id.includes('system-audio') || id.includes('systemaudio')) return 'them';
   return null;
-}
-
-function usableLink(value) {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
-  try {
-    return Boolean(new URL(value).hostname);
-  } catch {
-    return false;
-  }
-}
-
-/** A player link for any stream, in the same player the account's own links use. */
-function playerUrlFor(streamUrl, examplePlayerUrl) {
-  if (!usableLink(streamUrl)) return null;
-  if (examplePlayerUrl) {
-    try {
-      const u = new URL(examplePlayerUrl);
-      if (u.searchParams.has('v')) {
-        u.searchParams.set('v', streamUrl);
-        return u.toString();
-      }
-      if (u.searchParams.has('url')) {
-        u.searchParams.set('url', streamUrl);
-        return u.toString();
-      }
-    } catch {
-      // fall through to the default player
-    }
-  }
-  return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
-}
-
-function playbackLinks(video) {
-  const streamUrl = usableLink(video?.streamUrl) ? video.streamUrl : null;
-  const playerUrl = usableLink(video?.playerUrl) ? video.playerUrl : playerUrlFor(streamUrl);
-  return { streamUrl, playerUrl };
 }
 
 class VideoDB {
@@ -742,7 +706,6 @@ module.exports = {
   WS_CONNECT_MS,
   WS_CLOSE_MS,
   playerUrlFor,
-  usableLink,
   renderAnswer,
   jobAnswer,
   downloadAnswer,

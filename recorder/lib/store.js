@@ -59,12 +59,36 @@ function writeJson(file, value, mode = FILE_MODE) {
   writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode);
 }
 
-function readJson(file, fallback = null) {
+// A temporarily unreadable meeting is different from a missing or invalid one.
+const READ_BUSY = Symbol('read busy');
+const TRANSIENT_READ = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
+
+function readJson(file, fallback = null, busy = fallback) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
+  } catch (error) {
+    return TRANSIENT_READ.has(error?.code) ? busy : fallback;
   }
+}
+
+function readInfo(file) {
+  return readJson(file, null, READ_BUSY);
+}
+
+// Retry only the local read. Run the consumer in the same turn as the successful
+// read so an acknowledgement never writes back a stale copy after an await.
+function withInfo(file, consume, { waiting, cancelled } = {}) {
+  const info = readInfo(file);
+  if (info !== READ_BUSY) return consume(info);
+  waiting?.();
+  return (async () => {
+    for (let delay = 10; ; delay = Math.min(1000, delay * 2)) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (cancelled?.(delay)) return;
+      const next = readInfo(file);
+      if (next !== READ_BUSY) return consume(next);
+    }
+  })();
 }
 
 function readText(file, fallback = '') {
@@ -105,6 +129,9 @@ module.exports = {
   writeFileAtomic,
   writeJson,
   readJson,
+  READ_BUSY,
+  readInfo,
+  withInfo,
   readText,
   appendJsonLine,
   readJsonLines,

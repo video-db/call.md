@@ -1374,6 +1374,213 @@ for (const when of ['before dispatch', 'during backoff', 'before the signed-out 
   });
 }
 
+// Inject at a particular transition, without depending on source line numbers or counting test reads.
+function failMeetingRead(t, dir, match, code = 'EAGAIN', times = 1) {
+  const read = fs.readFileSync;
+  const file = path.join(dir, 'info.json');
+  let failures = 0;
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (name === file && failures < times && match(new Error().stack)) {
+      failures++;
+      throw Object.assign(new Error('temporary read error'), { code });
+    }
+    return read(name, ...args);
+  });
+  return () => failures;
+}
+
+for (const site of ['boot', 'update', 'sign-in during update', 'sign-in', 'state', 'dispatch', 'credential', 'rate limit', 'success', 'Quit tick']) {
+  test(`a temporary meeting read failure at ${site} cannot drop the resumed page`, async t => {
+    const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    c.delivered();
+    await ctx.rec.shutdown();
+
+    const login = ['sign-in during update', 'sign-in', 'state'].includes(site);
+    const { rec, account } = setup({ dataDir: ctx.dataDir, signedIn: !login });
+    t.after(() => rec.shutdown());
+    rec.d.auth.pageOwner = () => account.signedIn ? 'A' : null;
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.pages.rateLimit = 100;
+    rec.pages.resumeGap = 0;
+    let dispatched = false;
+    const failures = failMeetingRead(t, m.dir, stack => {
+      const n = ctx.requests.length;
+      if (site === 'boot') return stack.includes('Recorder.resumeExportPolls') && !stack.includes('startedAtOf');
+      if (site === 'update' || site === 'sign-in during update') return stack.includes('PageQueue.update');
+      if (site === 'sign-in') return stack.includes('PageQueue.signedIn');
+      if (site === 'state') return stack.includes('PageQueue.state') && account.signedIn;
+      if (site === 'Quit tick') return stack.includes('Recorder.checkRecordingPage') && !stack.includes('pageChanged');
+      if (site === 'dispatch') return n === 2 && stack.includes('PageQueue.run');
+      if (site === 'credential') return n === 2 && stack.includes('PageQueue.send');
+      if (site === 'rate limit') return n === 2 && stack.includes('pages.js') && !dispatched;
+      return n === 3 && stack.includes('pages.js');
+    });
+    rec.resumeExportPolls();
+    if (login) {
+      if (site !== 'sign-in during update') await until(() => infoOf(m.dir).page_pending?.status === 'signed_out');
+      assert.deepEqual(rec.notReady({ forQuit: true }), []);
+      account.signedIn = true;
+      rec.pages.signedIn();
+    }
+    const menu = quitMenu(rec);
+    assert.deepEqual(rec.notReady({ forQuit: true }), [m.id]);
+    await menu.quit();
+    assert.deepEqual(menu.events, ['hidden']);
+    await until(() => infoOf(m.dir).page_pending?.status === 'rate_limited', 1000, 'rate limit saved');
+    dispatched = true;
+    menu.advance();
+    assert.deepEqual(menu.exits, []);
+    await until(() => menu.exits.length, 1500, 'ready update');
+    assert.equal(failures(), 1);
+    assert.match(infoOf(m.dir).page_step, /^ready:/);
+    assert.ok(!infoOf(m.dir).page_pending);
+    assert.deepEqual(menu.exits, ['quit']);
+    assert.equal(menu.notices.length, 1);
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+    assert.equal(ctx.requests[1].url, ctx.requests[2].url);
+    assert.match(ctx.requests[2].html, /<video/);
+  });
+}
+
+test('local contention after a successful creation preserves its reply without repeating the request', async t => {
+  const create = Promise.withResolvers();
+  const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({}));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  c.delivered();
+  const failures = failMeetingRead(t, m.dir, s => s.includes('pages.js'), 'EBUSY', 3);
+  create.resolve(Response.json({ id: 'original' }));
+  await until(() => failures() > 0);
+  menu.advance();
+  assert.deepEqual(menu.exits, []);
+  await until(() => menu.exits.length);
+  assert.equal(failures(), 3);
+  assert.equal(menu.notices.length, 1);
+  assert.equal(infoOf(m.dir).shared_page.id, 'original');
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+  assert.match(ctx.requests[1].url, /\/original$/);
+});
+
+test('a temporary meeting read failure at delivery preserves the result and the shared snapshot', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  await until(() => relays(c).length);
+  const failures = failMeetingRead(t, m.dir, stack => stack.includes('Recorder.recordingReady'), 'EMFILE', 2);
+  const load = R.loadMeeting;
+  let verified = false;
+  t.mock.method(R, 'loadMeeting', (dir, snapshot) => {
+    if (dir === m.dir && snapshot?.export?.status === 'ready') verified = true;
+    return load(dir, snapshot);
+  });
+  c.delivered();
+  menu.advance();
+  assert.deepEqual(menu.exits, []);
+  await until(() => menu.exits.length);
+  assert.equal(failures(), 2);
+  assert.equal(verified, true);
+  assert.equal(relays(c).length, 1);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+});
+
+test('the page owner check for credential renewal waits for a busy meeting file', async t => {
+  const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 401 }) : Response.json({ id: 'one' }));
+  ctx.rec.pages.retry = 40;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  let renewals = 0;
+  const credential = ctx.rec.d.auth.credential;
+  ctx.rec.d.auth.credential = async options => {
+    if (options?.refresh) renewals++;
+    return credential(options);
+  };
+  const failures = failMeetingRead(t, m.dir, stack => ctx.requests.length === 2 && stack.includes('PageQueue.send'));
+  c.fileReady();
+  c.delivered();
+  await until(() => menu.exits.length);
+  assert.equal(failures(), 1);
+  assert.equal(renewals, 1);
+  assert.equal(menu.notices.length, 1);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+});
+
+test('a delayed credential read rechecks the account before sending the page', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  const failures = failMeetingRead(t, m.dir, stack => {
+    if (!stack.includes('PageQueue.send')) return false;
+    ctx.account.owner = 'B';
+    return true;
+  });
+  c.fileReady();
+  c.delivered();
+  await until(() => menu.exits.length);
+  assert.equal(failures(), 1);
+  assert.equal(ctx.requests.length, 1);
+  assert.equal(infoOf(m.dir).page_step, 'uploading');
+  assert.ok(infoOf(m.dir).page_pending);
+  assert.equal(menu.notices[1].body, 'Your recording is ready. Sign in to Call.md to finish its call page.');
+});
+
+test('a local read error after a lost creation reply still forbids automatic creation', async t => {
+  const create = Promise.withResolvers();
+  const ctx = pageCall(t, () => create.promise);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  c.delivered();
+  const failures = failMeetingRead(t, m.dir, s => s.includes('pages.js'));
+  create.reject(new Error('lost reply'));
+  await until(() => menu.exits.length);
+  assert.equal(failures(), 1);
+  assert.equal(infoOf(m.dir).page_pending.status, 'uncertain');
+  assert.equal(menu.notices[1].body, 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.');
+  ctx.rec.pages.signedIn();
+  ctx.rec.rerenderReview(m.id);
+  await tick(50);
+  assert.equal(ctx.requests.length, 1);
+});
+
+for (const phase of ['initial', 'before request', 'after response']) {
+  test(`a temporary meeting read failure during page removal (${phase}) never duplicates a request`, async t => {
+    const ctx = pageCall(t);
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    c.fileReady();
+    c.delivered();
+    await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+    const failures = failMeetingRead(t, m.dir, stack => {
+      if (phase === 'initial') return stack.includes('PageQueue.remove (');
+      if (phase === 'before request') return stack.includes('PageQueue.removeOwned') && ctx.requests.length === 2;
+      return ctx.requests.length === 3;
+    });
+    assert.equal((await ctx.rec.unsharePage({ meeting: m.id })).ok, true);
+    assert.equal(failures(), 1);
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+    assert.ok(infoOf(m.dir).page_removed);
+  });
+}
+
 test('Quit keeps waiting after a transient page read error during backoff', async t => {
   const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
   ctx.rec.pages.rateLimit = 200;

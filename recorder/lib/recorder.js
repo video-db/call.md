@@ -466,7 +466,7 @@ class Recorder {
     this.stopPromise = null;
     this.creditCheck = null;
     this.processingAuth = new Map(); // meeting id -> refused credential fingerprint, or null while signed out
-    this.pendingRecordings = new Map(); // meeting id -> saving, delivery, export or page
+    this.pendingRecordings = new Map(); // meeting id -> checking, saving, delivery, export or page
     this.exportPolls = new Map();
     this.exportChecks = new Map(); // meeting id -> the look at its recording under way: one at a time
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
@@ -474,8 +474,11 @@ class Recorder {
     this.pages = new Pages.PageQueue({
       dir: id => P.meetingDir(deps.dataDir, id),
       auth: deps.auth, fetch: deps.fetch, timing: this.t,
-      changed: (id, result) => this.pageChanged(id, result),
-      resuming: (id, info) => this.indexRecording(id, info),
+      changed: (id, result, info) => this.pageChanged(id, result, info),
+      resuming: (id, info) => {
+        if (info) this.indexRecording(id, info);
+        else if (!this.pendingRecordings.has(id)) this.pendingRecordings.set(id, 'page');
+      },
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
     });
     this.reviewJobs = new Map();
@@ -584,16 +587,17 @@ class Recorder {
     if (phase) this.pendingRecordings.set(id, phase);
     else this.pendingRecordings.delete(id);
     if (before !== (phase ?? undefined)) {
-      this.d.recordingChanged?.(before && info.export?.status === 'failed' ? id : null, issue ? { id, status: issue } : null);
+      this.d.recordingChanged?.(before && before !== 'checking' && info.export?.status === 'failed' ? id : null, issue ? { id, status: issue } : null);
     }
   }
 
-  checkRecordingPage(id, result) {
+  checkRecordingPage(id, result, committed) {
     if (this.pendingRecordings.get(id) !== 'page') return;
-    const info = store.readJson(this.pages.file(id));
-    if (!info) return; // A transient read error says nothing about ownership. Check again on the next Quit tick.
+    const info = committed || store.readInfo(this.pages.file(id));
+    if (info === store.READ_BUSY) return; // Keep the gate until the next Quit tick.
+    if (!info) return this.indexRecording(id, {});
     if (pendingPhase(info) !== 'page') return this.indexRecording(id, info);
-    const issue = this.pages.recordingIssue(id, info, result) || (!this.pages.jobs.has(id) && 'deferred');
+    const issue = this.pages.recordingIssue(id, info, result) || (!this.pages.hasWork(id) && 'deferred');
     if (!issue) return;
     // Keep page_pending for recovery. An unavailable page must not turn playable media into a failure.
     this.pendingRecordings.delete(id);
@@ -624,6 +628,7 @@ class Recorder {
     if (this.startPromise || this.pending) out.push('starting');
     const work = new Set(this.pendingWork().values());
     if (work.delete('page')) work.add('export');
+    if (work.delete('checking')) work.add('saving');
     if (this.stopPromise || this.m?.stopping) work.add('saving');
     out.push(...work);
     if (this.reviewJobs.size) out.push('coach_review');
@@ -4245,8 +4250,8 @@ class Recorder {
   }
 
   /** The mix is done: the link is ready for everyone now, and the recording starts being saved as a video. */
-  mixReady(meetingId, record) {
-    const ready = this.recordingReady(meetingId, record);
+  async mixReady(meetingId, record) {
+    const ready = await this.recordingReady(meetingId, record);
     if (ready) this.saveVideo(meetingId);
     return ready;
   }
@@ -4509,22 +4514,13 @@ class Recorder {
     }
     const meetingId = this.folderOfSession(sessionId);
     if (!meetingId) return null;
-    const dir = P.meetingDir(this.d.dataDir, meetingId);
-    const info = store.readJson(path.join(dir, 'info.json'), null);
-    if (!info) return null;
-    if (playable(info.export)) {
-      // Already there (VideoDB's own look found it first, or a second file of the same call arrived).
-      if (info.export.video_id && info.export.video_id !== record.video_id) this.log('info', 'another recording file of this meeting arrived', { meetingId, video_id: record.video_id });
-      this.publish();
-      return info.export;
-    }
-    const ready = this.recordingReady(meetingId, {
+    const ready = await this.recordingReady(meetingId, {
       status: 'ready',
       source: 'file',
       video_id: record.video_id,
       stream_url: record.stream_url || null,
       player_url: record.player_url || null,
-      length_sec: Number(record.length_sec) || Number(info.duration_sec) || null,
+      length_sec: Number(record.length_sec) || null,
       ...(record.partial ? { partial: record.partial } : {}),
     });
     if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
@@ -4640,13 +4636,20 @@ class Recorder {
 
   /** The recording is ready (VideoDB's own export, or the mix): info.json, events.jsonl, summary.md and the review page say so. */
   recordingReady(meetingId, record) {
+    const file = this.pages.file(meetingId);
+    return store.withInfo(file, info => this.commitRecording(meetingId, record, info), { cancelled: () => this.closed });
+  }
+
+  commitRecording(meetingId, record, info) {
+    if (!info || info.status === 'recording') return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
-    const info = store.readJson(infoFile);
-    if (!info || info.status === 'recording') return null;
-    // The same video again (VideoDB's own export check finds the file Call.md just took in): nothing new.
     const was = info.export;
-    if (playable(was)) return was;
+    if (playable(was)) {
+      if (record.source === 'file' && was.video_id && was.video_id !== record.video_id) this.log('info', 'another recording file of this meeting arrived', { meetingId, video_id: record.video_id });
+      return was;
+    }
+    if (record.source === 'file' && !record.length_sec) record = { ...record, length_sec: Number(info.duration_sec) || null };
     if (was?.stage === 'linking' && was.video_id && was.video_id !== record.video_id) return was;
     const { streamUrl, playerUrl } = playbackLinks({ streamUrl: record.stream_url, playerUrl: record.player_url });
     record = { ...record, stream_url: streamUrl, player_url: playerUrl };
@@ -4684,8 +4687,8 @@ class Recorder {
       stream_url: record.stream_url,
     });
     this.linkRecordingInSummary(dir, record.player_url);
-    // Publish even when automatic opening and coaching are off.
-    this.rerenderReview(meetingId);
+    // Use the exact snapshot committed above even if the next local read is busy.
+    this.renderReview(meetingId, true, info);
     this.log('info', 'recording ready', { meetingId, ...(record.source ? { source: record.source } : {}) });
     // A waiting Quit has its own notice. Don't announce the player while its page is still stale.
     if (firstReady && !this.d.quitWaiting?.()) {
@@ -4765,66 +4768,83 @@ class Recorder {
   resumeExportPolls() {
     const recovered = [];
     for (const [index, id] of P.listMeetingIds(this.d.dataDir).entries()) {
-      const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'));
-      if (!info) continue;
       if (this.m?.id === id) continue;
-      this.indexRecording(id, info);
-      const age = Date.now() - Date.parse(info.ended_at || info.started_at);
-      const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
-      const mix = age < EXPORT_STALE_MS || recent;
-      let retryRepair = false;
-      if (info.export?.status === 'ready' && this.pendingRecordings.get(id) === 'export') {
-        try {
-          this.repairPlayer(id, info);
-        } catch (error) {
-          this.log('warn', 'could not save pending recording links', { id, error: String(error) });
-          retryRepair = true;
+      const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+      const result = store.withInfo(file, info => {
+        if (!info) {
+          if (this.pendingRecordings.get(id) === 'checking') this.indexRecording(id, {});
+          return;
         }
-      }
-      if (info.page_pending || Pages.needsRecordingUpdate(info)) {
-        if (Pages.uncertainPage(info)) this.pages.warnUncertain();
-        else this.pages.update(id, { resumed: true });
-      }
-      if (index >= 30 && !this.pendingRecordings.has(id)) continue;
-      if (info.status === 'recording') {
-        try {
-          this.recoverInterrupted(id, info);
-          recovered.push(id);
-        } catch (error) {
-          this.log('warn', 'could not finish an interrupted meeting', { id, error: String(error) });
-        }
-        continue;
-      }
-      if (retryRepair || info.export?.status === 'pending') {
-        // Only the capture journal can tell us if an old local file still exists.
-        if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
-        // The first poll owns every retry. A failed repair must never enable a new mix.
-        this.pollExport(id, { mix });
-      } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
-        // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
-        info.export = { status: 'pending', since: Date.now() };
-        if (info.status === 'complete') info.status = 'processing';
-        store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info);
-        this.indexRecording(id, info);
-        this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
-        this.rerenderReview(id);
-        this.pollExport(id);
-      }
-      // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
-      if (index >= 30) continue; // preserve the previous limit for non-recording recovery
-      if (recent && this.saveRecord(id)) this.saveVideo(id);
-      this.settleInterruptedSummary(id);
-      this.settleInterruptedReview(id);
+        return this.resumeMeeting(id, index, info);
+      }, {
+        waiting: () => this.pendingRecordings.set(id, 'checking'),
+        cancelled: () => this.closed,
+      });
+      if (result === true) recovered.push(id);
+      else if (result) result.then(saved => {
+        if (saved) this.announceRecovered([id]);
+      }).catch(error => this.log('warn', 'could not resume a meeting', { id, error: String(error) }));
     }
     if (recovered.length) this.announceRecovered(recovered);
     return recovered;
   }
 
+  resumeMeeting(id, index, info) {
+    this.indexRecording(id, info);
+    const age = Date.now() - Date.parse(info.ended_at || info.started_at);
+    const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
+    const mix = age < EXPORT_STALE_MS || recent;
+    let retryRepair = false;
+    if (info.export?.status === 'ready' && this.pendingRecordings.get(id) === 'export') {
+      try {
+        this.repairPlayer(id, info);
+      } catch (error) {
+        this.log('warn', 'could not save pending recording links', { id, error: String(error) });
+        retryRepair = true;
+      }
+    }
+    if (info.page_pending || Pages.needsRecordingUpdate(info)) {
+      if (Pages.uncertainPage(info)) this.pages.warnUncertain();
+      else this.pages.update(id, { resumed: true });
+    }
+    if (index >= 30 && !this.pendingRecordings.has(id)) return;
+    if (info.status === 'recording') {
+      try {
+        this.recoverInterrupted(id, info);
+        return true;
+      } catch (error) {
+        this.log('warn', 'could not finish an interrupted meeting', { id, error: String(error) });
+      }
+      return;
+    }
+    if (retryRepair || info.export?.status === 'pending') {
+      // Only the capture journal can tell us if an old local file still exists.
+      if (!retryRepair && info.capture_local && info.capture_session_id && !info.export.video_id) this.deliveryStep(id, info);
+      // The first poll owns every retry. A failed repair must never enable a new mix.
+      this.pollExport(id, { mix });
+    } else if (recent && info.export && info.export.status === 'failed' && info.export.reason === 'timeout' && info.export.source !== 'mix' && info.export.source !== 'file') {
+      // Waited for VideoDB's own export, which never comes for audio only: Call.md makes the recording now.
+      info.export = { status: 'pending', since: Date.now() };
+      if (info.status === 'complete') info.status = 'processing';
+      store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'info.json'), info);
+      this.indexRecording(id, info);
+      this.log('info', 'making the recording link for an earlier meeting', { meetingId: id });
+      this.rerenderReview(id);
+      this.pollExport(id);
+    }
+    // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
+    if (index >= 30) return; // preserve the previous limit for non-recording recovery
+    if (recent && this.saveRecord(id)) this.saveVideo(id);
+    this.settleInterruptedSummary(id);
+    this.settleInterruptedReview(id);
+  }
+
   rerenderReview(id) {
     const dir = P.meetingDir(this.d.dataDir, id);
-    const info = store.readJson(path.join(dir, 'info.json'));
-    if (info?.export?.status === 'ready' || info?.shared_page || info?.page_pending || fs.existsSync(path.join(dir, R.COACH_MD))) return this.renderReview(id);
-    return null;
+    return store.withInfo(path.join(dir, 'info.json'), info => {
+      if (info?.export?.status === 'ready' || info?.shared_page || info?.page_pending || fs.existsSync(path.join(dir, R.COACH_MD))) return this.renderReview(id, true, info);
+      return null;
+    }, { cancelled: () => this.closed });
   }
 
   /** A review the recorder was writing when it quit: say so on the page. True when it did. */
@@ -5444,8 +5464,8 @@ class Recorder {
     return true;
   }
 
-  pageChanged(id, result) {
-    this.checkRecordingPage(id, result);
+  pageChanged(id, result, committed) {
+    this.checkRecordingPage(id, result, committed);
     this.d.pageChanged?.();
     if (this.openWhenReady.has(id)) {
       if (result.status === 'uncertain') {
@@ -5502,10 +5522,10 @@ class Recorder {
   }
 
   // The page is built from the meeting itself. Its update must survive a failed local coach write.
-  renderReview(meetingId, publish = true) {
+  renderReview(meetingId, publish = true, info) {
     let files = null;
     try {
-      files = R.writeReview(P.meetingDir(this.d.dataDir, meetingId), this.reviewOptions());
+      files = R.writeReview(P.meetingDir(this.d.dataDir, meetingId), { ...this.reviewOptions(), info });
     } catch (error) {
       this.log('warn', 'review write failed', { meetingId, error: String(error) });
     }
@@ -5919,9 +5939,11 @@ class Recorder {
     const base = { meeting_id: id, transcript_file: path.join(dir, 'transcript.md'), summary_file: path.join(dir, 'summary.md') };
     if (what === 'transcript') return { ok: true, ...base, title: (store.readJson(path.join(dir, 'info.json')) || {}).title };
     if (what === 'page') {
-      const info = store.readJson(path.join(dir, 'info.json'));
+      const info = store.readInfo(path.join(dir, 'info.json'));
+      if (info === store.READ_BUSY) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!info) return { ok: false, message: `No meeting ${id}.` };
       const page = Pages.pageUrl(info) ? this.pages.state(id) : await this.pages.update(id, { restore: true, immediate: true, retryUncertain });
+      if (!page) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!page.ok) return page;
       return { ok: true, ...base, title: info.title, page: { url: page.url, restored: Boolean(info.page_removed) },
         access: "Open Share in VideoDB to check or change who can open this page. New pages start private; pages made by earlier versions keep the access they had. Viewers can see the recording, transcript, summary and coach's take." };

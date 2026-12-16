@@ -57,10 +57,10 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-function loadMeeting(dir) {
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null)) {
   return {
     dir,
-    info: store.readJson(path.join(dir, 'info.json'), null) || {},
+    info: info || {},
     events: store.readJsonLines(path.join(dir, 'events.jsonl')),
     summary: store.readText(path.join(dir, 'summary.md')) || '',
     summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
@@ -768,8 +768,8 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp } = {}) {
-  const model = buildReview(loadMeeting(dir), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
+function writeReview(dir, { now = Date.now(), claudeApp, info } = {}) {
+  const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   const md = path.join(dir, COACH_MD);
   store.writeFileAtomic(md, renderCoachMarkdown(model));
   return { md, model };

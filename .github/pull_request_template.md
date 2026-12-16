@@ -14,6 +14,12 @@ Platforms: Windows changes; Mac and Linux unchanged by design
 Re-run: G4 and G7 on a real Windows PC at 150%
 ```
 
+## Behaviour
+
+- Behaviour: Which flows change on macOS, Windows and Linux? Say if none change.
+- Scenarios: Name the rows updated in docs/scenarios.md, including their Platforms cells, or explain why none change.
+- Differences: Which platform differences were added or removed? Is each listed in Platform differences, with a reason and source? Say where, keeping private links out of the PR.
+
 ## Compatibility and verification
 
 - What happens to existing calls, settings, integrations and updates? Include migration steps for breaking changes.

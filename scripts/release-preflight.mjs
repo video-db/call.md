@@ -6,6 +6,7 @@
 //
 // --trial reports a checkout that is not origin/main as a warning instead of a failure, for a
 // trial build that is never published. The steps around it are in the release owner's runbook.
+import { checkUiStates } from './check-ui-states.mjs';
 import { STEPPING_STONES } from './lib/stepping-stones.mjs';
 import { SIGNING_HOME, SIGNING_NAME, NOTARY_PROFILE, signingIdentity } from './lib/signing.mjs';
 import { validServerUrl } from '../recorder/lib/analytics.js';
@@ -69,6 +70,11 @@ async function main() {
   const version = files.plugin.version;
   const vp = versionProblems(files);
   if (vp.length) vp.forEach(fail); else ok(`version ${version} in manifests, lockfile, README and CHANGELOG`);
+  try {
+    ok(checkUiStates({ fetch: !args.has('--no-fetch') }));
+  } catch (error) {
+    fail(error.message);
+  }
   const rp = releaseConfigProblems(JSON.parse(read('recorder/lib/release.json')));
   if (rp.length) rp.forEach(fail); else ok('release.json: production, Sign in with VideoDB, capture pinned for Windows and Linux');
 

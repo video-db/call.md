@@ -34,6 +34,8 @@ git push -u origin release/2.1.0
 4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Route maintenance-only PRs directly to `main` when appropriate. Bring required maintenance from `main` into the release branch through a `chore` PR before the final comparison. Keep one `## Unreleased` heading with all product bullets when resolving changelog conflicts.
 5. Run `node scripts/next-version.mjs` on the updated release branch **without** a plan. It reads merged PRs with `gh`, matches merge SHAs in the reachable tag-to-HEAD range and explains each label. It rejects missing or conflicting types, multiple feature PRs and unmatched first-parent commits. Use PRs for all changes. Do not rebase-merge or cherry-pick away their merge history. If the result changes, agree on the new scope and move the release work to the correctly named branch before freezing. Never discard an existing branch or its PRs.
 
+Reviewers check the **Behaviour** note alongside **Journeys**. Block a missing note or one that disagrees with the diff. Update the affected rows and Platforms cells in [scenarios](docs/scenarios.md) in the same PR. Record each intentional platform difference and its reason. On merge, give the documentation owner the merge SHA. Update affected interface flows, state tables, differences and source links that day, then move the guide pin to the release head even for a merge that leaves flows unchanged.
+
 ## Golden paths
 
 Every release candidate passes these on real machines before it is published, step by step against the previous release. Each PR names the paths it touches in its **Journeys** section and re-runs them on the platforms it changes. A change to native windows, input, display scaling or fonts stays on hold until its paths are re-run on a real machine.
@@ -58,6 +60,10 @@ Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 a
 When the previous release can't run a step, record that step as unavailable and compare with the last release where it worked, if it is comparable. On Ubuntu, 2.0.10 could not start for normal users, so its steps are unavailable there and the comparison uses the last working Ubuntu release. A path the previous release didn't have, such as Coming up in 2.1.0, is marked **new** and checked against its expected result instead of a baseline.
 
 ## Freeze and build
+
+- [ ] Before freeze, verify the scenarios against the app and review Platform differences against each system's golden paths. Check that the interface guide pins the exact release branch head. Repeat after the version bump and any later merge.
+
+From the repository root, run `npm ci --ignore-scripts` to install the development-only parsers. Set `CALL_MD_UI_STATES` to the local path of the current `ui-states.md` guide. Give it one full commit link of the form `https://github.com/video-db/call.md/tree/<40-character SHA>`. Put literal interface text in double quotes on one line. Quote only fixed fragments around dynamic values. Use curly quotes for interface text inside Mermaid diagrams. The checker compares each fragment with a single JavaScript string or template segment, HTML text node or interface attribute in the committed app and plugin. It cannot prove the text appears in the correct state. Run `node scripts/check-ui-states.mjs` after the version is set. Release preflight runs the same check and fails on a missing guide, stale pin or missing text. Keep the release branch available through preflight. `--no-fetch` uses the previously fetched release ref for offline checks.
 
 Prepare and check the release on a clean preparation branch created from the release branch.
 

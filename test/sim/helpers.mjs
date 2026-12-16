@@ -67,6 +67,7 @@ export function simEnv(platform, extra = {}) {
     ...process.env,
     PATH: `${path.join(SIM, 'bin')}${path.delimiter}${process.env.PATH}`,
     NODE_OPTIONS: `--require ${path.join(SIM, 'platform.cjs')}`,
+    CALL_MD_DEV: '0', // Simulate an installed copy even when the suite runs in development.
     CALL_MD_SIM_PLATFORM: platform,
     CALL_MD_SIM_ARCH: platform === 'darwin' ? 'arm64' : 'x64',
     CALL_MD_SIM_RELEASE: platform === 'darwin' ? '24.1.0' : '10.0.22631',
@@ -77,6 +78,9 @@ export function simEnv(platform, extra = {}) {
     CALL_MD_ANALYTICS: '0',
   };
   for (const k of ['CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']) delete env[k];
+  P.assertTempDir(P.meetingsRoot(env));
+  P.assertTempDir(P.resolveDataDir([], env));
+  P.assertTempDir(P.standaloneDataDir(env));
   return env;
 }
 
@@ -90,7 +94,10 @@ export function appIn(env) {
  * real ~/Call.md. A plain path; it is made when a meeting is written into it.
  */
 export function meetingsOf(data) {
-  return `${path.resolve(data)}-meetings`;
+  P.assertTempDir(data);
+  const dir = `${path.resolve(data)}-meetings`;
+  P.assertTempDir(dir);
+  return dir;
 }
 
 /** A meeting's folder inside a meetings folder, laid out the way the recorder does it (paths.meetingDir). */
@@ -109,7 +116,10 @@ export function meetingFolder(meetingsDir, id) {
 export function plainEnv(data, extra = {}) {
   const env = { ...process.env, CALL_MD_MEETINGS_DIR: meetingsOf(data), CALL_MD_APPS_DIR: path.join(os.tmpdir(), 'callmd-test-apps') };
   for (const k of ['CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR']) delete env[k];
-  return { ...env, ...extra };
+  const session = { ...env, ...extra };
+  P.assertTempDir(P.meetingsRoot(session));
+  P.assertTempDir(P.resolveDataDir([`--data-dir=${data}`], session));
+  return session;
 }
 
 /** The SessionStart hook: { notice, context, out }. */

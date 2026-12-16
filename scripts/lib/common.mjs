@@ -80,6 +80,8 @@ export function versionLess(a, b) {
 export function resolveDataDir(flagValue, env = process.env) {
   const standalone = standaloneApp(env);
   if (standalone) return standalone.dataDir;
+  // Never discover installed plugin data from a checkout or the user's home in tests.
+  if (paths.isTestRun(env)) return paths.resolveDataDir(usable(flagValue) ? [`--data-dir=${flagValue}`] : [], env);
   if (usable(flagValue)) return paths.realFolder(flagValue);
   if (usable(env.CLAUDE_PLUGIN_DATA)) return paths.realFolder(env.CLAUDE_PLUGIN_DATA);
   if (usable(env.CALL_MD_DATA)) return paths.realFolder(env.CALL_MD_DATA);

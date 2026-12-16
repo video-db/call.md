@@ -16,6 +16,12 @@ import { COMMON, tmpDir, simEnv, removeAll } from './sim/helpers.mjs';
 
 after(removeAll);
 
+test('the CLI uses temporary data even without a plugin environment', () => {
+  const dir = C.resolveDataDir(undefined, {});
+  assert.ok(dir.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
+  assert.throws(() => C.resolveDataDir(os.tmpdir() + '-sibling', {}), /os.tmpdir/);
+});
+
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = (server) => new Promise((resolve) => server.close(() => resolve()));
 

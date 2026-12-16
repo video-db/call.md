@@ -82,14 +82,23 @@ async function stopRecorder(dataDir) {
 // ------------------------------------------------------- the data folder
 
 test('the standalone app has one data folder per user, and only a test or a developer can move it [SA-01]', () => {
-  assert.equal(P.standaloneDataDir({}, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
-  assert.equal(P.standaloneDataDir({ LOCALAPPDATA: 'C:\\Users\\ada\\AppData\\Local' }, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
-  assert.equal(P.standaloneDataDir({}, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
-  assert.equal(P.standaloneDataDir({}, { platform: 'linux', home: '/home/ada' }), '/home/ada/.local/share/Call.md');
-  // A project's settings can set a variable for the commands a session runs: it must not move the folder.
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere' }, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', CALL_MD_DEV: '1' }, { platform: 'darwin', home: '/Users/ada' }), '/tmp/elsewhere');
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', NODE_TEST_CONTEXT: 'child' }), '/tmp/elsewhere');
+  // Exercise installed defaults outside the runner, which always enforces isolation.
+  const env = { ...process.env, HOME: tmpDir(), USERPROFILE: tmpDir() };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['-'], { env, encoding: 'utf8', input: String.raw`
+    const assert = require('node:assert/strict');
+    const P = require(${JSON.stringify(require.resolve('../recorder/lib/paths.js'))});
+    assert.equal(P.standaloneDataDir({}, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
+    assert.equal(P.standaloneDataDir({ LOCALAPPDATA: 'C:\\Users\\ada\\AppData\\Local' }, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
+    assert.equal(P.standaloneDataDir({}, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
+    assert.equal(P.standaloneDataDir({}, { platform: 'linux', home: '/home/ada' }), '/home/ada/.local/share/Call.md');
+    // A project's settings can set a variable for the commands a session runs: it must not move the folder.
+    assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere' }, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
+    assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', CALL_MD_DEV: '1' }, { platform: 'darwin', home: '/Users/ada' }), '/tmp/elsewhere');
+  ` });
+  assert.equal(result.status, 0, result.stderr);
+  const folder = tmpDir();
+  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: folder, NODE_TEST_CONTEXT: 'child' }), folder);
   // A test run that set nothing never gets the real folder.
   const inTest = P.standaloneDataDir({ NODE_TEST_CONTEXT: 'child' }, { platform: 'darwin', home: '/Users/ada' });
   assert.ok(inTest.startsWith(os.tmpdir()), inTest);

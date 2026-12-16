@@ -2,6 +2,7 @@
 
 require('./temp.cjs');
 const test = require('node:test');
+const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -94,11 +95,75 @@ test('the recorder takes its data folder by its real path, through a link too, a
   assert.equal(P.realFolder(path.join(base, 'nothing', 'here')), path.join(base, 'nothing', 'here'));
 });
 
-test('the meetings folder override is honoured only with CALL_MD_DEV=1 or in a test run, so a project cannot redirect meetings', () => {
-  const P2 = require('../lib/paths');
-  const os2 = require('node:os');
-  const p2 = require('node:path');
-  assert.equal(P2.meetingsRoot({ CALL_MD_MEETINGS_DIR: '/work/repo/meetings' }), p2.join(os2.homedir(), 'Call.md'));
-  assert.equal(P2.meetingsRoot({ CALL_MD_MEETINGS_DIR: '/work/repo/meetings', CALL_MD_DEV: '1' }), p2.resolve('/work/repo/meetings'));
-  assert.equal(P2.meetingsRoot({ CALL_MD_MEETINGS_DIR: '/tmp/m', NODE_TEST_CONTEXT: 'child-v8' }), p2.resolve('/tmp/m'));
+function runFixture(args, input) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'temp-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: temp, TMP: temp, TEMP: temp };
+  for (const key of ['NODE_TEST_CONTEXT', 'CALL_MD_DEV', 'CALL_MD_MEETINGS_DIR', 'CALL_MD_STANDALONE_DATA', 'CLAUDE_PLUGIN_DATA', 'CALL_MD_DATA']) delete env[key];
+  const result = spawnSync(process.execPath, args, { cwd: __dirname, env, encoding: 'utf8', input });
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+}
+
+test('stdin test flags alone keep meeting, plugin and standalone writes in temp', () => {
+  for (const args of [['--test-name-pattern=fixture', '-'], ['-', '--test']]) {
+    runFixture(args, `
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const os = require('node:os');
+      const P = require('../lib/paths');
+      assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
+      assert.equal(process.env.CALL_MD_DEV, undefined);
+      const temp = fs.realpathSync(os.tmpdir()) + path.sep;
+      function write(dir) {
+        assert.ok(P.realFolder(dir).startsWith(temp), dir);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'fixture.json'), '{}');
+      }
+      write(P.meetingsRoot({}));
+      write(P.resolveDataDir([], {}));
+      write(P.standaloneDataDir({}));
+      const { useMeetingsDir } = require('./helpers');
+      const dir = useMeetingsDir(path.join(os.tmpdir(), 'fixture'));
+      assert.equal(P.meetingsRoot(), dir);
+      write(P.meetingDir(P.resolveDataDir(), '2026-12-01-1200-fixture'));
+    `);
+  }
+});
+
+test('the shared fixture refuses plain stdin before running fixture code', () => {
+  runFixture(['-'], `
+    const assert = require('node:assert/strict');
+    assert.throws(() => require('./helpers'), /stdin fixtures/);
+  `);
+});
+
+test('installed defaults ignore a meetings override and development honours it', () => {
+  runFixture(['-'], `
+    const assert = require('node:assert/strict');
+    const path = require('node:path');
+    const os = require('node:os');
+    const P = require('../lib/paths');
+    const dir = path.join(os.tmpdir(), 'meetings');
+    assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir }), path.join(os.homedir(), 'Call.md'));
+    assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: dir, CALL_MD_DEV: '1' }), dir);
+  `);
+});
+
+test('a runner rejects non-temp paths, including links and missing descendants', () => {
+  const outside = os.tmpdir() + '-sibling';
+  const link = path.join(os.tmpdir(), 'escape');
+  fs.symlinkSync(path.dirname(os.tmpdir()), link, 'junction');
+  const dangling = path.join(os.tmpdir(), 'dangling');
+  fs.symlinkSync(outside, dangling, 'junction');
+  for (const dir of [outside, path.join(link, 'missing'), path.join(dangling, 'missing'), os.tmpdir()]) {
+    const env = { CALL_MD_DEV: '1', CALL_MD_MEETINGS_DIR: dir, CALL_MD_STANDALONE_DATA: dir };
+    assert.throws(() => P.meetingsRoot(env), /os.tmpdir/);
+    assert.throws(() => P.standaloneDataDir(env), /os.tmpdir/);
+    assert.throws(() => P.resolveDataDir([], { CALL_MD_DATA: dir }), /os.tmpdir/);
+    assert.throws(() => P.resolveDataDir([], { CLAUDE_PLUGIN_DATA: dir }), /os.tmpdir/);
+    assert.throws(() => P.resolveDataDir([`--data-dir=${dir}`]), /os.tmpdir/);
+    assert.throws(() => P.layout(dir), /os.tmpdir/);
+  }
 });

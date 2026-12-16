@@ -3,7 +3,7 @@
 /**
  * Where everything lives. Recorded meetings are in a folder of their own in
  * the home folder, so they are easy to find and survive an uninstall; the
- * recorder's own files stay in the plugin's data folder. Nothing under /tmp.
+ * recorder's own files stay in the plugin's data folder. Tests use temporary folders only.
  *
  *   ~/Call.md/ (%USERPROFILE%\Call.md on Windows; see meetingsRoot)
  *     index.md        every meeting, newest first (Call.md format)
@@ -46,27 +46,36 @@ const MEETINGS_ENV = 'CALL_MD_MEETINGS_DIR'; // tests and development: meetings 
 const STANDALONE_FOLDER = 'Call.md'; // in the user's application data folder
 const STANDALONE_ENV = 'CALL_MD_STANDALONE_DATA'; // tests and development: the standalone app's data goes here instead
 
-let testFolder = null;
+// A stdin fixture can have --test-name-pattern without NODE_TEST_CONTEXT.
+// A caller passing a reduced environment must not turn off the process guard.
+function isTestRun(env = process.env, argv = process.argv) {
+  const testFlag = (arg) => arg.startsWith('--test');
+  return Boolean(process.env.NODE_TEST_CONTEXT || env?.NODE_TEST_CONTEXT ||
+    process.execArgv.some(testFlag) || process.argv.some(testFlag) || argv.some(testFlag));
+}
 
-/**
- * Where recorded meetings live: CALL_MD_MEETINGS_DIR when it is set together
- * with CALL_MD_DEV=1 or inside a test run, otherwise Call.md in the home folder (~/Call.md, or
- * %USERPROFILE%\Call.md on Windows). The one place this is decided: the
- * recorder, the CLI, the monitor and the review all ask here.
- *
- * A test run (node --test) that did not set CALL_MD_MEETINGS_DIR gets a
- * throwaway folder of its own instead, so no test ever writes to the real
- * ~/Call.md.
- */
-function meetingsRoot(env = process.env) {
-  // Honoured only for developers and tests: a project's settings must not send meetings into its folder.
-  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
-  const set = allowed && typeof env[MEETINGS_ENV] === 'string' ? env[MEETINGS_ENV].trim() : '';
-  if (set) return path.resolve(set);
-  if (env && env.NODE_TEST_CONTEXT) {
-    if (!testFolder) testFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-test-meetings-'));
-    return testFolder;
+function assertTempDir(dir) {
+  const temp = fs.realpathSync(os.tmpdir());
+  const relative = path.relative(temp, realFolder(dir, true));
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Refusing to use a test folder outside os.tmpdir(): ' + dir);
   }
+}
+
+const testFolders = new Map();
+function testDir(kind, override) {
+  const prefix = path.join(os.tmpdir(), 'callmd-test-' + kind + '-');
+  if (!override && !testFolders.has(prefix)) testFolders.set(prefix, fs.mkdtempSync(prefix));
+  const dir = override ? path.resolve(override) : testFolders.get(prefix);
+  assertTempDir(dir);
+  return dir;
+}
+
+/** Only developers and tests may redirect meetings. */
+function meetingsRoot(env = process.env) {
+  const set = typeof env?.[MEETINGS_ENV] === 'string' ? env[MEETINGS_ENV].trim() : '';
+  if (isTestRun(env)) return testDir('meetings', set);
+  if (set && env.CALL_MD_DEV === '1') return path.resolve(set);
   return path.join(os.homedir(), MEETINGS_FOLDER);
 }
 
@@ -80,10 +89,9 @@ function meetingsRoot(env = process.env) {
  * folder, so no test ever writes to the real one.
  */
 function standaloneDataDir(env = process.env, { platform = process.platform, home = os.homedir() } = {}) {
-  const allowed = env && (env.CALL_MD_DEV === '1' || env.NODE_TEST_CONTEXT);
-  const set = allowed && typeof env[STANDALONE_ENV] === 'string' ? env[STANDALONE_ENV].trim() : '';
-  if (set) return path.resolve(set);
-  if (env && env.NODE_TEST_CONTEXT) return path.join(os.tmpdir(), `callmd-test-standalone-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+  const set = typeof env?.[STANDALONE_ENV] === 'string' ? env[STANDALONE_ENV].trim() : '';
+  if (isTestRun(env)) return testDir('standalone', set);
+  if (set && env.CALL_MD_DEV === '1') return path.resolve(set);
   if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', STANDALONE_FOLDER);
   if (platform === 'win32') {
     const local = env && typeof env.LOCALAPPDATA === 'string' && path.win32.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : path.win32.join(home, 'AppData', 'Local');
@@ -98,13 +106,19 @@ function standaloneDataDir(env = process.env, { platform = process.platform, hom
  * existing parent, joined with the rest. ~/.claude reached through a link (dotfiles) and the same
  * folder spelled directly are then one folder, spelled one way.
  */
-function realFolder(dir) {
+function realFolder(dir, strict = false) {
   const rest = [];
   let cur = path.resolve(dir);
   for (;;) {
     try {
       return path.join(fs.realpathSync(cur), ...rest.reverse());
-    } catch {
+    } catch (error) {
+      if (strict && error.code !== 'ENOTDIR') {
+        // A file in the way is checked on the next iteration. Reject dangling links.
+        if (error.code !== 'ENOENT' || fs.lstatSync(cur, { throwIfNoEntry: false })) {
+          throw new Error('Cannot verify test folder under os.tmpdir(): ' + dir, { cause: error });
+        }
+      }
       const parent = path.dirname(cur);
       if (parent === cur) return path.resolve(dir);
       rest.push(path.basename(cur));
@@ -116,9 +130,9 @@ function realFolder(dir) {
 /** Resolve the data root from --data-dir=, CLAUDE_PLUGIN_DATA or CALL_MD_DATA, as its real path (see realFolder). */
 function resolveDataDir(argv = process.argv, env = process.env) {
   const flag = argv.find((a) => a.startsWith('--data-dir='));
-  if (flag) return realFolder(flag.slice('--data-dir='.length));
-  if (env.CLAUDE_PLUGIN_DATA) return realFolder(env.CLAUDE_PLUGIN_DATA);
-  if (env.CALL_MD_DATA) return realFolder(env.CALL_MD_DATA);
+  const dir = flag ? flag.slice('--data-dir='.length) : env.CLAUDE_PLUGIN_DATA || env.CALL_MD_DATA;
+  if (isTestRun(env, argv)) return realFolder(testDir('data', dir));
+  if (flag || dir) return realFolder(dir);
   return realFolder(findInstalledDataDir(env) || path.join(os.homedir(), '.claude', 'plugins', 'data', PLUGIN_NAME));
 }
 
@@ -134,6 +148,7 @@ function claudeConfigDir(env = process.env, home = os.homedir()) {
  * folder that starts with the plugin name.
  */
 function findInstalledDataDir(env = process.env) {
+  if (isTestRun(env)) return null;
   const base = path.join(claudeConfigDir(env), 'plugins', 'data');
   let entries = [];
   try {
@@ -160,6 +175,7 @@ function findInstalledDataDir(env = process.env) {
 }
 
 function layout(dataDir) {
+  if (isTestRun()) assertTempDir(dataDir);
   const meetings = meetingsRoot();
   return {
     root: dataDir,
@@ -235,7 +251,9 @@ function isMeetingId(id) {
  */
 function meetingDir(dataDir, meetingId) {
   if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
-  return path.join(meetingsRoot(), meetingId);
+  const dir = path.join(meetingsRoot(), meetingId);
+  if (isTestRun()) assertTempDir(dir);
+  return dir;
 }
 
 /** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */
@@ -334,6 +352,8 @@ function recentMeetings(dataDir, n = 5) {
 
 module.exports = {
   PLUGIN_NAME,
+  isTestRun,
+  assertTempDir,
   claudeConfigDir,
   MEETINGS_FOLDER,
   MEETINGS_ENV,

@@ -681,7 +681,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         const L = window.CallmdLayout;
         const area = { x: 100, y: 0, width, height: 900 };
         const dock = { h, v: 'bottom' };
-        window.trace = { edges: [], reports: [] };
+        window.trace = { edges: [], reports: [], shapeEdges: [] };
         function placeBar(b) {
           const anchor = L.screenAnchor({ dock }, area, b);
           const next = L.place({ anchor, area, bar: b, panel: { width: 720, height: 700 } });
@@ -699,8 +699,13 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         window.callmd.send = (_, msg) => {
           sent.push(msg);
           if (msg.type === 'size') placeBar(msg.bar);
+          if (msg.type === 'shape' && h === 'right') {
+            const part = msg.parts[0];
+            trace.shapeEdges.push(part.x + part.width);
+          }
         };
         placeBar(JSON.parse(lastSize).bar);
+        if (h === 'right') emit({ type: 'shape' });
         window.sample = function frame() {
           const rect = bar.getBoundingClientRect();
           trace.edges.push(trace.x + (h === 'right' ? rect.right : rect.left));
@@ -713,13 +718,18 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
       await page.mouse.move(0, 0);
       await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const { edges, reports } = await page.evaluate(() => {
+      const { edges, reports, shapeEdges } = await page.evaluate(() => {
         cancelAnimationFrame(trace.frame);
         return trace;
       });
       const span = Math.max(...edges) - Math.min(...edges);
       const info = JSON.stringify({ h, width, span, reports });
       assert.ok(edges.length > 10 && span <= .5, info);
+      if (h === 'right') {
+        // Even a subpixel change across a whole DIP would grow the rounded native region.
+        assert.ok(shapeEdges.length > 2, info);
+        assert.deepEqual([...new Set(shapeEdges)], [752 - 24], info);
+      }
       assert.deepEqual(reports, [{ moving: false, moved: false }, { moving: false, moved: false }], info);
     }
   });

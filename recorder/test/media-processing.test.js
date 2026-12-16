@@ -1516,7 +1516,9 @@ for (const prior of ['none', 'accepted', 'rejected', 'unknown']) {
           assert.deepEqual(info.clip_attempts[key], { id: attempt });
           assert.equal(info.clips?.length || 0, 0);
           const receipt = store.readJson(path.join(f.rec.d.dataDir, 'media', key + '.json'));
-          assert.deepEqual(receipt.next, { status: 'starting', attempt });
+          assert.equal(receipt.next.status, 'starting');
+          assert.equal(receipt.next.attempt, attempt);
+          assert.ok(Number.isFinite(receipt.next.dispatched_at));
         } else {
           assert.ok(final.ok);
           assert.equal(info.clips.length, 1);
@@ -1631,4 +1633,174 @@ test('clip matrix / rejected / 503 / busy acceptance, retirement and reservation
   assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', backup.jobUrl], ['render', 'a1']]);
   assert.deepEqual(f.read().clip_attempts[key], { id: active.attempt });
   assert.equal(f.read().clip_receipts?.[key], undefined);
+});
+
+test('clip matrix / older rejected receipt stuck / current pre-dispatch rejection', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const write = store.writeJson, remove = fs.rmSync;
+  let receipt, key, busy = true;
+  t.mock.method(store, 'writeJson', (target, data, ...args) => {
+    if (data.next?.status === 'starting') {
+      if (receipt && busy) throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+      receipt = target;
+      key = data.revision;
+    }
+    return write(target, data, ...args);
+  });
+  t.mock.method(fs, 'rmSync', (target, ...args) => {
+    if (busy && target === receipt) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return remove(target, ...args);
+  });
+  f.replies.render = () => { throw Object.assign(new Error('refused'), { response: { status: 429 } }); };
+  await f.run();
+  const first = f.read().clip_attempts[key];
+  f.replies.render = clipReady;
+  await f.run();
+  const second = f.read().clip_attempts[key];
+  assert.ok(first.rejected && second.rejected);
+  assert.notEqual(second.id, first.id);
+  assert.equal(store.readJson(receipt).next.attempt, first.id);
+  assert.equal(f.requests.length, 1);
+  await f.rec.shutdown();
+  busy = false;
+  assert.ok((await f.make().clip(clipRange)).ok);
+  assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a1']]);
+});
+
+const holdLine = "Call.md couldn't confirm whether the clip was made. Ask again in two minutes to check.";
+const warningLine = 'The clip may already exist. Making it again could use more credits. Make it again?';
+
+function ambiguousClip(t) {
+  const f = actionFixture(t, 'mixed clip');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.replies.render = () => { throw Object.assign(new Error('unknown'), { response: { status: 503 } }); };
+  return { ...f, advance: ms => { now += ms; } };
+}
+
+for (const phase of ['before two minutes', 'after without confirmation', 'after with confirmation', 'relaunch during hold']) {
+  test('clip matrix / 503 / ' + phase, async t => {
+    const f = ambiguousClip(t);
+    assert.equal((await f.run()).message, holdLine);
+    let rec = f.rec;
+    f.advance(60000);
+    if (phase === 'relaunch during hold') {
+      await rec.shutdown();
+      rec = f.make();
+    }
+    f.advance(59999);
+    const held = await rec.clip({ ...clipRange, makeAgain: 'yes' });
+    assert.equal(held.message, holdLine);
+    assert.equal(held.confirmation, undefined);
+    assert.deepEqual(f.requests, [['render', 'a1']]);
+    if (phase === 'before two minutes') return;
+    f.advance(1);
+    const prompt = await rec.clip(clipRange);
+    assert.equal(prompt.status, 'confirmation_required');
+    assert.equal(prompt.message, warningLine);
+    assert.ok(prompt.confirmation);
+    assert.deepEqual(await rec.clip(clipRange), prompt);
+    assert.deepEqual(await rec.clip({ ...clipRange, makeAgain: 'yes' }), prompt);
+    assert.deepEqual(f.requests, [['render', 'a1']]);
+    if (phase === 'after without confirmation') return;
+    const yes = { ...clipRange, makeAgain: prompt.confirmation };
+    f.replies.render = clipReady;
+    const results = await Promise.all([rec.clip(yes), rec.clip(yes)]);
+    assert.ok(results.every(r => r.ok));
+    assert.deepEqual(await f.make().clip(yes), results[0]);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a1']]);
+  });
+}
+
+test('a confirmation only spends once on the original account, recording, range and attempt', async t => {
+  const f = ambiguousClip(t);
+  await f.run();
+  f.advance(120000);
+  const prompt = await f.run();
+  const yes = { ...clipRange, makeAgain: prompt.confirmation };
+  f.sign('b1');
+  assert.equal((await f.rec.clip(yes)).message, signInForClip);
+  f.sign('a2');
+  await f.rec.clip({ ...yes, end: '00:11' });
+  const original = f.read();
+  store.writeJson(f.info, { ...original, capture_session_id: 'replacement' });
+  await f.rec.clip(yes);
+  store.writeJson(f.info, original);
+  assert.deepEqual(f.requests, [['render', 'a1']]);
+  await f.rec.shutdown();
+  const reopened = f.make();
+  assert.equal((await reopened.clip(yes)).message, holdLine);
+  f.advance(120000);
+  const later = await reopened.clip(yes);
+  assert.equal(later.message, warningLine);
+  assert.notEqual(later.confirmation, prompt.confirmation);
+  assert.deepEqual(f.requests, [['render', 'a1'], ['render', 'a2']]);
+});
+
+for (const late of ['job', 'result']) {
+  test('a late ' + late + ' supersedes confirmation of an unknown clip', async t => {
+    const f = ambiguousClip(t);
+    await f.run();
+    f.advance(120000);
+    const { confirmation } = await f.run();
+    const [key, { id: attempt }] = Object.entries(f.read().clip_attempts)[0];
+    const file = path.join(f.rec.d.dataDir, 'media', key + '.json');
+    const answer = late === 'job' ? pending('found') : clipReady;
+    const credential = f.rec.d.auth.credential;
+    f.rec.d.auth.credential = async () => {
+      store.writeJson(file, { revision: key, next: { ...answer, attempt } });
+      return credential();
+    };
+    f.replies.renderStatus = clipReady;
+    assert.ok((await f.rec.clip({ ...clipRange, makeAgain: confirmation })).ok);
+    const gets = late === 'job' ? [['renderStatus', 'a1', answer.jobUrl]] : [];
+    assert.deepEqual(f.requests, [['render', 'a1'], ...gets]);
+  });
+}
+
+for (const fault of ['read', 'write']) {
+  test('clip matrix / pre-dispatch rejection / busy meeting ' + fault, async t => {
+    const f = actionFixture(t, 'mixed clip');
+    const write = store.writeJson, read = store.readJson;
+    let receipt, busy = false;
+    t.mock.method(store, 'writeJson', (target, data, ...args) => {
+      if (!receipt && data.next?.status === 'starting') {
+        receipt = target;
+        busy = true;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      if (busy && target === f.info && fault === 'write') {
+        busy = false;
+        throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+      }
+      return write(target, data, ...args);
+    });
+    t.mock.method(store, 'readJson', (target, ...args) => {
+      if (busy && target === f.info && fault === 'read') { busy = false; return null; }
+      return read(target, ...args);
+    });
+    await f.run();
+    assert.equal(busy, false);
+    assert.deepEqual(f.requests, []);
+    const { revision, next } = read(receipt);
+    assert.deepEqual(next, { status: 'rejected', beforeDispatch: true, attempt: f.read().clip_attempts[revision].id });
+    await f.rec.shutdown();
+    f.replies.render = clipReady;
+    assert.ok((await f.make().clip(clipRange)).ok);
+    assert.ok((await f.make().clip(clipRange)).ok);
+    assert.deepEqual(f.requests, [['render', 'a1']]);
+  });
+}
+
+test('a missing receipt alone never authorizes a new clip', async t => {
+  const f = ambiguousClip(t);
+  await f.run();
+  const key = Object.keys(f.read().clip_attempts)[0];
+  fs.rmSync(path.join(f.rec.d.dataDir, 'media', key + '.json'));
+  await f.rec.shutdown();
+  f.advance(120000);
+  const result = await f.make().clip(clipRange);
+  assert.equal(result.status, 'pending');
+  assert.equal(result.confirmation, undefined);
+  assert.deepEqual(f.requests, [['render', 'a1']]);
 });

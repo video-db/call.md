@@ -33,7 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
-const { decideClip, reserveClip, commitClip } = require('./clip-attempt');
+const { decideClip, reserveClip, commitClip, clipHold, warnClip } = require('./clip-attempt');
 const { MediaJob, MediaPaused, MediaReceipt, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
@@ -6400,7 +6400,7 @@ class Recorder {
     return this.pages.remove(id);
   }
 
-  async clip({ meeting, start, end, title }) {
+  async clip({ meeting, start, end, title, makeAgain }) {
     const id = this.resolveMeetingId(meeting);
     if (!id) return { ok: false, message: this.notFound(meeting) };
     const s = T.parseClock(start);
@@ -6426,15 +6426,16 @@ class Recorder {
             (rec.source === 'mix' ? JSON.stringify(latest.tracks) !== JSON.stringify(rec.tracks) : latest.video_id !== rec.video_id)) throw new MediaPaused();
         return now;
       };
-      return await this.makeClip(id, rec, { s, e, title, guard });
+      if (makeAgain !== undefined && rec.source !== 'mix') return clipUnavailable();
+      return await this.makeClip(id, rec, { s, e, title, guard, makeAgain });
     } catch (error) {
       if (!(error instanceof MediaPaused)) throw error;
       return { ok: false, status: 'invalid', message: 'Sign in with the account that recorded this call to make a clip.' };
     }
   }
 
-  async makeClip(id, rec, { s, e, title, guard }) {
-    if (rec.source === 'mix') return this.mixClip(id, rec, { s, e, title, guard });
+  async makeClip(id, rec, { s, e, title, guard, makeAgain }) {
+    if (rec.source === 'mix') return this.mixClip(id, rec, { s, e, title, guard, makeAgain });
     const info = guard();
     const dir = P.meetingDir(this.d.dataDir, id);
     const events = store.readJsonLines(path.join(dir, 'events.jsonl'));
@@ -6478,7 +6479,7 @@ class Recorder {
    * same clip again picks that job up instead of making another.
    * s, e: transcript times (seconds from the meeting start).
    */
-  async mixClip(id, rec, { s, e, title, guard }) {
+  async mixClip(id, rec, { s, e, title, guard, makeAgain }) {
     const dir = P.meetingDir(this.d.dataDir, id);
     const raw = R.loadMeeting(dir);
     const plan = MIX.planMix(raw, rec.tracks);
@@ -6497,7 +6498,7 @@ class Recorder {
       return result;
     }
     const when = { start: T.formatClock(s), end: T.formatClock(e) };
-    const run = this.renderClip(id, key, keyFor, when, title, guard, () => MIX.composition(plan, { from: rs, to: re }));
+    const run = this.renderClip(id, key, keyFor, when, title, guard, makeAgain, () => MIX.composition(plan, { from: rs, to: re }));
     this.clipChecks.set(key, run);
     try {
       return await run;
@@ -6508,10 +6509,18 @@ class Recorder {
 
   // Both an acknowledgement and a definitive refusal must survive a
   // locked receipt. A later request must never depend on unlink succeeding.
-  async checkpointClip(receipt, backup, answer) {
+  async checkpointClip(receipt, backup, answer, retire) {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await sleep(delay);
+      // If the intent could not be written, try retiring the exact
+      // reservation in the meeting first. The receipt may still be busy.
+      if (retire) {
+        try {
+          retire();
+          return 'meeting';
+        } catch { /* persist the known outcome independently below */ }
+      }
       try {
         receipt.write(answer);
         return 'primary';
@@ -6523,26 +6532,26 @@ class Recorder {
   }
 
   async startClip(receipt, vdb, composition, backup, attempt, reject) {
-    // An unanswered attempt is unknown even after relaunch.
-    try {
-      receipt.write({ status: 'starting', attempt });
-    } catch (error) {
-      reject(); // Nothing was dispatched.
-      throw error;
-    }
     const ack = Promise.withResolvers();
     this.mediaWrites.add(ack);
     try {
+      // Only this catch can prove that the request never went out.
+      try {
+        receipt.write({ status: 'starting', attempt, dispatched_at: Date.now() });
+      } catch (error) {
+        await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, beforeDispatch: true }, () => reject(true));
+        throw error;
+      }
       let started;
       try {
         started = await vdb.startRender(composition);
       } catch (error) {
-        if (refusedMediaWrite(error) || error.terminalJob) {
-          const saved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt });
-          if (saved) reject();
-        }
+        if (!refusedMediaWrite(error) && !error.terminalJob) return { status: 'unknown' };
+        const saved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt });
+        if (saved) reject();
         throw error;
       }
+      if (started?.status !== 'done' && !started?.jobUrl) return { status: 'unknown' };
       const saved = await this.checkpointClip(receipt, backup, { ...started, attempt });
       return saved === 'primary' ? started : null;
     } finally {
@@ -6551,12 +6560,20 @@ class Recorder {
     }
   }
 
-  async renderClip(id, key, keyFor, when, title, guard, composition) {
+  async renderClip(id, key, keyFor, when, title, guard, makeAgain, composition) {
     const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
     const receipt = new MediaReceipt(this, key);
-    const info = guard();
-    const decision = decideClip(info, key, when, receipt);
+    // Check again after credential acquisition. A late acknowledgement
+    // takes precedence even when the person has already said yes.
+    const initial = guard();
+    let vdb = await this.client();
+    const current = guard(vdb?.apiKey);
+    const decision = decideClip(current, key, when, receipt, makeAgain);
     if (!decision) return clipUnavailable(true);
+    if (!decision.completed && current.clip_attempts?.[key]?.id !== initial.clip_attempts?.[key]?.id) return clipUnavailable(true);
+    if (decision.reply) return decision.reply;
+    if (decision.warn) return warnClip(file, current, key);
+    if (makeAgain !== undefined && decision.start && !decision.confirmed) return clipUnavailable();
     const { completed: complete, legacy } = decision;
     if (complete) {
       const { playerUrl, streamUrl } = playbackLinks({ playerUrl: complete.player_url, streamUrl: complete.stream_url });
@@ -6565,15 +6582,11 @@ class Recorder {
       return { ok: true, meeting_id: id, title, start, end, created_at, player_url: playerUrl, stream_url: streamUrl, access: 'Anyone with the link can play it.' };
     }
     let { jobUrl, made } = decision;
-    let vdb = await this.client();
-    const current = guard(vdb?.apiKey);
     if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    if (current.clip_attempts?.[key]?.id !== info.clip_attempts?.[key]?.id ||
-        current.clip_attempts?.[key]?.rejected !== info.clip_attempts?.[key]?.rejected) return clipUnavailable(true);
     const attempt = reserveClip(file, current, key, decision);
     if (!attempt) return clipUnavailable(true);
-    const save = clip => {
-      commitClip(file, guard(), key, attempt, jobUrl, legacy, clip);
+    const save = (clip, beforeDispatch) => {
+      commitClip(file, guard(), key, attempt, jobUrl, legacy, clip, beforeDispatch);
       receipt.clear();
     };
     const backup = answer => {
@@ -6589,9 +6602,10 @@ class Recorder {
     };
     try {
       if (decision.start) {
-        const started = await this.startClip(receipt, vdb, composition(), backup, attempt, () => save(null));
+        const started = await this.startClip(receipt, vdb, composition(), backup, attempt, beforeDispatch => save(null, beforeDispatch));
         guard();
         if (!started) return clipUnavailable(true);
+        if (started.status === 'unknown') return clipHold();
         if (started.status === 'done') made = started;
         else if (started.jobUrl) jobUrl = started.jobUrl;
         else return clipUnavailable(true);

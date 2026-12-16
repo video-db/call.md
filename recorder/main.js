@@ -5442,7 +5442,7 @@ function routes() {
     'POST /unwatch': (b) => recorder.unwatch({ id: b.id }),
     'POST /share': (b) => recorder.share({ meeting: b.meeting, what: b.what }),
     'POST /unshare': (b) => recorder.unsharePage({ meeting: b.meeting }),
-    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title }),
+    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title, makeAgain: b.makeAgain }),
     'POST /review': (b) => recorder.review(b.meeting || null, { open: b.open !== false && !b.refresh, refreshOnly: Boolean(b.refresh) }),
     'POST /upcoming': () => {
       checkReminders();

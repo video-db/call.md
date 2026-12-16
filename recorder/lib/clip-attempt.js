@@ -4,10 +4,16 @@ const { randomUUID } = require('node:crypto');
 const { MediaPaused } = require('./media-job');
 const store = require('./store');
 
+const HOLD_MS = 120_000;
+
+function clipHold() {
+  return { ok: false, status: 'pending', message: "Call.md couldn't confirm whether the clip was made. Ask again in two minutes to check." };
+}
+
 // The meeting owns the current attempt ID independently of the receipt.
 // A missing receipt can mean the job moved to a row. An unreadable one
 // can only be recovered from the matching acknowledgement in the meeting.
-function decideClip(info, key, when, receipt) {
+function decideClip(info, key, when, receipt, makeAgain) {
   const rows = Array.isArray(info.clips) ? info.clips : [];
   const current = info.clip_attempts?.[key];
   const active = current?.id;
@@ -24,6 +30,12 @@ function decideClip(info, key, when, receipt) {
     if (!(error instanceof MediaPaused)) throw error;
     if (!active || current.rejected || backup?.attempt !== active || backup.status === 'rejected') return null;
   }
+  // The meeting can record a refusal before dispatch while the previous
+  // rejected receipt is still locked. Neither attempt can have a live job.
+  if (primary?.status === 'rejected' && current?.rejected) return { start: true };
+  if (primary?.status === 'rejected' && active && backup?.attempt === active && backup.status === 'rejected') {
+    return { start: true, rejected: backup };
+  }
   if (primary && (!primary.attempt || (active && primary.attempt !== active))) return null;
   if (current?.rejected) return { start: true };
   const attempt = active || primary?.attempt || backup?.attempt;
@@ -39,6 +51,11 @@ function decideClip(info, key, when, receipt) {
     const matching = pending.filter(c => c.clip_key === key && c.clip_attempt === attempt);
     const row = matching.length === 1 ? matching[0] : null;
     const jobUrl = saved?.jobUrl || row?.job_url;
+    if (!jobUrl && active && saved?.status === 'starting' && Number.isFinite(saved.dispatched_at)) {
+      if (Date.now() < saved.dispatched_at + HOLD_MS) return { reply: clipHold() };
+      if (current.confirmation && makeAgain === current.confirmation) return { start: true, confirmed: true };
+      return { warn: true };
+    }
     if (!jobUrl) return null;
     return { attempt, jobUrl, title: row?.job_url === jobUrl ? row.title : null, legacy: saved?.legacy };
   }
@@ -50,6 +67,20 @@ function decideClip(info, key, when, receipt) {
   if (candidates.length !== 1) return null;
   const row = candidates[0];
   return { attempt: row.clip_attempt, jobUrl: row.job_url, title: row.title, legacy: row.clip_attempt ? undefined : when };
+}
+
+// Issue the code only when the warning is shown. Reserving a replacement
+// consumes it in the same write, even if that replacement also loses its reply.
+function warnClip(file, info, key) {
+  const current = info.clip_attempts[key];
+  if (!current.confirmation) {
+    current.confirmation = randomUUID().replaceAll('-', '').slice(0, 16);
+    store.writeJson(file, info);
+  }
+  return {
+    ok: false, status: 'confirmation_required', confirmation: current.confirmation,
+    message: 'The clip may already exist. Making it again could use more credits. Make it again?',
+  };
 }
 
 function removeKey(info, field, key) {
@@ -91,7 +122,7 @@ function reserveClip(file, info, key, decision) {
   return attempt;
 }
 
-function commitClip(file, info, key, attempt, jobUrl, legacy, clip) {
+function commitClip(file, info, key, attempt, jobUrl, legacy, clip, beforeDispatch) {
   if (info.clip_attempts?.[key]?.id !== attempt) throw new MediaPaused();
   retireRow(info, key, attempt, jobUrl, legacy);
   if (info.clip_receipts?.[key]?.attempt === attempt) removeKey(info, 'clip_receipts', key);
@@ -101,8 +132,9 @@ function commitClip(file, info, key, attempt, jobUrl, legacy, clip) {
   } else {
     // A stale starting marker can survive even a successful local commit.
     info.clip_attempts[key].rejected = true;
+    if (beforeDispatch) info.clip_attempts[key].before_dispatch = true;
   }
   store.writeJson(file, info);
 }
 
-module.exports = { decideClip, reserveClip, commitClip };
+module.exports = { decideClip, reserveClip, commitClip, clipHold, warnClip };

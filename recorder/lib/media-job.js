@@ -46,7 +46,8 @@ class MediaReceipt {
 
   read(required = false) {
     let answer = this.answers.get(this.key);
-    if (!answer) {
+    // A provisional marker must not hide a job link saved since the last check.
+    if (!answer || answer.next?.status === 'starting') {
       try {
         fs.statSync(this.file);
       } catch (error) {

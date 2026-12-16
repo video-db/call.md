@@ -100,8 +100,9 @@ function screenListOpen() {
 function screenListLeft() {
   if (!screenListOpen()) return;
   clearTimeout(screenListTimer);
+  const id = pick.id;
   screenListTimer = setTimeout(() => {
-    if (!hovered && !overControls && screenListOpen()) send({ type: 'window-pick', cancel: true });
+    if (!hovered && !overControls && screenListOpen() && id === pick.id) sendPicker({ type: 'window-pick', cancel: true });
   }, SCREEN_LIST_LEAVE_MS);
 }
 

@@ -15,7 +15,7 @@
  */
 
 const fs = require('fs');
-const { hash, randomUUID } = require('node:crypto');
+const { hash } = require('node:crypto');
 const path = require('path');
 const P = require('./paths');
 const store = require('./store');
@@ -33,6 +33,7 @@ const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
+const { decideClip, reserveClip, commitClip } = require('./clip-attempt');
 const { MediaJob, MediaPaused, MediaReceipt, mediaOwner } = require('./media-job');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
 const { playable, playbackLinks } = require('./player');
@@ -6490,15 +6491,6 @@ class Recorder {
       info.started_at, info.collection_id, info.export.stream_url, info.export.tracks, s, e, rs, re]));
     const info = guard();
     const key = keyFor(info);
-    // A committed result is authoritative even if its receipt could
-    // not be removed. A different clip at the same time is unrelated.
-    const complete = Array.isArray(info.clips) && info.clips.find(c => c?.clip_key === key && !c.status);
-    if (complete) {
-      const { playerUrl, streamUrl } = playbackLinks({ playerUrl: complete.player_url, streamUrl: complete.stream_url });
-      if (!playerUrl) return clipUnavailable();
-      const { title, start, end, created_at } = complete;
-      return { ok: true, meeting_id: id, title, start, end, created_at, player_url: playerUrl, stream_url: streamUrl, access: 'Anyone with the link can play it.' };
-    }
     if (this.clipChecks.has(key)) {
       const result = await this.clipChecks.get(key);
       guard();
@@ -6530,12 +6522,12 @@ class Recorder {
     return backedUp ? 'meeting' : null;
   }
 
-  async startClip(receipt, vdb, composition, backup, attempt) {
+  async startClip(receipt, vdb, composition, backup, attempt, reject) {
     // An unanswered attempt is unknown even after relaunch.
     try {
       receipt.write({ status: 'starting', attempt });
     } catch (error) {
-      receipt.clear(); // Nothing was dispatched.
+      reject(); // Nothing was dispatched.
       throw error;
     }
     const ack = Promise.withResolvers();
@@ -6547,7 +6539,7 @@ class Recorder {
       } catch (error) {
         if (refusedMediaWrite(error) || error.terminalJob) {
           const saved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt });
-          if (saved) receipt.clear();
+          if (saved) reject();
         }
         throw error;
       }
@@ -6560,13 +6552,34 @@ class Recorder {
   }
 
   async renderClip(id, key, keyFor, when, title, guard, composition) {
-    const dir = P.meetingDir(this.d.dataDir, id);
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
     const receipt = new MediaReceipt(this, key);
     const info = guard();
+    const decision = decideClip(info, key, when, receipt);
+    if (!decision) return clipUnavailable(true);
+    const { completed: complete, legacy } = decision;
+    if (complete) {
+      const { playerUrl, streamUrl } = playbackLinks({ playerUrl: complete.player_url, streamUrl: complete.stream_url });
+      if (!playerUrl) return clipUnavailable();
+      const { title, start, end, created_at } = complete;
+      return { ok: true, meeting_id: id, title, start, end, created_at, player_url: playerUrl, stream_url: streamUrl, access: 'Anyone with the link can play it.' };
+    }
+    let { jobUrl, made } = decision;
+    let vdb = await this.client();
+    const current = guard(vdb?.apiKey);
+    if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
+    if (current.clip_attempts?.[key]?.id !== info.clip_attempts?.[key]?.id ||
+        current.clip_attempts?.[key]?.rejected !== info.clip_attempts?.[key]?.rejected) return clipUnavailable(true);
+    const attempt = reserveClip(file, current, key, decision);
+    if (!attempt) return clipUnavailable(true);
+    const save = clip => {
+      commitClip(file, guard(), key, attempt, jobUrl, legacy, clip);
+      receipt.clear();
+    };
     const backup = answer => {
-      const file = path.join(dir, 'info.json');
       const now = store.readJson(file);
-      if (now?.meeting_id !== id || now.export?.status !== 'ready' || now.export.source !== 'mix' || keyFor(now) !== key) return false;
+      if (now?.meeting_id !== id || now.clip_attempts?.[key]?.id !== attempt || now.export?.status !== 'ready' ||
+          now.export.source !== 'mix' || keyFor(now) !== key) return false;
       try {
         store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
         return true;
@@ -6574,37 +6587,9 @@ class Recorder {
         return false;
       }
     };
-    const rows = Array.isArray(info.clips) ? info.clips : [];
-    const matches = c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end;
-    const exact = rows.find(c => matches(c) && c.clip_key === key);
-    const fallback = info.clip_receipts?.[key];
-    if (fallback && (fallback.key !== key || !fallback.attempt || !fallback.status)) return clipUnavailable(true);
-    let saved = fallback;
     try {
-      const primary = receipt.read();
-      if (primary) {
-        const sameAttempt = fallback && fallback.attempt === primary.attempt;
-        if (!sameAttempt || (primary.status !== 'starting' && fallback.status !== 'rejected')) saved = primary;
-      }
-    } catch (error) {
-      if (!(error instanceof MediaPaused)) throw error;
-      // A pending row alone cannot identify the job in an unreadable receipt.
-      if (!fallback || fallback.status === 'rejected') return clipUnavailable(true);
-    }
-    // Only a read, superseded starting marker can yield to a pending row.
-    if (exact && saved?.status === 'starting' && exact.clip_attempt === saved.attempt) saved = null;
-    const earlier = saved ? null : exact || rows.find(c => matches(c) && !c.clip_key);
-    const rejected = saved?.status === 'rejected';
-    let jobUrl = saved ? saved.jobUrl : earlier?.job_url;
-    let made = saved?.status === 'done' ? saved : null;
-    if (saved && !jobUrl && !made && !rejected) return clipUnavailable(true);
-    const attempt = !rejected && (saved?.attempt || earlier?.clip_attempt) || randomUUID();
-    let vdb = await this.client();
-    guard(vdb?.apiKey);
-    if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    try {
-      if (!jobUrl && !made) {
-        const started = await this.startClip(receipt, vdb, composition(), backup, attempt);
+      if (decision.start) {
+        const started = await this.startClip(receipt, vdb, composition(), backup, attempt, () => save(null));
         guard();
         if (!started) return clipUnavailable(true);
         if (started.status === 'done') made = started;
@@ -6625,11 +6610,10 @@ class Recorder {
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
       if (jobUrl && error.terminalJob) {
-        const resolved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, rejectedJob: jobUrl });
+        const resolved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, rejectedJob: jobUrl, legacy });
         guard();
         if (!resolved) return clipUnavailable(true);
-        this.saveClip(dir, guard, key, when, jobUrl, null);
-        receipt.clear();
+        save(null);
       }
       guard();
       if (jobUrl && !error.terminalJob) return clipUnavailable(true);
@@ -6637,34 +6621,16 @@ class Recorder {
       if (blocked) return this.blockAccount(blocked);
       return clipUnavailable();
     }
-    const base = { title: clean(title, 120) || earlier?.title || null, ...when, created_at: new Date().toISOString() };
+    const base = { title: clean(title, 120) || decision.title || null, ...when, created_at: new Date().toISOString() };
     if (!made) {
-      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', clip_attempt: attempt, job_url: jobUrl, player_url: null, stream_url: null });
-      receipt.clear();
+      save({ ...base, status: 'rendering', job_url: jobUrl, player_url: null, stream_url: null });
       return { ok: false, status: 'pending', meeting_id: id, message: 'The clip is still being made on VideoDB. Ask for the same clip again in a minute to get its link.' };
     }
     const { playerUrl, streamUrl } = playbackLinks(made);
     if (!playerUrl) return clipUnavailable();
     const clipInfo = { ...base, player_url: playerUrl, stream_url: streamUrl };
-    this.saveClip(dir, guard, key, when, jobUrl, clipInfo);
-    receipt.clear();
+    save(clipInfo);
     return { ok: true, meeting_id: id, ...clipInfo, access: 'Anyone with the link can play it.' };
-  }
-
-  // Only replace the job whose reply we received. A different request
-  // for the same moment can have finished while this one was in flight.
-  saveClip(dir, guard, key, when, jobUrl, clip) {
-    const file = path.join(dir, 'info.json');
-    const info = guard();
-    const rest = (Array.isArray(info.clips) ? info.clips : []).filter(c =>
-      !(jobUrl && c?.status === 'rendering' && c.start === when.start && c.end === when.end && c.job_url === jobUrl));
-    info.clips = clip ? [...rest, { ...clip, clip_key: key }] : rest;
-    const fallback = info.clip_receipts?.[key];
-    if (fallback && (fallback.jobUrl === jobUrl || (clip && fallback.status === 'rejected'))) {
-      delete info.clip_receipts[key];
-      if (!Object.keys(info.clip_receipts).length) delete info.clip_receipts;
-    }
-    store.writeJson(file, info);
   }
 
   async shutdown({ deadline } = {}) {

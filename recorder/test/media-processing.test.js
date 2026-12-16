@@ -1406,3 +1406,229 @@ for (const outcome of ['429', 'terminal start', 'terminal status', '503']) {
     });
   }
 }
+
+// The proposed outcome is never consumed when an accepted or unknown
+// attempt already owns the range. Count every dispatch across cold starts.
+for (const prior of ['none', 'accepted', 'rejected', 'unknown']) {
+  for (const outcome of ['accepted', '429', '503', 'terminal']) {
+    for (const fault of ['none', 'busy write', 'unreadable', 'switch']) {
+      test(`clip matrix / ${prior} / ${outcome} / ${fault}`, async t => {
+        const f = actionFixture(t, 'mixed clip');
+        const old = pending('old'), next = pending('next');
+        const expected = [];
+        const write = store.writeJson, stat = fs.statSync;
+        const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+        const refuse = status => { throw Object.assign(new Error('refused'), { response: { status } }); };
+        const media = target => path.basename(path.dirname(target)) === 'media';
+        const starts = [];
+        let blockWrite = false, blockRead = false, oldBackup = prior === 'rejected' && outcome !== 'accepted';
+        t.mock.method(store, 'writeJson', (target, data, ...args) => {
+          if (media(target)) {
+            if (oldBackup && data.next?.jobUrl === old.jobUrl) { oldBackup = false; busy(); }
+            if (blockWrite === data.next?.status) { blockWrite = false; busy(); }
+            if (data.next?.status === 'starting') starts.push([data.revision, data.next.attempt]);
+          }
+          return write(target, data, ...args);
+        });
+        t.mock.method(fs, 'statSync', (target, ...args) => {
+          if (blockRead && media(target)) { blockRead = false; busy(); }
+          return stat(target, ...args);
+        });
+        const run = async (rec, wait = false) => {
+          rec.t.clipWaitMs = wait ? 500 : 0;
+          rec.t.clipPollMs = 1;
+          const result = await rec.clip(clipRange);
+          await rec.shutdown();
+          return result;
+        };
+        const replace = prior === 'none' || prior === 'rejected';
+        const unknown = prior === 'unknown' || (replace && outcome === '503');
+        const rejected = replace && (outcome === '429' || outcome === 'terminal');
+        async function dispatch(rec, wait) {
+          if (fault === 'busy write') {
+            // An ambiguous response has no acknowledgement to write.
+            blockWrite = unknown ? 'starting' : rejected ? 'rejected' : 'processing';
+            if (unknown) {
+              const before = f.requests.slice();
+              await run(rec, wait);
+              assert.deepEqual(f.requests, before);
+              rec = f.make();
+            }
+          }
+          const result = await run(rec, wait);
+          assert.equal(blockWrite, false);
+          return result;
+        }
+        if (prior !== 'none') {
+          f.replies.render = () => {
+            if (!replace && fault === 'switch') f.sign('b1');
+            return prior === 'unknown' ? refuse(503) : old;
+          };
+          expected.push(['render', 'a1']);
+          if (prior === 'rejected') {
+            if (!oldBackup) assert.equal((await run(f.rec)).status, 'pending');
+            f.replies.renderStatus = () => { f.sign('b1'); return V.renderAnswer({ status: 'failed' }); };
+            const result = await run(oldBackup ? f.rec : f.make(), true);
+            assert.equal(result.message, signInForClip);
+            expected.push(['renderStatus', 'a1', old.jobUrl]);
+          } else {
+            const result = await dispatch(f.rec, false);
+            if (fault === 'switch') assert.equal(result.message, signInForClip);
+          }
+        }
+        f.sign('a2');
+        f.replies.render = () => {
+          if (fault === 'switch' && outcome !== 'terminal') f.sign('b1');
+          return ['429', '503'].includes(outcome) ? refuse(Number(outcome)) : next;
+        };
+        f.replies.renderStatus = () => {
+          if (fault === 'switch') f.sign('b1');
+          return V.renderAnswer({ status: 'failed' });
+        };
+        if (replace) {
+          const result = await dispatch(f.make(), outcome === 'terminal');
+          if (fault === 'switch') assert.equal(result.message, signInForClip);
+          expected.push(['render', 'a2']);
+          if (outcome === 'terminal') expected.push(['renderStatus', 'a2', next.jobUrl]);
+          assert.ok(!f.read().clips?.some(row => row.job_url === old.jobUrl));
+          assert.ok(!JSON.stringify(f.read().clip_receipts || {}).includes(old.jobUrl));
+        }
+        assert.deepEqual(f.requests, expected);
+        f.sign('a3');
+        f.replies.render = f.replies.renderStatus = clipReady;
+        if (fault === 'unreadable') {
+          blockRead = true;
+          assert.equal((await run(f.make(), true)).status, 'pending');
+          assert.equal(blockRead, false);
+          assert.deepEqual(f.requests, expected);
+        }
+        if (rejected) expected.push(['render', 'a3']);
+        else if (!unknown) expected.push(['renderStatus', 'a3', replace ? next.jobUrl : old.jobUrl]);
+        const final = await run(f.make(), true);
+        assert.deepEqual(await run(f.make(), true), final);
+        assert.deepEqual(f.requests, expected);
+        assert.equal(starts.length, expected.filter(([method]) => method === 'render').length);
+        assert.equal(new Set(starts.map(([, attempt]) => attempt)).size, starts.length);
+        const [key, attempt] = starts.at(-1);
+        const info = f.read();
+        if (unknown) {
+          assert.equal(final.status, 'pending');
+          assert.deepEqual(info.clip_attempts[key], { id: attempt });
+          assert.equal(info.clips?.length || 0, 0);
+          const receipt = store.readJson(path.join(f.rec.d.dataDir, 'media', key + '.json'));
+          assert.deepEqual(receipt.next, { status: 'starting', attempt });
+        } else {
+          assert.ok(final.ok);
+          assert.equal(info.clips.length, 1);
+          assert.equal(info.clips[0].clip_attempt, attempt);
+          assert.equal(info.clips[0].clip_key, key);
+          assert.equal(info.clips[0].stream_url, stream);
+          assert.equal(info.clip_receipts?.[key], undefined);
+        }
+      });
+    }
+  }
+}
+
+test('a rejected clip must retire durably before its replacement can start', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  f.rec.t.clipWaitMs = 0;
+  f.replies.render = pending('old');
+  await f.run();
+  const original = f.read().clips[0];
+  const other = { ...original, clip_attempt: 'unrelated' };
+  store.writeJson(f.info, { ...f.read(), clips: [other, original] });
+  f.rec.t.clipWaitMs = 500;
+  f.replies.renderStatus = () => { f.sign('b1'); return V.renderAnswer({ status: 'failed' }); };
+  // The attempt ID separates two rows even when the URLs are identical.
+  assert.equal((await f.run()).message, signInForClip);
+  await f.rec.shutdown();
+  f.sign('a2');
+  const write = store.writeJson;
+  let locked = true;
+  t.mock.method(store, 'writeJson', (target, data, ...args) => {
+    if (target === f.info && locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(target, data, ...args);
+  });
+  f.replies.render = clipReady;
+  assert.equal((await f.make().clip(clipRange)).status, 'pending');
+  assert.deepEqual(f.read().clips, [other, original]);
+  assert.equal(f.writes().length, 1);
+  locked = false;
+  assert.ok((await f.make().clip(clipRange)).ok);
+  assert.deepEqual(f.read().clips[0], other);
+  assert.equal(f.read().clips.length, 2);
+  assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', original.job_url], ['render', 'a2']]);
+});
+
+test('an old backup cannot authorize a poll when the current attempt is unknown', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  f.replies.render = () => { throw Object.assign(new Error('unknown'), { response: { status: 503 } }); };
+  await f.run();
+  await f.rec.shutdown();
+  const info = f.read();
+  const key = Object.keys(info.clip_attempts)[0];
+  const stale = { key, attempt: 'prior', ...pending('prior') };
+  store.writeJson(f.info, { ...info, clip_receipts: { [key]: stale } });
+  const read = store.readJson;
+  let busy = true;
+  t.mock.method(store, 'readJson', (file, ...args) => {
+    if (busy && path.basename(path.dirname(file)) === 'media') { busy = false; return null; }
+    return read(file, ...args);
+  });
+  f.replies.renderStatus = () => V.renderAnswer({ status: 'failed' });
+  assert.equal((await f.make().clip(clipRange)).status, 'pending');
+  assert.equal(busy, false);
+  assert.equal((await f.make().clip(clipRange)).status, 'pending');
+  assert.deepEqual(f.read().clip_attempts, info.clip_attempts);
+  assert.deepEqual(f.requests, [['render', 'a1']]);
+});
+
+test('clip matrix / rejected / 503 / busy acceptance, retirement and reservation read', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const write = store.writeJson, read = store.readJson;
+  let receipt, key, failCleanup = true, failRead = false;
+  t.mock.method(store, 'writeJson', (target, data, ...args) => {
+    if (data.next?.status === 'starting') { receipt = target; key = data.revision; }
+    if (target === receipt && data.next?.jobUrl) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    if (target === f.info && key && failCleanup && !data.clip_receipts?.[key]) {
+      failCleanup = false;
+      throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+    }
+    return write(target, data, ...args);
+  });
+  t.mock.method(store, 'readJson', (target, ...args) => {
+    if (failRead && target === receipt) { failRead = false; return null; }
+    return read(target, ...args);
+  });
+  f.replies.render = pending('original');
+  assert.equal((await f.run()).status, 'pending');
+  const backup = f.read().clip_receipts[key];
+  assert.equal(backup.jobUrl, pending('original').jobUrl);
+  await f.rec.shutdown();
+
+  const second = f.make();
+  second.t.clipPollMs = 1;
+  f.replies.renderStatus = () => V.renderAnswer({ status: 'failed' });
+  await second.clip(clipRange).catch(error => assert.equal(error.code, 'EAGAIN'));
+  assert.equal(failCleanup, false);
+  assert.equal(read(receipt).next.status, 'rejected');
+  assert.deepEqual(f.read().clip_receipts[key], backup);
+  f.replies.render = () => { throw Object.assign(new Error('unknown'), { response: { status: 503 } }); };
+  await second.clip(clipRange);
+  const active = read(receipt).next;
+  assert.equal(active.status, 'starting');
+  assert.notEqual(active.attempt, backup.attempt);
+  await second.shutdown();
+
+  failRead = true;
+  const third = f.make();
+  third.t.clipPollMs = 1;
+  assert.equal((await third.clip(clipRange)).status, 'pending');
+  assert.equal(failRead, false);
+  assert.equal((await third.clip(clipRange)).status, 'pending');
+  assert.deepEqual(read(receipt).next, active);
+  assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a1', backup.jobUrl], ['render', 'a1']]);
+  assert.deepEqual(f.read().clip_attempts[key], { id: active.attempt });
+  assert.equal(f.read().clip_receipts?.[key], undefined);
+});

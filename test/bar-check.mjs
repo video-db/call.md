@@ -416,6 +416,31 @@ test('a mouse release cannot end a touch resize during peek', async t => {
   await page.waitForFunction(() => compactActive());
 });
 
+for (const motion of ['reduce', 'no-preference']) test('a display move caps Quit even while the speaker is frozen, ' + motion, async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording');
+  await page.evaluate(() => emit({ type: 'shape' }));
+  await page.emulateMedia({ reducedMotion: motion });
+  await page.evaluate(() => {
+    emit({ type: 'state', state: { muted: { them: true } } });
+    void speakerBtn.offsetWidth;
+    chooseCompact(true);
+  });
+  await page.waitForFunction(() => !changing && compactActive());
+  assert.equal(await page.evaluate(() => widthTransitions().some(a => a.effect.target === speakerBtn && a.playState === 'paused')), motion !== 'reduce');
+  await page.evaluate(() => {
+    emit({ type: 'layout', layout: { h: 'right', dock: 'right', v: 'above', room: 450, barSide: 24, panelSide: 16, panelCenter: 200, workLeft: 422, workRight: 752 } });
+    emit({ type: 'pill', pill: { kind: 'quit', tag: 'Stop the recording and quit?', text: 'The recording is saved first.',
+      actions: [{ id: 'quit-cancel', label: 'Cancel' }, { id: 'quit-stop', label: 'Stop and quit', primary: true }], closable: true } });
+  });
+  await page.waitForFunction(() => panel.classList.contains('show') && sent.filter(m => m.type === 'shape').at(-1)?.parts.length > 1);
+  const rect = await clientBox(page, '#panel');
+  assert.equal(rect.width, 330);
+  assert.ok(Math.abs(rect.x - 422) * 1.5 <= .5);
+  await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1).parts.some(p => p.width === 330 && Math.abs(p.x - 422) * 1.5 <= .5));
+});
+
 test('Windows tags the visible bar and reports movement and settlement for the same document', async t => {
   const page = await fixture(t, 'light', 1.5, 'Win32');
   await page.setViewportSize({ width: 752, height: 640 });

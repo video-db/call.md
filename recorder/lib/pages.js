@@ -178,6 +178,15 @@ class PageQueue {
     return uncertainPage(info, this.jobs.get(id)?.posting);
   }
 
+  // A waiting Quit can follow automatic backoff, but cannot supply a login or authorize another POST.
+  recordingIssue(id, info, result) {
+    if (this.held(id, info) || result?.status === 'uncertain') return 'uncertain';
+    if (!result && this.jobs.get(id)?.running) return null;
+    if (!this.auth.status().signedIn || !this.owns(info)) return 'signed_out';
+    if (result?.status === 'invalid') return 'deferred';
+    return null;
+  }
+
   state(id) {
     const info = store.readJson(this.file(id));
     const held = this.held(id, info);

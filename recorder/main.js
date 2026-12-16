@@ -110,6 +110,7 @@ const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
+const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
 const CAP = require('./ui/captions'); // the live transcript's rules, shared with the controls
@@ -394,22 +395,20 @@ function nativeIcon(pngs, template = false) {
 }
 
 /**
- * A system notification, titled Call.md; the body says what happened. A
- * click on the notification itself only brings up the floating controls
- * (with the question it is about); it never starts or stops a recording.
- * Only its buttons act.
+ * A notification click can show the controls or open a call. It never starts or stops a recording.
  */
-function notify({ body, onClick, actions, onAction }) {
+function notify({ body, onClick, actions, onAction, row }) {
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: NAME,
       body,
+      ...PageNotice.options(process.platform, row, NAME, body),
       ...(actions && IS_MAC ? { actions: actions.map((text) => ({ type: 'button', text })) } : {}),
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      showControls();
+      if (!row) showControls();
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -5460,7 +5459,7 @@ function routes() {
         return { ok: true };
       }
       // A plain control request may stop the current call, never one started during the reply gap.
-      if (quitPending || recordingNotReady() || recorder.m || recorder.pending) {
+      if (quitPending || recordingNotReady({ forQuit: true }) || recorder.m || recorder.pending) {
         requestQuit().catch(report);
         return { ok: true, waiting: true, message: quitNotice() };
       }
@@ -5588,7 +5587,7 @@ function quitApp() {
 }
 
 const QUIT_AFTER_PROCESSING_MS = 30 * 60_000;
-const recordingNotReady = () => recorder.notReady().length > 0 || Boolean(recorder.stopPromise);
+const recordingNotReady = options => recorder.notReady(options).length > 0 || Boolean(recorder.stopPromise);
 let quitPending = null;
 let quitGeneration = 0;
 let quitOnBoot = false;
@@ -5616,7 +5615,7 @@ async function requestQuit({ fromMenu = false } = {}) {
     }
     return;
   }
-  if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady()) return quitAfterProcessing();
+  if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true })) return quitAfterProcessing();
   commitQuit('quit', fromMenu);
 }
 
@@ -5630,7 +5629,7 @@ async function answerQuit(id) {
 function quitAfterProcessing() {
   log('info', 'quit waits for a recording still processing');
   quitWaited = true;
-  const wait = { id: ++quitGeneration, deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
+  const wait = { id: ++quitGeneration, pageNotices: new Set(), deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
   quitPending = wait;
   wait.timer = setInterval(checkQuit, 2000);
   setWidgetVisible(false);
@@ -5647,8 +5646,18 @@ function quitAfterProcessing() {
   });
 }
 
-function recordingChanged(failedId) {
+function recordingChanged(failedId, pageIssue) {
   if (!quitPending || quitting) return;
+  if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
+    const { id, status } = pageIssue;
+    quitPending.pageNotices.add(id);
+    const body = status === 'uncertain'
+      ? 'Your recording is ready. Copy its link in Calls to finish its call page.'
+      : status === 'signed_out'
+        ? 'Your recording is ready. Sign in to Call.md to finish its call page.'
+        : 'Your recording is ready. Its call page will finish when you next open Call.md.';
+    notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });
+  }
   if (!failedId) {
     // Let the writer finish publishing the result before teardown.
     queueMicrotask(checkQuit);
@@ -5667,13 +5676,14 @@ function checkQuit() {
   if (!quitPending || quitting) return;
   if (Date.now() >= quitPending.deadline) return commitQuit('quit-timeout');
   if (quitPending.stopping) return;
+  recorder.checkRecordingPages();
   if (recorder.pending || recorder.startPromise || Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
   if (!recordingNotReady() && !recorder.m) commitQuit('quit');
 }
 
 function commitQuit(why, mark = true) {
   if (quitting) return;
-  if (why === 'quit' && (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady())) return;
+  if (why === 'quit' && (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true }))) return;
   recorder.quitting = true;
   quitDirect = true;
   if (quitPending) clearInterval(quitPending.timer);
@@ -6455,7 +6465,12 @@ if (!app.requestSingleInstanceLock()) {
   process.on('SIGINT', onSignal);
   process.on('uncaughtException', (error) => log('error', 'uncaught', { error: String(error && error.stack) }));
   process.on('unhandledRejection', (error) => log('error', 'unhandled rejection', { error: String((error && error.stack) || error) }));
-  app.whenReady().then(boot).catch((error) => {
+  const restorePageNotices = PageNotice.listen({
+    app, Notification, platform: process.platform, report,
+    list: () => P.listMeetingIds(DATA),
+    open: row => appWindow?.open(null, { row }),
+  });
+  app.whenReady().then(boot).then(restorePageNotices).catch((error) => {
     log('error', 'boot failed', { error: String(error && error.stack) });
     app.exit(1);
   });

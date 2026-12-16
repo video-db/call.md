@@ -1212,6 +1212,164 @@ function pageCall(t, respond = () => Response.json({ id: 'one' })) {
   return { ...ctx, requests, opened };
 }
 
+test('Quit waits for the durable ready page step, not later summary or coach updates', async t => {
+  const patch = Promise.withResolvers();
+  t.after(() => patch.resolve(Response.json({})));
+  const ctx = pageCall(t, n => n === 2 ? patch.promise : Response.json({ id: 'one' }));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  c.fileReady();
+  await until(() => relays(c).length);
+  await menu.quit();
+  c.delivered();
+  await until(() => ctx.requests.length === 2);
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+  assert.match(ctx.requests[1].html, /<video/);
+  assert.deepEqual(menu.exits, []);
+  menu.advance(120_000);
+  assert.equal(infoOf(m.dir).page_step, 'uploading');
+  assert.deepEqual(menu.events, ['hidden']);
+  assert.deepEqual(ctx.rec.notReady(), [m.id]);
+  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  ctx.rec.summaryJobs.set(m.id, Promise.resolve());
+  ctx.rec.reviewJobs.set(m.id, Promise.resolve());
+  ctx.rec.rerenderReview(m.id);
+  patch.resolve(Response.json({}));
+  await until(() => menu.exits.length);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(menu.exits, ['quit']);
+  assert.equal(menu.notices.length, 1);
+  assert.equal(relays(c).length, 1);
+});
+
+test('Quit after local readiness waits through a rate limit and updates the same page', async t => {
+  const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
+  ctx.rec.pages.rateLimit = 200;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  c.delivered();
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  await until(() => infoOf(m.dir).page_pending?.status === 'rate_limited');
+  menu.advance();
+  assert.deepEqual(menu.events, ['hidden']);
+  await until(() => menu.exits.length);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+  assert.equal(ctx.requests[1].url, ctx.requests[2].url);
+  assert.equal(menu.notices.length, 1);
+});
+
+for (const [reason, message] of [
+  ['missing', 'Your recording is ready. Its call page will finish when you next open Call.md.'],
+  ['signed_out', 'Your recording is ready. Sign in to Call.md to finish its call page.'],
+  ['uncertain', 'Your recording is ready. Copy its link in Calls to finish its call page.'],
+]) {
+  test(`Quit releases once and preserves page work when the page is ${reason}`, async t => {
+    const ctx = pageCall(t, n => {
+      if (reason === 'uncertain') throw new Error('reply lost');
+      return n === 1 ? Response.json({ id: 'one' }) : new Response(null, { status: 404 });
+    });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => reason === 'uncertain' ? infoOf(m.dir).page_pending?.status === 'uncertain' : infoOf(m.dir).page_step === 'uploading');
+    const menu = quitMenu(ctx.rec);
+    c.fileReady();
+    await until(() => relays(c).length);
+    await menu.quit();
+    if (reason === 'signed_out') ctx.account.signedIn = false;
+    c.delivered();
+    await until(() => menu.exits.length);
+    menu.checkQuit();
+    assert.deepEqual(menu.exits, ['quit']);
+    assert.deepEqual(menu.notices.map(n => n.body), ['Call.md closes once your recording is ready.', message]);
+    assert.ok(!ctx.notes.some(n => n.body.startsWith('Recording ready to play')));
+    assert.equal(menu.notices[1].row, m.id);
+    menu.notices[1].onClick();
+    assert.deepEqual(menu.rows, [m.id]);
+    assert.ok(infoOf(m.dir).page_pending);
+    assert.equal(infoOf(m.dir).export.status, 'ready');
+    assert.equal(ctx.requests.length, reason === 'missing' ? 2 : 1);
+  });
+}
+
+for (const playerOnly of [false, true]) {
+  test(`relaunch updates a waiting page without new media work (${playerOnly ? 'player only' : 'stream'})`, async t => {
+    const ctx = pageCall(t);
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    c.delivered(playerOnly ? { streamUrl: null } : {});
+    await ctx.rec.shutdown();
+    const before = infoOf(m.dir);
+    assert.equal(before.page_step, 'uploading');
+    assert.ok(before.page_pending);
+    assert.equal(before.export.status, 'ready');
+    // A pending page alone must never trigger player repair or recreate the media.
+    const again = setup({ dataDir: ctx.dataDir });
+    t.after(() => again.rec.shutdown());
+    again.rec.d.auth.pageOwner = () => 'A';
+    again.rec.pages.fetch = ctx.rec.pages.fetch;
+    again.rec.resumeExportPolls();
+    const menu = quitMenu(again.rec);
+    await menu.quit();
+    assert.deepEqual(menu.events, ['hidden']);
+    await until(() => menu.exits.length);
+    const after = infoOf(m.dir);
+    assert.match(after.page_step, /^ready:/);
+    assert.ok(!after.page_pending);
+    assert.equal(after.shared_page.id, before.shared_page.id);
+    assert.deepEqual(after.export, before.export);
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    if (!playerOnly) assert.match(ctx.requests[1].html, /<video/);
+    assert.deepEqual([FakeCaptureClient.instances.length, again.state.exportCalls.length, again.state.renders.length, again.state.uploads.length], [0, 0, 0, 0]);
+  });
+}
+
+test('Quit waits for the ready update after a delayed initial page creation', async t => {
+  const create = Promise.withResolvers();
+  t.after(() => create.resolve(Response.json({ id: 'one' })));
+  const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({}));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  c.delivered();
+  menu.advance();
+  assert.deepEqual(menu.exits, []);
+  create.resolve(Response.json({ id: 'one' }));
+  await until(() => infoOf(m.dir).shared_page);
+  await until(() => menu.exits.length);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+  assert.deepEqual(menu.exits, ['quit']);
+});
+
+for (const force of [false, true]) {
+  test(`a waiting page keeps the original Quit deadline and supports ${force ? 'Quit now' : 'Keep processing'}`, async t => {
+    const ctx = pageCall(t);
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    const menu = quitMenu(ctx.rec);
+    await menu.quit();
+    c.fileReady();
+    c.delivered();
+    await tick(5);
+    menu.advance(30 * MIN - 2000);
+    await menu.quit();
+    assert.deepEqual(menu.events, ['hidden', 'quit-now']);
+    if (force) menu.quitNow();
+    else menu.answerQuitNow('keep', menu.intent());
+    menu.advance(2000);
+    assert.deepEqual(menu.exits, [force ? 'quit-now' : 'quit-timeout']);
+    assert.ok(infoOf(m.dir).page_pending);
+  });
+}
+
 test('Stop opens one waiting page, then only processing, playable video and notes change it', async t => {
   const ctx = pageCall(t);
   const { m, c } = await recordAndStop(ctx);

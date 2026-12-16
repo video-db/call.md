@@ -398,3 +398,27 @@ test('a processing failure opens Calls on the requested row, including on first 
   assert.deepEqual(opened, [['calls', 'failed-call', null], ['calls', 'second-call', null]]);
   assert.deepEqual(h.selections, []);
 });
+
+test('a page notice opens the matching Calls row after relaunch without exposing a meeting title', async () => {
+  const PageNotice = require('../lib/page-notice');
+  const row = '2026-12-16-1215-private-call';
+  const mac = PageNotice.options('darwin', row, 'Call.md', 'Ready');
+  const windows = PageNotice.options('win32', row, 'Call.md', 'Ready');
+  assert.ok(!mac.id.includes('private-call'));
+  assert.ok(windows.toastXml.includes(`launch="${mac.id}"`));
+  for (const platform of ['darwin', 'win32']) {
+    const app = new EventEmitter();
+    const opened = [];
+    let ready = false;
+    const restore = PageNotice.listen({
+      app, platform, report: assert.fail, list: () => ['another', row],
+      Notification: { handleActivation: activate => activate({ arguments: mac.id }) },
+      open: id => ready && opened.push(id),
+    });
+    app.emit('ready', {}, { identifier: mac.id });
+    assert.deepEqual(opened, []);
+    ready = true;
+    await restore();
+    assert.deepEqual(opened, [row]);
+  }
+});

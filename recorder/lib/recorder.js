@@ -434,7 +434,11 @@ function playable(record) {
 function pendingPhase(info) {
   if (info.status === 'recording') return 'saving';
   const exp = info.export;
-  if (playable(exp) || exp?.status === 'failed') return null;
+  if (playable(exp)) {
+    // Only the first ready page matters. Later steps can still add the summary or coach.
+    return info.page_owner && info.page_pending && !info.page_removed && !/^ready(?:$|:)/.test(info.page_step) ? 'page' : null;
+  }
+  if (exp?.status === 'failed') return null;
   if (exp?.stage === 'delivering' && !exp.delivery?.uploaded) return 'delivery';
   if (exp?.status === 'pending' || (exp?.status === 'ready' && (exp.video_id || info.capture_session_id || exp.stream_url)) || info.status === 'processing') return 'export';
   return null;
@@ -469,7 +473,7 @@ class Recorder {
     this.stopPromise = null;
     this.creditCheck = null;
     this.processingAuth = new Map(); // meeting id -> refused credential fingerprint, or null while signed out
-    this.pendingRecordings = new Map(); // meeting id -> saving, delivery or export
+    this.pendingRecordings = new Map(); // meeting id -> saving, delivery, export or page
     this.exportPolls = new Map();
     this.exportChecks = new Map(); // meeting id -> the look at its recording under way: one at a time
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
@@ -579,17 +583,43 @@ class Recorder {
 
   // At Stop the recording marker is already durable. After that, only committed changes count.
   indexRecording(id, info) {
-    const phase = pendingPhase(info);
+    let phase = pendingPhase(info);
     const before = this.pendingRecordings.get(id);
+    const issue = phase === 'page' && this.pages.recordingIssue(id, info);
+    if (issue) phase = null;
     if (phase) this.pendingRecordings.set(id, phase);
     else this.pendingRecordings.delete(id);
     if (before !== (phase ?? undefined)) {
-      this.d.recordingChanged?.(before && info.export?.status === 'failed' ? id : null);
+      this.d.recordingChanged?.(before && info.export?.status === 'failed' ? id : null, issue ? { id, status: issue } : null);
     }
   }
 
-  notReady() {
-    return [...this.pendingRecordings.keys()];
+  checkRecordingPage(id, result) {
+    if (this.pendingRecordings.get(id) !== 'page') return;
+    const info = store.readJson(this.pages.file(id));
+    if (info && pendingPhase(info) !== 'page') return this.indexRecording(id, info);
+    const issue = this.pages.recordingIssue(id, info, result) || (!this.pages.jobs.has(id) && 'deferred');
+    if (!issue) return;
+    // Keep page_pending for recovery. An unavailable page must not turn playable media into a failure.
+    this.pendingRecordings.delete(id);
+    this.d.recordingChanged?.(null, { id, status: issue });
+  }
+
+  checkRecordingPages() {
+    for (const [id, phase] of this.pendingRecordings) {
+      if (phase === 'page') this.checkRecordingPage(id);
+    }
+  }
+
+  // Page sync is resumable. Only a requested Quit needs the page, and other gates
+  // must respect that wait without preventing account changes during normal use.
+  pendingWork({ forQuit = false } = {}) {
+    if (forQuit || this.d.quitWaiting?.()) return this.pendingRecordings;
+    return new Map([...this.pendingRecordings].filter(([, phase]) => phase !== 'page'));
+  }
+
+  notReady(options) {
+    return [...this.pendingWork(options).keys()];
   }
 
   /** What a restart would cut short right now (S1 waits for an empty list before updating the recorder). */
@@ -597,7 +627,8 @@ class Recorder {
     const out = [];
     if (this.m && this.m.live && !this.m.stopping) out.push('recording');
     if (this.startPromise || this.pending) out.push('starting');
-    const work = new Set(this.pendingRecordings.values());
+    const work = new Set(this.pendingWork().values());
+    if (work.delete('page')) work.add('export');
     if (this.stopPromise || this.m?.stopping) work.add('saving');
     out.push(...work);
     if (this.reviewJobs.size) out.push('coach_review');
@@ -4661,7 +4692,8 @@ class Recorder {
     // Publish even when automatic opening and coaching are off.
     this.rerenderReview(meetingId);
     this.log('info', 'recording ready', { meetingId, ...(record.source ? { source: record.source } : {}) });
-    if (firstReady) {
+    // A waiting Quit has its own notice. Don't announce the player while its page is still stale.
+    if (firstReady && !this.d.quitWaiting?.()) {
       // On the controls too, with Watch: the notification may be missed.
       this.d.ui.flash({ kind: 'hint', text: `${clean(info.title, 60) || 'Your recording'} is ready`, actions: [{ id: 'open-review', label: 'Watch' }], meeting: meetingId });
       this.d.notify({
@@ -4746,7 +4778,7 @@ class Recorder {
       const recent = Boolean(info.capture_session_id) && age < MIX_PAST_MS;
       const mix = age < EXPORT_STALE_MS || recent;
       let retryRepair = false;
-      if (info.export?.status === 'ready' && this.pendingRecordings.has(id) && info.status !== 'recording') {
+      if (info.export?.status === 'ready' && this.pendingRecordings.get(id) === 'export') {
         try {
           this.repairPlayer(id, info);
         } catch (error) {
@@ -5418,6 +5450,7 @@ class Recorder {
   }
 
   pageChanged(id, result) {
+    this.checkRecordingPage(id, result);
     this.d.pageChanged?.();
     if (this.openWhenReady.has(id)) {
       if (result.status === 'uncertain') {

@@ -229,21 +229,21 @@ panel.addEventListener('click', (e) => {
 
 // Drag the bar or the panel with pointer capture; a press that barely moves is a click.
 let press = null;
-let draggedPointer = null;
-let dragExpiry;
-function clearDragClick() {
-  clearTimeout(dragExpiry);
-  draggedPointer = null;
+const cancelledPresses = new Map();
+function clearDragClick(id) {
+  clearTimeout(cancelledPresses.get(id));
+  cancelledPresses.delete(id);
 }
-document.addEventListener('pointerdown', clearDragClick, true);
-// Capture can be lost long before the finger or mouse lifts. Only release starts the grace period.
-document.addEventListener('pointerup', e => {
-  if (draggedPointer === e.pointerId) dragExpiry = setTimeout(clearDragClick, 400);
+document.addEventListener('pointerdown', e => clearDragClick(e.pointerId), true);
+document.addEventListener('pointercancel', e => clearDragClick(e.pointerId));
+// Capture can be lost long before the finger or mouse lifts. Only its own release starts the grace period.
+document.addEventListener('pointerup', ({ pointerId }) => {
+  if (cancelledPresses.has(pointerId)) cancelledPresses.set(pointerId, setTimeout(clearDragClick, 400, pointerId));
 });
 // Ignore only the click generated on release, before the morph can queue it for replay.
 document.addEventListener('click', e => {
-  if (!e.detail || draggedPointer !== e.pointerId) return;
-  clearDragClick();
+  if (!e.detail || !cancelledPresses.has(e.pointerId)) return;
+  clearDragClick(e.pointerId);
   e.stopImmediatePropagation();
 }, true);
 
@@ -279,7 +279,7 @@ function onUp(e) {
     // already released
   }
   // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
-  if ((moved || e.type === 'lostpointercapture') && el !== bar && el !== panel) draggedPointer = e.pointerId;
+  if ((moved || e.type === 'lostpointercapture') && el !== bar && el !== panel) cancelledPresses.set(e.pointerId, null);
   if (moved && draggable) {
     send({ type: 'drag', phase: 'end', still: REDUCED.matches });
   }

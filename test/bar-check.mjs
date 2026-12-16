@@ -225,6 +225,35 @@ test('full Stop during expansion replays once per activation', async t => {
   }
 });
 
+test('a second touch cannot clear a cancelled mouse press on Stop', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  const stop = page.locator('#stop');
+  const r = await stop.boundingBox();
+  const x = r.x + r.width / 2, y = r.y + r.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 5, y);
+  const primary = await page.evaluate(() => {
+    const id = press.id;
+    press.el.releasePointerCapture(id);
+    return id;
+  });
+  await page.mouse.move(x + 7, y);
+  await page.waitForFunction(() => !press);
+  const cdp = await page.context().newCDPSession(page);
+  await page.evaluate(() => document.addEventListener('pointerdown', e => {
+    if (e.isTrusted && e.pointerType === 'touch') window.touchId = e.pointerId;
+  }, { capture: true, once: true }));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 6, y: 6, id: 7 }] });
+  await page.mouse.up();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.ok(await page.evaluate(id => window.touchId && window.touchId !== id, primary));
+  assert.deepEqual(await actions(page), []);
+  await stop.press('Space');
+  assert.deepEqual(await actions(page), ['stop']);
+});
+
 test('a delayed physical release after lost capture cannot activate the pressed control', async t => {
   const page = await fixture(t);
   await show(page, 'recording', { muted: { them: true } });

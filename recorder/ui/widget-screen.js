@@ -21,6 +21,7 @@ const SCREEN_LIST_LEAVE_MS = 1500; // the list of windows goes this long after t
 let screenPointed = false; // the pointer is on the screen button (widget-input.js hoverTo)
 let screenSaid = null; // what the icon shows during a call (PICK.screenIcon), or null before one
 let screenListTimer = null;
+let screenLeftAt = null; // The pointer can leave before the first chooser card arrives.
 
 /** The screen button before a call, or the screen icon during one; nothing while a recording starts or is saved. */
 function renderScreen(v) {
@@ -109,16 +110,22 @@ bar.addEventListener('click', e => {
 
 /** The pointer left the list and the bar: the list goes a moment later, as a click outside it would close it. */
 function screenListLeft() {
-  if (!screenListOpen() && !displayPickerOpen()) return;
+  screenLeftAt = performance.now();
+  scheduleScreenListClose();
+}
+
+function scheduleScreenListClose() {
+  if (screenLeftAt === null || (!screenListOpen() && !displayPickerOpen())) return;
   clearTimeout(screenListTimer);
   const id = pick.id;
   screenListTimer = setTimeout(() => {
     if (id !== pick.id || pick.sent || hovered || overControls) return;
     if (screenListOpen() || displayPickerOpen()) sendPicker({ type: 'window-pick', cancel: true });
-  }, SCREEN_LIST_LEAVE_MS);
+  }, Math.max(0, SCREEN_LIST_LEAVE_MS - (performance.now() - screenLeftAt)));
 }
 
 function screenListBack() {
+  screenLeftAt = null;
   clearTimeout(screenListTimer);
 }
 

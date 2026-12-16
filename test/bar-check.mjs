@@ -1955,3 +1955,24 @@ test('Windows chooser leaves keyboard focus alone, cancels on bar click or leave
   await page.waitForTimeout(1600);
   assert.deepEqual(await commands(), [{ type: 'window-pick', pickerId: 3, display: 'display:42' }]);
 });
+
+for (const scale of [1, 1.5]) {
+  test('Windows picker counts an early pointer exit before loading at ' + scale, async t => {
+    const page = await fixture(t, 'light', scale, 'Win32');
+    await page.setViewportSize({ width: 752, height: 780 });
+    await show(page, 'idle', { screen: { available: true, displaysOnly: true, state: 'next', display: 1 } });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.locator('#ch-screen').click();
+    await page.mouse.move(2, 2);
+    const pill = { kind: 'window', mode: 'next', pickerId: 'opening', displaysOnly: true, tab: 'display' };
+    await page.waitForTimeout(120);
+    await page.evaluate(pill => emit({ type: 'pill', pill: { ...pill, loading: true } }), pill);
+    await page.waitForTimeout(80);
+    await page.evaluate(pill => emit({ type: 'pill', pill: { ...pill, loading: false, currentDisplay: 'display:7',
+      displays: [{ id: 'display:7', name: 'Main', index: 1 }, { id: 'display:42', name: 'Studio', index: 2 }],
+    } }), pill);
+    await page.waitForTimeout(1950);
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'window-pick')),
+      [{ type: 'window-pick', pickerId: 'opening', cancel: true }]);
+  });
+}

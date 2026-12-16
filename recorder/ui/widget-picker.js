@@ -10,7 +10,7 @@ let choiceTimer;
 function clearPickerTasks() {
   clearTimeout(choiceTimer);
   choiceTimer = null;
-  screenListBack();
+  clearTimeout(screenListTimer);
 }
 
 function sendPicker(message) {
@@ -97,6 +97,7 @@ function fillPicker(p) {
   renderPickList({ reveal: true });
   // A chooser opening again starts with its chip under the tab, without sliding there.
   if (!same) {
+    if (displayPickerOpen()) scheduleScreenListClose();
     pickTabs.classList.add('still');
     void pickTabs.offsetWidth;
     pickTabs.classList.remove('still');

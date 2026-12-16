@@ -15,6 +15,29 @@ test('requires one full pin equal to the release head before reading source', ()
   }
 });
 
+test('counts every tree destination before validating the full release SHA', () => {
+  const other = 'https://github.com/video-db/call.md/tree/' + 'b'.repeat(40);
+  for (const extra of [
+    '[Other](//github.com/video-db/call.md/tree/abc)', '[Other](/video-db/call.md/tree/main)',
+    link('bbbbbbb'), `[Older](${other} 'release candidate')`, `[Other](<${other}> "title")`,
+    `<${other}>`, `[Old][old]\n\n[old]: ${other}`, `<a href="${other}">Old</a>`,
+  ]) {
+    assert.throws(() => checkGuide(link(sha) + '\n“Open”\n' + extra, sha,
+      () => assert.fail('ambiguous pin read source')), /one Call.md tree link/);
+  }
+  for (const suffix of ['/recorder', '?q=test', '#ref', 'a']) {
+    assert.throws(() => checkGuide(link(sha + suffix) + ' “Open”', sha, () => 'Open'), /full commit/);
+  }
+});
+
+test('Mermaid fences accept indentation and tildes, checking only quoted UI text inside nodes', () => {
+  for (const fence of ['~~~', '  ```', '````']) {
+    const guide = [link(sha), fence + 'mermaid', 'A["Click “Next”"]', fence, '"Save"'].join('\n');
+    assert.match(checkGuide(guide, sha, () => ['Next', 'Save']), /2 interface strings/);
+    assert.throws(() => checkGuide(guide, sha, () => ['Save']), /missing “Next”/);
+  }
+});
+
 test('checks straight and curly UI quotes, including chart copy, and reports every missing line', () => {
   const guide = [link(sha), '“Open” and "Save"', '```mermaid', 'A["Choose “Next”"]', '```'].join('\n');
   assert.match(checkGuide(guide, sha, () => 'Open Save Next'), /3 interface strings/);
@@ -33,7 +56,18 @@ test('fetches the version branch and searches its committed runtime, excluding t
   mkdirSync(join(cwd, '.claude-plugin'));
   mkdirSync(join(cwd, 'recorder/test'), { recursive: true });
   write('.claude-plugin/plugin.json', '{"version":"1.2.3"}');
-  write('recorder/ui.js', '// Old words\nconst label = "Pinned label"');
+  mkdirSync(join(cwd, 'scripts'));
+  write('scripts/build-standalone.mjs', 'throw new Error("the disk image has no Applications link");');
+  write('scripts/release-preflight.mjs', 'const status = "Preflight only";');
+  write('scripts/callmd.mjs', 'export const prompt = "CLI copy";');
+  write('recorder/ui.js', [
+    '// Old words',
+    'const label = "Pinned label"; // past zero, the end was sent already',
+    'const url = "https://host/path"; // label from a comment only',
+    'const fragment = `Template ${label} /* still literal */`; /* "block only" */',
+    'const HiddenIdentifier = /regexOnly/;',
+  ].join('\n'));
+  write('recorder/page.html', '<!-- HTML comment --><style>.cssOnly {}</style><button title="Button hint">A &amp; B</button>');
   write('recorder/test/fixture.js', 'const label = "Test words"');
   git('add', '.');
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture');
@@ -45,7 +79,14 @@ test('fetches the version branch and searches its committed runtime, excluding t
   assert.match(checkUiStates({ cwd, file }), /1 interface string/);
   write('ui-states.md', link('b'.repeat(40)) + ' “Pinned label”');
   assert.throws(() => checkUiStates({ cwd, file, fetch: false }), /expected release head/);
-  for (const text of ['Old words', 'Test words', 'Local edit']) {
+  const visible = ['https://host/path', '/* still literal */', 'Template', 'CLI copy', 'Button hint', 'A & B'];
+  write('ui-states.md', link(pin) + visible.map(text => ' “' + text + '”').join(''));
+  assert.match(checkUiStates({ cwd, file, fetch: false }), /6 interface strings/);
+  for (const text of [
+    'Old words', 'Test words', 'Local edit', 'past zero, the end was sent already',
+    'the disk image has no Applications link', 'Preflight only', 'label from a comment only',
+    'block only', 'HTML comment', 'HiddenIdentifier', 'regexOnly', 'cssOnly',
+  ]) {
     write('ui-states.md', link(pin) + ' “' + text + '”');
     assert.throws(() => checkUiStates({ cwd, file, fetch: false }), /:1 missing/);
   }

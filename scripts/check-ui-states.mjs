@@ -1,31 +1,100 @@
 #!/usr/bin/env node
 // Check the external interface guide against the release tree, even on a merged main checkout.
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const normalize = text => text.replaceAll('&amp;', '&').replaceAll('&#39;', "'").replaceAll("\\'", "'").replaceAll('\\"', '"');
+// Keep the release parsers out of paths that only import preflight helpers.
+const require = createRequire(import.meta.url);
+const tree = 'https://github.com/video-db/call.md/tree/';
+
+function guidePin(guide) {
+  const { marked } = require('marked');
+  const { parseFragment } = require('parse5');
+  const pins = [];
+  function destination(url) {
+    if (!url) return;
+    const dest = URL.parse(url, 'https://github.com/');
+    if (dest && /^(www\.)?github\.com$/i.test(dest.hostname) &&
+        /^\/video-db\/call\.md\/tree(?:\/|$)/i.test(dest.pathname)) pins.push(url);
+  }
+  function anchors(node) {
+    if (node.tagName === 'a') destination(node.attrs.find(a => a.name === 'href')?.value);
+    for (const child of node.childNodes || []) anchors(child);
+  }
+  // Markdown resolves reference links, bracketed destinations and optional titles.
+  marked.walkTokens(marked.lexer(guide), token => {
+    if (token.type === 'link') destination(token.href);
+    if (token.type === 'html') anchors(parseFragment(token.text));
+  });
+  const pin = pins[0]?.slice(tree.length);
+  if (pins.length !== 1 || !pins[0].startsWith(tree) || !/^[a-f0-9]{40}$/.test(pin)) {
+    throw Error('Expected one Call.md tree link with a full commit SHA in ui-states.md');
+  }
+  return pin;
+}
+
+function runtimeStrings(git, pin) {
+  const { parse, tokTypes } = require('acorn');
+  const html = require('parse5');
+  const strings = new Set();
+  function javascript(code, sourceType) {
+    // The parser handles regexes, escaped quotes and nested template expressions.
+    parse(code, { ecmaVersion: 'latest', sourceType, onToken({ type, value }) {
+      if (type === tokTypes.string || type === tokTypes.template) strings.add(value);
+    } });
+  }
+  function visit(node) {
+    if (node.tagName === 'style') return;
+    if (node.tagName === 'script') {
+      for (const child of node.childNodes) javascript(child.value, 'module');
+      return;
+    }
+    if (node.nodeName === '#text') strings.add(node.value);
+    for (const { name, value } of node.attrs || []) {
+      if (['title', 'alt', 'aria-label', 'aria-description', 'placeholder', 'data-tip'].includes(name)) strings.add(value);
+    }
+    for (const child of node.childNodes || []) visit(child);
+  }
+
+  // Read each complete file from the pin. Only the app and plugin entry points
+  // belong here. Build, signing, publishing and test scripts cannot supply copy.
+  const files = git('ls-tree', '-r', '--name-only', pin, '--', 'recorder', 'scripts').split('\n');
+  const plugin = new Set(['scripts/callmd.mjs', 'scripts/install-runtime.mjs', 'scripts/lib/common.mjs',
+    'scripts/mcp-server.mjs', 'scripts/monitor.mjs', 'scripts/session-start.mjs']);
+  for (const file of files) {
+    if (!plugin.has(file) && !/^recorder\/(?!vendor\/).+\.(js|html)$/.test(file)) continue;
+    if (file.split('/').some(part => ['test', 'node_modules', '.dev-data'].includes(part))) continue;
+    if (file === 'recorder/lib/review-page/styles.js') continue; // CSS stored in template strings
+    const code = git('show', pin + ':' + file);
+    if (file.endsWith('.html')) visit(html.parse(code));
+    else javascript(code, file.endsWith('.mjs') ? 'module' : 'script');
+  }
+  return [...strings];
+}
 
 export function checkGuide(guide, releaseHead, source) {
-  const pins = [...guide.matchAll(/https:\/\/github\.com\/video-db\/call\.md\/tree\/([a-f0-9]{40})\)/g)];
-  if (pins.length !== 1) throw Error('Expected one Call.md tree link with a full commit SHA in ui-states.md');
-  const pin = pins[0][1];
+  const pin = guidePin(guide);
   if (pin !== releaseHead) throw Error(`ui-states.md pins ${pin}, expected release head ${releaseHead}`);
-  const code = normalize(source(pin));
+  const values = source(pin);
+  const literals = typeof values === 'string' ? [values] : values;
   const missing = [];
   let count = 0;
-  let mermaid = false;
+  let fence = null;
   for (const [index, line] of guide.split(/\r?\n/).entries()) {
     // Double quotes delimit Mermaid nodes. Quoted UI copy uses curly quotes in charts.
-    if (line.startsWith('```')) mermaid = line.trim() === '```mermaid';
-    const prose = mermaid ? line.replaceAll('"', '') : line;
+    const marker = /^ {0,3}(`{3,}|~{3,})\s*(.*)$/.exec(line);
+    if (marker && !fence && marker[2].trim() === 'mermaid') fence = marker[1];
+    else if (marker && fence && marker[1].startsWith(fence) && !marker[2]) fence = null;
+    const prose = fence ? line.replaceAll('"', '') : line;
     const quotes = /“([^”]+)”|"([^"]+)"/g;
     for (const match of prose.matchAll(quotes)) {
       const text = match[1] ?? match[2];
       count++;
-      if (!code.includes(normalize(text))) missing.push(`ui-states.md:${index + 1} missing “${text}”`);
+      if (!literals.some(literal => literal.includes(text))) missing.push(`ui-states.md:${index + 1} missing “${text}”`);
     }
     if (/[“”"]/.test(prose.replace(quotes, ''))) throw Error(`ui-states.md:${index + 1} unmatched quote`);
   }
@@ -44,10 +113,7 @@ export function checkUiStates({ file = process.env.CALL_MD_UI_STATES, fetch = tr
   const ref = 'refs/remotes/origin/' + branch;
   if (fetch) git('fetch', '-q', 'origin', 'refs/heads/' + branch + ':' + ref);
   const head = git('rev-parse', '--verify', ref + '^{commit}');
-  // Read committed runtime code only. A fixture, a local edit or the guide itself cannot satisfy a quote.
-  return checkGuide(guide, head, pin => git('grep', '-Ih', '-e', '.', pin, '--',
-    'recorder/*.js', 'recorder/*.html', 'scripts/*.mjs', ':!recorder/test/**', ':!recorder/vendor/**', ':!scripts/check-ui-states.mjs')
-    .split('\n').filter(line => !/^\s*(?:\/\/|\/\*|\*|<!--)/.test(line)).join('\n'));
+  return checkGuide(guide, head, pin => runtimeStrings(git, pin));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

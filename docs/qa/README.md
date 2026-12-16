@@ -5,6 +5,7 @@ Three layers, from fastest to slowest. Run the unit tests on every change, the a
 ## 1. Unit tests
 
 ```
+npm ci --ignore-scripts          # release checks, from the repository root
 npm --prefix recorder test
 node --test test/*.test.mjs
 ```

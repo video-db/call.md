@@ -84,6 +84,7 @@ test('the assembled plugin excludes release tools [RB-06]', (t) => {
   const plugin = path.join(appDir, 'plugin');
   assert.ok(fs.existsSync(path.join(plugin, 'scripts/lib/common.mjs')));
   for (const file of [
+    'package.json', 'package-lock.json', 'node_modules',
     'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/lib/release-version.mjs',
     'scripts/build-linux.mjs', 'scripts/build-standalone.mjs', 'scripts/build-windows.mjs',
     'scripts/lib/publish-target.mjs', 'scripts/lib/signing.mjs', 'scripts/publish-update.mjs',

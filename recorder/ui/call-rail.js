@@ -61,11 +61,11 @@
     return { byShare, line: top.map((r) => `${r.name} ${r.percent}%`).join(' · ') + (more ? ` · +${more} more` : ''), expandable: byShare.length > 2 };
   }
 
-  function partialWarning({ recording, video }, platform) {
+  function partialWarning({ recording, video }) {
     if (!recording?.partial) return null;
     // A general writer failure can also cut off the audio.
-    if (video && (platform === 'darwin' || platform === 'win32') && recording.partialReason === 'video_dropout') {
-      return 'The video stopped partway. The audio and transcript run to the end.';
+    if (video && recording.partialReason === 'video_dropout') {
+      return 'The video stopped partway. The audio runs to the end.';
     }
     return 'The recording ended early. The end of this call may be missing.';
   }
@@ -77,7 +77,7 @@
     if (url) {
       const frame = el('iframe', 'player'); frame.title = 'Call recording'; frame.id = 'recording-player';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation'); frame.setAttribute('allow', 'autoplay; fullscreen'); frame.referrerPolicy = 'no-referrer'; frame.allowFullscreen = true; frame.src = url; slot.append(frame);
-      const warning = partialWarning(m, S.state.platform);
+      const warning = partialWarning(m);
       if (warning) slot.append(el('p', 'fine failure', warning));
       return;
     }
@@ -254,7 +254,7 @@
   }
   function render(ctx) { renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx); renderRest(ctx); }
 
-  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, partialWarning, render, updateAsk };
+  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, renderPlayer, render, updateAsk };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).rail = api;
 })(typeof window !== 'undefined' ? window : null);

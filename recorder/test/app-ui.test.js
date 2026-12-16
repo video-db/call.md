@@ -67,31 +67,44 @@ test('player embeds require an allowed HTTPS host, embed path and a video id', (
 });
 
 const early = 'The recording ended early. The end of this call may be missing.';
-const dropout = 'The video stopped partway. The audio and transcript run to the end.';
-for (const [platform, video, reason, expected] of [
-  ['darwin', true, 'video_dropout', dropout],
-  ['win32', true, 'video_dropout', dropout],
-  ['linux', true, 'video_dropout', early],
-  ['darwin', false, 'video_dropout', early],
-  ['win32', false, 'video_dropout', early],
-  ['darwin', true, 'writer_failed', early],
-  ['win32', true, 'stopped_early', early],
-  ['darwin', true, 'unknown', early],
+const dropout = 'The video stopped partway. The audio runs to the end.';
+
+function playerNotes(model, platform) {
+  const children = [];
+  const slot = { replaceChildren() { children.length = 0; }, append(child) { children.push(child); } };
+  Rail.renderPlayer({
+    doc: { getElementById: () => slot }, S: { model, state: { platform } }, safeEmbed: UI.safeEmbed,
+    el: (tag, className, text) => ({ tag, className, text, setAttribute() {} }),
+  });
+  assert.equal(children[0].tag, 'iframe');
+  return children.slice(1).map(child => child.text);
+}
+
+for (const [reason, recorded, source, expected] of [
+  ['video_dropout', true, 'file', dropout],
+  ['video_dropout', false, 'file', early],
+  ['video_dropout', true, 'mix', early],
+  ['writer_failed', true, 'file', early],
+  ['stopped_early', true, 'file', early],
+  ['unknown', true, 'file', early],
 ]) {
-  test(`partial recording warning for ${reason} on ${platform} with ${video ? 'video' : 'audio only'}`, () => {
+  test(`partial recording warning for ${reason} with ${recorded ? 'screen' : 'audio only'} (${source}) is the same on every viewer`, () => {
     const model = buildReview({ info: {
-      screen: { recorded: video },
-      export: { status: 'ready', player_url: 'https://player.videodb.io/watch?v=example', partial: reason },
-    } });
+      screen: { recorded },
+      export: { status: 'ready', source, player_url: 'https://player.videodb.io/watch?v=example', partial: reason },
+    } }, { claudeApp: false });
     assert.equal(model.recording.partial, true);
     assert.equal(model.recording.partialReason, reason);
-    assert.equal(Rail.partialWarning(model, platform), expected);
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      assert.deepEqual(playerNotes(model, platform), [expected], platform);
+    }
   });
 }
 
 test('partial recording warning without a reason stays generic, complete recordings have none', () => {
-  assert.equal(Rail.partialWarning({ video: true, recording: { partial: true } }, 'darwin'), early);
-  assert.equal(Rail.partialWarning({ video: true, recording: {} }, 'win32'), null);
+  const model = { video: true, embed: 'https://player.videodb.io/embed?v=example', embedHosts: ['player.videodb.io'] };
+  assert.deepEqual(playerNotes({ ...model, recording: { partial: true } }, 'darwin'), [early]);
+  assert.deepEqual(playerNotes({ ...model, recording: {} }, 'win32'), []);
 });
 
 test('summary status preserves authored markdown, while pending and failed remain honest', () => {

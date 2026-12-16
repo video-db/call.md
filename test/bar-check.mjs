@@ -1826,3 +1826,51 @@ test('Windows in-call display clicks pause and resume, and audio only stays a la
       paused === null ? [] : [{ type: 'screen-pause', paused }]);
   }
 });
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('picker Escape is scoped and a cancelled highlight cannot answer its replacement on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 780 });
+    await show(page, 'idle');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const open = async pickerId => {
+      await page.evaluate(({ pickerId, displaysOnly }) => {
+        const p = { kind: 'window', mode: 'next', displaysOnly, pickerId, windows: [], tab: 'display', offLabel: 'Audio only' };
+        emit({ type: 'pill', pill: { ...p, loading: true, displays: [] } });
+        emit({ type: 'pill', pill: { ...p, currentDisplay: 'display:7', displays: [
+          { id: 'display:7', name: 'Main', index: 1 }, { id: 'display:42', name: 'Studio', index: 2 },
+        ] } });
+      }, { pickerId, displaysOnly: platform === 'Win32' });
+      await page.locator('.pick-tile').nth(1).waitFor();
+    };
+    const close = () => page.evaluate(() => emit({ type: 'pill', pill: null }));
+    const replies = () => page.evaluate(() => sent.filter(m => m.type === 'window-pick'));
+    const expected = [];
+    await page.evaluate(() => document.addEventListener('keydown', e => { if (e.key === 'Escape') sent.push({ type: 'escaped' }); }));
+    let id = 0;
+    for (const selector of ['#pick-tabs [data-tab="display"]', '.pick-tile', '#pick-close']) {
+      await open(++id);
+      await page.locator(selector).first().press('Escape');
+      expected.push({ type: 'window-pick', pickerId: id, cancel: true });
+      assert.deepEqual(await replies(), expected);
+      await close();
+    }
+    assert.equal(await page.evaluate(() => sent.some(m => m.type === 'escaped')), false);
+    for (const cancel of ['close', 'escape', null]) {
+      await open(++id);
+      await page.locator('.pick-tile').nth(1).click();
+      if (cancel) {
+        if (cancel === 'close') await page.locator('#pick-close').click();
+        else await page.keyboard.press('Escape');
+        expected.push({ type: 'window-pick', pickerId: id, cancel: true });
+        await close();
+      }
+      await open(++id);
+      await page.waitForTimeout(380);
+      assert.deepEqual(await replies(), expected);
+    }
+    await page.locator('.pick-tile').nth(1).click();
+    await page.waitForTimeout(380);
+    assert.deepEqual(await replies(), [...expected, { type: 'window-pick', pickerId: id, display: 'display:42' }]);
+  });
+}

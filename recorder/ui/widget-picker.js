@@ -5,6 +5,19 @@
 // ----------------------------------------------------------- the picker
 
 const isPicker = (p) => Boolean(p && p.kind === 'window');
+let choiceTimer;
+
+function clearPickerTasks() {
+  clearTimeout(choiceTimer);
+  screenListBack();
+}
+
+function sendPicker(message) {
+  if (!isPicker(pill) || pill.pickerId !== pick.id || panelMode !== 'picker') return;
+  if (message.cancel) clearPickerTasks();
+  if (pick.id !== undefined) message.pickerId = pick.id;
+  send(message);
+}
 
 /**
  * A new list (the picker opened, or Refresh): the search and the selection
@@ -15,10 +28,12 @@ function fillPicker(p) {
   const windows = PICK.listed(PICK.cleanWindows(p.windows), typeof p.current === 'string' ? p.current : null);
   // The same chooser again (its lists arrived, or Refresh): the tab, search and selection stay,
   // also when it opened with no windows yet, so a tab chosen while the lists load does not snap back.
-  const same = Boolean(filledWith && isPicker(filledWith) && filledWith.mode === p.mode);
+  const same = isPicker(filledWith) && filledWith.mode === p.mode && filledWith.pickerId === p.pickerId;
+  if (!same) clearPickerTasks();
   const kept = same && windows.some((w) => w.token === pick.selected) ? pick.selected : null;
   const current = typeof p.current === 'string' && windows.some((w) => w.token === p.current) ? p.current : null;
   pick = {
+    id: p.pickerId,
     windows,
     mode: p.mode || 'start',
     displaysOnly: p.displaysOnly === true,
@@ -287,20 +302,23 @@ function recordPicked() {
   const unchanged = () => {
     if (pick.mode === 'start') return;
     pick.sent = true;
-    send({ type: 'window-pick', cancel: true });
+    sendPicker({ type: 'window-pick', cancel: true });
   };
   if (pick.tabs && pick.tab === 'display') {
     if (!pick.display) return;
     if (pick.display === pick.currentDisplay) return unchanged();
     pick.sent = true;
+    // Redrawing the highlight replaces the focused button. Keep Escape in the chooser.
+    const focused = pickTiles.contains(document.activeElement);
     renderTabs();
+    if (focused) pickTiles.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
     chosenThen({ type: 'window-pick', display: pick.display });
     return;
   }
   if (pick.tabs && pick.tab === 'audio') {
     pick.sent = true;
     // Something was chosen: it goes. Nothing was: the chooser just closes.
-    send(pick.on ? { type: 'window-pick', audioOnly: true } : { type: 'window-pick', cancel: true });
+    sendPicker(pick.on ? { type: 'window-pick', audioOnly: true } : { type: 'window-pick', cancel: true });
     return;
   }
   if (pick.mode === 'call') {
@@ -309,22 +327,27 @@ function recordPicked() {
     // The window recorded now changes nothing; the window paused, picked again, records again.
     if (pick.selected === pick.current && !pick.paused) return unchanged();
     pick.sent = true;
-    send({ type: 'window-pick', token: pick.selected });
+    sendPicker({ type: 'window-pick', token: pick.selected });
     return;
   }
   if (!PICK.visible(PICK.sections(pick.windows, { query: pick.query, lastApp: pick.lastApp })).some((w) => w.token === pick.selected)) return;
   if (pick.selected === pick.current) return unchanged();
   pick.sent = true;
   pick.current = pick.selected; // it lights in orange, as chosen
+  const focused = pickList.contains(document.activeElement);
   renderPickList();
+  if (focused) pickList.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
   chosenThen({ type: 'window-pick', token: pick.selected });
 }
 
 /** The choice lights for a moment (its tile or row in orange) before it goes and the chooser closes. */
 function chosenThen(msg) {
-  if (REDUCED.matches) return send(msg);
-  setTimeout(() => send(msg), 300);
-  return undefined;
+  if (REDUCED.matches) return sendPicker(msg);
+  const id = pick.id;
+  clearTimeout(choiceTimer);
+  choiceTimer = setTimeout(() => {
+    if (id === pick.id) sendPicker(msg);
+  }, 300);
 }
 
 pickSearch.addEventListener('input', () => {
@@ -341,15 +364,13 @@ pickSearch.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     recordPicked();
-  } else if (e.key === 'Escape' && !pickSearch.value && pick.mode !== 'start') {
-    e.preventDefault();
-    send({ type: 'window-pick', cancel: true });
-  } else if (e.key === 'Escape' && pickSearch.value) {
-    e.preventDefault();
-    pickSearch.value = '';
-    pick.query = '';
-    renderPickList({ reveal: true });
   }
+});
+picker.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || panelMode !== 'picker') return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) sendPicker({ type: 'window-pick', cancel: true });
 });
 pickAudio.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -357,19 +378,17 @@ pickAudio.addEventListener('click', (e) => {
   pick.sent = true;
   renderPickList();
   // During a call, the list's foot: Pause recording the window, or Record this window again while it is paused.
-  send(pick.paused ? { type: 'window-pick', on: true } : { type: 'window-pick', audioOnly: true });
+  sendPicker(pick.paused ? { type: 'window-pick', on: true } : { type: 'window-pick', audioOnly: true });
 });
 pickCancel.addEventListener('click', (e) => {
   e.stopPropagation();
-  // While a recording starts, Cancel calls it off; before or during a call, it leaves everything as it was.
-  if (pick.mode === 'start') send({ type: 'pill-action', id: 'cancel', slot: pill ? pill.slot || null : null });
-  else send({ type: 'window-pick', cancel: true });
+  sendPicker({ type: 'window-pick', cancel: true });
 });
 pickClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'window-pick', cancel: true });
+  sendPicker({ type: 'window-pick', cancel: true });
 });
 pickRefresh.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'window-refresh' });
+  sendPicker({ type: 'window-refresh' });
 });

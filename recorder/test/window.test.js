@@ -2394,3 +2394,51 @@ test('after a capture restart a recorded display is not shown as recorded or pau
   await ctx.rec.stop('user');
   await ctx.rec.shutdown();
 });
+
+for (const platform of ['darwin', 'win32']) {
+  test('picker replies belong to a single opening on ' + platform, async t => {
+    const ctx = setup({ platform, screenDefault: 'display' });
+    t.after(() => ctx.rec.shutdown());
+    FakeCaptureClient.displays = [{ id: 'display:7', name: 'Main' }, { id: 'display:42', name: 'Studio' }];
+    const open = async () => {
+      const result = ctx.rec.screenClick();
+      await until(() => ctx.rec.picker && !ctx.rec.picker.loading, 2000, 'both display tiles');
+      const { pickerId, displays } = lastPill(ctx);
+      assert.deepEqual(displays.map(d => d.id), ['display:7', 'display:42']);
+      return { pickerId, result };
+    };
+    const first = await open();
+    assert.ok(first.pickerId);
+    assert.ok(ctx.rec.answerWindow({ pickerId: first.pickerId, cancel: true }).ok);
+    await first.result;
+    const second = await open();
+    assert.notEqual(second.pickerId, first.pickerId);
+    for (const reply of [{ display: 'display:42' }, { cancel: true }, { audioOnly: true }]) {
+      assert.equal(ctx.rec.answerWindow({ pickerId: first.pickerId, ...reply }).ok, false);
+    }
+    assert.equal(ctx.rec.next, null);
+    assert.equal(loadSettings(ctx.settingsFile).display_last, null);
+    assert.ok(ctx.rec.answerWindow({ pickerId: second.pickerId, display: 'display:42' }).ok);
+    assert.equal((await second.result).display, 2);
+    assert.equal(loadSettings(ctx.settingsFile).display_last.id, 'display:42');
+  });
+
+  for (const code of ['TARGET_NOT_FOUND', 'INVALID_CHANNELS', 'WINDOW_CAPTURE_UNSUPPORTED']) {
+    test('an explicit display failure gives a Screen notice on ' + platform + ' for ' + code, async t => {
+      const ctx = setup({ platform, screenDefault: code === 'INVALID_CHANNELS' ? 'off' : 'display' });
+      t.after(() => ctx.rec.shutdown());
+      const name = code === 'WINDOW_CAPTURE_UNSUPPORTED' ? '' : 'Studio';
+      FakeCaptureClient.displays = [{ id: 'display:7', name: 'Main' }, { id: 'display:42', name }];
+      const result = ctx.rec.screenClick();
+      await until(() => ctx.rec.picker && !ctx.rec.picker.loading, 2000, 'the display chooser');
+      ctx.rec.answerWindow({ display: 'display:42' });
+      await result;
+      if (code === 'TARGET_NOT_FOUND') FakeCaptureClient.displays.pop();
+      else FakeCaptureClient.windowStartErrors = [code];
+      await recording(ctx);
+      assert.equal(startCall()[1].channels.some(c => c.type === 'video'), false);
+      const text = code === 'TARGET_NOT_FOUND' ? "Studio isn't connected. Recording audio only." : "Couldn't record " + (name || 'Display 2') + '. Recording audio only.';
+      assert.deepEqual(ctx.ui.flashes.filter(f => f && (f.tag === 'Screen' || f.tag === 'Window')).map(f => [f.tag, f.text]), [['Screen', text]]);
+    });
+  }
+}

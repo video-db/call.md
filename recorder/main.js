@@ -352,7 +352,9 @@ function previewsFor(pill) {
   if (!pill || pill.kind !== 'window' || pill.displaysOnly) return previews.clear();
   previews
     .capture(Array.isArray(pill.displays) ? pill.displays : [], Array.isArray(pill.windows) ? pill.windows : [])
-    .then((pics) => sendWidget({ type: 'previews', previews: pics }))
+    .then((pics) => {
+      if (recorder?.pickerOpen(pill.pickerId)) sendWidget({ type: 'previews', previews: pics });
+    })
     .catch(() => {});
 }
 let trayKey = '';
@@ -2751,6 +2753,8 @@ function trackControlNow(msg) {
 
 ipcMain.on('widget', (event, msg) => {
   if (!widget || event.sender !== widget.webContents || !msg) return;
+  // A delayed highlight or close belongs only to the picker that sent it.
+  if ((msg.type === 'window-pick' || msg.type === 'window-refresh') && !recorder?.pickerOpen(msg.pickerId)) return;
   trackControl(msg);
   switch (msg.type) {
     case 'ready':

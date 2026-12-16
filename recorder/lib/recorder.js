@@ -15,7 +15,7 @@
  */
 
 const fs = require('fs');
-const { hash } = require('node:crypto');
+const { hash, randomUUID } = require('node:crypto');
 const path = require('path');
 const P = require('./paths');
 const store = require('./store');
@@ -1039,10 +1039,19 @@ class Recorder {
     // "Let people know you're recording", with Copy for a line in the meeting chat: first in line, before any coach tip.
     // While a window is recorded the line says "and my screen" (main.js copies what is true when Copy is clicked).
     if (consent.noticeOn(this.d.getSettings())) this.d.ui.flash(consent.noticeMessage({ screen: this.screenRecorded(m) }));
-    // A window was wanted, and the recording is audio only: why, unless the user chose that.
-    if (m.screen && m.screen.state === 'audio_only' && AUDIO_ONLY_TEXT[m.screen.note]) {
-      this.notice(m, 'info', AUDIO_ONLY_TEXT[m.screen.note]);
-      this.d.ui.flash({ kind: 'hint', tag: 'Window', text: AUDIO_ONLY_TEXT[m.screen.note], ms: 9000 });
+    if (m.screen?.state === 'audio_only') {
+      const display = m.wanted?.display;
+      let text = AUDIO_ONLY_TEXT[m.screen.note];
+      if (display && m.screen.displayError) {
+        const label = display.name || `Display ${display.index}`;
+        text = m.screen.displayError === 'TARGET_NOT_FOUND'
+          ? `${label} isn't connected. Recording audio only.`
+          : `Couldn't record ${label}. Recording audio only.`;
+      }
+      if (text) {
+        this.notice(m, 'info', text);
+        this.d.ui.flash({ kind: 'hint', tag: display ? 'Screen' : 'Window', text, ms: 9000 });
+      }
     }
     if (m.sidePrompt) this.renderAsk(m);
     this.startTranscripts(m).catch((e) => this.log('error', 'transcript start failed', { error: String(e) }));
@@ -1224,7 +1233,7 @@ class Recorder {
    */
   async openPicker({ m = null, mode, windows, list, stale = false, current = null, on = false, paused = false, canSwitch = true, pending = null, displays = [], currentDisplay = null, loading = false, tab = null, missing = null }) {
     if (this.picker) this.picker.done({ cancel: true });
-    const picker = { m, mode, windows, list, stale, current, on, paused, canSwitch, displays: Array.isArray(displays) ? displays : [], currentDisplay, loading, tab, missing, refreshing: false, answered: false, done: null };
+    const picker = { id: randomUUID(), m, mode, windows, list, stale, current, on, paused, canSwitch, displays: Array.isArray(displays) ? displays : [], currentDisplay, loading, tab, missing, refreshing: false, answered: false, done: null };
     const answer = new Promise((resolve) => {
       picker.done = (a) => {
         if (picker.answered) return;
@@ -1246,13 +1255,15 @@ class Recorder {
     } finally {
       clearTimeout(timer);
       picker.answered = true;
-      if (this.picker === picker) this.picker = null;
-      // During a call, a question that waited behind the picker shows again.
-      if (m && m.live) {
-        m.shownAsk = undefined;
-        this.renderAsk(m);
-      } else this.d.ui.pill(null);
-      this.publish();
+      // An older chooser can finish after its replacement has already opened.
+      if (this.picker === picker) {
+        this.picker = null;
+        if (m && m.live) {
+          m.shownAsk = undefined;
+          this.renderAsk(m);
+        } else this.d.ui.pill(null);
+        this.publish();
+      }
     }
   }
 
@@ -1260,6 +1271,7 @@ class Recorder {
     const last = this.d.getSettings().window_last_app;
     return {
       kind: 'window',
+      pickerId: p.id,
       mode: p.mode,
       ...(this.displaysOnly() ? { displaysOnly: true } : {}),
       text: Picker.TEXT.heading,
@@ -1324,6 +1336,10 @@ class Recorder {
     else this.d.ui.pill(this.pickerPill(p));
   }
 
+  pickerOpen(id) {
+    return Boolean(this.picker && !this.picker.answered && this.picker.id === id);
+  }
+
   /**
    * The answer from the picker: { token } of a window it listed,
    * { audioOnly: true } (Audio only, Stop recording the screen, or Pause recording the window),
@@ -1332,7 +1348,7 @@ class Recorder {
    */
   answerWindow(choice = {}) {
     const p = this.picker;
-    if (!p) return { ok: false, message: 'No window is being chosen right now.' };
+    if (!this.pickerOpen(choice?.pickerId ?? p?.id)) return { ok: false, message: 'No window is being chosen right now.' };
     if (choice && choice.cancel === true) {
       if (p.mode === 'start') {
         this.stop('user').catch((e) => this.log('warn', 'cancel failed', { error: String(e) }));
@@ -1371,7 +1387,7 @@ class Recorder {
     p.refreshing = true;
     try {
       const found = await p.list();
-      if (this.picker !== p) return { ok: false };
+      if (this.picker !== p || p.answered) return { ok: false };
       if (found && found.supported) {
         p.windows = Picker.cleanWindows(found.windows);
         p.stale = false;
@@ -1429,8 +1445,11 @@ class Recorder {
     }
     m.window = null;
     // No screen permission: audio only, which the side's own question explains.
-    const note = o.missing && o.missing.them ? 'permission' : 'failed';
-    if (m.screen.state === 'choosing' || m.screen.state === 'starting') m.screen = { app: null, state: 'audio_only', note };
+    if (m.screen.state === 'choosing' || m.screen.state === 'starting') {
+      const note = o.missing?.them ? 'permission' : o.displayError ? 'display_failed' : 'failed';
+      m.screen = { app: null, state: 'audio_only', note };
+      if (note === 'display_failed') m.screen.displayError = o.displayError;
+    }
     if (m.video) m.captureOn.screen = true; // the gray card runs, and pauses and resumes with the audio
   }
 

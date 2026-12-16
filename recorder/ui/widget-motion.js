@@ -156,6 +156,7 @@ function renderPanel() {
   }
   const morph = startMorph(mode);
   if (mode !== panelMode) {
+    if (panelMode === 'picker') clearPickerTasks();
     panelMode = mode;
     clearTimeout(panelHideTimer);
     filledWith = null;

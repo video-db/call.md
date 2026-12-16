@@ -446,3 +446,17 @@ test('losing capture over the transcript settles ordering and allows Settings to
   assert.deepEqual(h.win().level, [false]);
   assert.deepEqual(h.win().getBounds(), dropped);
 });
+
+test('a late close from a replaced transcript window leaves the new one live', () => {
+  const docked = [];
+  const h = harness({ displays: [laptop], area: () => laptop.workArea, onDock: reason => docked.push(reason) });
+  h.panel.show();
+  const old = h.win();
+  old.destroyed = true;
+  h.panel.show();
+  assert.notEqual(h.win(), old);
+  old.emit('closed');
+  assert.deepEqual(docked, []);
+  h.panel.hide();
+  assert.equal(h.win().isVisible(), false);
+});

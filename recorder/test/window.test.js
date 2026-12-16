@@ -611,7 +611,7 @@ function setup({ platform = 'darwin', timing, runtimeKey = 'videodb 0.3.2, captu
     dataDir,
     sdk,
     CaptureClient: FakeCaptureClient,
-    auth: { credential: async () => (signedIn ? 'key-123' : null), status: () => ({ signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: () => 'owner-a', credential: async () => (signedIn ? 'key-123' : null), status: () => ({ signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
     screenDefault,
     getSettings: () => loadSettings(settingsFile),
     patchSettings: (p) => patchSettings(settingsFile, p),

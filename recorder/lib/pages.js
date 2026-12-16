@@ -114,8 +114,8 @@ function sharedPlayback(html, model, stream) {
     .some(tag => tag.includes(` href="${R.esc(player)}"`)));
 }
 
-function needsRecordingUpdate(info) {
-  if (!info?.page_owner || info.page_removed || recordingOnPage(info)) return false;
+function needsRecordingUpdate(info, { legacy = false } = {}) {
+  if (!info || (!legacy && readOnlyPage(info)) || info.page_removed || recordingOnPage(info)) return false;
   // An older response could erase page_pending even though its page still shows a waiting step.
   const waiting = info.shared_page?.id && /^(uploading|processing|failed|ready)(:|$)/.test(info.page_step);
   return Boolean((info.page_pending || waiting) && playable(info.export));
@@ -139,7 +139,7 @@ function uncertainPage(info, running = false) {
 
 // A legacy link is still readable, but the current login cannot claim it.
 function readOnlyPage(info) {
-  return Boolean(info?.shared_page && !info.page_owner);
+  return !info?.media_owner || info.media_owner !== info.page_owner;
 }
 
 function pageUrl(info) {
@@ -168,8 +168,9 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy }) {
     this.dir = dir;
+    this.verifyLegacy = verifyLegacy;
     this.auth = auth;
     this.fetch = fetch;
     this.changed = changed;
@@ -204,18 +205,8 @@ class PageQueue {
     }
   }
 
-  // Only older recordings lack the field. An explicit null means recording
-  // started without a verifiable identity and must never be reassigned.
-  bindLegacy(file, info) {
-    if (!info || Object.hasOwn(info, 'page_owner') || info.shared_page) return;
-    const owner = this.owner();
-    if (!owner) return;
-    store.writeJson(file, { ...info, page_owner: owner });
-    info.page_owner = owner;
-  }
-
   owns(info, credential) {
-    return Boolean(info?.page_owner && info.page_owner === this.owner(credential));
+    return !readOnlyPage(info) && info.page_owner === this.owner(credential);
   }
 
   unavailable() {
@@ -308,6 +299,16 @@ class PageQueue {
     info.page_playback_version = 0;
   }
 
+  // An earlier click must not authorize a different page after a
+  // delayed ownership check. Read the current target at the point of use.
+  verifiedPage(initial, read) {
+    const info = read();
+    if (info.shared_page?.id !== initial.shared_page?.id || info.page_removed !== initial.page_removed ||
+        JSON.stringify(info.page_pending) !== JSON.stringify(initial.page_pending)) throw new Error('Page changed');
+    if (!this.owns(info)) throw Object.assign(new Error('Page unavailable'), { denied: Boolean(info.page_owner) });
+    return info;
+  }
+
   // Claim an explicit copy before its first potentially delayed read. Background
   // updates can still mark the job dirty, but cannot inherit that permission.
   copy(id, retryUncertain) {
@@ -318,6 +319,13 @@ class PageQueue {
       if (!info) return { page: { ok: false, message: `No meeting ${id}.` } };
       if (retryUncertain && owner !== this.owner()) return { page: this.unavailable() };
       const url = pageUrl(info);
+      if (!url && !info.media_owner && !uncertainPage(info)) {
+        try {
+          info = this.verifiedPage(info, await this.verifyLegacy(id, info));
+        } catch {
+          return { page: this.unavailable() };
+        }
+      }
       const { title, page_removed: restored } = info;
       const page = url ? { ok: true, url } : await this.queue(id, info, { restore: true, immediate: true, retryUncertain });
       return { page, title, restored };
@@ -364,7 +372,6 @@ class PageQueue {
     if (info.page_removed && !restore) return pending('removed');
     if (this.closed || !SERVERS.pages || !SERVERS.console) return pending('invalid');
     if (readOnlyPage(info)) return pending('invalid');
-    this.bindLegacy(file, info);
     // In particular, a different account must not undo a take-down, even locally.
     if (restore && !this.owns(info)) return this.unavailable();
     let job = this.jobs.get(id);
@@ -530,15 +537,6 @@ class PageQueue {
 
   dispatch(id, job, generation, current, recovery, info) {
     const file = this.file(id);
-    // A legacy call queued while signed out can now acquire its first owner.
-    if (info && !uncertainPage(info)) {
-      try {
-        this.bindLegacy(file, info);
-      } catch {
-        this.schedule(id, job);
-        return pending('failed');
-      }
-    }
     // Park without disturbing durable pending work or the original retry deadline.
     job.waitingForOwner = this.auth.status().signedIn && !this.owns(info);
     if (job.waitingForOwner) return pending('invalid');
@@ -704,6 +702,16 @@ class PageQueue {
   async removeOwned(id, initial) {
     const blocked = this.held(id, initial);
     if (blocked) return blocked;
+    if (initial && !initial.media_owner) {
+      try {
+        initial = this.verifiedPage(initial, await this.verifyLegacy(id, initial));
+      } catch (error) {
+        const message = error.denied
+          ? 'This page belongs to another account. Sign in with that account to take it down.'
+          : "Couldn't take down this page right now. Try again later.";
+        return { ok: false, status: 'invalid', message };
+      }
+    }
     // Check the requester as well as the credential obtained after waiting for a write.
     if (!this.owns(initial)) return this.unavailable();
     const job = this.jobs.get(id) || {};
@@ -719,7 +727,7 @@ class PageQueue {
           job.dirty = false;
           return held;
         }
-        if (!this.owns(current)) return this.unavailable();
+        if (!this.owns(current) || initial.shared_page?.id !== current.shared_page?.id) return this.unavailable();
         const result = await this.send(id, { remove: current });
         if (!result?.ok) return result || pending();
         return this.saveResponse(this.file(id), info => {

@@ -214,7 +214,7 @@ test('review --refresh queues the update, without starting a recorder the user q
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.', 'Deal.'] });
   const file = path.join(dir, 'info.json');
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner-a', shared_page: { id: 'example' } }));
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner-a', media_owner: 'owner-a', shared_page: { id: 'example' } }));
   fs.writeFileSync(path.join(data, 'quit.json'), JSON.stringify({ at: new Date().toISOString() }));
   fs.writeFileSync(path.join(dir, 'summary.md'), '# Pricing call\n\n## Overview\n\nThey agreed on ten seats at the team price.\n');
   for (const mac of onMac ? [false] : [false, true]) {

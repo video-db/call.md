@@ -1,0 +1,629 @@
+'use strict';
+
+require('./temp.cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Recorder } = require('../lib/recorder');
+const V = require('../lib/videodb');
+const P = require('../lib/paths');
+const store = require('../lib/store');
+const { useMeetingsDir, tick, until } = require('./helpers');
+
+const id = '2026-11-03-1000-sync';
+const stream = 'https://example.invalid/mix.m3u8';
+const mp4 = 'https://example.invalid/mix.mp4';
+const mix = { status: 'ready', source: 'mix', stream_url: stream, save: { since: 1, tries: 0 } };
+const asset = { state: 'ready', assetId: 'asset-a', duration: 120 };
+const video = { status: 'done', videoId: 'video-a' };
+const file = { status: 'done', downloadUrl: mp4 };
+const pending = name => ({ status: 'processing', jobUrl: 'https://example.invalid/' + name });
+
+function fixture(t, saving = false) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'media-'));
+  useMeetingsDir(path.join(dataDir, 'meetings'));
+  const info = path.join(P.meetingDir(dataDir, id), 'info.json');
+  store.writeJson(info, {
+    meeting_id: id, page_owner: 'a', media_owner: 'a', collection_id: 'collection-a', capture_session_id: 'session-a',
+    status: saving ? 'complete' : 'processing', duration_sec: 120, rtstreams: { me: 'mic' },
+    started_at: new Date(Date.now() - 120000).toISOString(), ended_at: new Date().toISOString(),
+    export: saving ? mix : { status: 'pending' },
+  });
+  const requests = [];
+  let key = 'a1';
+  const auth = {
+    billingUrl: () => null, status: () => ({ signedIn: !!key, userId: key?.[0] }), credential: async () => key,
+    pageOwner: (used = key) => used && used === key ? key[0] : null,
+  };
+  const replies = {
+    lookup: { ready: false, streams: [] }, export: asset, render: pending('render'),
+    download: file, upload: pending('upload'), renderStatus: pending('render'), downloadStatus: file, uploadStatus: video,
+  };
+  function make() {
+    const rec = new Recorder({ dataDir, auth, getSettings: () => ({}), ui: { state() {}, flash() {} }, notify() {}, log() {} });
+    clearInterval(rec.ticker);
+    t.after(() => rec.shutdown());
+    rec.saveVideo = rec.rerenderReview = () => {};
+    rec.newClient = apiKey => {
+      const call = (name, ...args) => {
+        requests.push([name, apiKey, ...args]);
+        return typeof replies[name] === 'function' ? replies[name]() : replies[name];
+      };
+      return {
+        apiKey, ownsCapture: (session, collection, user) => call('owner', session, collection, user),
+        videoName: (collection, video) => call('name', collection, video),
+        videoLinks: (collection, video) => call('links', collection, video),
+        exportedRecording: (session, collection) => call('lookup', session, collection),
+        exportStream: track => call('export', track), exportStatus: url => call('exportStatus', url), startRender: () => call('render'),
+        startDownload: url => call('download', url), startUpload: (collection, data) => call('upload', collection, data.url),
+        renderStatus: url => call('renderStatus', url), downloadStatus: url => call('downloadStatus', url),
+        uploadStatus: url => call('uploadStatus', url), labelVideo: (collection, videoId) => call('label', collection, videoId),
+      };
+    };
+    return rec;
+  }
+  return {
+    rec: make(), make, info, replies, requests, sign: next => { key = next; },
+    read: () => store.readJson(info), step: rec => saving ? rec.saveStep(id) : rec.checkExport(id),
+    writes: () => requests.filter(([name]) => ['export', 'render', 'download', 'upload'].includes(name)),
+  };
+}
+
+const lookup = ['lookup', 'a1', 'session-a', 'collection-a'];
+const exportsAndRender = [['export', 'a1', 'mic'], ['render', 'a1']];
+const downloadAndSave = [['download', 'a1', stream], ['upload', 'a1', 'collection-a', mp4]];
+
+for (const boundary of ['lookup', 'download']) {
+  for (const change of ['shutdown', 'switch', 'supersede']) {
+    test(change + ' during ' + boundary + ' stops the next media request', async t => {
+      const saving = boundary === 'download';
+      const f = fixture(t, saving);
+      const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+      const result = f.replies[boundary];
+      f.replies[boundary] = () => { entered.resolve(); return reply.promise; };
+      const step = f.step(f.rec);
+      await entered.promise;
+      if (change === 'shutdown') await f.rec.shutdown();
+      if (change === 'switch') f.sign('b1');
+      if (change === 'supersede') store.writeJson(f.info, { ...f.read(), capture_session_id: 'replacement' });
+      reply.resolve(result);
+      await step;
+      if (change === 'switch') await f.step(f.make());
+      assert.deepEqual(f.requests, [saving ? downloadAndSave[0] : lookup]);
+      if (change === 'supersede') return;
+      f.sign('a2');
+      f.replies[boundary] = result;
+      await f.step(f.make());
+      assert.deepEqual(f.writes(), saving
+        ? [downloadAndSave[0], ['upload', 'a2', 'collection-a', mp4]]
+        : [['export', 'a2', 'mic'], ['render', 'a2']]);
+    });
+  }
+}
+
+test('credential renewal cannot repeat the session lookup on another account', async t => {
+  const f = fixture(t);
+  f.replies.lookup = () => { f.sign('b1'); throw Object.assign(new Error('refused'), { status: 401 }); };
+  await f.step(f.rec);
+  assert.deepEqual(f.requests, [lookup]);
+});
+
+for (const [name, saving, reply, accepted] of [
+  ['export', false, asset, exp => exp.tracks?.[0]?.asset_id],
+  ['render', false, pending('render'), exp => exp.render?.job_url],
+  ['render', false, { status: 'done', streamUrl: stream }, exp => exp.status === 'ready'],
+  ['download', true, pending('download'), exp => exp.save?.job_url],
+  ['download', true, file, exp => exp.save?.stage === 'file'],
+  ['upload', true, pending('upload'), exp => exp.save?.stage === 'video'],
+  ['upload', true, video, exp => exp.video_id],
+]) {
+  test(name + ' ' + (reply.status || reply.state) + ' survives a busy checkpoint and relaunch', async t => {
+    const f = fixture(t, saving);
+    f.replies[name] = reply;
+    let faults = 0;
+    const write = store.writeJson;
+    t.mock.method(store, 'writeJson', (target, value, ...args) => {
+      if (target === f.info && accepted(value.export) && faults < 2) {
+        throw Object.assign(new Error('busy'), { code: ++faults === 1 ? 'EBUSY' : 'EAGAIN' });
+      }
+      return write(target, value, ...args);
+    });
+    await f.step(f.rec).catch(() => {});
+    await f.rec.shutdown();
+    const next = f.make();
+    for (let i = 0; i < 3; i++) await f.step(next);
+    assert.deepEqual(f.writes(), saving ? downloadAndSave : exportsAndRender);
+    assert.equal(faults, 2);
+    assert.ok(saving ? f.read().export.video_id : accepted(f.read().export));
+    for (const [op, key, arg, collection] of f.requests) {
+      assert.equal(key, 'a1');
+      if (op === 'lookup') assert.equal(collection, 'collection-a');
+      if (op === 'label') assert.equal(arg, 'collection-a');
+    }
+  });
+}
+
+test('an unreadable save checkpoint blocks new work until the accepted job can be recovered', async t => {
+  const f = fixture(t, true);
+  let busy = true;
+  const write = store.writeJson;
+  t.mock.method(store, 'writeJson', (target, value, ...args) => {
+    if (busy && target === f.info && value.export.save.stage === 'video') throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(target, value, ...args);
+  });
+  await f.step(f.rec);
+  await f.rec.shutdown();
+  busy = false;
+  const next = f.make();
+  const read = store.readJson;
+  const fault = t.mock.method(store, 'readJson', (target, fallback) =>
+    target !== f.info && path.basename(path.dirname(target)) === 'media' ? fallback : read(target, fallback));
+  await f.step(next);
+  assert.deepEqual(f.requests, downloadAndSave);
+  fault.mock.restore();
+  await f.step(next);
+  assert.deepEqual(f.writes(), downloadAndSave);
+  assert.equal(f.read().export.video_id, video.videoId);
+});
+
+test('switching accounts after an accepted track pauses the remaining tracks and render', async t => {
+  const f = fixture(t);
+  store.writeJson(f.info, { ...f.read(), rtstreams: { me: 'mic', them: 'speaker' } });
+  f.replies.export = () => { f.sign('b1'); return asset; };
+  await f.step(f.rec);
+  assert.deepEqual(f.requests, [lookup, exportsAndRender[0]]);
+  assert.equal(f.read().export.tracks[0].asset_id, asset.assetId);
+  f.sign('a2');
+  f.replies.export = { ...asset, assetId: 'other' };
+  await f.step(f.make());
+  assert.deepEqual(f.writes(), [exportsAndRender[0], ['export', 'a2', 'speaker'], ['render', 'a2']]);
+});
+
+test('a video name migration waits for the owner before lookup and mutation', async t => {
+  const f = fixture(t, true);
+  const label = { named: true, video_id: video.videoId };
+  store.writeJson(f.info, { ...f.read(), title: 'Sync', label, export: { ...mix, video_id: video.videoId } });
+  const calls = [];
+  f.rec.newClient = key => ({
+    videoName: async (collection, id) => { calls.push(['read', key, collection, id]); f.sign('b1'); return 'Sync'; },
+    labelVideo: async (collection, id) => calls.push(['write', key, collection, id]),
+  });
+  f.sign('b1');
+  await f.rec.renameOldVideos({ pauseMs: 0 });
+  assert.deepEqual(calls, []);
+  f.sign('a2');
+  await f.rec.renameOldVideos({ pauseMs: 0 });
+  assert.deepEqual(calls, [['read', 'a2', 'collection-a', video.videoId]]);
+  assert.deepEqual(f.read().label, label);
+});
+
+for (const step of ['export', 'render', 'download', 'upload']) {
+  for (const fault of ['lost', 'malformed']) {
+    test(step + ' with a ' + fault + ' reply stays held across relaunch', async t => {
+      const saving = step === 'download' || step === 'upload';
+      const f = fixture(t, saving);
+      f.replies[step] = () => {
+        if (fault === 'lost') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return { status: 'done' };
+      };
+      await f.step(f.rec);
+      await f.rec.shutdown();
+      await f.step(f.make());
+      const expected = saving ? downloadAndSave : exportsAndRender;
+      assert.deepEqual(f.writes(), expected.slice(0, expected.findIndex(([op]) => op === step) + 1));
+      assert.ok(f.read().media_pending);
+    });
+  }
+}
+
+for (const op of ['render', 'download', 'upload']) {
+  for (const status of [403, 404, 429, 503]) {
+    test(op + ' status ' + status + ' keeps the accepted job across relaunch', async t => {
+      const f = fixture(t, op !== 'render');
+      f.replies[op] = pending(op);
+      const check = op + 'Status';
+      f.replies[check] = () => { throw Object.assign(new Error('temporary'), { response: { status, data: { status: 'error', message: 'Forbidden' } } }); };
+      await f.step(f.rec);
+      await f.step(f.rec);
+      await f.rec.shutdown();
+      if (status < 500) {
+        const due = f.read().export.status_check.next_at;
+        t.mock.method(Date, 'now', () => due);
+      }
+      f.replies[check] = op === 'render' ? { status: 'done', streamUrl: stream } : op === 'download' ? file : video;
+      await f.step(f.make());
+      assert.deepEqual(f.writes(), op === 'render' ? exportsAndRender : downloadAndSave);
+      const read = [check, 'a1', pending(op).jobUrl];
+      assert.deepEqual(f.requests.filter(([name]) => name === check), [read, read]);
+    });
+  }
+}
+
+test('quit waits for a dispatched save and its local receipt before exit', async t => {
+  const f = fixture(t, true);
+  const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+  f.replies.upload = () => { entered.resolve(); return reply.promise; };
+  const step = f.step(f.rec);
+  await entered.promise;
+  const exit = f.rec.shutdown({ deadline: performance.now() + 1500 });
+  setTimeout(() => reply.resolve(pending('upload')), 25);
+  await exit;
+  assert.equal(f.read().export.save.job_url, pending('upload').jobUrl);
+  await step;
+  await f.step(f.make());
+  assert.deepEqual(f.writes(), downloadAndSave);
+});
+
+test('quit deadline leaves an unanswered save held on the next launch', async t => {
+  const f = fixture(t, true);
+  const entered = Promise.withResolvers();
+  f.replies.upload = () => { entered.resolve(); return new Promise(() => {}); };
+  f.step(f.rec);
+  await entered.promise;
+  await f.rec.shutdown({ deadline: performance.now() + 25 });
+  f.replies.upload = video;
+  await f.step(f.make());
+  assert.deepEqual(f.writes(), downloadAndSave);
+  assert.ok(f.read().media_pending);
+});
+
+for (const adopt of [false, true]) {
+  test('an ownerless recording requires verified capture ownership' + (adopt ? ' after page adoption' : ''), async t => {
+    const f = fixture(t, true);
+    const { page_owner, media_owner, ...legacy } = f.read();
+    store.writeJson(f.info, legacy);
+    f.sign('b1');
+    if (adopt) store.writeJson(f.info, { ...legacy, page_owner: 'b' });
+    await f.rec.shutdown();
+    f.rec = f.make();
+    const make = f.rec.newClient;
+    const checks = [];
+    let user = 'b';
+    f.rec.d.auth.status = () => ({ signedIn: true, userId: user });
+    f.rec.newClient = key => ({
+      ...make(key),
+      ownsCapture: async (session, collection, account) => {
+        checks.push([key, session, collection, account]);
+        return account === 'a';
+      },
+    });
+    await f.step(f.rec);
+    assert.deepEqual(f.writes(), []);
+    user = 'a';
+    f.sign('a1');
+    await f.step(f.rec);
+    assert.deepEqual(checks, [['b1', 'session-a', 'collection-a', 'b'], ['a1', 'session-a', 'collection-a', 'a']]);
+    assert.deepEqual(f.writes(), downloadAndSave);
+    assert.equal(f.read().media_owner, 'a');
+  });
+}
+
+for (const url of ['https://example.invalid/track-status', null]) {
+  test('an accepted track export ' + (url ? 'resumes its job' : 'without a job address stays held') + ' on relaunch', async t => {
+    const f = fixture(t);
+    f.replies.export = V.exportAnswer({ success: true, status: 'processing', data: { outputUrl: url } });
+    await f.step(f.rec);
+    await f.rec.shutdown();
+    f.replies.exportStatus = V.exportAnswer({ status: 'done', response: { success: true, data: { audioId: asset.assetId, duration: 120 } } });
+    await f.step(f.make());
+    assert.deepEqual(f.writes(), url ? exportsAndRender : exportsAndRender.slice(0, 1));
+    assert.deepEqual(f.requests.filter(([op]) => op === 'exportStatus'), url ? [['exportStatus', 'a1', url]] : []);
+    if (!url) assert.ok(f.read().media_pending);
+  });
+}
+
+for (const failure of ['refusal', 'terminal job failure']) {
+  test('a save ' + failure + ' reuses the confirmed MP4 on relaunch', async t => {
+    const f = fixture(t, true);
+    if (failure === 'refusal') {
+      f.replies.upload = () => { throw Object.assign(new Error('busy'), { response: { status: 429 } }); };
+    } else {
+      f.replies.uploadStatus = () => V.uploadAnswer({ status: 'failed', message: 'Failed' });
+    }
+    await f.step(f.rec);
+    if (failure !== 'refusal') await f.step(f.rec);
+    await f.rec.shutdown();
+    f.replies.upload = video;
+    await f.step(f.make());
+    assert.deepEqual(f.writes(), [...downloadAndSave, downloadAndSave[1]]);
+    assert.equal(f.read().export.video_id, video.videoId);
+  });
+}
+
+function legacyPage(t) {
+  const f = fixture(t, true);
+  const { media_owner, ...info } = f.read();
+  const page = { ...info, shared_page: { id: 'original' }, page_pending: {}, export: { status: 'ready', stream_url: stream } };
+  store.writeJson(f.info, page);
+  return { ...f, page };
+}
+
+test('Quit has no pending page while legacy proof is unavailable', async t => {
+  const f = legacyPage(t);
+  const delayed = Promise.withResolvers();
+  f.replies.owner = () => delayed.promise;
+  f.rec.resumeExportPolls();
+  await tick(10);
+  assert.equal(f.rec.pages.jobs.size, 0);
+  assert.deepEqual(f.rec.notReady({ forQuit: true }), []);
+  await f.rec.shutdown();
+  delayed.resolve(true);
+  await tick(5);
+  assert.deepEqual(f.read(), f.page);
+  assert.deepEqual(f.requests, [['owner', 'a1', 'session-a', 'collection-a', 'a']]);
+});
+
+test('an unverified legacy page stays visible and openable without replacement or removal', async t => {
+  const f = legacyPage(t);
+  const sent = [];
+  f.rec.pages.fetch = async (...args) => { sent.push(args); return Response.json({ id: 'replacement' }); };
+  f.rec.resumeExportPolls();
+  await tick(5);
+  const copy = await f.rec.share({ meeting: id, what: 'page' });
+  assert.match(copy.page.url, /\/original$/);
+  assert.equal((await f.rec.pages.update(id, { immediate: true })).ok, false);
+  assert.equal((await f.rec.pages.remove(id)).ok, false);
+  assert.deepEqual(f.read(), f.page);
+  assert.deepEqual(sent, []);
+});
+
+test('legacy proof on the next launch adopts the existing page once', async t => {
+  const f = legacyPage(t);
+  f.rec.resumeExportPolls();
+  await tick(10);
+  assert.deepEqual(f.read(), f.page);
+  await f.rec.shutdown();
+  f.replies.owner = true;
+  const rec = f.make();
+  const resumed = [];
+  rec.pages.update = meeting => resumed.push(meeting);
+  rec.resumeExportPolls();
+  await until(() => resumed.length);
+  assert.deepEqual(resumed, [id]);
+  assert.equal(f.read().media_owner, 'a');
+  assert.equal(f.read().shared_page.id, 'original');
+  await rec.shutdown();
+  const last = f.make();
+  last.pages.update = () => {};
+  last.resumeExportPolls();
+  await tick(5);
+  assert.deepEqual(f.requests.map(([op]) => op), ['owner', 'owner']);
+});
+
+test('a bounded legacy check ignores late proof and a settled denial survives relaunch', async t => {
+  const f = fixture(t, true);
+  const { media_owner, ...info } = f.read();
+  store.writeJson(f.info, info);
+  const delayed = Promise.withResolvers();
+  f.rec.t.ownerCheckMs = 20;
+  f.replies.owner = () => delayed.promise;
+  await f.step(f.rec);
+  delayed.resolve(true);
+  await f.step(f.rec);
+  assert.deepEqual(f.read(), info);
+  await f.rec.shutdown();
+  f.replies.owner = false;
+  await f.step(f.make());
+  await f.step(f.make());
+  assert.deepEqual(f.requests, Array(2).fill(['owner', 'a1', 'session-a', 'collection-a', 'a']));
+});
+
+test('pre-upgrade page adoption cannot authorize a library rename', async t => {
+  const f = fixture(t, true);
+  const { media_owner, ...info } = f.read();
+  const label = { named: true, video_id: video.videoId };
+  store.writeJson(f.info, { ...info, page_owner: 'b', label });
+  f.sign('b1');
+  f.replies.owner = false;
+  await f.make().renameOldVideos({ pauseMs: 0 });
+  assert.deepEqual(f.requests, [['owner', 'b1', 'session-a', 'collection-a', 'b']]);
+  assert.deepEqual(f.read().label, label);
+});
+
+test('pre-upgrade page adoption cannot authorize a native relay', async t => {
+  const f = fixture(t);
+  const { media_owner, ...info } = f.read();
+  store.writeJson(f.info, { ...info, page_owner: 'b', capture_local: true, export: { status: 'pending', stage: 'delivering' } });
+  f.sign('b1');
+  f.replies.owner = false;
+  const rec = f.make();
+  const sent = [];
+  const capture = { binaryManager: { sendCommand: async (...args) => sent.push(args) } };
+  rec.delivery.setJob('session-a', { recordingId: 'recording-a', state: 'waiting' });
+  rec.resumeExportPolls();
+  await tick(5);
+  await rec.delivery.relay(capture, 'session-a', { asked: true });
+  assert.deepEqual(f.requests, [['owner', 'b1', 'session-a', 'collection-a', 'b']]);
+  assert.deepEqual(sent, []);
+});
+
+test('an exact legacy session with a video but no user recovers playback only', async t => {
+  const f = fixture(t);
+  const { media_owner, page_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  const data = { id: legacy.capture_session_id, collectionId: legacy.collection_id, exportedVideoId: video.videoId };
+  const client = new V.VideoDB({ sdk: { connect: () => ({ vhttp: { get: async () => ({ success: true, data }) } }) } });
+  assert.equal(await client.ownsCapture('other', data.collectionId, 'a'), null);
+  assert.equal(await client.ownsCapture(data.id, 'other', 'a'), null);
+  f.replies.owner = await client.ownsCapture(data.id, data.collectionId, 'a');
+  f.replies.links = { streamUrl: stream };
+  await f.step(f.rec);
+  assert.deepEqual(f.requests, [['owner', 'a1', 'session-a', 'collection-a', 'a'], ['links', 'a1', 'collection-a', video.videoId]]);
+  assert.equal(f.read().export.stream_url, stream);
+  assert.equal(f.read().media_owner, undefined);
+  assert.equal(f.read().page_pending, undefined);
+});
+
+test('opening a timed-out mix resumes the accepted render instead of starting over', async t => {
+  const f = fixture(t);
+  await f.step(f.rec);
+  f.rec.t.mixRenderWaitMs = 0;
+  f.rec.exportFailed(id, 'timeout');
+  assert.equal(f.read().export.status, 'failed');
+  await f.rec.shutdown();
+  const next = f.make();
+  await next.recheckExport(id);
+  await f.step(next);
+  assert.deepEqual(f.writes(), exportsAndRender);
+  assert.deepEqual(f.requests.at(-1), ['renderStatus', 'a1', pending('render').jobUrl]);
+});
+
+for (const action of ['take down', 'restore', 'offline', 'wrong account', 'changed target']) {
+  test('explicit legacy page action verifies ownership on demand for ' + action, async t => {
+    const f = legacyPage(t);
+    const info = f.read();
+    delete info.page_pending;
+    if (action === 'restore') {
+      info.page_removed = true;
+      delete info.shared_page;
+    }
+    store.writeJson(f.info, info);
+    const sent = [];
+    f.rec.pages.fetch = async (url, init) => {
+      sent.push([init.method, init.headers['x-access-token']]);
+      return Response.json({ id: 'restored' });
+    };
+    f.rec.resumeExportPolls();
+    await tick(5);
+    assert.deepEqual(f.requests, []);
+    f.replies.owner = () => {
+      if (action === 'offline') throw new Error('offline');
+      if (action === 'changed target') store.writeJson(f.info, { ...info, shared_page: { id: 'new' } });
+      return action !== 'wrong account';
+    };
+    const takeDown = () => f.rec.unsharePage({ meeting: id });
+    const result = action === 'restore' ? await f.rec.share({ meeting: id, what: 'page' }) : await takeDown();
+    assert.deepEqual(f.requests, [['owner', 'a1', 'session-a', 'collection-a', 'a']]);
+    if (action === 'restore') {
+      assert.equal(result.ok, true);
+      assert.deepEqual(sent, [['POST', 'a1']]);
+      assert.equal(f.read().shared_page.id, 'restored');
+    } else if (action === 'take down') {
+      assert.equal(result.message, 'Page taken down');
+      assert.deepEqual(sent, [['DELETE', 'a1']]);
+    } else {
+      assert.equal(result.ok, false);
+      assert.equal(result.message, action === 'wrong account'
+        ? 'This page belongs to another account. Sign in with that account to take it down.'
+        : "Couldn't take down this page right now. Try again later.");
+      assert.deepEqual(sent, []);
+      assert.equal(f.read().shared_page.id, action === 'changed target' ? 'new' : 'original');
+      if (action === 'offline') {
+        f.replies.owner = true;
+        assert.equal((await takeDown()).message, 'Page taken down');
+        assert.deepEqual(sent, [['DELETE', 'a1']]);
+      }
+    }
+  });
+}
+
+for (const saving of [false, true]) {
+  test('verified legacy recovery respects the age limit for ' + (saving ? 'saving' : 'mixing'), async t => {
+    const f = fixture(t, saving);
+    const { media_owner, ...info } = f.read();
+    const ended = Date.now() - 8 * 86400000;
+    store.writeJson(f.info, { ...info, ended_at: new Date(ended).toISOString(), started_at: new Date(ended - 120000).toISOString() });
+    f.replies.owner = true;
+    f.rec.t.exportFastMs = 5;
+    f.rec.saveVideo = Recorder.prototype.saveVideo.bind(f.rec);
+    f.rec.resumeExportPolls();
+    await tick(80);
+    assert.equal(f.read().media_owner, 'a');
+    assert.deepEqual(f.writes(), []);
+    if (!saving) assert.ok(f.requests.some(([op]) => op === 'lookup'));
+  });
+}
+
+for (const op of ['export', 'render', 'download', 'upload']) {
+  test(op + ' status refusals back off across launches, release Quit and stop without replay', async t => {
+    const saving = ['download', 'upload'].includes(op);
+    const f = fixture(t, saving);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    f.replies[op] = op === 'export' ? { state: 'processing', jobUrl: pending(op).jobUrl } : pending(op);
+    const read = op + 'Status';
+    f.replies[read] = () => { throw Object.assign(new Error('unavailable'), { response: { status: 403 } }); };
+    let rec = f.rec;
+    await f.step(rec);
+    const expected = [...f.writes()];
+    if (!saving) {
+      rec.indexRecording(id, f.read());
+      assert.deepEqual(rec.notReady({ forQuit: true }), [id]);
+    }
+    const checks = () => f.requests.filter(([name]) => name === read);
+    for (const [i, delay] of [30000, 120000, 600000, null].entries()) {
+      await f.step(rec);
+      assert.equal(checks().length, i + 1);
+      const info = f.read();
+      assert.equal(info.export.status_check.next_at, delay ? now + delay : null);
+      assert.deepEqual(rec.notReady({ forQuit: true }), []);
+      await rec.shutdown();
+      rec = f.make();
+      rec.indexRecording(id, f.read());
+      assert.deepEqual(rec.notReady({ forQuit: true }), []);
+      await f.step(rec);
+      assert.equal(checks().length, i + 1);
+      if (delay) now += delay;
+    }
+    assert.deepEqual(checks(), Array(4).fill([read, 'a1', pending(op).jobUrl]));
+    assert.deepEqual(f.writes(), expected);
+    const exp = f.read().export;
+    if (saving) {
+      assert.equal(exp.save.status, 'failed');
+      assert.equal(exp.status, 'ready');
+      assert.equal(exp.stream_url, stream);
+    } else {
+      const R = require('../lib/review');
+      const html = require('./review-fixture')(R.buildReview(R.loadMeeting(path.dirname(f.info))));
+      assert.match(html, /The recording could not be prepared\./);
+    }
+  });
+}
+
+test('generic gateway advice after an accepted track keeps the intent on relaunch', async t => {
+  const f = fixture(t);
+  const client = new V.VideoDB({ sdk: { connect: () => ({ vhttp: { post: async () => {
+    throw Object.assign(new Error('Service unavailable'), { response: { status: 503, data: { message: 'Try again shortly.' } } });
+  } } }) } });
+  f.replies.export = () => client.exportStream('mic');
+  await f.step(f.rec);
+  await f.rec.shutdown();
+  await f.step(f.make());
+  assert.deepEqual(f.writes(), [exportsAndRender[0]]);
+  assert.ok(f.read().media_pending);
+});
+
+test('a legacy session with an unusable player and no stream stays pending', async t => {
+  const f = fixture(t);
+  const { media_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  f.replies.owner = { videoId: video.videoId };
+  f.replies.links = { playerUrl: 'http://player.videodb.io/watch?v=legacy' };
+  await f.step(f.rec);
+  assert.equal(f.read().export.status, 'pending');
+  assert.deepEqual(f.requests.map(([op]) => op), ['owner', 'links']);
+});
+
+test('a busy ownership checkpoint saves the verified answer without a second lookup', async t => {
+  const f = fixture(t, true);
+  const { media_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  f.replies.owner = true;
+  const write = store.writeJson;
+  let faults = 0;
+  t.mock.method(store, 'writeJson', (target, value, ...args) => {
+    if (target === f.info && value.media_owner && faults < 4) {
+      faults++;
+      throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+    }
+    return write(target, value, ...args);
+  });
+  await f.step(f.rec);
+  assert.deepEqual(f.writes(), []);
+  await f.step(f.rec);
+  assert.equal(faults, 4);
+  assert.equal(f.read().media_owner, 'a');
+  assert.deepEqual(f.requests, [['owner', 'a1', 'session-a', 'collection-a', 'a'], ...downloadAndSave]);
+});

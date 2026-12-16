@@ -191,6 +191,15 @@ test('a window picked earlier is found again in a new process by bundle id and t
   assert.deepEqual(Picker.matchWindow(plain, null), { window: null, reason: 'none' });
 });
 
+test('before recording, the screen hint follows the available picker or Settings', () => {
+  const display = { state: 'next', display: 1 };
+  assert.equal(Picker.iconText({ ...display, settings: true }).title, 'Records display 1 when you start. Click to change it in Settings.');
+  assert.equal(Picker.iconText({ state: 'off', settings: true }).title, 'Screen off. Click to change it in Settings.');
+  assert.equal(Picker.iconText(display).title, 'Records display 1 when you start');
+  assert.equal(Picker.iconText({ state: 'off', settings: true, live: true }).title, 'Screen off');
+  assert.equal(Picker.screenIcon({ state: 'recording', display: 1, settings: true }).click, 'pause');
+});
+
 test('the screen icon is off unless a window is picked, names the app only, and says what a click does', () => {
   assert.deepEqual(Picker.iconText({ state: 'off', canPick: true }), { title: 'Screen off. Click to record a window.', on: false, away: false });
   assert.equal(Picker.iconText({ state: 'off', live: true, canPick: false }).title, 'Screen off', 'a call with no video: the click gives the note');
@@ -602,7 +611,7 @@ function setup({ platform = 'darwin', timing, runtimeKey = 'videodb 0.3.2, captu
     dataDir,
     sdk,
     CaptureClient: FakeCaptureClient,
-    auth: { credential: async () => (signedIn ? 'key-123' : null), status: () => ({ signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
+    auth: { pageOwner: () => 'owner-a', credential: async () => (signedIn ? 'key-123' : null), status: () => ({ signedIn, email: 'alex@example.com' }), billingUrl: () => null, signIn: async () => ({}) },
     screenDefault,
     getSettings: () => loadSettings(settingsFile),
     patchSettings: (p) => patchSettings(settingsFile, p),

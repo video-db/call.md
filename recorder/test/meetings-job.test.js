@@ -354,7 +354,7 @@ test('setup passes only a safe reset clock to the failure sheet. Timeout and can
     meetingsJob: { ...J, findProgram: () => 'fixture', runProgram: (file, args, opts, cb) => { close = cb; return {}; }, killTree: () => killed++ },
     AbortController, setTimeout: (cb) => { timeout = cb; }, clearTimeout() {}, meetingsJobRun: null, meetingsVerification: null,
     meetingsJobStop: null, meetingsJobFolder: null, MEETINGS_FOLDER_PREFIX: 'test', claudeMcpCheck: { calendar: 'ready' },
-    os: { tmpdir: () => 'temp' }, path, fs: { mkdtempSync: () => 'temp', writeFileSync() {}, promises: { rm: async () => {} } },
+    os: require('node:os'), path, P: require('../lib/paths'), fs: { mkdtempSync: (prefix) => prefix + '-fixture', writeFileSync() {}, promises: { rm: async () => {} } },
     log: (...args) => log.push(args), settingsChanged() {}, features: require('../lib/features'),
     cancelMeetingsSetup() {}, meetingsSetup: { account: 'test@example.com' }, meetingsAccount: () => 'test@example.com',
     settingsData: () => ({ features: { meetings: {} } }),

@@ -46,7 +46,7 @@ function glowBar() {
 
 window.callmd.on('widget', (msg) => {
   if (!msg) return;
-  if (msg.type === 'shape') return watchShape();
+  if (msg.type === 'shape') return msg.refresh ? refreshShape?.() : watchShape();
   if (msg.type === 'state') {
     const before = state;
     state = { ...state, ...msg.state, sentAt: Date.now() };

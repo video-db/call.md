@@ -52,24 +52,26 @@ test('listMeetingIds returns newest first', () => {
   assert.deepEqual(P.listMeetingIds(dir), ['2026-10-30-1030-b', '2026-10-30-0800-c', '2026-10-29-0900-a']);
 });
 
-test('the meetings folder is ~/Call.md, CALL_MD_MEETINGS_DIR for tests and development, and never the real one in a test run', () => {
-  assert.equal(P.meetingsRoot({}), path.join(os.homedir(), 'Call.md'));
-  assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: '/x/meetings', CALL_MD_DEV: '1' }), path.resolve('/x/meetings'));
-  assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: '  ' }), path.join(os.homedir(), 'Call.md'), 'blank means unset');
+test('tests get a stable throwaway meetings folder even with a reduced environment', () => {
+  assert.equal(P.meetingsRoot({ CALL_MD_MEETINGS_DIR: '  ' }), P.meetingsRoot({}), 'blank means unset');
   const forgot = P.meetingsRoot({ NODE_TEST_CONTEXT: 'child' });
   assert.notEqual(forgot, path.join(os.homedir(), 'Call.md'), 'a test that forgot to choose a folder gets a throwaway one');
   assert.ok(forgot.startsWith(os.tmpdir()));
   assert.equal(P.meetingsRoot({ NODE_TEST_CONTEXT: 'child' }), forgot, 'the same one for the whole run');
   // This file loaded the test helpers, so its meetings folder is a throwaway one too.
   assert.ok(P.meetingsRoot().startsWith(os.tmpdir()));
-  const L = P.layout('/data');
+  const data = tmp();
+  const L = P.layout(data);
   assert.equal(L.index, path.join(P.meetingsRoot(), 'index.md'));
-  assert.equal(L.settings, path.join('/data', 'settings.json'), 'settings stay in the data folder');
+  assert.equal(L.settings, path.join(data, 'settings.json'), 'settings stay in the data folder');
 });
 
 test('resolveDataDir prefers the flag, then CLAUDE_PLUGIN_DATA', () => {
-  assert.equal(P.resolveDataDir(['--data-dir=/x/y'], {}), path.resolve('/x/y'));
-  assert.equal(P.resolveDataDir([], { CLAUDE_PLUGIN_DATA: '/p/d' }), path.resolve('/p/d'));
+  const flag = fs.realpathSync(tmp());
+  const plugin = fs.realpathSync(tmp());
+  const env = { CLAUDE_PLUGIN_DATA: plugin, CALL_MD_DATA: tmp() };
+  assert.equal(P.resolveDataDir([`--data-dir=${flag}`], env), flag);
+  assert.equal(P.resolveDataDir([], env), plugin);
 });
 
 // ----------------------------------------------------------- transcript

@@ -824,7 +824,7 @@ test('a ready recording plays on the page: VideoDB player links become an embedd
   assert.match(other, /Watch the recording|Listen to the recording/);
   assert.doesNotMatch(html('javascript:alert(1)'), /<iframe/);
   // Copy link copies the recording's player link, only one the app window's Copy link would give out too.
-  const copy = (h) => (/<button class="btn btn-ask top-open" type="button" data-copy="([^"]*)">/.exec(h) || [])[1] || null;
+  const copy = (h) => (/<button class="btn btn-ask top-open" type="button" data-copy="([^"]*)" aria-describedby="copy-tip">/.exec(h) || [])[1] || null;
   assert.equal(copy(page), 'https://player.videodb.io/watch?v=EXAMPLE_vid');
   assert.equal(copy(other), 'https://console.videodb.io/player?url=https://s.example/v.m3u8');
   assert.equal(copy(devPage), 'https://player.dev.example/watch?v=EXAMPLE_vid');
@@ -937,9 +937,11 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   const full = R.buildReview({ ...meeting(), summary: '# Pricing call\n\n## Overview\n\nWe went through the price and agreed a pilot.\n' }, { now: at(300) });
   assert.deepEqual(P.sectionsOf(full).map((s) => [s.id, s.label]), [['summary', 'Summary'], ['coach', 'Coach'], ['moments', 'Moments'], ['numbers', 'Numbers'], ['who', 'Who spoke when'], ['transcript', 'Transcript']]);
   const html = R.renderSharedHtml(full);
-  const nav = /<nav class="jump" aria-label="On this page"><ul>(.*?)<\/ul><\/nav>/.exec(html)[1];
-  assert.deepEqual([...nav.matchAll(/href="#([a-z]+)"/g)].map((m) => m[1]), ['top', 'summary', 'coach', 'moments', 'numbers', 'who', 'transcript']);
-  assert.match(nav, /^<li><a href="#top" aria-current="true">Recording<\/a><\/li>/, 'Recording is raised before any scroll');
+  const nav = /<nav class="jump" aria-label="On this page"><div class="jump-track"><ul>(.*?)<\/ul><\/div><\/nav>/.exec(html)[1];
+  assert.deepEqual([...nav.matchAll(/href="#([a-z]+)"/g)].map((m) => m[1]), ['summary', 'coach', 'moments', 'numbers', 'who', 'transcript']);
+  assert.ok(nav.startsWith('<li><a href="#summary" aria-current="true">Summary</a></li>'));
+  assert.ok(html.includes('<a href="#top">Back to top ↑</a>'));
+  assert.equal(P.jumpNav([]), '');
   // Every tab leads to a section on the page, and the sections come in the tabs' order.
   const where = ['top', 'summary', 'coach', 'moments', 'numbers', 'who', 'transcript'].map((id) => html.indexOf(` id="${id}"`));
   assert.ok(where.every((n, i) => n > 0 && (i === 0 || n > where[i - 1])), where.join(' '));
@@ -947,7 +949,7 @@ test('the tab bar has a tab for each section the page shows, in the page’s ord
   const quiet = R.buildReview(bare({ events: [] }), { now: at(400) });
   assert.deepEqual(P.sectionsOf(quiet).map((s) => s.id), ['coach']);
   // A tab's name is the page's own words, escaped all the same.
-  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><ul><li><a href="#top" aria-current="true">Recording</a></li><li><a href="#x">&lt;b&gt;</a></li></ul></nav>');
+  assert.equal(P.jumpNav([{ id: 'x', label: '<b>' }]), '<nav class="jump" aria-label="On this page"><div class="jump-track"><ul><li><a href="#x" aria-current="true">&lt;b&gt;</a></li></ul></div></nav>');
   // The bar sticks under the app bar; the script raises the tab of the section being read.
   assert.match(html, /\.jump \{ position: sticky; top: 56px;/);
   assert.match(require('../lib/review-page/script').SCRIPT, /function tabSpy\(\)/);
@@ -998,7 +1000,7 @@ test('too little of you to coach: the coach section says so in one line, and kee
   const m = R.buildReview(raw, { now: at(300) });
   const html = R.renderSharedHtml(m);
   assert.match(html, /<section class="coach box box-soft" id="coach" aria-labelledby="coach-h">.*?<p class="coach-none">No coach&#39;s take: you spoke too little in this call for one\.<\/p><\/section>/s);
-  assert.match(html, /<a href="#coach">Coach<\/a>/);
+  assert.match(html, /<a href="#coach" aria-current="true">Coach<\/a>/);
 });
 
 test('the shared page escapes call text and plays HLS without local actions or a local content policy', () => {
@@ -1033,7 +1035,10 @@ test('console reload waits for playback, expires and disappears when both notes 
     const script = html.match(/[(]function refreshPending[\s\S]*?(?=<\/script>)/)[0];
     let now = model.generatedAt, tick, reloads = 0, stopped = false;
     const video = { paused: false };
+    const window = {};
+    window.parent = window;
     require('node:vm').runInNewContext(script, {
+      window,
       Date: { now: () => now }, scrollY: 0, document: { querySelector: selector => selector === 'video' ? video : null }, location: { reload: () => reloads++ },
       setInterval: (fn, ms) => { assert.equal(ms, 20000); tick = fn; },
       clearInterval: () => { stopped = true; },
@@ -1043,6 +1048,11 @@ test('console reload waits for playback, expires and disappears when both notes 
     video.paused = true;
     tick();
     assert.equal(reloads, 1);
+    const messages = [];
+    window.parent = { postMessage: message => messages.push(message.kind) };
+    tick();
+    assert.deepEqual(messages, ['artifact:refresh']);
+    assert.equal(reloads, 1, 'srcdoc asks the console to refetch instead of reloading stale HTML');
     now += 900000;
     tick();
     assert.equal(stopped, true);
@@ -1060,6 +1070,7 @@ test('the waiting page refreshes with only the escaped header and one status, ev
     assert.match(html, /&lt;script&gt;title&lt;\/script&gt;/);
     assert.match(html, uploaded ? /Processing your recording…/ : /Getting your recording ready…/);
     assert.match(html, /location.reload/);
+    assert.ok(html.includes("window.parent.postMessage({ kind: 'artifact:refresh' }"));
     assert.doesNotMatch(html, /<script>title|<video|<iframe|window.Hls|early.m3u8|<nav|<section|private transcript|private notes|54%/);
   }
   raw.info.export = { status: 'failed' };
@@ -1077,4 +1088,140 @@ test('a placeholder summary.md saved with Windows line ends or a byte-order mark
     assert.notEqual(model.summaryStatus, 'ready', label);
     assert.doesNotMatch(R.renderSharedHtml(model), /Not written yet/, `${label}: the page never shows the placeholder`);
   }
+});
+
+test('the call page names its copy: Copy recording link, a tip saying anyone with it can play the recording, and the confirmation', () => {
+  const html = renderFixture(R.buildReview(meeting(), { now: at(300) }));
+  assert.match(html, /<button class="btn btn-ask top-open" type="button" data-copy="[^"]+" aria-describedby="copy-tip">.*?<span class="lbl-copy">Copy recording link<\/span>/);
+  assert.match(html, /<span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording<\/span>/);
+  assert.match(html, /'done', 'Recording link copied'/);
+  assert.doesNotMatch(html, />Copy link</);
+});
+
+test('in VideoDB\'s frame, a refresh keeps the reader\'s place without touching history, and never skips the refresh', () => {
+  const vm = require('node:vm');
+  const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+  raw.info.export = { status: 'pending' };
+  const model = R.buildReview(raw, { now: at(300) });
+  model.pending.summary = true;
+  const html = R.renderSharedHtml({ ...R.buildReview(meeting({ lines: [line('them', 2, 12, 'Hello')] }), { now: at(300) }), pending: { summary: true } }, { streamUrl: 'https://stream.example/a.m3u8' });
+  const script = html.match(/[(]function refreshPending[\s\S]*?(?=<\/script>)/)[0];
+  const run = ({ nameThrows = false } = {}) => {
+    let tick;
+    const posted = [];
+    const section = { id: 'summary', getBoundingClientRect: () => ({ top: 40 }) };
+    const transcript = { id: 'transcript', getBoundingClientRect: () => ({ top: 900 }) };
+    const win = { parent: { postMessage: (m) => posted.push(m.kind) } };
+    let name = '';
+    Object.defineProperty(win, 'name', { get: () => name, set: (v) => { if (nameThrows && v) throw new Error('denied'); name = v; } });
+    const history = {};
+    Object.defineProperty(history, 'scrollRestoration', { get: () => { throw new Error('history is not read in a frame'); } });
+    vm.runInNewContext(script, {
+      window: win, history, scrollY: 640, innerHeight: 600,
+      Date: { now: () => model.generatedAt },
+      document: {
+        querySelector: (s) => (s === '#transcript details' ? { open: true } : null),
+        querySelectorAll: () => [section],
+        getElementById: (id) => (id === 'transcript' ? transcript : null),
+      },
+      location: { reload: () => posted.push('reload') },
+      setInterval: (fn) => { tick = fn; }, clearInterval() {}, JSON,
+    });
+    tick();
+    return { posted, name };
+  };
+  const saved = run();
+  assert.deepEqual(saved.posted, ['artifact:refresh'], 'asks the console for the next version');
+  const place = JSON.parse(saved.name.slice('call-position:'.length));
+  assert.deepEqual(place, { open: true, y: 640, id: 'summary', top: 40 }, 'the place, and nothing read from history');
+  assert.deepEqual(run({ nameThrows: true }).posted, ['artifact:refresh'], 'saving the place failed: the refresh still goes');
+  // A host that denies every write, the empty one too, at the top of the page and scrolled.
+  for (const y of [0, 640]) {
+    let tick;
+    const posted = [];
+    const win = { parent: { postMessage: (m) => posted.push(m.kind) } };
+    Object.defineProperty(win, 'name', { get: () => { throw new Error('denied'); }, set: () => { throw new Error('denied'); } });
+    vm.runInNewContext(script, {
+      window: win, history: {}, scrollY: y, innerHeight: 600, Date: { now: () => model.generatedAt }, JSON,
+      document: { querySelector: () => null, querySelectorAll: () => [{ id: 'summary', getBoundingClientRect: () => ({ top: 40 }) }], getElementById: () => null },
+      location: { reload: () => posted.push('reload') }, setInterval: (fn) => { tick = fn; }, clearInterval() {},
+    });
+    tick();
+    assert.deepEqual(posted, ['artifact:refresh'], `scrollY ${y}, every name write denied: the refresh still goes`);
+  }
+
+  // The next version restores it: by the section when its offset is known, else by the saved scroll.
+  const restoreSrc = require('../lib/review-page/script').SHARED_SCRIPT.match(/[(]function restoreReadingPosition\(\) \{[\s\S]*?\n\}[)][(][)];/)[0];
+  const calls = [];
+  const ctx = (stored, sectionTop) => {
+    const win = { parent: {}, name: 'call-position:' + JSON.stringify(stored), addEventListener() {}, scrollTo: (o) => calls.push(o.top) };
+    const details = { open: false };
+    vm.runInNewContext(restoreSrc, {
+      window: win, scrollY: 100, JSON, Number,
+      history: { get state() { throw new Error('history is not read in a frame'); } },
+      document: { querySelector: (s) => (s === '#transcript details' ? details : null), getElementById: (id) => (id === 'summary' ? { getBoundingClientRect: () => ({ top: sectionTop }) } : null) },
+    });
+    return { details, name: win.name };
+  };
+  const one = ctx({ open: true, y: 640, id: 'summary', top: 40 }, 300);
+  assert.deepEqual(calls.splice(0), [360], 'by the section: scrollY + its top now - its top then');
+  assert.equal(one.details.open, true, 'the transcript open again');
+  assert.equal(one.name, '', 'the place is used once');
+  ctx({ open: false, y: 640, id: 'summary' }, 300);
+  assert.deepEqual(calls.splice(0), [640], 'no saved offset: the saved scroll, never NaN');
+  ctx({ open: false, y: 640, id: 'summary', top: null }, 300);
+  assert.deepEqual(calls.splice(0), [640]);
+  // Denied: reading the name restores nothing and throws nothing; clearing it still restores.
+  const denied = (get, set) => {
+    const win = { parent: {}, addEventListener() {}, scrollTo: (o) => calls.push(o.top) };
+    let name = 'call-position:' + JSON.stringify({ open: false, y: 640, id: 'summary', top: 40 });
+    Object.defineProperty(win, 'name', { get: () => { if (get) throw new Error('denied'); return name; }, set: (v) => { if (set) throw new Error('denied'); name = v; } });
+    vm.runInNewContext(restoreSrc, { window: win, scrollY: 100, JSON, Number, document: { querySelector: () => null, getElementById: () => ({ getBoundingClientRect: () => ({ top: 300 }) }) } });
+  };
+  assert.doesNotThrow(() => denied(true, false));
+  assert.deepEqual(calls.splice(0), [], 'an unreadable name: nothing to restore');
+  assert.doesNotThrow(() => denied(false, true));
+  assert.deepEqual(calls.splice(0), [360], 'a name that cannot be cleared: the place is still restored');
+});
+
+test('the call page in VideoDB plays a stream, else links to a player Calls would open, else shows neither', () => {
+  const page = (exp, streamUrl) => {
+    const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+    raw.info.export = { status: 'ready', length_sec: 200, ...exp };
+    return R.renderSharedHtml(R.buildReview(raw, { now: at(300) }), { streamUrl });
+  };
+  const video = /<video controls playsinline preload="metadata" data-src=/;
+  const link = /<a class="btn" href="([^"]+)" target="_blank" rel="noopener noreferrer" data-player="(watch|listen)" hidden>.*?<span>(Watch|Listen to) the recording<\/span><\/a><span class="btn-note" data-player-note hidden>Opens in the VideoDB player\.<\/span><p class="play-copy" id="play-copy" hidden>/;
+  // A stream: the player, as before, with no link.
+  const streamed = page({ player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' }, 'https://stream.example/a.m3u8');
+  assert.match(streamed, video);
+  assert.doesNotMatch(streamed, link);
+  // No stream, a player Calls opens: the link, in a new tab.
+  for (const url of ['https://player.videodb.io/watch?v=EXAMPLE_vid', 'https://console.videodb.io/player?url=https%3A%2F%2Fs.example%2Fv.m3u8']) {
+    const only = page({ player_url: url }, null);
+    assert.doesNotMatch(only, video);
+    const m = link.exec(only);
+    assert.ok(m, url);
+    assert.equal(m[1].replace(/&amp;/g, '&'), new URL(url).href);
+  }
+  // No stream and a player Calls would not open: neither.
+  for (const url of ['https://evil.example/watch?v=x', 'http://player.videodb.io/watch?v=x', 'https://user:pw@player.videodb.io/watch?v=x', 'javascript:alert(1)', 'https://player.videodb.io/watch?v="x"']) {
+    const none = page({ player_url: url }, null);
+    assert.doesNotMatch(none, video, url);
+    assert.doesNotMatch(none, /<a class="btn" href=/, url);
+  }
+  // Not ready yet: still the processing page, never the link.
+  const raw = meeting({ lines: [line('them', 2, 12, 'Hello')] });
+  raw.info.export = { status: 'pending', player_url: 'https://player.videodb.io/watch?v=EXAMPLE_vid' };
+  assert.doesNotMatch(R.renderSharedHtml(R.buildReview(raw, { now: at(300) })), /<a class="btn" href=/);
+});
+
+test('one rule decides whether the page plays a stream itself: the page and the queue share it', () => {
+  const P = require('../lib/player');
+  const pages = fs.readFileSync(path.join(__dirname, '..', 'lib', 'pages.js'), 'utf8');
+  const review = fs.readFileSync(path.join(__dirname, '..', 'lib', 'review.js'), 'utf8');
+  assert.match(review, /renderSharedHtml: \(model, \{ streamUrl \} = \{\}\) => page\(\)\.renderSharedHtml\(\{ \.\.\.model, attendees: \[\] \}, pageStream\(streamUrl\)\)/);
+  assert.match(pages, /const own = pageStream\(stream\);/);
+  assert.doesNotMatch(pages, /validStream\(|safeUrl\(stream/, 'no second rule beside it');
+  for (const [url, ok] of [['https://stream.example/a.m3u8', true], ['https://?missing-host', false], ['http://stream.example/a', false], ['https://s.example/a b', false], [null, false]]) assert.equal(Boolean(P.pageStream(url)), ok, String(url));
 });

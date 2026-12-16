@@ -60,11 +60,12 @@ test('the Windows bar never waits for a pointer move to take clicks', () => {
   }
 });
 
-test('X11 uses the widget shape from the first click, without toggling mouse forwarding', () => {
+test('Windows and X11 use the widget shape from the first click, without toggling mouse forwarding', () => {
   const x11 = { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' };
   assert.equal(windows.shapeWidget('linux', x11), true);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0' }), true);
-  for (const platform of ['darwin', 'win32']) assert.equal(windows.shapeWidget(platform, x11), false);
+  assert.equal(windows.shapeWidget('darwin', x11), false);
+  assert.equal(windows.shapeWidget('win32', {}), true);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }), false);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' }), false);
   for (const over of [false, true, false]) windows.widgetHit({ setIgnoreMouseEvents: assert.fail }, over, 'linux', x11);
@@ -77,7 +78,7 @@ test('X11 leaves the gaps, transparent corners and old positions out of the widg
   const menu = { x: 220, y: 100, width: 300, height: 222, radius: 12 };
   const tip = { x: 540, y: 200, width: 70, height: 25, radius: 8 };
   const hit = (rects, x, y) => rects.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
-  const full = windows.widgetRects([bar, transcript, menu, tip], bounds);
+  const full = windows.widgetRects([bar, transcript, menu, tip], bounds, 'linux');
   for (const { x, y, width, height } of [bar, transcript, menu, tip]) {
     assert.equal(hit(full, x, y), false);
     assert.equal(hit(full, x + width - 1, y + height - 1), false);
@@ -85,7 +86,7 @@ test('X11 leaves the gaps, transparent corners and old positions out of the widg
     assert.equal(hit(full, x, y + height / 2), true);
   }
   for (const y of [50, 325, 490, 550]) assert.equal(hit(full, 360, y), false);
-  const pill = windows.widgetRects([{ ...bar, x: 315, width: 90, height: 40, radius: 20 }], bounds);
+  const pill = windows.widgetRects([{ ...bar, x: 315, width: 90, height: 40, radius: 20 }], bounds, 'linux');
   assert.equal(hit(pill, 360, 510), true);
   for (const [x, y] of [[225, 519], [360, 350], [320, 200], [540, 205]]) assert.equal(hit(pill, x, y), false);
 });
@@ -93,7 +94,42 @@ test('X11 leaves the gaps, transparent corners and old positions out of the widg
 test('X11 rounds fractional widget bounds outwards and clips invalid or offscreen parts', () => {
   const part = { x: -5.2, y: 20.4, width: 31.5, height: 25 };
   const bounds = { width: 80, height: 40 };
-  assert.deepEqual(windows.widgetRects([null, { ...part, width: NaN }, { ...part, x: 90 }, part], bounds),
+  assert.deepEqual(windows.widgetRects([null, { ...part, width: NaN }, { ...part, x: 90 }, part], bounds, 'linux'),
     [{ x: 0, y: 20, width: 27, height: 20 }]);
   assert.deepEqual(windows.widgetRects(null, bounds), []);
 });
+
+test('Windows leaves one DIP around rounded parts without bridging gaps or keeping a previous position', () => {
+  const bounds = { width: 720, height: 560 };
+  const pill = { x: 300.25, y: 480, width: 119.5, height: 40, radius: 20 };
+  const chip = { x: 166, y: 424, width: 20, height: 20, radius: 10 };
+  const hit = (x, y) => windows.widgetRects([pill, chip], bounds, 'win32')
+    .some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+  for (const [x, y] of [[299, 500], [420, 500], [360, 479], [360, 520], [165, 434], [176, 423]]) {
+    assert.ok(hit(x, y));
+  }
+  for (const [x, y] of [[298, 500], [421, 500], [360, 478], [360, 521], [301, 481], [166, 424], [175, 450]]) {
+    assert.ok(!hit(x, y));
+  }
+});
+
+test('Windows floating windows restore the renderer on show, other platforms stay unthrottled', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    assert.deepEqual(windows.floatingPreferences(platform), windows.webPreferences({
+      spellcheck: false, backgroundThrottling: platform === 'win32',
+    }));
+  }
+});
+
+if (process.platform === 'win32') {
+  test('Windows floating controls take a press without activation before and after hide/show', async (t) => {
+    const fs = require('node:fs');
+    const profile = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'window-test-'));
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }));
+    const fixture = path.resolve(__dirname, '../../test/windows-input.cjs');
+    await require('node:util').promisify(require('node:child_process').execFile)(
+      require('electron'), [fixture, '--user-data-dir=' + profile],
+      { timeout: 30000, env: { ...process.env, CALL_MD_ANALYTICS: '0' } }
+    );
+  });
+}

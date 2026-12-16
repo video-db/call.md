@@ -19,8 +19,8 @@
  * hidden, or the screen off) and where the recording moved to another
  * window. Only app names are known here.
  *
- * A shared page (renderSharedHtml) is the same page published for anyone
- * with the link: it plays the stream itself, since the published page may
+ * A shared page (renderSharedHtml) is the same page on VideoDB. The owner
+ * controls access in the console: it plays the stream itself, since the published page may
  * not embed the player, and leaves out what only works on this computer
  * (the Ask links and local files).
  *
@@ -33,7 +33,8 @@ const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
-const { SERVERS, SERVER_SETS } = require('./release');
+const { SERVERS } = require('./release');
+const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
 const { appPath } = require('./assistants');
 
 const COACH_MD = 'coach-review.md';
@@ -56,10 +57,10 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-function loadMeeting(dir) {
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null)) {
   return {
     dir,
-    info: store.readJson(path.join(dir, 'info.json'), null) || {},
+    info: info || {},
     events: store.readJsonLines(path.join(dir, 'events.jsonl')),
     summary: store.readText(path.join(dir, 'summary.md')) || '',
     summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
@@ -100,10 +101,6 @@ function bucketize(segments, spanSec) {
   }
   for (const b of buckets) b.wpm = b.me >= 15 ? Math.round(b.meWords / (b.me / 60)) : null;
   return { size, buckets };
-}
-
-function safeUrl(u) {
-  return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null;
 }
 
 /**
@@ -515,40 +512,6 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   return model;
 }
 
-/**
- * The sites a call's page may embed a player from: VideoDB's own player, and the player of the
- * servers this copy runs against when those are another set (a development run). The page's
- * content policy lists the same hosts and no other, so a page written on the real servers can
- * frame nothing but VideoDB's player.
- */
-function playerHosts(servers = SERVERS) {
-  const hosts = [];
-  for (const set of [SERVER_SETS.production, servers]) {
-    try {
-      const u = new URL(set && set.player);
-      if (u.protocol === 'https:' && !hosts.includes(u.host)) hosts.push(u.host);
-    } catch {
-      // a set without a player adds nothing
-    }
-  }
-  return hosts;
-}
-
-/**
- * The recording's own link as Copy link gives it out (here, on the browser call page, and in the app window), or null:
- * https on VideoDB's player or console, or the servers this copy runs against, with no user name or password.
- */
-function playerLink(url, servers = SERVERS) {
-  try {
-    const u = new URL(url);
-    const hosts = new Set([...playerHosts(servers), 'console.videodb.io']);
-    if (servers?.console) hosts.add(new URL(servers.console).host);
-    return u.protocol === 'https:' && !u.username && !u.password && hosts.has(u.host) ? u.href : null;
-  } catch {
-    return null;
-  }
-}
-
 // Coaching needs a conversation you took part in: enough speech in all, and some of it yours.
 // A webinar you only listened to gets its page, without a coach's take.
 const MIN_COACH_TOTAL_SEC = 45;
@@ -805,8 +768,8 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp } = {}) {
-  const model = buildReview(loadMeeting(dir), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
+function writeReview(dir, { now = Date.now(), claudeApp, info } = {}) {
+  const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   const md = path.join(dir, COACH_MD);
   store.writeFileAtomic(md, renderCoachMarkdown(model));
   return { md, model };
@@ -833,9 +796,10 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  // The public page never names the calendar's invitees: anyone with the link can open it. They stay on this computer
+  // The page never names the calendar's invitees: its owner can share it with anyone. They stay on this computer
   // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
-  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, safeUrl(streamUrl)),
+  // The page plays a stream only when lib/pages.js would count it as played (pageStream); else the player link shows.
+  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, pageStream(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

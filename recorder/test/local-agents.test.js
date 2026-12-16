@@ -49,7 +49,7 @@ test('VideoDB set up for ChatGPT, from Codex\'s app-server: in the ChatGPT accou
 });
 
 test('where the agents are found: nvm (newest first), bun and pnpm too', () => {
-  const home = '/Users/a';
+  const home = require('../lib/paths').userHome();
   const readdir = () => ['v20.1.0', 'v22.22.2', 'v22.8.0', 'system'];
   assert.deepEqual(P.nvmBins(home, { readdir, env: {} }), ['v22.22.2', 'v22.8.0', 'v20.1.0'].map((v) => path.join(home, '.nvm', 'versions', 'node', v, 'bin')));
   const mac = P.searchFolders({ platform: 'darwin', home, env: { PATH: '' }, readdir });

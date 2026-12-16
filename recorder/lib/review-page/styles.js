@@ -128,9 +128,16 @@ h1 { margin-top: 14px; font-size: 40px; line-height: 1.08; font-weight: 500; let
 .btn-wait { background: transparent; color: var(--ink-2); border: 1px dashed var(--dash); cursor: default; }
 .btn-note { font-size: 13px; color: var(--muted); }
 .btn-note a { color: inherit; }
+.actions .btn[hidden], .actions .btn-note[hidden], .play-copy[hidden] { display: none; }
+/* Where no new tab may open: the player's link, one click selects all of it, with a line saying what to do. */
+.play-copy { flex-basis: 100%; margin: 0; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.play-url { user-select: all; -webkit-user-select: all; font: 13px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; cursor: text; }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); }
 /* Copy link: the same width for "Copy link" and "Copied". */
 .top-open { flex: none; min-width: 120px; justify-content: center; }
+/* Its tip, under the button: what the recording link lets anyone do. */
+.copy-wrap { position: relative; flex: none; display: inline-flex; }
+
 .top-open:hover { background: var(--hover); }
 .top-open .ic-done, .top-open .lbl-done, .top-open[data-state="done"] .ic-link, .top-open[data-state="done"] .lbl-copy { display: none; }
 .top-open[data-state="done"] .ic-done { display: block; stroke-width: 2.2; }
@@ -213,8 +220,13 @@ const TABS = `
 html { scroll-behavior: smooth; }
 main > section, header.top { scroll-margin-top: 128px; }
 .jump { position: sticky; top: 56px; z-index: 20; margin: 28px -32px 0; padding: 10px 32px; background: color-mix(in srgb, var(--page) 90%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
-.jump ul { display: inline-flex; vertical-align: top; max-width: 100%; gap: 2px; margin: 0; padding: 4px; list-style: none; border-radius: 8px; background: var(--tabs-track); overflow-x: auto; scrollbar-width: none; }
+.jump-track { display: inline-flex; vertical-align: top; max-width: 100%; padding: 2px; border-radius: 8px; background: var(--tabs-track); }
+.jump ul { display: flex; min-width: 0; gap: 2px; margin: 0; padding: 2px; list-style: none; border-radius: 6px; overflow-x: auto; scrollbar-width: none; }
 .jump ul::-webkit-scrollbar { display: none; }
+/* More tabs to one side: that edge of the tabs fades over 24px inside the track (the script sets fade-start and fade-end only when the row scrolls). */
+.jump ul.fade-end { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.jump ul.fade-start { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent); }
+.jump ul.fade-start.fade-end { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
 .jump a { display: flex; align-items: center; height: 28px; padding: 0 12px; font: 500 14px/20px var(--sans); color: var(--ink-2); text-decoration: none; white-space: nowrap; border-radius: 8px; transition: color 0.15s, background-color 0.15s, box-shadow 0.15s; }
 .jump a[aria-current] { color: var(--ink); background: var(--tabs-active); box-shadow: var(--tabs-shadow); }
 .jump a:hover { color: var(--ink); }
@@ -381,6 +393,10 @@ h2 { font-size: 20px; line-height: 1.3; font-weight: 500; letter-spacing: -0.01e
 .tip { display: none; position: absolute; bottom: calc(100% + 8px); z-index: 10; width: max-content; max-width: 280px; padding: 8px 10px; border-radius: 8px; background: var(--tip-bg); color: var(--tip-ink); font-size: 13px; line-height: 1.45; text-align: left; pointer-events: none; }
 .tip b { font-weight: 600; }
 .tip-c { left: 50%; transform: translateX(-50%); } .tip-l { left: 0; } .tip-r { right: 0; }
+/* Copy recording link's tip: under the button, lined up with its end, and never wider than the window allows. */
+.tip.copy-tip { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; max-width: min(280px, calc(100vw - 24px)); white-space: normal; }
+.tip.copy-tip.tip-start { left: 0; right: auto; } /* the header wrapped and the button sits at the start */
+.copy-wrap:hover .copy-tip, .copy-wrap:focus-within .copy-tip { display: block; }
 .tip-quote { display: block; margin-top: 3px; color: var(--tip-2); }
 .tip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .tip-sub { display: block; margin-top: 2px; color: var(--tip-2); white-space: nowrap; }

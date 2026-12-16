@@ -45,7 +45,6 @@
   .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   #panel { left: 50%; bottom: 70px; }
-  #bar-frame[data-h="center"] { transform: translateX(calc((var(--stop-growth, 0px) - var(--anchor-width, 100%)) / 2)); }
   #panel { --tx: 0px; }
   #panel[data-h="center"] { --tx: -50%; }
 
@@ -61,9 +60,12 @@
   }
 
   /* A single animated fraction drives both the clip and the surface that casts its shadow. */
+  @property --slide { syntax: "<length>"; inherits: false; initial-value: 0px; }
   @property --fold { syntax: "<number>"; inherits: true; initial-value: 0; }
   #bar-frame {
-    translate: var(--slide, 0px);
+    width: calc-size(max-content, round(nearest, size, var(--pixel, 1px)));
+    --travel: round(nearest, var(--slide), var(--pixel, 1px));
+    transform: translate(calc(var(--origin-x, 0px) + var(--travel)), var(--origin-y, 0px));
     --l: calc(var(--fold) * var(--small-left, 0px));
     --r: calc(var(--fold) * var(--small-right, 0px));
     pointer-events: none;
@@ -80,6 +82,8 @@
     border-radius: 20px; color: var(--m3-on-surf);
     font: 700 12.5px/1 var(--font); font-variant-numeric: tabular-nums;
   }
+  /* Use the trailing inset for the fraction left by text measurement. */
+  #bar > * { flex-shrink: 0; }
   .bar::after { content: ""; position: absolute; inset: 0 var(--r) 0 var(--l); z-index: 2; border-radius: inherit; pointer-events: none; transition: box-shadow 250ms; }
   .bar.state-paused::after { box-shadow: inset 0 0 0 1.5px var(--m3-amber); }
   .channels { display: flex; gap: 2px; }
@@ -164,7 +168,7 @@
   .ask { position: relative; align-items: center; gap: 6px; height: 30px; padding: 0 9px 0 7px; border: none; border-radius: 15px; background: transparent; }
   .ask svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
   /* Ask's bot: it blinks every few seconds and its antenna pulses. */
-  .ask .bot { width: 19px; height: 19px; overflow: visible; }
+  .ask .bot { overflow: visible; }
   /* Once an assistant is chosen, its own mark in place of the bot, in its colours (no outline). */
   .ask .ask-mark { display: inline-flex; } .ask .ask-mark[hidden] { display: none; }
   .ask .ask-mark svg { width: 16px; height: 16px; stroke: none; }
@@ -614,14 +618,14 @@
   @media (prefers-reduced-motion: reduce) { .ctl, .ch, .ask, #bar .more-btn { transition: none; } }
   /* The round button cross-fades between its icons: record, pause, play, the alert, the stop spinner. */
   #main .dot, #main svg { display: block; position: absolute; left: 50%; top: 50%; opacity: 0; transform: translate(-50%, -50%) scale(0.6); transition: opacity 0.14s ease, transform 0.22s var(--ease-out); }
-  #main .ico-play { margin-left: 1px; }
   .state-idle #main .dot, .state-signedout #main .dot, .state-signin #main .dot, .state-starting #main .dot, .state-recording #main .ico-pause, .state-paused #main .ico-play, .state-blocked #main .ico-alert { opacity: 1; transform: translate(-50%, -50%); }
-  .state-starting #main .dot { width: 11px; height: 11px; }
+  .state-starting #main .dot { width: 12px; height: 12px; }
   #main { overflow: hidden; transition: width 350ms var(--ease-out), background 250ms, color 250ms, var(--press); }
   :is(.state-idle, .state-signedout, .state-signin, .state-counting) #main { width: 88px; }
   #main .dot { transition: opacity 0.14s ease, transform 0.22s var(--ease-out), left 0.24s var(--ease-out); }
-  :is(.state-idle, .state-signedout, .state-signin) #main .dot { left: 17px; width: 9px; height: 9px; }
-  .state-idle #main .dot { background: var(--live); }
+  :is(.state-idle, .state-signedout, .state-signin) #main .dot { left: 17px; width: 10px; height: 10px; }
+  #main:not(.morphing) .dot { padding: .5px; background-clip: content-box; }
+  .state-idle #main .dot { background-color: var(--live); }
   #main .rec-label { position: absolute; margin-left: 16px; opacity: 0; transition: opacity .14s; }
   :is(.state-idle, .state-signedout, .state-signin, .state-counting:has(.rec-count:empty)) #main .rec-label { opacity: 1; }
   .state-counting #main .rec-label { margin-left: 0; }
@@ -631,12 +635,22 @@
     white-space: nowrap; font-variant-numeric: tabular-nums; min-width: max-content; overflow: hidden;
     max-width: 240px; transition: max-width 350ms var(--ease-out), padding 350ms var(--ease-out), opacity 150ms, background 250ms, color 250ms, var(--press);
   }
+  /* Round to the nearest layout unit so a fractional pixel at 150% isn't truncated. */
+  #stop { width: calc-size(max-content, round(nearest, round(up, size, var(--pixel, 1px)), .015625px)); }
   .stop .ico-sq { flex: none; }
+  /* Preserve the artwork and its space in the row inside even SVG boxes. */
+  #bar :is(.ctl, .ch) > svg, #bar .ask .bot {
+    width: 18px; height: 18px; padding: .5px; margin: -.5px;
+  }
+  #bar .ask .bot { width: 20px; height: 20px; }
+  #bar #main svg { margin: 0; }
+  #bar #main .ico-play { margin-left: 1px; }
+  #bar :is(svg, .levels, .dot) { translate: var(--snap, none); }
   .stop[hidden] { display: none; }
   .state-paused .stop, #speaker { background: var(--m3-amber-c); color: var(--m3-on-amber-c); --hover: .08; }
   #speaker { overflow: hidden; transition: width 150ms var(--ease-out), margin 150ms var(--ease-out), opacity 150ms, visibility 150ms; }
   #speaker[hidden] { display: grid; visibility: hidden; width: 0; margin-right: -5px; opacity: 0; pointer-events: none; }
-  #speaker svg.slashed { background: linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px)); }
+  #speaker svg.slashed { background: content-box linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px)); }
   @starting-style {
     .stop:not([hidden]) { max-width: 0; padding-inline: 0; opacity: 0; }
   }
@@ -785,7 +799,7 @@
   }
   #expand .levels { transform: scale(calc(.2 + .8 * var(--waves))); }
   #bar #expand:focus-visible { outline-offset: -3px; }
-  .levels { display: flex; align-items: center; gap: 2px; height: 14px; color: var(--live); }
+  .levels { display: flex; width: 12px; justify-content: center; align-items: center; gap: 2px; height: 14px; color: var(--live); }
   .state-paused .levels, .warning .levels { color: var(--m3-amber); }
   .levels b { width: 2.5px; height: 6px; border-radius: 2px; background: currentColor; }
   .levels b:nth-child(2) { height: 12px; animation-delay: -.3s; }

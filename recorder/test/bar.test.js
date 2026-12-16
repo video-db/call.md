@@ -43,6 +43,11 @@ test('the reveal leaves 31 px for Expand and 4 px after Stop, including scaled b
     const bar = { left: 12, right: 12 + 350 * z, width: 350 * z, layoutWidth: 350 };
     assert.deepEqual(Layout.revealInsets(bar, { left: 12 + 180 * z, right: 12 + 260 * z }), { left: 149, right: 86 });
   }
+  for (const scale of [1, 1.5, 2]) {
+    const { left, right } = Layout.revealInsets({ left: 0, right: 350 }, { left: 180.4, right: 260.6 }, scale);
+    assert.equal(left * scale, Math.round(149.4 * scale));
+    assert.equal(right * scale, Math.round(85.4 * scale));
+  }
   const rect = { left: 149, right: 264, height: 40, top: 0 };
   assert.equal(Layout.containsBar(rect, 150, 1), false);
   assert.equal(Layout.containsBar(rect, 150, 20), true);

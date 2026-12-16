@@ -187,10 +187,14 @@
     return Math.hypot(x - cx, y - rect.top - radius) <= radius;
   }
 
+  function snapPixel(value, dpr) {
+    return Math.round(value * dpr) / dpr;
+  }
+
   // The full layout stays still. Only the window around Stop changes.
-  function revealInsets(bar, stop) {
+  function revealInsets(bar, stop, dpr = 1) {
     const z = bar.width / bar.layoutWidth || 1;
-    return { left: Math.round((stop.left - bar.left) / z) - 31, right: Math.round((bar.right - stop.right) / z) - 4 };
+    return { left: snapPixel((stop.left - bar.left) / z - 31, dpr), right: snapPixel((bar.right - stop.right) / z - 4, dpr) };
   }
 
   function screenAnchor(anchor, area, bar) {
@@ -350,5 +354,5 @@
     return { display, bounds: fitPanel(a, bounds, controls.bar), preferred: { width, height } };
   }
 
-  return { containsBar, revealInsets, screenAnchor, BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
+  return { containsBar, snapPixel, revealInsets, screenAnchor, BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
 });

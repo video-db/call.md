@@ -56,14 +56,25 @@ function copier() {
   };
 }
 
-/** Copy link: the recording's player link, written into the button by the page. */
+/** Copy recording link: the recording's player link, written into the button by the page. */
 function copyLink() {
   var button = document.querySelector('.top-open[data-copy]');
   if (!button) return;
   var status = document.getElementById('link-copy-status');
+  // The tip lines up with the button's end; when the header wraps and the button sits at the start, with its start.
+  var tip = document.getElementById('copy-tip');
+  var wrap = button.parentElement;
+  function placeTip() {
+    if (!tip) return;
+    tip.classList.remove('tip-start');
+    if (tip.getBoundingClientRect().left < 8) tip.classList.add('tip-start');
+  }
+  if (wrap) { wrap.addEventListener('mouseenter', placeTip); wrap.addEventListener('focusin', placeTip); }
+  // Shown while the window changes size (kept open by focus or the pointer): placed again.
+  window.addEventListener('resize', function () { if (tip && getComputedStyle(tip).display !== 'none') placeTip(); });
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
-      function () { window.callmdCopied(button, status, 'done', 'Link copied'); },
+      function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },
       function () { window.callmdCopied(button, status, 'fail', 'Couldn’t copy the link'); }
     );
   });
@@ -227,30 +238,67 @@ function sharedPlayer() {
 
 // The last refresh can land on a completed page, which has no more reload timer.
 function restoreReadingPosition() {
-  const place = history.state?.callReadingPosition;
-  if (!place) return;
-  const state = { ...history.state };
-  delete state.callReadingPosition;
-  history.replaceState(state, '');
+  let place;
+  if (window.parent !== window) {
+    // Best effort: a host may deny the frame's name, which only costs the reader's place.
+    let name = '';
+    try { name = String(window.name || ''); } catch { return; }
+    if (!name.startsWith('call-position:')) return;
+    try { place = JSON.parse(name.slice('call-position:'.length)); } catch { return; }
+    try { window.name = ''; } catch {}
+  } else {
+    try {
+      place = history.state?.callReadingPosition;
+      if (!place) return;
+      const state = { ...history.state };
+      delete state.callReadingPosition;
+      history.replaceState(state, '');
+    } catch {
+      return; // A page that denies history has no place to restore.
+    }
+  }
+  if (!place || !Number.isFinite(place.y)) return;
   const details = document.querySelector('#transcript details');
   if (details && place.open) details.open = true;
   const restore = () => {
-    const anchor = place.id && document.getElementById(place.id);
+    const anchor = place.id && Number.isFinite(place.top) && document.getElementById(place.id);
     const top = anchor ? scrollY + anchor.getBoundingClientRect().top - place.top : place.y;
     window.scrollTo({ top, behavior: 'instant' });
   };
   restore();
   window.addEventListener('pageshow', () => {
     restore();
-    requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
+    if (window.parent === window && place.mode) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
   }, { once: true });
+}
+
+/**
+ * Links within the page (the logo, Skip to the call, the section tabs, Back to top). In VideoDB the page is a srcdoc
+ * frame, whose base address is the console's: left alone, "#top" would load the console's own page inside the frame.
+ * So each one scrolls to its target here, and moves focus there for keyboard and screen-reader users. It listens first
+ * (capture, on the window), so a host's own fragment handler, which only scrolls, leaves the link to it.
+ */
+function localLinks() {
+  window.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]');
+    if (!a || e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    var id = a.getAttribute('href').slice(1);
+    try { id = decodeURIComponent(id); } catch (error) { return; }
+    var target = id && document.getElementById(id);
+    if (!target) return;
+    if (id === 'top') window.scrollTo(0, 0);
+    else target.scrollIntoView({ block: 'start' });
+    if (!target.matches('a[href], button, input, select, textarea, summary, [tabindex]')) target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+  }, true);
 }
 
 const PARTS = [theme, copier, copyLink, offlinePlayer, askFallback, connectMenu, tabSpy, copyTranscript];
 const scriptOf = (parts) => parts.map((part) => `(${part.toString()})();`).join('\n');
 const SCRIPT = scriptOf(PARTS);
-const STATUS_SCRIPT = scriptOf([theme, restoreReadingPosition]);
-const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, tabSpy, copyTranscript, restoreReadingPosition]);
+const STATUS_SCRIPT = scriptOf([theme, localLinks, restoreReadingPosition]);
+const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, localLinks, tabSpy, copyTranscript, restoreReadingPosition]);
 /** The script's hash for the page's content policy: 'sha256-…'. */
 const SCRIPT_HASH = `'sha256-${crypto.createHash('sha256').update(SCRIPT, 'utf8').digest('base64')}'`;
 

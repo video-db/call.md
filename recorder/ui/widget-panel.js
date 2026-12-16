@@ -121,7 +121,7 @@ function fillMessage(m, { isPill }) {
       if (a.title) setTip(b, a.title);
       b.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (isPill) send({ type: 'pill-action', id: a.id, slot: m.slot || null });
+        if (isPill) send({ type: 'pill-action', id: a.id, slot: m.slot || null, intent: m.intent });
         else messageAction(m, a.id);
       });
       return b;

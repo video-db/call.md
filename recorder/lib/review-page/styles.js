@@ -131,6 +131,9 @@ h1 { margin-top: 14px; font-size: 40px; line-height: 1.08; font-weight: 500; let
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); }
 /* Copy link: the same width for "Copy link" and "Copied". */
 .top-open { flex: none; min-width: 120px; justify-content: center; }
+/* Its tip, under the button: what the recording link lets anyone do. */
+.copy-wrap { position: relative; flex: none; display: inline-flex; }
+
 .top-open:hover { background: var(--hover); }
 .top-open .ic-done, .top-open .lbl-done, .top-open[data-state="done"] .ic-link, .top-open[data-state="done"] .lbl-copy { display: none; }
 .top-open[data-state="done"] .ic-done { display: block; stroke-width: 2.2; }
@@ -381,6 +384,10 @@ h2 { font-size: 20px; line-height: 1.3; font-weight: 500; letter-spacing: -0.01e
 .tip { display: none; position: absolute; bottom: calc(100% + 8px); z-index: 10; width: max-content; max-width: 280px; padding: 8px 10px; border-radius: 8px; background: var(--tip-bg); color: var(--tip-ink); font-size: 13px; line-height: 1.45; text-align: left; pointer-events: none; }
 .tip b { font-weight: 600; }
 .tip-c { left: 50%; transform: translateX(-50%); } .tip-l { left: 0; } .tip-r { right: 0; }
+/* Copy recording link's tip: under the button, lined up with its end, and never wider than the window allows. */
+.tip.copy-tip { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; max-width: min(280px, calc(100vw - 24px)); white-space: normal; }
+.tip.copy-tip.tip-start { left: 0; right: auto; } /* the header wrapped and the button sits at the start */
+.copy-wrap:hover .copy-tip, .copy-wrap:focus-within .copy-tip { display: block; }
 .tip-quote { display: block; margin-top: 3px; color: var(--tip-2); }
 .tip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .tip-sub { display: block; margin-top: 2px; color: var(--tip-2); white-space: nowrap; }

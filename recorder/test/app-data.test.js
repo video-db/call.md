@@ -91,6 +91,12 @@ test('seek rejects nonnumeric, nonfinite and out-of-recording offsets', () => {
 });
 test('player fallback accepts supported legacy HTTPS links, not arbitrary sites or credentials', () => {
   for (const url of ['https://console.videodb.io/player?url=legacy', 'https://player.videodb.io/watch?v=abc']) assert.equal(D.playerLink(url), url);
+  for (const url of [
+    'https://console.videodb.io/settings', 'https://console.videodb.io/settings?url=legacy',
+    'https://console.videodb.io/player', 'https://console.videodb.io/player?url=',
+    'https://console.videodb.io/player?url=javascript:alert(1)', 'https://player.videodb.io/watch?url=file',
+    'https://player.videodb.io/watch?v=one&v=two', 'https://player.videodb.io/embed?v=../other',
+  ]) assert.equal(D.playerLink(url), null);
   for (const url of ['https://evil.example/watch?v=abc', 'file:///tmp/test', 'javascript:alert(1)', 'https://user:pass@player.videodb.io/watch?v=abc']) assert.equal(D.playerLink(url), null);
 });
 test('the Calls list reads asynchronously, and rereads a call only when its files change', async () => {

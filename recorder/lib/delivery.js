@@ -21,8 +21,8 @@ const { deadline } = require('./deadline');
  *     it became ("processing-complete"), or that it could not be delivered.
  *
  * Only one capture process may run per person on a computer. So the kept
- * process is ended before another one starts (a new recording, the window
- * picker), and the sending goes on in the new process: every capture process
+ * process is ended before a new recording starts (a picker waits), and the
+ * sending goes on in the new process: every capture process
  * asks for a token for each file that is still waiting.
  *
  * Nothing here knows where the file is or how big it is. The capture program
@@ -107,6 +107,7 @@ class Delivery {
     this.watched = new WeakSet();
     this.kept = null; // the capture process kept alive only for sending
     this.keptSince = 0;
+    this.lister = null; // a picker can discover an earlier file when it starts
     this.recording = null; // the capture process of the recording that runs now
     this.live = null; // and its capture session: its files get no token until it stopped
     this.asked = new Map(); // recording id -> { at, client }: when it last got a token, and from which capture process
@@ -114,6 +115,7 @@ class Delivery {
     this.timer = null;
     this.restarts = 0;
     this.opening = null;
+    this.releasing = null;
     this.closed = false;
   }
 
@@ -231,9 +233,25 @@ class Delivery {
     }
   }
 
-  /** The capture process that can send now: the one recording, or the kept one. */
+  /** Attach before the picker asks for permission: capture can request a token on startup. */
+  listingIn(client) {
+    this.lister = client;
+    this.watch(client);
+    client.once('shutdown', () => this.listingOver(client));
+    if (this.busy()) this.schedule(0);
+  }
+
+  listingOver(client) {
+    if (this.lister !== client) return;
+    this.lister = null;
+    if (this.closed || !this.busy()) return;
+    this.waitForSender();
+    this.schedule(this.t.resumeMs);
+  }
+
+  /** The capture process that can send now. */
   sender() {
-    return this.recording || this.kept;
+    return this.recording || this.kept || this.lister;
   }
 
   bySessionOrId(sessionId, recordingId) {
@@ -517,7 +535,7 @@ class Delivery {
         this.log('info', 'recording file: no capture process for sending now', { error: String((error && error.message) || error) });
       }
       if (!client) return false;
-      if (this.closed || this.recording || this.kept) {
+      if (this.closed || this.sender()) {
         await this.end(client);
         return false;
       }
@@ -534,12 +552,16 @@ class Delivery {
     return this.opening;
   }
 
+  waitForSender() {
+    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+  }
+
   /** The kept process ended by itself: what waits is taken up again in a while, a few times per launch. */
   onExit(client) {
     if (this.kept !== client) return;
     this.kept = null;
     if (this.closed || !this.jobs.size) return;
-    for (const job of this.jobs.values()) if (job.state !== 'waiting') this.setJob(job.sessionId, { state: 'waiting' });
+    this.waitForSender();
     // The capture program ends itself after a long quiet time. That is not a failure, so the count starts over.
     if (Date.now() - this.keptSince >= this.t.healthyMs) this.restarts = 0;
     this.restarts += 1;
@@ -572,16 +594,21 @@ class Delivery {
     this.kept = null;
     clearTimeout(this.timer);
     this.timer = null;
-    await this.end(client);
+    this.releasing = this.end(client);
+    try {
+      await this.releasing;
+    } finally {
+      this.releasing = null;
+    }
   }
 
   /**
-   * Another capture process is about to start (a recording, the window
-   * picker): the kept one ends first, because only one may run. What it was
+   * A recording is about to start: the kept one ends first, because only one may run. What it was
    * sending goes on in the new one. Never while a file is being closed:
    * finishing() says so, and the caller waits.
    */
   async makeWay() {
+    if (this.releasing) await this.releasing;
     if (this.opening) await this.opening.catch(() => {});
     const client = this.kept;
     if (!client) return;

@@ -1,21 +1,38 @@
 'use strict';
 
 /**
- * Shared call pages: a call's page published as a public VideoDB page that
- * anyone with the link opens at <console>/artifact/<id>. The page is HTML
- * only; it makes no calls to VideoDB, and the recording plays from its
- * stream link.
+ * New call pages are private. The owner manages access at
+ * <console>/artifact/<id>. Updates preserve that choice. The page is HTML
+ * only. Playback uses a stream or a validated player link.
  *
  * Regenerating a call updates the same page, so its link stays the same.
  * A missing page never triggers an automatic replacement.
  */
 
 const path = require('path');
+const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
 const R = require('./review');
+const { playable, playerLink, safeUrl, validStream } = require('./player');
 const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
+const CLOSE_GRACE_MS = 1000;
+const PLAYBACK_VERSION = 1;
+
+// The durable marker binds each acknowledgement to the original meeting,
+// account and request. POSTs have no page ID yet. Preserve their older keys.
+function attemptKey(id, info) {
+  const work = info?.page_pending;
+  const target = work?.post_in_flight && work.post_id ? [work.post_id]
+    : work?.patch_id && info.shared_page?.id ? [info.shared_page.id, work.patch_id] : null;
+  return target && createHash('sha256').update(JSON.stringify([id, info.page_owner, ...target])).digest('hex');
+}
+
+function heldKey(info) {
+  if (!uncertainPage(info)) return null;
+  return JSON.stringify([info.page_owner, info.shared_page?.id, info.page_pending]);
+}
 
 class PageError extends Error {
   constructor(message, { status = 0, code = 'failed' } = {}) {
@@ -26,7 +43,7 @@ class PageError extends Error {
 }
 
 function validId(id, credential) {
-  return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id) && !id.includes(credential);
+  return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id) && (!credential || !id.includes(credential));
 }
 
 // Never pass a transport error or a response body through to diagnostics. Either can quote the request.
@@ -61,8 +78,8 @@ async function request({ fetch, base, credential }, method, id, body) {
   throw new PageError(`VideoDB could not share the page (${res.status}).`, { status: res.status });
 }
 
-/** Publish the HTML or update the existing link. A failed PATCH must never create a second public page. */
-async function publishPage({ title, html, id = null, beforePost, ...client }) {
+/** Publish the HTML or update the existing link. A failed PATCH must never create a second page. */
+async function publishPage({ title, html, collectionId, id = null, beforePost, ...client }) {
   const page = { name: String(title || 'Call').slice(0, MAX_TITLE), content: html };
   if (id) {
     const res = await request(client, 'PATCH', id, page);
@@ -70,7 +87,7 @@ async function publishPage({ title, html, id = null, beforePost, ...client }) {
     return { id, url: `${client.console}/artifact/${id}`, updated: true };
   }
   beforePost?.();
-  const res = await request(client, 'POST', null, { type: 'public', ...page });
+  const res = await request(client, 'POST', null, { type: 'private', collection_id: collectionId, ...page });
   const body = await res.json().catch(() => null);
   if (!validId(body?.id, client.credential)) throw new PageError('VideoDB did not return the page.');
   return { id: body.id, url: `${client.console}/artifact/${body.id}`, updated: false };
@@ -80,6 +97,28 @@ async function publishPage({ title, html, id = null, beforePost, ...client }) {
 async function unpublishPage({ id, ...client }) {
   const res = await request(client, 'DELETE', id);
   return res.ok;
+}
+
+// Only the acknowledged page can say it has playback. The recording's
+// current links may have arrived long after that page was published.
+function recordingOnPage(info) {
+  return /^ready(?:$|:)/.test(info?.page_step) && info.page_playback_version === PLAYBACK_VERSION;
+}
+
+// Verify the control in the actual document we are about to send.
+function sharedPlayback(html, model, stream) {
+  if (safeUrl(stream) && validStream(stream) && (html.match(/<video\b[^>]*>/g) || [])
+    .some(tag => tag.includes(` data-src="${R.esc(stream)}"`))) return true;
+  const player = playerLink(model.recording.playerUrl, model.servers);
+  return Boolean(player && (html.match(/<a\b[^>]*\bdata-player="(?:watch|listen)"[^>]*>/g) || [])
+    .some(tag => tag.includes(` href="${R.esc(player)}"`)));
+}
+
+function needsRecordingUpdate(info) {
+  if (!info?.page_owner || info.page_removed || recordingOnPage(info)) return false;
+  // An older response could erase page_pending even though its page still shows a waiting step.
+  const waiting = info.shared_page?.id && /^(uploading|processing|failed|ready)(:|$)/.test(info.page_step);
+  return Boolean((info.page_pending || waiting) && playable(info.export));
 }
 
 function publishable(info) {
@@ -129,13 +168,17 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, warnUncertain, timing }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing }) {
     this.dir = dir;
     this.auth = auth;
     this.fetch = fetch;
     this.changed = changed;
+    this.resuming = resuming;
     this.warnUncertain = warnUncertain;
     this.jobs = new Map();
+    this.reads = new Map();
+    this.copies = new Map();
+    this.commits = new Set();
     this.delay = timing.pageDebounceMs ?? 500;
     this.resumeGap = timing.pageResumeGapMs ?? 2000;
     this.nextResume = 0;
@@ -145,6 +188,11 @@ class PageQueue {
 
   file(id) {
     return path.join(this.dir(id), 'info.json');
+  }
+
+  // A queued update may be waiting for its first read, before it even has a job.
+  hasWork(id) {
+    return this.jobs.has(id) || this.reads.has(id);
   }
 
   owner(credential) {
@@ -178,8 +226,18 @@ class PageQueue {
     return uncertainPage(info, this.jobs.get(id)?.posting);
   }
 
+  // A waiting Quit can follow automatic backoff, but cannot supply a login or authorize another POST.
+  recordingIssue(id, info, result) {
+    if (this.held(id, info) || result?.status === 'uncertain') return 'uncertain';
+    if (!result && this.jobs.get(id)?.running) return null;
+    if (!this.auth.status().signedIn || !this.owns(info)) return 'signed_out';
+    if (result?.status === 'invalid') return result.missing ? 'missing' : 'deferred';
+    return null;
+  }
+
   state(id) {
-    const info = store.readJson(this.file(id));
+    const info = store.readInfo(this.file(id));
+    if (info === store.READ_BUSY) return pending();
     const held = this.held(id, info);
     if (held) return held;
     if (info?.page_pending?.post_in_flight) return pending();
@@ -193,9 +251,109 @@ class PageQueue {
     return pending(job?.status || info?.page_pending?.status);
   }
 
-  update(id, { restore = false, immediate = false, resumed = false, retryUncertain = false } = {}) {
+  // A meeting has one current page. Replace its acknowledgement atomically,
+  // independently of info.json. A stale file cannot match a new request.
+  acknowledgementFile(id) {
+    return path.join(this.dir(id), 'page-ack.json');
+  }
+
+  // Reconcile before scheduling and again after each wait before dispatch.
+  readForResume(id, explicit = false, info = store.readInfo(this.file(id))) {
     const file = this.file(id);
-    const info = store.readJson(file);
+    const attempt = attemptKey(id, info);
+    const active = this.jobs.get(id);
+    if (!attempt || info.page_removed || (active?.running && active.attempt === attempt)) return info;
+    try {
+      let ack = store.readInfo(this.acknowledgementFile(id));
+      if (ack === store.READ_BUSY) return ack;
+      if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
+        // Older builds saved interrupted creates in the meeting log.
+        const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
+        ack = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
+      }
+      if (ack?.attempt !== attempt || (info.page_pending.patch_id && ack.page_id !== info.shared_page.id)) return info;
+      if (ack.retryAt) {
+        info.page_pending = ack.manual
+          ? { status: 'uncertain', post_id: info.page_pending.post_id, retryAt: ack.retryAt }
+          : { status: 'rate_limited', retryAt: ack.retryAt };
+      } else {
+        if (!validId(ack.page_id) || !ack.step) return info;
+        this.applyPage(info, ack);
+        // Reconcile edits made since dispatch. An already confirmed step
+        // is a local no-op, never a second PATCH.
+        info.page_pending = {};
+      }
+      store.writeJson(file, info);
+      return info;
+    } catch (error) {
+      if (explicit && !store.TRANSIENT_IO.has(error.code)) throw error;
+      // Never let an unreadable acknowledgement authorize a new request.
+      return store.READ_BUSY;
+    }
+  }
+
+  applyPage(info, ack) {
+    info.shared_page = { id: ack.page_id, url: `${SERVERS.console}/artifact/${ack.page_id}`, shared_at: new Date(ack.ts).toISOString() };
+    info.page_step = ack.step;
+    if (ack.playback) info.page_playback_version = ack.playback;
+    else delete info.page_playback_version;
+  }
+
+  // Classify a legacy page before repairing its player or scheduling a
+  // refresh. Do not change the caller's snapshot until the marker is durable.
+  markLegacyPlayback(id, info) {
+    if (!info.page_owner || info.page_removed || !info.shared_page?.id || info.page_playback_version != null ||
+        !/^ready(:|$)/.test(info.page_step) || uncertainPage(info)) return;
+    store.writeJson(this.file(id), { ...info, page_playback_version: 0 });
+    info.page_playback_version = 0;
+  }
+
+  // Claim an explicit copy before its first potentially delayed read. Background
+  // updates can still mark the job dirty, but cannot inherit that permission.
+  copy(id, retryUncertain) {
+    const owner = this.owner();
+    const active = this.copies.get(id);
+    if (retryUncertain && active) return active.owner === owner ? active.promise : { page: this.unavailable() };
+    const request = store.withInfo(this.file(id), async info => {
+      if (!info) return { page: { ok: false, message: `No meeting ${id}.` } };
+      if (retryUncertain && owner !== this.owner()) return { page: this.unavailable() };
+      const url = pageUrl(info);
+      const { title, page_removed: restored } = info;
+      const page = url ? { ok: true, url } : await this.queue(id, info, { restore: true, immediate: true, retryUncertain });
+      return { page, title, restored };
+    }, { read: retryUncertain ? () => this.readForResume(id, true) : store.readInfo, cancelled: () => this.closed });
+    if (!retryUncertain) return request;
+    const promise = request.finally(() => this.copies.delete(id));
+    this.copies.set(id, { owner, promise });
+    return promise;
+  }
+
+  update(id, options = {}) {
+    const read = Symbol();
+    this.reads.set(id, read);
+    const release = () => {
+      if (this.reads.get(id) === read) this.reads.delete(id);
+    };
+    return store.withInfo(this.file(id), info => {
+      try {
+        const result = this.queue(id, info, options);
+        if (result !== store.READ_BUSY) release();
+        return result;
+      } catch (error) {
+        // Keep ownership through every local retry, including consecutive
+        // failures writing the first marker. A newer update supersedes it.
+        if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+        release();
+        throw error;
+      }
+    }, {
+      read: () => this.readForResume(id),
+      cancelled: () => this.closed || this.reads.get(id) !== read,
+    });
+  }
+
+  queue(id, info, { restore = false, immediate = false, resumed = false, retryUncertain = false }) {
+    const file = this.file(id);
     // Changes during a live create still need a PATCH if the create succeeds.
     const held = this.held(id, info);
     // Only a deliberate Copy link can authorize one fresh create. Never
@@ -212,92 +370,129 @@ class PageQueue {
     let job = this.jobs.get(id);
     if (job?.removing && immediate) return pending();
     if (immediate && job?.running) return job.running;
-    if (!job) {
-      const { status, retryAt } = info.page_pending || {};
-      job = { status, retryAt, attempts: 0, resumed };
-      this.jobs.set(id, job);
-    }
+    this.markLegacyPlayback(id, info);
     if (!info.page_pending) {
       delete info.page_removed;
       info.page_pending = {};
       store.writeJson(file, info);
     }
+    if (!job) {
+      const { status, retryAt } = info.page_pending;
+      job = { status, retryAt, attempts: 0, resumed };
+      this.jobs.set(id, job);
+    }
+    job.recordingPending = needsRecordingUpdate(info);
+    if (job.recordingPending && this.owns(info)) this.resuming(id, info);
     job.dirty = true;
     if (job.removing) return pending();
     if (job.running) return job.running;
-    if (held) {
-      clearTimeout(job.timer);
-      return this.run(id, job, true);
-    }
-    return this.schedule(id, job, immediate);
+    return this.schedule(id, job, immediate, held && heldKey(info));
   }
 
-  schedule(id, job, immediate = false) {
-    clearTimeout(job.timer);
-    if (this.closed || job.removing) return pending();
+  schedule(id, job, immediate = false, recovery = null) {
+    if (this.closed || job.removing || job.running) return pending();
     const wait = Math.min(3600000, Math.max(0, (job.retryAt || 0) - Date.now()));
+    // A timer and its delayed reads have one owner. Once dispatched, the
+    // owner keeps the slot through commit and further edits only mark it dirty.
+    const generation = Symbol();
+    job.generation = generation;
+    clearTimeout(job.timer);
     if (immediate && !wait) {
       job.resumed = false;
-      return this.run(id, job);
+      return this.run(id, job, generation, recovery);
     }
-    job.timer = setTimeout(() => this.run(id, job), Math.max(wait, this.delay));
+    job.timer = setTimeout(() => this.run(id, job, generation), Math.max(wait, this.delay));
     job.timer.unref();
     return this.state(id);
   }
 
   signedIn() {
-    for (const [id, job] of this.jobs) {
-      if (!job.running && (job.waitingForOwner || job.status === 'signed_out')) {
+    // Sign-in can beat the initial read, the first timer or a parked job.
+    for (const id of new Set([...this.reads.keys(), ...this.jobs.keys()])) {
+      const job = this.jobs.get(id);
+      const info = this.readForResume(id);
+      if (info === store.READ_BUSY) {
+        // This holds Quit only. Dispatch must still verify the account on a fresh read.
+        if (job?.recordingPending || this.reads.has(id)) this.resuming(id, null);
+      } else if (this.owns(info) && needsRecordingUpdate(info)) this.resuming(id, info);
+      if (job && !job.running && (job.waitingForOwner || job.status === 'signed_out')) {
         if (job.status === 'signed_out') job.retryAt = 0;
         this.schedule(id, job);
       }
     }
   }
 
-  async send(id, { remove, job, retryHeld }) {
+  async send(id, { remove, job, recovery, current = () => true }) {
     let credential;
     try {
       credential = await this.auth.credential();
-      const info = store.readJson(this.file(id));
-      const held = uncertainPage(info);
-      if (held && !retryHeld) return held;
-      if (!credential) return pending(this.auth.status().signedIn ? 'failed' : 'signed_out');
-      if (!info) return pending('invalid');
-      if (info.page_removed) return pending('removed');
-      // The login may have changed while the credential was being renewed.
-      if (!this.owns(info, credential)) return this.unavailable();
-      const client = { fetch: this.fetch, base: SERVERS.pages, console: SERVERS.console, credential, id: retryHeld ? null : info.shared_page?.id };
-      if (info.shared_page && !retryHeld && !client.id) return pending('invalid');
-      if (remove) {
-        if (!client.id || client.id !== remove.shared_page?.id || info.page_owner !== remove.page_owner) return pending('invalid');
-        const deleted = await unpublishPage(client);
-        if (!deleted && !this.owns(info, credential)) return pending('invalid');
-        return { ok: true };
-      }
-      if (!publishable(info)) return pending();
-      const model = R.buildReview(R.loadMeeting(this.dir(id)));
-      // Regeneration can also come from progress, title changes or notes arriving
-      // before the player. Send only visible steps, folding those changes into the next one.
-      const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
-      if (client.id && info.page_step === step) {
-        return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
-      }
-      // No invitees on the public page (lib/review.js renderSharedHtml).
-      const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
-      // A crash after dispatch may leave an untracked page. Only server-side
-      // idempotency can make a retry safe when the POST response was lost.
-      const beforePost = () => {
-        const file = this.file(id);
-        const fresh = store.readJson(file);
-        if (!retryHeld && uncertainPage(fresh)) throw new PageError('Publication interrupted.', { code: 'uncertain' });
-        if (!this.owns(fresh, credential)) throw new PageError('Page owner changed.', { code: 'invalid' });
-        fresh.page_pending = { post_in_flight: true };
-        store.writeJson(file, fresh);
-        job.posting = true;
-      };
-      const page = await publishPage({ ...client, title: info.title, html, beforePost });
-      return { ok: true, ...page, step };
+      if (!current() || this.closed) return;
+      return await store.withInfo(this.file(id), async info => {
+        if (!current()) return;
+        const held = uncertainPage(info);
+        if (held && !recovery) return held;
+        if (!credential) return pending(this.auth.status().signedIn ? 'failed' : 'signed_out');
+        if (!info) return pending('invalid');
+        if (info.page_removed) return pending('removed');
+        // The login may have changed while the credential was being renewed.
+        if (!this.owns(info, credential)) return this.unavailable();
+        // Recheck the exact hold after credential renewal, immediately before
+        // dispatch. A newer acknowledgement already supplies the requested URL.
+        if (recovery && recovery !== heldKey(info)) {
+          const url = pageUrl(info);
+          return { superseded: url ? { ok: true, url } : held || pending('invalid') };
+        }
+        const client = { fetch: this.fetch, base: SERVERS.pages, console: SERVERS.console, credential, id: recovery ? null : info.shared_page?.id };
+        if (info.shared_page && !recovery && !client.id) return pending('invalid');
+        if (remove) {
+          if (!client.id || client.id !== remove.shared_page?.id || info.page_owner !== remove.page_owner) return pending('invalid');
+          const deleted = await unpublishPage(client);
+          if (!deleted && !this.owns(info, credential)) return pending('invalid');
+          return { ok: true };
+        }
+        if (!publishable(info)) return pending();
+        const model = R.buildReview(R.loadMeeting(this.dir(id), info));
+        // Regeneration can also come from progress, title changes or notes arriving
+        // before the player. Send only visible steps, folding those changes into the next one.
+        const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
+        if (client.id && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
+          return { ok: true, updated: true, unchanged: true, id: client.id, url: pageUrl(info) };
+        }
+        // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
+        const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
+        if (model.pageStage === 'ready' && !sharedPlayback(html, model, info.export.stream_url)) return pending();
+        // Another resumed job can dispatch during credential renewal. Space
+        // actual requests, excluding time spent rendering the first page.
+        if (job.resumed && Date.now() < this.nextResume) {
+          job.dirty = true;
+          return;
+        }
+        // A crash after dispatch may leave an untracked page. Only server-side
+        // idempotency can make a retry safe when the POST response was lost.
+        const beforePost = () => {
+          // No await between the verified snapshot and this marker.
+          if (!this.owns(info, credential)) throw new PageError('Page owner changed.', { code: 'invalid' });
+          info.page_pending = { post_in_flight: true, post_id: randomUUID() };
+          job.attempt = attemptKey(id, info);
+          store.writeJson(this.file(id), info);
+          job.optionalPatch = false;
+          job.posting = true;
+        };
+        if (client.id) {
+          info.page_pending = { patch_id: randomUUID() };
+          store.writeJson(this.file(id), info);
+          job.attempt = attemptKey(id, info);
+          job.pageId = client.id;
+        }
+        job.previousStep = info.page_step;
+        job.previousPlayback = info.page_playback_version;
+        const publishing = publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
+        if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
+        const page = await publishing;
+        return { ok: true, ...page, step };
+      }, { read: () => this.readForResume(id, true), cancelled: () => this.closed || !current() });
     } catch (error) {
+      if (!current()) return;
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');
       // Only explicit pre-insert rejections clear the marker. A failed fetch,
       // server error or unusable success response cannot rule out acceptance.
@@ -306,18 +501,35 @@ class PageQueue {
       }
       // As for recording writes, renew for the next attempt without replaying this write.
       if (error instanceof PageError && error.status === 401) {
-        if (this.owns(store.readJson(this.file(id)), credential)) {
-          this.auth.credential({ refresh: true, used: credential }).catch(() => {});
-        }
+        await store.withInfo(this.file(id), info => {
+          if (current() && this.owns(info, credential)) this.auth.credential({ refresh: true, used: credential }).catch(() => {});
+        }, { cancelled: () => this.closed || !current() });
+        if (!current()) return;
         if (this.auth.status().signedIn) return pending('failed');
       }
       return pending(error instanceof PageError ? error.code : 'failed');
     }
   }
 
-  run(id, job, retryHeld = false) {
+  run(id, job, generation, recovery = null) {
+    const current = () => this.jobs.get(id) === job && job.generation === generation;
+    const cancelled = () => this.closed || job.removing || !current();
+    if (cancelled()) return pending();
+    return store.withInfo(this.file(id), info => {
+      if (cancelled()) return pending();
+      if (job.running) return job.running;
+      info = this.readForResume(id, false, info);
+      if (info === store.READ_BUSY) return info;
+      if (info?.page_pending?.status === 'rate_limited') {
+        job.retryAt = Math.max(job.retryAt || 0, info.page_pending.retryAt || 0);
+      }
+      if (job.retryAt > Date.now()) return this.schedule(id, job);
+      return this.dispatch(id, job, generation, current, recovery, info);
+    }, { cancelled });
+  }
+
+  dispatch(id, job, generation, current, recovery, info) {
     const file = this.file(id);
-    const info = store.readJson(file);
     // A legacy call queued while signed out can now acquire its first owner.
     if (info && !uncertainPage(info)) {
       try {
@@ -330,72 +542,62 @@ class PageQueue {
     // Park without disturbing durable pending work or the original retry deadline.
     job.waitingForOwner = this.auth.status().signedIn && !this.owns(info);
     if (job.waitingForOwner) return pending('invalid');
-    // Space actual starts, including jobs that share a retry deadline or wake together after sleep.
+    // Avoid a credential lookup while we already know the queue must wait.
     if (job.resumed) {
       const now = Date.now();
       if (now < this.nextResume) {
-        job.timer = setTimeout(() => this.run(id, job), this.nextResume - now);
+        job.timer = setTimeout(() => this.run(id, job, generation), this.nextResume - now);
         job.timer.unref();
         return;
       }
-      this.nextResume = now + this.resumeGap;
     }
+    clearTimeout(job.timer);
     job.dirty = false;
-    job.running = this.send(id, { job, retryHeld }).then((result) => {
-      const info = store.readJson(file);
-      // Only the create that wrote a live marker can complete it. A late PATCH
-      // must not consume a newer hold, even when its own response was successful.
-      const held = this.held(id, info);
-      if (held || !info) {
-        job.dirty = false;
-        if (!held && result.status !== 'uncertain' && !(result.ok && !result.updated)) return pending('invalid');
-        const blocked = held || pending('uncertain');
-        this.warnUncertain();
-        if (!this.closed) this.changed(id, blocked);
-        return blocked;
-      }
-      if (result.ok) {
-        if (!result.unchanged) {
-          info.shared_page = { id: result.id, url: result.url, shared_at: new Date().toISOString() };
-          info.page_step = result.step;
+    job.attempt = job.pageId = null;
+    job.optionalPatch = Boolean(!recovery && info?.shared_page?.id && recordingOnPage(info));
+    job.running = this.send(id, { job, recovery, current }).then(result => {
+      if (!current() || !result) return pending();
+      if (result.superseded) return result.superseded;
+      const receivedAt = Date.now();
+      const ack = this.acknowledgement(job, recovery, result, receivedAt);
+      let saved = false, logged = false;
+      const persist = () => {
+        if (!ack || saved) return;
+        try {
+          store.writeJson(this.acknowledgementFile(id), ack);
+          saved = true;
+        } catch {
+          // Still try the primary metadata. If both paths are busy, the
+          // next local attempt uses this exact reply and deadline.
         }
-        if (!job.dirty) delete info.page_pending;
-        else info.page_pending = {};
-        job.attempts = job.retryAt = 0;
-        job.status = null;
-      } else if (result.status === 'missing') {
-        // Retain the target even after an account switch. A later step can try
-        // that ID again, but a missing page is not a reason to retry on a timer.
-        info.page_pending = { status: 'invalid' };
-        result = pending('invalid');
-      } else if (result.status === 'uncertain' || retryHeld) {
-        // A rejection of a manual retry says nothing about the earlier POST.
-        job.dirty = false;
-        info.page_pending = { status: 'uncertain' };
-        if (result.status === 'rate_limited') info.page_pending.retryAt = Date.now() + this.rateLimit;
-        result = pending('uncertain');
-      } else {
-        const limited = result.status === 'rate_limited';
-        if (job.status !== result.status) job.attempts = 0;
-        const backoff = (limited ? this.rateLimit : this.retry) * 2 ** job.attempts++;
-        job.retryAt = Date.now() + Math.min(limited ? 3600000 : 60000, backoff);
-        job.status = result.status;
-        info.page_pending = { status: job.status, retryAt: job.retryAt };
-        job.dirty = true;
-      }
-      try {
-        store.writeJson(file, info);
-      } catch (error) {
-        // Atomic write failed. The pre-dispatch marker still protects restart.
-        const held = uncertainPage(store.readJson(file));
-        if (!held) throw error;
-        job.dirty = false;
-        result = held;
-      }
-      if (result.status === 'uncertain') this.warnUncertain();
-      if (!this.closed && (!job.removing || result.status === 'uncertain')) this.changed(id, result);
-      return result;
+      };
+      const interruptedCreate = () => {
+        if (!job.posting || !result.ok || logged) return;
+        try {
+          // Keep interrupted POSTs recoverable by builds using the older marker.
+          store.appendJsonLine(path.join(this.dir(id), 'events.jsonl'), { t: 'page_created', ...ack });
+          logged = true;
+        } catch {
+          // Try again at the next local commit.
+        }
+      };
+      const commit = this.saveResponse(file, latest => this.commit(id, job, recovery, result, latest, receivedAt, ack), {
+        read: () => {
+          persist();
+          return store.readInfo(file);
+        },
+        waiting: interruptedCreate,
+        cancelled: () => !current(),
+      });
+      return Promise.resolve(commit).then(outcome => {
+        if (current()) {
+          persist();
+          if (!outcome || outcome.status === 'uncertain') interruptedCreate();
+        }
+        return outcome;
+      });
     }).catch(() => pending('failed')).finally(() => {
+      if (!current()) return;
       job.posting = false;
       job.running = null;
       if (job.dirty && !job.removing) this.schedule(id, job);
@@ -404,9 +606,102 @@ class PageQueue {
     return job.running;
   }
 
+  // Keep received replies separate from outstanding network work. A late
+  // optional update or removal still gets its bounded local commit.
+  saveResponse(file, consume, options) {
+    const replyAt = performance.now();
+    const result = store.withInfo(file, consume, {
+      ...options,
+      deadline: () => this.closed
+        ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
+        : Infinity,
+    });
+    if (!result?.then) return result;
+    this.commits.add(result);
+    return result.finally(() => this.commits.delete(result));
+  }
+
+  acknowledgement(job, recovery, result, ts) {
+    if (!job.attempt || result.unchanged) return null;
+    const ack = { ts, attempt: job.attempt, page_id: result.id || job.pageId, method: job.posting ? 'POST' : 'PATCH' };
+    if (result.ok) return { ...ack, status: 'accepted', step: result.step, playback: result.step.startsWith('ready:') ? PLAYBACK_VERSION : 0 };
+    if (result.status !== 'rate_limited') return null;
+    const attempts = !recovery && job.status === result.status ? job.attempts : 0;
+    return { ...ack, status: result.status, step: job.previousStep, playback: job.previousPlayback,
+      manual: Boolean(recovery), retryAt: ts + Math.min(3600000, this.rateLimit * 2 ** attempts) };
+  }
+
+  commit(id, job, recovery, result, info, receivedAt, ack) {
+    const file = this.file(id);
+    // Only the create that wrote a live marker can complete it. A late PATCH
+    // must not consume a newer hold, even when its own response was successful.
+    if (job.posting && info && (info.page_removed || !info.page_pending?.post_in_flight || job.attempt !== attemptKey(id, info))) {
+      return pending('invalid');
+    }
+    if (job.pageId && info && !uncertainPage(info) && job.attempt !== attemptKey(id, info)) return pending('invalid');
+    if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');
+    const held = this.held(id, info);
+    if (held || !info) {
+      job.dirty = false;
+      if (!held && result.status !== 'uncertain' && !(result.ok && !result.updated)) return pending('invalid');
+      const blocked = held || pending('uncertain');
+      this.warnUncertain();
+      if (!this.closed) this.changed(id, blocked);
+      return blocked;
+    }
+    // Stage job changes until the write succeeds. A local retry consumes
+    // the same response, including its original rate limit and attempt count.
+    const next = {};
+    if (result.ok) {
+      if (ack) this.applyPage(info, ack);
+      // The response acknowledges the step we sent, not a newer export written in the meantime.
+      next.dirty = job.dirty || needsRecordingUpdate(info);
+      if (!next.dirty) delete info.page_pending;
+      else info.page_pending = {};
+      next.attempts = next.retryAt = 0;
+      next.status = null;
+    } else if (result.status === 'missing') {
+      // Retain the target even after an account switch. A later step can try
+      // that ID again, but a missing page is not a reason to retry on a timer.
+      info.page_pending = { status: 'invalid' };
+      result = { ...pending('invalid'), missing: true };
+    } else if (result.status === 'uncertain' || recovery) {
+      // A rejection of a manual retry says nothing about the earlier POST.
+      next.dirty = false;
+      info.page_pending = { status: 'uncertain', post_id: info.page_pending?.post_id };
+      if (ack?.retryAt) info.page_pending.retryAt = ack.retryAt;
+      result = pending('uncertain');
+    } else {
+      const attempts = job.status === result.status ? job.attempts : 0;
+      next.attempts = attempts + 1;
+      next.retryAt = ack?.retryAt ?? receivedAt + Math.min(60000, this.retry * 2 ** attempts);
+      next.status = result.status;
+      info.page_pending = { status: next.status, retryAt: next.retryAt };
+      next.dirty = true;
+    }
+    try {
+      store.writeJson(file, info);
+      Object.assign(job, next);
+    } catch (error) {
+      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+      // Only a dispatched create can have left an ambiguous marker.
+      if (!job.posting) throw error;
+      job.dirty = false;
+      result = pending('uncertain');
+      info = null; // The proposed state was not committed.
+    }
+    if (result.status === 'uncertain') this.warnUncertain();
+    job.recordingPending = needsRecordingUpdate(info);
+    if (!this.closed && (!job.removing || result.status === 'uncertain')) this.changed(id, result, info);
+    return result;
+  }
+
   async remove(id) {
     // An interrupted create cannot be taken down by guessing at an earlier ID.
-    const initial = store.readJson(this.file(id));
+    return store.withInfo(this.file(id), initial => this.removeOwned(id, initial), { cancelled: () => this.closed });
+  }
+
+  async removeOwned(id, initial) {
     const blocked = this.held(id, initial);
     if (blocked) return blocked;
     // Check the requester as well as the credential obtained after waiting for a write.
@@ -418,31 +713,39 @@ class PageQueue {
     clearTimeout(job.timer);
     const finished = await job.running;
     try {
-      const current = store.readJson(this.file(id));
-      const held = finished?.status === 'uncertain' ? finished : uncertainPage(current);
-      if (held) {
-        job.dirty = false;
-        return held;
-      }
-      if (!this.owns(current)) return this.unavailable();
-      const result = await this.send(id, { remove: current });
-      if (!result.ok) return result;
-      const info = store.readJson(this.file(id));
-      // A late DELETE acknowledges only the ID it targeted.
-      const newer = uncertainPage(info);
-      if (newer) {
-        job.dirty = false;
-        return newer;
-      }
-      if (!info || info.page_owner !== current.page_owner || info.shared_page?.id !== current.shared_page?.id) return pending('invalid');
-      delete info.shared_page;
-      delete info.page_step;
-      delete info.page_pending;
-      info.page_removed = true;
-      store.writeJson(this.file(id), info);
-      job.dirty = false;
-      this.changed(id, pending('removed'));
-      return { ok: true, meeting_id: id, title: info.title, message: 'Page taken down' };
+      return await store.withInfo(this.file(id), async current => {
+        const held = finished?.status === 'uncertain' ? finished : uncertainPage(current);
+        if (held) {
+          job.dirty = false;
+          return held;
+        }
+        if (!this.owns(current)) return this.unavailable();
+        const result = await this.send(id, { remove: current });
+        if (!result?.ok) return result || pending();
+        return this.saveResponse(this.file(id), info => {
+          // A late DELETE acknowledges only the ID it targeted.
+          const newer = uncertainPage(info);
+          if (newer) {
+            job.dirty = false;
+            return newer;
+          }
+          if (!info || info.page_owner !== current.page_owner || info.shared_page?.id !== current.shared_page?.id) return pending('invalid');
+          delete info.shared_page;
+          delete info.page_step;
+          delete info.page_playback_version;
+          delete info.page_pending;
+          info.page_removed = true;
+          try {
+            store.writeJson(this.file(id), info);
+          } catch (error) {
+            if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+            throw error;
+          }
+          job.dirty = false;
+          if (!this.closed) this.changed(id, pending('removed'), info);
+          return { ok: true, meeting_id: id, title: info.title, message: 'Page taken down' };
+        });
+      }, { cancelled: () => this.closed });
     } finally {
       job.removing = false;
       if (job.dirty) this.schedule(id, job);
@@ -450,12 +753,17 @@ class PageQueue {
     }
   }
 
-  async close() {
+  async close({ deadline = Infinity } = {}) {
+    this.closedAt ??= performance.now();
+    this.teardownDeadline = Math.min(this.teardownDeadline ?? Infinity, deadline);
     this.closed = true;
+    this.reads.clear();
     for (const job of this.jobs.values()) clearTimeout(job.timer);
-    // Let an accepted POST save its id before exit. Queued changes resume at launch.
-    await Promise.allSettled([...this.jobs.values()].map(job => job.running));
+    // Skip optional requests still on the network. Replies arriving while
+    // another request holds shutdown open can add local commits below.
+    await Promise.allSettled([...this.jobs.values()].filter(job => !job.optionalPatch).map(job => job.running));
+    while (this.commits.size) await Promise.allSettled([...this.commits]);
   }
 }
 
-module.exports = { publishPage, unpublishPage, PageError, PageQueue, pageUrl, uncertainPage, readOnlyPage };
+module.exports = { publishPage, unpublishPage, PageError, PageQueue, pageUrl, uncertainPage, readOnlyPage, needsRecordingUpdate };

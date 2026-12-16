@@ -78,11 +78,14 @@ function whenLine(model) {
   ].join(' ');
 }
 
-/** Copy link, when the recording has a link that may be given out (the same check as the app window's Copy link). */
+/**
+ * Copy recording link, when the recording has a link that may be given out (the same check as the app window's). Its
+ * tip says what that link is: anyone with it can play the recording, whoever the page itself is shared with.
+ */
 function copyLinkButton(model) {
   const link = model.recording.status === 'ready' ? playerLink(model.recording.playerUrl, model.servers) : null;
   if (!link) return '';
-  return `<button class="btn btn-ask top-open" type="button" data-copy="${esc(link)}">${ICONS.link}${ICONS.copied}<span class="lbl-copy">Copy link</span><span class="lbl-done" aria-hidden="true">Copied</span></button><span class="sr-only" id="link-copy-status" role="status"></span>`;
+  return `<span class="copy-wrap"><button class="btn btn-ask top-open" type="button" data-copy="${esc(link)}" aria-describedby="copy-tip">${ICONS.link}${ICONS.copied}<span class="lbl-copy">Copy recording link</span><span class="lbl-done" aria-hidden="true">Copied</span></button><span class="tip tip-r copy-tip" id="copy-tip" role="tooltip">Anyone with this link can play the recording</span></span><span class="sr-only" id="link-copy-status" role="status"></span>`;
 }
 
 function renderHeader(model, { shared = false, streamUrl, statusLine } = {}) {

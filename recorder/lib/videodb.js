@@ -11,6 +11,7 @@
 const credits = require('./credits');
 const MIX = require('./mix');
 const { deadline } = require('./deadline');
+const { PLAYER_BASE, playerUrlFor, playbackLinks } = require('./player');
 
 const COLLECTION_NAME = 'call.md Recordings';
 // What the collection says it is: Claude, ChatGPT and other assistants read it when they list the person's collections.
@@ -23,7 +24,6 @@ function describeNeeded(description) {
   const d = typeof description === 'string' ? description.trim() : '';
   return d !== COLLECTION_DESCRIPTION && OLD_DESCRIPTIONS.includes(d);
 }
-const PLAYER_BASE = 'https://console.videodb.io/player';
 const LIVE_INDEX_PROMPT =
   'Summarize what was said in this part of a meeting in one or two sentences. Keep names, companies, products, numbers, dates and questions exactly as spoken.';
 
@@ -295,26 +295,6 @@ function streamKind(stream) {
   return null;
 }
 
-/** A player link for any stream, in the same player the account's own links use. */
-function playerUrlFor(streamUrl, examplePlayerUrl) {
-  if (examplePlayerUrl) {
-    try {
-      const u = new URL(examplePlayerUrl);
-      if (u.searchParams.has('v')) {
-        u.searchParams.set('v', streamUrl);
-        return u.toString();
-      }
-      if (u.searchParams.has('url')) {
-        u.searchParams.set('url', streamUrl);
-        return u.toString();
-      }
-    } catch {
-      // fall through to the default player
-    }
-  }
-  return `${PLAYER_BASE}?url=${encodeURIComponent(streamUrl)}`;
-}
-
 class VideoDB {
   constructor({ sdk, apiKey, baseUrl, fetch: fetchImpl, log }) {
     this.sdk = sdk;
@@ -520,8 +500,7 @@ class VideoDB {
     return {
       ready: true,
       videoId: video.id,
-      streamUrl: video.streamUrl || null,
-      playerUrl: video.playerUrl || (video.streamUrl ? playerUrlFor(video.streamUrl) : null),
+      ...playbackLinks(video),
       lengthSec: Number(video.length) || null,
     };
   }
@@ -553,8 +532,7 @@ class VideoDB {
   async videoLinks(collectionId, videoId) {
     const coll = await this.conn.getCollection(collectionId);
     const video = await coll.getVideo(videoId);
-    const streamUrl = (video && video.streamUrl) || null;
-    const playerUrl = (video && video.playerUrl) || (streamUrl ? playerUrlFor(streamUrl) : null);
+    const { streamUrl, playerUrl } = playbackLinks(video);
     if (!streamUrl && !playerUrl) return null;
     return { streamUrl, playerUrl, lengthSec: Number(video.length) || null };
   }

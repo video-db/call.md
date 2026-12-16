@@ -3657,7 +3657,7 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   t.after(() => fs.rmSync(ctx.dataDir, { recursive: true, force: true }));
   const dir = P.meetingDir(ctx.dataDir, meeting);
   const file = path.join(dir, 'info.json');
-  const info = { meeting_id: meeting, page_owner: 'owner-a', title: 'Pricing', started_at: '2026-10-30T10:30:00Z', duration_sec: 60 };
+  const info = { meeting_id: meeting, collection_id: 'c-meeting', page_owner: 'owner-a', title: 'Pricing', started_at: '2026-10-30T10:30:00Z', duration_sec: 60 };
   store.writeJson(file, { ...info, export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } });
   const share = () => ctx.rec.share({ meeting, what: 'page' });
   const [first, duplicate] = await Promise.all([share(), share()]);
@@ -3666,7 +3666,9 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, 'https://api2.director.videodb.io/artifact');
   assert.equal(requests[0].headers['x-access-token'], 'key-123');
-  assert.equal(ctx.fetches[0].body.type, 'public');
+  assert.equal(ctx.fetches[0].body.type, 'private');
+  assert.equal(ctx.fetches[0].body.collection_id, 'c-meeting');
+  assert.match(first.access, /^Open Share in VideoDB to check or change who can open this page\. New pages start private; pages made by earlier versions keep the access they had\./);
   assert.ok(ctx.fetches[0].body.content.includes('<video'));
   assert.ok(!requests[0].body.includes('key-123'));
   const saved = store.readJson(file);
@@ -3681,6 +3683,8 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal((await update()).url, first.page.url);
   assert.equal(requests[1].url, requests[0].url + '/first');
   assert.ok(ctx.fetches[1].body.content.includes('The latest summary.'));
+  assert.ok(!Object.hasOwn(ctx.fetches[1].body, 'collection_id'));
+  assert.ok(!Object.hasOwn(ctx.fetches[1].body, 'type'), 'updates preserve the sharing settings');
   assert.equal((await update()).url, first.page.url);
   assert.ok((await ctx.rec.unsharePage({ meeting })).ok);
   assert.equal(requests.at(-1).url, requests[0].url + '/first');
@@ -3694,7 +3698,8 @@ test('share a page, update it in place, skip unchanged steps and take it down wi
   assert.equal(requests.length, 3);
   assert.equal((await share()).page.restored, true);
   assert.equal(requests.at(-1).method, 'POST');
-  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('Anyone with its link')).length, 1);
+  assert.equal(ctx.fetches.at(-1).body.type, 'private');
+  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('call page is private')).length, 1);
   assert.ok(!/key-123|artifact\/|<video/.test(JSON.stringify(ctx.logs)));
 });
 
@@ -3718,7 +3723,8 @@ test('page sharing keeps transport errors and reflected credentials out of repli
     assert.ok(!/key-123|artifact|<video/.test(JSON.stringify([reply, ctx.logs])));
     const { page_pending, ...saved } = store.readJson(fixture);
     assert.deepEqual(saved, { ...info, meeting_id: id });
-    assert.deepEqual(page_pending, { status: 'uncertain' });
+    assert.deepEqual(page_pending, { status: 'uncertain', post_id: page_pending.post_id });
+    assert.match(page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(ctx.rec.pages.jobs.has(id), false);
   }
 });
@@ -3857,7 +3863,7 @@ test('signed out and pre-dispatch failures wait for one page, including the reco
   await open();
   assert.deepEqual(native, [ctx.id]);
   assert.equal(ctx.reviews.length, 2);
-  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('Anyone with its link')).length, 1);
+  assert.equal(ctx.ui.flashes.filter(f => f.text?.includes('call page is private')).length, 1);
 });
 
 test('take down waits for PATCH and cancels any regeneration queued behind it', async t => {
@@ -3898,7 +3904,7 @@ test('failed updates retain the link and pending work without reflecting transpo
   }
 });
 
-test('a clip finishing after publication keeps both the public link and the next pending update', async t => {
+test('a clip finishing after publication keeps both the page link and the next pending update', async t => {
   const ctx = consoleCall(t, { timing: { pageDebounceMs: 60000 } });
   const started = Promise.withResolvers();
   const result = Promise.withResolvers();
@@ -3962,7 +3968,7 @@ test('launch staggers queued pages and holds a POST interrupted before the id wa
     const file = path.join(P.meetingDir(ctx.dataDir, id), 'info.json');
     files.push(file);
     const page_pending = suffix === 'one' ? { post_in_flight: true } : {};
-    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready' }, page_pending });
+    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready', stream_url: 'https://stream.example/one.m3u8' }, page_pending });
   }
   ctx.rec.resumeExportPolls();
   await until(() => starts.length === 3, 2000, 'backlog');
@@ -4008,7 +4014,8 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   assert.deepEqual(ctx.reviews, []);
   assert.equal(ctx.rec.pages.jobs.size, 0);
   const saved = store.readJson(ctx.file);
-  assert.deepEqual(saved.page_pending, { status: 'uncertain' });
+  assert.deepEqual(saved.page_pending, { status: 'uncertain', post_id: saved.page_pending.post_id });
+  assert.match(saved.page_pending.post_id, /^[0-9a-f-]{36}$/);
   assert.ok(!saved.page_removed);
   await ctx.rec.shutdown();
   const next = setup({ dataDir: ctx.dataDir, signedIn: false });
@@ -4090,7 +4097,10 @@ test('pre-create refusals keep backoff and can succeed on a later attempt', asyn
     assert.ok(work.retryAt > Date.now() && !work.post_in_flight);
     assert.equal((await send()).status, expected);
     assert.equal(ctx.fetches.length, 1);
-    ctx.rec.pages.jobs.get(ctx.id).retryAt = 0;
+    // Simulate expiry of both the in-memory and persisted deadline.
+    const info = store.readJson(ctx.file);
+    info.page_pending.retryAt = ctx.rec.pages.jobs.get(ctx.id).retryAt = 0;
+    store.writeJson(ctx.file, info);
     assert.equal((await send()).id, 'confirmed');
     assert.equal(ctx.fetches.length, 2);
     await ctx.rec.shutdown();
@@ -4358,7 +4368,8 @@ for (const kind of ['first page', 'restore', 'replacement']) {
     assert.equal(c.rec.openWhenReady.has(meeting), false);
     assert.deepEqual(c.reviews, []);
     const held = c.read();
-    assert.deepEqual(held.page_pending, { status: 'uncertain' });
+    assert.deepEqual(held.page_pending, { status: 'uncertain', post_id: held.page_pending.post_id });
+    assert.match(held.page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(held.shared_page?.id, kind === 'replacement' ? 'prior' : undefined);
     assert.ok(!held.page_removed);
     await c.rec.shutdown();
@@ -4606,7 +4617,7 @@ for (const method of ['oauth', 'key']) {
       assert.equal(calls.length, count);
       assert.ok(!calls.some(([, who]) => who === 'B'));
       assert.deepEqual(copied, []);
-      assert.ok(ctx.logs.some(l => l.msg.includes('public page may already exist')));
+      assert.ok(ctx.logs.some(l => l.msg.includes('page may already exist')));
       assert.doesNotMatch(JSON.stringify(ctx.logs), /artifact\/|<video|access-A|fixture-user-key-/);
       await Promise.all([app.copyCallPage(meeting), app.copyCallPage(meeting)]);
       assert.deepEqual(calls.slice(count), [['POST', 'A']]);
@@ -4661,6 +4672,8 @@ test('the published page never names the calendar invitees: processing at Stop a
       await ctx.rec.pages.update(meeting, { immediate: true });
       const sent = ctx.fetches.filter((f) => f.body && typeof f.body.content === 'string');
       assert.equal(sent.length, 2, `${label}: published, then updated`);
+      assert.equal(sent[0].body.type, 'private', `${label}: new pages start private`);
+      for (const key of ['type', 'collection_id', 'viewer_emails', 'sharing_revision']) assert.ok(!Object.hasOwn(sent[1].body, key), `${label}: an update leaves access alone (${key})`);
       for (const { body } of sent) {
         assert.doesNotMatch(body.content, absent, `${label}: no invitee on the page`);
         assert.equal(body.name, 'Pricing review', `${label}: the page title is the meeting's title only`);

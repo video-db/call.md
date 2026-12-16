@@ -55,6 +55,7 @@ function boot(show = 'always', platform = 'win32') {
     setImmediate, app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), process: { env: {} },
     callOffQuit() {}, ensureRecorderJson() {}, settingsChanged() {}, track() {},
     notifications: new Set(), NAME: 'Call.md', trayImages: null,
+    PageNotice: require('../lib/page-notice'), quitPending: null,
     Notification: class extends EventEmitter { static isSupported() { return true; } show() {} },
     BrowserWindow: Window, path, __dirname, ipcMain, screen, widget: null, sidePanel: null, cardWin: null,
     IS_WIN: platform === 'win32', IS_MAC: platform === 'darwin', Date: { now: () => now },
@@ -281,6 +282,16 @@ test('person-initiated Show paths recover after failure, automatic setup and bac
     win.send('shape', [bar]);
     assert.deepEqual(calls.slice(-3), ['apply', 'show', 'visible']);
   }
+});
+
+test('opening a call page from a notification does not spend a controls retry', () => {
+  const { ctx, calls, win } = timedOut();
+  let opened = 0;
+  ctx.notify({ row: 'example', body: 'Ready', onClick: () => opened++ });
+  [...ctx.notifications][0].emit('click');
+  assert.equal(opened, 1);
+  assert.equal(calls.filter(c => c === 'reload').length, 1);
+  assert.equal(win.visible, false);
 });
 
 test('Windows retries can succeed and a new document cannot inherit a previous region', () => {

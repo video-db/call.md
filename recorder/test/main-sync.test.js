@@ -389,7 +389,7 @@ test('a restart with the clock moved back two hours: today\'s spent reads still 
   assert.equal(Y.nextRun(h.context.meetingsInputs(), Date.now()).blockedBy, 'budget');
 });
 
-test('the person themselves, by their calendar account too: left out of the call, and the public page names no invitees', () => {
+test('the person themselves, by their calendar account too: left out of the call, and the call page names no invitees', () => {
   const SP = require('../lib/speakers');
   const context = vm.createContext({
     SP,

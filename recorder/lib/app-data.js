@@ -30,7 +30,7 @@ function callInfo(dataDir, id) {
  * The Calls list, read off the main process's critical path: asynchronous file reads, and each call's row cached by
  * its info.json and events.jsonl stamps, so a refresh while recording only stats the files and rereads a call that changed.
  */
-const rowCache = new Map(); // dir -> { key, row }
+const rowCache = new Map(); // dir -> { key, row, pending }
 const stampOf = async (file) => {
   try { const s = await fs.promises.stat(file); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
 };
@@ -51,7 +51,7 @@ async function callRow(dataDir, id) {
   const eventsFile = path.join(dir, 'events.jsonl');
   const key = `${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
   const cached = rowCache.get(dir);
-  if (cached && cached.key === key) return cached.row;
+  if (cached && cached.key === key) return cached;
   const info = await readJsonAsync(infoFile);
   let row = null;
   if (info && typeof info === 'object' && info.ended_at && info.status !== 'recording') {
@@ -70,15 +70,19 @@ async function callRow(dataDir, id) {
       percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null,
     };
   }
-  rowCache.set(dir, { key, row });
-  return row;
+  const entry = { key, row, pending: info?.page_pending };
+  rowCache.set(dir, entry);
+  return entry;
 }
-async function listCalls(dataDir) {
+async function listCalls(dataDir, pages) {
   const ids = P.listMeetingIds(dataDir);
   const rows = [];
   for (const id of ids) {
-    const row = await callRow(dataDir, id); // one call at a time: never a burst of reads during a recording
-    if (row) rows.push(row);
+    const entry = await callRow(dataDir, id); // one call at a time: never a burst of reads during a recording
+    if (!entry?.row) continue;
+    // Check live creates outside the disk cache. A lost reply and an in-flight create share a marker.
+    const held = entry.pending && pages?.held(id, { page_pending: entry.pending });
+    rows.push(held ? { ...entry.row, unresolvedPage: true } : entry.row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));
   for (const dir of rowCache.keys()) if (!live.has(dir)) rowCache.delete(dir);

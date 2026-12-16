@@ -3641,6 +3641,77 @@ test('a page conflict during credential renewal releases a waiting Quit with one
   assert.equal(ctx.ui.flashes.filter(f => f.text === conflictHint).length, 0);
 });
 
+for (const status of [200, 429]) {
+  for (const throughClose of [false, true]) {
+    const scenario = throughClose ? 'receipt locked through close' : 'Take Down matrix, both receipt writes busy';
+    test(`${scenario} while parking a ${status} PATCH`, async t => {
+      const { ctx, rec, id, read, save, requests, reply } = await removalFixture(t, 'live');
+      const original = read();
+      rec.pages.rateLimit = 60000;
+      const patch = rec.pages.update(id, { immediate: true });
+      await until(() => requests.length);
+      const pending = read();
+      save({ ...pending, shared_page: { id: 'other' } });
+      // A reader can already have parked the edit before the reply arrives.
+      if (!throughClose) assert.equal(rec.pages.state(id).status, 'conflict');
+      const file = rec.pages.acknowledgementFile(id);
+      const write = store.writeJson;
+      const attempts = [];
+      let locked = true;
+      t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+        if (dest === file && value.method === 'PATCH') {
+          attempts.push(structuredClone(value));
+          if (locked && (throughClose || attempts.length <= 2)) {
+            throw Object.assign(new Error('busy'), { code: attempts.length === 1 ? 'EAGAIN' : 'EBUSY' });
+          }
+        }
+        return write(dest, value, ...args);
+      });
+      reply.resolve(new Response(null, { status }));
+      await until(() => attempts.length);
+      if (throughClose) await rec.shutdown({ deadline: performance.now() + 100 });
+      assert.equal((await patch).status, 'conflict');
+      if (!throughClose) await rec.shutdown();
+      locked = false;
+      assert.ok(attempts.length >= 3);
+      const [ack] = attempts;
+      for (const attempt of attempts) assert.deepEqual(attempt, ack);
+      assert.deepEqual(ack.creation, original.page_creation);
+      assert.equal(ack.page_id, 'one');
+      assert.equal(ack.status, status === 200 ? 'accepted' : 'rate_limited');
+      if (throughClose) assert.equal(store.readJson(file).method, 'POST');
+      else assert.deepEqual(store.readJson(file), ack);
+      assert.equal(read().page_pending.patch_id, pending.page_pending.patch_id);
+      assert.ok(read().page_pending.conflict);
+      assert.equal(ctx.ui.flashes.filter(h => h.text === conflictHint).length, 1);
+      assert.deepEqual(rec.notReady({ forQuit: true }), []);
+      const next = reopenPages(t, ctx);
+      assert.equal(next.pages.state(id).status, 'conflict');
+      const restored = { ...read(), shared_page: original.shared_page };
+      for (const change of [
+        { page_pending: { ...restored.page_pending, patch_id: 'newer' } },
+        { page_creation: { ...restored.page_creation, attempt: 'other' } },
+        { page_owner: 'other' },
+      ]) {
+        const newer = { ...restored, ...change };
+        save(newer);
+        assert.deepEqual(next.pages.readForResume(id), newer);
+      }
+      save(restored);
+      await next.pages.update(id, { immediate: true });
+      assert.deepEqual(requests, ['PATCH one']);
+      if (status === 200) {
+        assert.equal(read().page_step, ack.step);
+        assert.equal(read().page_pending, undefined);
+      } else {
+        assert.ok(ack.retryAt > Date.now());
+        assert.equal(read().page_pending.retryAt, ack.retryAt);
+        assert.equal(read().page_pending.status, 'rate_limited');
+      }
+    });
+  }
+}
+
 test('Take Down matrix, a page ID changed during PATCH cannot redirect a link or consume the reply', async t => {
   const { ctx, rec, id, read, save, requests, reply, remove, row } = await removalFixture(t, 'live');
   const original = read();

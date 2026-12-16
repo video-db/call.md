@@ -351,6 +351,13 @@ class PageQueue {
         const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
         ack = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
       }
+      // A parked PATCH can outlive a lock on the receipt file. Its meeting
+      // copy proves only the response, never which POST created this page.
+      const reply = info.page_pending.patch_reply;
+      if (info.page_pending.patch_id && ack?.attempt !== attempt && reply?.method === 'PATCH' &&
+          reply.attempt === attempt && matchesCreation(id, info, ack?.creation)) {
+        ack = reply;
+      }
       if (ack?.attempt !== attempt || (info.page_pending.patch_id && ack.page_id !== info.shared_page.id)) return info;
       if (info.page_pending.patch_id && !matchesCreation(id, info, ack.creation)) return info;
       if (ack.status === 'cancelled') {
@@ -380,10 +387,11 @@ class PageQueue {
 
   // Keep a conflicting edit for the next launch, outside the active queue.
   // Retain the request marker and any backoff while the binding is in doubt.
-  parkConflict(id, info) {
+  parkConflict(id, info, reply) {
     const repeated = Boolean(info.page_pending?.conflict);
-    if (!repeated) {
+    if (!repeated || reply) {
       info.page_pending = { ...info.page_pending, conflict: true };
+      if (reply) info.page_pending.patch_reply = reply;
       try {
         store.writeJson(this.file(id), info);
       } catch (error) {
@@ -785,8 +793,8 @@ class PageQueue {
           // Try again at the next local commit.
         }
       };
-      const commit = this.saveResponse(id, receipt, latest => current()
-        ? this.commit(id, job, recovery, result, latest, receivedAt, receipt()) : pending(), {
+      const commit = this.saveResponse(id, receipt, (latest, checkpoint) => current()
+        ? this.commit(id, job, recovery, result, latest, receivedAt, checkpoint) : pending(), {
         waiting: interruptedCreate,
         cancelled: () => !current(),
         onPersist: rejection ? persist => { job.posting.persist = persist; } : undefined,
@@ -824,22 +832,33 @@ class PageQueue {
       }
     };
     onPersist?.(persist);
-    const result = store.withInfo(file, consume, {
+    let parked;
+    const result = store.withInfo(file, info => {
+      if (parked) return parked;
+      const ack = receipt();
+      const outcome = consume(info, { ack, persisted: saved === ack });
+      if (!ack || saved === ack || outcome?.status !== 'conflict') return outcome;
+      // The meeting now holds the reply. Retry only the independent write,
+      // without reapplying a change or notifying again on each disk attempt.
+      parked = outcome;
+      return store.READ_BUSY;
+    }, {
       ...options,
       read: () => {
         persist();
+        if (parked) return saved === receipt() ? null : store.READ_BUSY;
         return store.readInfo(file);
       },
       deadline: () => this.closed
         ? Math.min(this.teardownDeadline, Math.max(this.closedAt, replyAt) + CLOSE_GRACE_MS)
-        : Infinity,
+        : parked ? replyAt + CLOSE_GRACE_MS : Infinity,
     });
     if (!result?.then) {
       persist();
       return result;
     }
     this.commits.add(result);
-    return result.finally(() => {
+    return result.then(outcome => outcome ?? parked).finally(() => {
       persist();
       this.commits.delete(result);
     });
@@ -858,7 +877,7 @@ class PageQueue {
       manual: Boolean(recovery), retryAt: ts + Math.min(3600000, this.rateLimit * 2 ** attempts) };
   }
 
-  commit(id, job, recovery, result, info, receivedAt, ack) {
+  commit(id, job, recovery, result, info, receivedAt, { ack, persisted }) {
     const file = this.file(id);
     // Only the create that wrote a live marker can complete it. A late PATCH
     // must not consume a newer hold, even when its own response was successful.
@@ -870,7 +889,7 @@ class PageQueue {
       // Only a new request supersedes this PATCH. The hash also includes
       // the page and owner, which may instead have changed underneath it.
       if (job.patchId !== info.page_pending?.patch_id) return pending('invalid');
-      if (!matchesCreation(id, info, job.creation)) return this.parkConflict(id, info);
+      if (!matchesCreation(id, info, job.creation)) return this.parkConflict(id, info, persisted ? null : ack);
       if (job.attempt !== attemptKey(id, info)) return pending('invalid');
     }
     if (recovery && !job.posting && recovery !== heldKey(info)) return pending('invalid');

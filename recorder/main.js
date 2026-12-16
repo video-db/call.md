@@ -2937,6 +2937,7 @@ async function copyCallPage(id) {
   if (!P.isMeetingId(id)) return;
   try {
     const result = await recorder.copyCallPage(id);
+    if (result.status === 'conflict') return; // The queue reports it once.
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
     flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });
@@ -2954,7 +2955,7 @@ function confirmTakeDown(id) {
 async function unshareCallPage(id) {
   try {
     const result = await recorder.unsharePage({ meeting: id });
-    flash({ kind: 'hint', text: result.message, ms: 7000 });
+    flash({ kind: 'hint', text: result.message, ms: result.ok ? 7000 : 10000 });
   } catch {
     flash({ kind: 'hint', text: 'Could not take down the page. Try again later.' });
   }
@@ -3640,9 +3641,10 @@ async function appAction(msg) {
     case 'copy-call-page': {
       // A stale row must never restore a page that has since been taken down.
       const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
-      if (!recorder.pages.held(msg.id, appData.callInfo(DATA, msg.id)?.info)) return failure;
+      const expectedPage = appData.callInfo(DATA, msg.id)?.info;
+      if (!recorder.pages.held(msg.id, expectedPage)) return failure;
       try {
-        const result = await recorder.copyCallPage(msg.id);
+        const result = await recorder.copyCallPage(msg.id, expectedPage);
         if (!result.ok) return { ok: false, message: result.message };
         clipboard.writeText(result.page.url);
         return { ok: true, message: 'Call page link copied' };
@@ -5668,10 +5670,12 @@ function recordingChanged(failedId, pageIssue) {
   if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
     const { id, status } = pageIssue;
     quitPending.pageNotices.add(id);
+    const checkAgain = 'Your recording is ready. Call.md will check its call page again next time it opens.';
     const body = {
       uncertain: 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.',
       signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
-      missing: 'Your recording is ready. Call.md will check its call page again next time it opens.',
+      missing: checkAgain,
+      conflict: checkAgain,
       deferred: 'Your recording is ready. Its call page will finish when you next open Call.md.',
     }[status];
     notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });

@@ -3704,7 +3704,8 @@ test('page sharing keeps transport errors and reflected credentials out of repli
     assert.equal(reply.status, 'uncertain');
     assert.ok(!/key-123|artifact|<video/.test(JSON.stringify([reply, ctx.logs])));
     const { page_pending, ...saved } = store.readJson(fixture);
-    assert.deepEqual(saved, { ...info, meeting_id: id });
+    // A dispatched create permanently rules out falling back to a legacy ID.
+    assert.deepEqual(saved, { ...info, meeting_id: id, page_creation: null });
     assert.deepEqual(page_pending, { status: 'uncertain', post_id: page_pending.post_id });
     assert.match(page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(ctx.rec.pages.jobs.has(id), false);
@@ -3990,7 +3991,8 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   const held = await posting;
   assert.equal(held.ok, false);
   assert.equal(held.status, 'uncertain');
-  assert.deepEqual(await removing, held);
+  const unconfirmed = { ...held, message: "Call.md couldn't confirm the page was taken down. It may still be up." };
+  assert.deepEqual(await removing, unconfirmed);
   assert.equal(ctx.rec.openWhenReady.has(meeting), false);
   ctx.rename('Edited again');
   ctx.rec.pages.signedIn();
@@ -4011,7 +4013,7 @@ test('uncertain POST survives edits, concurrent Take Down, Copy, sign-in and res
   next.rec.pages.signedIn();
   next.rec.openReviewPage(meeting);
   assert.deepEqual(await next.rec.share({ meeting, what: 'page' }), held);
-  assert.deepEqual(await next.rec.unsharePage({ meeting }), held);
+  assert.deepEqual(await next.rec.unsharePage({ meeting }), unconfirmed);
   assert.equal(next.rec.openWhenReady.has(meeting), false);
   assert.deepEqual(next.reviews, []);
   assert.deepEqual(next.fetches, []);

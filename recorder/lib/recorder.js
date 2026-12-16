@@ -1559,7 +1559,7 @@ class Recorder {
       // A call still processing is listed as such, and opens its page all the same.
       const held = this.pages.held(id, info);
       const processing = Boolean(info.export && info.export.status === 'pending') || info.status === 'processing' || Boolean(!held && info.page_pending && !info.shared_page);
-      out.push({ id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.pageUrl(info) ? { shared: true } : {}) });
+      out.push({ id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.hasPage(info) ? { shared: true } : {}) });
     }
     return out;
   }
@@ -5820,8 +5820,16 @@ class Recorder {
   }
 
   pageChanged(id, result, committed) {
+    const waiting = this.d.quitWaiting?.() && this.pendingRecordings.get(id) === 'page';
     this.checkRecordingPage(id, result, committed);
     this.d.pageChanged?.();
+    if (result.status === 'conflict') {
+      this.openWhenReady.delete(id);
+      if (!waiting && !result.repeated) {
+        this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, text: result.message, ms: 10000 });
+      }
+      return;
+    }
     if (this.openWhenReady.has(id)) {
       if (result.status === 'uncertain') {
         this.openWhenReady.delete(id);
@@ -5850,6 +5858,7 @@ class Recorder {
       return this.d.openNativeCall?.(id, { background });
     }
     const state = this.pages.state(id);
+    if (state.status === 'conflict') return; // The queue reports it once.
     if (state.url) {
       this.openWhenReady.delete(id);
       return this.d.openReview?.(state.url, { background });
@@ -6361,19 +6370,19 @@ class Recorder {
     return 'The recording is still being prepared. It takes a few minutes after the meeting ends. Try again shortly.';
   }
 
-  // Only an explicit page-copy action may authorize another create after a lost reply.
-  copyCallPage(id) {
-    return this.share({ meeting: id, what: 'page', retryUncertain: true });
+  // Only an explicit copy can replace a missing page or resolve a lost reply.
+  copyCallPage(id, expectedPage) {
+    return this.share({ meeting: id, what: 'page', retryUncertain: true, expectedPage });
   }
 
-  async share({ meeting, what = 'recording', retryUncertain = false }) {
+  async share({ meeting, what = 'recording', retryUncertain = false, expectedPage }) {
     const id = this.resolveMeetingId(meeting);
     if (!id) return { ok: false, message: this.notFound(meeting) };
     const dir = P.meetingDir(this.d.dataDir, id);
     const base = { meeting_id: id, transcript_file: path.join(dir, 'transcript.md'), summary_file: path.join(dir, 'summary.md') };
     if (what === 'transcript') return { ok: true, ...base, title: (store.readJson(path.join(dir, 'info.json')) || {}).title };
     if (what === 'page') {
-      const { page, title, restored } = await this.pages.copy(id, retryUncertain) || {};
+      const { page, title, restored } = await this.pages.copy(id, retryUncertain, expectedPage) || {};
       if (!page) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!page.ok) return page;
       return { ok: true, ...base, title, page: { url: page.url, restored: Boolean(restored) },

@@ -233,6 +233,43 @@ test('review --refresh queues the update, without starting a recorder the user q
   assert.match(skipped.out, /That meeting has no review page, so there was nothing to update\./);
 });
 
+test('offline review and show verify the page receipt before reporting a link', () => {
+  const data = tmp();
+  const { id, dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });
+  const file = path.join(dir, 'info.json');
+  const target = createHash('sha256').update(JSON.stringify([id, 'owner', 'one', 'page'])).digest('hex');
+  const creation = { attempt: 'first', page: 'one', target };
+  const saved = { ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner', media_owner: 'owner',
+    shared_page: { id: 'another', url: 'https://console.videodb.io/artifact/another' }, page_creation: creation };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({ method: 'POST', status: 'accepted', page_id: 'one', attempt: 'first', creation }));
+  const show = () => JSON.parse(cli(['show', '--json'], { data }).out);
+  const shown = show();
+  assert.equal(shown.info.shared_page?.url, undefined);
+  assert.equal(shown.message, 'Call.md will check this page again next time it opens.');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), saved);
+  const result = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(result.code, 1);
+  assert.equal(JSON.parse(result.out).status, 'conflict');
+  assert.doesNotMatch(result.out, /artifact\//);
+  assert.ok(JSON.parse(fs.readFileSync(file)).page_pending.conflict);
+  saved.shared_page.id = 'one';
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.match(show().info.shared_page.url, /\/one$/);
+  assert.match(JSON.parse(cli(['review', '--refresh', '--json'], { data }).out).url, /\/one$/);
+  // A later edit of the same page cannot make a deleted link usable again.
+  const newer = { ...saved, page_pending: { patch_id: 'next' } };
+  fs.writeFileSync(file, JSON.stringify(newer));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({
+    method: 'DELETE', status: 'removed', page_id: 'one', creationAttempt: 'first', target, binding: 'earlier',
+  }));
+  assert.equal(show().info.shared_page?.url, undefined);
+  const conflict = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(JSON.parse(conflict.out).status, 'conflict');
+  assert.doesNotMatch(conflict.out, /artifact\//);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), newer);
+});
+
 test('review --refresh preserves an uncertain page without returning a stale link or scheduling a create', () => {
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });

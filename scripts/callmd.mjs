@@ -54,7 +54,7 @@ import {
 } from './lib/common.mjs';
 
 const require = createRequire(import.meta.url);
-const { pageUrl, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
+const { pageBinding, uncertainPage, readOnlyPage } = require('../recorder/lib/pages.js');
 const { quoteTitle, quoteText } = require('../recorder/lib/ask.js');
 const { mutedNote } = require('../recorder/lib/export-md.js');
 
@@ -707,7 +707,14 @@ const commands = {
       const info = store.readJson(file);
       const held = uncertainPage(info);
       if (held) return fail(held.message, { ...held, meeting_id: id, opened: false });
-      const url = pageUrl(info);
+      const link = pageBinding(path.dirname(file), id, info);
+      if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
+      if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
+      if (link.conflict) {
+        if (!link.superseded && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
+      }
+      const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
       if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
@@ -814,11 +821,19 @@ const commands = {
     const dir = paths.meetingDir(dataDir, id);
     const files = ['transcript.md', 'summary.md', 'metrics.md', 'coach-review.md', 'events.jsonl', 'info.json'].filter((f) => fs.existsSync(paths.userPath(path.join(dir, f))));
     const info = store.readJson(path.join(dir, 'info.json'), {}) || {};
+    // Showing a meeting is read-only. Sanitize only the returned snapshot.
+    let message;
+    if (info.shared_page) {
+      const link = pageBinding(dir, id, info);
+      message = link.conflict?.message;
+      if (link.url) info.shared_page.url = link.url;
+      else delete info.shared_page.url;
+    }
     print(
-      [`${q(info.title || id)} (${id})`, `Folder: ${dir}`, ...files.map((f) => `- ${path.join(dir, f)}`), info.export && info.export.player_url ? `Recording: ${info.export.player_url}` : '']
+      [`${q(info.title || id)} (${id})`, `Folder: ${dir}`, ...files.map((f) => `- ${path.join(dir, f)}`), info.export && info.export.player_url ? `Recording: ${info.export.player_url}` : '', message]
         .filter(Boolean)
         .join('\n'),
-      { id, dir, files, info }
+      { id, dir, files, info, message }
     );
   },
 

@@ -786,3 +786,19 @@ test('invite-note reads "Note in calendar invites" and the calendar event being 
   assert.match(cli(['invite-note'], { data }).out, /The meeting being recorded, "Design review", is not from the calendar, so there is no invite to add the line to\./);
   assert.match(parseArgs(['invite-note', '--meeting', 'x']).error, /invite-note has no option --meeting/);
 });
+
+test('clip warns about a possible duplicate and sends only an explicit confirmation code', { skip: process.platform === 'win32' }, async () => {
+  const data = threeMeetings();
+  const message = 'The clip may already exist. Making it again could use more credits. Make it again?';
+  const rec = await fakeRecorder(data, { 'POST /clip': { ok: false, status: 'confirmation_required', confirmation: 'one-time', message } });
+  try {
+    const args = ['clip', '--meeting', 'pricing', '--start', '00:01', '--end', '00:10'];
+    const first = cli(args, { data, mac: true });
+    assert.equal(first.out.trim(), message + '\nTo confirm, add --make-again one-time to the same command.');
+    cli([...args, '--make-again', 'one-time'], { data, mac: true });
+    const requests = rec.calls().filter(c => c.key === 'POST /clip');
+    assert.deepEqual(requests.map(c => c.body.makeAgain), [undefined, 'one-time']);
+  } finally {
+    rec.child.kill();
+  }
+});

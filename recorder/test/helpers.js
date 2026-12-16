@@ -2,7 +2,7 @@
 
 /** Fakes for the VideoDB SDK and the capture client, recording what the recorder asks for. */
 
-require('./temp.cjs');
+const { assertFixturePaths } = require('./temp.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -15,6 +15,7 @@ const { EventEmitter } = require('events');
  */
 function useMeetingsDir(dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-meetings-'))) {
   process.env.CALL_MD_MEETINGS_DIR = dir;
+  assertFixturePaths();
   return dir;
 }
 useMeetingsDir();

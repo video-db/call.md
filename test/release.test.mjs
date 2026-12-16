@@ -118,7 +118,7 @@ test('the installer gets the pinned program only on the computers the pin lists,
 
   // The installer step really goes through it.
   assert.match(read('scripts/install-runtime.mjs'), /new Installer\(config\)/);
-  assert.match(read('scripts/install-runtime.mjs'), /const config = release\.captureConfig\(JSON\.parse\(fs\.readFileSync\(path\.join\(dir, 'package\.json'\), 'utf8'\)\)\.binaryConfig\);/);
+  assert.match(read('scripts/install-runtime.mjs'), /const config = release\.captureConfig\(JSON\.parse\(fs\.readFileSync\(paths\.userPath\(path\.join\(dir, 'package\.json'\)\), 'utf8'\)\)\.binaryConfig\);/);
 });
 
 test('the capture version a computer gets is the pin\'s, or the package\'s own [REL-04]', () => {

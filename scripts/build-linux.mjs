@@ -23,7 +23,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { assemble, sha256Of } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME } from './lib/common.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
@@ -53,9 +53,9 @@ function runner(log) {
 /** Step 1: the recorder's packages and the SDK's Linux capture program in node_modules/videodb/bin. */
 async function linuxRuntime(work, run, log) {
   const runtime = path.join(work, 'runtime');
-  fs.mkdirSync(runtime, { recursive: true });
-  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), path.join(runtime, file));
-  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'), { recursive: true });
+  fs.mkdirSync(paths.userPath(runtime), { recursive: true });
+  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), paths.userPath(path.join(runtime, file)));
+  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: runtime, timeoutMs: 30 * 60_000 });
   const sdkDir = path.join(runtime, 'node_modules', 'videodb');
   const release = require(path.join(RECORDER_DIR, 'lib', 'release.js'));
@@ -75,17 +75,17 @@ async function linuxRuntime(work, run, log) {
 // Only change the staged copy. In particular, never follow npm links out of the package.
 export function installLinuxApp(appDir, appOutDir) {
   const dest = path.join(appOutDir, 'resources', 'app');
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.cpSync(appDir, dest, { recursive: true, verbatimSymlinks: true });
+  fs.rmSync(paths.userPath(dest), { recursive: true, force: true });
+  fs.cpSync(appDir, paths.userPath(dest), { recursive: true, verbatimSymlinks: true });
   const helper = path.join(appOutDir, 'resources', 'install-update');
   function normalize(file) {
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink()) return;
     if (stat.isDirectory()) {
-      fs.chmodSync(file, 0o755);
+      fs.chmodSync(paths.userPath(file), 0o755);
       for (const name of fs.readdirSync(file)) normalize(path.join(file, name));
     } else if (stat.isFile()) {
-      fs.chmodSync(file, file === helper || (stat.mode & 0o111) ? 0o755 : 0o644);
+      fs.chmodSync(paths.userPath(file), file === helper || (stat.mode & 0o111) ? 0o755 : 0o644);
     } else {
       throw new Error(`Unexpected file in Linux package: ${file}`);
     }
@@ -148,7 +148,7 @@ async function main(args) {
     return;
   }
   const out = path.resolve(flag('--out') || 'dist');
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-linux-')));
+  const work = fs.realpathSync(fs.mkdtempSync(paths.userPath(path.join(os.tmpdir(), 'callmd-linux-'))));
   const run = runner(say);
   try {
     const lock = JSON.parse(fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'), 'utf8'));
@@ -164,15 +164,15 @@ async function main(args) {
     say(analyticsKeyLine(analytics, config));
     say('3. Electron for Linux and the package');
     const project = path.join(work, 'package');
-    fs.mkdirSync(path.join(project, 'placeholder'), { recursive: true });
+    fs.mkdirSync(paths.userPath(path.join(project, 'placeholder')), { recursive: true });
     const meta = { name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: { name: 'VideoDB', email: 'support@videodb.io' }, homepage: 'https://videodb.io' };
-    fs.writeFileSync(path.join(project, 'placeholder', 'package.json'), `${JSON.stringify({ ...meta, main: 'boot.js' }, null, 2)}\n`);
-    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(meta, null, 2)}\n`);
+    fs.writeFileSync(paths.userPath(path.join(project, 'placeholder', 'package.json')), `${JSON.stringify({ ...meta, main: 'boot.js' }, null, 2)}\n`);
+    fs.writeFileSync(paths.userPath(path.join(project, 'package.json')), `${JSON.stringify(meta, null, 2)}\n`);
     const policy = path.join(project, path.basename(UPDATE_POLICY));
-    fs.copyFileSync(UPDATE_POLICY, policy);
-    fs.chmodSync(policy, 0o644);
+    fs.copyFileSync(UPDATE_POLICY, paths.userPath(policy));
+    fs.chmodSync(paths.userPath(policy), 0o644);
     fs.writeFileSync(
-      path.join(project, 'after-pack.cjs'),
+      paths.userPath(path.join(project, 'after-pack.cjs')),
       `exports.default = async ({ appOutDir }) => {
   const { installLinuxApp } = await import(${JSON.stringify(import.meta.url)});
   installLinuxApp(${JSON.stringify(appDir)}, appOutDir);
@@ -180,7 +180,7 @@ async function main(args) {
 `,
     );
     const configFile = path.join(project, 'builder.json');
-    fs.writeFileSync(configFile, `${JSON.stringify(packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile }), null, 2)}\n`);
+    fs.writeFileSync(paths.userPath(configFile), `${JSON.stringify(packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile }), null, 2)}\n`);
     const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
     if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
     // The packager also creates desktop files and parent directories outside appOutDir.
@@ -193,15 +193,15 @@ async function main(args) {
     for (const part of ['call-md', 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/package.json', 'resources/install-update']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Linux app has no ${part}`);
     }
-    fs.mkdirSync(out, { recursive: true });
+    fs.mkdirSync(paths.userPath(out), { recursive: true });
     const deb = path.join(out, packageName(PLUGIN_VERSION));
-    fs.rmSync(deb, { force: true });
-    fs.copyFileSync(built, deb);
-    fs.chmodSync(deb, 0o644);
+    fs.rmSync(paths.userPath(deb), { force: true });
+    fs.copyFileSync(built, paths.userPath(deb));
+    fs.chmodSync(paths.userPath(deb), 0o644);
     say(`\nBuilt ${deb}`);
     say(`  size    ${(fs.statSync(deb).size / (1024 * 1024)).toFixed(1)} MB`);
     say(`  sha256  ${sha256Of(deb)}`);
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(paths.userPath(work), { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
     process.stderr.write(`\nThe build failed: ${error.message}\nThe work folder is kept: ${work}\n`);
     process.exitCode = 1;

@@ -27,16 +27,19 @@ test('nothing is found outside mcp_servers, in comments, for another address, or
 });
 
 test('the file: CODEX_HOME, else ~/.codex; missing, unreadable, too big or not a file finds nothing, and nothing is ever written', () => {
-  assert.equal(C.configFile({ env: { CODEX_HOME: '/tmp/codex-home' }, home: '/Users/a' }), '/tmp/codex-home/config.toml');
-  assert.equal(C.configFile({ env: {}, home: '/Users/a' }), '/Users/a/.codex/config.toml');
+  const path = require('node:path');
+  const home = require('../lib/paths').userHome();
+  const custom = path.join(home, 'custom');
+  assert.equal(C.configFile({ env: { CODEX_HOME: custom }, home }), path.join(custom, 'config.toml'));
+  assert.equal(C.configFile({ env: {}, home }), path.join(home, '.codex', 'config.toml'));
   const file = { isFile: () => true, size: 100 };
   const read = () => '[mcp_servers.videodb]\nurl = "https://mcp.videodb.io/mcp"\n';
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => file, read }), 'codex');
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => { throw Object.assign(new Error('no'), { code: 'ENOENT' }); }, read }), null, 'no ~/.codex');
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => file, read: () => { throw new Error('EACCES'); } }), null, 'unreadable');
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => ({ isFile: () => true, size: C.MAX_BYTES + 1 }), read }), null, 'too big');
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => ({ isFile: () => false, size: 1 }), read }), null, 'a folder');
-  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home: '/h', stat: () => file, read: () => 'model = "x"' }), null);
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => file, read }), 'codex');
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => { throw Object.assign(new Error('no'), { code: 'ENOENT' }); }, read }), null, 'no ~/.codex');
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => file, read: () => { throw new Error('EACCES'); } }), null, 'unreadable');
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => ({ isFile: () => true, size: C.MAX_BYTES + 1 }), read }), null, 'too big');
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => ({ isFile: () => false, size: 1 }), read }), null, 'a folder');
+  assert.equal(C.videodbInCodex({ address: ADDRESS, env: {}, home, stat: () => file, read: () => 'model = "x"' }), null);
   // Read only: the module has no way to write.
   assert.doesNotMatch(require('fs').readFileSync(require.resolve('../lib/codex-config'), 'utf8'), /write|append|mkdir|rename|unlink|rm\(/i);
 });

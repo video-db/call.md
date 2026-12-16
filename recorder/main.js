@@ -181,7 +181,7 @@ if (refused) {
  */
 const KEYCHAIN_NAME = 'call-md';
 app.setName(KEYCHAIN_NAME);
-app.setPath('userData', path.join(DATA, 'electron'));
+app.setPath('userData', P.userPath(path.join(DATA, 'electron')));
 
 /** The system's certificates join Node's, for company networks that inspect TLS (see lib/startup.js). */
 function trustSystemCertificates() {
@@ -1361,7 +1361,7 @@ function installedNow() {
   if (Date.now() - installedCache.at > 60_000) {
     // On Linux only the files are looked at: the link lookup there runs xdg-mime on the main thread.
     const protocolApp = IS_LINUX ? null : (url) => app.getApplicationNameForProtocol(url);
-    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: os.homedir(), protocolApp, packages: windowsPackages, env: process.env }) };
+    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: P.userHome(), protocolApp, packages: windowsPackages, env: process.env }) };
   }
   return installedCache.ids;
 }
@@ -2849,8 +2849,8 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
  * stop taking clicks. The zip goes to Downloads under a name no file there has, and the controls say so.
  */
 async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
-  const downloads = app.getPath('downloads');
-  const named = (id) => path.join(downloads, `Call.md Diagnostics ${id}.zip`);
+  const downloads = P.isTestRun() ? path.join(P.userHome(), 'Downloads') : app.getPath('downloads');
+  const named = (id) => P.userPath(path.join(downloads, `Call.md Diagnostics ${id}.zip`));
   let reportId = Diagnostics.newReportId();
   let filePath = null;
   if (parent) {
@@ -2865,11 +2865,11 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   try {
     const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
     const data = Diagnostics.zip(files);
-    if (filePath) fs.writeFileSync(filePath, data, { mode: 0o600 });
+    if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {
       filePath = named(reportId);
-      fs.mkdirSync(downloads, { recursive: true });
-      fs.writeFileSync(filePath, data, { mode: 0o600, flag: 'wx' }); // never over another file
+      fs.mkdirSync(P.userPath(downloads), { recursive: true });
+      fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600, flag: 'wx' }); // never over another file
     }
     log('info', 'diagnostics saved', { reportId, bytes: data.length });
     track('callmd_diagnostics_exported', { from });
@@ -3352,7 +3352,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
 function codexSummaryText(prompt, log) {
   let folder;
   try {
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-summary-'));
+    folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), 'callmd-summary-')));
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
@@ -3360,7 +3360,7 @@ function codexSummaryText(prompt, log) {
     .catch(() => ({ ok: false, reason: 'failed' }))
     .finally(() => {
       try {
-        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       } catch {
         // a leftover empty folder in the temporary folder
       }
@@ -4934,12 +4934,12 @@ function registerHotkeys({ fallback = true } = {}) {
  */
 function dropGoogleCalendar() {
   try {
-    fs.rmSync(L.calendar, { force: true });
+    fs.rmSync(P.userPath(L.calendar), { force: true });
     const doc = store.readJson(L.upcoming, null);
     if (!doc || doc.source !== 'google') return;
     const kept = (Array.isArray(doc.events) ? doc.events : []).filter((e) => e && e.from !== 'google');
     if (kept.length) store.writeJson(L.upcoming, { ...S.upcomingDoc(kept), generated_at: doc.claude_at || doc.generated_at });
-    else fs.rmSync(L.upcoming, { force: true });
+    else fs.rmSync(P.userPath(L.upcoming), { force: true });
     log('info', 'removed the Google Calendar list from an earlier build', { kept: kept.length });
   } catch (error) {
     log('warn', 'could not remove the Google Calendar connection from an earlier build', { error: String((error && error.message) || error).slice(0, 200) });
@@ -4967,21 +4967,21 @@ function takeMeetingsInbox() {
   const taking = `${inbox}.taking`;
   let text;
   try {
-    const st = fs.lstatSync(inbox);
-    if (!st.isFile()) return void fs.rmSync(inbox, { force: true, recursive: true });
+    const st = fs.lstatSync(P.userPath(inbox));
+    if (!st.isFile()) return void fs.rmSync(P.userPath(inbox), { force: true, recursive: true });
     const age = Date.now() - st.mtimeMs;
     if (age < INBOX_STILL_MS) {
       clearTimeout(inboxRetry);
       inboxRetry = setTimeout(takeMeetingsInbox, INBOX_STILL_MS - age + 100);
       return;
     }
-    fs.renameSync(inbox, taking);
-    text = fs.readFileSync(taking, 'utf8');
+    fs.renameSync(P.userPath(inbox), P.userPath(taking));
+    text = fs.readFileSync(P.userPath(taking), 'utf8');
   } catch {
     return; // nothing there, or held: the next look takes it
   } finally {
     try {
-      fs.rmSync(taking, { force: true });
+      fs.rmSync(P.userPath(taking), { force: true });
     } catch {
       // held: removed with the next one
     }
@@ -5194,12 +5194,16 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
   let folder = null;
   // Removed once nothing works in it (ask resolves after Codex has exited), with retries for a Windows that still
   // holds it a moment; what is left (a quit during a run, too) is swept at the next launch (sweepMeetingsFolders).
-  const tidy = () => {
+  const tidy = async () => {
     if (!folder) return;
     const gone = folder;
     folder = null;
     if (meetingsJobFolder === gone) meetingsJobFolder = null;
-    fs.promises.rm(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) }));
+    try {
+      await fs.promises.rm(P.userPath(gone), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) });
+    }
   };
   meetingsJobRun = new Promise((resolve) => {
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
@@ -5245,7 +5249,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       resolve(true);
     };
     try {
-      folder = fs.mkdtempSync(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX));
+      folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX)));
       meetingsJobFolder = folder;
       // Codex over ACP (lib/acp.js), as Answer in Call.md: read-only mode in an empty folder, every permission it asks
       // for refused, its own connectors kept (the calendar is read through one), stopped by a recording or a quit.
@@ -5279,7 +5283,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       if (!file) return failed('not found');
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
-      fs.writeFileSync(schemaFile, JSON.stringify(meetingsJob.ANSWER_SCHEMA));
+      fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
       const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
       let ended = false;
       let limit;
@@ -5293,7 +5297,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
         }
         let answer = '';
         try {
-          answer = fs.readFileSync(outFile, 'utf8');
+          answer = fs.readFileSync(P.userPath(outFile), 'utf8');
         } catch {
           answer = '';
         }
@@ -5444,7 +5448,7 @@ function routes() {
     'POST /unwatch': (b) => recorder.unwatch({ id: b.id }),
     'POST /share': (b) => recorder.share({ meeting: b.meeting, what: b.what }),
     'POST /unshare': (b) => recorder.unsharePage({ meeting: b.meeting }),
-    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title }),
+    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title, makeAgain: b.makeAgain }),
     'POST /review': (b) => recorder.review(b.meeting || null, { open: b.open !== false && !b.refresh, refreshOnly: Boolean(b.refresh) }),
     'POST /upcoming': () => {
       checkReminders();
@@ -5537,7 +5541,7 @@ function removeRecorderJson() {
   const current = store.readJson(L.recorderJson);
   if (current && current.pid === process.pid) {
     try {
-      fs.unlinkSync(L.recorderJson);
+      fs.unlinkSync(P.userPath(L.recorderJson));
     } catch {
       // already gone
     }
@@ -5563,9 +5567,9 @@ function windowsIdentity() {
   // The installed app: its installer made the Start Menu shortcut, with this ID, and removes it on uninstall.
   if (standaloneAppPath()) return;
   try {
-    const icon = path.join(DATA, 'electron', 'call-md.ico');
+    const icon = P.userPath(path.join(DATA, 'electron', 'call-md.ico'));
     if (!fs.existsSync(icon)) store.writeFileAtomic(icon, appIco());
-    const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
+    const link = P.userPath(path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk'));
     const args = process.argv
       .slice(1)
       .filter((a) => !/^--(remote-debugging|inspect)/.test(a))
@@ -6010,7 +6014,7 @@ async function boot() {
   store.writeJson(L.current, {});
   // Running again: the user's Quit from the menu no longer applies (scripts/lib/common.mjs quitByUser).
   try {
-    fs.unlinkSync(path.join(DATA, 'quit.json'));
+    fs.unlinkSync(P.userPath(path.join(DATA, 'quit.json')));
   } catch {
     // not quit by the user
   }

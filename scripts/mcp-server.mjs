@@ -281,18 +281,19 @@ export function buildTools({ windowRecording = WINDOW_RECORDING } = {}) {
     name: 'clip_meeting',
     title: 'Clip a meeting',
     description:
-      'Cut one part of a meeting, such as the two minutes where pricing was agreed, onto its own link. Times are transcript times from read_transcript. It can take a couple of minutes. The `clip` command.',
+      'Cut one part of a meeting, such as the two minutes where pricing was agreed, onto its own link. Times are transcript times from read_transcript. It can take a couple of minutes. If the clip may already exist, ask the question without showing the code. Wait for an explicit yes before using make_again. The `clip` command.',
     inputSchema: object(
       {
         meeting: MEETING,
         start: { type: 'string', description: 'Where the clip starts, as a transcript time such as "12:30" or "1:02:05".' },
         end: { type: 'string', description: 'Where the clip ends, as a transcript time such as "14:10".' },
         title: { type: 'string', description: 'A name for the clip.' },
+        make_again: { type: 'string', description: 'The code after --make-again in the previous reply, only if the person explicitly agrees to make that same clip again.' },
       },
       ['start', 'end']
     ),
     annotations: REACHES_VIDEODB,
-    argv: (a) => ['clip', ...meetingArgs(a), ...opt('start', a.start), ...opt('end', a.end), ...opt('title', a.title)],
+    argv: (a) => ['clip', ...meetingArgs(a), ...opt('start', a.start), ...opt('end', a.end), ...opt('title', a.title), ...opt('make-again', a.make_again)],
     timeoutMs: 200_000,
   },
   {

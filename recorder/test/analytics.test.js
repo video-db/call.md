@@ -153,14 +153,14 @@ test('Share usage data off: nothing is queued or sent, and what waited and the i
 
 test('development, tests and builds without a key send nothing', () => {
   const release = { analytics: { server_url: URL_ } };
-  assert.equal(A.resolveConfig({ installed: true, env: { NODE_TEST_CONTEXT: 'child' }, argv: [], callmd: { analytics_key: KEY }, release }).on, false, 'under node --test');
-  assert.equal(A.resolveConfig({ installed: true, env: {}, argv: ['electron', '--test'], callmd: { analytics_key: KEY }, release }).on, false);
-  assert.equal(A.resolveConfig({ installed: false, env: {}, argv: [], callmd: { analytics_key: KEY }, release }).on, false, 'a development run');
-  assert.equal(A.resolveConfig({ installed: true, env: { CALL_MD_DEV: '1' }, argv: [], callmd: { analytics_key: KEY }, release }).on, false, 'CALL_MD_DEV=1');
-  assert.equal(A.resolveConfig({ installed: true, env: {}, argv: [], callmd: {}, release }).on, false, 'no key in the build');
-  assert.equal(A.resolveConfig({ installed: true, env: {}, argv: [], callmd: { analytics_key: KEY }, release: { analytics: { server_url: null } } }).on, false, 'no server address yet');
-  assert.equal(A.resolveConfig({ installed: true, env: { CALL_MD_ANALYTICS: '0' }, argv: [], callmd: { analytics_key: KEY }, release }).on, false, 'turned off by an administrator');
-  const on = A.resolveConfig({ installed: true, env: {}, argv: [], callmd: { analytics_key: KEY }, release });
+  assert.equal(A.resolveConfig({ installed: true, env: { NODE_TEST_CONTEXT: 'child' }, callmd: { analytics_key: KEY }, release }).on, false, 'under node --test');
+  assert.equal(A.resolveConfig({ installed: true, env: {}, callmd: { analytics_key: KEY }, release }).on, false);
+  assert.equal(A.configForBuild({ installed: false, env: {}, callmd: { analytics_key: KEY }, release }).on, false, 'a development run');
+  assert.equal(A.configForBuild({ installed: true, env: { CALL_MD_DEV: '1' }, callmd: { analytics_key: KEY }, release }).on, false, 'CALL_MD_DEV=1');
+  assert.equal(A.configForBuild({ installed: true, env: {}, callmd: {}, release }).on, false, 'no key in the build');
+  assert.equal(A.configForBuild({ installed: true, env: {}, callmd: { analytics_key: KEY }, release: { analytics: { server_url: null } } }).on, false, 'no server address yet');
+  assert.equal(A.configForBuild({ installed: true, env: { CALL_MD_ANALYTICS: '0' }, callmd: { analytics_key: KEY }, release }).on, false, 'turned off by an administrator');
+  const on = A.configForBuild({ installed: true, env: {}, callmd: { analytics_key: KEY }, release });
   assert.deepEqual(on, { on: true, dev: false, why: 'release', apiKey: KEY, serverUrl: URL_ });
   // A switched-off instance does nothing at all.
   const off = A.createAnalytics({ config: { on: false }, dataDir: tmp(), post: async () => ({ status: 200 }) });
@@ -174,7 +174,7 @@ test('development sends only to a test endpoint and a test key that are both nam
   const testUrl = 'http://127.0.0.1:9999/2/httpapi';
   fs.writeFileSync(file, JSON.stringify({ api_key: 'b'.repeat(32) }));
   const release = { analytics: { server_url: URL_ } };
-  const dev = (env, extra = {}) => A.resolveConfig({ installed: false, env: { CALL_MD_DEV: '1', ...env }, argv: [], release, callmd: { analytics_key: KEY }, ...extra });
+  const dev = (env, extra = {}) => A.configForBuild({ installed: false, env: { CALL_MD_DEV: '1', ...env }, release, callmd: { analytics_key: KEY }, ...extra });
   assert.deepEqual(dev({ CALL_MD_AMPLITUDE_FILE: file, CALL_MD_ANALYTICS_URL: testUrl }), { on: true, dev: true, why: 'development, test project', apiKey: 'b'.repeat(32), serverUrl: testUrl });
   // No test endpoint named: off, even with release.json's proxy and a key file; never the release's address.
   assert.equal(dev({ CALL_MD_AMPLITUDE_FILE: file }).on, false);
@@ -186,7 +186,7 @@ test('development sends only to a test endpoint and a test key that are both nam
   fs.writeFileSync(prod, JSON.stringify({ api_key: 'c'.repeat(32) }));
   assert.equal(dev({ CALL_MD_AMPLITUDE_FILE: prod, CALL_MD_ANALYTICS_URL: testUrl }, { productionKeyFile: prod }).on, false);
   // An installed build run with CALL_MD_DEV=1 is development too.
-  assert.equal(A.resolveConfig({ installed: true, env: { CALL_MD_DEV: '1' }, argv: [], release, callmd: { analytics_key: KEY } }).on, false);
+  assert.equal(A.configForBuild({ installed: true, env: { CALL_MD_DEV: '1' }, release, callmd: { analytics_key: KEY } }).on, false);
   fs.writeFileSync(file, JSON.stringify({ api_key: 'short' }));
   assert.equal(dev({ CALL_MD_AMPLITUDE_FILE: file, CALL_MD_ANALYTICS_URL: testUrl }).on, false);
 });
@@ -443,9 +443,9 @@ test('development rejects release aliases, a bundled key, the configured release
   const file = path.join(dir, 'test.json');
   const alias = path.join(dir, 'alias.json');
   const testUrl = 'https://test.example.test/2/httpapi';
-  const dev = (keyFile, url = testUrl) => A.resolveConfig({
+  const dev = (keyFile, url = testUrl) => A.configForBuild({
     env: { CALL_MD_AMPLITUDE_FILE: keyFile, CALL_MD_ANALYTICS_URL: url },
-    argv: [], productionKeyFile: prod, callmd: { analytics_key: KEY }, release: { analytics: { server_url: URL_ } },
+    productionKeyFile: prod, callmd: { analytics_key: KEY }, release: { analytics: { server_url: URL_ } },
   }).on;
   fs.writeFileSync(prod, JSON.stringify({ api_key: 'b'.repeat(32) }));
   if (process.platform !== 'win32') {

@@ -83,8 +83,8 @@ function harness({ saves = true, configured = false, agent = 'claude', sync = {}
       writeJson: (file, doc) => { if (fake.saveFails) throw new Error('disk full'); files[file] = JSON.stringify(doc); },
     },
     L: { upcoming: 'upcoming.json' },
-    fs: { mkdtempSync: () => '/fake/run', writeFileSync() {}, readFileSync: () => fake.codexAnswer, promises: { rm: async () => {} } },
-    os: { tmpdir: () => '/fake' }, path, MEETINGS_FOLDER_PREFIX: 'callmd-meetings-', meetingsJobFolder: null,
+    fs: { mkdtempSync: () => path.join(dir, 'run'), writeFileSync() {}, readFileSync: () => fake.codexAnswer, promises: { rm: async () => {} } },
+    os: { tmpdir: () => dir }, path, P: require('../lib/paths'), MEETINGS_FOLDER_PREFIX: 'callmd-meetings-', meetingsJobFolder: null,
     get recorder() { return fake.recording ? { m: {} } : { m: null, status: 'idle' }; },
     meetingsJobRun: null, meetingsSetup: null, meetingsJobSince: Date.now() - 2 * 3600e3,
     // verifyMeetings' own checks: the sign-in and the connector (held when the test says).

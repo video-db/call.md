@@ -30,6 +30,8 @@ cd recorder && npm test          # the app
 node --test test/*.test.mjs      # the plugin, the CLI and the builds, from the repository root
 ```
 
+Run review fixtures with `node --test` and a temporary home. For stdin fixtures, use `node --test-name-pattern=… -` with the same temporary home and set `CALL_MD_DEV=1`. Use the shared test helpers and keep meetings and data under the fixture’s `os.tmpdir()`. The shared helpers refuse plain `node -` without a test context.
+
 A few tests of the root suite depend on the computer they run on; compare with a run on `main` when one fails. More under [Development](docs/guide.md#development) in the guide.
 
 ## Submitting Changes

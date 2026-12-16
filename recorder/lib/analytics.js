@@ -15,7 +15,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const os = require('os');
+const P = require('./paths');
 const path = require('path');
 const store = require('./store');
 
@@ -224,7 +224,7 @@ function settingChanges(before = {}, after = {}) {
 // file means first launch here. Unknown consent must neither enable sending nor erase data.
 function launchSettings(file) {
   try {
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(P.userPath(file), 'utf8'));
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null;
     if (Object.hasOwn(saved, 'share_usage') && typeof saved.share_usage !== 'boolean') return null;
     return saved;
@@ -265,7 +265,7 @@ function readDevKeyFile(file, read = (f) => fs.readFileSync(f, 'utf8')) {
 }
 
 /** Where a release build's key lives on the release Mac (scripts/lib/analytics-key.mjs): never read by a development run. */
-const PRODUCTION_KEY_FILE = path.join(os.homedir(), 'Library', 'Application Support', 'call-md-release', 'amplitude.json');
+const PRODUCTION_KEY_FILE = path.join(P.userHome(), 'Library', 'Application Support', 'call-md-release', 'amplitude.json');
 
 /**
  * Whether analytics runs, and with what. { on, dev, why, apiKey, serverUrl }. Off in tests and with CALL_MD_ANALYTICS=0.
@@ -273,9 +273,13 @@ const PRODUCTION_KEY_FILE = path.join(os.homedir(), 'Library', 'Application Supp
  * run sends only when both are named for it: CALL_MD_AMPLITUDE_FILE (the test project's key; never the release
  * folder's amplitude.json) and CALL_MD_ANALYTICS_URL. It never falls back to release.json's address or a build's key.
  */
-function resolveConfig({ installed = false, env = process.env, argv = process.argv, callmd = null, release = null, readFile, productionKeyFile = PRODUCTION_KEY_FILE } = {}) {
+function resolveConfig(options = {}) {
+  if (P.isTestRun(options.env)) return { on: false, why: 'test', apiKey: null, serverUrl: null };
+  return configForBuild(options);
+}
+
+function configForBuild({ installed = false, env = process.env, callmd = null, release = null, readFile, productionKeyFile = PRODUCTION_KEY_FILE } = {}) {
   const off = (why) => ({ on: false, why, apiKey: null, serverUrl: null });
-  if (env.NODE_TEST_CONTEXT || (Array.isArray(argv) && argv.includes('--test'))) return off('test');
   if (env.CALL_MD_ANALYTICS === '0') return off('turned off by CALL_MD_ANALYTICS');
   const dev = env.CALL_MD_DEV === '1' || !installed;
   const releaseUrl = release && release.analytics && release.analytics.server_url;
@@ -394,14 +398,15 @@ function amplitudeAccepted(text, count) {
 
 /** JSON written beside the file, then renamed over it, owner-only, off the main path (fs.promises). */
 async function writeJsonAsync(file, value) {
-  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  P.userPath(file);
+  await fs.promises.mkdir(P.userPath(path.dirname(file)), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
-    await fs.promises.writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+    await fs.promises.writeFile(P.userPath(tmp), JSON.stringify(value), { mode: 0o600 });
     // Windows refuses a rename for a moment while another process has the file open: tried again before giving up.
     for (let attempt = 1; ; attempt++) {
       try {
-        await fs.promises.rename(tmp, file);
+        await fs.promises.rename(P.userPath(tmp), P.userPath(file));
         break;
       } catch (error) {
         if (attempt >= 5 || !store.TRANSIENT.has(error && error.code)) throw error;
@@ -409,7 +414,11 @@ async function writeJsonAsync(file, value) {
       }
     }
   } catch (error) {
-    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    try {
+      await fs.promises.rm(P.userPath(tmp), { force: true });
+    } catch {
+      // Keep the original write error if cleanup is unsafe or fails.
+    }
     throw error;
   }
 }
@@ -602,14 +611,14 @@ function createAnalytics({
     blockedUntil = backoffMs = 0;
     if (!dir) return;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(P.userPath(dir), { recursive: true, force: true });
     } catch (error) {
       say('warn', 'analytics: could not delete its folder', { error: String((error && error.code) || error) });
     }
     writes = writes.then(async () => {
       for (let attempt = 0; ; attempt++) {
         try {
-          await fs.promises.rm(dir, { recursive: true, force: true });
+          await fs.promises.rm(P.userPath(dir), { recursive: true, force: true });
           return;
         } catch (error) {
           if (attempt >= 3 || !['EBUSY', 'EPERM', 'ENOTEMPTY', 'EMFILE', 'ENFILE'].includes(error.code)) throw error;
@@ -833,6 +842,7 @@ module.exports = {
   readDevKeyFile,
   recordingsBand,
   resolveConfig,
+  configForBuild,
   sendable,
   settingChanges,
   validServerUrl,

@@ -29,8 +29,8 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function page(t, surface, data) {
-  const p = await browser.newPage({ offline: true, reducedMotion: 'reduce', serviceWorkers: 'block' });
+async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce' } = {}) {
+  const p = await browser.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', (e) => errors.push(e.message));
@@ -1296,6 +1296,218 @@ for (const motion of ['reduce', 'no-preference']) {
       else assert.notEqual(size, 'small');
     });
   }
+}
+
+test('a new reminder gets its full timeout after a gap in timer ticks', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => {
+    const card = id => ({ id, title: 'Meeting', action: { id: 'record', label: 'Record' }, ttlMs: 30000 });
+    const show = ids => window.qa.emit({ type: 'cards', cards: ids.map(card) });
+    show(['old']);
+    const clock = Date.now;
+    Date.now = () => clock() + 35000;
+    show(['old', 'new']);
+  });
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(29800);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old', 'new']);
+});
+
+test('a hidden Windows card reports its current size and input region before another frame', async t => {
+  const p = await page(t, 'card', {}, { reducedMotion: 'no-preference' });
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 120 });
+  await p.reload();
+  const { messages, sliding } = await p.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    const cards = [{ id: 'first', title: 'Planning', action: { id: 'record', label: 'Record' } }];
+    window.qa.emit({ type: 'cards', cards, revision: 7 });
+    const sliding = document.getAnimations().some(a => a.animationName === 'card-in' && a.playState === 'running');
+    return { messages: window.qa.sent.filter(m => m.revision === 7), sliding };
+  });
+  assert.ok(sliding);
+  assert.deepEqual(messages.map(m => m.type), ['size', 'shape']);
+  assert.equal(messages[1].parts.length, 1);
+  assert.ok(messages[1].parts[0].x > 24);
+  assert.equal(messages[1].parts[0].width, 344);
+  await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+  await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.parts[0]?.x === 24);
+});
+
+test('Windows reminders resume expiry after leaving, moving or replacing the card', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  const show = id => p.evaluate(id => {
+    const cards = id ? [{ id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000 }] : [];
+    window.qa.emit({ type: 'cards', cards });
+  }, id);
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await show('first');
+  const box = await p.locator('.act').boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await p.mouse.move(point.x, point.y);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), []);
+  await p.mouse.move(2, 300);
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first']);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+
+  await show(null);
+  await p.clock.runFor(250);
+  await show('second');
+  const move = pos => p.evaluate(pos => window.qa.emit({ type: 'pointer', ...pos }), pos);
+  await move(point);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), ['first'], 'a stationary pointer holds a newly placed card');
+  await move({ x: -30, y: -10 });
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second']);
+  await move(point);
+  await show(null);
+  await show('third');
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
+});
+
+for (const deviceScaleFactor of [1, 1.5]) for (const reducedMotion of ['reduce', 'no-preference']) {
+  test(`Windows card snapshots ignore a hidden close button and hold an exposed one (${deviceScaleFactor}x, ${reducedMotion})`, async t => {
+    const p = await page(t, 'card', {}, { deviceScaleFactor, reducedMotion });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.setViewportSize({ width: 380, height: 180 });
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    const show = async ids => {
+      await p.evaluate(ids => window.qa.emit({ type: 'cards', cards: ids.map(id => ({
+        id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+      })) }), ids);
+      await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+      await p.clock.runFor(50);
+    };
+    const snapshot = y => p.evaluate(y => window.qa.emit({ type: 'pointer', x: 21, y }), y);
+    const sent = type => p.evaluate(type => window.qa.sent.filter(m => m.type === type).map(m => m.card), type);
+
+    await show(['one', 'two']);
+    // This point is over the protruding button but outside the card. No mouseleave will follow.
+    await snapshot(12);
+    await p.clock.runFor(1200);
+    assert.deepEqual(await sent('expired'), ['one', 'two']);
+
+    await show(['upper', 'lower']);
+    await p.clock.runFor(250);
+    for (const card of await p.locator('.card').all()) {
+      const box = await card.boundingBox();
+      await p.mouse.move(150, box.y + 24);
+      const y = box.y + 2;
+      await p.mouse.move(21, y);
+      await snapshot(y);
+      await p.clock.runFor(1200);
+      assert.deepEqual(await sent('expired'), ['one', 'two']);
+      await p.mouse.click(21, y);
+    }
+    assert.deepEqual(await sent('close'), ['upper', 'lower']);
+  });
+}
+
+test('Windows shapes the exposed close button on entry, switching cards and exit with reduced motion', async t => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['first', 'second'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' },
+  })) }));
+  const cards = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const buttons = await p.locator('.x').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const { widgetRects } = require('../recorder/windows');
+  for (const index of [-1, 0, 1, -1]) {
+    if (index === -1) await p.mouse.move(3, 3);
+    else await p.mouse.move(150, cards[index].top + 20);
+    await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape'));
+    const parts = await p.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return window.qa.sent.findLast(m => m.type === 'shape').parts;
+    });
+    const region = widgetRects(parts, p.viewportSize(), 'win32');
+    const hit = (x, y) => region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    for (const [i, b] of buttons.entries()) assert.equal(hit(b.x + 4, b.y + 9), i === index);
+    assert.equal(hit(150, (cards[0].bottom + cards[1].top) / 2), false);
+  }
+});
+
+test('Windows reminders count down in the gap between cards and pause on re-entry', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['one', 'two'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+  })) }));
+  const [first, second] = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const gap = (first.bottom + second.top) / 2;
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.mouse.move(150, first.y + 24);
+  await p.clock.runFor(1200);
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(600);
+  await p.evaluate(y => window.qa.emit({ type: 'pointer', x: 150, y }), gap);
+  await p.mouse.move(150, second.y + 24);
+  await p.clock.runFor(1200);
+  assert.deepEqual(await expired(), [], 're-entering a card after a gap snapshot pauses both');
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(500);
+  assert.deepEqual(await expired(), ['one', 'two'], 'both stays in the gap counted towards expiry');
+});
+
+for (const anchored of [false, true]) {
+  test(`removing the upper reminder rechecks a stationary pointer (bottom anchored: ${anchored})`, async t => {
+    const p = await page(t, 'card', {});
+    await p.setViewportSize({ width: 380, height: 146 });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    await p.evaluate(() => {
+      const item = { title: 'Planning', action: { id: 'join', label: 'Join and record' } };
+      window.lower = { ...item, id: 'lower', ttlMs: 1200 };
+      window.qa.emit({ type: 'cards', cards: [{ ...item, id: 'upper' }, lower] });
+    });
+    await p.clock.runFor(300);
+    // Only screen-relative snapshots model a stationary cursor while the native window moves.
+    await p.evaluate(() => window.qa.emit({ type: 'pointer', x: 150, y: 78 }));
+    await p.evaluate(() => {
+      window.qa.emit({ type: 'cards', cards: [lower] });
+      window.qa.emit({ type: 'pointer', x: 150, y: 78 });
+    });
+    await p.clock.runFor(250);
+    const [before, after] = await p.evaluate(() => {
+      const heights = window.qa.sent.filter(m => m.type === 'size').map(m => m.height);
+      return [heights[0], heights.at(-1)];
+    });
+    assert.ok(after < before, 'report final height after the outgoing card leaves layout');
+    const y = 78 - (anchored ? before - after : 0);
+    const target = await p.evaluate(y => {
+      window.qa.emit({ type: 'pointer', x: 150, y });
+      return document.elementFromPoint(150, y)?.closest('.card')?.dataset.id;
+    }, y);
+    assert.equal(target, anchored ? 'lower' : undefined);
+    await p.clock.runFor(1900);
+    assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'expired')), !anchored);
+  });
 }
 
 test('a pop-out drag ends once when its pointer loses capture away from the header', async t => {

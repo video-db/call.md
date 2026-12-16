@@ -30,7 +30,7 @@ for (const [label, dragging, widgetGone] of [['at rest', false, false], ['while 
   });
 }
 
-test('reconnecting re-arms forwarding for the card and transcript without changing the bar’s layered style', () => {
+test('reconnecting refreshes card hover and re-arms only the transcript hook', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const start = src.indexOf('function rearmClickThrough(');
   const end = src.indexOf('\n}', start) + 2;
@@ -41,8 +41,10 @@ test('reconnecting re-arms forwarding for the card and transcript without changi
     calls.length = 0;
     vm.runInNewContext(src.slice(start, end) + '\nrearmClickThrough(event);', {
       IS_WIN: true, event, widget: { isDestroyed: () => false, setIgnoreMouseEvents: () => assert.fail('changed the widget style') },
-      cardWin: forwarding('card'), sidePanel: forwarding('transcript'), log: () => {}, screen: { getAllDisplays: () => [] },
+      cardWin: { reapplyShape: () => calls.push(['shape']), refreshHover: () => calls.push(['hover']) }, sidePanel: forwarding('transcript'), log: () => {}, screen: { getAllDisplays: () => [] },
     });
-    assert.deepEqual(calls, [['card', true, undefined], ['transcript', true, undefined], ['card', true, true], ['transcript', true, true]]);
+    if (event === 'display') assert.deepEqual(calls.shift(), ['shape']);
+    if (event !== 'timer') assert.deepEqual(calls.shift(), ['hover']);
+    assert.deepEqual(calls, [['transcript', true, undefined], ['transcript', true, true]]);
   }
 });

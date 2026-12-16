@@ -1140,8 +1140,8 @@ test('Screen has the right accessible hint before a call and stays hidden withou
   await show({ available: false });
   assert.equal(await button.isVisible(), false);
   for (const [screen, title] of [
-    [{ settings: true, state: 'off' }, 'Screen off. Click to change it in Settings.'],
-    [{ settings: true, state: 'next', display: 2 }, 'Records display 2 when you start. Click to change it in Settings.'],
+    [{ displaysOnly: true, state: 'off' }, 'Screen off'],
+    [{ displaysOnly: true, state: 'next', display: 2 }, 'Records display 2 when you start'],
     [{ canPick: true, state: 'off' }, 'Screen off. Click to record a window.'],
   ]) {
     await show({ available: true, ...screen });

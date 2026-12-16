@@ -478,8 +478,8 @@ try {
     check('UI-S22', 'this release records audio only: Settings has no switch and no row about recording a window', !windowRow.box && windowRow.hidden === true && windowRow.hint === '', JSON.stringify(windowRow));
   }
   const iconHidden = await widget.evaluate(() => document.getElementById('ch-screen').hidden);
-  if (WINDOW_RECORDING && ON_MAC) check('UI-W19', 'on a Mac the controls show the screen icon', !iconHidden);
-  else check('UI-W19', WINDOW_RECORDING ? 'not on a Mac: the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
+  if (WINDOW_RECORDING && (ON_MAC || process.platform === 'win32')) check('UI-W19', 'on Mac and Windows the controls show the screen icon', !iconHidden);
+  else check('UI-W19', WINDOW_RECORDING ? 'on Linux the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
 
   // ----- the shortcuts: their own segment at the bottom of General; no tips about them
   const seg = await st.evaluate(() => {

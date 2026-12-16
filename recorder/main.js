@@ -349,7 +349,7 @@ const previews = createPreviews({
   allowed: () => IS_MAC && systemPreferences.getMediaAccessStatus('screen') === 'granted',
 });
 function previewsFor(pill) {
-  if (!pill || pill.kind !== 'window') return previews.clear();
+  if (!pill || pill.kind !== 'window' || pill.displaysOnly) return previews.clear();
   previews
     .capture(Array.isArray(pill.displays) ? pill.displays : [], Array.isArray(pill.windows) ? pill.windows : [])
     .then((pics) => sendWidget({ type: 'previews', previews: pics }))
@@ -2919,7 +2919,7 @@ ipcMain.on('widget', (event, msg) => {
       if (recorder) recorder.warmScreen().catch(() => {});
       break;
     case 'screen':
-      // The screen icon: the window picker, before or during a call (Windows: Settings, Recording).
+      // The screen chooser before a call, or the window list during a call on macOS.
       screenPick();
       break;
     case 'screen-pause':
@@ -4177,10 +4177,9 @@ function settingsChanged() {
   }, 150);
 }
 
-/** The screen button and Choose a Window…: the chooser, or on Windows Settings, Recording, where Screen by default is. */
+/** Display pause and resume use screen-pause. Only macOS can open a window list during a call. */
 function screenPick() {
-  if (IS_WIN) return openSettings({ tab: 'recording' });
-  return act(recorder.screenClick(), 'choose a window');
+  return act(recorder.screenClick(), 'choose a screen source');
 }
 
 /**

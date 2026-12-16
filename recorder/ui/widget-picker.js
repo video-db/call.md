@@ -21,6 +21,7 @@ function fillPicker(p) {
   pick = {
     windows,
     mode: p.mode || 'start',
+    displaysOnly: p.displaysOnly === true,
     current,
     currentLabel: typeof p.currentLabel === 'string' ? p.currentLabel : null,
     lastApp: typeof p.lastApp === 'string' ? p.lastApp : null,
@@ -43,10 +44,13 @@ function fillPicker(p) {
   pickAudio.classList.toggle('quiet', pick.mode === 'call');
   const noScreen = pick.missing === 'screen-capture';
   // The tabs show from the first moment (the lists may still be coming), so the chooser does not jump when they arrive.
-  pick.tabs = pick.mode === 'next' && (pick.displays.length > 0 || Boolean(p.loading) || noScreen);
+  pick.tabs = pick.mode === 'next' && (pick.displaysOnly || pick.displays.length > 0 || Boolean(p.loading) || noScreen);
   pick.loading = Boolean(p.loading);
   // The tab of what is chosen now: a display, a window, or audio only when nothing is.
-  pick.tab = noScreen ? 'audio' : same && filledWith && pick.tabs && pickTab ? pickTab : pick.currentDisplay || p.tab === 'display' ? 'display' : pick.on ? 'window' : 'audio';
+  if (noScreen) pick.tab = 'audio';
+  else if (same && pick.tabs && pickTab) pick.tab = pickTab;
+  else if (pick.currentDisplay || p.tab === 'display') pick.tab = 'display';
+  else pick.tab = pick.on && !pick.displaysOnly ? 'window' : 'audio';
   pick.display = pick.currentDisplay;
   const T = PICK.TEXT;
   panel.dataset.kind = 'picker';
@@ -187,8 +191,10 @@ function renderTabs() {
   const tab = pick.tabs ? pick.tab : 'window';
   pickTab = tab;
   if (pick.tabs) {
+    pickTabs.classList.toggle('displays-only', pick.displaysOnly);
     pickTabs.dataset.tab = tab; // places the sliding chip (widget.html)
     for (const b of pickTabs.querySelectorAll('button')) {
+      b.hidden = pick.displaysOnly && b.dataset.tab === 'window';
       b.querySelector('span').textContent = { audio: T.tabAudio, display: T.tabDisplay, window: T.tabWindow }[b.dataset.tab];
       b.setAttribute('aria-selected', String(b.dataset.tab === tab));
       // Without Screen & System Audio Recording, nothing on screen can be recorded: Display and Window are greyed.
@@ -229,7 +235,7 @@ function renderTabs() {
         const desk = document.createElement('span');
         desk.className = 'desk';
         // Its picture when there is one (main's lib/previews.js), with the number in a corner; else the number.
-        const pic = pics.displays[d.id];
+        const pic = !pick.displaysOnly && pics.displays[d.id];
         if (pic && pic.image) {
           const img = document.createElement('img');
           img.src = pic.image;

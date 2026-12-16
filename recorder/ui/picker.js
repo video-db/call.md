@@ -318,7 +318,7 @@
       const tip = paused ? (canPick ? TEXT.windowPaused : TEXT.windowPausedFixed) : canPick ? TEXT.chooseWindow : TEXT.pauseWindow;
       return { kind: 'window', paused, label: app, tip, opens: !paused, click: 'list' };
     }
-    return { kind: 'audio', paused: false, label: TEXT.audioOnly, tip: TEXT.nothingRecorded, opens: true, click: null };
+    return { kind: 'audio', paused: false, label: TEXT.audioOnly, tip: s.displaysOnly ? 'Screen off' : TEXT.nothingRecorded, opens: true, click: null };
   }
 
   /**
@@ -348,11 +348,6 @@
   function iconText(screen) {
     const s = screen && typeof screen === 'object' ? screen : {};
     const app = s.app || 'that app';
-    if (s.settings && !s.live) {
-      const on = Boolean(s.display);
-      const source = on ? `Records display ${s.display} when you start` : 'Screen off';
-      return { title: `${source}. Click to change it in Settings.`, on, away: false };
-    }
     // A whole display: its number, as macOS numbers displays.
     if (s.display && (s.state === 'next' || s.state === 'recording' || s.state === 'starting')) {
       return { title: s.state === 'next' ? `Records display ${s.display} when you start` : `Recording display ${s.display}`, on: true, away: false };
@@ -380,7 +375,7 @@
       case 'no_screen':
         return { title: s.micOnly ? 'Only your microphone records. Click to allow screen permission.' : 'Call.md needs screen permission to record. Click to allow.', on: false, away: false };
       default:
-        return { title: s.live && !s.canPick ? 'Screen off' : 'Screen off. Click to record a window.', on: false, away: false };
+        return { title: s.displaysOnly || (s.live && !s.canPick) ? 'Screen off' : 'Screen off. Click to record a window.', on: false, away: false };
     }
   }
 

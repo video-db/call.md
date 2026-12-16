@@ -2277,6 +2277,7 @@ test('a late optional PATCH preserves its 429 while another page keeps shutdown 
   const second = '2026-12-16-1001-another-call';
   const other = { ...infoOf(m.dir), meeting_id: second, page_pending: {} };
   delete other.shared_page;
+  delete other.page_creation;
   delete other.page_step;
   delete other.page_playback_version;
   store.writeJson(ctx.rec.pages.file(second), other);
@@ -2920,6 +2921,9 @@ for (const change of ['account', 'page owner', 'page', 'restored']) {
       assert.equal((await rec.pages.update(m.id, { immediate: true })).status, 'invalid');
       assert.equal((await rec.unsharePage({ meeting: m.id })).ok, false);
       assert.equal(ctx.requests.length, 2);
+    } else if (change === 'account' || change === 'page') {
+      assert.equal(rec.pages.state(m.id).status, 'conflict');
+      assert.equal(ctx.requests.length, 2);
     } else {
       await until(() => ctx.requests.length === 3 && !rec.pages.hasWork(m.id));
     }
@@ -3560,6 +3564,112 @@ for (const event of ['account switch', 'lost reply during a delayed read']) {
     }
   });
 }
+
+const conflictHint = 'Call.md will check this page again next time it opens.';
+
+for (const restore of [false, true]) {
+  test(`Take Down matrix, summary edit during a conflict, original attempt restored ${restore}`, async t => {
+    const { ctx, rec, file, read, save, id, row, reply, requests, remove } = await removalFixture(t, 'replacement');
+    const copying = row.copy();
+    await until(() => requests.length === 1);
+    reply.resolve(Response.json({ id: 'two' }));
+    assert.ok((await copying).ok);
+    const receipt = () => store.readJson(rec.pages.acknowledgementFile(id));
+    const original = receipt();
+    const accepted = read();
+    save({ ...accepted, page_creation: { ...accepted.page_creation, attempt: 'conflict' } });
+    assert.equal((await remove()).message, unconfirmedRemoval);
+    const hints = [];
+    rec.d.ui.flash = hint => hints.push(hint);
+    fs.unlinkSync(path.join(path.dirname(file), 'summary.md'));
+    for (let i = 0; i < 2; i++) {
+      const result = await rec.pages.update(id, { immediate: true });
+      assert.equal(result.status, 'conflict');
+      assert.equal(rec.pages.state(id).message, conflictHint);
+      assert.deepEqual(receipt(), original);
+      assert.deepEqual(requests, ['POST']);
+      assert.ok(!rec.pages.hasWork(id));
+      assert.deepEqual(rec.notReady({ forQuit: true }), []);
+    }
+    assert.equal(hints.length, 1);
+    assertRemovalHint({ hints }, conflictHint);
+    assert.ok(rec.recentCalls()[0].shared, 'Take Down remains available');
+    assert.equal((await rec.copyCallPage(id)).status, 'conflict');
+    const menu = quitMenu(rec);
+    await menu.quit();
+    assert.deepEqual(menu.exits, ['quit']);
+    assert.deepEqual(menu.notices, []);
+    await rec.shutdown();
+    if (restore) save({ ...read(), page_creation: accepted.page_creation });
+    const next = reopenPages(t, ctx);
+    await until(() => !next.pages.hasWork(id));
+    assert.deepEqual(requests, restore ? ['POST', 'PATCH two'] : ['POST']);
+    assert.deepEqual(receipt().creation, original.creation);
+    assert.deepEqual(next.notReady({ forQuit: true }), []);
+    const result = await next.unsharePage({ meeting: id });
+    assert.equal(result.ok, restore);
+    if (restore) assert.deepEqual(requests, ['POST', 'PATCH two', 'DELETE two']);
+    else {
+      assert.equal(result.message, unconfirmedRemoval);
+      assert.deepEqual(requests, ['POST']);
+    }
+  });
+}
+
+test('a page conflict during credential renewal releases a waiting Quit with one notice', async t => {
+  const { ctx, rec, id, read, save, requests, reply } = await removalFixture(t, 'live');
+  reply.resolve(Response.json({}));
+  const info = read();
+  info.export.player_url = 'https://console.videodb.io/player?url=recording';
+  save({ ...info, page_step: 'processing', page_pending: {} });
+  const auth = Promise.withResolvers();
+  t.after(() => auth.resolve('key-123'));
+  rec.d.auth.credential = () => auth.promise;
+  const menu = quitMenu(rec);
+  const patch = rec.pages.update(id, { immediate: true });
+  await menu.quit();
+  assert.deepEqual(rec.notReady({ forQuit: true }), [id]);
+  assert.deepEqual(menu.exits, []);
+  save({ ...read(), page_creation: { ...read().page_creation, attempt: 'changed' } });
+  auth.resolve('key-123');
+  assert.equal((await patch).status, 'conflict');
+  await until(() => menu.exits.length);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(rec.notReady({ forQuit: true }), []);
+  assert.equal(menu.notices.length, 2);
+  assert.equal(menu.notices[1].body, 'Your recording is ready. Call.md will check its call page again next time it opens.');
+  assert.equal(ctx.ui.flashes.filter(f => f.text === conflictHint).length, 0);
+});
+
+test('Take Down matrix, a conflict arriving during PATCH cannot change the accepted create', async t => {
+  const { rec, id, read, save, requests, reply, remove } = await removalFixture(t, 'live');
+  const original = read().page_creation;
+  const patch = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  save({ ...read(), page_creation: { ...original, attempt: 'changed' } });
+  reply.resolve(Response.json({}));
+  assert.equal((await patch).status, 'conflict');
+  const ack = store.readJson(rec.pages.acknowledgementFile(id));
+  assert.equal(ack.method, 'PATCH');
+  assert.deepEqual(ack.creation, original);
+  assert.equal((await remove()).message, unconfirmedRemoval);
+  assert.deepEqual(rec.notReady({ forQuit: true }), []);
+  assert.deepEqual(requests, ['PATCH one']);
+  save({ ...read(), page_creation: original });
+  assert.ok((await rec.pages.update(id, { immediate: true })).ok);
+  assert.ok((await remove()).ok);
+  assert.deepEqual(requests, ['PATCH one', 'DELETE one']);
+});
+
+test('Take Down matrix, the meeting copy alone cannot replace a missing creation receipt', async t => {
+  const { rec, id, requests, remove, reply } = await removalFixture(t, 'live');
+  reply.resolve(Response.json({}));
+  fs.unlinkSync(rec.pages.acknowledgementFile(id));
+  assert.equal((await rec.pages.update(id, { immediate: true })).status, 'conflict');
+  assert.equal((await remove()).message, unconfirmedRemoval);
+  assert.deepEqual(rec.notReady({ forQuit: true }), []);
+  assert.deepEqual(requests, []);
+});
 
 for (const proof of ['verified', 'unverified', 'page changed', 'owner changed']) {
   test(`Take Down matrix, legacy page, ${proof}`, async t => {

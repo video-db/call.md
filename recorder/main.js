@@ -5665,10 +5665,12 @@ function recordingChanged(failedId, pageIssue) {
   if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
     const { id, status } = pageIssue;
     quitPending.pageNotices.add(id);
+    const checkAgain = 'Your recording is ready. Call.md will check its call page again next time it opens.';
     const body = {
       uncertain: 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.',
       signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
-      missing: 'Your recording is ready. Call.md will check its call page again next time it opens.',
+      missing: checkAgain,
+      conflict: checkAgain,
       deferred: 'Your recording is ready. Its call page will finish when you next open Call.md.',
     }[status];
     notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });

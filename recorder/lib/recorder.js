@@ -5789,8 +5789,16 @@ class Recorder {
   }
 
   pageChanged(id, result, committed) {
+    const waiting = this.d.quitWaiting?.() && this.pendingRecordings.get(id) === 'page';
     this.checkRecordingPage(id, result, committed);
     this.d.pageChanged?.();
+    if (result.status === 'conflict') {
+      this.openWhenReady.delete(id);
+      if (!waiting && !result.repeated) {
+        this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, text: result.message, ms: 10000 });
+      }
+      return;
+    }
     if (this.openWhenReady.has(id)) {
       if (result.status === 'uncertain') {
         this.openWhenReady.delete(id);

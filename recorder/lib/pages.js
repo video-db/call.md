@@ -13,6 +13,7 @@
 const path = require('path');
 const store = require('./store');
 const R = require('./review');
+const { playable } = require('./player');
 const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
@@ -82,6 +83,18 @@ async function unpublishPage({ id, ...client }) {
   return res.ok;
 }
 
+// The first ready step is enough. Later summary and coach updates are optional.
+function recordingOnPage(info) {
+  return /^ready(?:$|:)/.test(info?.page_step);
+}
+
+function needsRecordingUpdate(info) {
+  if (!info?.page_owner || info.page_removed || recordingOnPage(info)) return false;
+  // An older response could erase page_pending even though its page still shows a waiting step.
+  const waiting = info.shared_page?.id && ['uploading', 'processing', 'failed'].includes(info.page_step);
+  return Boolean((info.page_pending || waiting) && playable(info.export));
+}
+
 function publishable(info) {
   if (!info || info.status === 'recording') return false;
   const status = info.export?.status;
@@ -129,11 +142,12 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, warnUncertain, timing }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing }) {
     this.dir = dir;
     this.auth = auth;
     this.fetch = fetch;
     this.changed = changed;
+    this.resuming = resuming;
     this.warnUncertain = warnUncertain;
     this.jobs = new Map();
     this.delay = timing.pageDebounceMs ?? 500;
@@ -256,6 +270,9 @@ class PageQueue {
 
   signedIn() {
     for (const [id, job] of this.jobs) {
+      // Sign-in can also beat the first timer, before a job has a signed-out status.
+      const info = store.readJson(this.file(id));
+      if (this.owns(info) && needsRecordingUpdate(info)) this.resuming(id, info);
       if (!job.running && (job.waitingForOwner || job.status === 'signed_out')) {
         if (job.status === 'signed_out') job.retryAt = 0;
         this.schedule(id, job);
@@ -267,6 +284,7 @@ class PageQueue {
     let credential;
     try {
       credential = await this.auth.credential();
+      if (this.closed && job?.optionalPatch) return pending();
       const info = store.readJson(this.file(id));
       const held = uncertainPage(info);
       if (held && !retryHeld) return held;
@@ -302,6 +320,7 @@ class PageQueue {
         if (!this.owns(fresh, credential)) throw new PageError('Page owner changed.', { code: 'invalid' });
         fresh.page_pending = { post_in_flight: true };
         store.writeJson(file, fresh);
+        job.optionalPatch = false;
         job.posting = true;
       };
       const page = await publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
@@ -350,7 +369,9 @@ class PageQueue {
       this.nextResume = now + this.resumeGap;
     }
     job.dirty = false;
+    job.optionalPatch = Boolean(!retryHeld && info?.shared_page?.id && recordingOnPage(info));
     job.running = this.send(id, { job, retryHeld }).then((result) => {
+      if (this.closed && job.optionalPatch) return result; // Leave the marker for the next launch.
       const info = store.readJson(file);
       // Only the create that wrote a live marker can complete it. A late PATCH
       // must not consume a newer hold, even when its own response was successful.
@@ -368,6 +389,8 @@ class PageQueue {
           info.shared_page = { id: result.id, url: result.url, shared_at: new Date().toISOString() };
           info.page_step = result.step;
         }
+        // The response acknowledges the step we sent, not a newer export written in the meantime.
+        if (needsRecordingUpdate(info)) job.dirty = true;
         if (!job.dirty) delete info.page_pending;
         else info.page_pending = {};
         job.attempts = job.retryAt = 0;
@@ -463,8 +486,8 @@ class PageQueue {
     this.closed = true;
     for (const job of this.jobs.values()) clearTimeout(job.timer);
     // Let an accepted POST save its id before exit. Queued changes resume at launch.
-    await Promise.allSettled([...this.jobs.values()].map(job => job.running));
+    await Promise.allSettled([...this.jobs.values()].filter(job => !job.optionalPatch).map(job => job.running));
   }
 }
 
-module.exports = { publishPage, unpublishPage, PageError, PageQueue, pageUrl, uncertainPage, readOnlyPage };
+module.exports = { publishPage, unpublishPage, PageError, PageQueue, pageUrl, uncertainPage, readOnlyPage, needsRecordingUpdate };

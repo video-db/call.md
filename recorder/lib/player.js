@@ -43,6 +43,10 @@ function playerLink(url, servers = SERVERS) {
   }
 }
 
+function playable(record) {
+  return record?.status === 'ready' && Boolean(playerLink(record.player_url));
+}
+
 function validStream(value) {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
   try {
@@ -79,4 +83,4 @@ function playbackLinks(video) {
   return { streamUrl, playerUrl };
 }
 
-module.exports = { safeUrl, playerHosts, playerLink, PLAYER_BASE, playerUrlFor, playbackLinks };
+module.exports = { safeUrl, playerHosts, playerLink, playable, PLAYER_BASE, playerUrlFor, playbackLinks };

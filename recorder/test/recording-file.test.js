@@ -1328,6 +1328,180 @@ for (const playerOnly of [false, true]) {
   });
 }
 
+for (const when of ['before dispatch', 'during backoff', 'before the signed-out attempt']) {
+  test(`Quit after signing back in waits for the recording page ${when}`, async t => {
+    const patch = Promise.withResolvers();
+    const limited = when === 'during backoff';
+    const ctx = pageCall(t, n => {
+      if (n === 1) return Response.json({ id: 'one' });
+      if (limited && n === 2) return new Response(null, { status: 429 });
+      return patch.promise;
+    });
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    c.delivered();
+    await ctx.rec.shutdown();
+    const { rec, account } = setup({ dataDir: ctx.dataDir, signedIn: false });
+    t.after(async () => { patch.resolve(Response.json({})); await rec.shutdown(); });
+    rec.d.auth.pageOwner = () => account.signedIn ? 'A' : null;
+    rec.pages.fetch = ctx.rec.pages.fetch;
+    rec.pages.rateLimit = 200;
+    rec.pages.resumeGap = 0;
+    rec.resumeExportPolls();
+    if (when !== 'before the signed-out attempt') await until(() => infoOf(m.dir).page_pending?.status === 'signed_out');
+    assert.deepEqual(rec.notReady({ forQuit: true }), []);
+    const menu = quitMenu(rec);
+    account.signedIn = true;
+    rec.pages.signedIn();
+    if (limited) await until(() => infoOf(m.dir).page_pending?.status === 'rate_limited');
+    assert.equal(ctx.requests.length, limited ? 2 : 1);
+    await menu.quit();
+    assert.deepEqual(menu.events, ['hidden']);
+    assert.deepEqual(rec.notReady({ forQuit: true }), [m.id]);
+    await until(() => ctx.requests.length === (limited ? 3 : 2));
+    menu.advance();
+    assert.deepEqual(menu.exits, []);
+    assert.equal(infoOf(m.dir).page_step, 'uploading');
+    patch.resolve(Response.json({}));
+    await until(() => menu.exits.length);
+    assert.deepEqual(menu.exits, ['quit']);
+    assert.match(infoOf(m.dir).page_step, /^ready:/);
+    assert.ok(!infoOf(m.dir).page_pending);
+    assert.ok(ctx.requests.slice(1).every(r => r.method === 'PATCH' && r.url === ctx.requests[1].url));
+  });
+}
+
+test('Quit keeps waiting after a transient page read error during backoff', async t => {
+  const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
+  ctx.rec.pages.rateLimit = 200;
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.fileReady();
+  c.delivered();
+  await until(() => infoOf(m.dir).page_pending?.status === 'rate_limited');
+  const read = fs.readFileSync;
+  let failed = false;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (!failed && file === path.join(m.dir, 'info.json')) {
+      failed = true;
+      throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+    }
+    return read(file, ...args);
+  });
+  menu.advance(2000);
+  assert.ok(failed);
+  assert.deepEqual(menu.exits, []);
+  menu.advance(2000);
+  assert.deepEqual(ctx.rec.notReady(), [m.id]);
+  await until(() => menu.exits.length);
+  assert.equal(menu.notices.length, 1);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+});
+
+for (const scenario of ['delayed creation', 'existing page', 'relaunch']) {
+  test(`a single failed coach write cannot lose the ready page update on ${scenario}`, async t => {
+    const create = Promise.withResolvers();
+    const delayed = scenario !== 'existing page';
+    const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({}));
+    if (!delayed) create.resolve(Response.json({ id: 'one' }));
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => delayed ? infoOf(m.dir).page_pending?.post_in_flight : infoOf(m.dir).page_step === 'uploading');
+    let failures = 0;
+    const write = store.writeFileAtomic;
+    t.mock.method(store, 'writeFileAtomic', (file, ...args) => {
+      if (file === path.join(m.dir, R.COACH_MD) && !failures) {
+        failures++;
+        throw new Error('coach write failed');
+      }
+      return write(file, ...args);
+    });
+    let menu = quitMenu(ctx.rec);
+    await menu.quit();
+    if (scenario === 'relaunch') ctx.rec.pages.delay = 60_000;
+    c.fileReady();
+    c.delivered();
+    create.resolve(Response.json({ id: 'one' }));
+    await until(() => infoOf(m.dir).shared_page);
+    assert.equal(failures, 1);
+    assert.deepEqual(menu.exits, []);
+    if (scenario === 'relaunch') {
+      await ctx.rec.shutdown();
+      const saved = infoOf(m.dir);
+      assert.equal(saved.page_step, 'uploading');
+      assert.ok(saved.page_pending);
+      // Also recover an older version's stale acknowledgement that cleared the marker.
+      delete saved.page_pending;
+      store.writeJson(path.join(m.dir, 'info.json'), saved);
+      const { rec } = setup({ dataDir: ctx.dataDir });
+      t.after(() => rec.shutdown());
+      rec.d.auth.pageOwner = () => 'A';
+      rec.pages.fetch = ctx.rec.pages.fetch;
+      rec.resumeExportPolls();
+      menu = quitMenu(rec);
+      await menu.quit();
+    }
+    await until(() => menu.exits.length);
+    assert.equal(menu.notices.length, 1);
+    assert.match(infoOf(m.dir).page_step, /^ready:/);
+    assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+    assert.match(ctx.requests[1].html, /<video/);
+  });
+}
+
+test('real shutdown protects the pending creation reply and saves its page ID', async t => {
+  const create = Promise.withResolvers();
+  const ctx = pageCall(t, () => create.promise);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+  c.fileReady();
+  c.delivered();
+  let exited = false;
+  const shutdown = ctx.rec.shutdown().then(() => { exited = true; });
+  try {
+    await until(() => ctx.rec.pages.closed);
+    await tick(10);
+    assert.equal(exited, false);
+  } finally {
+    create.resolve(Response.json({ id: 'one' }));
+    await shutdown;
+  }
+  const saved = infoOf(m.dir);
+  assert.equal(saved.shared_page.id, 'one');
+  assert.ok(saved.page_pending && !saved.page_pending.post_in_flight);
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
+});
+
+test('real shutdown skips a held post-ready summary PATCH and preserves pending work', async t => {
+  const patch = Promise.withResolvers();
+  const ctx = pageCall(t, n => n === 3 ? patch.promise : Response.json({ id: 'one' }));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  c.delivered();
+  await until(() => infoOf(m.dir).page_step === 'ready:none:none');
+  fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nFinal notes.');
+  ctx.rec.rerenderReview(m.id);
+  await until(() => ctx.requests.length === 3);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  assert.deepEqual(menu.exits, ['quit']);
+  const running = ctx.rec.pages.jobs.get(m.id).running;
+  try {
+    const shutdown = ctx.rec.shutdown().then(() => true);
+    assert.equal(await Promise.race([shutdown, tick(500).then(() => false)]), true);
+  } finally {
+    patch.resolve(Response.json({}));
+    await running;
+  }
+  assert.equal(infoOf(m.dir).page_step, 'ready:none:none');
+  assert.ok(infoOf(m.dir).page_pending);
+});
+
 test('Quit waits for the ready update after a delayed initial page creation', async t => {
   const create = Promise.withResolvers();
   t.after(() => create.resolve(Response.json({ id: 'one' })));

@@ -34,7 +34,7 @@ const { MeetingWatch } = require('./meeting-watch');
 const R = require('./review');
 const MIX = require('./mix');
 const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError } = require('./videodb');
-const { playerLink, playbackLinks } = require('./player');
+const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
 const { Delivery } = require('./delivery');
 const { createCaptureLog } = require('./capture-log');
@@ -426,18 +426,11 @@ function unreachable(error) {
   return error.code === 'timeout' || /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|socket hang up|fetch failed|network|Request failed/i.test(`${message} ${cause}`);
 }
 
-function playable(record) {
-  return record?.status === 'ready' && Boolean(playerLink(record.player_url));
-}
-
 // Derive the gate from the meeting marker and export, independent of workers and polling intervals.
 function pendingPhase(info) {
   if (info.status === 'recording') return 'saving';
   const exp = info.export;
-  if (playable(exp)) {
-    // Only the first ready page matters. Later steps can still add the summary or coach.
-    return info.page_owner && info.page_pending && !info.page_removed && !/^ready(?:$|:)/.test(info.page_step) ? 'page' : null;
-  }
+  if (playable(exp)) return Pages.needsRecordingUpdate(info) ? 'page' : null;
   if (exp?.status === 'failed') return null;
   if (exp?.stage === 'delivering' && !exp.delivery?.uploaded) return 'delivery';
   if (exp?.status === 'pending' || (exp?.status === 'ready' && (exp.video_id || info.capture_session_id || exp.stream_url)) || info.status === 'processing') return 'export';
@@ -482,6 +475,7 @@ class Recorder {
       dir: id => P.meetingDir(deps.dataDir, id),
       auth: deps.auth, fetch: deps.fetch, timing: this.t,
       changed: (id, result) => this.pageChanged(id, result),
+      resuming: (id, info) => this.indexRecording(id, info),
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
     });
     this.reviewJobs = new Map();
@@ -597,7 +591,8 @@ class Recorder {
   checkRecordingPage(id, result) {
     if (this.pendingRecordings.get(id) !== 'page') return;
     const info = store.readJson(this.pages.file(id));
-    if (info && pendingPhase(info) !== 'page') return this.indexRecording(id, info);
+    if (!info) return; // A transient read error says nothing about ownership. Check again on the next Quit tick.
+    if (pendingPhase(info) !== 'page') return this.indexRecording(id, info);
     const issue = this.pages.recordingIssue(id, info, result) || (!this.pages.jobs.has(id) && 'deferred');
     if (!issue) return;
     // Keep page_pending for recovery. An unavailable page must not turn playable media into a failure.
@@ -4786,7 +4781,7 @@ class Recorder {
           retryRepair = true;
         }
       }
-      if (info.page_pending) {
+      if (info.page_pending || Pages.needsRecordingUpdate(info)) {
         if (Pages.uncertainPage(info)) this.pages.warnUncertain();
         else this.pages.update(id, { resumed: true });
       }
@@ -5506,16 +5501,22 @@ class Recorder {
     return { ready: enough };
   }
 
-  /** Writes coach-review.md and schedules the console update for a meeting; null if that fails. */
+  // The page is built from the meeting itself. Its update must survive a failed local coach write.
   renderReview(meetingId, publish = true) {
+    let files = null;
     try {
-      const files = R.writeReview(P.meetingDir(this.d.dataDir, meetingId), this.reviewOptions());
-      if (publish) this.pages.update(meetingId);
-      return files;
+      files = R.writeReview(P.meetingDir(this.d.dataDir, meetingId), this.reviewOptions());
     } catch (error) {
       this.log('warn', 'review write failed', { meetingId, error: String(error) });
-      return null;
     }
+    if (publish) {
+      try {
+        this.pages.update(meetingId);
+      } catch (error) {
+        this.log('warn', 'could not queue page update', { meetingId, error: String(error) });
+      }
+    }
+    return files;
   }
 
   /** A summary is independent of coaching and whether the call page opens. */

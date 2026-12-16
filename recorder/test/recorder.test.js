@@ -3948,7 +3948,7 @@ test('launch staggers queued pages and holds a POST interrupted before the id wa
     const file = path.join(P.meetingDir(ctx.dataDir, id), 'info.json');
     files.push(file);
     const page_pending = suffix === 'one' ? { post_in_flight: true } : {};
-    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready' }, page_pending });
+    store.writeJson(file, { ...store.readJson(ctx.file), meeting_id: id, status: 'complete', export: { status: 'ready', stream_url: 'https://stream.example/one.m3u8' }, page_pending });
   }
   ctx.rec.resumeExportPolls();
   await until(() => starts.length === 3, 2000, 'backlog');

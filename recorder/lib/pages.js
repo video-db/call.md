@@ -14,7 +14,7 @@ const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
 const R = require('./review');
-const { playable } = require('./player');
+const { playable, playerLink, safeUrl, validStream } = require('./player');
 const { SERVERS } = require('./release');
 
 const MAX_TITLE = 200;
@@ -98,6 +98,15 @@ async function unpublishPage({ id, ...client }) {
 // The first ready step is enough. Later summary and coach updates are optional.
 function recordingOnPage(info) {
   return /^ready(?:$|:)/.test(info?.page_step);
+}
+
+// A player URL that works in Calls is not by itself a control on the
+// shared page. Require its rendered link when there is no in-page stream.
+function sharedPlayback(html, model, stream) {
+  if (safeUrl(stream) && validStream(stream)) return true;
+  const player = playerLink(model.recording.playerUrl, model.servers);
+  return Boolean(player && (html.match(/<a\b[^>]*\bdata-player="(?:watch|listen)"[^>]*>/g) || [])
+    .some(tag => tag.includes(` href="${R.esc(player)}"`)));
 }
 
 function needsRecordingUpdate(info) {
@@ -255,7 +264,7 @@ class PageQueue {
     } catch (error) {
       // A hard disk error leaves the marker intact. Refuse manual replacement
       // until we can check the receipt, without blocking unrelated media work.
-      if (store.TRANSIENT_READ.has(error.code)) return store.READ_BUSY;
+      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
       if (explicit) throw error;
       return info;
     }
@@ -399,6 +408,13 @@ class PageQueue {
         }
         // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
         const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
+        if (model.pageStage === 'ready' && !sharedPlayback(html, model, info.export.stream_url)) return pending();
+        // Another resumed job can dispatch during credential renewal. Space
+        // actual requests, excluding time spent rendering the first page.
+        if (job.resumed && Date.now() < this.nextResume) {
+          job.dirty = true;
+          return;
+        }
         // A crash after dispatch may leave an untracked page. Only server-side
         // idempotency can make a retry safe when the POST response was lost.
         const beforePost = () => {
@@ -410,7 +426,9 @@ class PageQueue {
           job.optionalPatch = false;
           job.posting = true;
         };
-        const page = await publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
+        const publishing = publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
+        if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
+        const page = await publishing;
         return { ok: true, ...page, step };
       }, { cancelled: () => this.closed || !current() });
     } catch (error) {
@@ -462,7 +480,7 @@ class PageQueue {
     // Park without disturbing durable pending work or the original retry deadline.
     job.waitingForOwner = this.auth.status().signedIn && !this.owns(info);
     if (job.waitingForOwner) return pending('invalid');
-    // Space actual starts, including jobs that share a retry deadline or wake together after sleep.
+    // Avoid a credential lookup while we already know the queue must wait.
     if (job.resumed) {
       const now = Date.now();
       if (now < this.nextResume) {
@@ -470,7 +488,6 @@ class PageQueue {
         job.timer.unref();
         return;
       }
-      this.nextResume = now + this.resumeGap;
     }
     clearTimeout(job.timer);
     job.dirty = false;
@@ -478,10 +495,14 @@ class PageQueue {
     job.running = this.send(id, { job, recovery, current }).then(result => {
       if (!current() || !result || (this.closed && job.optionalPatch)) return pending();
       if (result.superseded) return result.superseded;
+      // Once the server has asked us to wait, persist that deadline even for
+      // a later summary update. Local contention must not extend it.
+      if (result.status === 'rate_limited') job.optionalPatch = false;
+      const receivedAt = Date.now();
       const cancelled = () => !current() || (this.closed && job.optionalPatch);
       // Retain the exact response across local read failures. If the lock
       // outlasts shutdown, the meeting log can still identify this one POST.
-      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest), {
+      const commit = store.withInfo(file, latest => this.commit(id, job, recovery, result, latest, receivedAt), {
         cancelled, deadline: () => this.commitDeadline,
         waiting: () => this.saveReceipt(id, job, result),
       });
@@ -511,7 +532,7 @@ class PageQueue {
     }
   }
 
-  commit(id, job, recovery, result, info) {
+  commit(id, job, recovery, result, info, receivedAt) {
     const file = this.file(id);
     // Only the create that wrote a live marker can complete it. A late PATCH
     // must not consume a newer hold, even when its own response was successful.
@@ -528,17 +549,20 @@ class PageQueue {
       if (!this.closed) this.changed(id, blocked);
       return blocked;
     }
+    // Stage job changes until the write succeeds. A local retry consumes
+    // the same response, including its original rate limit and attempt count.
+    const next = {};
     if (result.ok) {
       if (!result.unchanged) {
-        info.shared_page = { id: result.id, url: result.url, shared_at: new Date().toISOString() };
+        info.shared_page = { id: result.id, url: result.url, shared_at: new Date(receivedAt).toISOString() };
         info.page_step = result.step;
       }
       // The response acknowledges the step we sent, not a newer export written in the meantime.
-      if (needsRecordingUpdate(info)) job.dirty = true;
-      if (!job.dirty) delete info.page_pending;
+      next.dirty = job.dirty || needsRecordingUpdate(info);
+      if (!next.dirty) delete info.page_pending;
       else info.page_pending = {};
-      job.attempts = job.retryAt = 0;
-      job.status = null;
+      next.attempts = next.retryAt = 0;
+      next.status = null;
     } else if (result.status === 'missing') {
       // Retain the target even after an account switch. A later step can try
       // that ID again, but a missing page is not a reason to retry on a timer.
@@ -546,22 +570,25 @@ class PageQueue {
       result = { ...pending('invalid'), missing: true };
     } else if (result.status === 'uncertain' || recovery) {
       // A rejection of a manual retry says nothing about the earlier POST.
-      job.dirty = false;
+      next.dirty = false;
       info.page_pending = { status: 'uncertain', post_id: info.page_pending?.post_id };
-      if (result.status === 'rate_limited') info.page_pending.retryAt = Date.now() + this.rateLimit;
+      if (result.status === 'rate_limited') info.page_pending.retryAt = receivedAt + this.rateLimit;
       result = pending('uncertain');
     } else {
       const limited = result.status === 'rate_limited';
-      if (job.status !== result.status) job.attempts = 0;
-      const backoff = (limited ? this.rateLimit : this.retry) * 2 ** job.attempts++;
-      job.retryAt = Date.now() + Math.min(limited ? 3600000 : 60000, backoff);
-      job.status = result.status;
-      info.page_pending = { status: job.status, retryAt: job.retryAt };
-      job.dirty = true;
+      const attempts = job.status === result.status ? job.attempts : 0;
+      const backoff = (limited ? this.rateLimit : this.retry) * 2 ** attempts;
+      next.attempts = attempts + 1;
+      next.retryAt = receivedAt + Math.min(limited ? 3600000 : 60000, backoff);
+      next.status = result.status;
+      info.page_pending = { status: next.status, retryAt: next.retryAt };
+      next.dirty = true;
     }
     try {
       store.writeJson(file, info);
+      Object.assign(job, next);
     } catch (error) {
+      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
       // Only a dispatched create can have left an ambiguous marker.
       if (!job.posting) throw error;
       this.saveReceipt(id, job, result);

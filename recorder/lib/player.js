@@ -83,4 +83,4 @@ function playbackLinks(video) {
   return { streamUrl, playerUrl };
 }
 
-module.exports = { safeUrl, playerHosts, playerLink, playable, PLAYER_BASE, playerUrlFor, playbackLinks };
+module.exports = { safeUrl, playerHosts, playerLink, playable, validStream, PLAYER_BASE, playerUrlFor, playbackLinks };

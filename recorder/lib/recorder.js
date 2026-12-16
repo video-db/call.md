@@ -4031,13 +4031,11 @@ class Recorder {
       if (Date.now() - poll.began > giveUpMs) {
         // A video already exists. A late player link cannot turn it into a failed export.
         if (result.video_id) return schedule(this.t.exportSlowMs);
-        // The mixed recording is rendering: that can take longer, and the job is waited for up to two hours.
         // A recording file on its way from this computer is waited for as long as the capture program keeps trying.
-        if (this.mixRendering(meetingId) || this.delivering(meetingId)) return schedule(this.t.exportSlowMs);
+        if (this.delivering(meetingId) !== false) return schedule(this.t.exportSlowMs);
+        const terminal = this.exportFailed(meetingId, 'timeout');
+        if (!terminal) return schedule(this.t.exportSlowMs);
         this.exportPolls.delete(meetingId);
-        this.log('warn', 'export still pending, giving up polling', { meetingId });
-        // VideoDB answered "not yet" all along: say so on the page instead of "preparing" for ever.
-        this.exportFailed(meetingId, 'timeout');
         return null;
       }
       return schedule(Date.now() - poll.began < 2 * 60 * 1000 ? this.t.exportFastMs : this.t.exportSlowMs);
@@ -4046,9 +4044,8 @@ class Recorder {
   }
 
   /** True while a meeting's mixed recording is rendering and its job is younger than the render wait. */
-  mixRendering(meetingId) {
-    const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null);
-    const exp = info && info.export;
+  mixRendering(info) {
+    const exp = info.export;
     if (!exp || exp.status !== 'pending' || exp.stage !== 'mixing' || !exp.render) return false;
     const age = Date.now() - Number(exp.render.started_at);
     return age >= 0 && age < this.t.mixRenderWaitMs;
@@ -4450,13 +4447,15 @@ class Recorder {
     return id && id !== sessionId ? id : null;
   }
 
-  /** True while a meeting's recording file is on its way and still within the time it is waited for. */
+  /** A locked meeting gives no evidence that delivery has ended. */
   delivering(meetingId) {
-    const info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null);
-    const exp = info && info.export;
+    const info = store.readInfo(this.pages.file(meetingId));
+    if (info === store.READ_BUSY) return null;
+    if (info?.capture_session_id && this.delivery.job(info.capture_session_id)) return true;
+    const exp = info?.export;
     if (!exp || exp.status !== 'pending' || exp.stage !== 'delivering') return false;
     const since = Number(exp.since) || Date.parse(info.ended_at) || 0;
-    return Boolean(this.delivery.job(info.capture_session_id)) || Date.now() - since < DELIVERY_WAIT_MS;
+    return Date.now() - since < DELIVERY_WAIT_MS;
   }
 
   /**
@@ -4717,13 +4716,21 @@ class Recorder {
     const info = store.readJson(infoFile);
     if (!info) return null;
     if (playable(info.export)) return info.export;
+    // The stale server check can also time out a call outside the regular
+    // poll. Recheck the job against the very snapshot we would overwrite.
+    if (reason === 'timeout' && (this.delivery.job(info.capture_session_id) || this.mixRendering(info))) return null;
     const already = info.export && info.export.status === 'failed';
     // A recording that was to come as a file from this computer is told apart: there was never a mix to try.
     const file = Boolean(info.capture_local || (info.export && info.export.stage === 'delivering'));
     const mixed = !file && (Boolean(info.export && (info.export.stage || info.export.source === 'mix')) || reason === 'mix_failed' || reason === 'no_audio');
     info.export = { status: 'failed', reason, at: new Date().toISOString(), ...(file ? { source: 'file' } : mixed ? { source: 'mix' } : {}) };
     if (info.status === 'processing') info.status = 'complete';
-    store.writeJson(infoFile, info);
+    try {
+      store.writeJson(infoFile, info);
+    } catch (error) {
+      if (reason === 'timeout' && store.TRANSIENT_IO.has(error.code)) return null;
+      throw error;
+    }
     this.indexRecording(meetingId, info);
     if (!already) store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason });
     if (!already) this.track('callmd_recording_failed', { stage: 'export', error_code: reason });

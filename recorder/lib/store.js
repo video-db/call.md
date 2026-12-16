@@ -61,13 +61,13 @@ function writeJson(file, value, mode = FILE_MODE) {
 
 // A temporarily unreadable meeting is different from a missing or invalid one.
 const READ_BUSY = Symbol('read busy');
-const TRANSIENT_READ = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
+const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
 function readJson(file, fallback = null, busy = fallback) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    return TRANSIENT_READ.has(error?.code) ? busy : fallback;
+    return TRANSIENT_IO.has(error?.code) ? busy : fallback;
   }
 }
 
@@ -75,11 +75,12 @@ function readInfo(file) {
   return readJson(file, null, READ_BUSY);
 }
 
-// Retry only the local read. Run the consumer in the same turn as the successful
-// read so an acknowledgement never writes back a stale copy after an await.
+// A synchronous local commit can return READ_BUSY to repeat the read and
+// merge against fresh data. Never replay a network operation here.
 function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo } = {}) {
   const info = read(file);
-  if (info !== READ_BUSY) return consume(info);
+  const first = info === READ_BUSY ? READ_BUSY : consume(info);
+  if (first !== READ_BUSY) return first;
   waiting?.();
   return (async () => {
     for (let delay = 10; ; delay = Math.min(1000, delay * 2)) {
@@ -88,7 +89,8 @@ function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo
       if (cancelled?.()) return;
       // A close deadline bounds the wait, but always give the disk one last try.
       const next = read(file);
-      if (next !== READ_BUSY) return consume(next);
+      const result = next === READ_BUSY ? READ_BUSY : consume(next);
+      if (result !== READ_BUSY) return result;
       if (deadline && performance.now() >= deadline()) return;
     }
   })();
@@ -133,7 +135,7 @@ module.exports = {
   FILE_MODE,
   DIR_MODE,
   TRANSIENT,
-  TRANSIENT_READ,
+  TRANSIENT_IO,
   ensureDir,
   renameRetrying,
   sleepSync,

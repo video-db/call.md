@@ -807,8 +807,10 @@ async function oldPendingRecording(t, local) {
 test('an eight-day-old local file blocks Quit and installation until its sender finishes', async (t) => {
   const { m, rec, menu } = await oldPendingRecording(t, true);
   rec.t.exportGiveUpMs = 1;
+  const faults = failMeetingRead(t, m.dir, stack => stack.includes('Recorder.delivering'), 'EBUSY');
   rec.resumeExportPolls();
   await until(() => client() !== client(1) && relays(client()).length);
+  await until(() => faults() === 1);
   await tick(60);
   assert.equal(rec.delivery.summary().state, 'sending');
   assert.equal(infoOf(m.dir).export.status, 'pending');
@@ -822,6 +824,31 @@ test('an eight-day-old local file blocks Quit and installation until its sender 
   assert.equal(infoOf(m.dir).export.status, 'ready');
   assert.deepEqual(menu.exits, ['quit']);
   assert.equal(menu.status().busy, false);
+});
+
+test('a timeout needs a readable meeting and a durable decision', async t => {
+  const { m, rec } = await oldPendingRecording(t, false);
+  const file = path.join(m.dir, 'info.json');
+  let checks = 0, writes = 0;
+  rec.checkExport = async () => {
+    checks++;
+    return { status: 'pending' };
+  };
+  const faults = failMeetingRead(t, m.dir, stack => stack.includes('Recorder.delivering'), 'EBUSY');
+  const write = store.writeJson;
+  t.mock.method(store, 'writeJson', (dest, data, ...args) => {
+    if (dest === file && data.export?.reason === 'timeout' && ++writes === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(dest, data, ...args);
+  });
+  rec.indexRecording(m.id, infoOf(m.dir));
+  rec.t.exportSlowMs = 100;
+  rec.pollExport(m.id, { giveUpMs: 0 });
+  await until(() => writes === 1);
+  assert.equal(faults(), 1);
+  assert.deepEqual(rec.notReady(), [m.id]);
+  await until(() => infoOf(m.dir).export.reason === 'timeout');
+  assert.equal(checks, 3);
+  assert.deepEqual(rec.notReady(), []);
 });
 
 test('an eight-day-old server check resumes after sign-in and a failed read without starting a mix', async (t) => {
@@ -1243,6 +1270,118 @@ test('Quit waits for the durable ready page step, not later summary or coach upd
   assert.equal(relays(c).length, 1);
 });
 
+for (const limited of [false, true]) {
+  test(`a locked ${limited ? '429' : 'ready'} acknowledgement retries only the local page commit`, async t => {
+    const times = [];
+    const ctx = pageCall(t, n => {
+      times.push(Date.now());
+      return limited && n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' });
+    });
+    ctx.rec.pages.rateLimit = 350;
+    const { m, c } = await recordAndStop(ctx);
+    await until(() => infoOf(m.dir).page_step === 'uploading');
+    const file = path.join(m.dir, 'info.json');
+    const write = store.writeJson;
+    const attempts = [];
+    let locked = true;
+    t.mock.method(store, 'writeJson', (dest, data, ...args) => {
+      if (dest === file && locked && (limited ? data.page_pending?.status === 'rate_limited' : /^ready:/.test(data.page_step))) {
+        attempts.push(data.page_pending?.retryAt);
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(dest, data, ...args);
+    });
+    c.fileReady();
+    c.delivered();
+    const menu = quitMenu(ctx.rec);
+    await menu.quit();
+    await until(() => attempts.length);
+    menu.advance();
+    assert.deepEqual(menu.exits, []);
+    assert.deepEqual(ctx.rec.notReady({ forQuit: true }), [m.id]);
+    await until(() => attempts.length >= 2);
+    locked = false;
+    if (limited) {
+      await ctx.rec.shutdown();
+      const deadline = infoOf(m.dir).page_pending.retryAt;
+      assert.equal(deadline, attempts[0]);
+      const { rec } = setup({ dataDir: ctx.dataDir });
+      t.after(() => rec.shutdown());
+      rec.d.auth.pageOwner = () => 'A';
+      rec.pages.fetch = ctx.rec.pages.fetch;
+      rec.resumeExportPolls();
+      await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+      assert.ok(times[2] >= deadline);
+    } else {
+      await until(() => menu.exits.length);
+      assert.match(infoOf(m.dir).page_step, /^ready:/);
+      assert.equal(menu.notices.length, 1);
+    }
+    assert.deepEqual(ctx.requests.map(r => r.method), limited ? ['POST', 'PATCH', 'PATCH'] : ['POST', 'PATCH']);
+    assert.equal(relays(c).length, 1);
+  });
+}
+
+test('shutdown retains an accepted page across faults on both local writes', async t => {
+  const create = Promise.withResolvers();
+  const ctx = pageCall(t, n => n === 1 ? create.promise : Response.json({ id: 'duplicate' }));
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_pending?.post_in_flight);
+  c.fileReady();
+  c.delivered();
+  const write = store.writeJson, append = store.appendJsonLine;
+  let writes = 0, receipts = 0;
+  t.mock.method(store, 'writeJson', (file, data, ...args) => {
+    if (file === path.join(m.dir, 'info.json') && data.shared_page && !writes++) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return write(file, data, ...args);
+  });
+  t.mock.method(store, 'appendJsonLine', (file, data) => {
+    if (data.t === 'page_created' && !receipts++) throw Object.assign(new Error('busy'), { code: 'EAGAIN' });
+    return append(file, data);
+  });
+  const closing = ctx.rec.shutdown();
+  await until(() => ctx.rec.pages.closed);
+  create.resolve(Response.json({ id: 'accepted' }));
+  await closing;
+  assert.ok(writes && receipts);
+  const { rec } = setup({ dataDir: ctx.dataDir });
+  t.after(() => rec.shutdown());
+  rec.d.auth.pageOwner = () => 'A';
+  rec.pages.fetch = ctx.rec.pages.fetch;
+  rec.resumeExportPolls();
+  assert.match((await rec.copyCallPage(m.id)).page.url, /\/accepted$/);
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step));
+  assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
+  assert.match(ctx.requests[1].url, /\/accepted$/);
+});
+
+test('a player-only page holds Quit until the shared renderer provides playback', async t => {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  let fallback = false;
+  const player = 'https://player.videodb.io/watch?v=one';
+  t.mock.method(R, 'renderSharedHtml', model => {
+    assert.equal(model.recording.playerUrl, player);
+    return fallback ? `<a href="${player}" data-player="listen">Listen to the recording</a>` : '<div></div>';
+  });
+  ctx.rec.pages.retry = 100;
+  c.fileReady();
+  c.delivered({ streamUrl: null, playerUrl: player });
+  await until(() => ctx.rec.pages.jobs.get(m.id)?.retryAt || ctx.requests.length > 1);
+  menu.advance();
+  assert.deepEqual(menu.exits, []);
+  assert.equal(ctx.requests.length, 1);
+  assert.equal(infoOf(m.dir).page_step, 'uploading');
+  fallback = true;
+  await until(() => menu.exits.length);
+  assert.match(ctx.requests[1].html, /data-player="listen"/);
+  assert.match(infoOf(m.dir).page_step, /^ready:/);
+  assert.equal(relays(c).length, 1);
+});
+
 test('Quit after local readiness waits through a rate limit and updates the same page', async t => {
   const ctx = pageCall(t, n => n === 2 ? new Response(null, { status: 429 }) : Response.json({ id: 'one' }));
   ctx.rec.pages.rateLimit = 200;
@@ -1313,18 +1452,35 @@ for (const playerOnly of [false, true]) {
     t.after(() => again.rec.shutdown());
     again.rec.d.auth.pageOwner = () => 'A';
     again.rec.pages.fetch = ctx.rec.pages.fetch;
+    again.rec.pages.retry = 100;
+    again.rec.pages.resumeGap = 0;
     again.rec.resumeExportPolls();
     const menu = quitMenu(again.rec);
     await menu.quit();
     assert.deepEqual(menu.events, ['hidden']);
+    // Without a rendered player link the page must remain pending. A later
+    // stream can satisfy it without another export or capture.
+    let expectedExport = before.export;
+    if (playerOnly) {
+      await until(() => menu.exits.length || again.rec.pages.jobs.get(m.id)?.retryAt);
+      if (!menu.exits.length) {
+        assert.equal(ctx.requests.length, 1);
+        assert.equal(infoOf(m.dir).page_step, 'uploading');
+        assert.deepEqual(again.rec.notReady({ forQuit: true }), [m.id]);
+        const saved = infoOf(m.dir);
+        expectedExport = { ...before.export, stream_url: 'https://stream.example/late.m3u8' };
+        saved.export = expectedExport;
+        store.writeJson(path.join(m.dir, 'info.json'), saved);
+      }
+    }
     await until(() => menu.exits.length);
     const after = infoOf(m.dir);
     assert.match(after.page_step, /^ready:/);
     assert.ok(!after.page_pending);
     assert.equal(after.shared_page.id, before.shared_page.id);
-    assert.deepEqual(after.export, before.export);
+    assert.deepEqual(after.export, expectedExport);
     assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH']);
-    if (!playerOnly) assert.match(ctx.requests[1].html, /<video/);
+    assert.match(ctx.requests[1].html, after.export.stream_url ? /<video/ : /<a [^>]*data-player=/);
     assert.deepEqual([FakeCaptureClient.instances.length, again.state.exportCalls.length, again.state.renders.length, again.state.uploads.length], [0, 0, 0, 0]);
   });
 }

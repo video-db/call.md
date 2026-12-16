@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
+const { widgetRects } = require('../recorder/windows');
 const { defaultHotkeys, keyText } = require('../recorder/lib/keys');
 const shots = process.env.BAR_SHOTS;
 let browser;
@@ -213,7 +214,7 @@ for (const scale of [1, 1.5]) test('Windows margins stay transparent during a co
     emit({ type: 'shape' });
     return sent.find(m => m.type === 'shape').parts[0];
   });
-  assert.deepEqual(part, { ...await clientBox(page, '#bar-surface'), radius: 20 });
+  assert.deepEqual(part, { ...await clientBox(page, '#bar-surface'), radius: 20, surface: true });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -347,6 +348,36 @@ for (const queued of [false, true]) test((queued ? 'Queued' : 'Direct') + ' Expa
   await page.keyboard.press('Space');
   assert.equal(selected, 'stop');
   assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop' || m.type === 'main').map(m => m.type)), ['stop']);
+});
+
+test('Windows tags the visible bar and reports movement and settlement for the same document', async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording');
+  const id = await page.evaluate(() => {
+    emit({ type: 'shape' });
+    return sent.find(m => m.type === 'ready').shapeId;
+  });
+  assert.ok(id);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const small of [true, false]) {
+    await page.evaluate(on => { sent.length = 0; chooseCompact(on); }, small);
+    await page.waitForFunction(() => !changing && sent.some(m => m.type === 'shape' && m.moving === false));
+    const { frames, width } = await page.evaluate(() => ({
+      frames: sent.filter(m => m.type === 'shape'), width: visibleBarRect().width,
+    }));
+    assert.ok(frames.some(m => m.moving));
+    assert.equal(frames.at(-1).moving, false);
+    for (const m of frames) {
+      assert.equal(m.shapeId, id);
+      assert.equal(m.parts.filter(p => p.surface).length, 1);
+      assert.equal(m.parts[0].height, 40);
+    }
+    assert.equal(frames.at(-1).parts[0].width, width);
+  }
+  // A retry must answer even when no pixel changed since the last report.
+  await page.evaluate(() => { sent.length = 0; emit({ type: 'shape', refresh: true }); });
+  await page.waitForFunction(id => sent.some(m => m.type === 'shape' && m.shapeId === id && !m.moving), id);
 });
 
 test('a second touch cannot clear a cancelled mouse press on Stop', async t => {
@@ -670,7 +701,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
 
 for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
   test(`screen name holds its edge without moving the window, ${theme} ${scale}×`, async t => {
-    const page = await fixture(t, theme, scale);
+    const page = await fixture(t, theme, scale, scale === 1.5 ? 'Win32' : undefined);
     await page.setViewportSize({ width: 752, height: 160 });
     await show(page, 'recording');
     await page.waitForFunction(() => sent.some(m => m.bar?.height === 40 && m.bar.width > 300));
@@ -681,7 +712,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         const L = window.CallmdLayout;
         const area = { x: 100, y: 0, width, height: 900 };
         const dock = { h, v: 'bottom' };
-        window.trace = { edges: [], reports: [], shapeEdges: [] };
+        window.trace = { edges: [], reports: [], shapeEdges: [], shapes: [] };
         function placeBar(b) {
           const anchor = L.screenAnchor({ dock }, area, b);
           const next = L.place({ anchor, area, bar: b, panel: { width: 720, height: 700 } });
@@ -702,6 +733,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
           if (msg.type === 'shape' && h === 'right') {
             const part = msg.parts[0];
             trace.shapeEdges.push(part.x + part.width);
+            trace.shapes.push(msg);
           }
         };
         placeBar(JSON.parse(lastSize).bar);
@@ -718,7 +750,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
       await page.mouse.move(0, 0);
       await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const { edges, reports, shapeEdges } = await page.evaluate(() => {
+      const { edges, reports, shapeEdges, shapes } = await page.evaluate(() => {
         cancelAnimationFrame(trace.frame);
         return trace;
       });
@@ -729,6 +761,14 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         // Even a subpixel change across a whole DIP would grow the rounded native region.
         assert.ok(shapeEdges.length > 2, info);
         assert.deepEqual([...new Set(shapeEdges)], [752 - 24], info);
+        if (scale === 1.5) {
+          assert.ok(shapes.some(m => m.moving));
+          assert.equal(shapes.at(-1).moving, false);
+          for (const m of shapes) {
+            const rows = widgetRects(m.parts.filter(p => p.surface), { width: 752, height: 160 }, 'win32');
+            assert.equal(Math.round(Math.max(...rows.map(r => r.x + r.width)) * scale), 1094);
+          }
+        }
       }
       assert.deepEqual(reports, [{ moving: false, moved: false }, { moving: false, moved: false }], info);
     }

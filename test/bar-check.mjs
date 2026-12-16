@@ -566,6 +566,34 @@ test('a stationary pointer peeks after cooling and clipped controls pass through
   await page.waitForFunction(() => sizeMode === 'peek');
 });
 
+for (const motion of ['reduce', 'no-preference']) {
+  test('the inline transcript leaves the input shape when hidden and returns on peek, motion ' + motion, async t => {
+    const page = await fixture(t);
+    await page.setViewportSize({ width: 752, height: 400 });
+    await page.evaluate(() => emit({ type: 'shape' }));
+    const live = { captions: true, transcript: true, running: true };
+    await show(page, 'recording', live);
+    const hasTranscript = () => page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts.some(p => p.height > 40));
+    await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1).parts.length === 2);
+    assert.equal(await hasTranscript(), true);
+    await page.emulateMedia({ reducedMotion: motion });
+    const fade = await page.evaluate(() => {
+      chooseCompact(true);
+      return { hidden: txBox.hidden, inert: txBox.inert, properties: txBox.getAnimations().map(a => a.transitionProperty) };
+    });
+    const reduced = motion === 'reduce';
+    assert.deepEqual(fade, { hidden: reduced, inert: true, properties: reduced ? [] : ['opacity'] });
+    await page.waitForFunction(() => !changing && txBox.hidden && sent.filter(m => m.type === 'shape').at(-1).parts.length === 1);
+    assert.equal(await hasTranscript(), false);
+    await page.locator('#stop').hover();
+    await page.waitForFunction(() => !changing && sizeMode === 'peek' && txOn);
+    assert.equal(await hasTranscript(), true);
+    await show(page, 'recording', { ...live, minimised: false });
+    await page.waitForFunction(() => sizeMode === 'full' && !changing);
+    assert.equal(await hasTranscript(), true);
+  });
+}
+
 test('Saving cannot send another Stop from the keyboard', async t => {
   const page = await fixture(t);
   await show(page, 'recording');

@@ -92,9 +92,7 @@ function render() {
 window.callmd.on('transcript', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   const now = Date.now();
-  if (msg.type === 'leave') {
-    document.querySelector('.side')?.classList.add('leaving');
-  } else if (msg.type === 'snapshot') {
+  if (msg.type === 'snapshot') {
     document.body.classList.toggle('compositor', msg.compositor === true);
     CAP.restore(caps, msg.snapshot);
     store.set({ notice: R.noticeStart(msg.opening) });

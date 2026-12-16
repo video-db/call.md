@@ -311,8 +311,6 @@ $('tx-pop').addEventListener('click', (e) => {
 
 /** The transcript's panel: shows while a recording runs or is paused, unless it is popped out; drawn again when its words change. */
 function renderTx(now) {
-  // Whenever the full bar shows (a peek and Expand too), so does the transcript; only the pill hides it. The peek
-  // counts the transcript as part of the bar (widget-minimise.js trackPeek), so leaving both still shrinks it.
   const on = sizeMode !== 'small' && CAP.txShown(state, caps) && !state.txPopped;
   const h = `${txHeightNow()}px`;
   if (txBox.style.height !== h) {
@@ -321,17 +319,19 @@ function renderTx(now) {
   }
   if (on !== txOn) {
     txOn = on;
+    txBox.inert = !on;
     clearTimeout(txBox.hideTimer);
     if (on) {
       txBox.hidden = false;
       caps.dirty = true;
       txView.reset();
-      requestAnimationFrame(() => txBox.classList.add('show'));
+      if (REDUCED.matches) txBox.classList.add('show');
+      else requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
     } else {
+      txBox.classList.toggle('folding', sizeMode === 'small');
       txBox.classList.remove('show');
-      txBox.hideTimer = setTimeout(() => {
-        if (!txOn) txBox.hidden = true;
-      }, 170);
+      if (REDUCED.matches) txBox.hidden = true;
+      else txBox.hideTimer = setTimeout(() => { txBox.hidden = true; }, 170);
     }
     placeStack();
   }

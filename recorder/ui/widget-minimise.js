@@ -178,12 +178,6 @@ function changeSize(next) {
   tipHide(true);
   const shrinking = next === 'small';
   const animate = !REDUCED.matches && inRecording(state) && (compactActive() !== shrinking);
-  // Only a permanent size change moves the transcript to or from its side panel.
-  if (shrinking && sizeMode === 'full') {
-    send({ type: 'pill-tx', small: true });
-    if (txOn) txBox.classList.remove('show');
-  }
-  if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
   if (shrinking && sizeMode === 'full') peek.coolDown();
   if (shrinking) freezeLayout();
   else if (compactActive() && inRecording(state)) holdStopPosition(true);

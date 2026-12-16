@@ -842,6 +842,9 @@ try {
   await widget.mouse.move(1, 1);
   const small = await until(() => widget.evaluate(() => state.status === 'recording' && document.querySelector('#bar[data-size="small"]:not([data-changing])') !== null), 10_000);
   check('UI-MN13', 'a fresh profile shrinks to the small bar on its first recording', small && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).minimise_bar_chosen);
+  const sideOpened = browserAI.contexts().some(c => c.pages().some(p => p.url().endsWith('sidepanel.html')));
+  check('UI-MN15', 'automatic shrink hides the inline transcript without opening a window',
+    small && await widget.isHidden('#tx') && !sideOpened && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).transcript.popped);
   await request(epAI, 'POST', '/stop', {}, 30_000);
   await browserAI.close();
 } catch (error) {
@@ -1872,6 +1875,8 @@ try {
       return bar.hasAttribute('data-changing') ? 'moving' : bar.dataset.size;
     });
     const barSmall = () => w.evaluate(() => state.minimised);
+    const sideWindow = () => pagesC().find(p => p.url().endsWith('sidepanel.html'));
+    const inlineTranscript = async () => !sideWindow() && await w.isVisible('#tx.show');
     await request(epC, 'POST', '/qa-full-bar', { on: false }); // from here, recordings shrink as they do for people
     const move = (offset) => w.evaluate((dx) => {
       const r = document.getElementById('bar-surface').getBoundingClientRect();
@@ -1883,6 +1888,7 @@ try {
     await until(async () => (await size()) === 'small', 3000);
     await wait(350);
     await move(-45); await wait(100); await move(25); await move(110); await wait(750);
+    const hiddenInline = await w.isHidden('#tx') && !sideWindow();
     const wave = await w.evaluate(() => {
       const levels = document.querySelector('#expand .levels');
       const stop = document.getElementById('stop');
@@ -1920,6 +1926,7 @@ try {
     const open = await until(async () => (await size()) === 'peek', 2200);
     await until(async () => (await size()) === 'peek' ? true : null, 1000);
     const peeked = await fullBar();
+    check('UI-MN16', 'manual shrink hides the transcript without a side window and hover brings it back inline', hiddenInline && await inlineTranscript());
     await shotBar('peek');
     check('UI-MN02', 'resting on the pill opens the normal full bar: its own Stop and time, no pill control, no extra space at either end',
       early === 'small' && open && peeked.stop && peeked.time && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
@@ -1958,12 +1965,12 @@ try {
     check('UI-MN06', 'Stop from the pill expands the bar',
       small && stopped && expanded && await w.isVisible('#main') && !await w.isVisible('#expand'));
 
-    await w.click('#more-btn', { force: true });
+    await w.locator('#bar.state-idle #more-btn').click({ timeout: 5000 });
     const menu = await until(() => w.evaluate(() => {
       const list = document.getElementById('more');
       return list.hidden ? null : list.textContent;
     }), 3000);
-    await w.click('#more-btn', { force: true });
+    await w.locator('#bar.state-idle #more-btn').click({ timeout: 5000 });
     await doubleClickGap();
     await wait(650);
     check('UI-MN07', 'idle has no Minimise item or global shortcut and a double-click leaves the full bar open',
@@ -2011,6 +2018,7 @@ try {
     await stMin.locator('#minimise-bar').uncheck();
     await closePageC(stMin);
     const fullNow = await until(async () => (await size()) === 'full' ? true : null, 4000);
+    check('UI-MN17', 'switching automatic minimise off brings the live transcript back inline', fullNow && await inlineTranscript());
     await request(epC, 'POST', '/stop', {}, 30_000);
     await idle();
     await w.click('#main', { force: true });
@@ -2018,6 +2026,23 @@ try {
     await wait(3500);
     const later = await size();
     check('UI-MN12', 'Minimise the bar while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+
+    // A window opened by hand remains the same window across both ways of revealing the controls.
+    await w.click('#tx-pop', { force: true });
+    const manual = await pageC('sidepanel.html');
+    const separate = async mode => await until(async () => (await size()) === mode, 4000) &&
+      manual && sideWindow() === manual && settingsC().transcript.popped && await w.isHidden('#tx');
+    await doubleClickGap();
+    await w.mouse.move(1, 1);
+    const keptSmall = await separate('small');
+    await move(-12);
+    const keptPeek = await separate('peek');
+    // A pending card holds a peek open until it closes.
+    await until(() => w.isHidden('#panel'), 20000);
+    await move(325);
+    const foldedAgain = await separate('small');
+    await w.click('#expand', { force: true });
+    check('UI-MN18', 'a manual pop-out stays separate through shrink, hover and Expand', keptSmall && keptPeek && foldedAgain && await separate('peek'));
   }
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();

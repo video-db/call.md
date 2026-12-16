@@ -1175,24 +1175,23 @@ test('the live transcript comes back with the full bar after the pill: Expand, t
   await p.locator('#tx').waitFor({ state: 'visible' });
 });
 
-test('the pill moves the live transcript to its own window, and back with the full bar; with it off, nothing pops', async (t) => {
-  for (const captions of [true, false]) {
+test('shrink and peek leave a manual pop-out alone and respect disabled captions', async (t) => {
+  for (const [captions, txPopped] of [[true, true], [false, false]]) {
     const p = await page(t, 'widget', {});
-    const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
-    const pops = () => p.evaluate(() => window.qa.sent.filter((m) => m.type === 'pill-tx').map((m) => m.small));
-    await p.evaluate((captions) => {
-      const base = { visible: true, signedIn: true, captions, transcript: true, options: {} };
-      window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } });
-      window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 0, running: true } });
-    }, captions);
-    await size('small');
-    assert.deepEqual(await pops(), [true], 'the pill asks for the popped window (main.js pops it only with the transcript on)');
-    await p.locator('#expand').click();
-    await size('peek');
-    assert.deepEqual(await pops(), [true], 'a peek leaves the popped window alone');
-    await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
-    await size('full');
-    assert.deepEqual(await pops(), [true, false], 'the full bar takes it back');
+    const emit = (minimised) => p.evaluate((state) => window.qa.emit({ type: 'state', state }), {
+      status: 'recording', running: true, visible: true, signedIn: true, transcript: true, options: {},
+      minimised, txPopped, captions,
+    });
+    await emit(false);
+    await emit(true);
+    await p.locator('#bar[data-size="small"]').waitFor();
+    await p.locator('#stop').hover();
+    await p.locator('#bar[data-size="peek"]').waitFor();
+    assert.equal(await p.locator('#tx').isVisible(), false);
+    await emit(false);
+    await p.locator('#bar[data-size="full"]').waitFor();
+    assert.equal(await p.locator('#tx').isVisible(), false);
+    assert.deepEqual(await p.evaluate(() => window.qa.sent.filter(m => ['tx-pop', 'pill-tx'].includes(m.type))), []);
     await p.close();
   }
 });
@@ -1200,7 +1199,7 @@ test('the pill moves the live transcript to its own window, and back with the fu
 test('Minimise the bar while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
-  const base = { visible: true, signedIn: true, options: {} };
+  const base = { visible: true, signedIn: true, captions: true, transcript: true, options: {} };
   await p.evaluate((base) => {
     window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } });
     window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 0, running: true } });
@@ -1209,8 +1208,11 @@ test('Minimise the bar while recording, switched on during a recording, shrinks 
   assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 3000, running: true } }), base);
   await size('small');
+  assert.equal(await p.locator('#tx').isVisible(), false);
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
   await size('full');
+  assert.equal(await p.locator('#tx').isVisible(), true);
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter(m => ['tx-pop', 'pill-tx'].includes(m.type))), []);
 });
 
 // Held full: the ⋮ list or the window picker keeps the bar full while it shows. Minimise turned on and then off in that

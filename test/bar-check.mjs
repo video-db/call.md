@@ -861,7 +861,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
 
 for (const scale of [1, 1.5, 2]) {
   test(`inline transcript and cards use snapped full edges above and below, ${scale}×`, async t => {
-    const page = await fixture(t, 'light', scale);
+    const page = await fixture(t, 'light', scale, 'Win32');
     await page.setViewportSize({ width: 752, height: 640 });
     const live = { captions: true, transcript: true, running: true };
     await show(page, 'recording', live);
@@ -871,22 +871,31 @@ for (const scale of [1, 1.5, 2]) {
     });
     await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1)?.parts.length === 3);
     for (const h of ['center', 'left', 'right']) for (const v of ['above', 'below']) {
-      for (const work of [752, 330, 752]) {
-        const left = 752 - work;
-        await page.evaluate(layout => emit({ type: 'layout', layout }), {
-          h, v, dock: h, barSide: 24, workLeft: left, workRight: 752,
+      // At 150% the muted compact row lands on a half-pixel tie.
+      for (const work of [752, 404, 419, 330, 752]) {
+        const left = work === 330 ? 752 - work : Math.floor((752 - work) / 2);
+        await page.evaluate(({ muted, layout }) => {
+          emit({ type: 'state', state: { muted: { them: muted } } });
+          emit({ type: 'layout', layout });
+        }, {
+          muted: work === 404 || work === 419,
+          layout: { h, v, dock: h, barSide: 24, workLeft: left, workRight: left + work },
         });
         await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-        const b = await clientBox(page, '#bar-frame');
+        const b = await clientBox(page, '#bar-surface');
         const parts = await page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts);
+        const within = (a, b) => Math.abs(a - b) * scale <= .5;
+        const aligned = (r, x, end) => within(r.x, x) && within(r.x + r.width, end);
+        assert.equal(parts.length, 3);
+        assert.ok(aligned(parts[0], b.x, b.x + b.width));
         for (const id of ['#tx', '#panel']) {
           const r = await clientBox(page, id);
           const info = JSON.stringify({ h, v, work, id, b, r, parts });
-          const within = (a, b) => Math.abs(a - b) * scale <= .5;
-          assert.ok(within(r.x, work === 330 ? left : b.x), info);
-          assert.ok(within(r.x + r.width, work === 330 ? 752 : b.x + b.width), info);
+          const x = work === 330 ? left : b.x;
+          const end = work === 330 ? left + work : b.x + b.width;
+          assert.ok(aligned(r, x, end), info);
           assert.ok(v === 'above' ? r.y + r.height < b.y : r.y > b.y + b.height, info);
-          assert.ok(parts.some(p => within(p.y, r.y) && within(p.x, r.x) && within(p.width, r.width)), info);
+          assert.ok(parts.some(p => within(p.y, r.y) && aligned(p, x, end)), info);
         }
       }
     }

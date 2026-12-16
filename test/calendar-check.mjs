@@ -646,6 +646,10 @@ test('the section tabs fade at the edge with more tabs behind it, and only there
     await p.waitForFunction(() => document.querySelector('nav.jump ul').classList.contains('fade-start'));
     s = await state(p);
     assert.deepEqual([s.start, s.end], [true, true], 'in the middle: both edges');
+    const track = await p.locator('nav.jump .jump-track').evaluate((n) => ({ mask: getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage, radius: getComputedStyle(n).borderTopLeftRadius, bg: getComputedStyle(n).backgroundColor }));
+    assert.equal(track.mask, 'none', 'the track itself never fades: only the tabs inside it');
+    assert.equal(track.radius, '8px');
+    assert.notEqual(track.bg, 'rgba(0, 0, 0, 0)');
     await shot(p, 'tabs-360-middle', theme, await nav(p));
     await ul.evaluate((u) => { u.scrollLeft = u.scrollWidth; });
     await p.waitForFunction(() => !document.querySelector('nav.jump ul').classList.contains('fade-end'));

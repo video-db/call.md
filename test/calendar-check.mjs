@@ -434,3 +434,33 @@ for (const theme of ['light', 'dark']) {
     assert.equal(await tip(), '"Anyone with this link can play the recording"', 'and on keyboard focus');
   });
 }
+
+test('in a sandboxed srcdoc frame whose name is denied, the waiting page still asks VideoDB for its next version, scrolled or not', async t => {
+  const p = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 900, height: 600 } });
+  t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  p.on('pageerror', e => errors.push(e.message));
+  await p.route('https://console.example/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Host</title><iframe sandbox="allow-scripts" style="width:880px;height:560px;border:0"></iframe><script>window.got = []; addEventListener("message", (e) => got.push(e.data && e.data.kind));</script>' }));
+  await p.route(/^(?!https:\/\/console\.example\/).*/, route => (route.request().url().startsWith('data:') ? route.continue() : route.abort()));
+  const t0 = now - 10 * 60000;
+  const events = [{ t: 'started', ts: t0, started_at: new Date(t0).toISOString() }];
+  for (let i = 0; i < 40; i++) events.push({ t: 'transcript', ts: t0 + (i * 6 + 4) * 1000, src: i % 2 ? 'them' : 'me', text: `Line ${i} of a synthetic call, long enough to fill the page.`, start: t0 + i * 6000, end: t0 + (i * 6 + 4) * 1000 });
+  events.push({ t: 'ended', ts: t0 + 300000, duration_sec: 300 });
+  const model = buildReview({ info: { meeting_id: 'deny', title: 'Synthetic denial check', started_at: new Date(t0).toISOString(), ended_at: new Date(t0 + 300000).toISOString(), duration_sec: 300, status: 'done', export: { status: 'ready', stream_url: 'https://stream.example/a.m3u8' } }, events, summary: '' }, { now: Date.now(), claudeApp: false });
+  const html = renderSharedHtml({ ...model, generatedAt: Date.now(), pending: { ...model.pending, summary: true } }, { streamUrl: 'https://stream.example/a.m3u8' });
+  assert.match(html, /artifact:refresh/, 'a waiting page');
+  // A host that denies the frame's name, set up before the page's own scripts; its 20-second timer runs at once.
+  const denial = `<script>Object.defineProperty(window, 'name', { get() { throw new Error('denied'); }, set() { throw new Error('denied'); } });
+    const every = window.setInterval; window.setInterval = (fn, ms) => (ms === 20000 ? (window.runRefresh = fn, 0) : every(fn, ms));</script>`;
+  for (const y of [0, 400]) {
+    await p.goto('https://console.example/artifact/test');
+    await p.locator('iframe').evaluate((f, html) => { f.srcdoc = html; }, html.replace('<head>', '<head>' + denial));
+    const frame = await (await p.locator('iframe').elementHandle()).contentFrame();
+    await frame.waitForFunction(() => typeof window.runRefresh === 'function');
+    await frame.evaluate((y) => { scrollTo(0, y); window.runRefresh(); }, y);
+    await p.waitForFunction(() => window.got.includes('artifact:refresh'));
+    assert.equal(frame.url(), 'about:srcdoc', `scrollY ${y}: the frame stays`);
+  }
+  const reported = errors.splice(0);
+  assert.ok(reported.every((m) => !/denied/.test(m)), 'no denial escapes the page: ' + reported.join(' | '));
+});

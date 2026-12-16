@@ -1135,6 +1135,20 @@ test('in VideoDB\'s frame, a refresh keeps the reader\'s place without touching 
   const place = JSON.parse(saved.name.slice('call-position:'.length));
   assert.deepEqual(place, { open: true, y: 640, id: 'summary', top: 40 }, 'the place, and nothing read from history');
   assert.deepEqual(run({ nameThrows: true }).posted, ['artifact:refresh'], 'saving the place failed: the refresh still goes');
+  // A host that denies every write, the empty one too, at the top of the page and scrolled.
+  for (const y of [0, 640]) {
+    let tick;
+    const posted = [];
+    const win = { parent: { postMessage: (m) => posted.push(m.kind) } };
+    Object.defineProperty(win, 'name', { get: () => { throw new Error('denied'); }, set: () => { throw new Error('denied'); } });
+    vm.runInNewContext(script, {
+      window: win, history: {}, scrollY: y, innerHeight: 600, Date: { now: () => model.generatedAt }, JSON,
+      document: { querySelector: () => null, querySelectorAll: () => [{ id: 'summary', getBoundingClientRect: () => ({ top: 40 }) }], getElementById: () => null },
+      location: { reload: () => posted.push('reload') }, setInterval: (fn) => { tick = fn; }, clearInterval() {},
+    });
+    tick();
+    assert.deepEqual(posted, ['artifact:refresh'], `scrollY ${y}, every name write denied: the refresh still goes`);
+  }
 
   // The next version restores it: by the section when its offset is known, else by the saved scroll.
   const restoreSrc = require('../lib/review-page/script').SHARED_SCRIPT.match(/[(]function restoreReadingPosition\(\) \{[\s\S]*?\n\}[)][(][)];/)[0];
@@ -1157,4 +1171,15 @@ test('in VideoDB\'s frame, a refresh keeps the reader\'s place without touching 
   assert.deepEqual(calls.splice(0), [640], 'no saved offset: the saved scroll, never NaN');
   ctx({ open: false, y: 640, id: 'summary', top: null }, 300);
   assert.deepEqual(calls.splice(0), [640]);
+  // Denied: reading the name restores nothing and throws nothing; clearing it still restores.
+  const denied = (get, set) => {
+    const win = { parent: {}, addEventListener() {}, scrollTo: (o) => calls.push(o.top) };
+    let name = 'call-position:' + JSON.stringify({ open: false, y: 640, id: 'summary', top: 40 });
+    Object.defineProperty(win, 'name', { get: () => { if (get) throw new Error('denied'); return name; }, set: (v) => { if (set) throw new Error('denied'); name = v; } });
+    vm.runInNewContext(restoreSrc, { window: win, scrollY: 100, JSON, Number, document: { querySelector: () => null, getElementById: () => ({ getBoundingClientRect: () => ({ top: 300 }) }) } });
+  };
+  assert.doesNotThrow(() => denied(true, false));
+  assert.deepEqual(calls.splice(0), [], 'an unreadable name: nothing to restore');
+  assert.doesNotThrow(() => denied(false, true));
+  assert.deepEqual(calls.splice(0), [360], 'a name that cannot be cleared: the place is still restored');
 });

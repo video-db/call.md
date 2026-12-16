@@ -229,15 +229,22 @@ function sharedPlayer() {
 function restoreReadingPosition() {
   let place;
   if (window.parent !== window) {
-    if (!window.name.startsWith('call-position:')) return;
-    try { place = JSON.parse(window.name.slice('call-position:'.length)); } catch { return; }
-    window.name = '';
+    // Best effort: a host may deny the frame's name, which only costs the reader's place.
+    let name = '';
+    try { name = String(window.name || ''); } catch { return; }
+    if (!name.startsWith('call-position:')) return;
+    try { place = JSON.parse(name.slice('call-position:'.length)); } catch { return; }
+    try { window.name = ''; } catch {}
   } else {
-    place = history.state?.callReadingPosition;
-    if (!place) return;
-    const state = { ...history.state };
-    delete state.callReadingPosition;
-    history.replaceState(state, '');
+    try {
+      place = history.state?.callReadingPosition;
+      if (!place) return;
+      const state = { ...history.state };
+      delete state.callReadingPosition;
+      history.replaceState(state, '');
+    } catch {
+      return; // A page that denies history has no place to restore.
+    }
   }
   if (!place || !Number.isFinite(place.y)) return;
   const details = document.querySelector('#transcript details');

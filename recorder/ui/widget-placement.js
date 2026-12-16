@@ -341,9 +341,11 @@ function fitStack(h, at, width, growth, left, right) {
   // Wrap text once when a control finishes entering or leaving. The
   // display name's width is already excluded from the reference.
   const nameOnly = a => a.effect.target === chScreen && chScreen.classList.contains('live') && a.transitionProperty === 'width';
-  if (releasingStop || widthTransitions().some(a => !nameOnly(a))) return;
-  if (!growth) foldedWidth = width;
-  if (!foldedWidth) return;
+  // Only the reference width waits for the controls to settle. A display
+  // change must still move and cap the stack, even during a frozen fold.
+  const settling = releasingStop || widthTransitions().some(a => !nameOnly(a));
+  if (!growth && !settling) foldedWidth = width;
+  if (!foldedWidth) foldedWidth = pixel(width - growth);
   const span = Math.min(Math.max(360, foldedWidth), right - left);
   const start = h === 'right' ? at + width - foldedWidth : at;
   // A free placement near an edge can pin the host without docking the bar.

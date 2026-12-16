@@ -372,6 +372,432 @@ test('a capture program that writes no file records as before: its process ends 
   await ctx.rec.shutdown();
 });
 
+// Run the menu's Quit handler with a manually advanced quit timer. Capture and processing use the real recorder.
+function quitMenu(recorder) {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const quit = main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('async function shutdownAndExit'));
+  const events = [], notices = [], rows = [], exits = [], timers = [];
+  const Q = require('../lib/prompts');
+  const questions = new Q.Questions();
+  let check;
+  let now = 0;
+  const routes = main.match(/^function routes\([^]*?^}/m)[0];
+  const busy = main.match(/^function busyWith\([^]*?^}/m)[0];
+  const auth = { pending: false };
+  const { EventEmitter } = require('node:events');
+  const app = new EventEmitter();
+  app.quit = () => app.emit('before-quit', { preventDefault() {} });
+  const process = Object.assign(new EventEmitter(), { env: {} });
+  const beforeQuit = main.slice(main.indexOf("  app.on('before-quit'"), main.indexOf('  // Coming to the front:', main.indexOf("  app.on('before-quit'")));
+  const signals = main.slice(main.indexOf('  const onSignal ='), main.indexOf("  process.on('uncaughtException'"));
+  const system = main.match(/^  powerMonitor.on\('shutdown'[^]*?^  }\);/m)[0];
+  const powerMonitor = new EventEmitter();
+  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'onSessionEnd'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
+  const menu = require('node:vm').runInNewContext([quit, routes, busy, ...gates, beforeQuit, signals, system, `({
+    quitWaiting: () => Boolean(quitPending), requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
+  })`].join('\n'), {
+    recorder, Q, questions, auth, NAME: 'Call.md', path, DATA: recorder.d.dataDir,
+    process, app, powerMonitor, BUSY_WORDS: {}, queueMicrotask,
+    store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
+    appWindow: { open: (_, { row }) => rows.push(row) },
+    setPill: (slot, card) => questions.set(slot, card), report: assert.fail,
+    setWidgetVisible: (visible) => events.push(visible ? 'shown' : 'hidden'),
+    ask: async (kind, { card }) => { events.push(kind); questions.set(kind, card); },
+    widgetShown: () => false, widget: null, PLUGIN: {}, activeKeys: {}, hotkeysRegistered() {}, accelText() {}, contentProtected: false,
+    flash() {}, stopAgentRuns() {}, dropHeldCall() {}, removeRecorderJson() {},
+    shutdownAndExit: (why) => {
+      assert.equal(recorder.quitting, true);
+      exits.push(why);
+      events.push('quit');
+    },
+    Date: class extends Date { static now() { return now; } },
+    setTimeout: (fn) => timers.push(fn),
+    setInterval: (fn) => (check = fn), clearInterval: () => { check = null; },
+  });
+  recorder.d.quitWaiting = menu.quitWaiting;
+  recorder.d.recordingChanged = menu.recordingChanged;
+  recorder.d.recordingStarted = () => menu.callOffQuit('start');
+  recorder.d.saveInterrupted = () => menu.callOffQuit('save failed');
+  return {
+    events, notices, rows, exits, timers, auth, app, process, powerMonitor, ...menu,
+    quit: () => menu.requestQuit({ fromMenu: true }),
+    intent: () => questions.get('quit-now')?.intent,
+    quitNow: () => menu.answerQuitNow('quit-now', questions.get('quit-now')?.intent),
+    advance(ms = 4000) {
+      for (let elapsed = 0; elapsed < ms && check; elapsed += 2000) {
+        now += 2000;
+        check();
+      }
+    },
+  };
+}
+
+for (const restart of [false, true]) {
+  test(restart ? 'Quit while the capture process restarts during sending waits for Ready' : 'Quit during sending waits for Ready', async (t) => {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    const { m, c } = await recordAndStop(ctx);
+    const file = c.fileReady();
+    await until(() => relays(c).length > 0);
+    c.progress(80);
+    const menu = quitMenu(ctx.rec);
+    if (restart) {
+      c.crash(0);
+      assert.equal(ctx.rec.snapshot().sending.state, 'waiting');
+    }
+    await menu.quit();
+    menu.advance();
+    assert.deepEqual(menu.events, ['hidden']);
+    if (restart) {
+      assert.deepEqual(ctx.rec.notReady(), [m.id]);
+      menu.advance(100_000);
+      assert.deepEqual(menu.events, ['hidden']);
+      await until(() => client() !== c && relays(client()).length > 0, 2000, 'a new process sending the same file');
+      assert.equal(relays(client())[0].recordingId, file.recordingId);
+      menu.advance();
+      assert.deepEqual(menu.events, ['hidden']);
+    }
+    client().progress(100, file.sessionId);
+    menu.advance(18_000);
+    assert.deepEqual(menu.events, ['hidden']);
+    client().delivered({ sessionId: file.sessionId });
+    assert.equal(infoOf(m.dir).export.status, 'ready');
+    menu.advance();
+    assert.deepEqual(menu.events, ['hidden', 'quit']);
+  });
+}
+
+test('Quit waits through server processing even between checks of a long call', async (t) => {
+  const ctx = setup({ local: false });
+  t.after(() => ctx.rec.shutdown());
+  const { m } = await recordAndStop(ctx);
+  ctx.rec.exportPolls.get(m.id).began -= 11 * MIN;
+  assert.ok(ctx.rec.busyWith().includes('export'), 'an old export still blocks updates');
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  menu.advance();
+  assert.deepEqual(menu.events, ['hidden']);
+  ctx.state.exported = true;
+  await until(() => infoOf(m.dir).export.status === 'ready');
+  menu.advance();
+  assert.deepEqual(menu.events, ['hidden', 'quit']);
+});
+
+test('Quit with nothing pending exits immediately', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  assert.deepEqual(menu.events, ['quit']);
+});
+
+test('Quit waits through a temporary failure but stops waiting on terminal failure', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  c.fileReady();
+  await until(() => relays(c).length > 0);
+  c.relayFailed({ retrying: true, retryable: true });
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  menu.advance();
+  assert.deepEqual(menu.events, ['hidden']);
+  c.relayFailed();
+  menu.advance();
+  assert.deepEqual(menu.events, ['hidden']);
+  assert.equal(menu.notices[1].body, "Your recording couldn't be processed. Call.md is staying open.");
+  assert.equal(menu.notices.length, 2);
+  await menu.quit();
+  assert.deepEqual(menu.events, ['hidden', 'quit']);
+});
+
+test('Quit while finishing still allows Quit now and caps the wait at 30 minutes', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  await menu.quit();
+  assert.deepEqual(menu.events, ['hidden', 'quit-now']);
+  menu.quitNow();
+  assert.deepEqual(menu.events, ['hidden', 'quit-now', 'quit']);
+  assert.deepEqual(menu.exits, ['quit-now']);
+  const next = setup();
+  t.after(() => next.rec.shutdown());
+  const other = await recordAndStop(next);
+  const capped = quitMenu(next.rec);
+  await capped.quit();
+  capped.advance(30 * MIN - 2000);
+  assert.deepEqual(capped.events, ['hidden']);
+  capped.advance(2000);
+  assert.deepEqual(capped.events, ['hidden', 'quit']);
+  assert.deepEqual(capped.exits, ['quit-timeout']);
+  other.c.fileFailed();
+  c.fileFailed();
+});
+
+for (const order of ['first', 'last', 'failure']) {
+  test(`Quit follows both recordings independently, completing ${order} first`, async (t) => {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    const first = await recordAndStop(ctx);
+    const file = first.c.fileReady();
+    await until(() => relays(first.c).length);
+    const { m, c } = await recordAndStop(ctx, 'Second call');
+    await until(() => relays(c).length);
+    c.relayFailed({ sessionId: file.sessionId, retrying: true });
+    c.askToken({ sessionId: 'unmatched', recordingId: 'foreign' });
+    const menu = quitMenu(ctx.rec);
+    await menu.quit();
+    assert.equal(menu.notices[0].body, 'Call.md closes once your recordings are ready.');
+    assert.deepEqual(ctx.rec.notReady(), [first.m.id, m.id]);
+    assert.equal(menu.post({ when_idle: true, installer: true }).busy, true);
+    if (order === 'failure') {
+      c.fileFailed();
+      assert.equal(menu.notices[1].body, "One of your recordings couldn't be processed. Call.md is staying open.");
+      menu.notices[1].onClick();
+      assert.deepEqual(menu.rows, [m.id]);
+      ctx.rec.deliveryFailed(m.captureSessionId, 'file_failed');
+      assert.equal(menu.notices.length, 2);
+    } else if (order === 'first') c.delivered({ sessionId: file.sessionId });
+    else c.delivered();
+    menu.advance();
+    assert.deepEqual(menu.events, ['hidden']);
+    assert.equal(ctx.rec.notReady().length, 1);
+    if (order === 'first') c.delivered();
+    else c.delivered({ sessionId: file.sessionId });
+    await tick(10);
+    assert.deepEqual(ctx.rec.notReady(), []);
+    assert.deepEqual(menu.exits, order === 'failure' ? [] : ['quit']);
+    assert.ok(relays(c).every((r) => r.recordingId !== 'foreign'));
+  });
+}
+
+test('Quit waits for a usable link after processing completes, including across relaunch', async (t) => {
+  const ctx = setup();
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady();
+  await until(() => relays(c).length);
+  ctx.state.video.playerUrl = ctx.state.video.streamUrl = null;
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  c.delivered({ playerUrl: null, streamUrl: null });
+  await tick(60);
+  assert.equal(ctx.rec.delivery.busy(), false);
+  assert.equal(infoOf(m.dir).export.status, 'pending');
+  assert.equal(infoOf(m.dir).export.video_id, 'm-file-1');
+  menu.advance();
+  assert.deepEqual(menu.exits, []);
+  assert.equal(relays(c).length, 1);
+  await ctx.rec.shutdown();
+  const again = setup({ dataDir: ctx.dataDir, keepCapture: true });
+  t.after(() => again.rec.shutdown());
+  again.rec.resumeExportPolls();
+  assert.deepEqual(again.rec.notReady(), [m.id]);
+  const resumed = quitMenu(again.rec);
+  await resumed.quit();
+  await until(() => resumed.exits.length);
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+  assert.ok(infoOf(m.dir).export.player_url);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'no new sender to fetch a link');
+  again.rec.deliveryFailed(m.captureSessionId, 'delivery_failed');
+  assert.equal(infoOf(m.dir).export.status, 'ready');
+});
+
+test('Quit, installer, restart, sign-out and update agree across old pending phases without a poll', async (t) => {
+  const ctx = setup({ signedIn: false });
+  const { rec } = ctx;
+  t.after(() => rec.shutdown());
+  const add = (n, exp) => {
+    const id = '2026-01-01-1000-call-' + n;
+    const dir = P.meetingDir(ctx.dataDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const date = new Date(Date.now() - n * MIN).toISOString();
+    store.writeJson(path.join(dir, 'info.json'), { started_at: date, ended_at: date, capture_session_id: 'session-' + n, status: 'complete', export: exp });
+    return id;
+  };
+  for (let n = 0; n < 31; n++) add(n, { status: 'failed' });
+  const ids = ['exporting', 'mixing', 'delivering', undefined].map((stage, n) => add(32 + n, { status: 'pending', stage }));
+  ids.push(add(36, { status: 'ready', video_id: 'waiting-for-links' }));
+  const menu = quitMenu(rec);
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok);
+  rec.resumeExportPolls();
+  assert.deepEqual(rec.notReady(), ids);
+  menu.timers.shift()();
+  assert.deepEqual(menu.exits, []);
+  for (const poll of rec.exportPolls.values()) clearTimeout(poll.timer);
+  rec.exportPolls.clear();
+  for (const id of ids) {
+    assert.equal(menu.status().busy, true);
+    assert.equal(menu.updatesBusy(), true);
+    assert.equal(menu.signOut().ok, false);
+    menu.restartApp();
+    assert.equal(menu.post({ when_idle: true, installer: true }).busy, true);
+    rec.exportFailed(id, 'timeout');
+  }
+  assert.deepEqual(rec.notReady(), []);
+  menu.auth.pending = true;
+  assert.ok(menu.post({ when_idle: true }).busy);
+  menu.auth.pending = false;
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok);
+  menu.timers.shift()();
+  assert.deepEqual(menu.exits, ['installer']);
+  assert.equal(rec.start().status, 'quitting');
+});
+
+test('Quit intent is cancelled on reopen and on an accepted start, including stale card answers', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  c.fileReady();
+  await until(() => relays(c).length);
+  const menu = quitMenu(ctx.rec);
+  await menu.quit();
+  await menu.quit();
+  const old = menu.intent();
+  menu.callOffQuit('reopened');
+  await menu.quit();
+  await menu.quit();
+  menu.answerQuitNow('quit-now', old);
+  assert.deepEqual(menu.exits, []);
+  menu.answerQuitNow('quit-keep', menu.intent());
+  assert.ok(ctx.rec.start({}).ok);
+  menu.advance(31 * MIN);
+  assert.deepEqual(menu.exits, []);
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.status, 'recording');
+});
+
+test('Stop and quit registers before saving and cancellation survives the Stop continuation', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const menu = quitMenu(ctx.rec);
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  await menu.quit();
+  await menu.answerQuit('quit-cancel');
+  assert.equal(ctx.rec.status, 'recording');
+  await menu.quit();
+  const id = ctx.rec.m.id;
+  await menu.answerQuit('quit-stop');
+  assert.deepEqual(ctx.rec.notReady(), [id]);
+  assert.equal(menu.post({ when_idle: true }).busy, true);
+  menu.callOffQuit('reopened');
+  await ctx.rec.stopPromise;
+  client().fileReady();
+  client().delivered();
+  await tick(20);
+  assert.deepEqual(menu.exits, []);
+});
+
+test('plain control Quit waits for a live call and never overrides an existing wait', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const menu = quitMenu(ctx.rec);
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.ok(menu.post({}).waiting);
+  await ctx.rec.stopPromise;
+  assert.ok(menu.post({}).waiting);
+  assert.deepEqual(menu.events, ['hidden']);
+  client().fileReady();
+  client().delivered();
+  await until(() => menu.exits.length);
+  assert.deepEqual(menu.exits, ['quit']);
+});
+
+test('an interrupted save retains its marker and cancels Quit', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const menu = quitMenu(ctx.rec);
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  const m = ctx.rec.m;
+  ctx.rec.saveInfo = () => { throw new Error('disk full'); };
+  await menu.quit();
+  await menu.answerQuit('quit-stop');
+  await ctx.rec.stopPromise;
+  assert.equal(infoOf(m.dir).status, 'recording');
+  assert.deepEqual(ctx.rec.notReady(), [m.id]);
+  menu.advance(31 * MIN);
+  assert.deepEqual(menu.exits, []);
+  client().fileFailed();
+});
+
+test('external Quit waits for processing and ignores unrelated background work', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  ctx.rec.summaryJobs.set('another', Promise.resolve());
+  ctx.rec.reviewJobs.set('another', Promise.resolve());
+  const menu = quitMenu(ctx.rec);
+  menu.app.quit();
+  await tick(5);
+  assert.deepEqual(menu.events, ['hidden']);
+  c.fileReady();
+  c.delivered();
+  await until(() => menu.exits.length);
+  assert.deepEqual(menu.exits, ['quit']);
+  assert.ok(menu.updatesBusy());
+});
+
+for (const why of ['SIGTERM', 'SIGINT', 'system-shutdown', 'session-end']) {
+  test(why + ' keeps the bounded shutdown during processing', async (t) => {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    const { c } = await recordAndStop(ctx);
+    c.fileReady();
+    const menu = quitMenu(ctx.rec);
+    if (why === 'session-end') {
+      menu.onSessionEnd({}, 'query');
+      assert.deepEqual(menu.exits, []);
+      menu.onSessionEnd({}, 'end');
+    } else if (why === 'system-shutdown') menu.powerMonitor.emit('shutdown');
+    else menu.process.emit(why);
+    assert.deepEqual(menu.exits, [why.startsWith('SIG') ? 'signal' : why]);
+    assert.equal(menu.notices.length, 0);
+  });
+}
+
+test('plain idle Quit does not stop a start accepted during the reply gap', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const menu = quitMenu(ctx.rec);
+  assert.ok(menu.post({}).ok);
+  ctx.rec.start({});
+  menu.timers.shift()();
+  assert.deepEqual(menu.exits, []);
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.status, 'recording');
+});
+
+for (const waiting of [false, true]) {
+  test(`a delayed credential cannot open the chooser during ${waiting ? 'a Quit wait' : 'shutdown'}`, async (t) => {
+    const ctx = setup();
+    const { rec } = ctx;
+    const previous = waiting ? await recordAndStop(ctx) : null;
+    const menu = quitMenu(rec);
+    const key = Promise.withResolvers();
+    rec.d.windowRecording = true;
+    rec.d.auth.credential = () => key.promise;
+    rec.t.windowPickMs = 200;
+    const pick = rec.screenClick();
+    await menu.quit();
+    const shutdown = waiting ? null : rec.shutdown();
+    t.after(() => shutdown || rec.shutdown());
+    key.resolve('test');
+    await tick(10);
+    assert.equal(Boolean(rec.picker), false);
+    assert.equal((await pick).ok, false);
+    if (previous) {
+      previous.c.fileReady();
+      previous.c.delivered();
+      await until(() => menu.exits.length);
+    }
+    assert.deepEqual(menu.exits, ['quit']);
+  });
+}
+
 test('quitting right after Stop: the file gets a moment to close, the process ends, and the meeting still waits for its recording [FILE-27]', async () => {
   const ctx = setup();
   const { m, c } = await recordAndStop(ctx);

@@ -387,3 +387,14 @@ test('openBounds and placedByCompositor', () => {
   assert.equal(windows.placedByCompositor('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false, 'the session type wins');
   assert.equal(windows.placedByCompositor('linux', {}), false);
 });
+
+test('a processing failure opens Calls on the requested row, including on first load', () => {
+  const h = harness();
+  h.controller.open(null, { row: 'failed-call' });
+  const w = h.current();
+  w.webContents.emit('did-finish-load');
+  h.controller.open(null, { row: 'second-call' });
+  const opened = w.sent.filter(([, m]) => m.type === 'open').map(([, m]) => [m.view, m.row, m.id]);
+  assert.deepEqual(opened, [['calls', 'failed-call', null], ['calls', 'second-call', null]]);
+  assert.deepEqual(h.selections, []);
+});

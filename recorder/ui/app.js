@@ -503,6 +503,7 @@
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
+  let focusRow = null;
   function renderList() {
     const visible = visibleCalls(S.state.calls, S.query), content = $('content');
     const fresh = (id) => S.justReady.has(id);
@@ -513,7 +514,7 @@
       S.listStamp = '';
     }
     renderComingUp();
-    if (S.listStamp === stamp) return;
+    if (S.listStamp === stamp && !focusRow) return;
     const scroll = content.scrollTop;
     const active = doc.activeElement && doc.activeElement.dataset.callId;
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
@@ -550,6 +551,14 @@
       }
     }
     content.scrollTop = scroll;
+    if (focusRow) {
+      const row = [...content.querySelectorAll('.call-row')].find((node) => node.dataset.callId === focusRow);
+      if (row) {
+        focusRow = null;
+        row.focus();
+        row.scrollIntoView({ block: 'nearest' });
+      }
+    }
   }
   function showCalls(focusSearch = false) {
     const from = S.view, id = S.selected;
@@ -959,7 +968,11 @@
     if (!message || typeof message !== 'object') return;
     if (message.type === 'state') receiveState(message.state);
     else if (message.type === 'open') {
-      if (message.id) openCall(message.id);
+      if (message.row) {
+        focusRow = message.row;
+        S.query = $('call-search').value = '';
+        showCalls();
+      } else if (message.id) openCall(message.id);
       else if (message.view === 'connect') showConnect();
       else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(); }
       else showCalls(message.search === true);

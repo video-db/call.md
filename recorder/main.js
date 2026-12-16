@@ -705,7 +705,7 @@ function renderPill(fresh) {
   previewsFor(pill);
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
-  if (fresh && pill && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
+  if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
   // The keyboard is taken only once a text field is clicked (widget 'typing'), and let go when no card needs it:
   // switching it on macOS redraws the window, and doing it on every open and close flickered.
   if (!(pill && pill.kind === 'window')) allowTyping(false);
@@ -2066,7 +2066,7 @@ function meetingAction(msg) {
   return { ok: true };
 }
 
-function onPillAction(id, slot) {
+function onPillAction(id, slot, intent) {
   const pill = (slot && questions.get(slot)) || questions.current();
   if (!pill) return;
   if (pill.slot === 'quit') {
@@ -2074,7 +2074,7 @@ function onPillAction(id, slot) {
   } else if (pill.slot === 'during') {
     answerDuring(id);
   } else if (pill.slot === 'quit-now') {
-    answerQuitNow(id);
+    answerQuitNow(id, intent);
   } else if (id === 'dismiss' && pill.slot === 'setup') {
     // Welcome and Connect stay until the person signs in.
     if (auth.status().signedIn) closeSetup();
@@ -2625,7 +2625,7 @@ ipcMain.on('widget', (event, msg) => {
       if (during) showDuring(during);
       break;
     case 'pill-action':
-      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null);
+      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null, msg.intent);
       break;
     case 'expanded': {
       // Expand opens the bar only for now. The first times, one line says how to keep it full.
@@ -5451,7 +5451,7 @@ function routes() {
       // { when_idle: true } (an update): only when nothing would be cut short.
       if (b && b.when_idle) {
         const busy = busyWith();
-        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${busy.map((k) => BUSY_WORDS[k] || k).join(', ')}, so it keeps running for now.` };
+        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${[...new Set(busy.map((k) => BUSY_WORDS[k] || k))].join(', ')}, so it keeps running for now.` };
         // Leave time for the HTTP reply. A recording can start in that gap.
         // Recheck and close the start gate in one turn, without going through app.quit().
         setTimeout(() => {
@@ -5459,12 +5459,15 @@ function routes() {
         }, 100);
         return { ok: true };
       }
-      // A recording still processing: Call.md closes once it is ready, as Quit in the menu does.
-      if (!recorder.m && recordingNotReady()) {
-        quitAfterProcessing();
-        return { ok: true, waiting: true, message: `${NAME} closes once the recording is ready.` };
+      // A plain control request may stop the current call, never one started during the reply gap.
+      if (quitPending || recordingNotReady() || recorder.m || recorder.pending) {
+        requestQuit().catch(report);
+        return { ok: true, waiting: true, message: quitNotice() };
       }
-      setTimeout(() => quitApp(), 100);
+      const generation = quitGeneration;
+      setTimeout(() => {
+        if (generation === quitGeneration && !recorder.m && !recorder.pending) requestQuit().catch(report);
+      }, 100);
       return { ok: true };
     },
   };
@@ -5475,8 +5478,8 @@ const BUSY_WORDS = {
   starting: 'starting a recording',
   saving: 'saving a recording',
   coach_review: 'writing a call review',
-  export: 'fetching a recording link',
-  delivery: 'sending a recording to VideoDB',
+  export: 'processing a recording',
+  delivery: 'processing a recording',
   signing_in: 'waiting for a sign-in',
 };
 
@@ -5584,100 +5587,132 @@ function quitApp() {
   app.quit();
 }
 
-/**
- * Quit from the menu. During a recording it asks first, on a card on the controls (answerQuit); the recording carries
- * on meanwhile, and is saved before Call.md closes.
- */
+const QUIT_AFTER_PROCESSING_MS = 30 * 60_000;
+const recordingNotReady = () => recorder.notReady().length > 0 || Boolean(recorder.stopPromise);
+let quitPending = null;
+let quitGeneration = 0;
+let quitOnBoot = false;
+
+function quitNotice() {
+  return recorder.notReady().length > 1 ? 'Call.md closes once your recordings are ready.' : 'Call.md closes once your recording is ready.';
+}
+
+// The menu, bar, Dock and keyboard all arrive here. Repeated control requests never override a wait.
 async function requestQuit({ fromMenu = false } = {}) {
+  if (quitting) return;
+  if (quitPending) {
+    if (fromMenu) {
+      const card = questions.get('quit-now');
+      if (card) setPill('quit-now', card);
+      else await ask('quit-now', { card: { ...Q.quitNowPill(), intent: quitPending.id } });
+    }
+    return;
+  }
   if (fromMenu && Q.quitNeedsConfirm(recorder.status)) {
-    // Asked again: the card already open comes back to the front, on screen.
     if (confirmingQuit()) setPill('quit', questions.get('quit'));
     else {
       log('info', 'quit asks first: a recording is running');
-      ask('quit', { card: Q.quitPill() }).catch(report);
+      await ask('quit', { card: Q.quitPill() });
     }
     return;
-  } else if (fromMenu && recordingNotReady()) {
-    // A recording still being saved or processing: no question. The controls go at once, and Call.md quits by itself once it is
-    // ready (at most QUIT_AFTER_PROCESSING_MS; what is left goes on at the next start).
-    quitAfterProcessing();
-    return;
   }
-  // Stay quit: new sessions do not relaunch it until the user records again.
-  if (fromMenu) store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady()) return quitAfterProcessing();
+  commitQuit('quit', fromMenu);
 }
 
-/** The quit card's answer. Cancel and its ×: nothing happens, and the recording goes on. */
 async function answerQuit(id) {
   setPill('quit', null);
-  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status)) return;
+  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status) || quitPending) return;
   log('info', 'stop and quit');
-  // Stop and quit: stopped and saved here, then processed before Call.md closes, as a recording already stopped is.
-  // (Quitting at once would leave the processing to the next start.)
-  setWidgetVisible(false);
-  await recorder.stop('quit').catch(report);
-  // A Quit while it was saving has already set Call.md waiting: no question about that.
-  if (!quitPending) quitAfterProcessing();
+  quitAfterProcessing();
 }
 
-const QUIT_AFTER_PROCESSING_MS = 30 * 60_000; // a long call can take this long to process
-/** A stopped recording still being saved, or processing: quitting waits for it rather than asking. */
-const recordingNotReady = () => recorder.busyWith().some((b) => b === 'saving' || b === 'delivery');
-let quitPending = null;
 function quitAfterProcessing() {
-  // A second Quit while waiting (the tray icon, the Dock, ⌘Q) asks on the controls before it cuts the processing short.
-  if (quitPending) {
-    ask('quit-now', { card: Q.quitNowPill() }).catch(report);
-    return;
-  }
   log('info', 'quit waits for a recording still processing');
   quitWaited = true;
+  const wait = { id: ++quitGeneration, deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
+  quitPending = wait;
+  wait.timer = setInterval(checkQuit, 2000);
   setWidgetVisible(false);
-  notify({ body: `${NAME} closes once your recording is ready.` });
-  const startedAt = Date.now();
-  let quiet = 0; // two quiet checks in a row: no gap between saving and processing ends it early
-  quitPending = setInterval(() => {
-    // A recording started while waiting (the shortcut, a call card) calls the quit off.
-    if (Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
-    quiet = recordingNotReady() ? 0 : quiet + 1;
-    if (quiet < 2 && Date.now() - startedAt < QUIT_AFTER_PROCESSING_MS) return;
-    clearInterval(quitPending);
-    quitPending = null;
-    store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-    quitApp();
-  }, 2000);
+  // Register intent before Stop. Stop registers its recording before the first await.
+  const stop = recorder.m || recorder.pending ? recorder.stop('quit') : recorder.startPromise;
+  if (recordingNotReady()) notify({ body: quitNotice() });
+  Promise.resolve(stop).then(() => {
+    if (quitPending !== wait) return;
+    wait.stopping = false;
+    checkQuit();
+  }, (error) => {
+    if (quitPending === wait) callOffQuit('stop failed');
+    report(error);
+  });
 }
 
-/** Call.md stays open after all: the wait to close (quitAfterProcessing) and its card go. why: for the log. */
+function recordingChanged(failedId) {
+  if (!quitPending || quitting) return;
+  if (!failedId) {
+    // Let the writer finish publishing the result before teardown.
+    queueMicrotask(checkQuit);
+    return;
+  }
+  callOffQuit('processing failed');
+  notify({
+    body: recorder.notReady().length
+      ? "One of your recordings couldn't be processed. Call.md is staying open."
+      : "Your recording couldn't be processed. Call.md is staying open.",
+    onClick: () => appWindow?.open(null, { row: failedId }),
+  });
+}
+
+function checkQuit() {
+  if (!quitPending || quitting) return;
+  if (Date.now() >= quitPending.deadline) return commitQuit('quit-timeout');
+  if (quitPending.stopping) return;
+  if (recorder.pending || recorder.startPromise || Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
+  if (!recordingNotReady() && !recorder.m) commitQuit('quit');
+}
+
+function commitQuit(why, mark = true) {
+  if (quitting) return;
+  if (why === 'quit' && (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady())) return;
+  recorder.quitting = true;
+  quitDirect = true;
+  if (quitPending) clearInterval(quitPending.timer);
+  quitPending = null;
+  if (mark) {
+    try {
+      store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
+    } catch (error) {
+      report(error);
+    }
+  }
+  beginQuit(why);
+}
+
 function callOffQuit(why) {
+  quitGeneration++;
+  quitOnBoot = false;
   if (!quitPending) return;
-  clearInterval(quitPending);
+  clearInterval(quitPending.timer);
   quitPending = null;
   setPill('quit-now', null);
   log('info', `quit called off: ${why}`);
 }
 
-/** The processing card's answer. Keep processing and its ×: the controls go again, and Call.md still closes once it is ready. */
-function answerQuitNow(id) {
+function answerQuitNow(id, intent) {
+  if (!quitPending || quitPending.id !== intent) return;
   setPill('quit-now', null);
-  if (!quitPending) return;
   if (id !== 'quit-now') {
     setWidgetVisible(false);
     return;
   }
-  clearInterval(quitPending);
-  quitPending = null;
-  log('info', 'quit now, with a recording still processing');
-  store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  commitQuit('quit-now');
 }
 
 /** Stops and saves a recording (waiting up to QUIT_WAIT_MS), then exits. */
 let quitWaited = false; // Quit waited for a recording to finish processing (quitAfterProcessing)
 async function shutdownAndExit(why) {
   log('info', 'quitting', { why, recording: Boolean(recorder && recorder.m) });
-  const via = why === 'quit' || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
+  const via = why.startsWith('quit') || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
   track('callmd_app_quit', { via, recording: Boolean(recorder && recorder.m), waited_for_processing: quitWaited });
   // Decided before the recorder stops: an update never goes in over a recording or one still processing.
   const busyAtQuit = updatesBusy();
@@ -6032,6 +6067,10 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    recordingChanged,
+    quitWaiting: () => Boolean(quitPending),
+    recordingStarted: () => callOffQuit('a recording started'),
+    saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.
     upcomingEvents: () => upcomingMeetings(),
@@ -6161,11 +6200,16 @@ async function boot() {
     setInterval(() => rearmClickThrough('timer'), CLICK_HOOK_REARM_MS).unref();
   }
 
+  recorder.resumeExportPolls();
+  if (quitOnBoot) {
+    quitOnBoot = false;
+    await requestQuit({ fromMenu: true });
+    if (quitting) return;
+  }
   const { port, token } = await startControlServer(routes(), { log });
   endpoint = { port, token };
   writeRecorderJson(port, token);
   recorder.publish();
-  recorder.resumeExportPolls();
   tidyLibrary();
 
   setInterval(checkReminders, 15_000).unref();
@@ -6190,6 +6234,7 @@ async function boot() {
       .catch(report);
   });
   powerMonitor.on('resume', () => {
+    checkQuit();
     Promise.resolve()
       .then(() => recorder.onWake())
       .catch(report);
@@ -6384,7 +6429,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     // Quit from the Dock tile or ⌘Q asks what Quit in the menu asks (a recording, one still processing).
     if (quitBySignal) beginQuit('signal');
-    else if (quitDirect || quitting || !recorder) beginQuit('quit');
+    else if (quitDirect || quitting) beginQuit('quit');
+    else if (!recorder) quitOnBoot = true;
     else {
       log('info', 'quit asked from outside Call.md (the Dock, ⌘Q or the system)');
       requestQuit({ fromMenu: true }).catch(report);

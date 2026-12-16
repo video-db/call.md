@@ -25,6 +25,7 @@ function fixture(t, saving = false) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'media-'));
   useMeetingsDir(path.join(dataDir, 'meetings'));
   const info = path.join(P.meetingDir(dataDir, id), 'info.json');
+  assert.equal(info, path.join(dataDir, 'meetings', id, 'info.json'));
   store.writeJson(info, {
     meeting_id: id, page_owner: 'a', media_owner: 'a', collection_id: 'collection-a', capture_session_id: 'session-a',
     status: saving ? 'complete' : 'processing', duration_sec: 120, rtstreams: { me: 'mic' },
@@ -1023,5 +1024,111 @@ for (const reply of ['refusal', 'download', 'upload', 'video']) {
       assert.deepEqual(f.requests.filter(([name]) => name === op), [[op, 'a1', pending('upload').jobUrl]]);
       assert.equal(f.read().export.status_check.next_at, now + 29000);
     } else assert.equal(f.read().export.video_id, video.videoId);
+  });
+}
+
+const clipRange = { meeting: id, start: '00:01', end: '00:10' };
+const clipReady = { status: 'done', streamUrl: stream };
+for (const change of ['switch', 'shutdown', 'busy']) {
+  test('an accepted mixed clip survives ' + change + ' before the first status read', async t => {
+    const f = actionFixture(t, 'mixed clip');
+    f.rec.t.clipWaitMs = 10;
+    const started = Promise.withResolvers(), reply = Promise.withResolvers();
+    let busy = false;
+    const read = store.readJson;
+    t.mock.method(store, 'readJson', (target, ...args) => {
+      if (target === f.info && busy) { busy = false; return null; }
+      return read(target, ...args);
+    });
+    f.replies.render = () => { started.resolve(); return reply.promise; };
+    const first = f.run();
+    await started.promise;
+    if (change === 'switch') f.sign('b1');
+    if (change === 'shutdown') f.rec.quitting = true;
+    if (change === 'busy') busy = true;
+    reply.resolve(pending('clip'));
+    await first;
+    await f.rec.shutdown();
+    f.sign('b1');
+    const other = f.make();
+    other.t.clipWaitMs = 0;
+    assert.equal((await other.clip(clipRange)).message, signInForClip);
+    f.sign('a2');
+    f.replies.renderStatus = f.replies.render = clipReady;
+    const owner = f.make();
+    owner.t.clipPollMs = 1;
+    assert.ok((await owner.clip(clipRange)).ok);
+    assert.deepEqual(f.requests, [['render', 'a1'], ['renderStatus', 'a2', pending('clip').jobUrl]]);
+  });
+}
+
+test('a queued clip keeps its job when a status read is refused', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const clips = [{ start: '00:01', end: '00:10', status: 'rendering', job_url: pending('clip').jobUrl }];
+  store.writeJson(f.info, { ...f.read(), clips });
+  f.replies.renderStatus = () => { throw Object.assign(new Error('busy'), { response: { status: 429 } }); };
+  assert.equal((await f.run()).message, "The clip isn't ready yet. Ask again in a moment.");
+  assert.deepEqual(f.read().clips, clips);
+  await f.rec.shutdown();
+  f.replies.renderStatus = clipReady;
+  const owner = f.make();
+  owner.t.clipPollMs = 1;
+  assert.ok((await owner.clip(clipRange)).ok);
+  assert.deepEqual(f.requests, Array(2).fill(['renderStatus', 'a1', clips[0].job_url]));
+});
+
+test('two requests for one moment share the render and keep any newer job', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  f.replies.render = () => { entered.resolve(); return release.promise; };
+  const first = f.run();
+  await entered.promise;
+  const second = f.run();
+  await tick(5);
+  const clips = [{ start: '00:01', end: '00:10', status: 'rendering', job_url: pending('newer').jobUrl }];
+  store.writeJson(f.info, { ...f.read(), clips });
+  release.reject(Object.assign(new Error('refused'), { response: { status: 400 } }));
+  await Promise.all([first, second]);
+  assert.deepEqual(f.requests, [['render', 'a1']]);
+  assert.deepEqual(f.read().clips, clips);
+});
+
+test('an empty stream does not make a playable clip', async t => {
+  const f = actionFixture(t, 'clip');
+  const sdk = { connect: () => ({ getCollection: async () => ({
+    getVideo: async () => ({ generateStream: async () => null }),
+  }) }) };
+  f.rec.newClient = apiKey => new V.VideoDB({ apiKey, sdk });
+  assert.deepEqual(await f.run(), { ok: false, status: 'failed', message: 'VideoDB could not make the clip. Try again.' });
+  assert.equal(f.read().clips, undefined);
+});
+
+test('a manual title during collection lookup prevents sending the transcript', async t => {
+  const f = actionFixture(t, 'title');
+  let calls = 0;
+  const sdk = { connect: () => ({ getCollection: async () => {
+    store.writeJson(f.info, { ...f.read(), title: 'Manual', title_source: 'given' });
+    return { generateText: async () => { calls++; } };
+  } }) };
+  f.rec.newClient = apiKey => new V.VideoDB({ apiKey, sdk });
+  await f.run();
+  assert.equal(calls, 0);
+  assert.equal(f.read().title, 'Manual');
+});
+
+for (const step of ['title', 'label']) {
+  test('rejected ' + step + ' after a switch never logs the transcript or title', async t => {
+    const f = actionFixture(t, 'title');
+    store.writeJson(f.info, { ...f.read(), label: { video_id: video.videoId, name: 'Meeting' } });
+    const log = t.mock.method(f.rec, 'log');
+    const reject = input => { f.sign('b1'); throw new Error('Rejected input ' + input); };
+    f.rec.newClient = apiKey => ({
+      apiKey, generateText: async (_, prompt) => step === 'title' ? reject(prompt) : { title: 'Release planning' },
+      labelVideo: async (_, id, { name }) => reject(name),
+    });
+    await f.run().catch(error => f.rec.log('warn', String(error)));
+    const logs = JSON.stringify(log.mock.calls.map(call => call.arguments));
+    assert.doesNotMatch(logs, /work planned for this week|Release planning|Rejected input/);
+    assert.match(logs, step === 'title' ? /kept the original title/ : /skipped the video name/);
   });
 }

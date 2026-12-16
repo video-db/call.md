@@ -682,7 +682,7 @@ class VideoDB {
     const video = await coll.getVideo(videoId);
     guard();
     const streamUrl = await video.generateStream([[start, end]]);
-    return { streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) };
+    return playbackLinks({ streamUrl, playerUrl: playerUrlFor(streamUrl, video.playerUrl) });
   }
 
   /**

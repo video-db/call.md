@@ -375,7 +375,9 @@ class PageQueue {
       const url = pageUrl(info);
       if (!url && !info.media_owner && !uncertainPage(info)) {
         try {
-          info = this.verifiedPage(info, await this.verifyLegacy(id, info));
+          const read = await this.verifyLegacy(id, info);
+          if (!current()) return this.cancelledCopy(id);
+          info = this.verifiedPage(info, read);
         } catch {
           return { page: this.unavailable() };
         }
@@ -447,13 +449,14 @@ class PageQueue {
     let job = this.jobs.get(id);
     if (immediate && job?.running) return job.running;
     this.markLegacyPlayback(id, info);
-    if (!info.page_pending) {
-      delete info.page_removed;
+    // Restoring a removed page is permission for this dispatch only. Until
+    // its POST marker is durable, a restart must still see a removed page.
+    if (!info.page_pending && !info.page_removed) {
       info.page_pending = {};
       store.writeJson(file, info);
     }
     if (!job) {
-      const { status, retryAt } = info.page_pending;
+      const { status, retryAt } = info.page_pending || {};
       job = { status, retryAt, attempts: 0, resumed };
       this.jobs.set(id, job);
     }
@@ -462,15 +465,15 @@ class PageQueue {
     job.dirty = true;
     if (job.removing) return pending();
     if (job.running) return job.running;
-    return this.schedule(id, job, immediate, held && heldKey(info));
+    return this.schedule(id, job, immediate, held && heldKey(info), Boolean(info.page_removed));
   }
 
-  schedule(id, job, immediate = false, recovery = null) {
+  schedule(id, job, immediate = false, recovery = null, restore = false) {
     if (this.closed || job.removing || job.running) return pending();
     const wait = Math.min(3600000, Math.max(0, (job.retryAt || 0) - Date.now()));
     // A timer and its delayed reads have one owner. Once dispatched, the
     // owner keeps the slot through commit and further edits only mark it dirty.
-    const generation = { page: this.pageGenerations.get(id) };
+    const generation = { page: this.pageGenerations.get(id), restore: restore && immediate && !wait };
     job.generation = generation;
     clearTimeout(job.timer);
     if (immediate && !wait) {
@@ -509,7 +512,9 @@ class PageQueue {
         if (held && !recovery) return held;
         if (!credential) return pending(this.auth.status().signedIn ? 'failed' : 'signed_out');
         if (!info) return pending('invalid');
-        if (info.page_removed) return pending('removed');
+        if (job?.generation.restore) {
+          if (!info.page_removed || info.shared_page) return pending('invalid');
+        } else if (info.page_removed) return pending('removed');
         // The login may have changed while the credential was being renewed.
         if (!this.owns(info, credential)) return this.unavailable();
         // Recheck the exact hold after credential renewal, immediately before
@@ -548,11 +553,12 @@ class PageQueue {
         const beforePost = () => {
           // No await between the verified snapshot and this marker.
           if (!this.owns(info, credential)) throw new PageError('Page owner changed.', { code: 'invalid' });
+          delete info.page_removed;
           info.page_pending = { post_in_flight: true, post_id: randomUUID() };
-          job.attempt = attemptKey(id, info);
           store.writeJson(this.file(id), info);
+          job.attempt = attemptKey(id, info);
           job.optionalPatch = false;
-          job.posting = true;
+          job.posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
         };
         if (client.id) {
           const previous = missingPage(info);
@@ -630,6 +636,7 @@ class PageQueue {
     job.running = this.send(id, { job, recovery, current }).then(result => {
       if (!current() || !result) return pending();
       if (result.superseded) return result.superseded;
+      if (generation.restore && !job.posting) return result;
       const receivedAt = Date.now();
       const ack = this.acknowledgement(job, recovery, result, receivedAt);
       let logged = false;
@@ -713,7 +720,8 @@ class PageQueue {
     const file = this.file(id);
     // Only the create that wrote a live marker can complete it. A late PATCH
     // must not consume a newer hold, even when its own response was successful.
-    if (job.posting && info && (info.page_removed || !info.page_pending?.post_in_flight || job.attempt !== attemptKey(id, info))) {
+    if (job.posting && info && (info.page_removed || !info.page_pending?.post_in_flight ||
+        job.posting.prior !== info.shared_page?.id || job.attempt !== attemptKey(id, info))) {
       return pending('invalid');
     }
     if (job.pageId && info && !uncertainPage(info) && job.attempt !== attemptKey(id, info)) return pending('invalid');
@@ -738,6 +746,11 @@ class PageQueue {
       else info.page_pending = {};
       next.attempts = next.retryAt = 0;
       next.status = null;
+    } else if (job.removing && job.posting && !job.posting.prior && !recovery && result.status !== 'uncertain') {
+      // The server explicitly rejected this create. A later automatic
+      // attempt would undo Take Down, even if it waited through backoff.
+      this.applyRemoval(info);
+      next.dirty = false;
     } else if (result.status === 'missing') {
       // A second launch must independently confirm the same missing page.
       // Only an explicit copy can replace it, using the ordinary private POST.
@@ -760,6 +773,8 @@ class PageQueue {
     }
     try {
       store.writeJson(file, info);
+      if (job.posting && result.ok) job.posting.accepted = ack;
+      if (job.posting && info.page_removed) job.posting.cancelled = true;
       Object.assign(job, next);
     } catch (error) {
       if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
@@ -790,6 +805,8 @@ class PageQueue {
     clearTimeout(job.timer);
     // A write already on the wire must finish its local acknowledgement
     // before DELETE. Its originating click is still invalidated.
+    const posting = job.posting;
+    const cancellingRestore = job.generation?.restore && !posting;
     if (job.running && job.attempt) {
       job.generation.page = removal.promise;
     } else {
@@ -800,7 +817,7 @@ class PageQueue {
     }
     let result;
     try {
-      result = await store.withInfo(this.file(id), initial => this.removeOwned(id, initial, job, isCurrent), {
+      result = await store.withInfo(this.file(id), initial => this.removeOwned(id, initial, job, { isCurrent, posting, cancellingRestore }), {
         read: () => this.readForResume(id), cancelled: () => this.closed || !isCurrent(),
       });
       return result;
@@ -813,13 +830,15 @@ class PageQueue {
     }
   }
 
-  async removeOwned(id, initial, job, isCurrent) {
+  async removeOwned(id, initial, job, { isCurrent, posting, cancellingRestore }) {
     if (!isCurrent()) return pending();
     const blocked = uncertainPage(initial, job.posting);
     if (blocked) return blocked;
     if (initial && !initial.media_owner) {
       try {
-        initial = this.verifiedPage(initial, await this.verifyLegacy(id, initial));
+        const read = await this.verifyLegacy(id, initial);
+        if (!isCurrent() || this.closed) return pending();
+        initial = this.verifiedPage(initial, read);
       } catch (error) {
         const message = error.denied
           ? 'This page belongs to another account. Sign in with that account to take it down.'
@@ -838,7 +857,18 @@ class PageQueue {
         return held;
       }
       if (!this.owns(current)) return this.unavailable();
-      if (initial.shared_page?.id !== current.shared_page?.id) return pending('invalid');
+      if (cancellingRestore || posting?.cancelled) {
+        if (!current.page_removed || current.shared_page || current.page_pending) return pending('invalid');
+        job.dirty = false;
+        return { ok: true, meeting_id: id, title: current.title, message: 'Page taken down' };
+      }
+      // The first read can outlast the POST. Only its own committed receipt
+      // can supply a previously unknown target, never a later replacement.
+      if (posting && !posting.prior) {
+        const ack = posting.accepted;
+        if (ack?.method !== 'POST' || ack.status !== 'accepted' || ack.attempt !== posting.attempt ||
+            posting.owner !== current.page_owner || ack.page_id !== current.shared_page?.id) return pending('invalid');
+      } else if (initial.shared_page?.id !== current.shared_page?.id) return pending('invalid');
       const result = await this.send(id, { remove: current, current: isCurrent });
       if (!isCurrent() || !result?.ok) return result || pending();
       const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: current.shared_page.id, target: pageKey(id, current) };

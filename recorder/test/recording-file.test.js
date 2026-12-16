@@ -2476,16 +2476,142 @@ function reopenPages(t, ctx) {
   return rec;
 }
 
+async function readyPageCall(t) {
+  const ctx = pageCall(t);
+  const { m, c } = await recordAndStop(ctx);
+  await until(() => infoOf(m.dir).page_step === 'uploading');
+  c.fileReady();
+  await until(() => relays(c).length);
+  c.delivered();
+  await until(() => /^ready:/.test(infoOf(m.dir).page_step) && !ctx.rec.pages.hasWork(m.id));
+  return { ...ctx, m };
+}
+
+for (const kind of ['first create', 'restore', 'update', 'lost reply', 'unrelated page']) {
+  test(`Take Down during a dispatched page request targets only its accepted ID (${kind})`, async t => {
+    const reply = Promise.withResolvers();
+    t.after(() => reply.resolve(Response.json({ id: 'accepted' })));
+    const first = !['restore', 'update'].includes(kind);
+    const ctx = first ? pageCall(t, n => n === 1 ? reply.promise : Response.json({})) : await readyPageCall(t);
+    const { rec, requests } = ctx;
+    const m = first ? (await recordAndStop(ctx)).m : ctx.m;
+    const remove = () => rec.unsharePage({ meeting: m.id });
+    let action;
+    if (!first) {
+      if (kind === 'restore') assert.ok((await remove()).ok);
+      rec.pages.fetch = async (url, init) => {
+        requests.push({ url, method: init.method });
+        return init.method === 'DELETE' ? Response.json({}) : reply.promise;
+      };
+      if (kind === 'restore') action = rec.copyCallPage(m.id);
+      else {
+        fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nNew notes.');
+        action = rec.pages.update(m.id, { immediate: true });
+      }
+    }
+    const count = first ? 1 : kind === 'restore' ? 4 : 3;
+    await until(() => requests.length === count);
+    const marker = infoOf(m.dir);
+    assert.ok(!marker.page_removed);
+    if (kind !== 'update') assert.ok(marker.page_pending.post_in_flight);
+    if (kind === 'unrelated page') {
+      // Delay the first removal read until the POST has committed and a
+      // different page has replaced it. The click cannot target that page.
+      const read = store.readInfo;
+      let blocked = true;
+      t.mock.method(store, 'readInfo', (file, ...args) =>
+        file === rec.pages.file(m.id) && blocked ? store.READ_BUSY : read(file, ...args));
+      const removing = remove();
+      blocked = false;
+      reply.resolve(Response.json({ id: 'accepted' }));
+      await rec.pages.jobs.get(m.id).running;
+      assert.equal(infoOf(m.dir).shared_page.id, 'accepted');
+      store.writeJson(rec.pages.file(m.id), { ...infoOf(m.dir), shared_page: { id: 'unrelated' } });
+      assert.equal((await removing).ok, false);
+      assert.equal(infoOf(m.dir).shared_page.id, 'unrelated');
+      assert.equal(requests.length, count);
+      return;
+    }
+    const removing = remove();
+    if (kind === 'lost reply') reply.reject(new Error('lost'));
+    else reply.resolve(Response.json({ id: 'accepted' }));
+    const result = await removing;
+    const copied = await action;
+    if (kind === 'lost reply') {
+      assert.equal(result.status, 'uncertain');
+      assert.equal(requests.length, count);
+      return;
+    }
+    assert.ok(result.ok);
+    if (kind === 'restore') assert.equal(copied.status, 'removed');
+    assert.equal(requests.length, count + 1);
+    assert.equal(requests.at(-1).method, 'DELETE');
+    assert.ok(requests.at(-1).url.endsWith('/artifact/' + (kind === 'update' ? 'one' : 'accepted')));
+    assert.ok(infoOf(m.dir).page_removed);
+    assert.ok(!infoOf(m.dir).shared_page && !infoOf(m.dir).page_pending);
+  });
+}
+
+test('Take Down during a rejected restore keeps the page down across backoff and relaunch', async t => {
+  const ctx = await readyPageCall(t);
+  const { rec, requests, m } = ctx;
+  const remove = () => rec.unsharePage({ meeting: m.id });
+  assert.ok((await remove()).ok);
+  const reply = Promise.withResolvers();
+  rec.pages.rateLimit = 30;
+  rec.pages.fetch = async (url, init) => {
+    requests.push({ url, method: init.method });
+    return requests.length === 4 ? reply.promise : Response.json({ id: 'unexpected' });
+  };
+  const copy = rec.copyCallPage(m.id);
+  await until(() => requests.length === 4);
+  const removing = remove();
+  reply.resolve(new Response(null, { status: 429 }));
+  const result = await removing;
+  const copied = await copy;
+  await rec.shutdown();
+  const next = reopenPages(t, ctx);
+  await tick(180);
+  assert.equal(requests.length, 4);
+  assert.equal(next.pages.state(m.id).status, 'removed');
+  assert.ok(result.ok);
+  assert.equal(copied.status, 'removed');
+  assert.ok(!infoOf(m.dir).page_pending);
+});
+
+test('Take Down cancels a restore waiting for its credential without leaving work at relaunch', async t => {
+  const ctx = await readyPageCall(t);
+  const { rec, m, requests } = ctx;
+  const remove = () => rec.unsharePage({ meeting: m.id });
+  assert.ok((await remove()).ok);
+  const row = await pageRow(rec, m.id);
+  const started = Promise.withResolvers(), credential = Promise.withResolvers();
+  const original = rec.d.auth.credential;
+  rec.d.auth.credential = () => { started.resolve(); return credential.promise; };
+  const copying = row.tray();
+  await started.promise;
+  rec.d.auth.credential = original;
+  const waiting = infoOf(m.dir);
+  const removing = remove();
+  await tick(10);
+  credential.resolve(await original());
+  const result = await removing;
+  await copying;
+  await rec.shutdown();
+  const next = reopenPages(t, ctx);
+  await tick(180);
+  assert.deepEqual(requests.map(r => r.method), ['POST', 'PATCH', 'DELETE']);
+  assert.ok(waiting.page_removed && !waiting.page_pending);
+  assert.ok(result.ok);
+  assert.deepEqual(row.copied, []);
+  assert.deepEqual(row.flashes, ["This call's page is taken down"]);
+  assert.equal(next.pages.state(m.id).status, 'removed');
+  assert.ok(infoOf(m.dir).page_removed && !infoOf(m.dir).page_pending);
+});
+
 for (const order of ['copy first', 'remove first', 'slow removal']) {
   test(`Take Down invalidates a delayed tray copy without touching the clipboard (${order})`, async t => {
-    const ctx = pageCall(t);
-    const { rec, requests } = ctx;
-    const { m, c } = await recordAndStop(ctx);
-    await until(() => infoOf(m.dir).page_step === 'uploading');
-    c.fileReady();
-    await until(() => relays(c).length);
-    c.delivered();
-    await until(() => /^ready:/.test(infoOf(m.dir).page_step) && !rec.pages.hasWork(m.id));
+    const { rec, requests, m } = await readyPageCall(t);
     const row = await pageRow(rec, m.id);
     const file = rec.pages.file(m.id);
     const read = store.readInfo, write = store.writeJson;
@@ -2769,7 +2895,7 @@ for (const lockedReply of [1, 2]) {
   });
 }
 
-for (const change of ['account', 'page', 'restored']) {
+for (const change of ['account', 'page owner', 'page', 'restored']) {
   test(`a missing reply does not combine across a changed ${change}`, async t => {
     const ctx = pageCall(t, n => n === 1 ? Response.json({ id: 'one' })
       : change === 'restored' && n === 3 ? Response.json({}) : new Response(null, { status: 404 }));
@@ -2781,11 +2907,19 @@ for (const change of ['account', 'page', 'restored']) {
     await until(() => ctx.requests.length === 2 && !ctx.rec.pages.hasWork(m.id));
     await ctx.rec.shutdown();
     const saved = infoOf(m.dir);
-    if (change === 'account') saved.page_owner = ctx.account.owner = 'B';
+    if (change === 'account') saved.media_owner = saved.page_owner = ctx.account.owner = 'B';
+    if (change === 'page owner') saved.page_owner = ctx.account.owner = 'B';
     if (change === 'page') saved.shared_page.id = 'different';
     store.writeJson(ctx.rec.pages.file(m.id), saved);
     const rec = reopenPages(t, ctx);
-    await until(() => ctx.requests.length === 3 && !rec.pages.hasWork(m.id));
+    if (change === 'page owner') {
+      // A mismatched recording owner cannot even check the page.
+      assert.equal((await rec.pages.update(m.id, { immediate: true })).status, 'invalid');
+      assert.equal((await rec.unsharePage({ meeting: m.id })).ok, false);
+      assert.equal(ctx.requests.length, 2);
+    } else {
+      await until(() => ctx.requests.length === 3 && !rec.pages.hasWork(m.id));
+    }
     if (change === 'restored') {
       assert.equal(infoOf(m.dir).page_pending, undefined);
       fs.writeFileSync(path.join(m.dir, 'summary.md'), '## Overview\nFinal notes.');

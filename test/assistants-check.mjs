@@ -997,7 +997,17 @@ test('very narrow Settings keeps only the active tab label and restores all name
   const names = ['General', 'Coach', 'Assistants', 'Recording', 'Account', 'About'];
   for (const width of [486, 446, 406, 486]) {
     await p.setViewportSize({ width, height: 460 });
-    const compact = width < 486;
+    // Always require compact at 406 and full at 486. At other widths a scrollbar
+    // can change the fit. Measure all six labels, icons and gaps off the live row.
+    const compact = width === 406 ? true : width === 486 ? false : await p.locator('.tabs').evaluate(row => {
+      const full = row.cloneNode(true);
+      full.classList.remove('compact');
+      full.style.cssText = 'position: fixed; visibility: hidden; width: max-content; max-width: none';
+      row.after(full);
+      const needed = full.getBoundingClientRect().width;
+      full.remove();
+      return needed > row.getBoundingClientRect().width;
+    });
     await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 1 : 6, { timeout: 2000 });
     for (const name of names) {
       const tab = p.getByRole('tab', { name, exact: true });

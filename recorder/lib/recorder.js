@@ -15,7 +15,7 @@
  */
 
 const fs = require('fs');
-const { hash } = require('node:crypto');
+const { hash, randomUUID } = require('node:crypto');
 const path = require('path');
 const P = require('./paths');
 const store = require('./store');
@@ -6514,11 +6514,26 @@ class Recorder {
     }
   }
 
-  async startClip(receipt, vdb, composition, backup) {
-    // Record the intent first. If the process exits before the reply,
-    // asking for this moment again must not start a second render.
+  // Both an acknowledgement and a definitive refusal must survive a
+  // locked receipt. A later request must never depend on unlink succeeding.
+  async checkpointClip(receipt, backup, answer) {
+    let backedUp = false;
+    for (const delay of [0, 25, 100, 400]) {
+      if (delay) await sleep(delay);
+      try {
+        receipt.write(answer);
+        return 'primary';
+      } catch {
+        if (!backedUp) backedUp = backup(answer);
+      }
+    }
+    return backedUp ? 'meeting' : null;
+  }
+
+  async startClip(receipt, vdb, composition, backup, attempt) {
+    // An unanswered attempt is unknown even after relaunch.
     try {
-      receipt.write({ status: 'starting' });
+      receipt.write({ status: 'starting', attempt });
     } catch (error) {
       receipt.clear(); // Nothing was dispatched.
       throw error;
@@ -6530,21 +6545,14 @@ class Recorder {
       try {
         started = await vdb.startRender(composition);
       } catch (error) {
-        if (refusedMediaWrite(error) || error.terminalJob) receipt.clear();
+        if (refusedMediaWrite(error) || error.terminalJob) {
+          const saved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt });
+          if (saved) receipt.clear();
+        }
         throw error;
       }
-      // Only local checkpoints may finish after a switch or shutdown.
-      let backedUp = false;
-      for (const delay of [0, 25, 100, 400]) {
-        if (delay) await sleep(delay);
-        try {
-          receipt.write(started);
-          return started;
-        } catch {
-          if (!backedUp) backedUp = backup(started);
-        }
-      }
-      return null; // Resume the accepted job on the next explicit request.
+      const saved = await this.checkpointClip(receipt, backup, { ...started, attempt });
+      return saved === 'primary' ? started : null;
     } finally {
       ack.resolve();
       this.mediaWrites.delete(ack);
@@ -6554,16 +6562,13 @@ class Recorder {
   async renderClip(id, key, keyFor, when, title, guard, composition) {
     const dir = P.meetingDir(this.d.dataDir, id);
     const receipt = new MediaReceipt(this, key);
-    guard();
-    let vdb = await this.client();
-    const info = guard(vdb?.apiKey);
-    if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
-    const backup = started => {
+    const info = guard();
+    const backup = answer => {
       const file = path.join(dir, 'info.json');
       const now = store.readJson(file);
       if (now?.meeting_id !== id || now.export?.status !== 'ready' || now.export.source !== 'mix' || keyFor(now) !== key) return false;
       try {
-        store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: started } });
+        store.writeJson(file, { ...now, clip_receipts: { ...now.clip_receipts, [key]: { ...answer, key } } });
         return true;
       } catch {
         return false;
@@ -6572,24 +6577,34 @@ class Recorder {
     const rows = Array.isArray(info.clips) ? info.clips : [];
     const matches = c => c?.status === 'rendering' && c.job_url && c.start === when.start && c.end === when.end;
     const exact = rows.find(c => matches(c) && c.clip_key === key);
-    let saved = info.clip_receipts?.[key];
+    const fallback = info.clip_receipts?.[key];
+    if (fallback && (fallback.key !== key || !fallback.attempt || !fallback.status)) return clipUnavailable(true);
+    let saved = fallback;
     try {
       const primary = receipt.read();
-      if (!saved || (primary && primary.status !== 'starting')) saved = primary;
+      if (primary) {
+        const sameAttempt = fallback && fallback.attempt === primary.attempt;
+        if (!sameAttempt || (primary.status !== 'starting' && fallback.status !== 'rejected')) saved = primary;
+      }
     } catch (error) {
       if (!(error instanceof MediaPaused)) throw error;
-      if (!saved && !exact) return clipUnavailable(true);
+      // A pending row alone cannot identify the job in an unreadable receipt.
+      if (!fallback || fallback.status === 'rejected') return clipUnavailable(true);
     }
-    // Only an exact accepted job supersedes an abandoned starting marker.
-    // Never pair the receipt with another job for the same time range.
-    if (exact && saved?.status === 'starting') saved = null;
+    // Only a read, superseded starting marker can yield to a pending row.
+    if (exact && saved?.status === 'starting' && exact.clip_attempt === saved.attempt) saved = null;
     const earlier = saved ? null : exact || rows.find(c => matches(c) && !c.clip_key);
+    const rejected = saved?.status === 'rejected';
     let jobUrl = saved ? saved.jobUrl : earlier?.job_url;
     let made = saved?.status === 'done' ? saved : null;
-    if (saved && !jobUrl && !made) return clipUnavailable(true);
+    if (saved && !jobUrl && !made && !rejected) return clipUnavailable(true);
+    const attempt = !rejected && (saved?.attempt || earlier?.clip_attempt) || randomUUID();
+    let vdb = await this.client();
+    guard(vdb?.apiKey);
+    if (!vdb) return { ok: false, message: this.credentialMessage('Sign in first.') };
     try {
       if (!jobUrl && !made) {
-        const started = await this.startClip(receipt, vdb, composition(), backup);
+        const started = await this.startClip(receipt, vdb, composition(), backup, attempt);
         guard();
         if (!started) return clipUnavailable(true);
         if (started.status === 'done') made = started;
@@ -6609,19 +6624,22 @@ class Recorder {
       }
     } catch (error) {
       if (error instanceof MediaPaused) throw error;
-      guard();
-      if (jobUrl && !error.terminalJob) return clipUnavailable(true);
-      if (jobUrl) {
+      if (jobUrl && error.terminalJob) {
+        const resolved = await this.checkpointClip(receipt, backup, { status: 'rejected', attempt, rejectedJob: jobUrl });
+        guard();
+        if (!resolved) return clipUnavailable(true);
         this.saveClip(dir, guard, key, when, jobUrl, null);
         receipt.clear();
       }
+      guard();
+      if (jobUrl && !error.terminalJob) return clipUnavailable(true);
       const blocked = credits.asInsufficientCredit(error, this.billingUrl());
       if (blocked) return this.blockAccount(blocked);
       return clipUnavailable();
     }
     const base = { title: clean(title, 120) || earlier?.title || null, ...when, created_at: new Date().toISOString() };
     if (!made) {
-      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', job_url: jobUrl, player_url: null, stream_url: null });
+      this.saveClip(dir, guard, key, when, jobUrl, { ...base, status: 'rendering', clip_attempt: attempt, job_url: jobUrl, player_url: null, stream_url: null });
       receipt.clear();
       return { ok: false, status: 'pending', meeting_id: id, message: 'The clip is still being made on VideoDB. Ask for the same clip again in a minute to get its link.' };
     }
@@ -6642,7 +6660,7 @@ class Recorder {
       !(jobUrl && c?.status === 'rendering' && c.start === when.start && c.end === when.end && c.job_url === jobUrl));
     info.clips = clip ? [...rest, { ...clip, clip_key: key }] : rest;
     const fallback = info.clip_receipts?.[key];
-    if (fallback && fallback.jobUrl === jobUrl) {
+    if (fallback && (fallback.jobUrl === jobUrl || (clip && fallback.status === 'rejected'))) {
       delete info.clip_receipts[key];
       if (!Object.keys(info.clip_receipts).length) delete info.clip_receipts;
     }

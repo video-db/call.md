@@ -48,8 +48,9 @@ class MediaReceipt {
     let answer = this.answers.get(this.key);
     if (!answer) {
       try {
-        if (!required && !fs.statSync(this.file, { throwIfNoEntry: false })) return null;
-      } catch {
+        fs.statSync(this.file);
+      } catch (error) {
+        if (!required && error.code === 'ENOENT') return null;
         throw new MediaPaused();
       }
       answer = store.readJson(this.file);
@@ -66,9 +67,8 @@ class MediaReceipt {
   }
 
   clear() {
-    if (this.answers.delete(this.key)) {
-      try { fs.rmSync(this.file, { force: true }); } catch { /* no longer referenced */ }
-    }
+    this.answers.delete(this.key);
+    try { fs.rmSync(this.file, { force: true }); } catch { /* the durable result takes precedence */ }
   }
 }
 
@@ -234,7 +234,7 @@ class MediaJob {
           // A local fault does not count against the service's attempt limit.
         }
         if (saved) {
-          receipt.clear();
+          if (this.rec.mediaAnswers.has(this.expected)) receipt.clear();
           this.info = info;
           this.expected = revision(info);
           if (changedWait) this.rec.indexRecording(this.id, info);

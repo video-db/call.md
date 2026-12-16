@@ -1317,3 +1317,92 @@ for (const phase of ['lookup', 'update']) {
     assert.equal(f.read().label.indexed, true);
   });
 }
+
+test('an unreadable receipt cannot substitute another job with the same clip key', async t => {
+  const f = actionFixture(t, 'mixed clip');
+  const write = store.writeJson;
+  let receipt, key;
+  t.mock.method(store, 'writeJson', (target, value, ...args) => {
+    if (value.next?.jobUrl) { receipt = target; key = value.revision; }
+    return write(target, value, ...args);
+  });
+  f.replies.render = () => { f.sign('b1'); return pending('original'); };
+  await f.run();
+  await f.rec.shutdown();
+  assert.ok(receipt && key);
+  const other = { clip_key: key, start: '00:01', end: '00:10', status: 'rendering', job_url: pending('other').jobUrl };
+  store.writeJson(f.info, { ...f.read(), clips: [other] });
+  const read = fs.readFileSync;
+  let locked = true;
+  t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (target === receipt && locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read(target, ...args);
+  });
+  f.sign('a2');
+  f.replies.renderStatus = clipReady;
+  const next = f.make();
+  next.t.clipPollMs = 1;
+  assert.equal((await next.clip(clipRange)).status, 'pending');
+  assert.deepEqual(f.requests, [['render', 'a1']]);
+  locked = false;
+  assert.ok((await next.clip(clipRange)).ok);
+  assert.deepEqual(f.requests[1], ['renderStatus', 'a2', pending('original').jobUrl]);
+  assert.deepEqual(f.read().clips[0], other);
+});
+
+for (const outcome of ['429', 'terminal start', 'terminal status', '503']) {
+  for (const fault of ['read', 'unlink', 'write']) {
+    test('clip ' + outcome + ' survives a busy receipt ' + fault + ' through relaunch', async t => {
+      const f = actionFixture(t, 'mixed clip');
+      const write = store.writeJson, read = store.readJson, remove = fs.rmSync;
+      const media = target => path.basename(path.dirname(target)) === 'media';
+      const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+      let locked = true, hits = 0;
+      t.mock.method(store, 'writeJson', (target, data, ...args) => {
+        if (locked && media(target) && data.next?.jobUrl) busy();
+        if (locked && media(target) && fault === 'write' && data.next?.status === 'rejected') { hits++; busy(); }
+        return write(target, data, ...args);
+      });
+      t.mock.method(store, 'readJson', (target, ...args) => {
+        if (locked && fault === 'read' && media(target) && !hits++) return null;
+        return read(target, ...args);
+      });
+      t.mock.method(fs, 'rmSync', (target, ...args) => {
+        if (locked && fault === 'read' && media(target) && outcome !== 'terminal status') busy();
+        if (locked && fault === 'unlink' && media(target) && !hits++) busy();
+        return remove(target, ...args);
+      });
+      const terminal = () => V.renderAnswer({ status: 'failed' });
+      const checking = outcome === 'terminal status';
+      f.replies.render = checking ? pending('accepted') : () => {
+        if (outcome === 'terminal start') return terminal();
+        throw Object.assign(new Error('refused'), { response: { status: Number(outcome) } });
+      };
+      await f.run();
+      await f.rec.shutdown();
+      const next = f.make();
+      next.t.clipPollMs = 1;
+      if (checking) {
+        f.replies.renderStatus = terminal;
+        assert.equal((await next.clip(clipRange)).status, 'failed');
+        await next.shutdown();
+      }
+      f.replies.render = clipReady;
+      const fresh = checking ? f.make() : next;
+      const first = await fresh.clip(clipRange);
+      locked = false;
+      await fresh.shutdown();
+      const last = await f.make().clip(clipRange);
+      if (outcome === '503') {
+        assert.equal(first.status, 'pending');
+        assert.equal(last.status, 'pending');
+        assert.equal(f.writes().length, 1);
+      } else {
+        assert.ok(last.ok);
+        assert.deepEqual(f.writes(), [['render', 'a1'], ['render', 'a1']]);
+        assert.ok(hits > 0);
+        if (fault === 'read' && !checking) assert.equal(first.status, 'pending');
+      }
+    });
+  }
+}

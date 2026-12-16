@@ -2789,7 +2789,8 @@ test('a confirmed removal survives a meeting lock through shutdown and belongs o
   store.writeJson(rec.pages.file(other), copy);
   store.writeJson(rec.pages.acknowledgementFile(other), store.readJson(rec.pages.acknowledgementFile(m.id)));
   assert.deepEqual(rec.pages.readForResume(other), copy);
-  for (const change of [{ page_owner: 'B' }, { shared_page: { id: 'other' } }, { page_pending: { post_in_flight: true, post_id: 'new' } }]) {
+  for (const change of [{ page_owner: 'B' }, { shared_page: { id: 'other' } },
+    { page_creation: { ...saved.page_creation, attempt: 'different' } }, { page_pending: { post_in_flight: true, post_id: 'new' } }]) {
     store.writeJson(file, { ...saved, ...change });
     assert.deepEqual(rec.pages.readForResume(m.id), { ...saved, ...change });
   }
@@ -3344,3 +3345,238 @@ test('capture cannot use a late token after the recording account changes', asyn
   await until(() => relays(c).length);
   assert.deepEqual(relays(c), [{ recordingId: file.recordingId, uploadToken: 'a2' }]);
 });
+// Expected operations after setup, including the exact DELETE target.
+// Each column moves Take Down relative to a create, refresh or credential.
+// Idle rows have no outbound request to wait for, even if a read stalls.
+const takeDownTimings = ['before dispatch', 'in flight', 'after reply', 'delayed read', 'lost reply'];
+const takeDownCases = {
+  none:             ['none', 'none', 'none', 'none', 'none'],
+  live:             ['deleteOne', 'updated', 'updated', 'updated', 'updated'],
+  initial:          ['cancel', 'created', 'created', 'created', 'lost'],
+  replacement:      ['deleteOne', 'created', 'created', 'created', 'lost'],
+  'restore pending': ['cancel', 'cancel', 'cancel', 'cancel', 'cancel'],
+  restore:          ['cancel', 'created', 'created', 'created', 'lost'],
+  removed:          ['removed', 'removed', 'removed', 'removed', 'removed'],
+};
+const takeDownOutcomes = {
+  none: [[], 'none', false],
+  removed: [[], 'removed', false],
+  cancel: [[], 'removed', true],
+  deleteOne: [['DELETE one'], 'removed', true],
+  updated: [['PATCH one', 'DELETE one'], 'removed', true],
+  created: [['POST', 'DELETE two'], 'removed', true],
+  lost: [['POST'], 'uncertain', false],
+};
+
+async function removalFixture(t, state) {
+  const ctx = pageCall(t, n => n === 1 ? Response.json({ id: 'one' }) : new Response(null, { status: 404 }));
+  let rec = ctx.rec;
+  const id = '2026-10-30-1000-call';
+  const file = rec.pages.file(id);
+  const read = () => store.readJson(file);
+  const save = info => store.writeJson(file, info);
+  save({ meeting_id: id, page_owner: 'A', media_owner: 'A', title: 'Call', status: 'complete',
+    started_at: '2026-10-30T10:00:00Z', ended_at: '2026-10-30T10:02:00Z',
+    export: { status: 'ready', stream_url: 'https://example.invalid/recording.m3u8' } });
+  if (state.startsWith('legacy')) {
+    const info = read();
+    delete info.media_owner;
+    save({ ...info, shared_page: { id: 'one' } });
+  } else if (!['none', 'initial'].includes(state)) {
+    assert.ok((await rec.pages.update(id, { immediate: true })).ok);
+    if (state === 'live' || state === 'replacement') {
+      fs.writeFileSync(path.join(path.dirname(file), 'summary.md'), '## Overview\nNew notes.');
+      if (state === 'replacement') {
+        await rec.pages.update(id, { immediate: true });
+        await rec.shutdown();
+        rec = reopenPages(t, ctx);
+        await until(() => ctx.requests.length === 3 && !rec.pages.hasWork(id));
+        assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'PATCH', 'PATCH']);
+      }
+    } else assert.ok((await rec.pages.remove(id)).ok);
+  }
+  const row = await pageRow(rec, id);
+  if (state === 'replacement') assert.equal(row.labels[1], 'Copy call page link');
+  const reply = Promise.withResolvers();
+  t.after(() => reply.resolve(Response.json({ id: 'unused' })));
+  const requests = [];
+  rec.pages.fetch = async (url, init) => {
+    requests.push(init.method === 'POST' ? 'POST' : init.method + ' ' + url.split('/').pop());
+    return init.method === 'DELETE' ? Response.json({}) : reply.promise;
+  };
+  ctx.rec = rec;
+  return { ctx, rec, file, read, save, id, row, reply, requests, remove: () => rec.unsharePage({ meeting: id }) };
+}
+
+for (const [state, outcomes] of Object.entries(takeDownCases)) {
+  for (const [column, timing] of takeDownTimings.entries()) {
+    test(`Take Down matrix, ${state}, ${timing}`, async t => {
+      const { rec, file, read, id, row, reply, requests, remove } = await removalFixture(t, state);
+      const [expected, final, success] = takeDownOutcomes[outcomes[column]];
+      const pending = state === 'restore pending';
+      const idle = state === 'none' || state === 'removed';
+      const waitForAuth = pending || timing === 'before dispatch';
+      const credential = Promise.withResolvers();
+      const original = rec.d.auth.credential;
+      if (waitForAuth) rec.d.auth.credential = () => credential.promise;
+      let action;
+      if (state === 'replacement') action = row.copy();
+      else if (state === 'restore' || pending) action = row.tray();
+      else if (!idle) action = rec.pages.update(id, { immediate: true });
+      rec.d.auth.credential = original;
+      if (!idle && !waitForAuth) await until(() => requests.length === 1);
+      if (pending) assert.ok(read().page_removed && !read().page_pending);
+      if (timing === 'after reply') {
+        if (pending) credential.resolve('key-123'); // Before the continuation can dispatch.
+        else {
+          reply.resolve(Response.json({ id: 'two' }));
+          await action;
+        }
+      }
+      if (timing === 'delayed read') {
+        const readInfo = store.readInfo;
+        let once = true;
+        t.mock.method(store, 'readInfo', (name, ...args) => {
+          if (once && name === file) { once = false; return store.READ_BUSY; }
+          return readInfo(name, ...args);
+        });
+      }
+      const removing = remove();
+      credential.resolve(timing === 'lost reply' ? null : 'key-123');
+      if (timing === 'lost reply' && !idle && !pending) reply.reject(new Error('reply lost'));
+      else reply.resolve(Response.json({ id: 'two' }));
+      const [result] = await Promise.all([removing, action]);
+      assert.deepEqual(requests, expected);
+      assert.equal(result.ok, success);
+      const info = read();
+      if (final === 'uncertain') {
+        assert.equal(result.status, 'uncertain');
+        assert.equal(info.page_pending.status, 'uncertain');
+        assert.equal(info.shared_page?.id, state === 'replacement' ? 'one' : undefined);
+      } else {
+        assert.equal(info.shared_page, undefined);
+        assert.equal(info.page_pending, undefined);
+      }
+      assert.equal(Boolean(info.page_removed), final === 'removed');
+      if (timing !== 'after reply' || pending) assert.deepEqual(row.copied, []);
+    });
+  }
+}
+
+for (const changed of ['page', 'owner', 'attempt']) {
+  test(`Take Down matrix, replacement, delayed read with a different ${changed}`, async t => {
+    const { rec, file, read, save, id, row, reply, requests, remove } = await removalFixture(t, 'replacement');
+    const copy = row.copy();
+    await until(() => requests.length === 1);
+    const readInfo = store.readInfo;
+    let busy = true;
+    t.mock.method(store, 'readInfo', (name, ...args) => name === file && busy ? store.READ_BUSY : readInfo(name, ...args));
+    const removing = remove();
+    busy = false;
+    reply.resolve(Response.json({ id: 'two' }));
+    await rec.pages.jobs.get(id).running;
+    const info = read();
+    assert.equal(info.shared_page.id, 'two');
+    if (changed === 'page') info.shared_page.id = 'unrelated';
+    if (changed === 'owner') info.media_owner = info.page_owner = 'B';
+    if (changed === 'attempt') info.page_creation = { ...info.page_creation, attempt: 'unrelated' };
+    save(info);
+    assert.equal((await removing).ok, false);
+    await copy;
+    assert.deepEqual(requests, ['POST']);
+    assert.deepEqual(read(), info);
+    assert.deepEqual(row.copied, []);
+  });
+}
+
+for (const event of ['account switch', 'lost reply during a delayed read']) {
+  test(`Take Down matrix, replacement interrupted by ${event}`, async t => {
+    const { ctx, rec, file, read, id, row, reply, requests, remove } = await removalFixture(t, 'replacement');
+    const copy = row.copy();
+    await until(() => requests.length === 1);
+    const lost = event !== 'account switch';
+    if (lost) {
+      const original = store.readInfo;
+      let busy = true;
+      t.mock.method(store, 'readInfo', (name, ...args) => {
+        if (busy && name === file) { busy = false; return store.READ_BUSY; }
+        return original(name, ...args);
+      });
+    }
+    const removing = remove();
+    if (lost) reply.reject(new Error('reply lost'));
+    else {
+      ctx.account.owner = 'B';
+      reply.resolve(Response.json({ id: 'two' }));
+    }
+    const [result] = await Promise.all([removing, copy]);
+    assert.equal(result.ok, false);
+    assert.deepEqual(requests, ['POST']);
+    assert.deepEqual(row.copied, []);
+    assert.equal(read().page_owner, 'A');
+    assert.equal(read().shared_page.id, lost ? 'one' : 'two');
+    assert.equal(read().page_pending?.status, lost ? 'uncertain' : undefined);
+    assert.equal(rec.pages.hasWork(id), false);
+  });
+}
+
+for (const proof of ['verified', 'unverified', 'page changed', 'owner changed']) {
+  test(`Take Down matrix, legacy page, ${proof}`, async t => {
+    const { rec, read, save, requests, remove } = await removalFixture(t, 'legacy');
+    const gate = Promise.withResolvers();
+    rec.pages.verifyLegacy = async () => {
+      await gate.promise;
+      if (proof === 'unverified') throw new Error('unverified');
+      save({ ...read(), media_owner: 'A' });
+      return read;
+    };
+    const removing = remove();
+    if (proof === 'page changed') save({ ...read(), shared_page: { id: 'unrelated' } });
+    if (proof === 'owner changed') save({ ...read(), page_owner: 'B' });
+    gate.resolve();
+    const removed = proof === 'verified';
+    assert.equal((await removing).ok, removed);
+    assert.deepEqual(requests, removed ? ['DELETE one'] : []);
+    assert.equal(Boolean(read().page_removed), removed);
+    if (!removed) assert.equal(read().shared_page.id, proof === 'page changed' ? 'unrelated' : 'one');
+  });
+}
+
+for (const order of ['before 429', 'after durable 429']) {
+  test(`Take Down matrix, restore ${order}, locked through exit`, async t => {
+    const { ctx, rec, file, read, id, row, reply, requests, remove } = await removalFixture(t, 'restore');
+    rec.pages.rateLimit = 30;
+    const write = store.writeJson;
+    let locked = true, failures = 0;
+    t.mock.method(store, 'writeJson', (name, info, ...args) => {
+      if (name === file && locked && (info.page_removed || info.page_pending?.status === 'rate_limited')) {
+        failures++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return write(name, info, ...args);
+    });
+    const copy = row.tray();
+    await until(() => requests.length === 1);
+    const receipt = () => store.readJson(rec.pages.acknowledgementFile(id));
+    let removing;
+    if (order === 'before 429') removing = remove();
+    reply.resolve(new Response(null, { status: 429 }));
+    await until(() => failures);
+    if (!removing) {
+      assert.equal(receipt().status, 'rate_limited');
+      removing = remove();
+    }
+    await rec.shutdown({ deadline: performance.now() + 160 });
+    await Promise.all([removing, copy]);
+    assert.ok(failures > 1);
+    assert.equal(receipt().status, 'cancelled');
+    assert.equal(receipt().method, 'POST');
+    locked = false;
+    const next = reopenPages(t, ctx);
+    await tick(100);
+    assert.equal(next.pages.state(id).status, 'removed');
+    assert.deepEqual(requests, ['POST']);
+    assert.ok(read().page_removed && !read().page_pending && !read().shared_page);
+    assert.deepEqual(row.copied, []);
+  });
+}

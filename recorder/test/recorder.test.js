@@ -3704,7 +3704,8 @@ test('page sharing keeps transport errors and reflected credentials out of repli
     assert.equal(reply.status, 'uncertain');
     assert.ok(!/key-123|artifact|<video/.test(JSON.stringify([reply, ctx.logs])));
     const { page_pending, ...saved } = store.readJson(fixture);
-    assert.deepEqual(saved, { ...info, meeting_id: id });
+    // A dispatched create permanently rules out falling back to a legacy ID.
+    assert.deepEqual(saved, { ...info, meeting_id: id, page_creation: null });
     assert.deepEqual(page_pending, { status: 'uncertain', post_id: page_pending.post_id });
     assert.match(page_pending.post_id, /^[0-9a-f-]{36}$/);
     assert.equal(ctx.rec.pages.jobs.has(id), false);

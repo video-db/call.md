@@ -1952,7 +1952,8 @@ for (const platform of ['MacIntel', 'Win32']) {
       kind: 'window', mode: 'next', displaysOnly, pickerId: 1, windows: [],
       displays: [{ id: 'display:1', name: 'Main', index: 1 }],
     } }), displaysOnly);
-    const tabs = page.locator('#pick-tabs button:visible svg');
+    // The tabs mount a frame before the panel drops its 0.98 opening scale.
+    const tabs = page.locator('#panel.show #pick-tabs button:visible svg');
     await tabs.first().waitFor();
     assert.deepEqual(await tabs.evaluateAll(icons => icons.map(i => i.dataset.barIcon)),
       displaysOnly ? ['speaker', 'monitor'] : ['speaker', 'appWindow', 'monitor']);

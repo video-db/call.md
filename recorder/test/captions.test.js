@@ -503,11 +503,11 @@ test('Recent calls pane: a card splits off only when and how long, so a title wi
 test('Recent calls pane: its other rows read in sentence case; the native menus keep Title Case', () => {
   const { recentCallsMenuItems } = require('../lib/menus');
   const rows = recentCallsMenuItems({ recentCalls: [] }).filter((i) => i.type !== 'separator');
-  assert.deepEqual(rows.map((i) => i.label), ['No Calls Yet', 'All Calls…']);
-  assert.deepEqual(rows.map((i) => C.recentRow(i.label)), ['No calls yet', 'All calls…']);
+  assert.deepEqual(rows.map((i) => i.label), ['No Calls Yet', 'All Calls']);
+  assert.deepEqual(rows.map((i) => C.recentRow(i.label)), ['No calls yet', 'All calls']);
   assert.equal(C.recentRow('Weekly sync'), 'Weekly sync');
-  assert.equal(C.recentRow("Copy Last Call's Page Link"), "Copy last call's page link");
-  assert.equal(C.recentRow("Take Down Last Call's Page…"), "Take down last call's page…");
+  assert.equal(C.recentRow("Copy Page Link"), "Copy page link");
+  assert.equal(C.recentRow("Take Down Page"), "Take down page");
 });
 
 test('the Saved card after Stop comes before hints left over from the recording, keeps Open, and a newer one replaces an older one', () => {

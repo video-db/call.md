@@ -286,12 +286,14 @@
   #msg { color: var(--muted); font-size: 12.5px; }
   .keys { min-width: 132px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
   .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: 0; }
-  .quick { flex-wrap: wrap; }
+  .quick { flex-wrap: wrap; justify-content: flex-end; }
   .quick .hint { flex: 1 1 200px; margin: 0; }
   .chips { display: flex; gap: 6px; }
   .chip { cursor: pointer; }
   .stack { display: block; }
-  .stack label { display: block; }
+  .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .row .explain { flex: 1; }
+  .seg-head h2 { display: inline; font: inherit; margin: 0; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--win-hair); border-radius: var(--ctl-r); background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); resize: vertical; }
   textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
   .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
@@ -329,23 +331,23 @@
   </div>
   <div class="card">
     <div class="row" id="login-row" hidden><label for="login">Open at login</label><input id="login" type="checkbox"></div>
-    <div class="row"><label for="sounds">Sounds when recording starts and stops</label><input id="sounds" type="checkbox"></div>
+    <div class="row"><label for="sounds">Start and stop sounds</label><input id="sounds" type="checkbox"></div>
   </div>
   <div class="card">
     <div class="row"><label for="reminders">Meeting reminders</label><select id="reminders"><option value="0">Off</option><option value="1">1 minute before</option><option value="2">2 minutes before</option><option value="5">5 minutes before</option></select></div>
-    <div class="row" id="call-row"><label for="call-action">When a call starts in another app<span class="hint">Zoom, Meet, Teams and Slack huddles</span></label><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
-    <div class="row" id="open-calls-row"><label>Open calls in<span class="hint">After you stop, and from Recent calls</span></label><span class="seg" id="open-calls" role="group" aria-label="Open calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
-    <div class="row" id="stop-row"><label for="stop-on-end">Stop when the call ends</label><input id="stop-on-end" type="checkbox"></div>
-    <div class="row" id="minimise-row"><label for="minimise-bar">Minimise the bar while recording</label><input id="minimise-bar" type="checkbox"></div>
-    <div class="row"><label for="dnd">Pause cards and reminders<span class="hint" id="dnd-note">Do not disturb</span></label><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
-    <div class="row"><label for="show-tips">Show tips<span class="hint">Now and then, a short tip about something Call.md can do</span></label><input id="show-tips" type="checkbox"></div>
-    <div class="row" id="muted-row" hidden><label>Don't ask for<span class="hint">Calls in these apps are never asked about. Click one to ask again.</span></label><span class="chips" id="muted-apps"></span></div>
+    <div class="row" id="call-row"><span class="explain"><label for="call-action">When a call starts</label><button class="info" type="button" data-tip="In Zoom, Meet, Teams or Slack huddles"></button></span><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
+    <div class="row" id="open-calls-row"><span class="explain"><label>Open calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
+    <div class="row" id="stop-row"><label for="stop-on-end">Stop when calls end</label><input id="stop-on-end" type="checkbox"></div>
+    <div class="row" id="minimise-row"><label for="minimise-bar">Minimise while recording</label><input id="minimise-bar" type="checkbox"></div>
+    <div class="row"><span class="explain"><label for="dnd">Pause cards and reminders</label><button class="info" type="button" data-tip="Do not disturb"></button></span><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
+    <div class="row"><span class="explain"><label for="show-tips">Show tips</label><button class="info" type="button" data-tip="Now and then, a short tip about something Call.md can do"></button></span><input id="show-tips" type="checkbox"></div>
+    <div class="row" id="muted-row" hidden><span class="explain"><label>Don't ask for</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
   </div>
-  <h2 class="seg-head" id="shortcuts-head">Shortcuts</h2>
+  <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
-    <div class="row"><label for="key-record">Record, pause or resume<span class="hint" id="name-record"></span></label><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button></div>
-    <div class="row"><label for="key-stop">Stop recording<span class="hint" id="name-stop"></span></label><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button></div>
-    <div class="row"><label for="key-minimise">Minimise or expand controls<span class="hint" id="name-minimise"></span></label><button id="key-minimise" class="keys" type="button" title="Click, then press the keys you want"></button></div>
+    <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
+    <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
+    <div class="row"><label for="key-minimise">Minimise or expand controls</label><span class="value"><button id="key-minimise" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-minimise"></span></span></div>
     <div class="row quick"><span class="hint" id="keys-note"></span><span class="chips"><button id="use-suggested" class="chip" type="button"></button><button id="use-defaults" class="chip" type="button"></button></span></div>
   </div>
   </section>
@@ -354,10 +356,10 @@
     <div class="row"><label for="captions">Live transcript</label><input id="captions" type="checkbox"></div>
     <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
     <div class="row"><label for="names">Speaker names</label><input id="names" type="checkbox"></div>
-    <div class="row"><label for="review">Call review after each call<span class="hint">Opens in Call.md</span></label><input id="review" type="checkbox"></div>
+    <div class="row"><span class="explain"><label for="review">Review after each call</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
   </div>
   <div class="card">
-    <div class="row stack"><label for="coach-prompt">What the coach looks for<span class="hint">Uses a little VideoDB credit</span></label>
+    <div class="row stack"><span class="explain"><label for="coach-prompt">Coach focus</label><button class="info" type="button" data-tip="Uses a little VideoDB credit"></button></span>
       <textarea id="coach-prompt" maxlength="2000" spellcheck="true" aria-describedby="prompt-note" placeholder="For example: I run sales discovery calls. Coach me on uncovering budget, timeline and who decides."></textarea>
       <div class="prompt-foot"><span class="hint" id="prompt-note"></span><button id="coach-default" class="chip" type="button">Use the default</button></div>
     </div>
@@ -394,8 +396,8 @@
       </div>
       <span class="seg opens" role="group" aria-label="ChatGPT opens in"><button type="button" data-v="app">App</button><button type="button" data-v="web">Web</button></span>
     </div>
-    <div class="row" id="during-row" role="group" aria-labelledby="during-label"><label id="during-label" for="open-during"><span id="open-during-name">Open</span> during each call</label><input id="open-during" type="checkbox" role="switch"></div>
-    <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy the MCP address" type="button"></button></div>
+    <div class="row" id="during-row" role="group" aria-labelledby="during-label"><span class="explain"><label id="during-label" for="open-during"><span id="open-during-name">Open</span> during calls</label><button class="info" type="button" data-tip="A chat follows the call, a few minutes in"></button></span><input id="open-during" type="checkbox" role="switch"></div>
+    <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy MCP Address" type="button"></button></div>
   </div>
   <div class="card" id="summary-card" role="group" aria-label="Chat and summary">
     <div class="feat" data-feature="chat">
@@ -403,7 +405,7 @@
       <div class="engine-note" hidden></div>
     </div>
     <div class="feat" data-feature="summary">
-      <div class="row"><label for="summary">Summary after each call<button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></label><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
+      <div class="row"><span><label for="summary">Summary after each call</label><button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
       <div class="engine-note" hidden></div>
     <textarea id="summary-prompt" aria-label="Summary focus" rows="3" maxlength="2000" spellcheck="true" placeholder="For example:&#10;Lead with the decisions and who owns each next step.&#10;List risks and open questions.&#10;Keep it short."></textarea>
     </div>
@@ -421,34 +423,34 @@
   <div class="card">
     <div class="row" id="screen-row"><label for="screen-default">Screen</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
     <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
-    <div class="row" id="window-row"><label>Recording a window<span class="hint" id="window-hint"></span></label></div>
-    <div class="row"><label for="share">Show controls in screen shares</label><input id="share" type="checkbox"></div>
+    <div class="row" id="window-row"><span class="explain"><label>Recording a window</label><button class="info" id="window-hint" type="button" data-tip=""></button></span></div>
+    <div class="row"><label for="share">Show in screen shares</label><input id="share" type="checkbox"></div>
   </div>
   <div class="card">
     <div class="row"><label for="language">Language</label><select id="language"></select></div>
-    <div class="row"><label for="limit">Stop a forgotten recording after</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
-    <div class="row"><span><label for="quiet-stop">Stop after a call ends</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
+    <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
+    <div class="row"><span><label for="quiet-stop">Silence before stopping</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
   </div>
   <div class="card">
-    <div class="row"><label for="notice">Remind me to tell people I'm recording</label><input id="notice" type="checkbox"></div>
-    <div class="row"><label for="invite-note">Note in calendar invites<span class="hint">Claude asks before adding one line</span></label><select id="invite-note"><option value="ask">Ask each time</option><option value="never">Never</option></select></div>
+    <div class="row"><span class="explain"><label for="notice">Recording notice</label><button class="info" type="button" data-tip="A reminder to tell people, with Copy"></button></span><input id="notice" type="checkbox"></div>
+    <div class="row"><span class="explain"><label for="invite-note">Note in calendar invites</label><button class="info" type="button" data-tip="Claude asks before adding one line"></button></span><select id="invite-note"><option value="ask">Ask each time</option><option value="never">Never</option></select></div>
   </div>
   </section>
   <section id="tab-account" role="tabpanel" aria-labelledby="tabbtn-account" hidden>
   <div class="card">
-    <div class="row"><label>Account<span class="hint" id="account">Not signed in</span></label><button id="auth" type="button">Sign in</button></div>
+    <div class="row"><label>Account</label><span class="value"><button id="auth" type="button">Sign in</button><span class="hint" id="account">Not signed in</span></span></div>
     <div class="row" id="credits-row" hidden><label>VideoDB credits</label><button id="credits" class="chip" type="button">Add credits</button></div>
   </div>
   </section>
   <section id="tab-about" role="tabpanel" aria-labelledby="tabbtn-about" hidden>
   <div class="card">
-    <div class="row"><label>Call.md<span class="hint" id="version"></span></label><button id="update-check" class="chip" type="button" hidden>Check for updates</button></div>
-    <div class="row" id="update-quit-row" hidden><label for="update-quit">Install updates when Call.md quits</label><input id="update-quit" type="checkbox"></div>
+    <div class="row"><label>Call.md</label><span class="value"><button id="update-check" class="chip" type="button" hidden>Check for updates</button><span class="hint" id="version"></span></span></div>
+    <div class="row" id="update-quit-row" hidden><label for="update-quit">Update when quitting</label><input id="update-quit" type="checkbox"></div>
   </div>
   <div class="card">
-    <div class="row"><label>Export Diagnostics…<span class="hint">A redacted zip to send us</span></label><button id="diagnostics" class="chip" type="button">Export</button></div>
-    <div class="row"><label for="share-usage">Share usage data<span class="hint">Which features are used, never what is said</span></label><input id="share-usage" type="checkbox"></div>
-    <div class="row"><label>Meetings folder<span class="hint" id="meetings-dir"></span></label><button id="open-folder" class="chip" type="button">Open</button></div>
+    <div class="row"><span class="explain"><label>Export Diagnostics</label><button class="info" type="button" data-tip="A redacted zip to send us"></button></span><button id="diagnostics" class="chip" type="button">Export</button></div>
+    <div class="row"><span class="explain"><label for="share-usage">Share usage data</label><button class="info" type="button" data-tip="Which features are used, never what is said"></button></span><input id="share-usage" type="checkbox"></div>
+    <div class="row"><label>Meetings folder</label><span class="value"><button id="open-folder" class="chip" type="button">Open</button><span class="hint" id="meetings-dir"></span></span></div>
   </div>
   </section>
   <dialog id="meetings-sheet" aria-labelledby="meetings-sheet-title"></dialog>

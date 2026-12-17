@@ -22,7 +22,7 @@
  *   sending: { state, percent, endsAt, count }, // a recording file on its way to VideoDB (lib/delivery.js), or null
  *   mcp: { url, docs }                  // the VideoDB MCP server's address, and the page with the steps for each app (or null)
  *   ai: { use, state, other, otherState } // the chosen assistant and the other one, or { use: null, states: { claude, chatgpt } } before a choice
- *   updates,                            // this app updates itself (the standalone app): Help ▸ Check for Updates…
+ *   updates,                            // this app updates itself (the standalone app): Help ▸ Check for Updates
  * }
  */
 
@@ -123,9 +123,7 @@ function timeLeft(endsAt, now = Date.now()) {
 const AI_NAMES = { claude: 'Claude', chatgpt: 'ChatGPT' };
 
 /**
- * Claude and ChatGPT first, under the status line. Until one is chosen, offer Ask or Connect for each. Once one is: "Ask Claude About the Last Call" (This Call while one runs, Your Calls an hour
- * after the last one ended): a new chat there, or the connect card until it is set up. Call.md has no plugin of its own;
- * VideoDB's connector is how they reach the recordings.
+ * The assistant name stays the same as the question changes with the current or most recent call.
  */
 function useItems(s) {
   const ai = s.ai || {};
@@ -134,9 +132,7 @@ function useItems(s) {
   if (!ai.use) {
     return ['claude', 'chatgpt'].map((id) => assistantItem(id, ai.states?.[id]));
   }
-  // About the call running, or one that ended within the hour; after that Ask finds your calls (main.js askTopic).
-  const which = recordingNow(s) || s.status === 'stopping' ? 'This Call' : s.askTopic === 'calls' ? 'Your Calls' : 'the Last Call';
-  return [{ label: `Ask ${AI_NAMES[ai.use]} About ${which}`, icon: ICONS[ai.use], action: `ask-${ai.use}` }];
+  return [{ label: `Ask ${AI_NAMES[ai.use]}`, icon: ICONS[ai.use], action: `ask-${ai.use}` }];
 }
 
 /**
@@ -145,13 +141,13 @@ function useItems(s) {
  */
 function mcpItems(s) {
   const mcp = s.mcp || {};
-  const items = [{ label: 'Other Apps · Copy the MCP Address', icon: ICONS.copy, action: 'mcp-copy' }];
-  if (mcp.docs) items.push({ label: 'Other Apps’ Setup…', icon: ICONS.steps, action: 'mcp-steps' });
+  const items = [{ label: 'Copy MCP Address', icon: ICONS.copy, action: 'mcp-copy' }];
+  if (mcp.docs) items.push({ label: 'Set Up Other Apps', icon: ICONS.steps, action: 'mcp-steps' });
   return items;
 }
 
 /**
- * "Assistants ▸": once one is chosen, each assistant (Ask once set up, else Connect…, which opens the connect card),
+ * "Assistants ▸": once one is chosen, each assistant (Ask once set up, else Connect, which opens the connect card),
  * then other apps; before, other apps only. Call.md cannot see inside either account, so the menu never says Connected.
  */
 function aiAppsItem(s) {
@@ -164,12 +160,12 @@ function aiAppsItem(s) {
 function assistantItem(id, state) {
   return state === 'setup' || state === 'connected'
     ? { label: `Ask ${AI_NAMES[id]}`, icon: ICONS[id], action: `ask-${id}` }
-    : { label: `Connect ${AI_NAMES[id]}…`, icon: ICONS[id], action: `connect-${id}` };
+    : { label: `Connect ${AI_NAMES[id]}`, icon: ICONS[id], action: `connect-${id}` };
 }
 /** Sign-in under way: open the page again (the tab was closed), or stop waiting. */
 function signInItems() {
   return [
-    { label: 'Open the Sign-In Page Again', icon: ICONS.reopen, action: 'signin-reopen' },
+    { label: 'Reopen Sign-In Page', icon: ICONS.reopen, action: 'signin-reopen' },
     { label: 'Cancel Sign-In', icon: ICONS.cancel, action: 'signin-cancel' },
   ];
 }
@@ -234,7 +230,7 @@ function recentCallItem(c, now) {
   return { label: parts.join(' · '), action: 'review-meeting', id: c.id };
 }
 
-/** "Recent Calls ▸": the last few calls, each to its page, then sharing the last one's page, and All Calls… for every one. */
+/** "Recent Calls ▸": the last few calls, each to its page, then sharing the last one's page, and All Calls for every one. */
 function recentCallsItem(s, { folder }) {
   const calls = Array.isArray(s.recentCalls) ? s.recentCalls : [];
   const now = Number.isFinite(s.now) ? s.now : Date.now();
@@ -242,21 +238,21 @@ function recentCallsItem(s, { folder }) {
   // Stop publishes immediately. Never copy an older call while the latest one processes.
   const last = calls[0];
   if (last || folder) submenu.push(SEP);
-  if (last) submenu.push({ label: "Copy Last Call's Page Link", icon: ICONS.share, action: 'copy-page', id: last.id });
-  if (last && last.shared) submenu.push({ label: "Take Down Last Call's Page…", action: 'unshare-page', id: last.id });
-  if (folder) submenu.push({ label: 'All Calls…', icon: ICONS.list, action: 'all-calls' });
+  if (last) submenu.push({ label: "Copy Page Link", icon: ICONS.share, action: 'copy-page', id: last.id });
+  if (last && last.shared) submenu.push({ label: "Take Down Page", action: 'unshare-page', id: last.id });
+  if (folder) submenu.push({ label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
   return { label: 'Recent Calls', icon: ICONS.recent, submenu };
 }
 
-/** Recent Calls ▸ on its own, for the ⋯ list on the controls: the calls, then All Calls…. */
+/** Recent Calls ▸ on its own, for the ⋯ list on the controls: the calls, then All Calls. */
 function recentCallsMenuItems(s) {
   return recentCallsItem(s, { folder: true }).submenu;
 }
 
-// The Help items the menu bar menu and the Mac app menu share. Check for Updates… only in the standalone app, which
+// The Help items the menu bar menu and the Mac app menu share. Check for Updates only in the standalone app, which
 // updates itself; Restart waits while a recording starts, runs or is saved.
-const updatesItems = (s) => (s.updates ? [{ label: 'Check for Updates…', icon: ICONS.updates, action: 'updates' }] : []);
-const diagnosticsItem = () => ({ label: 'Export Diagnostics…', icon: ICONS.diagnostics, action: 'diagnostics' });
+const updatesItems = (s) => (s.updates ? [{ label: 'Check for Updates', icon: ICONS.updates, action: 'updates' }] : []);
+const diagnosticsItem = () => ({ label: 'Export Diagnostics', icon: ICONS.diagnostics, action: 'diagnostics' });
 const restartItem = (s) => ({ label: 'Restart Call.md', icon: ICONS.restart, enabled: s.status === 'idle', action: 'restart' });
 
 /** "Help ▸": About (Settings' About tab), setup again, a check for updates (the standalone app), a diagnostics report to send us, and a restart. Setup and restart wait while a recording starts, runs or is saved. */
@@ -267,7 +263,7 @@ function helpItem(s) {
     submenu: [
       { label: 'About Call.md', icon: ICONS.about, action: 'about' },
       // Setup on the controls again: Connect, Permissions and Ready, at the step that fits now.
-      { label: 'Set Up Call.md…', icon: ICONS.setup, enabled: s.status === 'idle', action: 'setup' },
+      { label: 'Set Up Call.md', icon: ICONS.setup, enabled: s.status === 'idle', action: 'setup' },
       ...updatesItems(s),
       diagnosticsItem(),
       restartItem(s),
@@ -292,7 +288,7 @@ function appMenu(s, { dev = false } = {}) {
         { label: 'About Call.md', action: 'about' },
         ...updatesItems(s).map(plain),
         SEP,
-        { label: 'Settings…', accelerator: SETTINGS_KEY, menuKey: true, action: 'settings' },
+        { label: 'Settings', accelerator: SETTINGS_KEY, menuKey: true, action: 'settings' },
         SEP,
         { role: 'services' },
         SEP,
@@ -342,7 +338,7 @@ function appMenu(s, { dev = false } = {}) {
   ];
 }
 
-/** The account: its email with Add Credits… and Sign Out under it; or the way to sign in. */
+/** The account: its email with Add Credits and Sign Out under it; or the way to sign in. */
 function accountItems(s) {
   if (s.signedIn) {
     return [
@@ -350,7 +346,7 @@ function accountItems(s) {
         label: s.email ? shortTitle(s.email) : 'VideoDB Account',
         icon: ICONS.account,
         submenu: [
-          { label: 'Add Credits…', icon: ICONS.credits, action: 'credits' },
+          { label: 'Add Credits', icon: ICONS.credits, action: 'credits' },
           // Signing out would cut a recording that is starting, running or saving.
           { label: 'Sign Out', icon: ICONS.signOut, enabled: s.status === 'idle', action: 'signout' },
         ],
@@ -359,7 +355,7 @@ function accountItems(s) {
   }
   if (s.status === 'signin') return [];
   if (s.signingIn) return signInItems();
-  return [{ label: 'Sign In with VideoDB…', icon: ICONS.signIn, action: 'signin' }];
+  return [{ label: 'Sign In with VideoDB', icon: ICONS.signIn, action: 'signin' }];
 }
 
 /** The menu bar menu. */
@@ -369,7 +365,7 @@ function trayMenu(s) {
   const sending = sendingLine(s);
   if (sending) items.push({ label: sending, enabled: false });
   // Out of credits: the fix is on the first screen of the menu, not only in the account submenu.
-  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits…', icon: ICONS.credits, action: 'credits' });
+  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits', icon: ICONS.credits, action: 'credits' });
   // Claude and ChatGPT first. No Screen ▸ here: the screen is chosen on the controls.
   const use = useItems(s);
   items.push(SEP, ...(use.length ? [...use, SEP] : []), ...recordingItems(s), ...audioItems(s), SEP);
@@ -378,7 +374,7 @@ function trayMenu(s) {
   items.push(SEP);
   items.push({ label: 'Show Floating Controls', type: 'checkbox', icon: ICONS.controls, checked: s.widgetVisible !== false, action: 'toggle-widget' });
   items.push({ label: 'Show Live Transcript', type: 'checkbox', icon: ICONS.transcript, checked: s.captions !== false, action: 'toggle-captions' });
-  items.push(SEP, { label: 'Settings…', icon: ICONS.settings, accelerator: SETTINGS_KEY, action: 'settings' });
+  items.push(SEP, { label: 'Settings', icon: ICONS.settings, accelerator: SETTINGS_KEY, action: 'settings' });
   if (!now) items.push(helpItem(s), ...accountItems(s));
   items.push(SEP, { label: 'Quit Call.md', icon: ICONS.quit, accelerator: QUIT_KEY, action: 'quit' });
   return items;
@@ -387,11 +383,11 @@ function trayMenu(s) {
 /** The right-click menu on the floating controls: the same actions, shorter, and nothing about the MCP server. */
 function controlsMenu(s) {
   const items = [...recordingItems(s), ...audioItems(s)]; // the screen: on the controls' own button
-  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits…', icon: ICONS.credits, action: 'credits' });
+  if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits', icon: ICONS.credits, action: 'credits' });
   const use = useItems(s);
   items.push(SEP, ...(use.length ? [...use, SEP] : []), recentCallsItem(s, { folder: false }), SEP);
   items.push({ label: 'Show Live Transcript', type: 'checkbox', icon: ICONS.transcript, checked: s.captions !== false, action: 'toggle-captions' });
-  items.push({ label: 'Settings…', icon: ICONS.settings, action: 'settings' });
+  items.push({ label: 'Settings', icon: ICONS.settings, action: 'settings' });
   items.push({ label: 'Hide Floating Controls', icon: 'eye.slash', action: 'hide-widget' });
   return items;
 }

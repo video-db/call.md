@@ -18,6 +18,15 @@ let coachDefault = '';
 let promptMax = 2000;
 let loaded = false;
 
+function explain(button, text) {
+  button.dataset.tip = text;
+  button.setAttribute('aria-label', text);
+}
+for (const button of document.querySelectorAll('.explain .info')) {
+  button.append($('quiet-stop-info').firstElementChild.cloneNode(true));
+  explain(button, button.dataset.tip);
+}
+
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
   const full = $('coach-prompt').value.length >= promptMax;
@@ -49,7 +58,8 @@ function showKeys() {
     $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
   }
   const problem = notes.record || notes.stop || notes.minimise;
-  $('keys-note').textContent = problem || 'They work from any app.';
+  $('keys-note').hidden = !problem;
+  $('keys-note').textContent = problem || '';
   $('use-suggested').textContent = `Use ${label(suggested)} to record`;
   $('use-defaults').textContent = 'Restore defaults';
 }
@@ -226,7 +236,9 @@ function showDnd(until) {
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
   if (document.activeElement !== $('dnd')) $('dnd').value = !on ? 'off' : Number(until) === midnight ? 'tomorrow' : 'hour';
-  $('dnd-note').textContent = on ? `Paused until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Do not disturb';
+  $('dnd').querySelector('[value="hour"]').textContent = on && Number(until) !== midnight
+    ? `Until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : 'For 1 hour';
 }
 
 /** Open at login, Show the controls and Speaker names live with the ⋮ list's options (main.js setOption). */
@@ -240,7 +252,7 @@ async function option(key, value) {
   }
 }
 
-/** The apps whose calls are not asked about (the call card's "Don't ask for"); a click takes one off. */
+/** The apps whose calls are not asked about (the call card's "Ignore this app"); a click takes one off. */
 function showMuted(list) {
   const apps = Array.isArray(list) ? list : [];
   // Linux has no call detection, so neither the switch nor its muted apps show there.
@@ -274,7 +286,7 @@ function showWindowLine(win) {
   $('window-row').hidden = Boolean(win && win.reason === 'not_shipped');
   // Windows ('platform'): no window, but the main display unless Screen by default says Audio only.
   const instead = win && win.reason === 'platform' && platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.';
-  $('window-hint').textContent = can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '';
+  explain($('window-hint'), can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '');
 }
 $('limit').addEventListener('change', () => save({ max_recording_minutes: Number($('limit').value) }));
 $('quiet-stop').addEventListener('change', () => save({ quiet_stop_minutes: Number($('quiet-stop').value) }));

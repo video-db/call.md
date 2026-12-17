@@ -209,7 +209,7 @@ test('the README privacy section says what reaches Claude, the AI coach and Vide
     /\*\*Noticing calls\.\*\*.*nothing about the app or the call is sent anywhere/,
     /to a basic model, for one tip/,
     /to a pro model, for the review/,
-    /turn off Coaching tips \(the tips\) or Call review after each call \(the review\)/,
+    /turn off Coaching tips \(the tips\) or Review after each call \(the review\)/,
     /\*\*Deleting a recording\.\*\* First take down the call's page.*delete the meeting's folder.*console\.videodb\.io/,
     /`claude plugin uninstall call-md` removes the plugin and its data folder.*Add `--keep-data` to keep the data folder\. Your meetings are not in it, so they stay either way\./,
     /\*\*Your meetings:\*\* the Call\.md folder in your home folder/,
@@ -367,7 +367,7 @@ test('the record skill and the call-md skill tell the user about the Copy button
   assert.match(skill('record').body, /The controls show a Copy button for a line they can paste in the meeting chat\./);
   const main = skill('call-md').body;
   assert.ok(main.includes(`"${consent.NOTICE_PROMPT}" with a Copy button, which copies \`${consent.RECORDING_NOTICE}\` for the meeting chat`));
-  assert.match(main, /"Remind me to tell people I'm recording" in Call\.md Settings turns that card off\./);
+  assert.match(main, /"Recording notice" in Call\.md Settings turns that card off\./);
 });
 
 // ------------------------------------------------------------ the tools

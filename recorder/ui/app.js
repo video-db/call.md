@@ -953,7 +953,7 @@
   $('content').addEventListener('scroll', closeRowMenu);
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
-    // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings… catches it first.
+    // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings catches it first.
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
     else if (e.key === 'Escape') { quoteHide(); if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); } else if (S.view === 'call') showCalls(); }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {

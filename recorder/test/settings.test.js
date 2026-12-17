@@ -63,7 +63,7 @@ test('quiet stop defaults to Never and migrates an unmarked two once, preserving
 test('Settings explains both quiet stop conditions on hover and keyboard focus', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/settings.html'), 'utf8');
   const tip = "Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks.";
-  assert.ok(html.includes('<label for="quiet-stop">Stop after a call ends</label>'));
+  assert.ok(html.includes('<label for="quiet-stop">Silence before stopping</label>'));
   const info = html.match(/<button [^>]*id="quiet-stop-info"[^>]*>/)[0];
   assert.ok(info.includes('class="info"'));
   assert.ok(info.includes(`data-tip="${tip}"`));
@@ -199,7 +199,7 @@ test('the transcript side panel: popped out or docked, and its old edge and disp
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 
-test('"During each call · Open Claude" is off by default; Settings and the ⋮ list save only the switch', () => {
+test('"Open Claude during calls" is off by default; Settings and the ⋮ list save only the switch', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');

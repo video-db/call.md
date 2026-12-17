@@ -237,3 +237,41 @@ for (const platform of ['darwin', 'linux']) {
     assert.equal(win.bounds.y, 0);
   });
 }
+
+test('Ignore this app confirms once where visible, only after settings accept it', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const CC = require('../lib/callcard');
+  for (const visible of [true, false]) for (const result of ['saved', 'failed', 'capped']) {
+    const hints = [], notices = [], opened = [], dropped = [];
+    const settings = { muted_apps: [] };
+    class Notification extends EventEmitter {
+      static isSupported() { return true; }
+      constructor(options) { super(); this.options = options; }
+      show() { notices.push(this); }
+    }
+    const menu = vm.runInNewContext([
+      source.match(/^function notify\([^]*?^}/m)[0],
+      source.match(/^function cardMenu\([^]*?^}/m)[0], 'cardMenu',
+    ].join('\n'), {
+      CC, dropCard: id => dropped.push(id), getSettings: () => settings, flash: hint => hints.push(hint.text),
+      widgetShown: () => visible, showControls: () => opened.push('bar'), appWindow: { open: () => opened.push('app') },
+      process, Notification, notifications: new Set(), NAME: 'Call.md', PageNotice: { options: () => ({}) },
+      IS_MAC: false, trayImages: null,
+      saveFromSettings(patch) {
+        if (result === 'saved') Object.assign(settings, patch);
+        return { ok: result !== 'failed' };
+      },
+    });
+    menu({ id: 'meeting', kind: 'detected', app: 'ms-teams.exe' }, 'mute');
+    assert.deepEqual(dropped, result === 'saved' ? ['meeting'] : []);
+    const text = "Call.md won't ask about Microsoft Teams again.";
+    assert.deepEqual(hints, visible && result === 'saved' ? [text] : []);
+    assert.equal(notices.length, Number(!visible && result === 'saved'));
+    assert.deepEqual(opened, []);
+    if (notices.length) {
+      assert.deepEqual({ ...notices[0].options }, { title: 'Call.md', body: text, silent: true });
+      notices[0].emit('click');
+      assert.deepEqual(opened, ['app']);
+    }
+  }
+});

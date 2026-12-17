@@ -37,15 +37,15 @@ test('not recording: the whole menu, Title Case, with submenus', () => {
   assert.deepEqual(labels(m), [
     'Open Call.md',
     'Call.md · Ready to record',
-    'Connect Claude…',
-    'Connect ChatGPT…',
+    'Connect Claude',
+    'Connect ChatGPT',
     'Start Recording',
     'Microphone',
     'Recent Calls',
     'Assistants',
     'Show Floating Controls',
     'Show Live Transcript',
-    'Settings…',
+    'Settings',
     'Help',
     'alex@example.com',
     'Quit Call.md',
@@ -53,11 +53,11 @@ test('not recording: the whole menu, Title Case, with submenus', () => {
   assert.equal(m[0].action, 'open-app');
   assert.equal(m[2].enabled, false, 'the status is not a button');
   assert.equal(item(m, 'Start Recording').accelerator, 'Alt+Shift+C');
-  assert.equal(item(m, 'Settings…').accelerator, 'CommandOrControl+,');
+  assert.equal(item(m, 'Settings').accelerator, 'CommandOrControl+,');
   assert.equal(item(m, 'Quit Call.md').accelerator, 'CommandOrControl+Q');
-  assert.deepEqual(labels(sub(m, 'Help')), ['About Call.md', 'Set Up Call.md…', 'Export Diagnostics…', 'Restart Call.md']);
-  assert.deepEqual(labels(sub(trayMenu({ ...base, updates: true }), 'Help')), ['About Call.md', 'Set Up Call.md…', 'Check for Updates…', 'Export Diagnostics…', 'Restart Call.md']);
-  assert.deepEqual(labels(sub(m, 'alex@')), ['Add Credits…', 'Sign Out']);
+  assert.deepEqual(labels(sub(m, 'Help')), ['About Call.md', 'Set Up Call.md', 'Export Diagnostics', 'Restart Call.md']);
+  assert.deepEqual(labels(sub(trayMenu({ ...base, updates: true }), 'Help')), ['About Call.md', 'Set Up Call.md', 'Check for Updates', 'Export Diagnostics', 'Restart Call.md']);
+  assert.deepEqual(labels(sub(m, 'alex@')), ['Add Credits', 'Sign Out']);
   assert.ok(!m.some((i) => /^Screen/.test(i.label || '')), 'no Screen ▸: it is on the controls');
   // The MCP steps are no longer grey lines in the menu.
   assert.ok(!flatItems(m).some((i) => /^\d\. /.test(i.label || '')));
@@ -75,50 +75,50 @@ test('Microphone is the bar switch, checked is on; there is no Computer Audio sw
   for (const status of ['starting', 'stopping']) assert.equal(item(trayMenu({ ...base, status }), 'Microphone').enabled, false, status);
 });
 
-test('Recent Calls: the last calls with when and how long, each to its page, then share the newest finished call and All Calls…', () => {
-  const share = "Copy Last Call's Page Link"; // the page's link, not the recording's
+test('Recent Calls: the last calls with when and how long, each to its page, then share the newest finished call and All Calls', () => {
+  const share = "Copy Page Link"; // the page's link, not the recording's
   const calls = sub(trayMenu(base), 'Recent Calls');
   assert.equal(item(calls, share).action, 'copy-page');
   assert.equal(item(calls, share).id, 'm1');
   const mixed = [{ ...base.recentCalls[0], processing: true }, base.recentCalls[1]];
   assert.equal(item(sub(trayMenu({ ...base, recentCalls: mixed }), 'Recent Calls'), share).id, 'm1');
-  assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share, 'All Calls…']);
+  assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share, 'All Calls']);
   assert.equal(calls[calls.length - 1].action, 'all-calls');
-  assert.ok(!labels(calls).includes("Take Down Last Call's Page…"), 'not shared: no Stop Sharing');
+  assert.ok(!labels(calls).includes("Take Down Page"), 'not shared: no Stop Sharing');
   const shared = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true, shared: true }, base.recentCalls[1]] }), 'Recent Calls');
-  assert.deepEqual([item(shared, "Take Down Last Call's Page…").action, item(shared, "Take Down Last Call's Page…").id], ['unshare-page', 'm1']);
+  assert.deepEqual([item(shared, "Take Down Page").action, item(shared, "Take Down Page").id], ['unshare-page', 'm1']);
   const busy = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true }] }), 'Recent Calls');
   assert.equal(item(busy, share).id, 'm1');
   assert.deepEqual([busy[0].label, busy[0].action, busy[0].id], ['Weekly sync · Processing', 'review-meeting', 'm1']);
   assert.deepEqual(calls.slice(0, 2).map((c) => [c.action, c.id]), [['review-meeting', 'm1'], ['review-meeting', 'm2']]);
-  assert.deepEqual(labels(sub(trayMenu({ ...base, recentCalls: [] }), 'Recent Calls')), ['No Calls Yet', 'All Calls…']);
+  assert.deepEqual(labels(sub(trayMenu({ ...base, recentCalls: [] }), 'Recent Calls')), ['No Calls Yet', 'All Calls']);
   assert.equal(whenWord(at(3, 10, 0), NOW), 'Sat');
   assert.equal(whenWord(at(20, 10, 0), NOW), '4 Nov');
-  // The right-click menu has the calls, not All Calls….
+  // The right-click menu has the calls, not All Calls.
   assert.deepEqual(labels(sub(controlsMenu(base), 'Recent Calls')), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share]);
 });
 
 test('Claude and ChatGPT first: Connect each until one is chosen, then Ask it (the connect card until set up); other apps in the menu bar menu only [CONN-01, CONN-10]', () => {
   const m = trayMenu(base);
-  assert.deepEqual([m[4], m[5]].map((i) => [i.label, i.icon, i.action]), [['Connect Claude…', 'logo:claude', 'connect-claude'], ['Connect ChatGPT…', 'logo:chatgpt', 'connect-chatgpt']]);
-  assert.deepEqual(labels(sub(m, 'Assistants')), ['Other Apps · Copy the MCP Address', 'Other Apps’ Setup…']);
-  assert.equal(item(m, 'Other Apps’ Setup…').action, 'mcp-steps');
+  assert.deepEqual([m[4], m[5]].map((i) => [i.label, i.icon, i.action]), [['Connect Claude', 'logo:claude', 'connect-claude'], ['Connect ChatGPT', 'logo:chatgpt', 'connect-chatgpt']]);
+  assert.deepEqual(labels(sub(m, 'Assistants')), ['Copy MCP Address', 'Set Up Other Apps']);
+  assert.equal(item(m, 'Set Up Other Apps').action, 'mcp-steps');
   const mixed = trayMenu({ ...base, ai: { use: null, states: { claude: 'setup', chatgpt: 'none' } } });
-  assert.deepEqual(mixed.slice(4, 6).map((i) => [i.label, i.action]), [['Ask Claude', 'ask-claude'], ['Connect ChatGPT…', 'connect-chatgpt']]);
+  assert.deepEqual(mixed.slice(4, 6).map((i) => [i.label, i.action]), [['Ask Claude', 'ask-claude'], ['Connect ChatGPT', 'connect-chatgpt']]);
   // Set up: Ask it at the top; Assistants ▸ has it, Connect for the other, and other apps.
   const claude = trayMenu({ ...base, ai: { use: 'claude', state: 'setup', other: 'chatgpt' } });
-  assert.deepEqual([claude[4].label, claude[4].icon, claude[4].action], ['Ask Claude About the Last Call', 'logo:claude', 'ask-claude']);
+  assert.deepEqual([claude[4].label, claude[4].icon, claude[4].action], ['Ask Claude', 'logo:claude', 'ask-claude']);
   // An hour after the last call ended, Ask finds your calls instead.
-  assert.equal(trayMenu({ ...base, askTopic: 'calls', ai: { use: 'claude', state: 'setup', other: 'chatgpt' } })[4].label, 'Ask Claude About Your Calls');
-  assert.equal(trayMenu({ ...base, askTopic: 'call', ai: { use: 'claude', state: 'setup', other: 'chatgpt' } })[4].label, 'Ask Claude About the Last Call');
-  assert.deepEqual(labels(sub(claude, 'Assistants')), ['Ask Claude', 'Connect ChatGPT…', 'Other Apps · Copy the MCP Address', 'Other Apps’ Setup…']);
+  assert.equal(trayMenu({ ...base, askTopic: 'calls', ai: { use: 'claude', state: 'setup', other: 'chatgpt' } })[4].label, 'Ask Claude');
+  assert.equal(trayMenu({ ...base, askTopic: 'call', ai: { use: 'claude', state: 'setup', other: 'chatgpt' } })[4].label, 'Ask Claude');
+  assert.deepEqual(labels(sub(claude, 'Assistants')), ['Ask Claude', 'Connect ChatGPT', 'Copy MCP Address', 'Set Up Other Apps']);
   // The other one, once set up too, is asked from here rather than connected again.
   const both = trayMenu({ ...base, ai: { use: 'claude', state: 'setup', other: 'chatgpt', otherState: 'setup' } });
   assert.deepEqual(sub(both, 'Assistants').slice(0, 2).map((i) => [i.label, i.action]), [['Ask Claude', 'ask-claude'], ['Ask ChatGPT', 'ask-chatgpt']]);
-  // Chosen but not set up: Ask at the top (it opens the connect card), Connect… in Assistants ▸.
+  // Chosen but not set up: Ask at the top (it opens the connect card), Connect in Assistants ▸.
   const chosen = trayMenu({ ...base, ai: { use: 'chatgpt', state: 'none', other: 'claude', otherState: 'none' } });
-  assert.equal(chosen[4].label, 'Ask ChatGPT About the Last Call');
-  assert.deepEqual(labels(sub(chosen, 'Assistants')).slice(0, 2), ['Connect ChatGPT…', 'Connect Claude…']);
+  assert.equal(chosen[4].label, 'Ask ChatGPT');
+  assert.deepEqual(labels(sub(chosen, 'Assistants')).slice(0, 2), ['Connect ChatGPT', 'Connect Claude']);
   // Signed out there is no account to connect: neither menu offers it, nor other apps, with nothing left empty.
   for (const menu of [trayMenu({ ...base, signedIn: false }), controlsMenu({ ...base, signedIn: false })]) {
     assert.ok(!flatItems(menu).some((i) => /^(connect|ask|mcp)-/.test(i.action || '')));
@@ -128,17 +128,17 @@ test('Claude and ChatGPT first: Connect each until one is chosen, then Ask it (t
   // One name per thing: none of the words Call.md no longer uses.
   for (const menu of [m, claude, both, chosen]) assert.ok(!flatItems(menu).some((i) => /Connected|Use Your Calls In|AI Apps|MCP Server Address|How to Connect|Added/.test(i.label || '')), JSON.stringify(labels(menu)));
   // The right-click menu: the same first lines, never other apps.
-  assert.deepEqual(labels(controlsMenu(base)).slice(2, 4), ['Connect Claude…', 'Connect ChatGPT…']);
+  assert.deepEqual(labels(controlsMenu(base)).slice(2, 4), ['Connect Claude', 'Connect ChatGPT']);
   for (const s of [base, { ...base, status: 'recording', title: 'x' }, { ...base, ai: { use: 'claude', state: 'setup' } }]) {
     assert.equal(flatItems(controlsMenu(s)).some((i) => /MCP/.test(i.label || '') || /^mcp-/.test(i.action || '')), false);
   }
   // A build on the test servers has no link to the page that names the real address.
-  assert.deepEqual(labels(mcpItems({ ...base, mcp: { url: 'x', docs: null } })), ['Other Apps · Copy the MCP Address']);
+  assert.deepEqual(labels(mcpItems({ ...base, mcp: { url: 'x', docs: null } })), ['Copy MCP Address']);
 });
 
 test('recording: Pause and Stop, the switches, Ask; nothing that would cut the call', () => {
   const m = trayMenu({ ...base, status: 'recording', title: 'Design review', ai: { use: 'claude', state: 'setup' } });
-  assert.deepEqual(labels(m), ['Open Call.md', 'Recording · Design review', 'Ask Claude About This Call', 'Pause', 'Stop Recording', 'Microphone', 'Show Floating Controls', 'Show Live Transcript', 'Settings…', 'Quit Call.md']);
+  assert.deepEqual(labels(m), ['Open Call.md', 'Recording · Design review', 'Ask Claude', 'Pause', 'Stop Recording', 'Microphone', 'Show Floating Controls', 'Show Live Transcript', 'Settings', 'Quit Call.md']);
   assert.equal(item(m, 'Pause').icon, ICONS.pause);
   assert.equal(item(m, 'Stop Recording').accelerator, 'Alt+Shift+.');
   const paused = trayMenu({ ...base, status: 'paused', title: 'Design review' });
@@ -161,9 +161,9 @@ test('starting, saving and waiting for sign-in', () => {
   ]) {
     const m = trayMenu(s);
     assert.equal(m[2].label, 'Waiting for sign-in', s.status);
-    assert.equal(item(m, 'Open the Sign-In Page Again').action, 'signin-reopen');
+    assert.equal(item(m, 'Reopen Sign-In Page').action, 'signin-reopen');
     assert.equal(labels(flatItems(m)).filter((l) => l === 'Cancel Sign-In').length, 1, 'once');
-    assert.equal(item(m, 'Sign In with VideoDB…'), undefined);
+    assert.equal(item(m, 'Sign In with VideoDB'), undefined);
   }
 });
 
@@ -172,19 +172,19 @@ test('restart, setup and sign out only while nothing is starting, recording or s
   for (const status of ['signin', 'starting', 'stopping']) {
     const m = trayMenu({ ...base, status, title: 'x' });
     assert.equal(item(m, 'Restart Call.md').enabled, false, status);
-    assert.equal(item(m, 'Set Up Call.md…').enabled, false, status);
+    assert.equal(item(m, 'Set Up Call.md').enabled, false, status);
     const out = flatItems(m).find((i) => i.action === 'signout');
     if (out) assert.equal(out.enabled, false, status);
   }
   for (const status of ['recording', 'paused']) assert.equal(flatItems(trayMenu({ ...base, status, title: 'x' })).some((i) => ['restart', 'signout', 'setup'].includes(i.action)), false, status);
 });
 
-test('Ask names the call it is about: this one while recording or saving, the last one otherwise', () => {
+test('Ask keeps the assistant name before, during and after recording', () => {
   const ai = { use: 'claude', state: 'setup' };
-  assert.ok(item(trayMenu({ ...base, ai, status: 'recording', title: 'x' }), 'Ask Claude About This Call'));
-  assert.ok(item(trayMenu({ ...base, ai, status: 'stopping' }), 'Ask Claude About This Call'));
-  assert.ok(item(trayMenu({ ...base, ai }), 'Ask Claude About the Last Call'));
-  assert.ok(item(controlsMenu({ ...base, ai }), 'Ask Claude About the Last Call'));
+  assert.ok(item(trayMenu({ ...base, ai, status: 'recording', title: 'x' }), 'Ask Claude'));
+  assert.ok(item(trayMenu({ ...base, ai, status: 'stopping' }), 'Ask Claude'));
+  assert.ok(item(trayMenu({ ...base, ai }), 'Ask Claude'));
+  assert.ok(item(controlsMenu({ ...base, ai }), 'Ask Claude'));
 });
 
 test('a long meeting title is shortened in the header', () => {
@@ -207,9 +207,9 @@ test('Show Floating Controls and Show Live Transcript are checkmarks with their 
 test('signed out, or out of credits: the fix is one click away', () => {
   const out = trayMenu({ ...base, signedIn: false, email: null });
   assert.equal(out[2].label, 'Call.md · Not signed in');
-  assert.equal(item(out, 'Sign In with VideoDB…').action, 'signin');
+  assert.equal(item(out, 'Sign In with VideoDB').action, 'signin');
   const broke = trayMenu({ ...base, outOfCredits: true });
-  assert.equal(broke.find((i) => i.action === 'credits').label, 'Add VideoDB Credits…', 'on the first screen');
+  assert.equal(broke.find((i) => i.action === 'credits').label, 'Add VideoDB Credits', 'on the first screen');
   assert.equal(item(broke, 'Start Recording').enabled, true, 'Start Recording checks the balance again');
 });
 
@@ -238,8 +238,8 @@ test('every clickable item has an action, and one with no checkmark an icon; the
 
 test('the right-click menu: recording actions first, then the switches, Claude and ChatGPT, then Hide', () => {
   const m = controlsMenu({ ...base, status: 'recording', title: 'x', ai: { use: 'claude', state: 'setup' } });
-  assert.deepEqual(labels(m), ['Pause', 'Stop Recording', 'Microphone', 'Ask Claude About This Call', 'Recent Calls', 'Show Live Transcript', 'Settings…', 'Hide Floating Controls']);
-  assert.deepEqual(labels(controlsMenu(base)), ['Start Recording', 'Microphone', 'Connect Claude…', 'Connect ChatGPT…', 'Recent Calls', 'Show Live Transcript', 'Settings…', 'Hide Floating Controls']);
+  assert.deepEqual(labels(m), ['Pause', 'Stop Recording', 'Microphone', 'Ask Claude', 'Recent Calls', 'Show Live Transcript', 'Settings', 'Hide Floating Controls']);
+  assert.deepEqual(labels(controlsMenu(base)), ['Start Recording', 'Microphone', 'Connect Claude', 'Connect ChatGPT', 'Recent Calls', 'Show Live Transcript', 'Settings', 'Hide Floating Controls']);
 });
 
 test("sending says the time left when the recorder estimates it", () => {
@@ -376,29 +376,29 @@ const menuOf = (m, name) => m.find((i) => (i.label || i.role) === name);
 test('the Mac app menu: Call.md, File, Edit, View, Window and Help, in a Mac app\'s order, each item one of the menus\' actions', () => {
   const m = appMenu({ ...base, updates: true });
   assert.deepEqual(m.map((i) => i.label || i.role), ['Call.md', 'File', 'editMenu', 'View', 'Window', 'Help']);
-  assert.deepEqual(lines(menuOf(m, 'Call.md').submenu), ['About Call.md → about', 'Check for Updates… → updates', '---', 'Settings… → settings', '---', '(services)', '---', 'Hide Call.md', '(hideOthers)', '(unhide)', '---', 'Quit Call.md → quit']);
+  assert.deepEqual(lines(menuOf(m, 'Call.md').submenu), ['About Call.md → about', 'Check for Updates → updates', '---', 'Settings → settings', '---', '(services)', '---', 'Hide Call.md', '(hideOthers)', '(unhide)', '---', 'Quit Call.md → quit']);
   assert.deepEqual(lines(menuOf(m, 'File').submenu), ['Open Call.md Window → open-app', 'New Recording → start', '---', 'Close Window → close-window']);
   assert.deepEqual(lines(menuOf(m, 'View').submenu), ['Calls → all-calls', 'Connect → view-connect', 'Settings → settings']);
   assert.deepEqual(lines(menuOf(m, 'Window').submenu), ['(minimize)', '(zoom)', '---', 'Call.md → open-app', '---', '(front)']);
-  assert.deepEqual(lines(menuOf(m, 'Help').submenu), ['VideoDB Docs → docs', 'Report an Issue → report-issue', '---', 'Export Diagnostics… → diagnostics', 'Check for Updates… → updates', '---', 'Restart Call.md → restart']);
+  assert.deepEqual(lines(menuOf(m, 'Help').submenu), ['VideoDB Docs → docs', 'Report an Issue → report-issue', '---', 'Export Diagnostics → diagnostics', 'Check for Updates → updates', '---', 'Restart Call.md → restart']);
   // The system's own menus and items keep the system's behaviour; Window and Help are the ones macOS treats as such.
   assert.equal(menuOf(m, 'Window').role, 'window');
   assert.equal(menuOf(m, 'Help').role, 'help');
   assert.equal(item(m, 'Hide Call.md').role, 'hide');
   // The menu's own keys (⌘, ⌘Q ⌘W) work from the menu; New Recording only shows the record shortcut, registered globally.
-  assert.deepEqual(flatItems(m).filter((i) => i.menuKey).map((i) => `${i.label} ${i.accelerator}`), ['Settings… CommandOrControl+,', 'Quit Call.md CommandOrControl+Q', 'Close Window CommandOrControl+W']);
+  assert.deepEqual(flatItems(m).filter((i) => i.menuKey).map((i) => `${i.label} ${i.accelerator}`), ['Settings CommandOrControl+,', 'Quit Call.md CommandOrControl+Q', 'Close Window CommandOrControl+W']);
   assert.equal(item(m, 'New Recording').accelerator, 'Alt+Shift+C');
   assert.equal(item(m, 'New Recording').menuKey, undefined);
-  // No icons in the app menu, and no Send feedback… (the ⋮ list's words): Export Diagnostics… is the one.
+  // No icons in the app menu, and no Send feedback (the ⋮ list's words): Export Diagnostics is the one.
   assert.ok(flatItems(m).every((i) => !i.icon));
-  assert.equal(item(m, 'Send Feedback…'), undefined);
+  assert.equal(item(m, 'Send Feedback'), undefined);
   assert.equal(HELP_LINKS.docs, 'https://docs.videodb.io');
   assert.equal(HELP_LINKS.issues, 'https://github.com/video-db/call.md/issues');
 });
 
 test('the Mac app menu: Check for Updates only in the app that updates itself, Reload and the developer tools only from the source', () => {
   const plain = appMenu({ ...base, updates: false });
-  assert.equal(item(plain, 'Check for Updates…'), undefined);
+  assert.equal(item(plain, 'Check for Updates'), undefined);
   assert.deepEqual(lines(menuOf(plain, 'View').submenu), ['Calls → all-calls', 'Connect → view-connect', 'Settings → settings']);
   const dev = appMenu({ ...base, updates: false }, { dev: true });
   assert.deepEqual(lines(menuOf(dev, 'View').submenu), ['Calls → all-calls', 'Connect → view-connect', 'Settings → settings', '---', '(reload)', '(toggleDevTools)']);
@@ -426,7 +426,7 @@ test('the Mac app menu and the menu bar menu share their Help items', () => {
     const s = { ...base, status, updates: true };
     const tray = sub(trayMenu({ ...s, status: 'idle' }), 'Help');
     const app = menuOf(appMenu(s), 'Help').submenu;
-    for (const label of ['Export Diagnostics…', 'Check for Updates…']) assert.deepEqual(pick(item(app, label)), pick(item(tray, label)));
+    for (const label of ['Export Diagnostics', 'Check for Updates']) assert.deepEqual(pick(item(app, label)), pick(item(tray, label)));
     assert.deepEqual(pick(item(app, 'Restart Call.md')), { label: 'Restart Call.md', action: 'restart', enabled: status === 'idle' });
   }
 });
@@ -442,4 +442,24 @@ test('each copy says what it copies: the recording link on a call, the page link
   assert.match(html, /<span class="tool-label">Copy recording link<\/span>/);
   // The page message's own quiet action keeps its short label: it only shows beside the page's message.
   assert.match(read('lib/recorder.js'), /actions: \[\{ id: 'copy-page', label: 'Copy link', quiet: true \}\]/);
+});
+
+test('tray, controls and app menus keep action names short in every state', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    for (const status of ['idle', 'starting', 'recording', 'paused', 'stopping', 'signin']) {
+      for (const shared of [true, false]) for (const signedIn of [true, false]) {
+        const state = { ...base, status, platform, signedIn, updates: true, outOfCredits: true, muted: { them: true },
+          recentCalls: [{ ...base.recentCalls[0], shared }], ai: { use: 'claude', state: 'setup' } };
+        for (const menu of [trayMenu, controlsMenu, appMenu]) {
+          const items = flatItems(menu(state));
+          for (const item of items) {
+            // Call titles, status text and account values are data, not command names.
+            if (!item.label || item.action === 'review-meeting' || (!item.action && !item.submenu && !item.role)) continue;
+            assert.ok(item.label.split(/\s+/).length <= 4 && !item.label.endsWith('…'), item.label);
+          }
+          assert.ok(items.some(i => i.action === 'settings' && i.label === 'Settings'));
+        }
+      }
+    }
+  }
 });

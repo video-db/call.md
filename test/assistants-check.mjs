@@ -270,7 +270,7 @@ test('signed-out controls on each platform', async (t) => {
         qa.data.answerHere.ready = false;
         qa.emit({ type: 'changed' });
       }, { platform, state, fix, signedIn });
-      assert.equal(await s.locator('#tab-assistants .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+      assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);
       assert.doesNotMatch(await s.locator('#tab-assistants').innerText(), /;|undefined|null/);
@@ -332,7 +332,7 @@ test('a current answer streams, Stop cancels it, and a recording still locks the
   assert.equal(await p.locator('#ask-here').isDisabled(), false);
 });
 
-test('Open during each call requires a chosen, set-up assistant and names it', async (t) => {
+test('Open during calls requires a chosen, set-up assistant and names it', async (t) => {
   for (const [id, state, name] of [[null, 'none', ''], ['claude', 'none', ''], ['claude', 'setup', 'Claude'], ['chatgpt', 'setup', 'ChatGPT']]) {
     const list = routes({ saved: id ? { [id]: state } : {} });
     const s = await page(t, 'settings', settings({ routes: list, default: id }));
@@ -349,7 +349,7 @@ test('Open during each call requires a chosen, set-up assistant and names it', a
       assert.equal(await row.evaluate((el) => getComputedStyle(el, '::after').content), JSON.stringify(hint));
     } else assert.equal(await row.getAttribute('tabindex'), null);
     assert.equal(await s.locator('#open-during-name').textContent(), name ? `Open ${name}` : 'Open');
-    assert.equal(await s.locator('#tab-assistants .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+    assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
   }
 });
 
@@ -372,7 +372,7 @@ test('the connect pair keeps short labels, accessible names, masks and the recom
     assert.equal(pair[1].x - pair[0].x - pair[0].w, 6);
     assert.ok(pair.every((b) => b.h === 30 && b.border === '0px' && b.mask && b.mono && b.size === '14px'));
   }
-  for (const label of ['Ask Claude about the last call', 'Connect ChatGPT', 'Claude is recommended']) {
+  for (const label of ['Ask Claude', 'Connect ChatGPT', 'Claude is recommended']) {
     const b = p.getByRole('menuitem', { name: label, exact: true });
     assert.equal(await b.getAttribute('data-tip'), label);
     await b.hover();
@@ -1196,7 +1196,7 @@ test('shrink and peek leave a manual pop-out alone and respect disabled captions
   }
 });
 
-test('Minimise the bar while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
+test('Minimise while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
   const base = { visible: true, signedIn: true, captions: true, transcript: true, options: {} };
@@ -1843,4 +1843,43 @@ test('Windows registers the bar shape even when hit testing already starts in na
   });
   await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, before);
   assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+});
+
+test('Settings separates short names from explanations and live values', async t => {
+  const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
+  for (const id of ['account', 'version', 'meetings-dir', 'name-record', 'name-stop', 'name-minimise']) {
+    assert.equal(await s.locator('#' + id).evaluate(node => node.parentNode.matches('.value') && !node.closest('label')), true, id);
+  }
+  for (const [id, text] of Object.entries({
+    dnd: 'Do not disturb', 'call-action': 'In Zoom, Meet, Teams or Slack huddles',
+    review: 'Opens in Call.md', 'coach-prompt': 'Uses a little VideoDB credit',
+    notice: 'A reminder to tell people, with Copy', 'open-during': 'A chat follows the call, a few minutes in',
+  })) {
+    const info = s.locator('label[for="' + id + '"] + .info');
+    assert.equal(await info.getAttribute('aria-label'), text);
+    assert.equal(await info.getAttribute('data-tip'), text);
+  }
+  for (const info of await s.locator('button.info').all()) {
+    assert.equal(await info.evaluate(b => b.closest('label, h2, [role="switch"]') === null), true);
+    assert.equal(await info.getAttribute('aria-label'), await info.getAttribute('data-tip'));
+    const label = info.locator('..').locator('label[for]');
+    if (await label.count()) {
+      const control = s.locator('#' + await label.getAttribute('for'));
+      assert.equal(await s.getByLabel(await label.textContent(), { exact: true }).and(control).count(), 1);
+    }
+  }
+  assert.equal(await s.locator('#keys-note').isHidden(), true);
+  await s.evaluate(() => { window.qa.data.settings.dnd_until = Date.now() + 3600000; window.qa.emit({ type: 'changed' }); });
+  await s.waitForFunction(() => document.querySelector('#dnd').value === 'hour');
+  assert.match(await s.locator('#dnd option:checked').textContent(), /^Until /);
+  const labels = await s.locator('.row label').evaluateAll(nodes => nodes.map(n => n.innerText.trim()));
+  assert.deepEqual(labels.filter(name => name.endsWith('…') || name.split(/\s+/).length > 4), []);
+  await s.locator('#tabbtn-assistants').click();
+  assert.ok(await s.locator('label[for="summary"] + #summary-info').isVisible());
+  assert.equal(await s.getByRole('switch', { name: 'Summary after each call', exact: true }).count(), 1);
+  await s.locator('#tabbtn-general').click();
+  for (const role of ['heading', 'group']) {
+    assert.equal(await s.getByRole(role, { name: 'Shortcuts', exact: true }).count(), 1, role);
+  }
+  assert.equal(await s.locator('#shortcuts-head + .info').getAttribute('aria-label'), 'They work from any app.');
 });

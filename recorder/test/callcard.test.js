@@ -23,13 +23,23 @@ test('a detected call gets a card unless something records, calls are off, the a
   const card = C.detectedCard(detected('us.zoom.xos'), ctx());
   assert.deepEqual([card.kind, card.title, card.sub, card.action.id, card.ttlMs, card.close], ['detected', 'Meeting detected', 'Zoom is using your microphone', 'record', 30_000, 'not-now']);
   assert.deepEqual(card.menu.map((m) => m.id), ['not-now', 'mute', 'settings']);
-  assert.equal(card.menu[1].label, "Don't ask for Zoom");
+  assert.equal(card.menu[1].label, 'Ignore this app');
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ recording: true })), null);
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ detectCalls: false })), null);
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ muted: ['us.zoom.xos'] })), null);
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ dismissed: new Map([['us.zoom.xos', NOW + 1000]]) })), null);
   assert.ok(C.detectedCard(detected('us.zoom.xos'), ctx({ dismissed: new Map([['us.zoom.xos', NOW - 1]]) })), '"Not now" ran out');
   assert.equal(C.detectedCard({ kind: 'ended' }, ctx()), null);
+});
+
+test('detected call menus name the app in the tooltip and keep actions short', () => {
+  for (const [app, name] of [['com.microsoft.teams2', 'Microsoft Teams'], ['chrome.exe', 'Google Chrome'], ['Cisco Webex Meetings', 'Cisco Webex Meetings']]) {
+    const { menu } = C.detectedCard(detected(app), ctx());
+    for (const { label } of menu) assert.ok(label.split(/\s+/).length <= 4 && !label.endsWith('…'), label);
+    const mute = menu.find(m => m.id === 'mute');
+    assert.equal(mute.label, 'Ignore this app');
+    assert.equal(mute.toolTip, 'Never ask about calls in ' + name);
+  }
 });
 
 test('a call within 15 minutes of an event takes its name, with a solid line', () => {
@@ -146,7 +156,7 @@ test('a call that ends: its card goes, "Not now" for a call app ends, and a call
   for (const app of ['com.google.Chrome.helper', 'Zoom.exe', 'msteams_8wekyb3d8bbwe']) {
     assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, micApp: app } }).act, 'card', app);
   }
-  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when the call ends: at once');
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when calls end: at once');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { detect_calls: false } }).act, 'none');
   // The call is back: the end card is dropped.
   assert.equal(step(detected('us.zoom.xos'), { status: 'recording', info }).drop, 'ended');
@@ -168,11 +178,11 @@ test("a call app's helper is named, muted and put off as its app", () => {
 
   const card = C.detectedCard(detected('com.google.Chrome.helper'), ctx());
   assert.deepEqual([card.title, card.sub, card.app], ['Meeting detected', 'Google Chrome is using your microphone', 'com.google.chrome']);
-  assert.equal(card.menu.find((m) => m.id === 'mute').label, "Don't ask for Google Chrome");
+  assert.equal(card.menu.find((m) => m.id === 'mute').label, 'Ignore this app');
   assert.equal(C.detectedCard(detected('com.tinyspeck.slackmacgap.helper'), ctx()).title, 'Huddle detected');
   assert.equal(C.endedCard({ kind: 'ended' }, { recording: true, title: 'x', startedAt: NOW, app: 'com.google.Chrome.helper', now: NOW }).title, 'The Google Chrome call ended');
 
-  // "Don't ask for Google Chrome" holds for the app and every helper of it, whichever of them was muted.
+  // 'Ignore this app' holds for the app and every helper of it, whichever of them was muted.
   for (const muted of [['com.google.Chrome'], ['com.google.chrome'], ['com.google.Chrome.helper']]) {
     for (const app of ['com.google.Chrome', 'com.google.Chrome.helper', 'com.google.Chrome.helper.renderer']) assert.equal(C.detectedCard(detected(app), ctx({ muted })), null, `${muted} mutes ${app}`);
     assert.ok(C.detectedCard(detected('org.mozilla.firefox'), ctx({ muted })));
@@ -197,7 +207,7 @@ test('"Not now" on a card that names no app ends with that call, as for a call a
   assert.equal(step(cam, { dismissed }).act, 'card', 'the next call by the camera alone is asked about');
 });
 
-test('Stop when the call ends stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
+test('Stop when calls end stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
   const settings = { stop_on_call_end: true };
   const info = (micApp) => ({ busy: true, recording: true, title: 'Notes', startedAt: NOW - 5 * 60_000, app: 'Zoom.exe', micApp });
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('us.zoom.xos') }).act, 'stop');

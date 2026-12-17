@@ -1551,16 +1551,16 @@ test('the smallest bar keeps audio and Stop live and moves every optional action
     await page.locator('.ppl-panel').waitFor();
     await page.evaluate(() => closeMore());
     await menu();
-    const ask = item(await page.locator('#ask').getAttribute('aria-label'));
+    const ask = item(/^Ask$/);
     assert.equal(await ask.innerText(), 'Ask');
     assert.ok(await ask.locator('.bot').isVisible());
     await ask.click();
     assert.deepEqual(await barActions(page), [{ type: 'option-action', id: 'ask' }]);
     for (const paused of [true, false]) {
       await menu();
-      const screen = item(await page.locator('#ch-screen').getAttribute('aria-label'));
+      const screen = item(paused ? 'Pause display' : 'Resume display');
       assert.ok(await screen.locator('.ico-disp').isVisible());
-      assert.equal(await screen.innerText(), await page.locator('#ch-screen').getAttribute('data-tip'));
+      assert.equal(await screen.getAttribute('data-tip'), await page.locator('#ch-screen').getAttribute('data-tip'));
       await screen.click();
       assert.deepEqual(await barActions(page), [{ type: 'screen-pause', paused }]);
       await page.evaluate(() => emit({ type: 'state', state: { screen: { ...state.screen, state: 'paused' } } }));
@@ -1580,9 +1580,9 @@ test('narrow Options uses the window glyph and keeps only the available audio-on
   const commands = () => page.evaluate(() => sent.splice(0).filter(m => m.type === 'screen' || m.type === 'screen-pause'));
   await page.locator('#more-btn').click();
   await source({ available: true, app: 'Notes', state: 'recording', canPick: true });
-  const row = page.getByRole('menuitem', { name: await page.locator('#ch-screen').getAttribute('aria-label') });
+  const row = page.getByRole('menuitem', { name: 'Choose window', exact: true });
   assert.ok(await row.locator('.ico-win').isVisible());
-  assert.equal(await row.innerText(), 'Choose a window or pause it');
+  assert.equal(await row.getAttribute('data-tip'), 'Choose a window or pause it');
   await shot(page, 'narrow-window');
   await row.click();
   assert.deepEqual(await commands(), [{ type: 'screen' }]);
@@ -1986,8 +1986,8 @@ for (const [dock, width, side] of [['left', 752, 'right'], ['center', 752, 'left
         if (msg.type === 'recent-run') return sent.push(msg);
         return [
           ...Array.from({ length: 5 }, (_, i) => ({ label: 'Planning ' + i + ' · Today · 2 min', id: i, action: 'review-meeting' })),
-          { label: "Copy Last Call's Page Link", action: 'copy-page' },
-          { label: 'All Calls…', action: 'all-calls' },
+          { label: "Copy Page Link", action: 'copy-page' },
+          { label: 'All Calls', action: 'all-calls' },
         ].map(item => ({ ...item, enabled: true }));
       };
       emit({ type: 'shape' });
@@ -2301,5 +2301,82 @@ for (const platform of ['MacIntel', 'Win32']) {
     assert.ok(await page.evaluate(() => Number(getComputedStyle(txBox).opacity) > 0 && overRecordingControls()));
     await page.waitForFunction(() => !changing);
     assert.ok(await page.evaluate(() => sizeMode === 'full' && txOn));
+  });
+}
+
+test('floating actions keep short names and separate help from the switch', async t => {
+  const { recentCallsMenuItems } = require('../recorder/lib/menus');
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  for (const status of ['idle', 'recording', 'paused']) {
+    for (const signedIn of [true, false]) for (const shared of [true, false]) {
+      const items = recentCallsMenuItems({ recentCalls: [{ id: '1', title: 'A long title for a call', shared }] })
+        .filter(i => i.type !== 'separator').map(i => ({ ...i, enabled: true }));
+      await page.evaluate(items => { window.callmd.invoke = async () => items; }, items);
+      await show(page, status, { signedIn, askDefault: 'claude', assistants: [{ id: 'claude', name: 'Claude', state: 'setup' }] });
+      await page.locator('#more-btn').click();
+      if (signedIn) {
+        const row = page.locator('.during-row');
+        assert.equal(await row.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true }).count(), 1);
+        assert.equal(await row.locator('button + .su-info').getAttribute('aria-label'), 'A chat follows the call, a few minutes in');
+      }
+      await page.locator('.recent-item').click();
+      await page.locator('.recent-card').waitFor();
+      const labels = await page.locator('#more .mi > span:first-of-type, #more .seg button').evaluateAll(nodes => nodes.map(n => n.firstChild?.textContent || ''));
+      assert.ok(labels.includes('All calls'));
+      assert.deepEqual(labels.filter(s => s.endsWith('…') || s.split(/\s+/).length > 4), []);
+      await page.locator('#more-btn').click();
+    }
+  }
+});
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('narrow floating actions keep short accessible names and descriptive tips on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    const item = name => page.getByRole('menuitem', { name, exact: true });
+    for (const width of [376, 360]) {
+      await narrowPill(page, 'right', width, 752 - width, true, true);
+      await growPill(page);
+      await page.evaluate(() => chooseCompact(false));
+      await page.locator('#more-btn').click();
+      const states = [
+        [{ display: 1, state: 'recording' }, 'Pause display'],
+        [{ display: 1, state: 'paused' }, 'Resume display'],
+      ];
+      if (platform === 'MacIntel') {
+        for (const paused of [false, true]) for (const canPick of [true, false]) {
+          states.push([{ app: 'Notes', state: 'recording', paused, canPick },
+            canPick ? 'Choose window' : 'Window controls']);
+        }
+      }
+      for (const [screen, name] of states) {
+        await page.evaluate(screen => emit({ type: 'state', state: { screen: { ...screen, available: true } } }), screen);
+        for (const label of ['People on this call', 'Ask', name, 'Hide controls']) {
+          assert.equal(await item(label).count(), 1, width + ' ' + label);
+        }
+        for (const [label, selector] of [[name, '#ch-screen'], ['Ask', '#ask']]) {
+          const row = item(label);
+          const tip = await page.locator(selector).getAttribute('data-tip');
+          assert.equal(await row.getAttribute('title'), null);
+          assert.equal(await page.locator('#' + await row.getAttribute('aria-describedby')).textContent(), tip);
+          if (width === 360) {
+            await row.hover();
+            await page.waitForFunction(tip => tipEl.classList.contains('show') && tipTextEl.textContent === tip, tip);
+            assert.ok(await page.locator('#tip').isVisible());
+            assert.equal(await row.getAttribute('aria-label'), label);
+          }
+          assert.ok(label.split(/\s+/).length <= 4 && !label.endsWith('…'));
+        }
+        assert.equal(await item(name).locator('.slashed').count(), Number(Boolean(screen.paused || screen.state === 'paused')));
+        if (name === 'Window controls') {
+          await item(name).click();
+          assert.deepEqual(await page.evaluate(() => sent.splice(0).filter(m => ['screen', 'screen-pause'].includes(m.type))), [{ type: 'screen' }]);
+          await page.locator('#more-btn').click();
+        }
+      }
+      await page.evaluate(() => emit({ type: 'state', state: { screen: { available: true, state: 'no_screen' } } }));
+      assert.equal(await page.locator('#more .ico-win, #more .ico-disp').count(), 0);
+      await page.locator('#more-btn').click();
+    }
   });
 }

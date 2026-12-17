@@ -159,7 +159,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     } else if (msg.type === 'action' && card && typeof msg.id === 'string' && card.action && card.action.id === msg.id) {
       onAction(card, msg.id);
     } else if (msg.type === 'menu' && card) {
-      const items = (card.menu || []).map((m) => ({ label: m.label, click: () => onMenu(card, m.id) }));
+      const items = (card.menu || []).map((m) => ({ label: m.label, toolTip: m.toolTip, click: () => onMenu(card, m.id) }));
       Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(Number(msg.x) || 0), y: Math.round(Number(msg.y) || 0) });
     } else if (msg.type === 'close' && card) {
       onMenu(card, card.close || 'not-now');

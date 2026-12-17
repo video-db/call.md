@@ -39,7 +39,7 @@ const TIPS = Object.freeze([
     // Named for Ask's assistant (Claude or ChatGPT), as the during-call switch is.
     title: (c) => `Ask ${c.assistantName} while the call happens`,
     line: 'It follows the conversation and suggests what to ask next.',
-    // Ask now asks once (main.js askIn); Every call turns "During each call · Open Claude" on. The only tip with two.
+    // Ask now asks once (main.js askIn); Every call turns "Open Claude during calls" on. The only tip with two.
     actions: [{ id: 'ask', label: 'Ask now', primary: true }, { id: 'every', label: 'Every call', quiet: true }],
     where: ['call'],
     platforms: null,

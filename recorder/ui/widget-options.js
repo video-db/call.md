@@ -29,12 +29,25 @@ function closeMore() {
 }
 
 // Reuse the bar artwork when an action moves into the during-call group.
-function barMenuItem(label, icon, options) {
+function barMenuItem(label, icon, { control, ...options }) {
   const row = moreItem(label, options);
   const glyph = icon.cloneNode(true);
   glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
   glyph.classList.add('bar-icon');
+  row.ariaLabel = label;
   row.prepend(glyph);
+  if (control) {
+    // Keep the description available even before the shared hover tooltip opens.
+    const help = document.createElement('span');
+    help.id = 'more-help-' + control.id;
+    help.hidden = true;
+    help.textContent = control.dataset.tip;
+    row.append(help);
+    row.classList.add('bar-help');
+    row.setAttribute('aria-describedby', help.id);
+    row.dataset.tip = help.textContent;
+    if (control.dataset.tipSettle) row.dataset.tipSettle = control.dataset.tipSettle;
+  }
   return row;
 }
 
@@ -411,7 +424,7 @@ function fillMore() {
       moreSwitch('Coaching tips', o.coaching !== false, 'coaching'),
       moreSwitch('Live transcript', o.captions !== false, 'captions'),
       sep(),
-      moreItem('Coaching style…', { onClick: act('coach') })
+      moreItem('Coaching style', { onClick: act('coach') })
     );
     return;
   }
@@ -419,15 +432,17 @@ function fillMore() {
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
   if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
   if (askInMenu) {
-    const row = barMenuItem('Ask', askBot, { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
-    setTip(row, askInMenu);
+    const row = barMenuItem('Ask', askBot, { control: askBtn, cls: 'ask', onClick: () => { closeMore(); askNow(); } });
     top.push(row);
   }
   if (screenInMenu) {
-    const icon = chScreen.querySelector(screenSaid.kind === 'window' ? '.ico-win' : '.ico-disp');
-    const row = barMenuItem(screenInMenu, icon, { onClick: () => { closeMore(); screenAction(); } });
-    setTip(row, screenInMenu);
-    row.ariaLabel = chScreen.ariaLabel;
+    const { kind, paused } = screenSaid;
+    const icon = chScreen.querySelector(kind === 'window' ? '.ico-win' : '.ico-disp');
+    const label = kind === 'window'
+      ? (state.screen.canPick ? 'Choose window' : 'Window controls')
+      : (paused ? 'Resume display' : 'Pause display');
+    const row = barMenuItem(label, icon, { control: chScreen, onClick: () => { closeMore(); screenAction(); } });
+    if (paused) row.querySelector('.bar-icon').classList.add('slashed');
     top.push(row);
   }
   const main = [
@@ -436,13 +451,13 @@ function fillMore() {
     moreSwitch('Show in screen shares', o.share === true, 'share'),
     sep(),
     moreItem('Recent calls', { cls: `recent-item${recentOpen ? ' on' : ''}`, key: '‹', onClick: () => (recentOpen ? closeRecent() : openRecent()) }),
-    moreItem('Settings…', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
-    moreItem('Send feedback…', { onClick: act('feedback') }),
+    moreItem('Settings', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
+    moreItem('Send feedback', { onClick: act('feedback') }),
     ...(canMinimise() ? [moreItem('Minimise controls', { key: state.keys?.minimise || '', onClick: () => { closeMore(); chooseCompact(true); } })] : []),
     moreItem('Hide controls', { onClick: act('hide') }),
     moreItem('Quit Call.md', { cls: 'quit', key: ON_MAC ? '⌘Q' : '', onClick: act('quit') }),
   ];
-  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls….
+  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls.
   if (!recentOpen) return moreBox.replaceChildren(...main);
   const run = (r) => () => {
     window.callmd.invoke('widget', { type: 'recent-run', action: r.action, id: r.id }).catch(() => {});
@@ -530,22 +545,21 @@ function goToTip(id) {
 
 /**
  * The ⋮ list's top: Claude and ChatGPT side by side until one is picked (the first click picks it, and asks or
- * connects), then "Ask Claude about the last call". Nothing is picked for the person.
+ * connects), then "Ask Claude". Nothing is picked for the person.
  */
 function aiRow(act) {
   const routes = state.assistants || [];
   if (!state.signedIn || !routes.length) return [];
-  const about = state.askLive ? 'this call' : 'the last call';
   const using = routes.find((r) => r.id === state.askDefault);
   if (using) {
     // The default leads; the other app stays one click away, as its logo (Ask, or Connect until it is set up).
     const row = el('div', 'lead-row');
-    row.append(moreItem(`Ask ${using.name} about ${about}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
+    row.append(moreItem(`Ask ${using.name}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
     const other = routes.find((r) => r.id !== using.id);
     if (other) {
       const ready = ['setup', 'connected'].includes(other.state);
       const b = moreItem('', { cls: 'lead-other', mark: other.id, onClick: act(`${ready ? 'ask' : 'connect'}-${other.id}`) });
-      b.setAttribute('aria-label', ready ? `Ask ${other.name} about ${about}` : `Connect ${other.name}`);
+      b.setAttribute('aria-label', ready ? `Ask ${other.name}` : `Connect ${other.name}`);
       setTip(b, b.getAttribute('aria-label'));
       row.append(b);
     }
@@ -553,20 +567,23 @@ function aiRow(act) {
   }
   return [connectPair(routes.map((r) => {
     const ready = ['setup', 'connected'].includes(r.state);
-    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name} about ${about}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
+    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
   }), true)];
 }
 
 /**
- * Open Claude during each call (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
+ * Open Claude during calls (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
  * into each call the assistant opens on it (main.js duringStep). Signed out there is no call to ask about.
  */
 function duringCallRow(o) {
   if (!state.signedIn) return [];
   const using = (state.assistants || []).find((r) => r.id === state.askDefault);
   if (!using || !['setup', 'connected'].includes(using.state)) return [];
-  const b = moreSwitch(`Open ${using.name} during each call`, o.duringCall === true, 'during');
-  b.title = 'A chat that follows the call, a few minutes in';
+  const label = `Open ${using.name} during calls`;
+  const b = moreSwitch(label, o.duringCall === true, 'during');
+  b.setAttribute('aria-label', label);
+  const row = el('div', 'during-row');
+  row.append(b, infoMark('A chat follows the call, a few minutes in'));
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');
@@ -583,5 +600,5 @@ function duringCallRow(o) {
     }
     b.firstChild.append(line);
   }
-  return [b];
+  return [row];
 }

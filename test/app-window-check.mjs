@@ -547,11 +547,12 @@ try {
   await chooser.waitFor();
   assert.equal(await chooser.getByRole('button', { name: 'Make default' }).count(), 2);
   assert.equal(ownAsks().length, 0);
-  await chooser.locator('.connect-row').filter({ hasText: 'Claude' }).getByRole('button', { name: 'Make default' }).click();
+  const chosenAssistant = 'Claude';
+  await chooser.locator('.connect-row').filter({ hasText: chosenAssistant }).getByRole('button', { name: 'Make default' }).click();
   await chooser.waitFor({ state: 'detached' });
   await page.locator('#nav-calls').click();
   await page.locator('.call-row').first().click();
-  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask Claude about this call');
+  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), `Ask ${chosenAssistant} about this call`);
   assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude · change in Settings › Assistants');
   for (let i = 0; i < 50 && ownAsks().length < 1; i++) await sleep(100);
   assert.equal(ownAsks().length, 1, 'the suggestion asked its question about this call');
@@ -701,7 +702,7 @@ try {
   };
   assert.ok(await fits(), 'Settings fills the main area below the toolbar');
   await shot('settings-dark');
-  // A menu entry for a tab (the AI list's Coaching style…) shows that tab in the same page.
+  // A menu entry for a tab (the AI list's Coaching style) shows that tab in the same page.
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
   await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
   assert.equal(settingsPages(), 1, 'one Settings page');
@@ -739,7 +740,7 @@ try {
   assert.deepEqual(await settings.evaluate(() => {
     const box = document.getElementById('share-usage');
     const row = box.closest('.row');
-    return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.hint').textContent, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
+    return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.info').dataset.tip, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
   }), { on: true, label: 'Share usage data', hint: 'Which features are used, never what is said', after: true });
   await shot('settings-about');
   await settings.evaluate(() => window.showTab('general'));
@@ -751,7 +752,7 @@ try {
   const tab = settings.locator('#tab-assistants');
   assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'Meeting integration']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
-  assert.equal(await tab.locator('.info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
+  assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
   const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
   assert.equal(loaded.assistants.chatgpt.found, 'codex');
@@ -783,7 +784,7 @@ try {
   // On: VideoDB writes it; with Codex or Claude Code here, a labelled switcher names the one in use.
   const summaryEngines = await tab.locator('.feat[data-feature="summary"] .engine').allInnerTexts();
   assert.ok(!summaryEngines.length || summaryEngines[0] === 'VideoDB', `summary engines: ${summaryEngines}`);
-  assert.equal(await settings.locator('label[for="open-during"]').innerText(), 'Open Claude during each call');
+  assert.equal(await settings.locator('label[for="open-during"]').innerText(), 'Open Claude during calls');
   assert.equal(await settings.locator('#open-during').isChecked(), false, 'off by default');
   await settings.locator('#open-during').check();
   for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.open_during !== true; i++) await sleep(100);
@@ -840,7 +841,7 @@ try {
   await settings.evaluate(() => window.close());
   await settingsClosed;
   await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Calls');
-  // Closing the window closes Settings with it; Settings… opens the window again, on Settings.
+  // Closing the window closes Settings with it; Settings opens the window again, on Settings.
   await page.locator('#settings').click();
   settings = await settingsPage(); await loadedSettings(settings);
   settingsClosed = settings.waitForEvent('close');
@@ -849,7 +850,7 @@ try {
   await Promise.all([appClosed, settingsClosed]);
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
   for (let i = 0; i < 50 && !(page = context.pages().find(p => !p.isClosed() && p.url().endsWith('/app.html'))); i++) await sleep(100);
-  assert.ok(page, 'Settings… opens the window when it was closed');
+  assert.ok(page, 'Settings opens the window when it was closed');
   page.on('pageerror', error => errors.push(String(error)));
   await page.emulateMedia({ colorScheme: null });
   settings = await settingsPage(); await loadedSettings(settings);
@@ -952,7 +953,7 @@ try {
     await s3.evaluate(() => window.showTab('general'));
     const row = await s3.evaluate(() => {
       const box = document.getElementById('show-tips'), r = box.closest('.row');
-      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.hint').textContent, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
+      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.info').dataset.tip, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
     });
     assert.deepEqual(row, { label: 'Show tips', hint: 'Now and then, a short tip about something Call.md can do', after: true, checked: false }, 'the Show tips row (off in this check until now)');
     await s3.locator('#show-tips').check();

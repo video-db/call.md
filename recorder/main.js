@@ -399,18 +399,19 @@ function nativeIcon(pngs, template = false) {
 /**
  * A notification click can show the controls or open a call. It never starts or stops a recording.
  */
-function notify({ body, onClick, actions, onAction, row }) {
+function notify({ body, onClick, actions, onAction, row, silent = false, openControls = !row }) {
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: NAME,
       body,
       ...PageNotice.options(process.platform, row, NAME, body),
+      silent,
       ...(actions && IS_MAC ? { actions: actions.map((text) => ({ type: 'button', text })) } : {}),
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      if (!row) showControls({ byPerson: true });
+      if (openControls) showControls({ byPerson: true });
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -1028,7 +1029,7 @@ let lastStatus = 'idle';
 // check's older cases, and POST /qa-full-bar switches it for the minimise cases.
 let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_BAR === '1';
 let barSmall = !qaFullBar;
-let minimiseWas = null; // Minimise the bar while recording, as last seen (settingsChanged)
+let minimiseWas = null; // Minimise while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
 const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
@@ -1160,10 +1161,19 @@ function cardAction(card, id) {
 function cardMenu(card, id) {
   if (id === 'settings') return openSettings({ tab: 'general', focus: 'detect-calls' });
   if (card.kind === 'calendar' && id === 'skip') return answerReminder(card.eventId, 'skip');
+  if (id === 'mute' && card.app) {
+    const saved = saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
+    // Keep the card available for retry if Settings rejects or caps the list.
+    if (!saved.ok || !getSettings().muted_apps.includes(card.app)) return;
+    dropCard(card.id);
+    const text = `Call.md won't ask about ${CC.appInfo(card.app).name} again.`;
+    if (widgetShown()) flash({ kind: 'hint', text });
+    else notify({ body: text, silent: true, openControls: false, onClick: () => appWindow?.open() });
+    return;
+  }
   dropCard(card.id);
   if (card.kind === 'ended' && id === 'keep') recorder.keepGoing();
   if (id === 'not-now') notNow.set(card.app || 'unknown', Date.now() + CC.DISMISS_MS);
-  else if (id === 'mute' && card.app) saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
 }
 
 function cardExpired(card) {
@@ -1554,7 +1564,7 @@ function pushState() {
     title: m ? m.title : null,
     askUntil: askableUntil(),
     askLive: Boolean(m && m.dir),
-    following: followingNow(), // the assistant opened on this call by "Open Claude during each call": a dot on Ask
+    following: followingNow(), // the assistant opened on this call by "Open Claude during calls": a dot on Ask
     assistants: assistantRoutes(), // Ask's two routes: Claude and ChatGPT, each with its state
     askDefault: (getSettings().assistants || {}).default || null, // chosen once: Ask opens it directly
     muted: m && m.muted ? { ...m.muted } : { me: false, them: false },
@@ -1811,7 +1821,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
 }
 
 /*
- * "During each call · Open Claude" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
+ * "Open Claude during calls" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
  * a card on the controls counts down (DC.COUNT_MS) with Don't open, then Ask opens the assistant on the live call,
  * once. Where screen sharing can't be told (Windows, Linux) the card asks instead. lib/during-call.js decides; this
  * keeps the call's state, the card and the timers.
@@ -2393,7 +2403,7 @@ function menuState() {
     creditsUrl: (snap.account && snap.account.console_url) || BILLING_URL,
     sending: snap.sending || null, // a recording file on its way to VideoDB
     mcp: { url: SERVERS.connector, docs: SERVERS.mcpDocs || null }, // the menu's "VideoDB MCP server" section
-    updates: Boolean(updater), // Help ▸ Check for Updates…
+    updates: Boolean(updater), // Help ▸ Check for Updates
   };
 }
 
@@ -3075,7 +3085,7 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
 }
 
 /**
- * Export Diagnostics… (Help ▸, Send feedback… in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
+ * Export Diagnostics (Help ▸, Send feedback in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
  * and shows it in Finder or Explorer. Nothing is sent anywhere. From Settings it asks where to save, on the Call.md
  * window (parent), which holds up that window only. From a menu or the ⋮ list it asks nothing: a save panel with no
  * window of its own is modal to the whole app and can open out of sight, and during a recording the controls would
@@ -4125,7 +4135,7 @@ function useTip(id, act, where) {
   tipEvent(id, 'used');
   tipGone(id);
   if (act === 'ask') {
-    // Ask now: Ask once, on this call. Every call: "During each call · Open Claude" on, as the ⋮ list's switch does.
+    // Ask now: Ask once, on this call. Every call: "Open Claude during calls" on, as the ⋮ list's switch does.
     const { use } = connectedAssistant();
     if (use) askIn(use, { from: 'tip' });
   } else if (act === 'every') setOption('during', true);
@@ -4166,7 +4176,7 @@ const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestr
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
   if (appWindow) appWindow.refresh();
-  // Minimise the bar while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
+  // Minimise while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
   const minimise = minimiseOn();
   if (minimiseWas !== null && minimise !== minimiseWas && live(lastStatus) && barSmall !== minimise) {
     barSmall = minimise && !qaFullBar;
@@ -4188,7 +4198,7 @@ function screenPick() {
 }
 
 /**
- * Settings, in the app window's main area (appwin.js): every Settings… entry, a card that opens a tab or a field,
+ * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
 function openSettings({ focus = null, tab = null } = {}) {
@@ -4233,7 +4243,7 @@ function settingsData() {
     summaryEngine: summaryEngines.engineChoice(s), // who writes the summary and whose credits it uses (ui/settings-ask.js)
     features: featuresState(s, { forSettings: true }), // Inside Call.md: Chat, Upcoming meetings, Summary and their engines (lib/features.js)
     languages: LANGUAGES,
-    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // the call card's "Don't ask for
+    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // Ignore this app on the call card
     account: {
       signedIn: Boolean(account.signedIn),
       email: account.email || null,
@@ -4403,7 +4413,7 @@ async function settingsInvoke(event, msg) {
     openMcpSteps({ from: 'settings' });
     return settingsData();
   }
-  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Other apps · Copy the MCP address
+  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Copy MCP Address
   // ui/settings-ask.js: the apps looked up again as Settings shows Ask; Get the app; the summary's engine.
   if (msg.type === 'ask-recheck') {
     // The Assistants tab is showing: the packages too, at once, recording or not; and Codex's sign-in, in the background.
@@ -6134,7 +6144,7 @@ function updateCheckMessage(state) {
 }
 
 /**
- * Help ▸ Check for Updates… (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
+ * Help ▸ Check for Updates (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
  * update that is ready offers a restart, unless a recording is being made or processed: it then goes in later.
  */
 async function checkForUpdates() {

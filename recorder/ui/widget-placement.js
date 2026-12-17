@@ -189,7 +189,7 @@ function setLength(el, key, value) {
 // Text and gaps can put a glyph between pixels even inside a snapped frame.
 // Measure relative to the row so a slide or reveal never gets counted twice.
 const iconOffsets = new WeakMap();
-function alignIcons(b) {
+function alignIcons(b, origin = b.left, top = b.top) {
   const changes = [];
   for (const icon of bar.querySelectorAll('svg, .levels, .dot')) {
     const r = icon.getBoundingClientRect();
@@ -197,8 +197,13 @@ function alignIcons(b) {
     const old = iconOffsets.get(icon);
     const x = layoutUnit(r.left - b.left - (old?.x || 0));
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
-    const dx = layoutUnit(pixel(x) - x);
-    const dy = layoutUnit(pixel(y) - y);
+    // Chromium paints an inline SVG at a rounded CSS origin. For solid
+    // shapes choose an origin shared by both the CSS and device grids.
+    const fill = icon.matches('.ico-pause, .ico-sq');
+    const step = devicePixelRatio === 1.5 ? 2 : 1;
+    const snap = (n, start) => fill && Number.isInteger(step * devicePixelRatio) ? Math.round((start + n) / step) * step - start : pixel(n);
+    const dx = layoutUnit(snap(x, origin) - x);
+    const dy = layoutUnit(snap(y, top) - y);
     if (dx !== old?.x || dy !== old?.y) changes.push([icon, dx, dy]);
   }
   for (const [icon, x, y] of changes) {
@@ -208,10 +213,33 @@ function alignIcons(b) {
   }
 }
 
+// Snapping the SVG box alone leaves a 3 DIP bar on a half pixel at 150%.
+// Round paired bars as a unit, with equal outside margins and a centred gap.
+let fillScale;
+function alignFills(scale) {
+  if (scale === fillScale) return;
+  fillScale = scale;
+  const rect = (el, x, y, width, height) => {
+    for (const [key, value] of Object.entries({ x, y, width, height })) el.setAttribute(key, value / scale);
+  };
+  const box = Math.round(18 * scale);
+  const width = Math.round(3 * scale);
+  const height = Math.round(10 * scale);
+  const inset = Math.round((box - 2 * width - Math.round(2 * scale)) / 2);
+  const top = Math.round((box - height) / 2);
+  const [left, right] = bar.querySelectorAll('.ico-pause rect');
+  rect(left, inset, top, width, height);
+  rect(right, box - inset - width, top, width, height);
+  const side = Math.round(9 * scale);
+  const start = Number.isInteger(scale) ? 5 * scale : Math.round((box - side) / 2);
+  rect(stopBtn.querySelector('.ico-sq rect'), start, start, side, side);
+}
+
 let stopOffset = 0;
 
 // Centre and left docks add digits to the right. The right dock grows left.
 function fitBar() {
+  alignFills(devicePixelRatio);
   setLength(barFrame, '--pixel', 1 / devicePixelRatio);
   const left = place.workLeft || 0;
   const right = Math.min(innerWidth, place.workRight || innerWidth);
@@ -310,7 +338,7 @@ function fitBar() {
     stopOffset = offset;
     stopBtn.style.left = stopOffset + 'px';
   }
-  alignIcons(b);
+  alignIcons(b, at, pixel(top));
   setLength(barFrame, '--origin-x', x - base);
   setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
   setLength(barFrame, '--slide', delta);

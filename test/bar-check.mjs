@@ -830,6 +830,40 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
+for (const scale of [1, 1.5, 2]) test('Pause and Stop have solid device-pixel edges at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale, scale === 1.5 ? 'Win32' : 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 180 });
+  await show(page, 'recording');
+  await page.waitForTimeout(500);
+  for (const h of ['center', 'left', 'right']) {
+    await page.evaluate(h => emit({ type: 'layout', layout: { h, barSide: 24, workLeft: 0, workRight: 752 } }), h);
+    await page.waitForTimeout(100);
+    const png = await page.screenshot();
+    const samples = await page.evaluate(async data => {
+      const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return Array.from(document.querySelectorAll('#main .ico-pause rect, #stop .ico-sq rect'), rect => {
+        const { left, top, right, bottom } = rect.getBoundingClientRect();
+        const edges = [left, right, top, bottom].map(v => v * devicePixelRatio);
+        const [l, r, a, b] = edges.map(Math.round);
+        const row = ctx.getImageData(l - 1, Math.floor((a + b) / 2), r - l + 2, 1);
+        const pixels = Array.from(new Uint32Array(row.data.buffer));
+        return { edges, pixels };
+      });
+    }, png.toString('base64'));
+    assert.equal(samples.length, 3);
+    for (const [i, { edges, pixels }] of samples.entries()) {
+      assert.ok(edges.every(n => Math.abs(n - Math.round(n)) < .03), JSON.stringify(edges));
+      assert.equal(pixels.length - 2, Math.round((i === 2 ? 9 : 3) * scale));
+      // A partially covered vertical edge would add a third colour to this scanline.
+      assert.equal(new Set(pixels.slice(1, -1)).size, 1, JSON.stringify(pixels));
+      assert.notEqual(pixels[0], pixels[1]);
+      assert.equal(pixels[0], pixels.at(-1));
+    }
+  }
+});
+
 for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device pixels at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale);
   await page.setViewportSize({ width: 753, height: 121 });
@@ -901,6 +935,9 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
       await page.waitForFunction(dpr => devicePixelRatio === dpr &&
         parseFloat(barFrame.style.getPropertyValue('--pixel')) === 1 / dpr, deviceScaleFactor);
       await check('right', 'display change to ' + deviceScaleFactor);
+      const widths = await page.locator('#main .ico-pause rect, #stop .ico-sq rect').evaluateAll(
+        els => els.map(el => Math.round(el.width.baseVal.value * devicePixelRatio * 100) / 100));
+      assert.deepEqual(widths, [3, 3, 9].map(n => Math.round(n * deviceScaleFactor)));
     }
   }
 });

@@ -574,8 +574,8 @@
   const RECENT_ROWS = {
     'No Calls Yet': 'No calls yet',
     'All Calls': 'All calls',
-    "Copy Last Call's Page Link": "Copy last call's page link",
-    "Take Down Last Call's Page": "Take down last call's page",
+    "Copy Page Link": "Copy page link",
+    "Take Down Page": "Take down page",
   };
 
   /** A row in the Recent calls pane that is not a call: its words in sentence case. */

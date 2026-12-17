@@ -925,7 +925,7 @@ try {
   }));
   check(
     'UI-C01',
-    'Settings has "Remind me to tell people I\'m recording", on, and "Note in calendar invites": Ask each time or Never, set to Ask each time',
+    'Settings has "Recording notice", on, and "Note in calendar invites": Ask each time or Never, set to Ask each time',
     rows.notice === "Recording notice" && rows.noticeOn && rows.invite === 'Note in calendar invites' && rows.inviteValue === 'ask' && rows.choices.join('|') === 'Ask each time|Never',
     JSON.stringify(rows)
   );
@@ -1781,7 +1781,7 @@ try {
   await stC.click('#notice');
   await wait(400);
   const offSaved = settingsC().recording_notice === false && (await stC.textContent('#msg')).includes('Saved');
-  check('UI-C06', '"Remind me to tell people I\'m recording" saves at once', offSaved);
+  check('UI-C06', '"Recording notice" saves at once', offSaved);
   await closePageC(stC);
   await request(epC, 'POST', '/start', { title: 'QA second call' });
   const live2 = await recording();
@@ -2246,7 +2246,7 @@ try {
   await until(async () => ((await statusT()).status === 'idle' ? true : null), 20_000);
 
   // "Ask Claude while the call happens": Claude connected, the during-call switch off, five minutes into a call. Its
-  // two actions; Every call turns "During each call · Open Claude" on, and the tip is done.
+  // two actions; Every call turns "Open Claude during calls" on, and the tip is done.
   patchT({ assistants: { ...(settingsT().assistants || {}), claude: 'added', default: 'claude' }, tips: { seen: onlyDue('live-ask'), idle_at: Date.now() } });
   await request(epT, 'POST', '/start', { title: 'QA live ask tip' });
   await until(async () => ((await statusT()).status === 'recording' ? true : null), 10_000);
@@ -3431,7 +3431,7 @@ try {
     check('UI-K05', 'after the stop the Saved card names the call, its length and who was heard, with Open (and Ask while no assistant is chosen)', Boolean(savedCard) && savedCard.banner && /tone-ok/.test(savedCard.tile) && /^Zoom call, \d+ s · (nothing heard|both sides heard|their side wasn't heard|your side wasn't heard|\d+ people heard)$/.test(savedCard.text) && savedCard.actions === 'AskOpen', JSON.stringify(savedCard));
   }
 
-  // ----- "During each call · Open Claude" (UI-DC): the ⋮ list's switch; a few minutes into a recording (3 minutes
+  // ----- "Open Claude during calls" (UI-DC): the ⋮ list's switch; a few minutes into a recording (3 minutes
   // with 12 final lines, or 5 with 4; 4 s and 6.7 s here, CALL_MD_QA_DURING_MS), a card counts down, then Ask opens the
   // assistant on the live call (CALL_MD_QA_NO_BROWSER: the log says so), once. The windows on screen come from
   // qa-screen.json (CALL_MD_QA_WINDOWS): a Zoom share toolbar there is a screen share; anything but a list is a list
@@ -3531,7 +3531,7 @@ try {
       if (await w3.evaluate(() => document.getElementById('more').hidden)) await w3.click('#more-btn', { force: true });
       return until(() => w3.evaluate(() => {
         const b = [...document.querySelectorAll('#more .mi')].find((x) => /^Open Claude/.test(x.textContent));
-        return b ? { text: b.textContent, title: b.querySelector('.su-info')?.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
+        return b ? { text: b.textContent, title: b.nextElementSibling?.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
       }), 4000);
     };
     const before = await switchRow();

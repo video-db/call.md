@@ -76,7 +76,7 @@ test('Microphone is the bar switch, checked is on; there is no Computer Audio sw
 });
 
 test('Recent Calls: the last calls with when and how long, each to its page, then share the newest finished call and All Calls', () => {
-  const share = "Copy Last Call's Page Link"; // the page's link, not the recording's
+  const share = "Copy Page Link"; // the page's link, not the recording's
   const calls = sub(trayMenu(base), 'Recent Calls');
   assert.equal(item(calls, share).action, 'copy-page');
   assert.equal(item(calls, share).id, 'm1');
@@ -84,9 +84,9 @@ test('Recent Calls: the last calls with when and how long, each to its page, the
   assert.equal(item(sub(trayMenu({ ...base, recentCalls: mixed }), 'Recent Calls'), share).id, 'm1');
   assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share, 'All Calls']);
   assert.equal(calls[calls.length - 1].action, 'all-calls');
-  assert.ok(!labels(calls).includes("Take Down Last Call's Page"), 'not shared: no Stop Sharing');
+  assert.ok(!labels(calls).includes("Take Down Page"), 'not shared: no Stop Sharing');
   const shared = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true, shared: true }, base.recentCalls[1]] }), 'Recent Calls');
-  assert.deepEqual([item(shared, "Take Down Last Call's Page").action, item(shared, "Take Down Last Call's Page").id], ['unshare-page', 'm1']);
+  assert.deepEqual([item(shared, "Take Down Page").action, item(shared, "Take Down Page").id], ['unshare-page', 'm1']);
   const busy = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true }] }), 'Recent Calls');
   assert.equal(item(busy, share).id, 'm1');
   assert.deepEqual([busy[0].label, busy[0].action, busy[0].id], ['Weekly sync · Processing', 'review-meeting', 'm1']);
@@ -444,15 +444,22 @@ test('each copy says what it copies: the recording link on a call, the page link
   assert.match(read('lib/recorder.js'), /actions: \[\{ id: 'copy-page', label: 'Copy link', quiet: true \}\]/);
 });
 
-test('tray, controls and app menus keep action names short across platforms', () => {
+test('tray, controls and app menus keep action names short in every state', () => {
   for (const platform of ['darwin', 'win32', 'linux']) {
-    const state = { ...base, platform, updates: true, ai: { use: 'claude', state: 'setup' } };
-    for (const menu of [trayMenu, controlsMenu, appMenu]) {
-      const actions = flatItems(menu(state)).filter(i => i.action);
-      assert.deepEqual(actions.filter(i => i.label?.endsWith('…')), []);
-      assert.ok(actions.some(i => i.action === 'settings' && i.label === 'Settings'));
+    for (const status of ['idle', 'starting', 'recording', 'paused', 'stopping', 'signin']) {
+      for (const shared of [true, false]) for (const signedIn of [true, false]) {
+        const state = { ...base, status, platform, signedIn, updates: true, outOfCredits: true, muted: { them: true },
+          recentCalls: [{ ...base.recentCalls[0], shared }], ai: { use: 'claude', state: 'setup' } };
+        for (const menu of [trayMenu, controlsMenu, appMenu]) {
+          const items = flatItems(menu(state));
+          for (const item of items) {
+            // Call titles, status text and account values are data, not command names.
+            if (!item.label || item.action === 'review-meeting' || (!item.action && !item.submenu && !item.role)) continue;
+            assert.ok(item.label.split(/\s+/).length <= 4 && !item.label.endsWith('…'), item.label);
+          }
+          assert.ok(items.some(i => i.action === 'settings' && i.label === 'Settings'));
+        }
+      }
     }
-    assert.equal(item(trayMenu(state), 'Ask Claude').action, 'ask-claude');
-    assert.equal(item(trayMenu(state), 'Set Up Other Apps').action, 'mcp-steps');
   }
 });

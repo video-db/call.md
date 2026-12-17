@@ -199,7 +199,7 @@ test('the transcript side panel: popped out or docked, and its old edge and disp
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 
-test('"During each call · Open Claude" is off by default; Settings and the ⋮ list save only the switch', () => {
+test('"Open Claude during calls" is off by default; Settings and the ⋮ list save only the switch', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');

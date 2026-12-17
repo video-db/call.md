@@ -1811,7 +1811,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
 }
 
 /*
- * "During each call · Open Claude" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
+ * "Open Claude during calls" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
  * a card on the controls counts down (DC.COUNT_MS) with Don't open, then Ask opens the assistant on the live call,
  * once. Where screen sharing can't be told (Windows, Linux) the card asks instead. lib/during-call.js decides; this
  * keeps the call's state, the card and the timers.
@@ -4125,7 +4125,7 @@ function useTip(id, act, where) {
   tipEvent(id, 'used');
   tipGone(id);
   if (act === 'ask') {
-    // Ask now: Ask once, on this call. Every call: "During each call · Open Claude" on, as the ⋮ list's switch does.
+    // Ask now: Ask once, on this call. Every call: "Open Claude during calls" on, as the ⋮ list's switch does.
     const { use } = connectedAssistant();
     if (use) askIn(use, { from: 'tip' });
   } else if (act === 'every') setOption('during', true);

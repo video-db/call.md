@@ -1986,7 +1986,7 @@ for (const [dock, width, side] of [['left', 752, 'right'], ['center', 752, 'left
         if (msg.type === 'recent-run') return sent.push(msg);
         return [
           ...Array.from({ length: 5 }, (_, i) => ({ label: 'Planning ' + i + ' · Today · 2 min', id: i, action: 'review-meeting' })),
-          { label: "Copy Page Link", action: 'copy-page' },
+          { label: "Copy Last Call Link", action: 'copy-page' },
           { label: 'All Calls', action: 'all-calls' },
         ].map(item => ({ ...item, enabled: true }));
       };
@@ -2084,7 +2084,7 @@ for (const shared of [false, true]) {
     assert.deepEqual(await clientBox(page, '.recent-item'), row);
     await scrollRecent(page);
     const actions = page.locator('.recent-scroll .mi');
-    assert.equal(await actions.count(), shared ? 2 : 1);
+    assert.deepEqual(await actions.allTextContents(), ['Copy last call link']);
     assert.ok((await actions.first().boundingBox()).y >= list.y);
     assert.deepEqual(await clientBox(page, '.more-recent > .mi:last-child'), all);
     await page.locator('.recent-item').click();
@@ -2093,11 +2093,12 @@ for (const shared of [false, true]) {
 }
 
 for (const theme of ['light', 'dark']) {
-  for (const room of [150, 178, 282]) {
-    test(`Recent calls keeps the main scroll and reachable actions at ${room} DIP (${theme})`, async t => {
+  for (const [room, shared] of [[150, true], [150, false], [178, true], [282, true], [282, false]]) {
+    const name = theme + '-' + room + (shared ? '-page' : '-no-page');
+    test(`Recent calls keeps the main scroll and reachable actions at ${room} DIP (${theme}, shared: ${shared})`, async t => {
       const page = await fixture(t, theme, 1.5, 'Win32');
       const overlay = room === 150;
-      await recentMenu(page, { room, h: 'right', barSide: 24, workLeft: overlay ? 342 : 0 }, true);
+      await recentMenu(page, { room, h: 'right', barSide: 24, workLeft: overlay ? 342 : 0 }, shared);
       const offset = room === 282 ? 0 : 36;
       await page.evaluate(y => { panel.scrollTop = y; }, offset);
       const row = await clientBox(page, '.recent-item');
@@ -2113,7 +2114,10 @@ for (const theme of ['light', 'dark']) {
       const back = await page.locator('.recent-back').boundingBox();
       assert.equal(Boolean(back), overlay);
       const mask = () => page.locator('.recent-scroll').evaluate(el => getComputedStyle(el).maskImage);
-      assert.match(await mask(), /linear-gradient/);
+      const scroller = page.locator('.recent-scroll');
+      await page.waitForSelector('.more-below:not(.more-above)');
+      const startMask = await mask();
+      assert.match(startMask, /linear-gradient/);
       if (overlay) {
         assert.ok(await page.locator('.recent-back').evaluate(el => getComputedStyle(el, '::before').content.includes('‹')));
         assert.equal(await page.locator('.recent-scroll + .mi').evaluate(el => getComputedStyle(el, '::before').height), '1px');
@@ -2121,15 +2125,22 @@ for (const theme of ['light', 'dark']) {
       const fixed = page.locator('.more-recent > .mi:not(.recent-back)');
       const positions = () => fixed.evaluateAll(els => els.map(el => el.getBoundingClientRect().y));
       const before = await positions();
-      assert.equal(before.length, overlay ? 1 : 3);
-      await shot(page, theme + '-' + room);
+      assert.deepEqual(await fixed.allTextContents(), overlay ? ['All calls'] : ['Copy last call link', 'All calls']);
+      await shot(page, name);
+      await scroller.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+      await page.waitForSelector('.more-above.more-below');
+      const middleMask = await mask();
+      assert.notEqual(middleMask, startMask);
       await scrollRecent(page);
+      await page.waitForSelector('.more-above:not(.more-below)');
+      assert.match(await mask(), /linear-gradient/);
+      assert.notEqual(await mask(), middleMask);
+      assert.notEqual(await mask(), startMask);
       assert.deepEqual(await positions(), before);
       assert.deepEqual(await page.locator('.recent-back').boundingBox(), back);
       if (overlay) {
-        assert.equal(await mask(), 'none');
-        assert.equal(await page.locator('.recent-scroll .mi').count(), 2);
-        await shot(page, theme + '-' + room + '-end');
+        assert.deepEqual(await page.locator('.recent-scroll .mi').allTextContents(), ['Copy last call link']);
+        await shot(page, name + '-end');
       }
       await page.locator(overlay ? '.recent-back' : '.recent-item').click();
       assert.equal(await page.locator('#panel').evaluate(el => el.scrollTop), offset);
@@ -2142,13 +2153,13 @@ test('Recent calls refits the open overlay down to the minimum room and back', a
   const page = await fixture(t, 'dark', 1.5, 'Win32');
   await recentMenu(page, { room: 282, h: 'right', barSide: 24, workLeft: 342 }, true);
   await page.locator('.recent-item').click();
-  for (const [room, count] of [[150, 2], [60, 3], [178, 2], [282, 0]]) {
+  for (const [room, count] of [[150, 1], [60, 2], [178, 0], [282, 0]]) {
     await page.evaluate(room => applyLayout({ room }), room);
     await page.waitForFunction(n => document.querySelectorAll('.recent-scroll .mi').length === n, count);
     const back = await clientBox(page, '.recent-back');
     const list = await clientBox(page, '.recent-scroll');
     assert.ok(list.height > 0 && list.y >= back.y + back.height);
-    if (count === 3) {
+    if (count === 2) {
       await scrollRecent(page);
       assert.match(await page.locator('.recent-scroll > :last-child').textContent(), /All calls/);
       const label = await clientBox(page, '.recent-scroll > :last-child span');

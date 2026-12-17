@@ -58,7 +58,7 @@
   }
   function callMenuItems({ id, unresolvedPage }, open, act) {
     const items = [['Open', () => open(id)]];
-    if (unresolvedPage) items.push(['Copy call page link', () => act({ type: 'copy-call-page', id })]);
+    if (unresolvedPage) items.push(['Copy page link', () => act({ type: 'copy-call-page', id })]);
     items.push(['Show files', () => act({ type: 'open-folder', id })]);
     return items;
   }

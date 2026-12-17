@@ -506,8 +506,7 @@ test('Recent calls pane: its other rows read in sentence case; the native menus 
   assert.deepEqual(rows.map((i) => i.label), ['No Calls Yet', 'All Calls']);
   assert.deepEqual(rows.map((i) => C.recentRow(i.label)), ['No calls yet', 'All calls']);
   assert.equal(C.recentRow('Weekly sync'), 'Weekly sync');
-  assert.equal(C.recentRow("Copy Page Link"), "Copy page link");
-  assert.equal(C.recentRow("Take Down Page"), "Take down page");
+  assert.equal(C.recentRow("Copy Last Call Link"), "Copy last call link");
 });
 
 test('the Saved card after Stop comes before hints left over from the recording, keeps Open, and a newer one replaces an older one', () => {

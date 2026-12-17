@@ -16,11 +16,10 @@ function live(status) {
 }
 
 // A task can be clicked just as the recording changes. Never reinterpret a stale Start as Pause.
-function dispatch(action, status, handlers) {
-  if (!actions.has(action)) return;
-  if (action === 'start' && status !== 'idle') return;
-  if (action === 'stop' && !live(status)) return;
-  return handlers[action]();
+function eligible(action, status) {
+  if (action === 'start') return status === 'idle';
+  if (action === 'stop') return live(status);
+  return actions.has(action);
 }
 
 function dot() {
@@ -44,18 +43,17 @@ function createTaskbar({ app, win, program, args, nativeImage, log }) {
       win.setOverlayIcon(recording ? overlay : null, recording ? 'Recording' : '');
       previous = recording;
     }
-    const stop = recording;
-    if (previousTasks === stop) return;
-    const commands = [stop ? ['stop', 'Stop Recording'] : ['start', 'New Recording'],
+    if (previousTasks === recording) return;
+    const commands = [recording ? ['stop', 'Stop Recording'] : ['start', 'New Recording'],
       ['settings', 'Settings'], ['quit', 'Quit Call.md']];
     const ok = app.setUserTasks(commands.map(([action, title]) => ({
       program, arguments: [...args, prefix + action].join(' '),
       iconPath: program, iconIndex: 0, title, description: title,
     })));
-    if (ok) previousTasks = stop;
+    if (ok) previousTasks = recording;
     else log('warn', 'Windows did not accept the taskbar tasks');
   }
   return { update };
 }
 
-module.exports = { command, dispatch, createTaskbar, prefix };
+module.exports = { command, eligible, createTaskbar, prefix };

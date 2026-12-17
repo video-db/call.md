@@ -342,19 +342,17 @@ let tray = null;
 let widget = null;
 let appWindow = null;
 let taskbar = null;
-const pendingTasks = IS_WIN ? [Taskbar.command(process.argv)].filter(Boolean) : [];
+const pendingTasks = [];
 let tasksReady = false;
 
 function runTask(action) {
   if (!tasksReady) return pendingTasks.push(action);
-  if (quitting || exiting) return;
-  if (action !== 'quit') callOffQuit('reopened');
-  Taskbar.dispatch(action, recorder.status, {
-    start: () => recordAction('taskbar'),
-    stop: stopAction,
-    settings: () => openSettings(),
-    quit: () => requestQuit({ fromMenu: true }).catch(report),
-  });
+  if (quitting || exiting || !Taskbar.eligible(action, recorder.status)) return;
+  if (action === 'quit') return requestQuit({ fromMenu: true }).catch(report);
+  callOffQuit('reopened');
+  if (action === 'start') return recordAction('taskbar');
+  if (action === 'stop') return stopAction();
+  if (action === 'settings') return openSettings();
 }
 let auth = null;
 let recorder = null;
@@ -3084,13 +3082,14 @@ function trayImageFor(status) {
 function refreshTray(force = false) {
   if (!tray || !recorder || !auth) return;
   const state = menuState();
+  // Retry a rejected jump list even when the tray itself is unchanged.
+  if (taskbar) {
+    try { taskbar.update(state.status); } catch (error) { report(error); }
+  }
   const key = JSON.stringify(state);
   if (!force && key === trayKey) return;
   trayKey = key;
   // The icon alone, no timer beside it: the menu bar shows in screen shares and recordings.
-  if (taskbar) {
-    try { taskbar.update(state.status); } catch (error) { report(error); }
-  }
   tray.setImage(trayImageFor(state.status));
   tray.setToolTip(`Call.md: ${menuHeader(state)}`);
   tray.setContextMenu(buildMenu(trayMenu(state), 'tray'));
@@ -6469,7 +6468,7 @@ async function boot() {
   if (IS_WIN) {
     appWindow.open(null, { minimised: true });
     // Packaged Windows builds start at their own entry point. Electron needs the script and profile.
-    const args = process.defaultApp ? [__filename, '--data-dir=' + DATA, '--runtime=' + RUNTIME].map(quoteArg) : [];
+    const args = standaloneAppPath() ? [] : [__filename, '--data-dir=' + DATA, '--runtime=' + RUNTIME].map(quoteArg);
     taskbar = Taskbar.createTaskbar({ app, win: appWindow.window(), program: process.execPath, args, nativeImage, log });
   }
   tray = new Tray(trayImageFor('idle'));
@@ -6722,13 +6721,18 @@ function olderCopyAlert(bundle) {
   });
 }
 
-if (!app.requestSingleInstanceLock()) {
+const taskbarAction = IS_WIN && Taskbar.command(process.argv);
+if (taskbarAction) {
+  // Tasks only address a running instance. A stale task must not boot another recorder.
+  app.requestSingleInstanceLock({ taskbarAction });
+  app.exit(0);
+} else if (!app.requestSingleInstanceLock()) {
   askToQuitOlderCopy()
     .catch(() => {})
     .finally(() => app.exit(0));
 } else {
-  app.on('second-instance', (_event, argv) => {
-    const action = IS_WIN && Taskbar.command(argv);
+  app.on('second-instance', (_event, argv, _cwd, data) => {
+    const action = IS_WIN && (data?.taskbarAction || Taskbar.command(argv));
     if (action) return runTask(action);
     // Opened again from Finder, Spotlight, the Start Menu or a relaunch: show the controls. Opened again while it waits
     // to close for a recording still processing, by a person or by the plugin asking for it, Call.md stays open.

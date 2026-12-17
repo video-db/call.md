@@ -391,7 +391,8 @@ test('a Windows task dispatches without showing the bar or activating Calls', ()
   ctx.appWindow = { reveal: assert.fail };
   const before = [...calls];
   for (const action of ['start', 'stop', 'quit', 'settings']) ctx.app.emit('second-instance', {}, ['Call.md.exe', '--taskbar-action=' + action]);
-  assert.deepEqual(tasks, ['start', 'stop', 'quit', 'settings']);
+  ctx.app.emit('second-instance', {}, ['Call.md.exe'], '', { taskbarAction: 'settings' });
+  assert.deepEqual(tasks, ['start', 'stop', 'quit', 'settings', 'settings']);
   assert.deepEqual(calls, before);
 });
 

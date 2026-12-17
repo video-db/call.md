@@ -491,3 +491,22 @@ test('the standalone app in place of the app a plugin built: the plugin moves to
     await stopRecorder(pluginData);
   }
 });
+
+test('the assembled Windows starter passes only a single supported jump list action to its own recorder', () => {
+  const env = mac();
+  const { appDir } = standaloneIn(env);
+  const boot = require(path.join(appDir, 'boot.js'));
+  const program = 'C:\\Program Files\\Call.md\\Call.md.exe';
+  const plan = (...args) => boot.planStart([program, ...args], appDir, { env, platform: 'win32' });
+  const normal = plan();
+  assert.ok(normal.main);
+  for (const action of ['start', 'stop', 'settings', 'quit']) {
+    const flag = '--taskbar-action=' + action;
+    assert.deepEqual(plan(flag).argv, [...normal.argv, flag]);
+    assert.equal(plan(flag, flag).refused, true);
+    assert.equal(plan(flag, '--unexpected').refused, true);
+    assert.equal(boot.planStart([program, flag], appDir, { env, platform: 'darwin' }).refused, true);
+  }
+  assert.equal(plan('--taskbar-action=other').refused, true);
+  assert.equal(plan('--taskbar-action=settings', '--taskbar-action=quit').refused, true);
+});

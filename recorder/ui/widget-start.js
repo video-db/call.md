@@ -84,6 +84,9 @@ function watchShape() {
     cancelAnimationFrame(frame);
     frame = 0;
     if (releasingStop) fitBar();
+    // A width transition advances before ResizeObserver places this frame.
+    // Sample the panel and its input region at the same origin.
+    if (!panel.hidden && panel.classList.contains('more-open')) alignMoreRight();
     const inMotion = Boolean(changing || settleBar || releasingStop);
     if (inMotion) schedule();
     const parts = [];

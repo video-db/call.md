@@ -137,8 +137,16 @@ function alignMoreRight() {
   const chevron = moreBox.querySelector('.recent-item .k');
   const arrow = attachRight ? '›' : '‹';
   if (chevron && chevron.textContent !== arrow) chevron.textContent = arrow;
+  // Clamp the painted frame first. A split and an overlay have different
+  // natural widths, so discard the old inline target before measuring again.
+  setLength(panel, '--more-limit', right - left);
+  const retarget = panel.classList.contains('with-recent') && panel.classList.contains('morphing')
+    && panel.classList.contains('recent-overlay') !== overlay;
+  const from = retarget && panel.getBoundingClientRect();
+  if (retarget) clearPanelSize();
   panel.classList.toggle('recent-right', attachRight);
   panel.classList.toggle('recent-overlay', overlay);
+  if (retarget) easePanelSize(from);
   const span = parseFloat(getComputedStyle(panel).width);
   panel.style.left = attachRight ? Math.min(start, right - span) + 'px' : 'auto';
   panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';

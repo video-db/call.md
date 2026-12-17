@@ -26,7 +26,7 @@
   #bar-frame, #panel, #tx { position: absolute; }
   #panel { max-height: var(--room, none); }
   #panel.more-open { overflow-y: auto; overscroll-behavior: contain; }
-  #panel.more-open { --column: 300px; width: var(--column); }
+  #panel.more-open { --column: 300px; width: var(--column); max-width: var(--more-limit, 100%); }
   #panel.more-open.with-recent:not(.recent-overlay) { width: calc(var(--column) + 260px); }
   #panel.more-open.morphing { overflow: hidden; } /* no scrollbar while the size eases */
   /* While the list's width eases (widget.js resizeSmoothly), its rows keep their final width against its right edge. */
@@ -251,7 +251,7 @@
   /* #panel: a hidden card stays hidden under the list, whatever its kind's own layout (.msg.banner's grid) says. */
   .panel[hidden], #panel .msg[hidden], .tag[hidden] { display: none; }
   /* A layout that moves the cards from centred to pinned at an edge (or back) is applied at once (widget-placement.js). */
-  #panel.no-slide, #tx.no-slide { transition: opacity 0.16s ease !important; }
+  #panel.no-slide:not(.more-open.morphing), #tx.no-slide { transition: opacity 0.16s ease !important; }
   #panel.changing-side, #tx.changing-side { opacity: 0 !important; transition: opacity 160ms ease !important; }
   /* A message that asks nothing is a toast: one line as
      wide as its words, no label, no x; a click closes it, and a thin line drains as its time runs. */

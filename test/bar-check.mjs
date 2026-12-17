@@ -2060,6 +2060,91 @@ async function recentMenu(page, layout, shared, live = false) {
   await page.locator('.recent-item').scrollIntoViewIfNeeded();
 }
 
+function recentLayout(width, h = 'center') {
+  const L = require('../recorder/ui/layout');
+  const area = { x: -width, y: 30, width, height: 900 };
+  const bar = { width: 337, height: 40 };
+  const anchor = L.screenAnchor({ dock: { h, v: 'bottom' } }, area, bar);
+  const layout = L.place({ area, anchor, bar, panel: { width: 720, height: 700 } });
+  const { bounds } = layout;
+  const areaLeft = area.x - bounds.x, areaRight = areaLeft + width;
+  return { ...L.forPage(layout), bounds, dock: h, areaLeft, areaRight,
+    workLeft: Math.max(0, areaLeft), workRight: Math.min(bounds.width, areaRight) };
+}
+
+for (const [os, scale] of [['MacIntel', 1], ['Win32', 1.5]]) {
+  test(`Recent calls retargets a split in flight when the work area shrinks on ${os}`, async t => {
+    const page = await fixture(t, 'light', scale, os);
+    if (os === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await recentMenu(page, recentLayout(580), true);
+    await page.waitForTimeout(300);
+    await page.locator('.recent-item').click();
+    await page.waitForFunction(() => panel.classList.contains('morphing') && panel.getBoundingClientRect().width > 550);
+    const layout = recentLayout(410, 'right');
+    const frames = await page.evaluate(async layout => {
+      emit({ type: 'layout', layout });
+      const boxes = [];
+      do {
+        const { x, right, width } = panel.getBoundingClientRect();
+        boxes.push({ x, right, width });
+        await new Promise(requestAnimationFrame);
+      } while (panel.classList.contains('morphing') && boxes.length < 90);
+      return boxes;
+    }, layout);
+    assert.ok(frames.every(f => f.x >= layout.workLeft - .05 && f.right <= layout.workRight + .05), JSON.stringify(frames));
+    assert.ok(frames.some(f => f.width > 300 && f.width < 410), JSON.stringify(frames));
+    assert.equal((await clientBox(page, '#panel')).width, 300);
+    assert.ok(await page.locator('.recent-back').isVisible());
+    // A motion-free change back across the threshold settles synchronously.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const wide = recentLayout(580, 'left');
+    const settled = await page.evaluate(layout => {
+      emit({ type: 'layout', layout });
+      const { x, width } = panel.getBoundingClientRect();
+      return { x, width, morphing: panel.classList.contains('morphing') };
+    }, wide);
+    assert.deepEqual(settled, { x: wide.workRight - 560, width: 560, morphing: false });
+  });
+}
+
+for (const [os, scale, platform] of [['Win32', 1.5, 'win32'], ['Linux x86_64', 1, 'linux']]) {
+  test(`Recent calls reports the painted panel origin throughout expansion on ${os}`, async t => {
+    const page = await fixture(t, 'dark', scale, os);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => emit({ type: 'shape' }));
+    for (const width of [560, 1440]) {
+      const layout = recentLayout(width);
+      await recentMenu(page, layout, true);
+      await page.waitForTimeout(300);
+      const frames = await page.evaluate(async () => {
+        const samples = [];
+        // Observe after placement, so a stale origin in the earlier shape report is visible.
+        const observer = new ResizeObserver(() => {
+          const { x, y, width, height } = panel.getBoundingClientRect();
+          const { parts } = sent.filter(m => m.type === 'shape').at(-1);
+          samples.push({ x, y, width, height, parts });
+        });
+        observer.observe(panel);
+        panel.querySelector('.recent-item').click();
+        await new Promise(resolve => setTimeout(resolve, 400));
+        observer.disconnect();
+        return samples;
+      });
+      assert.ok(frames.some(f => f.width > 300 && f.width < 560));
+      for (const f of frames) {
+        const region = widgetRects(f.parts, layout.bounds, platform);
+        const y = f.y + f.height / 2;
+        for (const x of [f.x + 8, f.x + f.width - 8]) {
+          assert.ok(region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height), JSON.stringify(f));
+        }
+      }
+      await page.locator('#more-btn').click();
+      await page.waitForTimeout(280);
+    }
+  });
+}
+
 for (const [os, scale] of [['MacIntel', 1], ['Win32', 1.5]]) {
   test(`Recent calls chooses a side on the display and fits the fixed window on ${os}`, async t => {
     const Layout = require('../recorder/ui/layout');

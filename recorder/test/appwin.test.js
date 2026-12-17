@@ -192,7 +192,69 @@ test('X11 retries a missed foreground open once, using the original intent even 
   }
 });
 
-test('X11 never retries focus on a timer after the user switches between external apps', t => {
+test('X11 opens inactive if another window takes focus or input before first paint', () => {
+  for (const action of ['focus', 'click', 'key', 'background']) {
+    const h = harness(x11);
+    const other = new h.Window({});
+    h.controller.openSettings();
+    const w = h.current();
+    w.focus = () => assert.fail('the newer choice owns the keyboard');
+    if (action === 'focus') h.app.emit('browser-window-focus', {}, other);
+    if (action === 'click') other.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    if (action === 'key') other.webContents.emit('before-input-event', {}, { type: 'keyDown' });
+    if (action === 'background') h.controller.open('call-a', { background: true });
+    w.emit('ready-to-show');
+    assert.equal(w.isVisible(), true);
+    assert.equal(w.inactive, true);
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  }
+});
+
+test('X11 foreground open supersedes a background first show even if another window then takes focus', () => {
+  const h = harness(x11);
+  h.controller.open('call-a', { background: true });
+  const w = h.current();
+  w.focus = () => {};
+  const other = new h.Window({});
+  h.controller.openSettings();
+  assert.equal(h.requests.length, 1);
+  h.app.emit('browser-window-focus', {}, other);
+  assert.equal(h.requests[0].killed, true);
+  w.emit('ready-to-show');
+  assert.equal(w.inactive, undefined);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  assert.equal(other.webContents.listenerCount('before-input-event'), 0);
+});
+
+test('X11 first paint cannot restore, show or refocus a dismissed window', () => {
+  for (const second of ['none', 'reveal', 'settings']) {
+    for (const [event, visible] of [['hide', false], ['minimize', false], ['minimize', true]]) {
+      const h = harness(x11);
+      if (second === 'reveal') h.controller.openSettings();
+      else h.controller.open();
+      const w = h.current();
+      let focuses = 0;
+      w.focus = () => { focuses++; };
+      if (second === 'reveal') h.controller.reveal();
+      if (second === 'settings') h.controller.openSettings();
+      const shown = second !== 'none';
+      assert.equal(w.isVisible(), shown);
+      w.visible = visible;
+      w.minimized = event === 'minimize';
+      w.emit(event);
+      if (shown) assert.equal(h.requests[0].killed, true);
+      w.restore = w.show = w.showInactive = () => assert.fail('the first show is no longer pending');
+      w.emit('ready-to-show');
+      assert.equal(focuses, shown ? 1 : 0);
+      assert.equal(h.requests.length, focuses);
+      assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+    }
+  }
+});
+
+test('X11 never retries focus on a timer after input elsewhere or a failed helper launch', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = harness(x11);
   h.controller.openSettings();
@@ -202,11 +264,16 @@ test('X11 never retries focus on a timer after the user switches between externa
   w.emit('ready-to-show');
   // Switching between other apps emits no Call.md event. The X server's
   // input check can decline the request without a second Electron focus.
-  h.requests[0].emit('close');
-  t.mock.timers.tick(1000);
+  h.requests[0].emit('close', 0);
+  t.mock.timers.tick(1200);
   assert.equal(requests, 1);
-  assert.equal(h.requests.length, 1);
+  h.controller.reveal();
+  h.requests[1].emit('close', -2); // The activation helper could not start.
+  t.mock.timers.tick(1200);
+  assert.equal(requests, 2);
+  assert.equal(h.requests.length, 2);
   assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  assert.equal(w.webContents.listenerCount('before-mouse-event'), 0);
 });
 
 test('X11 cancels a denied activation on a newer choice even when the main window never had focus', () => {

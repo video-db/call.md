@@ -8,12 +8,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
-const L = require('../ui/layout');
 
-function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, ...callbacks }) {
-  const platformOf = () => callbacks.platform || 'darwin';
+function harness({ displays, area, session = 'x11', python = true, reveal, ...callbacks }) {
   const listeners = new Map();
   const created = [];
+  const reveals = [];
   // As Electron's: the display a rect is most on, or else the nearest one.
   const gap = (b, d) => Math.hypot(Math.max(0, d.bounds.x - (b.x + b.width / 2), b.x + b.width / 2 - (d.bounds.x + d.bounds.width)), Math.max(0, d.bounds.y - (b.y + b.height / 2), b.y + b.height / 2 - (d.bounds.y + d.bounds.height)));
   const screen = {
@@ -31,241 +30,132 @@ function harness({ displays, area, avoid = () => ({}), session = 'x11', clock, .
       this.webContents = new EventEmitter();
       this.sent = [];
       this.webContents.send = (channel, msg) => this.sent.push(msg);
-      this.focusable = false;
-      this.focused = false;
-      this.skipTaskbar = options.skipTaskbar === true;
+      this.options = options;
+      this.shows = 0;
       this.webContents.setWindowOpenHandler = () => {};
       created.push(this);
     }
     setBounds(b) { this.bounds = { ...b }; }
     getBounds() { return { ...this.bounds }; }
-    setPosition() { assert.fail('reading rounded size back during drag'); }
+    getNormalBounds() { return this.getBounds(); }
+    isMinimized() { return !!this.minimized; }
+    setMenuBarVisibility(on) { assert.equal(on, false); }
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
-    showInactive() { this.visible = true; }
-    hide() { this.visible = false; }
+    show() { this.visible = true; }
+    showInactive() { this.shows++; this.visible = true; }
+    hide() { this.visible = false; this.emit('hide'); }
+    minimize() { this.visible = false; this.minimized = true; this.emit('minimize'); }
+    getNativeWindowHandle() { return Buffer.from([42, 0, 0, 0]); }
     destroy() { this.destroyed = true; this.emit('closed'); }
     loadFile() {}
-    setContentProtection() {}
-    setIgnoreMouseEvents() {}
-    setAlwaysOnTop(...args) { this.level = args; }
-    setVisibleOnAllWorkspaces() {}
-    setHiddenInMissionControl() {}
-    // As Electron on Windows: making a window focusable also brings its taskbar button back.
-    setFocusable(on) { this.focusable = on; if (platformOf() === 'win32') this.skipTaskbar = false; }
-    setSkipTaskbar(on) { this.skipTaskbar = on; }
-    focus() { this.focused = this.focusable; }
-    blur() { this.focused = false; }
-    isFocused() { return this.focused; }
+    setContentProtection(on) { this.protected = on; }
   }
-  const electron = { BrowserWindow: Window, screen, systemPreferences: { getAnimationSettings: () => ({ prefersReducedMotion: !clock }) }, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
+  const electron = { BrowserWindow: Window, screen, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
   const context = {
     module: { exports: {} },
     __dirname: path.join(__dirname, '..'),
     process,
     require(id) {
       if (id === 'electron') return electron;
+      if (id === 'node:fs') return { existsSync: () => python };
+      if (id === './lib/x11-transcript') return { revealTranscript: reveal || ((own, at) => reveals.push([own, at])) };
       if (id === './windows') {
         const windows = require('../windows');
         return { ...windows, placedByCompositor: platform => windows.placedByCompositor(platform, { XDG_SESSION_TYPE: session }) };
       }
-      if (id === './ui/layout') return L;
       return require(id);
     },
     setTimeout, clearTimeout,
-    ...clock,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'sidepanel.js'), 'utf8'), context);
-  const panel = context.module.exports.createSidePanel({ area, avoid, platform: 'darwin', ...callbacks });
+  const panel = context.module.exports.createSidePanel({ area, platform: 'darwin', ...callbacks });
   const win = () => created.at(-1);
   const send = (msg) => listeners.get('transcript')({ sender: win().webContents }, msg);
-  return { panel, win, send };
+  return { panel, win, send, reveals };
 }
 
 const laptop = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 850 } };
-const bar = { width: 238, height: 46 };
-const controlsAt = (dock, on = laptop.workArea) => {
-  const lay = L.place({ anchor: L.dockAnchor({ dock, area: on, bar }), area: on, bar, panel: { width: 720, height: 700 } });
-  return L.controlsRects(lay, bar);
-};
 
-test('the side panel keeps clear of the controls, and is put again when the bar moves', () => {
-  let controls = controlsAt({ h: 'right', v: 'bottom' });
-  const h = harness({ displays: [laptop], area: () => laptop.workArea, avoid: () => controls });
-  h.panel.show('right');
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }), 'the bar is bottom right: the left edge');
-  controls = controlsAt({ h: 'center', v: 'bottom' });
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }), 'moving the bar away does not move the panel');
-  // Hidden, it is left alone; shown again, it is put where the bar allows.
-  h.panel.hide();
-  controls = controlsAt({ h: 'right', v: 'top' });
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }));
-  h.panel.show();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: laptop.workArea, edge: 'left' }));
-});
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`the transcript opens inactive, opaque, resizable and protected on ${platform}`, () => {
+    let protect = true;
+    const other = { id: 2, bounds: { x: -1920, y: -124, width: 1920, height: 1080 },
+      workArea: { x: -1920, y: -98, width: 1920, height: 1040 } };
+    const displays = [laptop, other];
+    const h = harness({ platform, displays, area: () => other.workArea, contentProtected: () => protect });
+    h.panel.show();
+    const w = h.win();
+    assert.deepEqual(w.getBounds(), { x: -460, y: -98, width: 460, height: 1040 });
+    assert.equal(w.shows, 1);
+    assert.equal(w.options.frame, false);
+    assert.equal(w.options.resizable, true);
+    assert.equal(w.options.minWidth, 360);
+    assert.equal(w.options.minHeight, 320);
+    for (const key of ['alwaysOnTop', 'skipTaskbar', 'transparent', 'type', 'titleBarStyle']) assert.ok(!w.options[key], key);
+    assert.equal(w.options.webPreferences.sandbox, true);
+    assert.equal(w.options.webPreferences.contextIsolation, true);
+    assert.equal(w.protected, true);
+    protect = false;
+    h.panel.applyContentProtection();
+    assert.equal(w.protected, false);
+    h.panel.show();
+    w.minimized = true;
+    w.visible = false;
+    h.panel.show();
+    assert.equal(w.shows, 1);
+  });
 
-test('displays change: the side panel is put again on its display as it is now, or beside the controls when its display is gone', () => {
-  // The laptop, a display to its right, and one further right.
-  const lap = { ...laptop, workArea: { ...laptop.workArea } };
-  const middle = { id: 3, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, workArea: { x: 1440, y: 0, width: 1920, height: 1080 } };
-  const big = { id: 2, bounds: { x: 3360, y: 0, width: 1920, height: 1080 }, workArea: { x: 3360, y: 0, width: 1920, height: 1080 } };
-  const displays = [lap, middle, big];
-  const h = harness({ displays, area: () => lap.workArea }); // the controls are on the laptop
-  h.panel.show('right');
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'right' }));
-  // Dragged by its header onto the display furthest right, near its left edge.
-  h.send({ type: 'drag', phase: 'start', offsetX: 40, offsetY: 10 });
-  h.send({ type: 'drag', phase: 'move', screenX: 3560, screenY: 300 });
-  h.send({ type: 'drag', phase: 'end' });
-  assert.deepEqual(h.win().getBounds(), { x: 3520, y: 290, width: 420, height: 778 });
-  // That display's work area changes (its Dock or taskbar moved): the panel follows it, on that display.
-  big.workArea = { x: 3360, y: 0, width: 1920, height: 1000 };
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), { x: 3520, y: 220, width: 420, height: 778 });
-  // That display is unplugged: beside the controls again, on their display (not the one nearest), at its edge.
-  displays.splice(2, 1);
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'right' }));
-  // The laptop's own work area changes: it follows.
-  lap.workArea = { x: 0, y: 25, width: 1440, height: 800 };
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), L.sidePanel({ area: lap.workArea, edge: 'right' }));
-});
-
-for (const platform of ['win32', 'darwin', 'linux']) {
-  test(`dragging on ${platform} keeps the original logical size and remembers a free drop`, () => {
-    let saved;
-    let controls = {};
-    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea, avoid: () => controls, onPlace: p => { saved = p; } });
-    h.panel.show('right');
-    const win = h.win();
-    const start = win.getBounds();
-    h.send({ type: 'drag', phase: 'start', offsetX: 180, offsetY: 30 });
-    for (let i = 0; i < 80; i++) {
-      // At fractional DPI native bounds can read a pixel larger than the last request.
-      win.bounds.width++;
-      win.bounds.height++;
-      h.send({ type: 'drag', phase: 'move', screenX: 640 + i, screenY: 90 });
-      assert.deepEqual(win.getBounds(), { ...start, x: 460 + i, y: 60 });
+  test(`one free frame survives closing, resizing, re-opening and changing displays on ${platform}`, () => {
+    const saved = [];
+    const dock = [];
+    const h = harness({ platform, displays: [laptop], onPlace(frame) { saved.push({ ...frame }); return { transcript: { frame } }; }, onDock: why => dock.push(why) });
+    h.panel.show();
+    const b = { x: 196, y: 220, width: 580, height: 500 };
+    h.win().setBounds(b);
+    h.win().emit('resize');
+    h.win().emit('move');
+    h.panel.destroy();
+    assert.deepEqual(saved, [{ ...b, id: laptop.id }]);
+    assert.deepEqual(dock, []);
+    h.panel.show();
+    assert.deepEqual(h.win().getBounds(), b);
+    h.win().emit('close');
+    h.win().emit('closed');
+    assert.deepEqual(dock, ['closed']);
+    for (const frame of [saved[0], { ...saved[0], id: 99 }, { ...saved[0], y: -10 }]) {
+      const other = harness({ platform, displays: [laptop], frame });
+      other.panel.show();
+      assert.deepEqual(other.win().getBounds(), frame === saved[0] ? b : { x: 980, y: 25, width: 460, height: 850 });
+      other.win().setBounds({ ...b, x: -1000 });
+      other.panel.displayChanged();
+      assert.ok(other.win().getBounds().x >= 0);
     }
-    h.send({ type: 'drag', phase: 'end', screenX: 720, screenY: 90 });
-    const dropped = { ...start, x: 540, y: 60 };
-    assert.deepEqual(win.getBounds(), dropped);
-    assert.deepEqual(saved[0], L.panelPlacement(laptop, dropped));
-    h.panel.destroy();
-    h.panel.show();
-    assert.deepEqual(h.win().getBounds(), dropped);
-    controls = { bar: { x: 840, y: 400, width: 238, height: 46 } };
-    h.panel.replace();
-    const nudged = h.win().getBounds();
-    assert.equal(nudged.x + nudged.width + 8, controls.bar.x);
-    controls = {};
-    h.panel.replace();
-    assert.deepEqual(h.win().getBounds(), nudged);
   });
 }
 
-for (const [width, height, short] of [[911, 464, 197], [853, 632, 281]]) {
-  test(`a bar crossing ${width}×${height} only shortens the panel temporarily, including across a drop and Dock`, () => {
-    const workArea = { x: 0, y: 0, width, height };
-    const display = { id: 1, bounds: workArea, workArea };
-    const centre = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
-    const corner = { ...centre, x: 12, y: height - 62 };
-    let bar = corner;
-    let saved;
-    const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), onPlace: p => { saved = p; } });
-    const full = L.sidePanel({ area: workArea, edge: 'right' }).height;
-    const size = () => h.win().getBounds().height;
-    h.panel.show('right');
-    assert.equal(size(), full);
-    bar = centre;
-    h.panel.replace();
-    assert.equal(size(), short);
-    bar = corner;
-    h.panel.replace();
-    assert.equal(size(), full, 'the original height returns as soon as there is space');
-    bar = centre;
-    h.panel.replace();
-    h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 22 });
-    h.send({ type: 'drag', phase: 'move', screenX: 410, screenY: 33 });
-    h.send({ type: 'drag', phase: 'end' });
-    assert.equal(size(), short);
-    assert.equal(saved[0].height, full);
-    h.panel.destroy();
-    bar = corner;
-    h.panel.show();
-    assert.equal(size(), full, 'Dock and reopen use the preferred size');
-    const b = h.win().getBounds();
-    assert.ok(b.x >= corner.x + corner.width + L.SIDE.clear || b.y + b.height <= corner.y - L.SIDE.clear);
-  });
-}
-
-test('when even the floor cannot clear the bar, keep the controls above it and ease back when clear', () => {
-  const workArea = { x: 0, y: 0, width: 800, height: 420 };
-  const display = { id: 1, bounds: workArea, workArea };
-  const middle = { x: 206, y: 185, width: 389, height: 50 };
-  let bar = middle;
-  let raised = 0;
-  let now = 0;
-  let tick = null;
-  const clock = {
-    Date: { now: () => now },
-    setInterval(fn) { tick = fn; return 1; },
-    clearInterval() { tick = null; },
-  };
-  const h = harness({ displays: [display], area: () => workArea, avoid: () => ({ bar }), clock, raiseBar: () => raised++ });
+test('Wayland leaves positioning to the compositor', () => {
+  const saved = [];
+  const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace(frame) { saved.push({ ...frame }); return { transcript: { frame } }; } });
   h.panel.show();
-  const size = () => h.win().getBounds().height;
-  assert.equal(size(), 196);
-  assert.equal(raised, 1);
-  bar = null;
-  h.panel.replace();
-  assert.equal(size(), 196);
-  now = 80;
-  tick();
-  assert.ok(size() > 196 && size() < 400);
-  now = 160;
-  tick();
-  assert.equal(size(), 400);
-  assert.equal(tick, null);
-  bar = middle;
-  h.panel.replace();
-  assert.equal(size(), 196);
-  bar = null;
-  h.panel.replace();
-  assert.ok(tick);
-  h.panel.hide();
-  assert.equal(tick, null);
+  assert.equal(h.win().options.x, undefined);
+  assert.equal(h.win().options.y, undefined);
+  assert.equal(h.win().shows, 0);
+  h.win().setBounds({ x: 0, y: 0, width: 540, height: 420 });
+  h.win().emit('resize');
+  h.panel.destroy();
+  assert.deepEqual(saved, [{ width: 540, height: 420 }]);
   h.panel.show();
-  assert.equal(size(), 400);
+  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 420 });
 });
 
-test('Wayland delegates placement to the compositor without reading or saving a position', () => {
-  const h = harness({
-    displays: [laptop], area: () => laptop.workArea, platform: 'linux', session: 'wayland',
-    placements: [{ id: 1, x: 0.3, y: 0.2, width: 420, height: 450 }],
-    onPlace: () => assert.fail('saved a compositor position'),
-  });
-  h.panel.show();
-  const original = h.win().getBounds();
-  assert.equal(original.x, undefined);
-  assert.equal(original.y, undefined);
-  h.send({ type: 'ready' });
-  assert.equal(h.win().sent[0].compositor, true);
-  for (const phase of ['start', 'move', 'end']) h.send({ type: 'drag', phase, screenX: 200, screenY: 150 });
-  h.panel.replace();
-  assert.deepEqual(h.win().getBounds(), original);
-});
-
-test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length; its fields take the keyboard only while used', () => {
+test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length', () => {
   const asked = [];
   const pins = [];
   let stops = 0;
   let copyOk = true;
   const h = harness({ displays: [laptop], area: () => laptop.workArea, onAsk: (q) => asked.push(q), onStop: () => (stops += 1), onCopy: () => copyOk, onPin: (u) => pins.push(['pin', u]), onUnpin: (u) => pins.push(['unpin', u]) });
-  h.panel.show('right');
+  h.panel.show();
   h.send({ type: 'ready' });
   const sent = () => JSON.parse(JSON.stringify(h.win().sent)); // made in another context: compared as data
   assert.equal(sent()[0].opening, 1, 'the first opening: its notice line shows the first tip');
@@ -283,168 +173,15 @@ test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a
   h.send({ type: 'ask', question: 'What did I miss?' });
   for (const question of [undefined, 42, '', '   ', 'x'.repeat(4001), { text: 'hi' }]) h.send({ type: 'ask', question });
   assert.deepEqual(asked, ['What did I miss?'], 'only a question, as text, of a sane length');
-  // A field clicked: the window takes the keyboard, and says so; left, it gives it back.
-  assert.equal(h.win().focusable, false);
-  h.send({ type: 'typing' });
-  assert.equal(h.win().focusable, true);
-  assert.equal(h.win().focused, true);
-  assert.deepEqual(sent().at(-1), { type: 'typing-ready' });
-  h.send({ type: 'typing-done' });
-  assert.equal(h.win().focusable, false);
-  assert.equal(h.win().focused, false);
-  // Clicked away from (the window lost the keyboard), or hidden: it no longer takes it.
-  h.send({ type: 'typing' });
-  h.win().emit('blur');
-  assert.equal(h.win().focusable, false);
-  h.send({ type: 'typing' });
-  h.panel.hide();
-  assert.equal(h.win().focusable, false);
 });
 
 test('each opening of the side panel is counted, so its notice line shows another tip', () => {
   const h = harness({ displays: [laptop], area: () => laptop.workArea, onDock: () => {} });
-  h.panel.show('right');
+  h.panel.show();
   h.panel.destroy();
-  h.panel.show('right');
+  h.panel.show();
   h.send({ type: 'ready' });
   assert.equal(JSON.parse(JSON.stringify(h.win().sent))[0].opening, 2);
-});
-
-test('on Windows, typing in the pop-out keeps it off the taskbar', () => {
-  const h = harness({ displays: [laptop], area: () => laptop.workArea, platform: 'win32' });
-  h.panel.show('right');
-  assert.equal(h.win().skipTaskbar, true, 'no taskbar button when it opens');
-  h.send({ type: 'ready' });
-  h.send({ type: 'typing' });
-  assert.equal(h.win().focusable, true, 'it takes the keyboard for the field');
-  assert.equal(h.win().skipTaskbar, true, 'and still has no taskbar button while typing');
-  h.send({ type: 'typing-done' });
-  assert.equal(h.win().skipTaskbar, true, 'nor after');
-});
-
-for (const platform of ['darwin', 'win32', 'linux']) {
-  test(`the transcript yields to the active app window without moving on ${platform}`, () => {
-    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
-    let raises = 0;
-    const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop: () => raises++, getBounds: () => laptop.workArea });
-    h.panel.setActiveWindow(main);
-    h.panel.show('left');
-    const bounds = h.win().getBounds();
-    const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
-    assert.deepEqual(h.win().level, behind);
-    h.panel.setActiveWindow(null);
-    assert.deepEqual(h.win().level, [true, 'floating']);
-    h.panel.setActiveWindow(main);
-    assert.deepEqual(h.win().level, behind);
-    h.panel.hide();
-    h.panel.show('left');
-    assert.deepEqual(h.win().level, behind);
-    assert.equal(raises, platform === 'darwin' ? 0 : 3);
-    assert.deepEqual(h.win().getBounds(), bounds);
-    assert.equal(h.win().isFocused(), false);
-  });
-
-  test(`a floating transcript yields only at an intersection, then floats without a blur on ${platform}`, t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
-    const floating = [true, 'floating'];
-    const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
-    let area = { ...laptop.workArea, x: -1440 };
-    let raises = 0;
-    const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop: () => raises++, getBounds: () => area });
-    h.panel.setActiveWindow(main);
-    h.panel.show('left');
-    const pop = h.win();
-    assert.deepEqual(pop.level, floating, 'app active on another display');
-    const bounds = pop.getBounds();
-    const flush = () => t.mock.timers.tick(17);
-    area.x = bounds.x + bounds.width;
-    main.emit('move');
-    flush();
-    assert.deepEqual(pop.level, floating, 'touching edges');
-    area.x--;
-    main.emit('move');
-    main.emit('resize');
-    assert.deepEqual(pop.level, floating, 'events coalesce');
-    flush();
-    assert.deepEqual(pop.level, behind, 'one pixel overlap');
-    main.emit('move');
-    flush();
-    assert.equal(raises, platform === 'darwin' ? 0 : 1);
-    area.x++;
-    main.emit('move');
-    flush();
-    assert.deepEqual(pop.level, floating, 'moved clear while focused');
-    area.x += 40;
-    pop.setBounds({ ...bounds, width: bounds.width + 41 });
-    pop.emit('resize');
-    flush();
-    assert.deepEqual(pop.level, behind);
-    h.send({ type: 'drag', phase: 'start', offsetX: 0, offsetY: 0 });
-    h.send({ type: 'drag', phase: 'move', screenX: 0, screenY: 40 });
-    pop.emit('move');
-    flush();
-    assert.deepEqual(pop.level, behind, 'no change while dragging');
-    h.send({ type: 'drag', phase: 'end', screenX: 0, screenY: 40 });
-    flush();
-    assert.deepEqual(pop.level, floating, 'settled on drop');
-    area = laptop.workArea;
-    main.emit('show');
-    flush();
-    assert.deepEqual(pop.level, behind);
-    h.panel.setActiveWindow(null);
-    assert.equal(main.listenerCount('move'), 0);
-    assert.deepEqual(pop.level, floating);
-  });
-
-  for (const interruption of ['did-start-loading', 'render-process-gone', 'hide']) {
-    test(`ordering recovers from a drag without an end after ${interruption} on ${platform}`, t => {
-      t.mock.timers.enable({ apis: ['setTimeout'] });
-      const h = harness({ platform, displays: [laptop], area: () => laptop.workArea });
-      const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea });
-      const behind = platform === 'darwin' ? [true, 'normal', -1] : [false];
-      h.panel.show('left');
-      const pop = h.win();
-      h.send({ type: 'ready' });
-      h.send({ type: 'drag', phase: 'start' });
-      h.panel.setActiveWindow(main);
-      assert.deepEqual(pop.level, [true, 'floating'], 'defer while dragging');
-      if (interruption === 'hide') {
-        h.panel.hide();
-        h.panel.show('left');
-      } else {
-        pop.webContents.emit(interruption);
-        h.send({ type: 'ready' });
-      }
-      t.mock.timers.tick(17);
-      assert.deepEqual(pop.level, behind, 'recovers without a move');
-      h.panel.setActiveWindow(null);
-      h.panel.setActiveWindow(main);
-      assert.deepEqual(pop.level, behind, 'refocus still works');
-    });
-  }
-}
-
-test('losing capture over the transcript settles ordering and allows Settings to regain focus', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const h = harness({ platform: 'win32', displays: [laptop], area: () => laptop.workArea });
-  const main = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false, moveTop() {}, getBounds: () => laptop.workArea,
-  });
-  h.panel.show('left');
-  h.send({ type: 'drag', phase: 'start', offsetX: 100, offsetY: 20 });
-  h.send({ type: 'drag', phase: 'move', screenX: 420, screenY: 70 });
-  const dropped = h.win().getBounds();
-  h.panel.setActiveWindow(main);
-  assert.deepEqual(h.win().level, [true, 'floating']);
-  h.send({ type: 'drag', phase: 'end' }); // Capture loss has no final screen coordinates.
-  t.mock.timers.tick(17);
-  assert.deepEqual(h.win().level, [false]);
-  h.panel.setActiveWindow(null);
-  assert.deepEqual(h.win().level, [true, 'floating']);
-  h.panel.setActiveWindow(main);
-  assert.deepEqual(h.win().level, [false]);
-  assert.deepEqual(h.win().getBounds(), dropped);
 });
 
 test('a late close from a replaced transcript window leaves the new one live', () => {
@@ -459,4 +196,276 @@ test('a late close from a replaced transcript window leaves the new one live', (
   assert.deepEqual(docked, []);
   h.panel.hide();
   assert.equal(h.win().isVisible(), false);
+});
+
+test('Live transcript off closes the pop-out, pop-in restores inline, and a new session reopens a fresh window', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const changes = [];
+  const settings = { transcript: { popped: true } };
+  const CAP = require('../ui/captions');
+  const context = {
+    sidePanel: { show: () => changes.push('show'), hide: () => changes.push('hide'), destroy: () => changes.push('destroy') },
+    live: status => status === 'recording' || status === 'paused', CAP, txModel: CAP.create(), getSettings: () => settings, setSettings: next => Object.assign(settings, next),
+    ui() {}, tipDone() {}, log() {}, pushState() {}, quitting: false, exiting: false,
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function syncSidePanel('), source.indexOf('function pinMoment(')), context);
+  const live = { status: 'recording', transcript: true, captions: true };
+  context.syncSidePanel(live);
+  context.syncSidePanel({ ...live, captions: false });
+  context.syncSidePanel(live);
+  context.syncSidePanel({ ...live, status: 'idle' });
+  assert.equal(settings.transcript.popped, true);
+  context.syncSidePanel(live);
+  context.setTranscriptPopped(false);
+  assert.deepEqual(changes, ['show', 'destroy', 'show', 'destroy', 'show', 'destroy']);
+  assert.equal(settings.transcript.popped, false);
+});
+
+for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minimise survives ' + end, t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = [];
+  const h = harness({ platform: 'win32', displays: [laptop], onPlace(frame) { frames.push({ ...frame }); return { transcript: { frame } }; } });
+  h.panel.show();
+  const w = h.win();
+  const bounds = { x: 177, y: 140, width: 540, height: 420 };
+  w.setBounds(bounds);
+  w.emit('resize');
+  w.minimized = true;
+  w.visible = false;
+  if (end === 'quit') {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const context = { sidePanel: h.panel, exiting: false, stopAgentRuns() {}, globalShortcut: { unregisterAll() {} },
+      removeRecorderJson() {}, app: { exit() { assert.equal(frames.length, 1); } } };
+    vm.runInNewContext(source.slice(source.indexOf('function exitNow()'), source.indexOf('function beginQuit(')), context);
+    context.exitNow();
+  } else if (end === 'stop') {
+    h.panel.hide();
+    assert.ok(w.isDestroyed());
+    h.panel.show();
+    assert.notEqual(h.win(), w);
+    assert.equal(h.win().shows, 1);
+    assert.deepEqual(h.win().getBounds(), bounds);
+  }
+  t.mock.timers.tick(250);
+  assert.deepEqual(frames, [{ ...bounds, id: laptop.id }]);
+});
+
+for (const session of ['x11', 'wayland']) for (const failOnce of [false, true]) {
+  test(`the ${session} transcript restores a resized X11 frame after ${failOnce ? 'retry' : 'save'}`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settings = require('../lib/settings');
+    const store = require('../lib/store');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'frame-test-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'settings.json');
+    const frame = { x: 120, y: 180, width: 460, height: 460, id: laptop.id };
+    store.writeJson(file, { transcript: { frame } });
+    let attempts = 0;
+    const h = harness({ platform: 'linux', session, displays: [laptop], frame, onPlace(next) {
+      const result = settings.saveSettingsFile(file, { transcript: { frame: next } }, {
+        write(dest, data) {
+          if (++attempts === 1 && failOnce) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+          store.writeJson(dest, data);
+        },
+      });
+      return result.ok ? result.settings : settings.loadSettings(file);
+    } });
+    h.panel.show();
+    const bounds = { x: 245, y: 125, width: 520, height: 450 };
+    h.win().setBounds(bounds);
+    h.win().emit('resize');
+    t.mock.timers.tick(201);
+    assert.equal(attempts, 1);
+    if (failOnce) assert.deepEqual(settings.loadSettings(file).transcript.frame, frame);
+    h.panel.destroy();
+    assert.equal(attempts, failOnce ? 2 : 1);
+    h.panel.show();
+    const { width, height } = h.win().getBounds();
+    assert.deepEqual({ width, height }, { width: 520, height: 450 });
+    const saved = settings.loadSettings(file).transcript.frame;
+    assert.deepEqual([saved.width, saved.height], [width, height]);
+    if (session === 'x11') assert.deepEqual(saved, { ...bounds, id: laptop.id });
+  });
+}
+
+test('X11 timestamps the originating click, before IPC, tip handling and synchronous settings reads', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const widget = fs.readFileSync(path.join(__dirname, '..', 'ui', 'widget-panel.js'), 'utf8');
+  const dispatch = main.slice(main.indexOf("case 'tip-action':"), main.indexOf("case 'tx-height':"));
+  for (const tip of [false, true]) {
+    let now = 1005, click;
+    const settings = { transcript: { popped: false } };
+    const shows = [];
+    const context = {
+      CAP: { txShown: () => true }, txModel: {}, live: () => true, quitting: false, exiting: false,
+      process: { platform: 'linux', hrtime: { bigint: () => BigInt(now) * 1000000n } },
+      performance: { timeOrigin: 0, now: () => now }, Date: { now: () => now },
+      $: () => ({ addEventListener: (_, fn) => { click = fn; } }), tipHide() {},
+      send: msg => { context.msg = msg; },
+      sidePanel: { show: at => shows.push(at) },
+      getSettings() { now += 45; return settings; },
+      setSettings(next) { Object.assign(settings, next); },
+      ui() {}, tipDone() {}, log() {},
+      useTip(_, act, where, at) {
+        assert.equal(where, 'bar');
+        assert.equal(act, 'pop-out');
+        now += 50;
+        context.setTranscriptPopped(true, 'tip', at);
+      },
+      pushState(at) { context.syncSidePanel({ status: 'recording', captions: true }, at); },
+    };
+    vm.runInNewContext(main.slice(main.indexOf('function syncSidePanel('), main.indexOf('function pinMoment(')), context);
+    vm.runInNewContext(widget.slice(widget.indexOf('function popOutIntent('), widget.indexOf('function renderTx(')), context);
+    const event = { isTrusted: true, timeStamp: 1000, stopPropagation() {} };
+    if (tip) {
+      context.CAP.dismissMessage = () => {};
+      context.messages = {};
+      context.render = () => {};
+      vm.runInNewContext(widget.slice(widget.indexOf('function messageAction('), widget.indexOf('const txView =')), context);
+      context.messageAction({ kind: 'tip', id: 'pop-out' }, 'pop-out', event);
+    } else click(event);
+    now = 1050;
+    vm.runInNewContext('switch (msg.type) {' + dispatch + '}', context);
+    context.pushState();
+    assert.deepEqual(shows, [1000000000n, undefined]);
+    for (const at of [undefined, NaN, now + 1000, now - 3000]) {
+      settings.transcript.popped = false;
+      context.setTranscriptPopped(true, 'button', at);
+      assert.equal(shows.at(-1), undefined);
+    }
+    for (const invalid of [{ ...event, isTrusted: false }, { ...event, timeStamp: now + 10 }]) {
+      click(invalid);
+      assert.equal(context.msg.clickAt, undefined);
+    }
+    context.Date.now = () => now + 30;
+    settings.transcript.popped = false;
+    context.setTranscriptPopped(true, 'button', now - 10);
+    assert.equal(shows.at(-1), undefined);
+  }
+});
+
+for (const [platform, session] of [['linux', 'x11'], ['linux', 'wayland'], ['win32'], ['darwin']]) {
+  test(`explicit transcript open on ${session || platform} requests at most one inactive reveal`, () => {
+    const h = harness({ platform, session, displays: [laptop] });
+    h.panel.show(100n);
+    const own = h.win();
+    h.panel.show();
+    assert.equal(h.reveals.length, 0);
+    own.emit('ready-to-show');
+    own.emit('ready-to-show');
+    h.panel.show();
+    assert.equal(own.shows, session === 'wayland' ? 0 : 1);
+    assert.equal(own.options.type, session === 'x11' ? 'utility' : undefined);
+    assert.deepEqual(h.reveals, session === 'x11' ? [[own, 100n]] : []);
+    h.panel.destroy();
+    h.panel.show(); // The preference survived Stop. No new user request.
+    h.win().emit('ready-to-show');
+    assert.equal(h.win().options.type, undefined);
+    assert.equal(h.reveals.length, session === 'x11' ? 1 : 0);
+  });
+}
+
+test('an old X11 paint cannot raise a replacement or undo a newer choice', () => {
+  for (const event of ['minimize', 'hide', 'focus', 'blur', 'closed']) {
+    const h = harness({ platform: 'linux', displays: [laptop] });
+    h.panel.show(200n);
+    const old = h.win();
+    old.emit(event);
+    if (event === 'closed') h.panel.show(300n);
+    old.emit('ready-to-show');
+    assert.deepEqual(h.reveals, event === 'closed' ? [] : [[old, null]]);
+    h.panel.destroy();
+  }
+  const h = harness({ platform: 'linux', displays: [laptop], python: false });
+  h.panel.show(100n);
+  h.win().emit('ready-to-show');
+  assert.equal(h.win().options.type, undefined);
+  assert.equal(h.win().shows, 1);
+  assert.equal(h.reveals.length, 0);
+});
+
+test('X11 re-show after hide is inactive and never repeats an old restack', () => {
+  for (const painted of [true, false]) {
+    const h = harness({ platform: 'linux', displays: [laptop] });
+    h.panel.show(100n);
+    const own = h.win();
+    if (painted) own.emit('ready-to-show');
+    h.panel.hide();
+    h.panel.show();
+    own.emit('ready-to-show');
+    assert.equal(h.win(), own);
+    assert.equal(own.shows, 2);
+    assert.deepEqual(h.reveals, [[own, painted ? 100n : null]]);
+  }
+});
+
+test('X11 docking then reopening on a second display uses only the new click and window', () => {
+  const other = { id: 2, bounds: { x: -1920, y: -124, width: 1920, height: 1080 },
+    workArea: { x: -1920, y: -98, width: 1920, height: 1040 } };
+  let display = laptop;
+  const h = harness({ platform: 'linux', displays: [laptop, other], area: () => display.workArea,
+    onDock(reason) { assert.equal(reason, 'button'); h.panel.destroy(); } });
+  h.panel.show(100n);
+  const old = h.win();
+  h.send({ type: 'dock' });
+  display = other;
+  h.panel.show(200n);
+  const next = h.win();
+  old.emit('ready-to-show');
+  next.emit('ready-to-show');
+  assert.ok(old.isDestroyed());
+  assert.equal(next.shows, 1);
+  assert.deepEqual(next.getBounds(), { x: -460, y: -98, width: 460, height: 1040 });
+  assert.deepEqual(h.reveals, [[next, 200n]]);
+});
+
+for (const code of ['EACCES', 'ETIMEDOUT']) {
+  test('X11 helper ' + code + ' restores an ordinary inactive window only for the current opening', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const action of ['active', 'hide', 'minimize', 'retire', 'replace']) {
+      let attempts = 0;
+      const h = harness({ platform: 'linux', displays: [laptop],
+        onDock: () => assert.fail('a failed reveal is not a dock request'),
+        reveal: (win, at, failed) => require('../lib/x11-transcript').revealTranscript(win, at, failed,
+          (_, args, options, done) => {
+            attempts++;
+            setTimeout(() => done(Object.assign(new Error(code), { code })), code === 'EACCES' ? 0 : options.timeout);
+          }),
+      });
+      h.panel.show(100n);
+      const original = h.win();
+      const bounds = { x: 180, y: 60, width: 500, height: 450 };
+      original.setBounds(bounds);
+      original.emit('ready-to-show');
+      if (action === 'retire' || action === 'replace') h.panel.destroy();
+      if (action === 'replace') h.panel.show();
+      if (action === 'hide') h.panel.hide();
+      if (action === 'minimize') original.minimize();
+      const current = h.win();
+      t.mock.timers.tick(6000);
+      assert.equal(attempts, 1);
+      assert.ok(original.isDestroyed());
+      if (action === 'retire' || action === 'hide' || action === 'replace') {
+        assert.equal(h.win(), current);
+        continue;
+      }
+      assert.equal(h.win().options.type, undefined);
+      assert.equal(h.win().shows, action === 'active' ? 1 : 0);
+      assert.equal(h.win().isMinimized(), action === 'minimize');
+      assert.deepEqual(h.win().getBounds(), bounds);
+    }
+  });
+}
+
+test('X11 first paint timeout falls back once and ignores a late paint', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness({ platform: 'linux', displays: [laptop] });
+  h.panel.show(100n);
+  const old = h.win();
+  t.mock.timers.tick(6000);
+  old.emit('ready-to-show');
+  assert.ok(old.isDestroyed());
+  assert.equal(h.win().options.type, undefined);
+  assert.equal(h.win().shows, 1);
+  assert.equal(h.reveals.length, 0);
 });

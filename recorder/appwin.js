@@ -13,7 +13,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings']);
  * closes the page as closing the Settings window used to, so its last edits save and a shortcut being typed is let go.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onActiveWindow = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {} }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {} }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneClosing = null; // the Settings page being closed (beforeunload still running)
   let win = null;
@@ -126,11 +126,9 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
     win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
     win.on('focus', () => {
-      onActiveWindow(win);
       if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
       onShown();
     });
-    for (const event of ['blur', 'minimize', 'hide', 'closed']) win.on(event, () => onActiveWindow(null));
     win.on('close', closeSettings);
     win.on('closed', () => {
       if (pane) dropSettings(paneContents); // still closing: a window opened next gets a Settings page of its own

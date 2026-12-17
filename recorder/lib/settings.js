@@ -61,9 +61,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   quiet_stop_minutes: DEFAULT_QUIET_STOP_MIN, // 0: ask only. A timer requires both capture silence and a call end.
   max_recording_minutes: DEFAULT_RECORDING_LIMIT_MIN, // a recording stops at this length (schedule.js), unless Keep going
   widget: { visible: true, anchor: null, show: 'always' }, // show: 'always', or 'recording' (the bar only while a recording runs)
-  // The live transcript: its height on the controls in px, as last resized (null: about five lines); popped: in its
-  // own side panel instead, against the screen's left or right edge.
-  transcript: { height: null, popped: false, edge: 'right' },
+  transcript: { height: null, popped: false, frame: null },
   show_tips: true, // Settings › General, Show tips: now and then a short tip (lib/tips.js); off, none anywhere
   minimise_bar: true, // on unless turned off in Settings › General
   minimise_bar_chosen: false,
@@ -149,8 +147,8 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
 const TRANSCRIPT_HEIGHT_PX = Object.freeze({ min: 40, max: 2400 });
 
 /**
- * The live transcript's settings, cleaned: { height } in whole px or null for the default, { popped } a switch,
- * { edge } initial side, { placements } fractional position and logical size by display. Unknown fields go.
+ * The live transcript's settings, cleaned: { height } in whole px or null for the default, { popped } a switch.
+ * The last normal frame belongs to one display. Old edge and placement preferences are ignored.
  */
 function sanitizeTranscript(t) {
   const out = {};
@@ -158,12 +156,11 @@ function sanitizeTranscript(t) {
   if (t.height === null) out.height = null;
   else if (typeof t.height === 'number' && Number.isFinite(t.height)) out.height = Math.round(Math.min(Math.max(t.height, TRANSCRIPT_HEIGHT_PX.min), TRANSCRIPT_HEIGHT_PX.max));
   if (typeof t.popped === 'boolean') out.popped = t.popped;
-  if (t.edge === 'left' || t.edge === 'right') out.edge = t.edge;
-  if (Array.isArray(t.placements)) {
-    out.placements = t.placements.filter(p => Number.isSafeInteger(p?.id)
-      && [p.x, p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
-      && [p.width, p.height].every(n => Number.isSafeInteger(n) && n > 0))
-      .slice(0, 16).map(({ id, x, y, width, height }) => ({ id, x, y, width, height }));
+  const f = t.frame;
+  if (f && [f.width, f.height].every(Number.isSafeInteger) && f.width >= 360 && f.height >= 320) {
+    const { id, x, y, width, height } = f;
+    if ([id, x, y].every(Number.isSafeInteger)) out.frame = { id, x, y, width, height };
+    else if ([id, x, y].every(n => n === undefined)) out.frame = { width, height }; // Wayland
   }
   return out;
 }

@@ -1526,45 +1526,66 @@ for (const anchored of [false, true]) {
   });
 }
 
-test('a pop-out drag ends once when its pointer loses capture away from the header', async t => {
+for (const theme of ['light', 'dark']) {
+  test('pop-out Search keeps room for the query and controls at the minimum width, ' + theme, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 460, height: 420 });
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (let uid = 1; uid <= 120; uid++) {
+        emit({ type: 'caption', caption: { uid, src: 'me', text: 'Project status', final: true, at: uid * 30000 } });
+      }
+      emit({ type: 'pinned', uid: 1 });
+    });
+    await p.locator('#q').fill('Project');
+    await p.keyboard.press('Shift+Enter');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '120/120');
+    for (const width of [460, 360, 460]) {
+      await p.setViewportSize({ width, height: 420 });
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const state = await p.evaluate(() => {
+        const el = id => document.getElementById(id);
+        const hit = ['q', 'prev', 'next', 'clear', 'pins', 'copy'].every(id => {
+          const b = el(id).getBoundingClientRect();
+          return el(id).contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        });
+        return { hit, query: el('q').value, width: el('q').getBoundingClientRect().width,
+          clock: el('clock').textContent, time: !el('tm').hidden, pins: el('pins-n').checkVisibility(),
+          label: el('pins').ariaLabel, title: el('pins').title, count: el('count').textContent };
+      });
+      assert.ok(state.hit && state.width >= 96, JSON.stringify(state));
+      assert.equal(state.query, 'Project');
+      assert.equal(state.count, '120/120');
+      assert.equal(state.clock, '1:02:03');
+      assert.equal(state.time, width === 460);
+      if (width === 460) assert.ok(state.pins);
+      if (!state.pins) assert.ok(state.label.includes('1') && state.title === state.label);
+    }
+    await p.setViewportSize({ width: 360, height: 320 });
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('#q').inputValue(), '');
+    assert.ok(await p.locator('#tm').isVisible());
+  });
+}
+
+test('the transcript header drags the window and its buttons and fields keep their own input', async t => {
   const p = await page(t, 'sidepanel', {});
-  await p.setViewportSize({ width: 410, height: 600 });
-  await p.evaluate(() => {
-    window.qa.emit({ type: 'snapshot', opening: 1, snapshot: null });
-    const header = document.getElementById('txh');
-    header.addEventListener('gotpointercapture', e => { window.qa.pointer = e.pointerId; });
-  });
-  const header = await p.locator('#txh').boundingBox();
-  const x = header.x + 10;
-  const y = header.y + header.height / 2;
-  const phases = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'drag').map(m => m.phase));
-  await p.mouse.move(x, y);
-  await p.mouse.down();
-  await p.mouse.move(x + 11, y);
-  assert.deepEqual(await phases(), ['start', 'move']);
-  await p.evaluate(() => {
-    const header = document.getElementById('txh');
-    const other = { pointerId: window.qa.pointer + 1, clientX: 1, clientY: 1 };
-    header.dispatchEvent(new PointerEvent('pointerdown', other));
-    header.dispatchEvent(new PointerEvent('pointermove', other));
-    header.dispatchEvent(new PointerEvent('lostpointercapture', other));
-  });
-  assert.deepEqual(await phases(), ['start', 'move'], 'an unrelated pointer cannot move or finish the drag');
-  await p.evaluate(() => document.getElementById('txh').releasePointerCapture(window.qa.pointer));
-  await p.mouse.move(x, y + 150);
-  assert.deepEqual(await phases(), ['start', 'move', 'end']);
-  assert.equal(await p.locator('body.moving').count(), 0);
-  await p.mouse.up();
-  await p.mouse.move(x, y);
-  assert.deepEqual(await phases(), ['start', 'move', 'end'], 'release outside and returning cannot restart the drag');
+  const region = selector => p.locator(selector).first().evaluate(e => getComputedStyle(e).webkitAppRegion);
+  assert.equal(await region('#txh'), 'drag');
+  for (const selector of ['#tab-tx', '#tab-coach', '#dock', '#q', '#ask']) assert.equal(await region(selector), 'no-drag');
+  await p.locator('#q').click();
+  await p.keyboard.type('meeting');
+  assert.equal(await p.locator('#q').inputValue(), 'meeting');
+  await p.locator('#dock').click();
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.map(m => m.type)), ['ready', 'dock']);
 });
 
-for (const [width, height] of [[911, 464], [853, 632], [800, 420], [1200, 800]]) {
+for (const [width, height] of [[360, 320], [460, 632], [540, 420], [460, 800]]) {
   test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
-    const L = require('../recorder/ui/layout');
-    const area = { x: 0, y: 0, width, height };
-    const bar = { x: (width - 389) / 2, y: (height - 50) / 2, width: 389, height: 50 };
-    const panel = L.fitPanel(area, L.sidePanel({ area, edge: 'right' }), bar);
+    const panel = { width, height };
     const p = await page(t, 'sidepanel', {});
     await p.setViewportSize({ width: panel.width, height: panel.height });
     await p.evaluate(() => {
@@ -1587,13 +1608,12 @@ for (const [width, height] of [[911, 464], [853, 632], [800, 420], [1200, 800]])
     await clickCentre('stop');
     assert.equal(await p.evaluate(() => window.qa.sent.filter(m => m.type === 'stop').length), 1);
     await clickCentre('ask');
-    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'typing')));
-    await p.evaluate(() => window.qa.emit({ type: 'typing-ready' }));
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'ask');
     await p.keyboard.type('What changed?');
     await clickCentre('send');
     assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'ask' && m.question === 'What changed?')));
     assert.ok((await p.locator('.mid').boundingBox()).height >= 60);
-    if (panel.height <= 281) {
+    if (panel.height === 320) {
       const mid = await p.locator('.mid').boundingBox();
       for (const row of await p.locator('.ut').all()) {
         const line = await row.boundingBox();

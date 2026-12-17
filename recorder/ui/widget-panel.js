@@ -122,7 +122,7 @@ function fillMessage(m, { isPill }) {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         if (isPill) send({ type: 'pill-action', id: a.id, slot: m.slot || null, intent: m.intent });
-        else messageAction(m, a.id);
+        else messageAction(m, a.id, e);
       });
       return b;
     })
@@ -155,10 +155,10 @@ setInterval(() => {
  * process puts the line on the clipboard, then the card says "Copied" for a
  * moment and goes.
  */
-function messageAction(m, id) {
+function messageAction(m, id, event) {
   // A tip's button: main.js runs it (useTip), and the tip has done its job.
   if (m.kind === 'tip') {
-    if (m.id) send({ type: 'tip-action', id: m.id, act: id });
+    if (m.id) send({ type: 'tip-action', id: m.id, act: id, ...popOutIntent(id, event) });
     CAP.dismissMessage(messages);
     render();
     return;
@@ -308,11 +308,20 @@ txGrip.addEventListener('lostpointercapture', e => {
   endTxResize(e);
 });
 
+// Preserve the input instant across renderer work, IPC and settings reads.
+function popOutIntent(action, event) {
+  if (action !== 'pop-out' || !event?.isTrusted || !(event.timeStamp > 0)) return {};
+  const { timeOrigin } = performance;
+  const now = performance.now();
+  if (event.timeStamp > now || Math.abs(timeOrigin + now - Date.now()) > 2) return {};
+  return { clickAt: timeOrigin + event.timeStamp };
+}
+
 // The corner button: the transcript pops out into its own side panel (sidepanel.js); its dock button brings it back.
 $('tx-pop').addEventListener('click', (e) => {
   e.stopPropagation();
   tipHide(true);
-  send({ type: 'tx-pop' });
+  send({ type: 'tx-pop', ...popOutIntent('pop-out', e) });
 });
 
 /** The transcript's panel: shows while a recording runs or is paused, unless it is popped out; drawn again when its words change. */

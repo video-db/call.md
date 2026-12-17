@@ -1234,7 +1234,7 @@ try {
     JSON.stringify({ livePin, pins: (await tx()).pins, fed })
   );
 
-  // Pop out: the corner button opens the side panel with the whole transcript; it snaps to an edge; dock brings it back.
+  // Pop out: the corner button opens the side panel with the whole transcript; it opens at the right edge; dock brings it back.
   await w.click('#tx-pop', { force: true });
   const side = await pageC('sidepanel.html');
   const sideView = await until(async () => {
@@ -1280,36 +1280,14 @@ try {
   const dockedHidden = await until(async () => (!(await tx()).shown ? true : null), 3000);
   check(
     'UI-TX04',
-    'the corner button pops the transcript out into a side panel about 400 wide at the screen edge, with the whole transcript and its pins, and the bar no longer shows it',
-    Boolean(sideView) && Math.abs(sideView.width - 400) <= 2 && sideView.pins === 2 && Boolean(dockedHidden) && settingsC().transcript.popped === true,
+    'the corner button pops the transcript out into a resizable 460 DIP window at the screen edge, with the whole transcript and its pins, and the bar no longer shows it',
+    Boolean(sideView) && Math.abs(sideView.width - 460) <= 2 && sideView.pins === 2 && Boolean(dockedHidden) && settingsC().transcript.popped === true,
     JSON.stringify({ sideView, dockedHidden: Boolean(dockedHidden) })
   );
-  // Dragged by its header towards the other edge, it snaps to that edge.
-  const fromRight = sideView && sideView.x + sideView.w / 2 > sideView.screen.left + sideView.screen.width / 2;
-  await side.evaluate(async (toLeft) => {
-    const head = document.getElementById('txh');
-    const r = head.querySelector('.gap').getBoundingClientRect(); // the tab row's empty part: the tabs are buttons
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    // Where the pointer is on the screen, from where the window was when the press began (it moves as it is dragged).
-    const [x0, y0] = [window.screenX + x, window.screenY + y];
-    const dx = toLeft ? screen.availLeft + 150 - x0 : screen.availLeft + screen.availWidth - 150 - x0;
-    const ev = (type, k) => head.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y, screenX: x0 + k, screenY: y0 }));
-    ev('pointerdown', 0);
-    for (let i = 1; i <= 8; i += 1) {
-      ev('pointermove', (dx * i) / 8);
-      await new Promise((done) => setTimeout(done, 30));
-    }
-    ev('pointerup', dx);
-  }, fromRight);
-  const snapped = await until(async () => {
-    const e = settingsC().transcript.edge;
-    return e === (fromRight ? 'left' : 'right') ? e : null;
-  }, 3000);
-  await wait(500);
-  const at = await side.evaluate(() => ({ x: window.screenX, w: window.outerWidth, left: screen.availLeft, width: screen.availWidth }));
-  const atEdge = snapped === 'left' ? Math.abs(at.x - at.left) <= 4 : Math.abs(at.x + at.w - (at.left + at.width)) <= 4;
-  check('UI-TX05', 'dragged by its header to the other side, the side panel snaps to that edge of the screen, and the edge is remembered', Boolean(snapped) && atEdge, JSON.stringify({ snapped, at }));
+  const regions = await side.evaluate(() => ['#txh', '#tab-tx', '#tab-coach', '#dock'].map(selector =>
+    getComputedStyle(document.querySelector(selector)).webkitAppRegion));
+  check('UI-TX05', 'the system moves the transcript by its header and leaves the tabs and pop-in button clickable',
+    regions.join(',') === 'drag,no-drag,no-drag,no-drag', JSON.stringify(regions));
 
   const closedSide = side.waitForEvent('close', { timeout: 5000 }).catch(() => null);
   await side.click('#dock', { force: true });

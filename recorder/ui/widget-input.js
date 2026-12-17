@@ -317,6 +317,7 @@ for (const el of [bar, panel, txBox]) {
     afterMorph(() => {
       // A transcript menu holds a temporary peek, without changing the call's size preference.
       if (el === txBox && compactActive()) {
+        menuPeek = true;
         peek.reset('peek');
         changeSize('peek');
         if (!overRecordingControls()) peek.leave();

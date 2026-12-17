@@ -47,6 +47,8 @@ window.callmd.on('widget', (msg) => {
   if (!msg) return;
   if (msg.type === 'shape') return msg.refresh ? refreshShape?.() : watchShape();
   if (msg.type === 'native-menu') {
+    if (msg.open) nativeMenuGeneration = msg.generation;
+    else if (!nativeMenuOpen || msg.generation !== nativeMenuGeneration) return;
     nativeMenuOpen = msg.open;
     if (!msg.open) {
       if (msg.cursor) {

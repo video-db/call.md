@@ -10,6 +10,8 @@ let shrinkAfter = 0;
 let autoFolding = false;
 let waitingForLeave = false;
 let nativeMenuOpen = false;
+let nativeMenuGeneration = 0;
+let menuPeek = false;
 let sizeMode = 'full';
 let changing = false;
 let reveal = null;
@@ -240,6 +242,7 @@ function releaseLayout() {
 
 function setSizeMode(next) {
   const shrinking = next === 'small';
+  if (next !== 'peek') menuPeek = false;
   sizeMode = next;
   bar.dataset.size = next;
   if (!shrinking) {
@@ -325,6 +328,8 @@ function trackPeek(e) {
     if (!over || compactActive() || releasingStop) holdStopPosition(over);
   }
   if (sizeMode === 'full' || autoFolding) return autoShrink();
+  // Only a normal hover peek gets the margin around the combined rectangle.
+  if (menuPeek && !overRecordingControls()) return peek.leave();
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
   if (compactActive() && !over) return peek.leave();

@@ -588,6 +588,10 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading .ask-default .assistant + div:not(.assistant) { margin-top: 6px; border-top: 1px solid var(--win-hair); }
 .settings-loading .summary-card > div:first-child { min-height: 55px; }
 .settings-loading .summary-card > div:nth-child(2) { border: 0; }
+.settings-loading .summary-card .summary-name { margin-left: 0; }
+.settings-loading .summary-name svg { width: 18px; height: 18px; padding: 2px; margin-left: 2px; vertical-align: -4px; }
+.settings-loading .summary-card .summary-engines { max-width: none; flex: none; }
+.settings-loading .summary-card .toggle { flex: none; }
 .settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 14px; }
 .settings-loading .summary-card { display: flow-root; }
 .settings-loading .meetings-card .meeting-status .sk { margin: 0; height: 12px; }

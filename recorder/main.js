@@ -4207,7 +4207,7 @@ let settingsPushTimer = null;
 let settingsContents = null; // the Settings page, kept past its closing so its last message (save-now) still counts
 // Only layout flags pass to the window. Account and preference values stay in the Settings pane.
 let loginAvailable = INSTALLED;
-let summaryChoice = false, promptHeight = null;
+let summaryChoice = false, summaryWidth = 0, promptHeight = null;
 function settingsRows() {
   const s = getSettings();
   const job = s.meetings_job, status = s.meetings_job_status;
@@ -4215,7 +4215,8 @@ function settingsRows() {
   const lines = s.summary_prompt ? String(s.summary_prompt).split('\n').length : 4;
   return {
     login: loginAvailable, credits: Boolean(auth.status().signedIn), updates: Boolean(updater), muted: Boolean(s.muted_apps?.length),
-    summary: s.summary !== false, summaryChoice, promptHeight: promptHeight ?? Math.min(220, Math.max(76, lines * 19 + 18)),
+    summary: s.summary !== false, summaryChoice, summaryWidth: s.summary !== false && summaryChoice ? summaryWidth : 0,
+    promptHeight: promptHeight ?? Math.min(220, Math.max(76, lines * 19 + 18)),
     configured: Boolean(job?.configured || job?.on || status?.ok), updated: Boolean(job?.needsSetup || status?.ok || status?.lastSuccess),
   };
 }
@@ -4717,6 +4718,10 @@ async function featureMessage(event, msg) {
 // The window is closing: the last edits arrive without waiting for an answer.
 ipcMain.on('settings', (event, msg) => {
   if (!settingsSender(event) || !msg) return;
+  if (msg.type === 'summary-width' && Number.isFinite(msg.width) && msg.width > 0 && msg.width <= 640) {
+    summaryWidth = msg.width;
+    return;
+  }
   if (msg.type === 'prompt-height' && Number.isInteger(msg.height) && msg.height >= 76 && msg.height <= 220) {
     promptHeight = msg.height;
     return;

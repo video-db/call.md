@@ -955,7 +955,16 @@
         if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
         if (source.querySelector('#auth') || (source.querySelector('#update-check') && settingsRows.updates)) row.classList.add('with-hint');
         if (source.id === 'during-row') row.textContent = label.textContent;
-        if (source.querySelector('.info') && (!source.querySelector('#summary-info') || settingsRows.summaryChoice)) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        if (source.querySelector('#summary-info') && settingsRows.summaryChoice) {
+          const name = el('span', 'summary-name', row.textContent);
+          name.append(source.querySelector('#summary-info svg').cloneNode(true));
+          row.replaceChildren(name);
+          if (settingsRows.summaryWidth) {
+            const engines = el('i', 'sk summary-engines');
+            engines.style.width = settingsRows.summaryWidth + 'px';
+            row.append(engines);
+          }
+        } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
           const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > .seg') ? 'wide' : '';

@@ -46,6 +46,17 @@ new ResizeObserver(() => {
   const prompt = $('summary-prompt');
   if (activePane && loaded && prompt.offsetHeight) window.callmd.send('settings', { type: 'prompt-height', height: prompt.offsetHeight });
 }).observe($('summary-prompt'));
+// Cache only the space the switcher occupied, including fractional widths at display scale.
+const summaryEngines = document.querySelector('[data-feature="summary"] .engines');
+const summaryPlaceholder = document.createElement('i');
+summaryPlaceholder.className = 'sk summary-engines';
+summaryPlaceholder.hidden = true;
+summaryPlaceholder.setAttribute('aria-hidden', 'true');
+summaryEngines.after(summaryPlaceholder);
+new ResizeObserver(([entry]) => {
+  const width = entry.borderBoxSize[0].inlineSize;
+  if (activePane && loaded && width) window.callmd.send('settings', { type: 'summary-width', width });
+}).observe(summaryEngines, { box: 'border-box' });
 pendingValues(true);
 if (platform === 'linux') {
   for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
@@ -702,6 +713,8 @@ window.callmd.on('settings', (msg) => {
       $('ask-signed-out').hidden = msg.rows.credits;
       $('summary-prompt').hidden = !msg.rows.summary;
       $('summary-info').hidden = !msg.rows.summaryChoice;
+      summaryPlaceholder.hidden = !msg.rows.summaryWidth;
+      summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
       $('meetings-setup').hidden = !msg.rows.configured;
       $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';

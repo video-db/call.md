@@ -267,6 +267,45 @@ test('Settings tabs stay in place across both narrow spacing breakpoints', async
   }
 });
 
+test('Assistants reserves the measured Summary choices on cold and reused visits', async t => {
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  const opts = { deviceScaleFactor: 1.5, engine };
+  const geometry = (page, shell = false) => page.evaluate(shell => {
+    const row = document.querySelector(shell ? '.summary-card > div:nth-child(2)' : '[data-feature="summary"] .row');
+    const meetings = document.querySelector(shell ? '.meetings-card' : '#meetings-card');
+    return [row.offsetHeight, Math.round(meetings.getBoundingClientRect().top - (document.getElementById('content')?.getBoundingClientRect().top || 0))];
+  }, shell);
+  for (const signedIn of [true, false]) {
+    const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'win32' };
+    const app = await page(t, 'app', data, opts);
+    const rows = { credits: signedIn, summary: true, summaryChoice: false, promptHeight: 94 };
+    // On the very first visit there is no measurement. A later cold document gets only the width.
+    const first = await page(t, 'settings', data, { ...opts, pane: true });
+    await first.setViewportSize({ width: 588, height: 820 });
+    await delayedSettings(first, rows, 'assistants');
+    assert.equal(await first.locator('.summary-engines').isVisible(), false);
+    await fillSettings(first);
+    await first.waitForFunction(() => qa.sent.some(m => m.type === 'summary-width'));
+    rows.summaryChoice = true;
+    rows.summaryWidth = await first.evaluate(() => qa.sent.filter(m => m.type === 'summary-width').at(-1).width);
+    const pane = await page(t, 'settings', data, { ...opts, pane: true });
+    // Repeat the narrow open in the same document before widening the pane.
+    for (const width of [768, 768, 824, 896]) {
+      await app.setViewportSize({ width, height: 872 });
+      await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+      const rect = await app.locator('#content').boundingBox();
+      await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+      await delayedSettings(pane, rows, 'assistants');
+      const shell = await geometry(app, true);
+      assert.deepEqual(await geometry(pane), shell, 'pending at ' + width);
+      await fillSettings(pane);
+      assert.deepEqual(await geometry(pane), shell, 'filled at ' + width);
+      assert.equal(shell[0] > 54, width === 768);
+    }
+  }
+});
+
 for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
   const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
   const app = await page(t, 'app', data);

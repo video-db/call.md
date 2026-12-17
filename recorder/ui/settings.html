@@ -331,6 +331,8 @@
   body[aria-busy=true] #summary-prompt::placeholder { color: transparent; }
   .row > .sk { display: none; }
   body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
+  body[aria-busy=true] [data-feature="summary"] .engines { display: none; }
+  body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
   body[aria-busy=true] .stack > .sk { top: 39px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
 </style>

@@ -164,14 +164,14 @@
   .state-starting .main { background: rgb(var(--fg) / 0.12); color: rgb(var(--fg) / 0.55); }
   /* A circle of its own size, not the button's: drawn on Record while it folds from its wide shape, an inset ring was a
      large ellipse. It fades in once the button is round. */
-  .state-starting .main::before { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.18); border-top-color: var(--ink); animation: turn 0.9s linear infinite, ring-in 0.16s ease 0.22s backwards; }
+  .state-starting .main::before { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.18); border-top-color: var(--ink); animation: turn 0.9s linear infinite, ring-in 0.16s ease 0.22s backwards; }
   @keyframes ring-in { from { opacity: 0; } }
   .state-starting .stop { --hover: .08; }
   .state-recording .ico-pause, .state-paused .ico-play, .state-blocked .ico-alert { display: block; }
   .ico-play { transform: translateX(1px); }
   /* Saving: a turning ring where the button was. */
   .state-stopping .main { pointer-events: none; background: rgb(var(--fg) / 0.08); }
-  .state-stopping .main::before { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.3); border-top-color: var(--ink); animation: turn 0.9s linear infinite; }
+  .state-stopping .main::before { content: ""; position: absolute; inset: 0; margin: auto; width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.3); border-top-color: var(--ink); animation: turn 0.9s linear infinite; }
   @keyframes turn { to { transform: rotate(360deg); } }
   .stop svg { display: block; width: 17px; height: 17px; }
   @media (prefers-reduced-motion: reduce) {
@@ -673,6 +673,8 @@
   #bar #main svg { margin: 0; }
   #bar #main .ico-play { margin-left: 1px; }
   #bar :is(svg, .levels, .dot) { translate: var(--snap, none); }
+  /* The ring and its dot share the button centre, even between device pixels. */
+  #bar:is(.state-starting, .state-stopping) #main .dot { translate: none; }
   .stop[hidden] { display: none; }
   .state-paused .stop, #speaker { background: var(--m3-amber-c); color: var(--m3-on-amber-c); --hover: .08; }
   #speaker { overflow: hidden; transition: width 150ms var(--ease-out), margin 150ms var(--ease-out), opacity 150ms, visibility 150ms; }

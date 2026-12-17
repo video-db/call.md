@@ -830,6 +830,28 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
+for (const scale of [1, 1.5, 2]) test('Starting and Saving share the button centre at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale, scale === 1.5 ? 'Win32' : 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 180 });
+  await show(page, 'idle');
+  for (const status of ['starting', 'stopping']) {
+    await show(page, status);
+    await page.waitForTimeout(300);
+    const offsets = await page.locator('#main').evaluate(b => {
+      const ring = getComputedStyle(b, '::before');
+      const box = b.getBoundingClientRect();
+      const dot = b.querySelector('.dot').getBoundingClientRect();
+      return [
+        parseFloat(ring.left) + parseFloat(ring.marginLeft) + parseFloat(ring.width) / 2 + parseFloat(ring.borderLeftWidth) - box.width / 2,
+        parseFloat(ring.top) + parseFloat(ring.marginTop) + parseFloat(ring.height) / 2 + parseFloat(ring.borderTopWidth) - box.height / 2,
+        dot.x + dot.width / 2 - box.x - box.width / 2,
+        dot.y + dot.height / 2 - box.y - box.height / 2,
+      ];
+    });
+    assert.ok(offsets.every(n => Math.abs(n * scale) <= .25), status + ' ' + offsets);
+  }
+});
+
 for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device pixels at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale);
   await page.setViewportSize({ width: 753, height: 121 });

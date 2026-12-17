@@ -236,5 +236,6 @@ function fillSetup(p) {
     nodes.push(line);
   }
 
+  setupBox.classList.toggle('welcome', p.step === 'welcome');
   setupBox.replaceChildren(...nodes);
 }

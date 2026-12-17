@@ -265,6 +265,8 @@ try {
   check('UI-W41', 'the first start shows the Welcome card first: one line, Sign in with VideoDB, no ×, a dot a step (Connect, Permissions on a Mac, AI app, Ready)', Boolean(welcomed) && welcomed.dots === (ON_MAC ? 4 : 3) && welcomed.lines === 0 && welcomeButtons.join('|') === 'Sign in with VideoDB', JSON.stringify({ welcomed, welcomeButtons }));
   await wait(400); // the card has risen in
   const atWelcome = await barOnScreen();
+  const welcomeWidth = await widget.evaluate(() => document.getElementById('panel').offsetWidth);
+  check('UI-W41b', 'Welcome keeps its own width over the short idle controls', welcomeWidth === 480, String(welcomeWidth));
   // The Welcome card near the top of the screen: centred under the bar, or, near a side edge, slid only as far as the
   // screen's edge needs. Parked in the top left corner it is against the edge; dragged 330 points from either side
   // (away from the six places, so it stays there) it is centred, never where a panel as wide as the window's room

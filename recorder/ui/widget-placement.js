@@ -44,8 +44,7 @@ function applyLayout(l) {
     }
   }
   place = { ...place, ...l };
-  // Crossing between centred and pinned to an edge changes how the panel is positioned (left/right and its
-  // translateX): that must not animate, or the cards slide sideways after the bar has stopped.
+  // Crossing between centred and pinned must not animate after the drag stops.
   const flip = lastH !== null && lastH !== place.h;
   if (flip) resetStopGrowth();
   lastH = place.h;
@@ -64,18 +63,14 @@ function applyLayout(l) {
   // A display narrower than the reserved panel pins the native window to one
   // side even at the opposite dock. Pin the bar itself to the requested dock.
   const narrowDock = place.dock && place.workRight - place.workLeft < innerWidth && !place.held;
-  for (const [el, side, offset] of [
-    [barFrame, place.barSide, `${MARGIN}px`],
-    [txBox, panelSideFor(txBox), cardOffset],
-    [panel, panelSideFor(panel), cardOffset],
-  ]) {
-    const pinned = el === barFrame && narrowDock;
-    const h = pinned ? place.dock : place.h;
-    const inset = MARGIN + window.CallmdLayout.EDGE;
-    const center = pinned ? (place.workLeft + place.workRight) / 2 + 'px' : '50%';
-    el.dataset.h = h;
-    el.style.left = h === 'center' ? center : h === 'left' ? (pinned ? place.workLeft + inset : side) + 'px' : 'auto';
-    el.style.right = h === 'right' ? (pinned ? innerWidth - place.workRight + inset : side) + 'px' : 'auto';
+  const h = narrowDock ? place.dock : place.h;
+  const inset = MARGIN + window.CallmdLayout.EDGE;
+  const center = narrowDock ? (place.workLeft + place.workRight) / 2 + 'px' : '50%';
+  barFrame.dataset.h = h;
+  barFrame.style.left = h === 'center' ? center : h === 'left' ? (narrowDock ? place.workLeft + inset : place.barSide) + 'px' : 'auto';
+  barFrame.style.right = h === 'right' ? (narrowDock ? innerWidth - place.workRight + inset : place.barSide) + 'px' : 'auto';
+  for (const el of [barFrame, txBox, panel]) {
+    const offset = el === barFrame ? `${MARGIN}px` : cardOffset;
     if (el === barFrame && place.barTop != null) {
       el.style.top = String(place.barTop) + 'px';
       el.style.bottom = 'auto';
@@ -85,7 +80,8 @@ function applyLayout(l) {
     el.style.bottom = below ? 'auto' : offset;
   }
   // A drag can skip render(), and a dock change may leave the row the same size.
-  if (flip || place.held) fitBar();
+  fitBar();
+  placePopover();
   panel.classList.toggle('below', below);
   txBox.classList.toggle('below', below);
   if (flip) requestAnimationFrame(() => requestAnimationFrame(() => { for (const el of [panel, txBox]) el.classList.remove('no-slide'); }));
@@ -187,9 +183,9 @@ function pixel(value) {
   return window.CallmdLayout.snapPixel(value, devicePixelRatio);
 }
 
-function setBarLength(key, value) {
+function setLength(el, key, value) {
   const css = value + 'px';
-  if (barFrame.style.getPropertyValue(key) !== css) barFrame.style.setProperty(key, css);
+  if (el.style.getPropertyValue(key) !== css) el.style.setProperty(key, css);
 }
 
 // Text and gaps can put a glyph between pixels even inside a snapped frame.
@@ -217,7 +213,7 @@ let stopOffset = 0;
 
 // Centre and left docks add digits to the right. The right dock grows left.
 function fitBar() {
-  setBarLength('--pixel', 1 / devicePixelRatio);
+  setLength(barFrame, '--pixel', 1 / devicePixelRatio);
   const left = place.workLeft || 0;
   const right = Math.min(innerWidth, place.workRight || innerWidth);
   const h = barFrame.dataset.h;
@@ -241,7 +237,7 @@ function fitBar() {
   // A narrower layout persists until a move or a change of display.
   // Intersect the on-screen positions with those that keep Stop under
   // the pointer. If they do not overlap, try the next optional control.
-  let b, width, stopWidth, start, x, at, min, max, reserve, natural;
+  let b, width, growth, stopWidth, start, x, at, min, max, reserve, natural;
   const steps = fallback.values();
   for (;;) {
     b = bar.getBoundingClientRect();
@@ -256,7 +252,7 @@ function fitBar() {
     start = pixel(natural);
     // Keep centring on the folded width even after the name has opened.
     // Moving the window and undoing an offset cannot paint atomically.
-    const growth = screenGrowth();
+    growth = screenGrowth();
     // Measure the natural row before its trailing inset absorbs rounding.
     const anchorWidth = layoutUnit(moreBtn.getBoundingClientRect().right - b.left) + 5 - growth;
     x = h === 'right' ? pixel(origin) - pixel(width) : h === 'center' ? pixel(origin + (stopGrowth - anchorWidth) / 2) : pixel(origin);
@@ -314,9 +310,10 @@ function fitBar() {
     stopBtn.style.translate = stopOffset + 'px';
   }
   alignIcons(b);
-  setBarLength('--origin-x', x - base);
-  setBarLength('--origin-y', pixel(top) - top);
-  setBarLength('--slide', delta);
+  setLength(barFrame, '--origin-x', x - base);
+  setLength(barFrame, '--origin-y', pixel(top) - top);
+  setLength(barFrame, '--slide', delta);
+  fitStack(h, at, pixel(width), growth, left, right);
   if (live) updateReveal(width, start, stopWidth);
 
   // The clip and the full layout travel together. The reveal itself never
@@ -337,22 +334,37 @@ function fitBar() {
   settleBar.onfinish = e => { if (e.target === settleBar) settleBar = null; };
 }
 
-/**
- * Near a screen edge the window is pinned to that edge and the room kept for the panel is the transcript card's
- * width. A narrower panel (setup, a message) centres on the bar instead, sliding only as far as the window's edge needs.
- */
-function panelSideFor(el) {
-  return window.CallmdLayout.cardSide(place, el.offsetWidth, window.innerWidth, MARGIN);
-}
-// Its width changes with what it shows: keep it centred on the bar near an edge (the ⋮ list keeps its own place).
-const sideways = new ResizeObserver(() => {
-  if (place.h === 'center') return;
+// CSS can round a half-pixel tie differently from JS. Keep the measured
+// full frame width while the screen name opens and closes.
+let foldedWidth = 0;
+function fitStack(h, at, width, growth, left, right) {
+  // Wrap text once when a control finishes entering or leaving. The
+  // display name's width is already excluded from the reference.
+  const nameOnly = a => a.effect.target === chScreen && chScreen.classList.contains('live') && a.transitionProperty === 'width';
+  // Only the reference width waits for the controls to settle. A display
+  // change must still move and cap the stack, even during a frozen fold.
+  const settling = releasingStop || widthTransitions().some(a => !nameOnly(a));
+  if (!growth && !settling) foldedWidth = width;
+  if (!foldedWidth) foldedWidth = pixel(width - growth);
+  const span = Math.min(Math.max(360, foldedWidth), right - left);
+  const start = h === 'right' ? at + width - foldedWidth : at;
+  // A free placement near an edge can pin the host without docking the bar.
+  const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
+  const origin = start + (foldedWidth - span) * align;
+  const x = pixel(Math.max(left, Math.min(origin, right - span)));
   for (const el of [panel, txBox]) {
-    if (el === panel && panel.classList.contains('more-open')) continue;
-    const side = `${panelSideFor(el)}px`;
-    if (place.h === 'left') el.style.left = side;
-    else el.style.right = side;
+    setLength(el, '--stack-x', x);
+    setLength(el, '--stack-width', span);
   }
-});
-sideways.observe(panel);
-sideways.observe(txBox);
+}
+
+// Toasts, Welcome and the in-call picker keep their own widths and
+// centre on the bar as far as the edge of the window allows.
+function placePopover() {
+  if (panel.hidden || panel.classList.contains('more-open')) return;
+  const width = panel.offsetWidth;
+  const side = window.CallmdLayout.cardSide(place, width, innerWidth, MARGIN);
+  const x = place.h === 'center' ? (innerWidth - width) / 2 : place.h === 'right' ? innerWidth - side - width : side;
+  setLength(panel, '--popover-x', pixel(x));
+}
+new ResizeObserver(placePopover).observe(panel);

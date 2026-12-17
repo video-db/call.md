@@ -856,7 +856,15 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         const style = getComputedStyle(el);
         return parseFloat(style.width) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       }));
-      assert.deepEqual(art, [17, 19]);
+      assert.deepEqual(art, [18, 18]);
+      const drawings = await page.locator('#bar button > svg:not(.ask-mark)').evaluateAll(els => els.map(el => {
+        const style = getComputedStyle(el);
+        return [el.getAttribute('viewBox'), style.width, style.height, style.stroke === 'none' ? null : style.strokeWidth];
+      }));
+      for (const [box, width, height, stroke] of drawings) {
+        assert.deepEqual([box, width, height], ['0 0 18 18', '18px', '18px']);
+        if (stroke) assert.equal(stroke, '2px');
+      }
       for (const id of ['ch-screen', 'speaker', 'ask', 'stop', 'people-btn']) assert.ok(result.icons.includes(id), id);
     }
   }
@@ -1064,9 +1072,10 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         sample();
       }, { h, width });
       await page.mouse.move(...await center(page, '#ch-screen'));
-      await page.waitForFunction(() => chScreen.offsetWidth > 50 && !chScreen.style.width);
+      await page.waitForFunction(() => getComputedStyle(chScreen).willChange === 'width');
+      await page.waitForFunction(() => chScreen.offsetWidth > 50 && !chScreen.style.width && getComputedStyle(chScreen).willChange === 'auto');
       await page.mouse.move(0, 0);
-      await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
+      await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width && getComputedStyle(chScreen).willChange === 'auto');
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       // Only the name hover has a stationary right shape edge. The
       // subsequent reveal moves the clip, but never the cards or the host.
@@ -1379,7 +1388,7 @@ test('narrow displays use spare margins, then compact the screen, Ask and People
     assert.ok(b.x >= 7.99 && b.x + b.width <= Math.ceil(width) + 8.01, JSON.stringify({ b, width }));
     assert.equal(Math.abs((await page.locator('#ch-screen').boundingBox()).width - screen.width) < .01, step > 0);
     assert.equal((await page.locator('#ask').boundingBox()).width === 30, step >= 2);
-    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 20);
+    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 18);
     assert.equal(await page.locator('#people-btn').isVisible(), step < 3);
     assert.deepEqual(await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]), tips);
     await page.mouse.move(0, 0);

@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Shorter menu and Settings names.** Hover over ⓘ or focus it for an explanation. Current values stay visible beside their controls.
+
 - **Clips and automatic titles stay with the recording account.** If you switch accounts, sign back in with the account that recorded the call to make a clip. The call keeps its original title if naming was still in progress.
 - **Call pages without an in-page player link to the recording.** When a recording can't play on its page in VideoDB, the page shows **Watch the recording** (or **Listen to the recording**). Where VideoDB doesn't let the page open a new tab, choosing it shows the player link under the button, already selected: copy it into a new tab to watch.
 - **The call page's section tabs show when there are more.** On a narrow screen, the row of tabs under the recording fades at the edge where more tabs are hidden, and the tab you're reading moves clear of the fade. Swipe the row to see the rest.
@@ -13,7 +15,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A smaller, calmer floating bar.** The bar is shorter, with rounder shapes and softer colours, and the time and Stop are now one button: click the time to stop. Minimising reveals the bar from the time and folds it back the same way.
 - **Recent calls keeps the ⋮ menu in place.** The menu keeps its height and scroll position. On short screens you can scroll to reach every action.
 - **Choose a display on Windows.** Before recording, click the screen button on the floating bar to choose a connected display or Audio only. During the call, the same button pauses and resumes the display while audio keeps recording.
-- **The bar shrinks by default.** A moment into each recording, the bar shrinks to ■ time. It waits while you use the controls, point at the transcript or have a menu, picker or card open. This also applies after upgrading. The live transcript hides with the bar and returns when you peek or expand. A transcript you pop out stays separate. Turn off Minimise the bar while recording in Settings › General to keep it full.
+- **The bar shrinks by default.** A moment into each recording, the bar shrinks to ■ time. It waits while you use the controls, point at the transcript or have a menu, picker or card open. This also applies after upgrading. The live transcript hides with the bar and returns when you peek or expand. A transcript you pop out stays separate. Turn off Minimise while recording in Settings › General to keep it full.
 - **Cards line up with the bar.** The inline transcript and cards match the full controls and keep their width when you peek or hover over the screen icon. Short bars give the text a little extra room.
 - **Your calendar in Calls.** Coming up, at the top of Calls, shows your next meetings with who's invited. Join and record from the row when your reminder is due, or two minutes before the meeting if reminders are off. Call.md also checks your calendar before each meeting, and when you open the window or a recording ends if the last successful check was at least 15 minutes ago. ↻ asks for a check now. With no calendar connected, choose Set up.
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
@@ -40,7 +42,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **The ⋯ menu in Connect opens again after you close it.** Choose **Connect again** without leaving the page.
 - **Windows floating controls take the first click.** Record, Stop, ⋮ and the buttons on the bar's cards work on the first click, even right after you hide and show the controls, and you can drag the bar. Clicks around the controls still reach the window behind.
 - **The floating bar responds to the first click on Linux with X11.** Record, Stop and ⋮ work on the first click, and clicks around the bar still reach the app behind it.
-- **Minimise the bar takes effect mid-call.** Turning on Minimise the bar while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
+- **Minimise the bar takes effect mid-call.** Turning on Minimise while recording during a recording now shrinks the bar to the pill at once, and turning it off brings the full bar back.
 - **Dictation no longer looks like a call.** Wispr Flow and other recognized voice input apps no longer trigger a recording offer or stop a call when dictation ends.
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.
 - **Required updates try again.** If an intermediate version fails to install twice, Call.md waits four hours and tries it again on the next check. If your Mac is already stuck on 2.0.8 or earlier, install the latest [download](README.md#download) by hand.
@@ -54,7 +56,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Sign in with VideoDB.** After sign-in your browser opens the Call.md welcome page on VideoDB. Access lasts up to an hour. Call.md renews it in the background as needed. Sign Out clears your sign-in on this computer and asks VideoDB to revoke access.
 - **Mac permissions after the update.** VideoDB signs Call.md with its Apple Developer ID and Apple notarises it. macOS may ask for microphone or screen access again. Call.md keeps existing grants. If screen access is missing, it resets its Screen & System Audio Recording entry once.
 - **Older Mac copies.** If you still have a separate copy of 2.0.9 or earlier, drag it to the Trash yourself.
-- **Smaller recording controls.** The bar stays full by default. Double-click a gap to minimise it, or turn on Minimise the bar while recording in Settings › General. The bar then shrinks about two seconds into each recording. Hover or click Expand to peek at the controls. Click the timer to stop.
+- **Smaller recording controls.** The bar stays full by default. Double-click a gap to minimise it, or turn on Minimise while recording in Settings › General. The bar then shrinks about two seconds into each recording. Hover or click Expand to peek at the controls. Click the timer to stop.
 - **The live transcript pops out with the pill.** If the transcript is on, it moves to its own window when the bar shrinks. It stays there during a peek and returns with the full bar. A window you opened yourself or moved to the other edge stays separate.
 - **Ask during a call.** When you’re signed in, Ask on the full bar opens Claude or ChatGPT and asks it to show VideoDB’s live transcript in the chat. After Stop, use Ask in the Call.md window.
 - **Cards stay on screen.** Cards open below the bar near the top of the screen and above it near the bottom. Near a side edge, they shift just enough to stay on screen. Dragging closes the ⋮ menu. The bar stays under the pointer as cards switch sides at full size.
@@ -93,10 +95,10 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Ready for Apple's notarisation.** Call.md now accepts updates signed with VideoDB's Apple Developer ID. A later version moves to that signature, so a downloaded Call.md opens on a Mac without the Open Anyway step; copies on 2.0.9 or newer take that update by themselves.
 - **Quitting during a recording asks on the controls.** It used to ask with a system alert that could open behind other apps and leave Call.md looking frozen. Now a card above the bar asks "Stop the recording and quit?" with Stop and quit and Cancel, whichever way you quit (the ⋮ list, the menu bar, the Dock or ⌘Q); the controls show for it, and the recording carries on until you answer. Quitting again while the recording processes asks on the controls too.
 - **Opening Call.md while it waits to close keeps it open.** After Quit, while the last recording processes, opening Call.md again or clicking its Dock icon calls the quit off, so it no longer disappears later.
-- **Send feedback saves without asking.** Send feedback… and Help ▸ Export Diagnostics… put the zip in your Downloads folder and show it, instead of a save dialog that could open behind other apps during a call. Settings, About still asks where to save.
+- **Send feedback saves without asking.** Send feedback and Help ▸ Export Diagnostics put the zip in your Downloads folder and show it, instead of a save dialog that could open behind other apps during a call. Settings, About still asks where to save.
 - **Check for Updates answers on the Call.md window.** Its answer opens as a sheet on the window, which comes to the front, instead of an alert of its own that could open behind other apps; the floating controls keep working meanwhile.
 - **Tidier Record and Stop buttons.** The 3, 2, 1 on Record now sits on the same line as "Starting…" beside it, and while you record, Stop is only as wide as its square and its word.
-- **A fuller Mac menu bar.** Call.md now has the menus a Mac app has: Check for Updates… under Call.md, File with New Recording and Close Window, View with Calls, Connect and Settings, Window, and Help with VideoDB Docs, Report an Issue, Export Diagnostics… and Restart Call.md.
+- **A fuller Mac menu bar.** Call.md now has the menus a Mac app has: Check for Updates under Call.md, File with New Recording and Close Window, View with Calls, Connect and Settings, Window, and Help with VideoDB Docs, Report an Issue, Export Diagnostics and Restart Call.md.
 
 ## 2.0.8
 
@@ -119,9 +121,9 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Your calls in one window.** Open Call.md shows calls by day, with search. After Stop, the call opens with Summary, Transcript and Coach beside the player, Ask, who spoke and moments. Connect brings the assistant setup links together.
 - **A clearer call page.** The outcome first, with its reading time, chips that jump to decisions, action items and key points, owners at a glance and action items you can tick. A bigger player with your pinned moments under it, Ask with suggested questions, the transcript in bubbles, Coach opening with your numbers, and Copy link and Copy summary at the top.
 - **Smoother on a Mac.** Opening a call and switching between Summary, Transcript and Coach no longer stutter: the Call.md window draws with the graphics card.
-- **Settings in the Call.md window.** The gear beside your account and Settings… in any menu show Settings in the window, with the same tabs, and open the window if it was closed; ⌘, does too (Ctrl+, in the Call.md window on Windows and Linux).
+- **Settings in the Call.md window.** The gear beside your account and Settings in any menu show Settings in the window, with the same tabs, and open the window if it was closed; ⌘, does too (Ctrl+, in the Call.md window on Windows and Linux).
 - **A summary after each call.** Decisions, action items and key points are written automatically, with references to the transcript; it uses your VideoDB credits. Hover a reference for the source words and click to play that moment. Settings, Assistants has a separate switch and an optional summary prompt; a summary you or Claude wrote is kept.
-- **A safer call-end countdown.** The default countdown waits for the other side to be quiet, cancels if their words return, and checks again before stopping. The explicit Stop when the call ends setting still stops immediately.
+- **A safer call-end countdown.** The default countdown waits for the other side to be quiet, cancels if their words return, and checks again before stopping. The explicit Stop when calls end setting still stops immediately.
 - **Assistants and the summary in one place.** Settings has an Assistants tab (it was Ask): Claude and ChatGPT side by side, each saying whether its app is installed and whether VideoDB was added there, with a choice of which one Ask opens. The summary switch, its prompt and Written by (VideoDB; Claude is coming soon) moved there from Coach.
 - **Claude and ChatGPT, honestly.** Once you set one up it says Added, not Connected, since Call.md can't see inside it; Check opens a chat that tests it. Within an hour of a call, Ask is about that call; after that, it opens a chat that lists your recent calls. The card on the controls asks "Ask about your calls in Claude or ChatGPT.", and after your first call "Your call is saved. Ask about it in Claude or ChatGPT."
 - **Claude Code and Codex find your calls.** On the Connect page, Add puts a small Call.md skill in Claude Code or Codex, so asking either about "my calls" reads them; Remove takes it out, and so does uninstalling Call.md on Windows. Nothing is written until you click Add.
@@ -168,8 +170,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.0.4
 
-- **Settings, tidied.** Five tabs: General, Coach, Recording, Account and About, with a theme (System, Light or Dark), Open at login, and sounds when recording starts and stops.
-- **When a call starts in another app:** ask to record, record automatically, or do nothing. Stop when the call ends, and pause cards and reminders for an hour or until tomorrow.
+- **Settings, tidied.** Five tabs: General, Coach, Recording, Account and About, with a theme (System, Light or Dark), Open at login, and Start and stop sounds.
+- **When a call starts:** ask to record, record automatically, or do nothing. Stop when calls end, and pause cards and reminders for an hour or until tomorrow.
 - **Fewer call cards for apps that are not calls.** Dictation, recorders and voice assistants get a card only after holding the microphone for 30 seconds, and are not asked about again for 3 hours once you pass.
 - **No timer in the menu bar.** The icon alone turns red while recording, so a shared screen does not show the running time.
 - **One font on every system**, so Call.md looks the same on macOS, Windows and Linux.
@@ -180,7 +182,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.0.3
 
-- **The Mac app updates itself.** Help ▸ Check for Updates…, the update settings and Open at Login now work on a Mac. A Mac on 2.0.0, 2.0.1 or 2.0.2 needs this version, or a later one, installed once by hand.
+- **The Mac app updates itself.** Help ▸ Check for Updates, the update settings and Open at Login now work on a Mac. A Mac on 2.0.0, 2.0.1 or 2.0.2 needs this version, or a later one, installed once by hand.
 
 ## 2.0.2
 
@@ -209,7 +211,7 @@ Call.md 2.0 is a new app, written from the start, that takes the place of Call.m
 - **Coaching.** Short tips during the call when you talk too much, run a long monologue or ask few questions, and an AI coach whose prompt you can rewrite in plain words.
 - **Speaker names.** The people on the other side are told apart and named.
 - **The call's page.** It opens in your browser when you stop: the recording, who spoke when, the coach's take, talking time and pace, moments to revisit and the transcript.
-- **Call detection and reminders.** A card offers to record when a call starts in another app, or before a meeting on your calendar.
+- **Call detection and reminders.** A card offers to record When a call starts, or before a meeting on your calendar.
 - **A recording never runs on forgotten.** Call.md asks when a call seems to be over, and stops at the longest length you set.
 - **Mac, Windows and Linux.** A disk image for macOS 13 or later (Apple silicon and Intel), an installer for Windows 10 or later (x64) and a package for Ubuntu (x64).
 - **Automatic updates**, checked against Call.md's own signature before they go in.

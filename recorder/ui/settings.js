@@ -18,6 +18,15 @@ let coachDefault = '';
 let promptMax = 2000;
 let loaded = false;
 
+function explain(button, text) {
+  button.dataset.tip = text;
+  button.setAttribute('aria-label', text);
+}
+for (const button of document.querySelectorAll('.explain .info')) {
+  button.append($('quiet-stop-info').firstElementChild.cloneNode(true));
+  explain(button, button.dataset.tip);
+}
+
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
   const full = $('coach-prompt').value.length >= promptMax;
@@ -274,7 +283,7 @@ function showWindowLine(win) {
   $('window-row').hidden = Boolean(win && win.reason === 'not_shipped');
   // Windows ('platform'): no window, but the main display unless Screen by default says Audio only.
   const instead = win && win.reason === 'platform' && platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.';
-  $('window-hint').textContent = can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '';
+  explain($('window-hint'), can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '');
 }
 $('limit').addEventListener('change', () => save({ max_recording_minutes: Number($('limit').value) }));
 $('quiet-stop').addEventListener('change', () => save({ quiet_stop_minutes: Number($('quiet-stop').value) }));

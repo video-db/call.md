@@ -1028,7 +1028,7 @@ let lastStatus = 'idle';
 // check's older cases, and POST /qa-full-bar switches it for the minimise cases.
 let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_BAR === '1';
 let barSmall = !qaFullBar;
-let minimiseWas = null; // Minimise the bar while recording, as last seen (settingsChanged)
+let minimiseWas = null; // Minimise while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
 const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
@@ -1554,7 +1554,7 @@ function pushState() {
     title: m ? m.title : null,
     askUntil: askableUntil(),
     askLive: Boolean(m && m.dir),
-    following: followingNow(), // the assistant opened on this call by "Open Claude during each call": a dot on Ask
+    following: followingNow(), // the assistant opened on this call by "Open Claude during calls": a dot on Ask
     assistants: assistantRoutes(), // Ask's two routes: Claude and ChatGPT, each with its state
     askDefault: (getSettings().assistants || {}).default || null, // chosen once: Ask opens it directly
     muted: m && m.muted ? { ...m.muted } : { me: false, them: false },
@@ -2393,7 +2393,7 @@ function menuState() {
     creditsUrl: (snap.account && snap.account.console_url) || BILLING_URL,
     sending: snap.sending || null, // a recording file on its way to VideoDB
     mcp: { url: SERVERS.connector, docs: SERVERS.mcpDocs || null }, // the menu's "VideoDB MCP server" section
-    updates: Boolean(updater), // Help ▸ Check for Updates…
+    updates: Boolean(updater), // Help ▸ Check for Updates
   };
 }
 
@@ -3075,7 +3075,7 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
 }
 
 /**
- * Export Diagnostics… (Help ▸, Send feedback… in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
+ * Export Diagnostics (Help ▸, Send feedback in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
  * and shows it in Finder or Explorer. Nothing is sent anywhere. From Settings it asks where to save, on the Call.md
  * window (parent), which holds up that window only. From a menu or the ⋮ list it asks nothing: a save panel with no
  * window of its own is modal to the whole app and can open out of sight, and during a recording the controls would
@@ -4166,7 +4166,7 @@ const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestr
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
   if (appWindow) appWindow.refresh();
-  // Minimise the bar while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
+  // Minimise while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
   const minimise = minimiseOn();
   if (minimiseWas !== null && minimise !== minimiseWas && live(lastStatus) && barSmall !== minimise) {
     barSmall = minimise && !qaFullBar;
@@ -4188,7 +4188,7 @@ function screenPick() {
 }
 
 /**
- * Settings, in the app window's main area (appwin.js): every Settings… entry, a card that opens a tab or a field,
+ * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
 function openSettings({ focus = null, tab = null } = {}) {
@@ -4403,7 +4403,7 @@ async function settingsInvoke(event, msg) {
     openMcpSteps({ from: 'settings' });
     return settingsData();
   }
-  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Other apps · Copy the MCP address
+  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Copy MCP Address
   // ui/settings-ask.js: the apps looked up again as Settings shows Ask; Get the app; the summary's engine.
   if (msg.type === 'ask-recheck') {
     // The Assistants tab is showing: the packages too, at once, recording or not; and Codex's sign-in, in the background.
@@ -6134,7 +6134,7 @@ function updateCheckMessage(state) {
 }
 
 /**
- * Help ▸ Check for Updates… (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
+ * Help ▸ Check for Updates (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
  * update that is ready offers a restart, unless a recording is being made or processed: it then goes in later.
  */
 async function checkForUpdates() {

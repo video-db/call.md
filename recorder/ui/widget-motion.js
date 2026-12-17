@@ -149,7 +149,7 @@ function renderPanel() {
   // sends the newest on every change to any slot) is not a new one.
   if (moreOpen && pill && !sameQuestion(pill, moreOver)) moreOpen = false;
   const mode = moreOpen ? 'more' : isPicker(pill) ? 'picker' : isSetup(pill) ? 'setup' : wantedPanel();
-  // Main holds "Open Claude during each call" while a list is open, so its card never goes over it.
+  // Main holds "Open Claude during calls" while a list is open, so its card never goes over it.
   if ((mode === 'more') !== listSent) {
     listSent = mode === 'more';
     send({ type: 'list-open', open: listSent });

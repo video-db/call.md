@@ -317,7 +317,7 @@ test('a recording start queues "Let people know you\'re recording" with Copy, on
   assert.equal(seen.filter((x) => x.f?.text === notices[0].f.text).length, 2);
   await ctx.rec.stop();
 
-  // "Remind me to tell people I'm recording" off in Settings: no card.
+  // "Recording notice" off in Settings: no card.
   patchSettings(ctx.settingsFile, { recording_notice: false });
   await started(ctx, { title: 'Third call' });
   assert.equal(ctx.rec.status, 'recording');
@@ -2457,7 +2457,7 @@ for (const platform of ['win32', 'darwin', 'linux']) {
   }
 }
 
-test('Stop when the call ends cannot use a known app from before this recording as mic evidence', async () => {
+test('Stop when calls end cannot use a known app from before this recording as mic evidence', async () => {
   const ctx = setup(STILL);
   patchSettings(ctx.settingsFile, { stop_on_call_end: true });
   ctx.rec.onMeetingSignal(null, { kind: 'detected', app: 'us.zoom.xos', microphone: true });

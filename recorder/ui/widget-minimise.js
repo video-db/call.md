@@ -90,7 +90,7 @@ function compactState(before) {
     // A recording starts on the full bar, so its start is seen, and becomes the pill a moment in.
     startDeadline = performance.now() + RESTORE_MS;
   } else if (before.minimised && !state.minimised) {
-    // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
+    // Minimise while recording, switched off in Settings during this recording: the full bar now, and no
     // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-reveal.
     cancelShrink();
     if (sizeMode !== 'full' || changing) {
@@ -367,7 +367,7 @@ bar.addEventListener('dblclick', e => {
   if (!e.target.closest('button')) toggleCompact();
 });
 // Expand opens the full bar at once, for now: it becomes the pill again once the pointer leaves, as after a peek.
-// Keeping it full is Settings › General › Minimise the bar while recording; the first Expands say so (main.js).
+// Keeping it full is Settings › General › Minimise while recording; the first Expands say so (main.js).
 function expandNow() {
   if (!canMinimise()) return;
   afterMorph(() => {

@@ -214,7 +214,7 @@ test('Settings opens in the app window: its own isolated page over the main area
     h.send({ type: 'settings-bounds', rect });
     assert.equal(v.visible, false, JSON.stringify(rect));
   }
-  // A second Settings… reuses the same page.
+  // A second Settings reuses the same page.
   h.controller.openSettings();
   assert.equal(h.views.length, 1);
 });
@@ -231,7 +231,7 @@ test('openSettings({ tab, focus }) routes to the tab or field, before and after 
   assert.equal(h.views.length, 1);
 });
 
-test('leaving Settings or closing the window closes its page with beforeunload; the next Settings… loads a new one', () => {
+test('leaving Settings or closing the window closes its page with beforeunload; the next Settings loads a new one', () => {
   const h = harness(); h.controller.openSettings();
   const w = h.current(), first = h.view();
   w.webContents.emit('did-finish-load'); w.sent.length = 0;
@@ -254,7 +254,7 @@ test('leaving Settings or closing the window closes its page with beforeunload; 
   w.close();
   same(third.webContents.closedWith, { waitForBeforeUnload: true });
   h.controller.openSettings();
-  assert.equal(h.created.length, 2, 'Settings… opens a new window after the last one closed');
+  assert.equal(h.created.length, 2, 'Settings opens a new window after the last one closed');
   assert.equal(h.current().children[0], h.view());
 });
 

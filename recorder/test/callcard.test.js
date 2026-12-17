@@ -146,7 +146,7 @@ test('a call that ends: its card goes, "Not now" for a call app ends, and a call
   for (const app of ['com.google.Chrome.helper', 'Zoom.exe', 'msteams_8wekyb3d8bbwe']) {
     assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: { ...info, micApp: app } }).act, 'card', app);
   }
-  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when the call ends: at once');
+  assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { stop_on_call_end: true } }).act, 'stop', 'Stop when calls end: at once');
   assert.equal(step({ kind: 'ended' }, { status: 'recording', info, settings: { detect_calls: false } }).act, 'none');
   // The call is back: the end card is dropped.
   assert.equal(step(detected('us.zoom.xos'), { status: 'recording', info }).drop, 'ended');
@@ -197,7 +197,7 @@ test('"Not now" on a card that names no app ends with that call, as for a call a
   assert.equal(step(cam, { dismissed }).act, 'card', 'the next call by the camera alone is asked about');
 });
 
-test('Stop when the call ends stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
+test('Stop when calls end stops only a recording of a call app: another app letting go of the microphone asks instead', () => {
   const settings = { stop_on_call_end: true };
   const info = (micApp) => ({ busy: true, recording: true, title: 'Notes', startedAt: NOW - 5 * 60_000, app: 'Zoom.exe', micApp });
   assert.equal(step({ kind: 'ended' }, { status: 'recording', settings, info: info('us.zoom.xos') }).act, 'stop');

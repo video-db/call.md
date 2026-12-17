@@ -197,7 +197,7 @@ function mainTitle(v) {
     case 'counting':
       return countdown > 0 ? 'Cancel' : 'Starting'; // at zero the start is sent and a click does nothing
     case 'signin':
-      return 'Open the sign-in page again';
+      return 'Reopen Sign-In Page';
     case 'starting':
       return 'Starting';
     case 'stopping':

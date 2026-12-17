@@ -38,13 +38,13 @@ function createSidePanel({
   let openings = 0;
   let saveTimer;
   let lastContent;
+  let placement;
   let limits;
 
   function normalFrame(own) {
     const bounds = own.getNormalBounds();
     if (platform !== 'win32') return bounds;
-    // At fractional scaling the outer rectangle can round out by a DIP.
-    // Keep its origin, but never feed that rounding back into the viewport.
+    // Keep the normal origin. Windows can inset the content origin by a DIP.
     if (!own.isMinimized() && !own.isMaximized() && !own.isFullScreen()) {
       const { width, height } = own.getContentBounds();
       lastContent = { width, height };
@@ -52,11 +52,38 @@ function createSidePanel({
     return { ...bounds, ...lastContent };
   }
 
+  function placeWindowsPanel(own, bounds, work, saved) {
+    lastContent = { width: bounds.width, height: bounds.height };
+    own.setBounds(bounds);
+    // Windows rounds even the client size in either direction at fractional
+    // scales. Check the adjacent DIP request before showing a restored frame.
+    if (saved) {
+      const measured = normalFrame(own);
+      const adjacent = (key, min, max) => {
+        const value = bounds[key] + Math.sign(bounds[key] - measured[key]);
+        return value >= min && value <= max ? value : bounds[key];
+      };
+      const width = adjacent('width', limits.minWidth, work.x + work.width - bounds.x);
+      const height = adjacent('height', limits.minHeight, work.y + work.height - bounds.y);
+      if (width !== bounds.width || height !== bounds.height) {
+        own.setBounds({ ...bounds, width, height });
+        const actual = normalFrame(own);
+        // Some sizes fall between two possible client sizes. Keep the original
+        // request on each axis where the adjustment didn't improve the fit.
+        const closer = key => Math.abs(actual[key] - bounds[key]) < Math.abs(measured[key] - bounds[key]);
+        const bestWidth = closer('width') ? width : bounds.width;
+        const bestHeight = closer('height') ? height : bounds.height;
+        if (bestWidth !== width || bestHeight !== height) own.setBounds({ ...bounds, width: bestWidth, height: bestHeight });
+      }
+    }
+    placement = { requested: bounds, actual: normalFrame(own), frame };
+  }
+
   function restore() {
     // Check the old frame against its own display before applying the new minimum.
     if (frame && !compositor) {
-      const saved = screen.getAllDisplays().find(d => d.id === frame.id);
-      if (saved && fits(frame, saved.workArea)) return { bounds: fit(frame, saved.workArea, false), work: saved.workArea };
+      const work = screen.getAllDisplays().find(d => d.id === frame.id)?.workArea;
+      if (work && fits(frame, work)) return { bounds: fit(frame, work, false), work, saved: true };
     }
     const work = area();
     const width = Math.min(460, work.width);
@@ -75,6 +102,15 @@ function createSidePanel({
   function remember(own) {
     if (own !== win || own.isDestroyed()) return;
     const bounds = normalFrame(own);
+    // A move must not turn an unrepresentable size into a new preference.
+    // Compare exactly, so even a one-DIP manual resize still counts.
+    if (placement) {
+      const keys = ['x', 'y', 'width', 'height'];
+      if (frame === placement.frame && keys.every(k => bounds[k] === placement.actual[k])) return;
+      for (const k of keys) {
+        if (bounds[k] === placement.actual[k]) bounds[k] = placement.requested[k];
+      }
+    }
     const { width, height } = bounds;
     const display = compositor ? null : screen.getDisplayMatching(bounds);
     const work = display ? display.workArea : area();
@@ -92,7 +128,7 @@ function createSidePanel({
   function make(popOutAt) {
     ready = false;
     openings += 1;
-    const { bounds, work } = restore();
+    const { bounds, work, saved } = restore();
     limits = minimum(work);
     // Only an explicit X11 pop-out needs the one-time restack. Without
     // the system helper, retain the ordinary inactive window from the start.
@@ -107,11 +143,7 @@ function createSidePanel({
     own.setMenuBarVisibility(false);
     own.setContentProtection(contentProtected());
     windows.lockNavigation(own);
-    if (platform === 'win32') {
-      lastContent = null;
-      own.setBounds(bounds);
-      normalFrame(own);
-    }
+    if (platform === 'win32') placeWindowsPanel(own, bounds, work, saved);
     function scheduleSave() {
       if (own !== win || (!own.isVisible() && !own.isMinimized())) return;
       // A minimise can beat the debounce. Capture the normal content size now.
@@ -243,6 +275,7 @@ function createSidePanel({
       updateMinimum(win, work);
       if (Object.keys(next).every(k => bounds[k] === next[k])) return;
       if (compositor) win.setSize(next.width, next.height);
+      else if (platform === 'win32') placeWindowsPanel(win, next, work, false);
       else win.setBounds(next);
     },
     send,

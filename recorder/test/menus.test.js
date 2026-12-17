@@ -213,9 +213,10 @@ test('signed out, or out of credits: the fix is one click away', () => {
   assert.equal(item(broke, 'Start Recording').enabled, true, 'Start Recording checks the balance again');
 });
 
-test('every clickable item has an action, and one with no checkmark an icon; the app has one name', () => {
+test('menu actions have icons except in Help and individual call rows', () => {
   const states = [
     base,
+    { ...base, updates: true },
     { ...base, status: 'recording', title: 'x', askable: true, outOfCredits: true },
     { ...base, status: 'paused', title: 'x' },
     { ...base, signedIn: false, widgetVisible: false },
@@ -225,10 +226,12 @@ test('every clickable item has an action, and one with no checkmark an icon; the
   ];
   for (const s of states) {
     for (const menu of [trayMenu(s), controlsMenu(s)]) {
+      const help = menu.find(i => i.label === 'Help')?.submenu;
       for (const it of flatItems(menu)) {
         if (it.type === 'separator' || (it.enabled === false && !it.action)) continue;
         assert.ok(it.action || it.submenu, `${it.label} has an action`);
-        if (it.type !== 'checkbox' && it.action !== 'review-meeting') assert.ok(it.icon, `${it.label} has an icon`);
+        if (help?.includes(it)) assert.equal(it.icon, undefined);
+        else if (it.type !== 'checkbox' && it.action !== 'review-meeting') assert.ok(it.icon, `${it.label} has an icon`);
         assert.ok(!/call-md/.test(it.label), `${it.label} says Call.md`);
         assert.ok(!/\u2014/.test(it.label), 'no em dashes');
       }
@@ -453,6 +456,7 @@ test('tray, controls and app menus keep action names short in every state', () =
         for (const menu of [trayMenu, controlsMenu, appMenu]) {
           const items = flatItems(menu(state));
           assert.ok(!items.some(i => i.action === 'unshare-page'));
+          assert.ok(!items.some(i => i.label?.includes('ⓘ') || i.icon === 'info.circle'));
           for (const item of items) {
             // Call titles, status text and account values are data, not command names.
             if (!item.label || item.action === 'review-meeting' || (!item.action && !item.submenu && !item.role)) continue;

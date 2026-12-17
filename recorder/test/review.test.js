@@ -1225,3 +1225,21 @@ test('one rule decides whether the page plays a stream itself: the page and the 
   assert.doesNotMatch(pages, /validStream\(|safeUrl\(stream/, 'no second rule beside it');
   for (const [url, ok] of [['https://stream.example/a.m3u8', true], ['https://?missing-host', false], ['http://stream.example/a', false], ['https://s.example/a b', false], [null, false]]) assert.equal(Boolean(P.pageStream(url)), ok, String(url));
 });
+
+test('Indic text uses a local-only stack in the shared page and a Devanagari subset in the app', () => {
+  const ui = path.join(__dirname, '..', 'ui');
+  const html = renderFixture(R.buildReview(meeting(), { now: at(300) }));
+  const local = fs.readFileSync(path.join(ui, 'fonts/indic-local.css'), 'utf8');
+  assert.ok(html.includes(local));
+  assert.doesNotMatch(local, /url\(|@import/);
+  assert.match(html, /--sans: "Figtree", "Call.md Indic",/);
+  assert.doesNotMatch(html, /Call\.md Devanagari|NotoSansDevanagari/);
+  assert.equal((html.match(/data:font\/woff2/g) || []).length, 1);
+  for (const script of ['0900', '0980', '0A00', '0A80', '0B00', '0B80', '0C00', '0C80', '0D00']) {
+    assert.ok(local.includes('U+' + script + '-'), script);
+  }
+  for (const file of ['app.css', 'widget.html', 'card.html', 'settings.html', 'sidepanel.html']) {
+    const css = fs.readFileSync(path.join(ui, file), 'utf8');
+    assert.match(css, /--font: "?Figtree"?, "Call\.md Devanagari", "Call\.md Indic",/);
+  }
+});

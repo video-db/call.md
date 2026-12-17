@@ -349,10 +349,12 @@ const previews = createPreviews({
   allowed: () => IS_MAC && systemPreferences.getMediaAccessStatus('screen') === 'granted',
 });
 function previewsFor(pill) {
-  if (!pill || pill.kind !== 'window') return previews.clear();
+  if (!pill || pill.kind !== 'window' || pill.displaysOnly) return previews.clear();
   previews
     .capture(Array.isArray(pill.displays) ? pill.displays : [], Array.isArray(pill.windows) ? pill.windows : [])
-    .then((pics) => sendWidget({ type: 'previews', previews: pics }))
+    .then((pics) => {
+      if (recorder?.pickerOpen(pill.pickerId)) sendWidget({ type: 'previews', previews: pics });
+    })
     .catch(() => {});
 }
 let trayKey = '';
@@ -944,15 +946,13 @@ function renderPill(fresh) {
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
   if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
-  // The keyboard is taken only once a text field is clicked (widget 'typing'), and let go when no card needs it:
-  // switching it on macOS redraws the window, and doing it on every open and close flickered.
-  if (!(pill && pill.kind === 'window')) allowTyping(false);
+  // Keep the panel passive until a text field is clicked. Taking focus on open
+  // can stop macOS forwarding pointer movement when the other app reactivates.
+  if (pill?.kind !== 'window') allowTyping(false);
 }
 
 /**
- * The controls never take the keyboard, so typing stays in the meeting app.
- * The window picker has a search box: while it shows, a click there can take
- * the keyboard; once it closes, the controls let go of it again.
+ * Only explicit text input (window search or a name in People) needs the keyboard.
  */
 let typing = false;
 function allowTyping(on) {
@@ -962,9 +962,19 @@ function allowTyping(on) {
     widget.setFocusable(on);
     // On Windows, Electron's setFocusable also turns the taskbar button back on: keep it off while typing.
     if (IS_WIN) widget.setSkipTaskbar(true);
-    if (!on && widget.isFocused()) widget.blur();
+    // On macOS blur() briefly takes the entire visible panel off screen.
+    if (!IS_MAC && !on && widget.isFocused()) widget.blur();
   } catch (error) {
     log('warn', 'could not change whether the controls take the keyboard', { error: String(error) });
+  }
+}
+
+function focusWidget() {
+  allowTyping(true);
+  try {
+    widget.focus();
+  } catch {
+    // The widget closed or could not take focus.
   }
 }
 
@@ -2751,6 +2761,8 @@ function trackControlNow(msg) {
 
 ipcMain.on('widget', (event, msg) => {
   if (!widget || event.sender !== widget.webContents || !msg) return;
+  // A delayed highlight or close belongs only to the picker that sent it.
+  if ((msg.type === 'window-pick' || msg.type === 'window-refresh') && !recorder?.pickerOpen(msg.pickerId)) return;
   trackControl(msg);
   switch (msg.type) {
     case 'ready':
@@ -2895,21 +2907,8 @@ ipcMain.on('widget', (event, msg) => {
     case 'typing': {
       // A text field on the card was clicked: the controls take the keyboard, then the field gets it.
       const card = questions.current();
-      if (msg.for === 'people' && recorder && recorder.m && recorder.m.dir) {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
-        sendWidget({ type: 'typing-ready' });
-      } else if (card && card.kind === 'window') {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
+      if ((msg.for === 'people' && recorder?.m?.dir) || (card?.kind === 'window' && !card.displaysOnly)) {
+        focusWidget();
         sendWidget({ type: 'typing-ready' });
       }
       break;
@@ -2919,7 +2918,7 @@ ipcMain.on('widget', (event, msg) => {
       if (recorder) recorder.warmScreen().catch(() => {});
       break;
     case 'screen':
-      // The screen icon: the window picker, before or during a call (Windows: Settings, Recording).
+      // The screen chooser before a call, or the window list during a call on macOS.
       screenPick();
       break;
     case 'screen-pause':
@@ -4177,10 +4176,9 @@ function settingsChanged() {
   }, 150);
 }
 
-/** The screen button and Choose a Window…: the chooser, or on Windows Settings, Recording, where Screen by default is. */
+/** Display pause and resume use screen-pause. Only macOS can open a window list during a call. */
 function screenPick() {
-  if (IS_WIN) return openSettings({ tab: 'recording' });
-  return act(recorder.screenClick(), 'choose a window');
+  return act(recorder.screenClick(), 'choose a screen source');
 }
 
 /**

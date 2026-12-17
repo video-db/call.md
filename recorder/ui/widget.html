@@ -552,6 +552,9 @@
   .pick-tabs .chip { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 12px) / 3); border-radius: 7px; background: rgb(var(--fg) / 0.18); pointer-events: none; transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
   .pick-tabs[data-tab="window"] .chip { transform: translateX(calc(100% + 3px)); }
   .pick-tabs[data-tab="display"] .chip { transform: translateX(calc(200% + 6px)); }
+  .pick-tabs button[hidden] { display: none; }
+  .pick-tabs.displays-only .chip { width: calc((100% - 9px) / 2); }
+  .pick-tabs.displays-only[data-tab="display"] .chip { transform: translateX(calc(100% + 3px)); }
   .pick-tabs.still .chip { transition: none; }
   /* A tab's content fades in with a small rise as the chip moves. */
   .pick-tiles.enter, .pick-list.enter, .pick-search.enter, .pick-hint.enter { animation: pick-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }

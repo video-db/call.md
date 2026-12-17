@@ -32,12 +32,19 @@ function boot(show = 'always', platform = 'win32') {
     constructor(opts) {
       super();
       assert.equal(opts.show, false);
+      this.focusable = opts.focusable;
+      this.focused = false;
       this.visible = false;
       this.webContents = new EventEmitter();
       this.webContents.send = (_, m) => calls.push(m.type === 'shape' ? 'request' : m.type);
       this.webContents.reload = () => { calls.push('reload'); this.loadFile(); };
     }
     loadFile() { this.webContents.emit('did-start-loading'); }
+    setFocusable(on) { this.focusable = on; calls.push('focusable:' + on); }
+    setSkipTaskbar() {}
+    focus() { this.focused = this.focusable; calls.push('focus'); }
+    isFocused() { return this.focused; }
+    blur() { calls.push('blur'); this.focused = false; }
     isDestroyed() { return false; }
     isVisible() { return this.visible; }
     getContentBounds() { return { width: 280, height: 170 }; }
@@ -78,14 +85,14 @@ function boot(show = 'always', platform = 'win32') {
     questions: new (require('../lib/prompts').Questions)(),
     applyContentProtection() {}, placeWidget() {}, Layout: { forPage: () => ({}) },
     tipSoon() {}, trackControl() {}, refreshTray() {}, syncCalendarCard() {}, previewsFor() {},
-    allowTyping() {}, watchPermissions() {}, pushState() { calls.push(ctx.widget.visible ? 'visible' : 'hidden'); },
+    watchPermissions() {}, pushState() { calls.push(ctx.widget.visible ? 'visible' : 'hidden'); },
   };
   vm.runInNewContext([
     section('let widgetReady =', 'function defaultAnchor('),
     section('const live = (status)', '// ---'),
     section('function sendLayout()', 'function placeWidget()'),
     section('function rearmClickThrough(', '// --------------------------------------------------------- questions'),
-    section('let lastPillKind', '/**\n * The controls never take'),
+    section('let lastPillKind', 'function setPill('),
     section('function setPill(', '/** The recorder\'s questions arrive here'),
     section('function showSetup()', '/** Something changed'),
     section('function showControls(', '/**'),
@@ -798,3 +805,20 @@ test('new geometry supersedes a queued question retry and a different panel neve
     assert.equal(f.timers.size, 0);
   }
 });
+
+for (const platform of ['win32', 'darwin']) {
+  test('the pre-call chooser leaves keyboard focus alone on ' + platform, () => {
+    const { ctx, win, calls } = boot('always', platform);
+    const mac = platform === 'darwin';
+    const card = { kind: 'window', pickerId: 'opening', mode: 'next', displaysOnly: !mac };
+    assert.equal(win.focusable, false);
+    ctx.setPill('recorder', { ...card, loading: true });
+    assert.equal(win.focused, false);
+    ctx.setPill('recorder', { ...card, loading: false });
+    assert.equal(win.focusable, false);
+    ctx.setPill('recorder', null);
+    assert.equal(win.focusable, false);
+    assert.equal(win.focused, false);
+    assert.deepEqual(calls.filter(c => c.startsWith('focus') || c === 'blur'), []);
+  });
+}

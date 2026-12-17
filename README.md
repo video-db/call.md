@@ -40,7 +40,7 @@ The standalone app updates itself from 2.0.5 onwards. If you have an earlier ver
 ## What it does
 
 - **Records with one click.** Floating controls at the bottom of your screen, or a keyboard shortcut. It records your microphone and your computer's audio, so it works with Zoom, Google Meet, Microsoft Teams or any other call app.
-- **Record your screen on Mac and Windows.** Both record the main display by default. Click the screen icon during a call to pause the picture while audio continues. On Mac you can also choose a window or another display. Linux records audio only.
+- **Record your screen on Mac and Windows.** Both record the main display by default. Click the screen icon during a call to pause the picture while audio continues. Before recording, click the screen button to choose a display or Audio only. On Mac you can also choose a window. Linux records audio only.
 - **Minimise the controls.** The bar shrinks to ■ time a moment into each recording. Turn off **Minimise the bar while recording** in Settings › General to keep it full. You can still double-click a gap to minimise it. Hover over the pill to see the controls or click the time to stop.
 - **Live transcript.** The latest lines appear above the controls. The transcript hides when the bar shrinks and returns when you hover or click Expand. Use the corner button to keep it in a separate window.
 - **Live coaching.** Short tips when you talk too much, run a long monologue or ask few questions, plus an AI coach you can steer in plain words.

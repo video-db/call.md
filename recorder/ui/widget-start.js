@@ -72,7 +72,10 @@ function watchShape() {
   // The banner's round close button straddles the panel's top-left corner.
   const elements = [surface, panel, txBox, msgClose, tipEl];
   // Crossing the shape's edge can leave the window without another mousemove.
-  document.addEventListener('mouseenter', trackPeek);
+  document.addEventListener('mouseenter', e => {
+    pointer = { clientX: e.clientX, clientY: e.clientY };
+    trackPeek(e);
+  });
   panel.addEventListener('pointerleave', () => panel.classList.remove('pointer-in'));
   let frame = 0;
   let last = '';

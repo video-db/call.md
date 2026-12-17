@@ -2171,3 +2171,135 @@ test('Recent calls keeps a 36 DIP scroll through Back in the 178 DIP overlay', a
   assert.equal(await page.locator('#panel').evaluate(el => el.scrollTop), 36);
   assert.deepEqual(await clientBox(page, '.recent-item'), row);
 });
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('auto-shrink waits for a real leave and resets on re-entry on ' + platform, async t => {
+    const page = await fixture(t, 'light', platform === 'Win32' ? 1.5 : 1, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true });
+    const screen = page.locator('#ch-screen');
+    await screen.click();
+    await page.evaluate(() => emit({ type: 'state', state: { screen: { ...state.screen, state: 'paused' } } }));
+    await page.waitForTimeout(2150);
+    const full = () => page.evaluate(() => sizeMode === 'full' && !changing);
+    assert.ok(await full());
+    assert.equal(await page.evaluate(() => sent.filter(m => m.type === 'screen-pause').length), 1);
+    if (platform === 'Win32') assert.ok(await page.evaluate(() => nativeHit && !sent.some(m => m.type === 'hit')));
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(700);
+    await page.locator('#tx').hover();
+    await page.waitForTimeout(800);
+    assert.ok(await full());
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(1030);
+    assert.ok(await full());
+    await page.waitForFunction(() => compactActive(), null, { timeout: 600 });
+  });
+
+  test('a reminder holds a peek but allows hover and Expand after manual Minimise on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true });
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'reminder', text: 'Review starts at 3 PM. Record it?' } }));
+    for (const action of ['hover', 'expand']) {
+      await page.evaluate(() => chooseCompact(true));
+      await page.waitForFunction(() => compactActive() && !changing);
+      if (action === 'hover') await page.locator('#stop').hover();
+      else await page.locator('#expand').click();
+      await page.waitForFunction(() => sizeMode === 'peek' && !changing, null, { timeout: 2500 });
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(1350);
+      assert.ok(await page.evaluate(() => !panel.hidden && sizeMode === 'peek' && !changing));
+    }
+  });
+
+  test('auto-shrink waits for menus, cards and the picker on ' + platform, async t => {
+    const page = await fixture(t, 'dark', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.clock.install();
+    await show(page, 'recording', { minimised: true });
+    await page.locator('#more-btn').click();
+    await page.locator('#panel .recent-item').hover();
+    await page.clock.runFor(2300);
+    assert.ok(await page.evaluate(() => moreOpen && sizeMode === 'full'));
+    await page.locator('#more-btn').click();
+    await page.mouse.move(0, 0);
+    const holds = [
+      [{ type: 'native-menu', open: true }, { type: 'native-menu', open: false }],
+      [{ type: 'pill', pill: { kind: 'question', text: 'Quit?', actions: [] } }, { type: 'pill', pill: null }],
+    ];
+    if (platform === 'MacIntel') holds.push([
+      { type: 'pill', pill: { kind: 'window', mode: 'call', windows: [], pickerId: 'hold' } },
+      { type: 'pill', pill: null },
+    ]);
+    for (const [open, close] of holds) {
+      await page.clock.runFor(800);
+      await page.evaluate(msg => emit(msg), open);
+      await page.clock.runFor(2400);
+      assert.ok(await page.evaluate(() => sizeMode === 'full'));
+      await page.evaluate(msg => emit(msg), close);
+    }
+    await page.clock.runFor(1100);
+    assert.ok(await page.evaluate(() => sizeMode === 'full'));
+    await page.clock.runFor(200);
+    assert.ok(await page.evaluate(() => compactActive()));
+  });
+}
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('auto-shrink reverses during the fold on re-entry on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true });
+    await page.waitForFunction(() => changing && compactActive() && reveal.currentTime > 70);
+    await page.locator('#stop').hover({ force: true });
+    await page.waitForTimeout(550);
+    assert.ok(await page.evaluate(() => sizeMode === 'full' && !changing));
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(1040);
+    assert.ok(await page.evaluate(() => sizeMode === 'full'));
+    await page.waitForFunction(() => compactActive(), null, { timeout: 700 });
+    await page.waitForFunction(() => !changing);
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => !changing);
+    await page.evaluate(() => chooseCompact(true));
+    await page.locator('#stop').hover({ force: true });
+    await page.waitForFunction(() => !changing);
+    assert.ok(await page.evaluate(() => compactActive()), 'manual Minimise stays deliberate');
+  });
+
+  test('auto-shrink respects the start deadline when enabled mid-start on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1, platform);
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.clock.install();
+    await show(page, 'recording', { minimised: false });
+    await page.clock.runFor(500);
+    await page.evaluate(() => emit({ type: 'state', state: { minimised: true } }));
+    await page.clock.runFor(1300);
+    assert.ok(await page.evaluate(() => sizeMode === 'full'));
+    await page.clock.runFor(400);
+    assert.ok(await page.evaluate(() => compactActive()));
+  });
+}
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('auto-shrink reverses on entry into the painted transcript on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 640 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.mouse.move(1, 1);
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, running: true });
+    await page.waitForFunction(() => txOn && getComputedStyle(txBox).opacity === '1');
+    const { x, y, width, height } = await clientBox(page, '#tx');
+    await page.waitForFunction(() => autoFolding && reveal.currentTime > 0);
+    await page.mouse.move(x + width / 2, y + height / 2);
+    assert.ok(await page.evaluate(() => Number(getComputedStyle(txBox).opacity) > 0 && overRecordingControls()));
+    await page.waitForFunction(() => !changing);
+    assert.ok(await page.evaluate(() => sizeMode === 'full' && txOn));
+  });
+}

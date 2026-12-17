@@ -1946,6 +1946,8 @@ for (const platform of ['MacIntel', 'Win32']) {
     await show(page, 'idle', { screen: { available: true, state: 'next', displaysOnly, ...screen } });
     const icon = page.locator('#ch-screen svg:visible');
     assert.equal(await icon.getAttribute('data-bar-icon'), displaysOnly ? 'monitor' : 'appWindow');
+    const { width, height } = await icon.boundingBox();
+    assert.deepEqual([width, height], [18, 18]);
     const path = await icon.locator('path').getAttribute('d');
     await page.locator('#ch-screen').click();
     await page.evaluate(displaysOnly => emit({ type: 'pill', pill: {
@@ -1959,7 +1961,10 @@ for (const platform of ['MacIntel', 'Win32']) {
       displaysOnly ? ['speaker', 'monitor'] : ['speaker', 'appWindow', 'monitor']);
     assert.match(await tabs.first().locator('path').getAttribute('d'), /^M/);
     assert.equal(await tabs.nth(1).locator('path').getAttribute('d'), path);
-    if (!displaysOnly) assert.equal((await tabs.nth(1).boundingBox()).width, 18);
+    for (const tab of await tabs.all()) {
+      const { width, height } = await tab.boundingBox();
+      assert.deepEqual([width, height], [14, 14]);
+    }
   });
 }
 

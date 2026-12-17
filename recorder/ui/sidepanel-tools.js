@@ -7,7 +7,7 @@
  * neutral, the current one in the accent's tint. Enter and Shift+Enter step, Esc clears.
  */
 window.CallmdSideTools = {
-  mount({ $, store, send, view, caps, rules: R, groups, keys }) {
+  mount({ $, store, send, view, caps, rules: R, groups }) {
     const CAP = window.CallmdCaptions;
     const q = $('q');
     let hits = [];
@@ -85,10 +85,8 @@ window.CallmdSideTools = {
       if (had) view.toNow();
     }
 
-    q.addEventListener('pointerdown', () => keys.want(q));
-    $('tools').addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button, .tm')) return;
-      keys.want(q);
+    $('tools').addEventListener('click', e => {
+      if (!e.target.closest('button, input, .tm')) q.focus();
     });
     q.addEventListener('input', () => {
       store.set({ query: R.words(q.value), match: { at: 0, key: null } });
@@ -104,7 +102,6 @@ window.CallmdSideTools = {
         else q.blur();
       }
     });
-    q.addEventListener('blur', keys.done);
     // Previous, next and × keep the keyboard in the field.
     for (const id of ['prev', 'next', 'clear']) $(id).addEventListener('pointerdown', (e) => e.preventDefault());
     $('prev').addEventListener('click', () => step(-1));

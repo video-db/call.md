@@ -91,7 +91,7 @@ function boot(show = 'always', platform = 'win32') {
     section('let widgetReady =', 'function defaultAnchor('),
     section('const live = (status)', '// ---'),
     section('function sendLayout()', 'function placeWidget()'),
-    section('function rearmClickThrough(', '// --------------------------------------------------------- questions'),
+    section('function refreshCardInput(', '// --------------------------------------------------------- questions'),
     section('let lastPillKind', 'function setPill('),
     section('function setPill(', '/** The recorder\'s questions arrive here'),
     section('function showSetup()', '/** Something changed'),

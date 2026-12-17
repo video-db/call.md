@@ -171,7 +171,7 @@ test('shortcuts saved but never chosen are the old default: 2.0.8 records with O
 });
 
 test('the live transcript height, as resized on the controls: whole px in range, null for about five lines, anything else ignored', () => {
-  assert.deepEqual(S.DEFAULT_SETTINGS.transcript, { height: null, popped: false, edge: 'right' });
+  assert.deepEqual(S.DEFAULT_SETTINGS.transcript, { height: null, popped: false, frame: null });
   assert.deepEqual(S.sanitizeTranscript({ height: 212.6 }), { height: 213 });
   assert.deepEqual(S.sanitizeTranscript({ height: null }), { height: null });
   assert.deepEqual(S.sanitizeTranscript({ height: 5 }), { height: S.TRANSCRIPT_HEIGHT_PX.min });
@@ -185,17 +185,18 @@ test('the live transcript height, as resized on the controls: whole px in range,
   const path = require('node:path');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-')), 'settings.json');
   fs.writeFileSync(file, JSON.stringify({ transcript: { height: 'tall' } }));
-  assert.deepEqual(S.loadSettings(file).transcript, { height: null, popped: false, edge: 'right' });
+  assert.deepEqual(S.loadSettings(file).transcript, { height: null, popped: false, frame: null });
   S.patchSettings(file, S.sanitizePatch({ transcript: { height: 260 } }));
-  assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, edge: 'right' });
+  assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, frame: null });
 });
 
-test('the transcript side panel: popped out or docked, and its old edge and display placements, remembered; anything else ignored', () => {
-  assert.deepEqual(S.sanitizeTranscript({ popped: true, edge: 'left' }), { popped: true, edge: 'left' });
-  assert.deepEqual(S.sanitizeTranscript({ popped: 'yes', edge: 'top' }), {});
-  const saved = { id: 3, x: 0.4, y: 0.1, width: 420, height: 740 };
-  const placements = [null, { ...saved, x: -1 }, { ...saved, width: Infinity }, { ...saved, extra: true }];
-  assert.deepEqual(S.sanitizeTranscript({ placements }), { placements: [saved] });
+test('the transcript remembers one normal frame and ignores legacy edge and per-display data', () => {
+  const frame = { id: 3, x: -980, y: 51, width: 460, height: 740 };
+  assert.deepEqual(S.sanitizeTranscript({ frame: { ...frame, extra: true }, popped: true }), { frame, popped: true });
+  for (const invalid of [null, {}, { ...frame, width: 359 }, { ...frame, height: 319 }, { ...frame, x: Infinity }]) {
+    assert.deepEqual(S.sanitizeTranscript({ frame: invalid }), {});
+  }
+  assert.deepEqual(S.sanitizeTranscript({ edge: 'left', placements: [frame], popped: true }), { popped: true });
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 

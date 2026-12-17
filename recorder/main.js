@@ -531,7 +531,6 @@ function moveWidgetTo(at) {
   const moved = !layout || Layout.PAGE_KEYS.some((k) => next[k] !== layout[k]);
   const before = layout?.bounds;
   layout = next;
-  if (sidePanel) sidePanel.replace();
   if (moved) sendLayout();
   const b = next.bounds;
   if (!before || b.x !== before.x || b.y !== before.y || b.width !== before.width || b.height !== before.height) widget.setBounds(b);
@@ -585,7 +584,6 @@ function placeWidget() {
   if (!widget || widget.isDestroyed() || dragging) return;
   const before = widget.getBounds();
   layout = computeLayout();
-  if (sidePanel) sidePanel.replace(); // the transcript's side panel keeps clear of where the bar is now
   const b = layout.bounds;
   if (b.x === before.x && b.y === before.y && b.width === before.width && b.height === before.height) {
     sendLayout(); // the bar moved inside the window (a transition), the window did not
@@ -614,18 +612,10 @@ function selfNames(s = getSettings()) {
   return [a.email, a.name, owner, ...SP.myNamesFrom(a.email), ...SP.myNamesFrom(owner)].filter((v) => typeof v === 'string' && v.trim());
 }
 
-// Windows can drop the side panel's mouse hook after a lock or display change.
-const CLICK_HOOK_REARM_MS = 30_000;
-function rearmClickThrough(why = 'timer') {
+function refreshCardInput(why) {
   if (!IS_WIN) return;
   if (why === 'display') cardWin?.reapplyShape();
-  if (why !== 'timer') cardWin?.refreshHover();
-  // Only the transcript forwards motion. Changing the bar or card here can clear WS_EX_LAYERED.
-  const side = sidePanel && sidePanel.forwardingWindow();
-  if (!side) return;
-  side.setIgnoreMouseEvents(true);
-  side.setIgnoreMouseEvents(true, { forward: true });
-  if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: 1, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
+  cardWin?.refreshHover();
 }
 
 function windowsWidgetGate(win, createdAt, autoShow) {
@@ -1338,17 +1328,14 @@ function coachTip(msg) {
   return { ...card, tip: tip.id };
 }
 
-/*
- * The transcript's side panel (sidepanel.js): the transcript popped out of the controls into a tall panel of its
- * own at the left or right edge of the screen. It shows while the transcript would show on the controls (and the
- * controls show); popped out or not, and the edge, are remembered in settings.
- */
+// The transcript window follows the live session independently of the bar's visibility.
 let sidePanel = null;
 
 function syncSidePanel(state) {
   if (!sidePanel) return;
   const t = getSettings().transcript || {};
-  if (t.popped === true && CAP.txShown(state, txModel) && widgetShown()) sidePanel.show(t.edge);
+  if (!state.captions) sidePanel.destroy();
+  else if (t.popped === true && CAP.txShown(state, txModel)) sidePanel.show();
   else sidePanel.hide();
 }
 
@@ -4339,6 +4326,7 @@ function applyAppearance() {
   const a = getSettings().appearance;
   nativeTheme.themeSource = a === 'light' || a === 'dark' ? a : 'system';
   if (appWindow) appWindow.setBackground();
+  sidePanel?.setBackground();
 }
 
 /** Whether call cards and reminders are paused (Settings, Pause cards and reminders). */
@@ -6259,7 +6247,10 @@ async function boot() {
     }
   }
   applyAppearance(); // Settings and the call card: System, Light or Dark
-  nativeTheme.on('updated', () => { if (appWindow) appWindow.setBackground(); });
+  nativeTheme.on('updated', () => {
+    if (appWindow) appWindow.setBackground();
+    sidePanel?.setBackground();
+  });
   // Call.md is in the Dock. A source run shows Electron's icon there unless given Call.md's.
   if (IS_MAC && app.dock && !INSTALLED) {
     const icon = path.join(__dirname, '..', 'build', 'icon.icns');
@@ -6431,7 +6422,7 @@ async function boot() {
     if (last && P.isMeetingId(last.id) && fs.existsSync(P.meetingDir(DATA, last.id))) recorder.lastMeeting = { ...last, dir: P.meetingDir(DATA, last.id) };
   }
 
-  appWindow = createAppWindow({ onActiveWindow: win => sidePanel?.setActiveWindow(win), state: appState, detail: appCall, onSelect: id => {
+  appWindow = createAppWindow({ state: appState, detail: appCall, onSelect: id => {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
@@ -6447,16 +6438,14 @@ async function boot() {
   createWidget();
   cardWin = createCardWindow({ log, onAction: cardAction, onMenu: cardMenu, onExpired: cardExpired, contentProtected: () => contentProtected, platform: process.platform });
   sidePanel = createSidePanel({
-    log,
+    background: windowBackground,
     contentProtected: () => contentProtected,
     platform: process.platform,
     area: () => workAreaFor(anchor || savedAnchor() || defaultAnchor()), // the screen the controls are on
-    avoid: () => (layout ? Layout.controlsRects(layout, parts.bar) : {}), // the bar, and the room its cards and lists open in
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
-    placements: getSettings().transcript.placements,
-    raiseBar: () => { if (widget && !widget.isDestroyed() && widget.isVisible()) widget.moveTop(); },
-    onPlace: (placements) => setSettings({ transcript: { placements } }),
+    frame: getSettings().transcript.frame,
+    onPlace: frame => setSettings({ transcript: { frame } }),
     onPin: pinMoment,
     onUnpin: unpinMoment,
     onTipSeen: seeCoachTip,
@@ -6474,12 +6463,10 @@ async function boot() {
   const replaceWidget = () => {
     anchor = savedAnchor() || defaultAnchor();
     placeWidget();
-    // The transcript's side panel too, on its display as it is now, or beside the controls when its display is gone.
-    // placeWidget already replaces it, except while the bar is dragged or gone: only then here, so it moves once.
-    if (sidePanel && (dragging || !widget || widget.isDestroyed())) sidePanel.replace();
+    sidePanel?.displayChanged();
     // A scale change can leave the DIP layout unchanged, without a renderer resize.
     widgetGate?.reapply();
-    rearmClickThrough('display'); // a Remote Desktop reconnect changes the display too
+    refreshCardInput('display'); // a Remote Desktop reconnect changes the display too
   };
   screen.on('display-added', replaceWidget); // back to the saved place when its display returns
   screen.on('display-removed', replaceWidget);
@@ -6488,9 +6475,7 @@ async function boot() {
   screen.on('display-removed', () => pushState());
   screen.on('display-metrics-changed', replaceWidget);
   if (IS_WIN) {
-    // A lock, a sleep or a Remote Desktop reconnect can drop the mouse hook (rearmClickThrough).
-    for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => rearmClickThrough(event), 1000));
-    setInterval(() => rearmClickThrough('timer'), CLICK_HOOK_REARM_MS).unref();
+    for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => refreshCardInput(event), 1000));
   }
 
   recorder.resumeExportPolls();

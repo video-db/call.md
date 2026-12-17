@@ -252,7 +252,7 @@ async function option(key, value) {
   }
 }
 
-/** The apps whose calls are not asked about (the call card's "Don't ask for"); a click takes one off. */
+/** The apps whose calls are not asked about (the call card's "Ignore this app"); a click takes one off. */
 function showMuted(list) {
   const apps = Array.isArray(list) ? list : [];
   // Linux has no call detection, so neither the switch nor its muted apps show there.

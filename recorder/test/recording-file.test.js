@@ -5238,3 +5238,88 @@ for (const evidence of ['receipt', 'stage']) {
     });
   }
 }
+
+for (const change of ['restore', 'receipt', 'title']) {
+  test(`Page Copy rechecks a discovered deletion under the creation guards after a newer ${change}`, async t => {
+    const { rec, id, file, read, save, row, remove, requests } = await removalFixture(t, 'live');
+    const before = read();
+    assert.ok((await remove()).ok);
+    const dir = path.dirname(file);
+    const receipt = rec.pages.acknowledgementFile(id);
+    const deletion = store.readJson(receipt);
+    const restored = { ...read(), page_pending: { post_in_flight: true, post_id: 'next' } };
+    delete restored.page_removed;
+    fs.unlinkSync(path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('.page-removed-'))));
+    save(before);
+    const readFile = fs.readFileSync;
+    let advanced = false;
+    t.mock.method(fs, 'readFileSync', (name, ...args) => {
+      const bytes = readFile(name, ...args);
+      if (name === receipt && !advanced) {
+        advanced = true;
+        if (change === 'restore') save(restored);
+        if (change === 'receipt') store.writeJson(receipt, { ...deletion, ts: deletion.ts + 1 });
+        if (change === 'title') save({ ...before, title: 'New title' });
+      }
+      return bytes;
+    });
+    const write = store.writeJson;
+    let locks;
+    t.mock.method(store, 'writeJson', (dest, info, ...args) => {
+      if (dest === file && info.page_removed) locks = fs.readdirSync(dir);
+      return write(dest, info, ...args);
+    });
+    await row.tray(null);
+    assert.ok(advanced);
+    if (change === 'title') {
+      assert.equal(read().title, 'New title');
+      assert.ok(read().page_removed);
+      for (const name of ['.page-ack.lock', '.page-delete-', '.page-stage-']) {
+        assert.ok(locks.some(entry => entry.startsWith(name)));
+      }
+    } else {
+      assert.equal(locks, undefined);
+      assert.deepEqual(read(), change === 'restore' ? restored : before);
+    }
+    assert.equal(store.readJson(receipt).ts, deletion.ts + (change === 'receipt' ? 1 : 0));
+    assert.deepEqual(requests, ['DELETE one']);
+    assert.deepEqual(row.copied, []);
+  });
+}
+
+for (const [fault, damage] of [['truncated receipt', '{'], ['null receipt', 'null'], ['empty receipt', '{}'], ['truncated stage', '{']]) {
+  test(`Page Copy preserves a legacy meeting on a ${fault} at staged DELETE commit`, async t => {
+    const { rec, id, file, read, save, row, remove, requests } = await removalFixture(t, 'legacy');
+    save({ ...read(), media_owner: 'A' });
+    const before = read();
+    assert.ok((await remove()).ok);
+    const dir = path.dirname(file);
+    const receipt = rec.pages.acknowledgementFile(id);
+    const archived = path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('.page-removed-')));
+    const saved = store.readJson(archived);
+    assert.equal(saved.version, null);
+    const stage = path.join(dir, `.page-reply-${saved.identity}-review.json`);
+    fs.renameSync(archived, stage);
+    fs.unlinkSync(receipt);
+    const corrupt = fault === 'truncated stage' ? stage : receipt;
+    save(before);
+    const mkdir = fs.mkdirSync;
+    let damaged = false;
+    t.mock.method(fs, 'mkdirSync', (dest, ...args) => {
+      const result = mkdir(dest, ...args);
+      if (dest === path.join(dir, '.page-ack.lock') && !damaged) {
+        damaged = true;
+        fs.writeFileSync(corrupt, damage);
+      }
+      return result;
+    });
+    await row.tray(null);
+    assert.ok(damaged);
+    assert.deepEqual(read(), before);
+    assert.equal(fs.readFileSync(corrupt, 'utf8'), damage);
+    if (corrupt === stage) assert.ok(!fs.existsSync(receipt));
+    else assert.deepEqual(store.readJson(stage), saved);
+    assert.deepEqual(requests, ['DELETE one']);
+    assert.deepEqual(row.copied, []);
+  });
+}

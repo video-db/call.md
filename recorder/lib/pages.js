@@ -468,7 +468,7 @@ function hasPage(info) {
 // stored URL, or infer a creation receipt from the meeting's own copy.
 function pageBinding(dir, id, info, receipt) {
   if (!info || info.page_removed || uncertainPage(info)) return {};
-  let ack = receipt === undefined ? readEvidence(path.join(dir, 'page-ack.json')) : receipt;
+  let ack = receipt === undefined ? readReceipt(path.join(dir, 'page-ack.json')) : receipt;
   if (ack === store.READ_BUSY) return ack;
   const staged = stagedReply(dir, id, info, ack);
   if (staged === store.READ_BUSY) return staged;
@@ -536,6 +536,12 @@ function readEvidence(file) {
     if (error.code === 'ENOENT') return null;
     return store.TRANSIENT_IO.has(error.code) ? store.READ_BUSY : INVALID_EVIDENCE;
   }
+}
+
+function readReceipt(file) {
+  const ack = readEvidence(file);
+  if (ack === null || ack === store.READ_BUSY) return ack;
+  return validAck(ack) ? ack : INVALID_EVIDENCE;
 }
 
 function copyRecord(file) {
@@ -751,7 +757,11 @@ class PageQueue {
   compareAndSwapReceipt(id, guard, ack) {
     return withReceiptLock(this.dir(id), () => {
       const file = this.acknowledgementFile(id);
-      const current = store.readInfo(file);
+      const current = readReceipt(file);
+      if (current === INVALID_EVIDENCE) {
+        guard.superseded = pending('invalid');
+        return SUPERSEDED;
+      }
       const info = store.readInfo(this.file(id));
       if (current === store.READ_BUSY || info === store.READ_BUSY) return store.READ_BUSY;
       const version = receiptVersion(current);
@@ -762,6 +772,17 @@ class PageQueue {
       if (!info || advanced || (!alreadyRemoved && !guard.owns(info))) {
         guard.superseded = uncertainPage(info) || pending('invalid');
         return SUPERSEDED;
+      }
+      // A resumed reply has no live request to vouch for it. Revalidate
+      // the staged record too, after acquiring the receipt lock.
+      if (guard.replay) {
+        const staged = readEvidence(guard.staged);
+        if (staged === store.READ_BUSY) return staged;
+        if (!validStage(staged, guard.replay.identity) || staged.binding !== guard.replay.binding ||
+            staged.version !== guard.version || receiptVersion(staged.ack) !== next) {
+          guard.superseded = pending('invalid');
+          return SUPERSEDED;
+        }
       }
       // A deletion also wins over a 404 waiting for local verification.
       if (ack.method === 'PATCH') {
@@ -785,7 +806,11 @@ class PageQueue {
           // The meeting can still retain this response while the receipt is busy.
           return info;
         }
-        const verified = store.readInfo(file);
+        const verified = readReceipt(file);
+        if (verified === INVALID_EVIDENCE) {
+          guard.superseded = pending('invalid');
+          return SUPERSEDED;
+        }
         if (verified === store.READ_BUSY || receiptVersion(verified) !== next) return store.READ_BUSY;
       }
       guard.version = next;
@@ -796,6 +821,29 @@ class PageQueue {
       }
       return info;
     });
+  }
+
+  // Receipt promotion and local removal are separate effects. A restore
+  // can start between them. Never write back the discovery snapshot.
+  reconcileRemoval(id, info, expected, removalOnly) {
+    const dir = this.dir(id);
+    const identity = pageIdentity(id, info);
+    const version = receiptVersion(expected);
+    const result = guardCreation(dir, identity, () => {
+      const ack = readReceipt(this.acknowledgementFile(id));
+      if (ack === store.READ_BUSY || ack === INVALID_EVIDENCE || receiptVersion(ack) !== version) return store.READ_BUSY;
+      const stage = stagedReply(dir, id, info, ack);
+      if (stage === store.READ_BUSY || stage === INVALID_EVIDENCE ||
+          (stage && (stage.superseded || receiptVersion(stage.ack) !== version))) return store.READ_BUSY;
+      const latest = store.readInfo(this.file(id));
+      if (!latest || latest === store.READ_BUSY || latest.page_removed || uncertainPage(latest) ||
+          pageIdentity(id, latest) !== identity || requestBinding(id, latest) !== ack.binding ||
+          (removalOnly && !this.owns(latest))) return latest;
+      this.applyRemoval(latest);
+      store.writeJson(this.file(id), latest);
+      return latest;
+    });
+    return result === SUPERSEDED ? null : result;
   }
 
   // Reconcile before scheduling and again after each wait before dispatch.
@@ -809,7 +857,7 @@ class PageQueue {
     if (target && active?.removal?.target === target) return store.READ_BUSY;
     if ((!attempt && !target) || info.page_removed || (attempt && active?.running && active.attempt === attempt)) return info;
     try {
-      let ack = readEvidence(this.acknowledgementFile(id));
+      let ack = readReceipt(this.acknowledgementFile(id));
       if (ack === store.READ_BUSY) return ack;
       const staged = stagedReply(this.dir(id), id, info, ack);
       if (staged === store.READ_BUSY) return staged;
@@ -817,7 +865,7 @@ class PageQueue {
       const candidate = staged?.ack ?? ack;
       if (removalOnly && !matchesRemoval(candidate, target, info.shared_page?.id, info.page_creation?.attempt)) return info;
       if (staged && !staged.archived) {
-        const guard = { version: staged.version, staged: staged.file,
+        const guard = { version: staged.version, staged: staged.file, replay: staged,
           owns: latest => ownsStage(id, latest, staged) };
         const latest = this.compareAndSwapReceipt(id, guard, staged.ack);
         if (!guard.saved) return store.READ_BUSY;
@@ -826,9 +874,7 @@ class PageQueue {
       }
       if (matchesRemoval(ack, target, info.shared_page?.id, info.page_creation?.attempt) && !uncertainPage(info)) {
         if (ack.binding !== requestBinding(id, info)) return info;
-        this.applyRemoval(info);
-        store.writeJson(file, info);
-        return info;
+        return this.reconcileRemoval(id, info, ack, removalOnly);
       }
       if (removalOnly || !attempt || patchConflict(id, info, ack)) return info;
       if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
@@ -1294,7 +1340,7 @@ class PageQueue {
           }
           const info = this.readForResume(id, true, raw);
           if (info === store.READ_BUSY) return info;
-          const receipt = readEvidence(this.acknowledgementFile(id));
+          const receipt = readReceipt(this.acknowledgementFile(id));
           if (receipt === store.READ_BUSY) return receipt;
           if (receipt === INVALID_EVIDENCE) return { conflict: copyFailure() };
           const binding = remove ? pageBinding(this.dir(id), id, info, receipt) : this.updateBinding(id, info, receipt);
@@ -1610,12 +1656,13 @@ class PageQueue {
       let first = store.readInfo(file);
       const needsReceipt = Boolean(first?.page_creation);
       const pin = !posting && !intent.cancellingRestore;
-      let saved = pin && store.readInfo(this.acknowledgementFile(id));
+      let saved = pin && readReceipt(this.acknowledgementFile(id));
       if (pin) {
         // A later click cannot legitimize a changed attempt in the meeting
         // file. The original receipt and the current binding must agree.
         intent.creation = saved?.creation;
-        if (!recovering && !intent.creation && saved !== store.READ_BUSY && saved?.method !== 'POST' &&
+        const legacy = saved === null || (saved?.method === 'PATCH' && saved.page_id === first?.shared_page?.id);
+        if (!recovering && !intent.creation && legacy &&
             first && first !== store.READ_BUSY && !Object.hasOwn(first, 'page_creation') &&
             !uncertainPage(first) && (!first.page_owner || first.page_owner === owner)) {
           intent.legacy = first.shared_page?.id;
@@ -1624,7 +1671,7 @@ class PageQueue {
       result = await store.withInfo(file, initial => this.removeOwned(id, initial, job, intent), {
         read: () => {
           if (saved === store.READ_BUSY) {
-            saved = store.readInfo(this.acknowledgementFile(id));
+            saved = readReceipt(this.acknowledgementFile(id));
             if (saved === store.READ_BUSY) return saved;
             intent.creation = saved?.creation;
             if (intent.creation && (!first || first === store.READ_BUSY || !matchesCreation(id, first, intent.creation))) return null;
@@ -1726,7 +1773,7 @@ class PageQueue {
         if (info.page_removed) {
           // A write may have landed before reporting a transient error.
           // Accept only this receipt, with no replacement or newer work.
-          const saved = store.readInfo(this.acknowledgementFile(id));
+          const saved = readReceipt(this.acknowledgementFile(id));
           if (saved === store.READ_BUSY) return saved;
           if (info.shared_page || info.page_pending || !matchesRemoval(saved, ack.target, ack.page_id, ack.creationAttempt) ||
               saved.ts !== ack.ts) return pending('invalid');

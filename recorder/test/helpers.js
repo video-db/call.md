@@ -858,6 +858,15 @@ FakeCaptureClient.reset();
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Let each timer's async work settle before advancing the next deadline.
+function mockClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  return async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+}
+
 /** Waits until check() is true, or fails after ms. */
 async function until(check, ms = 2000, what = 'the condition') {
   const end = Date.now() + ms;
@@ -868,4 +877,4 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, tick, until, useMeetingsDir };
+module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };

@@ -55,9 +55,10 @@ function createSidePanel({
       if (!fits(bounds, display.workArea)) return;
       next = { ...bounds, id: display.id };
     }
-    if (frame && Object.keys(next).every(k => frame[k] === next[k]) && frame.id === next.id) return;
-    frame = next;
-    onPlace(frame);
+    const matches = saved => saved && saved.id === next.id && Object.keys(next).every(k => saved[k] === next[k]);
+    if (matches(frame)) return;
+    // A failed settings write returns the previous settings. Keep the flush retryable.
+    if (matches(onPlace(next)?.transcript?.frame)) frame = next;
   }
 
   function make() {

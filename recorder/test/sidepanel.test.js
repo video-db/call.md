@@ -104,7 +104,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   test(`one free frame survives closing, resizing, re-opening and changing displays on ${platform}`, () => {
     const saved = [];
     const dock = [];
-    const h = harness({ platform, displays: [laptop], onPlace: f => saved.push({ ...f }), onDock: why => dock.push(why) });
+    const h = harness({ platform, displays: [laptop], onPlace(frame) { saved.push({ ...frame }); return { transcript: { frame } }; }, onDock: why => dock.push(why) });
     h.panel.show();
     const b = { x: 196, y: 220, width: 580, height: 500 };
     h.win().setBounds(b);
@@ -131,7 +131,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
 
 test('Wayland leaves positioning to the compositor', () => {
   const saved = [];
-  const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace: f => saved.push({ ...f }) });
+  const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace(frame) { saved.push({ ...frame }); return { transcript: { frame } }; } });
   h.panel.show();
   assert.equal(h.win().options.x, undefined);
   assert.equal(h.win().options.y, undefined);
@@ -219,7 +219,7 @@ test('Live transcript off closes the pop-out, pop-in restores inline, and a new 
 for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minimise survives ' + end, t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const frames = [];
-  const h = harness({ platform: 'win32', displays: [laptop], onPlace: f => frames.push({ ...f }) });
+  const h = harness({ platform: 'win32', displays: [laptop], onPlace(frame) { frames.push({ ...frame }); return { transcript: { frame } }; } });
   h.panel.show();
   const w = h.win();
   const bounds = { x: 177, y: 140, width: 540, height: 420 };
@@ -243,4 +243,35 @@ for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minim
   }
   t.mock.timers.tick(250);
   assert.deepEqual(frames, [{ ...bounds, id: laptop.id }]);
+});
+
+test('Quit retries a failed frame write before closing the transcript', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settings = require('../lib/settings');
+  const store = require('../lib/store');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'frame-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  const frame = { x: 120, y: 180, width: 460, height: 460, id: laptop.id };
+  store.writeJson(file, { transcript: { frame } });
+  let attempts = 0;
+  const h = harness({ displays: [laptop], frame, onPlace(next) {
+    const result = settings.saveSettingsFile(file, { transcript: { frame: next } }, {
+      write(dest, data) {
+        if (++attempts === 1) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+        store.writeJson(dest, data);
+      },
+    });
+    return result.ok ? result.settings : settings.loadSettings(file);
+  } });
+  h.panel.show();
+  const bounds = { x: 245, y: 125, width: 520, height: 450 };
+  h.win().setBounds(bounds);
+  h.win().emit('resize');
+  t.mock.timers.tick(201);
+  assert.equal(attempts, 1);
+  assert.deepEqual(settings.loadSettings(file).transcript.frame, frame);
+  h.panel.destroy();
+  assert.equal(attempts, 2);
+  assert.deepEqual(settings.loadSettings(file).transcript.frame, { ...bounds, id: laptop.id });
 });

@@ -64,10 +64,24 @@ function follow(data, entries) {
 function monitor(data, cwd, env = {}) {
   const child = spawn(process.execPath, [MONITOR, '--data', data], { cwd, env: cleanEnv(data, env) });
   let out = '';
+  let err = '';
   child.stdout.on('data', (c) => (out += c));
+  child.stderr.on('data', (c) => (err += c));
+  function checkRunning() {
+    if (!child.killed && (child.exitCode !== null || child.signalCode !== null)) {
+      assert.fail(`Monitor exited early (${child.signalCode ?? child.exitCode}): ${err || out}`);
+    }
+  }
   return {
     child,
-    out: () => out,
+    ready() {
+      checkRunning();
+      return fs.existsSync(path.join(data, 'monitors', `${child.pid}.json`));
+    },
+    out() {
+      checkRunning();
+      return out;
+    },
     lines: () => out.split('\n').filter(Boolean),
     stop: () => child.kill(),
   };
@@ -80,6 +94,14 @@ async function until(fn, ms = 6000) {
     await wait(100);
   }
   return fn();
+}
+
+// These meetings start with the sessions already open. The monitor publishes its
+// own heartbeat after loading the data folder, before its first poll.
+async function startMeeting(data, sessions, options = {}) {
+  const ready = await until(() => sessions.every((session) => session.ready()), options.source === 'widget' ? 8000 : 6000);
+  assert.ok(ready, 'Expected a startup heartbeat from each monitor');
+  return recording(data, options);
 }
 
 /** Another Claude Code session's heartbeat, so a monitor does not think it is the only one open. */
@@ -220,19 +242,19 @@ test('a monitor that restarts mid-meeting does not send the meeting again, and o
 test('when a meeting ends, only the session that started it is asked to offer the recap [CL-74, CL-75, CL-76]', async () => {
   const data = tmp();
   const proj = tmp();
-  const m = recording(data);
-  follow(data, [{ dir: proj, claude_pid: 1001, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000, starter: true }]);
   const askDir = path.join(data, 'ask');
   fs.mkdirSync(askDir);
-  followFolder(data, askDir, m.id);
   const starter = monitor(data, proj, { CLAUDE_PID: '1001' });
   const sameFolder = monitor(data, proj, { CLAUDE_PID: '1002' });
   const ask = monitor(data, askDir, { CLAUDE_PID: '1003' });
   const all = [starter, sameFolder, ask];
   try {
+    const m = await startMeeting(data, all);
+    follow(data, [{ dir: proj, claude_pid: 1001, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000, starter: true }]);
+    followFolder(data, askDir, m.id);
     assert.ok(await until(() => all.every((x) => /following the meeting/.test(x.out()))), all.map((x) => x.out()).join('\n---\n'));
     m.say('them', 'Let us ship on Friday.');
-    await wait(1500);
+    assert.ok(await until(() => all.every((x) => x.out().includes('Let us ship on Friday.'))));
     m.add({ t: 'ended', reason: 'user', duration_sec: 65 });
     assert.ok(await until(() => all.every((x) => /meeting ended/.test(x.out()))), all.map((x) => x.out()).join('\n---\n'));
   } finally {
@@ -247,9 +269,9 @@ test('when a meeting ends, only the session that started it is asked to offer th
 
   // Started from the floating controls: the session that followed it as the only one open offers it.
   const solo = tmp();
-  const s = recording(solo, { source: 'widget' });
   const mon = monitor(solo, tmp());
   try {
+    const s = await startMeeting(solo, [mon], { source: 'widget' });
     assert.ok(await until(() => /only Claude Code session open/.test(mon.out()), 8000), mon.out());
     s.add({ t: 'ended', reason: 'user', duration_sec: 30 });
     assert.ok(await until(() => /meeting ended/.test(mon.out())));
@@ -316,35 +338,35 @@ test('a line written in two parts, with a character split between them, arrives 
 test('a mute, pause or notice keeps its place after the lines spoken before it [REC-127]', async () => {
   const data = tmp();
   const work = tmp();
-  const m = recording(data);
-  follow(data, [{ dir: work, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000 }]);
   const mon = monitor(data, work, { CALL_MD_LIVE_BATCH_SEC: '30' });
   try {
-    assert.ok(await until(() => /following the meeting/.test(mon.out())));
+    const m = await startMeeting(data, [mon]);
+    follow(data, [{ dir: work, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000 }]);
+    assert.ok(await until(() => /following the meeting/.test(mon.out())), mon.out());
     m.say('me', 'Let me tell you something private.');
     await wait(600);
     m.add({ t: 'muted', src: 'me', muted: true });
+    assert.ok(await until(() => /is muted/.test(mon.out())), mon.out());
     m.say('them', 'Go on.');
-    await wait(300);
     m.add({ t: 'notice', level: 'warn', message: 'The live transcript for your microphone dropped.' });
     assert.ok(await until(() => /dropped/.test(mon.out())), mon.out());
   } finally {
     mon.stop();
   }
   const out = mon.out();
-  assert.ok(out.indexOf('something private') < out.indexOf('is muted'), out);
+  assert.ok(out.includes('something private') && out.indexOf('something private') < out.indexOf('is muted'), out);
   assert.ok(out.indexOf('is muted') < out.indexOf('Go on.') && out.indexOf('Go on.') < out.indexOf('dropped'), out);
 });
 
 test('a very long line is split into whole pieces, never an empty header [CL-68, REC-132]', async () => {
   const data = tmp();
   const work = tmp();
-  const m = recording(data);
-  follow(data, [{ dir: work, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000 }]);
   const mon = monitor(data, work);
   const words = Array.from({ length: 900 }, (_, i) => `word${i}`);
   try {
-    assert.ok(await until(() => /following the meeting/.test(mon.out())));
+    const m = await startMeeting(data, [mon]);
+    follow(data, [{ dir: work, mode: 'meeting', meeting_id: m.id, at: m.startedAt - 1000 }]);
+    assert.ok(await until(() => /following the meeting/.test(mon.out())), mon.out());
     m.say('me', words.join(' '));
     m.say('them', `${'z'.repeat(4000)} end`);
     assert.ok(await until(() => / end"/.test(mon.out())), mon.out().slice(-300));

@@ -399,18 +399,19 @@ function nativeIcon(pngs, template = false) {
 /**
  * A notification click can show the controls or open a call. It never starts or stops a recording.
  */
-function notify({ body, onClick, actions, onAction, row }) {
+function notify({ body, onClick, actions, onAction, row, silent = false, openControls = !row }) {
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: NAME,
       body,
       ...PageNotice.options(process.platform, row, NAME, body),
+      silent,
       ...(actions && IS_MAC ? { actions: actions.map((text) => ({ type: 'button', text })) } : {}),
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      if (!row) showControls({ byPerson: true });
+      if (openControls) showControls({ byPerson: true });
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -1167,7 +1168,9 @@ function cardMenu(card, id) {
     const saved = saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
     // Settings can reject or cap the list. Confirm only an app that was saved.
     if (saved.ok && getSettings().muted_apps.includes(card.app)) {
-      flash({ kind: 'hint', text: `Call.md won't ask about ${CC.appInfo(card.app).name} again.` });
+      const text = `Call.md won't ask about ${CC.appInfo(card.app).name} again.`;
+      if (widgetShown()) flash({ kind: 'hint', text });
+      else notify({ body: text, silent: true, openControls: false, onClick: () => appWindow?.open() });
     }
   }
 }

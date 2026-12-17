@@ -245,33 +245,40 @@ for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minim
   assert.deepEqual(frames, [{ ...bounds, id: laptop.id }]);
 });
 
-test('Quit retries a failed frame write before closing the transcript', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const settings = require('../lib/settings');
-  const store = require('../lib/store');
-  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'frame-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, 'settings.json');
-  const frame = { x: 120, y: 180, width: 460, height: 460, id: laptop.id };
-  store.writeJson(file, { transcript: { frame } });
-  let attempts = 0;
-  const h = harness({ displays: [laptop], frame, onPlace(next) {
-    const result = settings.saveSettingsFile(file, { transcript: { frame: next } }, {
-      write(dest, data) {
-        if (++attempts === 1) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
-        store.writeJson(dest, data);
-      },
-    });
-    return result.ok ? result.settings : settings.loadSettings(file);
-  } });
-  h.panel.show();
-  const bounds = { x: 245, y: 125, width: 520, height: 450 };
-  h.win().setBounds(bounds);
-  h.win().emit('resize');
-  t.mock.timers.tick(201);
-  assert.equal(attempts, 1);
-  assert.deepEqual(settings.loadSettings(file).transcript.frame, frame);
-  h.panel.destroy();
-  assert.equal(attempts, 2);
-  assert.deepEqual(settings.loadSettings(file).transcript.frame, { ...bounds, id: laptop.id });
-});
+for (const session of ['x11', 'wayland']) for (const failOnce of [false, true]) {
+  test(`the ${session} transcript restores a resized X11 frame after ${failOnce ? 'retry' : 'save'}`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settings = require('../lib/settings');
+    const store = require('../lib/store');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'frame-test-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'settings.json');
+    const frame = { x: 120, y: 180, width: 460, height: 460, id: laptop.id };
+    store.writeJson(file, { transcript: { frame } });
+    let attempts = 0;
+    const h = harness({ platform: 'linux', session, displays: [laptop], frame, onPlace(next) {
+      const result = settings.saveSettingsFile(file, { transcript: { frame: next } }, {
+        write(dest, data) {
+          if (++attempts === 1 && failOnce) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+          store.writeJson(dest, data);
+        },
+      });
+      return result.ok ? result.settings : settings.loadSettings(file);
+    } });
+    h.panel.show();
+    const bounds = { x: 245, y: 125, width: 520, height: 450 };
+    h.win().setBounds(bounds);
+    h.win().emit('resize');
+    t.mock.timers.tick(201);
+    assert.equal(attempts, 1);
+    if (failOnce) assert.deepEqual(settings.loadSettings(file).transcript.frame, frame);
+    h.panel.destroy();
+    assert.equal(attempts, failOnce ? 2 : 1);
+    h.panel.show();
+    const { width, height } = h.win().getBounds();
+    assert.deepEqual({ width, height }, { width: 520, height: 450 });
+    const saved = settings.loadSettings(file).transcript.frame;
+    assert.deepEqual([saved.width, saved.height], [width, height]);
+    if (session === 'x11') assert.deepEqual(saved, { ...bounds, id: laptop.id });
+  });
+}

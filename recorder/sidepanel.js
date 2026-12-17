@@ -55,7 +55,8 @@ function createSidePanel({
       if (!fits(bounds, display.workArea)) return;
       next = { ...bounds, id: display.id };
     }
-    const matches = saved => saved && saved.id === next.id && Object.keys(next).every(k => saved[k] === next[k]);
+    // Wayland writes only size. A previous X11 position may still be present on disk.
+    const matches = saved => saved && Object.keys(next).every(k => saved[k] === next[k]);
     if (matches(frame)) return;
     // A failed settings write returns the previous settings. Keep the flush retryable.
     if (matches(onPlace(next)?.transcript?.frame)) frame = next;

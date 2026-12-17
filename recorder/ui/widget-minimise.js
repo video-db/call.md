@@ -211,6 +211,7 @@ function freezeLayout() {
     a.pause();
     a.currentTime = time;
   }
+  screenWidthHint();
   if (bar.contains(hoverEl)) hoverTo(null);
   coachHover(false, false);
 }
@@ -236,6 +237,7 @@ function updateSpacer(button, available) {
 function releaseLayout() {
   for (const a of frozenWidths) if (a.playState === 'paused') a.play();
   frozenWidths = null;
+  screenWidthHint();
   if (chScreen.style.width) releaseWidthAfter(chScreen, SCREEN_OPEN_MS);
   if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
 }

@@ -52,6 +52,16 @@ sizes.observe(txBox);
 window.addEventListener('resize', fitBar);
 // Moving between displays need not change the window's DIP dimensions.
 new ResizeObserver(fitBar).observe(document.documentElement, { box: 'device-pixel-content-box' });
+// Width transitions can be interrupted or held at their current value by a fold.
+function screenWidthHint() {
+  const running = chScreen.getAnimations().some(a => a.transitionProperty === 'width' && a.playState === 'running');
+  chScreen.style.willChange = running ? 'width' : '';
+}
+for (const event of ['transitionrun', 'transitionend', 'transitioncancel']) {
+  chScreen.addEventListener(event, e => {
+    if (e.target === chScreen && e.propertyName === 'width') screenWidthHint();
+  });
+}
 bar.addEventListener('transitionend', e => {
   if (e.propertyName === 'transform' || e.propertyName === 'left') alignIcons(bar.getBoundingClientRect());
 });

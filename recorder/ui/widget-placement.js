@@ -199,13 +199,14 @@ function alignIcons(b) {
     const old = iconOffsets.get(icon);
     const x = layoutUnit(r.left - b.left - (old?.x || 0));
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
-    const dx = pixel(x) - x;
-    const dy = pixel(y) - y;
+    const dx = layoutUnit(pixel(x) - x);
+    const dy = layoutUnit(pixel(y) - y);
     if (dx !== old?.x || dy !== old?.y) changes.push([icon, dx, dy]);
   }
   for (const [icon, x, y] of changes) {
     iconOffsets.set(icon, { x, y });
-    icon.style.setProperty('--snap', x + 'px ' + y + 'px');
+    setLength(icon, '--snap-x', x);
+    setLength(icon, '--snap-y', y);
   }
 }
 
@@ -305,13 +306,15 @@ function fitBar() {
   const top = parseFloat(style.top);
   at = pixel(at);
   const delta = at - x;
-  if (stopWidth && stopOffset !== start - natural) {
-    stopOffset = start - natural;
-    stopBtn.style.translate = stopOffset + 'px';
+  // Round the absolute target once so separate margins cannot accumulate a layout unit.
+  const offset = layoutUnit(at + start) - layoutUnit(at) - natural;
+  if (stopWidth && stopOffset !== offset) {
+    stopOffset = offset;
+    stopBtn.style.left = stopOffset + 'px';
   }
   alignIcons(b);
   setLength(barFrame, '--origin-x', x - base);
-  setLength(barFrame, '--origin-y', pixel(top) - top);
+  setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
   setLength(barFrame, '--slide', delta);
   fitStack(h, at, pixel(width), growth, left, right);
   if (live) updateReveal(width, start, stopWidth);

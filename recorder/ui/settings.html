@@ -286,13 +286,13 @@
   #msg { color: var(--muted); font-size: 12.5px; }
   .keys { min-width: 132px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
   .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: 0; }
-  .quick { flex-wrap: wrap; }
+  .quick { flex-wrap: wrap; justify-content: flex-end; }
   .quick .hint { flex: 1 1 200px; margin: 0; }
   .chips { display: flex; gap: 6px; }
   .chip { cursor: pointer; }
   .stack { display: block; }
   .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
-  .explain { flex: 1; }
+  .row .explain { flex: 1; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--win-hair); border-radius: var(--ctl-r); background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); resize: vertical; }
   textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
   .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
@@ -338,11 +338,11 @@
     <div class="row" id="open-calls-row"><span class="explain"><label>Open calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
     <div class="row" id="stop-row"><label for="stop-on-end">Stop when calls end</label><input id="stop-on-end" type="checkbox"></div>
     <div class="row" id="minimise-row"><label for="minimise-bar">Minimise while recording</label><input id="minimise-bar" type="checkbox"></div>
-    <div class="row"><label for="dnd">Pause cards and reminders</label><span class="value"><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select><span class="hint" id="dnd-note">Do not disturb</span></span></div>
+    <div class="row"><span class="explain"><label for="dnd">Pause cards and reminders</label><button class="info" type="button" data-tip="Do not disturb"></button></span><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
     <div class="row"><span class="explain"><label for="show-tips">Show tips</label><button class="info" type="button" data-tip="Now and then, a short tip about something Call.md can do"></button></span><input id="show-tips" type="checkbox"></div>
     <div class="row" id="muted-row" hidden><span class="explain"><label>Don't ask for</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
   </div>
-  <h2 class="seg-head" id="shortcuts-head">Shortcuts</h2>
+  <h2 id="shortcuts-head" class="seg-head explain">Shortcuts<button class="info" type="button" data-tip="They work from any app."></button></h2>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
     <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
     <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>

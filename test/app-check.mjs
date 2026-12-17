@@ -517,13 +517,13 @@ try {
   await request(ep, 'POST', '/settings', {});
   st = await page('settings.html');
   const pausedRow = await until(async () => {
-    const r = await st.evaluate(() => ({ value: document.getElementById('dnd').value, note: document.getElementById('dnd-note').textContent }));
+    const r = await st.evaluate(() => ({ value: document.getElementById('dnd').value, note: document.getElementById('dnd').selectedOptions[0].textContent }));
     return r.value !== 'off' ? r : null;
   }, 4000);
   await st.selectOption('#dnd', 'off');
   await until(() => !(settings().dnd_until > Date.now()), 4000);
   await closePage(st);
-  check('UI-S30', 'a pause until tomorrow still reads "Until tomorrow" when Settings is opened again', Boolean(pausedRow) && pausedRow.value === 'tomorrow' && /^Paused until /.test(pausedRow.note) && !(settings().dnd_until > Date.now()), JSON.stringify(pausedRow));
+  check('UI-S30', 'a pause until tomorrow still reads "Until tomorrow" when Settings is opened again', Boolean(pausedRow) && pausedRow.value === 'tomorrow' && pausedRow.note === 'Until tomorrow' && !(settings().dnd_until > Date.now()), JSON.stringify(pausedRow));
 
   // ----- signing out: Settings offers Sign in with VideoDB, still with no API key field
   await request(ep, 'POST', '/settings', {});

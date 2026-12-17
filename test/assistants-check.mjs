@@ -1907,3 +1907,34 @@ test('Settings separates short names from explanations and live values', async t
   }
   assert.equal(await s.locator('#shortcuts-head + .info').getAttribute('aria-label'), 'They work from any app.');
 });
+
+test('mixed-script summary and transcript keep their line height and use the bundled Devanagari weights offline', async t => {
+  const p = await page(t, 'app', { account, routes: routes() });
+  const samples = await p.evaluate(async () => {
+    const results = [];
+    const summary = document.createElement('section');
+    summary.className = 'tab-content';
+    document.body.append(summary);
+    for (const weight of [400, 500, 700]) {
+      for (const cls of ['outcome', 'bub']) {
+        const row = document.createElement('p');
+        row.className = cls;
+        row.style.fontWeight = weight;
+        row.style.width = 'max-content';
+        row.textContent = 'English';
+        summary.append(row);
+        const css = getComputedStyle(row);
+        const font = weight + ' ' + css.fontSize + ' ' + css.fontFamily;
+        await document.fonts.load(font, row.textContent);
+        const height = row.offsetHeight;
+        row.textContent = 'UI समीक्षा कि की कु कृ क् ड्राफ़्ट शुक्रवार ₹45,000';
+        const faces = await document.fonts.load(font, row.textContent);
+        results.push({ same: height === row.offsetHeight, line: css.lineHeight,
+          devanagari: faces.some(f => f.family.includes('Call.md Devanagari') && f.status === 'loaded' && f.weight === '400 700') });
+      }
+    }
+    return results;
+  });
+  assert.deepEqual(samples.map(r => r.line), ['26px', '20px', '26px', '20px', '26px', '20px']);
+  for (const sample of samples) assert.ok(sample.same && sample.devanagari, JSON.stringify(sample));
+});

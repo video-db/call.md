@@ -1,3 +1,17 @@
+@import url("fonts/indic-local.css");
+
+/* Noto Sans Devanagari 2.007, SIL OFL (fonts/NotoSansDevanagari-LICENSE.txt).
+ * Normal width, 400–700, retaining the shaping features. Match the headline
+ * at 622/1000 em to Figtree's 700/1000 cap height. */
+@font-face {
+  font-family: "Call.md Devanagari";
+  src: url("fonts/NotoSansDevanagari.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: block;
+  size-adjust: 112.54%;
+  unicode-range: U+0900-097F, U+1CD0-1CFF, U+200C-200D, U+20B9, U+25CC, U+A830-A83F, U+A8E0-A8FF;
+}
+
 /*
  * Call.md's colours, one file for every window (the floating controls, the call card, Settings).
  * Ember + Teal: Deep ember for Record, Stop and primary buttons, a tonal ember for card actions,

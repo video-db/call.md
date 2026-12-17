@@ -39,7 +39,7 @@ const DARK = `
 const TOKENS = `
 :root {
   color-scheme: light;${LIGHT}
-  --sans: "Figtree", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --sans: "Figtree", "Call.md Indic", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) { :root:not(:has(#theme-light:checked)) { color-scheme: dark;${DARK} } }

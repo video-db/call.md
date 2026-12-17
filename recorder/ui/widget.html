@@ -7,19 +7,19 @@
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="txview.css">
 <style>
-  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
   @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
 
   /* The floating controls and their cards. */
   :root {
     /* The colours (--accent, --stop, --you, --them, --amber, --glass…) are in theme.css, shared by every window. */
     --text: rgb(var(--fg) / 0.92);
-    --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the font stack most rules name */
-    --font-short: "Figtree", -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the same without BlinkMacSystemFont, as the badge and the picker's tiles had it */
+    --font: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the font stack most rules name */
+    --font-short: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; /* the same without BlinkMacSystemFont, as the badge and the picker's tiles had it */
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
-  body { font-weight: 480; font-family: "Figtree", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+  body { font-weight: 480; font-family: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
 
   /* The bar and the panel are placed by ui/layout.js: the panel opens above the bar (or below it near the top of the screen),
      and each is pinned to the side of the window that stays still while it resizes, so the bar never moves. */

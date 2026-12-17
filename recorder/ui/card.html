@@ -6,7 +6,7 @@
 <title>Call.md</title>
 <link rel="stylesheet" href="theme.css">
 <style>
-  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
   @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
 
   /* The call card as a macOS notification: 344 points wide, the Call.md icon on the left,
@@ -16,7 +16,7 @@
   @media (prefers-color-scheme: dark) {
     :root { --card: rgba(44, 44, 48, 0.97); --ink: #fff; --ink-2: rgba(255, 255, 255, 0.72); --time: rgba(255, 255, 255, 0.5); --btn: rgba(255, 255, 255, 0.14); --btn-hover: rgba(255, 255, 255, 0.22); --x: rgba(64, 64, 68, 0.98); --x-ink: #ddd; --edge: rgba(255, 255, 255, 0.12); --shadow: 0 4px 12px rgba(0, 0, 0, 0.36); }
   }
-  :root { --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; } /* the font stack, written once */
+  :root { --font: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; } /* the font stack, written once */
   *, *::before, *::after { box-sizing: border-box; } /* the card's padding inside its 344 px, or the window cuts it off */
   html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; font: 480 13px/1.25 var(--font); cursor: default; }
   #stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 10px 12px 24px 24px; } /* room for the shadow (it falls downward) and the ✕; cardwin.js PAD */

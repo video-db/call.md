@@ -67,7 +67,7 @@ function embeddedAssets() {
   const wordmark = read('callmd-wordmark.svg', 'utf8');
   embedded = {
     // Figtree, SIL Open Font License (ui/fonts/Figtree-LICENSE.txt).
-    fontFace: font ? `@font-face { font-family: "Figtree"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 360 900; font-display: block; }` : '',
+    fontFace: (read(path.join('fonts', 'indic-local.css'), 'utf8') || '') + (font ? `@font-face { font-family: "Figtree"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 360 900; font-display: block; }` : ''),
     // Drawn in the text's colour, with its orange mark: one wordmark for the light and the dark page.
     wordmark: wordmark ? wordmark.trim().replace('<svg ', '<svg class="wordmark" aria-hidden="true" focusable="false" ') : '<span class="wordmark-text">Call.md</span>',
   };

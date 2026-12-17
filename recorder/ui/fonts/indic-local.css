@@ -1,0 +1,128 @@
+/* Also embedded in shared pages. Only installed fonts belong here.
+ * Keep regular and bold distinct when a system face has no weight axis. */
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorDevanagari-Regular"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 108%;
+  unicode-range: U+0900-097F, U+1CD0-1CFF, U+200C-200D, U+20B9, U+25CC, U+A830-A83F, U+A8E0-A8FF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorDevanagari-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 108%;
+  unicode-range: U+0900-097F, U+1CD0-1CFF, U+200C-200D, U+20B9, U+25CC, U+A830-A83F, U+A8E0-A8FF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorBangla-Regular"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 108%;
+  unicode-range: U+0980-09FF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorBangla-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 108%;
+  unicode-range: U+0980-09FF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("TamilSangamMN"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 108%;
+  unicode-range: U+0B80-0BFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("TamilSangamMN-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 108%;
+  unicode-range: U+0B80-0BFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorTelugu-Regular"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 90%;
+  unicode-range: U+0C00-0C7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorTelugu-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 90%;
+  unicode-range: U+0C00-0C7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorGujarati-Regular"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 110%;
+  unicode-range: U+0A80-0AFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("KohinoorGujarati-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 110%;
+  unicode-range: U+0A80-0AFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("GurmukhiSangamMN"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 110%;
+  unicode-range: U+0A00-0A7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("GurmukhiSangamMN-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 110%;
+  unicode-range: U+0A00-0A7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("NotoSansKannada-Regular"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 89%;
+  unicode-range: U+0C80-0CFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("NotoSansKannada-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 89%;
+  unicode-range: U+0C80-0CFF;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("MalayalamSangamMN"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 108%;
+  unicode-range: U+0D00-0D7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("MalayalamSangamMN-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 108%;
+  unicode-range: U+0D00-0D7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("NotoSansOriya"), local("Nirmala UI");
+  font-weight: 400 500;
+  size-adjust: 105%;
+  unicode-range: U+0B00-0B7F;
+}
+@font-face {
+  font-family: "Call.md Indic";
+  src: local("NotoSansOriya-Bold"), local("Nirmala UI Bold");
+  font-weight: 600 700;
+  size-adjust: 105%;
+  unicode-range: U+0B00-0B7F;
+}

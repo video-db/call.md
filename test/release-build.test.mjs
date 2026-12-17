@@ -130,8 +130,8 @@ test('Windows: the installer and its update zip carry the artifacts publisher\'s
   assert.equal(c.nsis.deleteAppDataOnUninstall, false);
   assert.equal(c.nsis.uninstallDisplayName, 'Call.md');
   for (const icon of [c.win.icon, c.nsis.installerIcon, c.nsis.installerHeaderIcon, c.nsis.uninstallerIcon]) assert.equal(icon, '/i.ico');
-  assert.equal(c.nsis.uninstallUrlInfoAbout, 'https://github.com/video-db/call.md#readme');
-  assert.equal(c.nsis.uninstallUrlHelp, 'https://github.com/video-db/call.md/blob/main/docs/guide.md');
+  assert.equal(c.nsis.uninstallUrlInfoAbout, 'https://github.com/video-db/call.md/tree/release/2.0.2#readme');
+  assert.equal(c.nsis.uninstallUrlHelp, 'https://github.com/video-db/call.md/blob/release/2.0.2/docs/guide.md');
   assert.equal(c.nsis.oneClick, true);
   assert.equal(c.asar, false);
   // Uninstalling removes the Call.md skill from Claude Code and Codex: only a regular file that says Call.md wrote it,

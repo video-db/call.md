@@ -24,6 +24,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { checkReleaseSource } from './release-preflight.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, paths } from './lib/common.mjs';
 import { archiveName, diskImageName, sha256Of, LIPO_ARCH } from './build-standalone.mjs';
 import { SIGNING_HOME, SIGNING_NAME, isDeveloperIdRequirement } from './lib/signing.mjs';
@@ -188,6 +189,7 @@ export function publishLinux({ from, folder, out, version, key, base = PUBLISH_B
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    checkReleaseSource(PLUGIN_VERSION);
     const i = process.argv.indexOf('--from');
     const archs = process.env.CALL_MD_RELEASE_ARCHS ? process.env.CALL_MD_RELEASE_ARCHS.split(',') : undefined;
     const r = publish({ ...(i > 0 ? { from: path.resolve(process.argv[i + 1]) } : {}), ...(archs ? { archs } : {}) });

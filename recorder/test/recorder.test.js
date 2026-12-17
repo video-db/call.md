@@ -15,7 +15,7 @@ const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, authError, httpError, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -3826,9 +3826,14 @@ test('ready debounces changes, serializes publication and patches the newest not
 });
 
 test('429 backoff retains newest content across restart and does not let Copy bypass the limit', async t => {
+  const advance = mockClock(t);
   const ctx = consoleCall(t, { timing: { pageRateLimitMs: 250 }, fetchImpl: async () => ({ ok: false, status: 429 }) });
   ctx.ready();
-  await until(() => store.readJson(ctx.file).page_pending?.status === 'rate_limited', 1000, 'rate limit');
+  await advance(ctx.rec.pages.delay);
+  const { status, retryAt } = store.readJson(ctx.file).page_pending;
+  assert.equal(status, 'rate_limited');
+  assert.equal(retryAt, Date.now() + 250);
+  await advance(100);
   ctx.rename('While waiting');
   assert.equal((await ctx.rec.share({ meeting: ctx.id, what: 'page' })).status, 'rate_limited');
   assert.equal(ctx.fetches.length, 1);
@@ -3836,10 +3841,12 @@ test('429 backoff retains newest content across restart and does not let Copy by
   const next = setup({ dataDir: ctx.dataDir });
   t.after(() => next.rec.shutdown());
   next.rec.resumeExportPolls();
-  await tick(40);
+  await advance(retryAt - Date.now() - 1);
   assert.equal(next.fetches.length, 0);
-  await until(() => store.readJson(ctx.file).shared_page, 1500, 'resume page');
+  await advance(1);
+  assert.equal(next.fetches.length, 1);
   assert.equal(next.fetches[0].body.name, 'While waiting');
+  assert.ok(store.readJson(ctx.file).shared_page);
 });
 
 test('signed out and pre-dispatch failures wait for one page, including the recording notification and subsequent native selection', async t => {

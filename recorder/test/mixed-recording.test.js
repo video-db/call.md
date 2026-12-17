@@ -21,7 +21,7 @@ const R = require('../lib/review');
 const renderFixture = require('./review-fixture');
 const MIX = require('../lib/mix');
 const { loadSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, httpError, tick, until, useMeetingsDir } = require('./helpers');
+const { fakeSdk, FakeCaptureClient, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -762,6 +762,7 @@ test('a refused render start resumes on the next poll after rotation without exp
 });
 
 test('a render job and an upload job survive a 401 at each stage and resume after sign-in', async (t) => {
+  const advance = mockClock(t);
   const ctx = setup({ sdkOverrides: BOTH_READY, timing: { saveVideoWaitMs: 60 } });
   t.after(() => ctx.rec.shutdown());
   let key = 'initial';
@@ -773,18 +774,28 @@ test('a render job and an upload job survive a 401 at each stage and resume afte
   ctx.state.fail.uploadStatus = [httpError(401, 'Unauthorized')];
   const mt = pastMeeting(ctx, { id: '2026-11-03-1000-sync' });
   ctx.rec.pollExport(mt.id);
-  await until(() => ctx.state.renderPolls.length === 1);
+  await advance(FAST.exportFastMs); // Start the render.
+  await advance(FAST.exportFastMs); // Its first status check gets a 401.
+  assert.equal(key, null);
+  assert.equal(ctx.state.renderPolls.length, 1);
   assert.equal(infoOf(mt.dir).export.stage, 'mixing');
   const render = infoOf(mt.dir).export.render.job_url;
   key = 'second';
-  await until(() => ctx.state.uploadPolls.length === 1);
-  await tick(100);
+  await advance(FAST.exportSlowMs); // Resume the render after sign-in.
+  await advance(0); // Start the download.
+  await advance(FAST.exportFastMs); // Start the upload.
+  await advance(FAST.exportFastMs); // Its first status check also gets a 401.
+  assert.equal(key, null);
+  assert.equal(ctx.state.uploadPolls.length, 1);
+  await advance(100); // Stay signed out past the 60 ms save deadline.
+  assert.equal(ctx.state.uploadPolls.length, 1, 'no status request while signed out');
   assert.equal(saveOf(mt).stage, 'video');
   assert.equal(saveOf(mt).status, undefined);
   assert.equal(saveOf(mt).tries, 0);
   const upload = saveOf(mt).job_url;
   key = 'third';
-  await until(() => saveOf(mt).status === 'done');
+  await advance(FAST.exportSlowMs);
+  assert.equal(saveOf(mt).status, 'done');
   assert.deepEqual(ctx.state.renderPolls.map((p) => p.url), [render, render]);
   assert.deepEqual(ctx.state.uploadPolls.map((p) => p.url), [upload, upload]);
   assert.equal(ctx.state.renders.length, 1);

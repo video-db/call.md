@@ -124,15 +124,19 @@ function overRecordingControls() {
   return pointer.clientX >= r.left && pointer.clientX < r.right && pointer.clientY >= r.top && pointer.clientY < r.bottom;
 }
 
-function controlsBusy() {
-  return pressedPointers.size > 0 || press || txResize || moreOpen || nativeMenuOpen || panelMode || !state.visible;
+function inputBusy() {
+  return pressedPointers.size > 0 || Boolean(press || txResize) || !state.visible;
+}
+
+function blocksFold() {
+  return inputBusy() || moreOpen || nativeMenuOpen || Boolean(panelMode);
 }
 
 // The initial two seconds are a minimum. Every interaction buys a fresh leave
 // delay, even when the control or card disappears under a stationary pointer.
 function autoShrink() {
   if (!state.minimised || !inRecording(state)) return;
-  if (autoFolding && (overRecordingControls() || controlsBusy())) {
+  if (autoFolding && (overRecordingControls() || blocksFold())) {
     // Reverse the existing clip at its current position. Manual folds stay deliberate.
     autoFolding = false;
     peek.reset('full');
@@ -142,7 +146,7 @@ function autoShrink() {
     return;
   }
   if (sizeMode !== 'full') return;
-  if (changing || controlsBusy() || overRecordingControls()) {
+  if (changing || blocksFold() || overRecordingControls()) {
     clearTimeout(shrinkTimer);
     shrinkTimer = null;
     waitingForLeave = true;
@@ -167,7 +171,8 @@ function autoShrink() {
 }
 
 function holdPeek() {
-  peek.hold(changing || Boolean(controlsBusy()));
+  // Cards keep an open peek from folding, but must not prevent opening it.
+  peek.hold(changing || (sizeMode === 'peek' ? blocksFold() : inputBusy()));
   autoShrink();
 }
 

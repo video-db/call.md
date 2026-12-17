@@ -2197,6 +2197,24 @@ for (const platform of ['MacIntel', 'Win32']) {
     await page.waitForFunction(() => compactActive(), null, { timeout: 600 });
   });
 
+  test('a reminder holds a peek but allows hover and Expand after manual Minimise on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true });
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'reminder', text: 'Review starts at 3 PM. Record it?' } }));
+    for (const action of ['hover', 'expand']) {
+      await page.evaluate(() => chooseCompact(true));
+      await page.waitForFunction(() => compactActive() && !changing);
+      if (action === 'hover') await page.locator('#stop').hover();
+      else await page.locator('#expand').click();
+      await page.waitForFunction(() => sizeMode === 'peek' && !changing, null, { timeout: 2500 });
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(1350);
+      assert.ok(await page.evaluate(() => !panel.hidden && sizeMode === 'peek' && !changing));
+    }
+  });
+
   test('auto-shrink waits for menus, cards and the picker on ' + platform, async t => {
     const page = await fixture(t, 'dark', 1.5, platform);
     await page.setViewportSize({ width: 752, height: 600 });

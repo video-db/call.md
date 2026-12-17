@@ -50,7 +50,8 @@ window.CallmdSideDock = {
       chips.scrollLeft += e.deltaY;
       e.preventDefault();
     }, { passive: false });
-    window.addEventListener('resize', chipEdges);
+    // Sign-in can reveal the strip after both startup layout and font loading.
+    new ResizeObserver(chipEdges).observe(chips);
     document.fonts.ready.then(chipEdges);
 
     $('stop').addEventListener('click', (e) => {

@@ -36,6 +36,8 @@ function harness({ displays, area, session = 'x11', outer, python = true, reveal
       created.push(this);
     }
     setBounds(b) { this.bounds = { ...b }; }
+    setSize(width, height) { Object.assign(this.bounds, { width, height }); }
+    setMinimumSize(width, height) { this.options.minWidth = width; this.options.minHeight = height; }
     getBounds() { return { ...this.bounds }; }
     getContentBounds() { return this.getBounds(); }
     getNormalBounds() { return outer ? outer(this.bounds) : this.getBounds(); }
@@ -93,8 +95,8 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(w.shows, 1);
     assert.equal(w.options.frame, false);
     assert.equal(w.options.resizable, true);
-    assert.equal(w.options.minWidth, 360);
-    assert.equal(w.options.minHeight, 320);
+    assert.equal(w.options.minWidth, 400);
+    assert.equal(w.options.minHeight, 440);
     for (const key of ['alwaysOnTop', 'skipTaskbar', 'transparent', 'type', 'titleBarStyle']) assert.ok(!w.options[key], key);
     assert.equal(w.options.webPreferences.sandbox, true);
     assert.equal(w.options.webPreferences.contextIsolation, true);
@@ -137,6 +139,46 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   });
 }
 
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`old transcript frames grow in place and shift only enough to fit on ${platform}`, () => {
+    const second = { id: 2, workArea: { x: -910, y: -40, width: 910, height: 480 } };
+    second.bounds = second.workArea;
+    for (const [x, y, width, height, expected] of [
+      [-800, -20, 360, 320, [-800, -20, 400, 440]],
+      [-365, 100, 365, 340, [-400, 0, 400, 440]],
+      [-720, 0, 520, 380, [-720, 0, 520, 440]],
+    ]) {
+      const frame = { id: 2, x, y, width, height };
+      const h = harness({ platform, displays: [laptop, second], frame });
+      h.panel.show();
+      const b = h.win().getBounds();
+      assert.deepEqual([b.x, b.y, b.width, b.height], expected);
+    }
+  });
+}
+
+for (const session of ['x11', 'wayland']) {
+  test(`the transcript minimum follows the available work area on ${session}`, () => {
+    const display = { ...laptop, workArea: { x: 0, y: 25, width: 380, height: 410 } };
+    const h = harness({ platform: 'linux', session, displays: [display],
+      frame: { id: 1, x: 0, y: 25, width: 360, height: 320 } });
+    h.panel.show();
+    const w = h.win();
+    const position = session === 'wayland' ? { x: undefined, y: undefined } : { x: 0, y: 25 };
+    const check = (width, height) => {
+      assert.deepEqual([w.options.minWidth, w.options.minHeight], [width, height]);
+      assert.deepEqual(w.getBounds(), { ...position, width, height });
+    };
+    check(380, 410);
+    display.workArea = laptop.workArea;
+    h.panel.displayChanged();
+    check(400, 440);
+    display.workArea = { x: 0, y: 25, width: 340, height: 300 };
+    h.panel.displayChanged();
+    check(340, 300);
+  });
+}
+
 for (const scale of [1.25, 1.5, 1.75]) {
   test(`the Windows pop-out keeps its viewport through five dock cycles at ${scale}x`, () => {
     // The Windows outer rect encloses fractional edges. The renderer gets the client size.
@@ -168,12 +210,12 @@ test('Wayland leaves positioning to the compositor', () => {
   assert.equal(h.win().options.x, undefined);
   assert.equal(h.win().options.y, undefined);
   assert.equal(h.win().shows, 0);
-  h.win().setBounds({ x: 0, y: 0, width: 540, height: 420 });
+  h.win().setBounds({ x: 0, y: 0, width: 540, height: 470 });
   h.win().emit('resize');
   h.panel.destroy();
-  assert.deepEqual(saved, [{ width: 540, height: 420 }]);
+  assert.deepEqual(saved, [{ width: 540, height: 470 }]);
   h.panel.show();
-  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 420 });
+  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 470 });
 });
 
 test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length', () => {
@@ -254,7 +296,7 @@ for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minim
   const h = harness({ platform: 'win32', displays: [laptop], onPlace(frame) { frames.push({ ...frame }); return { transcript: { frame } }; } });
   h.panel.show();
   const w = h.win();
-  const bounds = { x: 177, y: 140, width: 540, height: 420 };
+  const bounds = { x: 177, y: 140, width: 540, height: 470 };
   w.setBounds(bounds);
   w.emit('resize');
   w.minimized = true;

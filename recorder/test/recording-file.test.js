@@ -4659,35 +4659,53 @@ test('Page Copy drains an already dispatched recovery through shutdown without c
   assert.deepEqual(row.copied, []);
 });
 
-test('Page Copy withholds a second missing-page reply staged before clipboard commit', async t => {
-  const { rec, id, row, read, save, file, requests, reply } = await removalFixture(t, 'live');
-  const info = read();
-  const target = info.page_creation.target;
-  save({ ...info, page_pending: { missing: { target, launch: 'previous', confirmed: false } } });
-  const patch = rec.pages.update(id, { immediate: true });
-  await until(() => requests.length);
-  const copy = rec.copyCallPage.bind(rec);
-  let staged = false;
-  rec.copyCallPage = async (...args) => {
-    const result = await copy(...args);
-    const write = store.writeJson;
-    const ack = rec.pages.acknowledgementFile(id);
-    const busy = t.mock.method(store, 'writeJson', (dest, ...rest) => {
-      if (dest === ack || dest === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-      return write(dest, ...rest);
-    });
-    reply.resolve(new Response(null, { status: 404 }));
-    await until(() => pageStages(file).length);
-    staged = result.ok && pageStages(file)[0].ack.missing.confirmed;
-    busy.mock.restore();
-    return result;
-  };
-  await row.tray();
-  await patch;
-  assert.ok(staged);
-  assert.deepEqual(requests, ['PATCH one']);
-  assert.deepEqual(row.copied, []);
-});
+for (const timing of ['before commit', 'after enumeration']) {
+  test(`Page Copy withholds a second missing-page reply staged ${timing}`, async t => {
+    const { rec, id, row, read, save, file, requests, reply } = await removalFixture(t, 'live');
+    const info = read();
+    const target = info.page_creation.target;
+    save({ ...info, page_pending: { missing: { target, launch: 'previous', confirmed: false } } });
+    const patch = rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    const copy = rec.copyCallPage.bind(rec);
+    let staged = false;
+    rec.copyCallPage = async (...args) => {
+      const result = await copy(...args);
+      const write = store.writeJson;
+      const ack = rec.pages.acknowledgementFile(id);
+      const busy = t.mock.method(store, 'writeJson', (dest, ...rest) => {
+        if (dest === ack || dest === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return write(dest, ...rest);
+      });
+      reply.resolve(new Response(null, { status: 404 }));
+      await until(() => pageStages(file).length);
+      staged = result.ok && pageStages(file)[0].ack.missing.confirmed;
+      busy.mock.restore();
+      return result;
+    };
+    let injected = false;
+    if (timing === 'after enumeration') {
+      const list = fs.readdirSync;
+      const dir = path.dirname(file);
+      t.mock.method(fs, 'readdirSync', (name, ...args) => {
+        const names = list(name, ...args);
+        if (!injected && staged && name === dir && names.includes('.page-ack.lock') &&
+            names.some(entry => entry.startsWith('.page-stage-'))) {
+          // Model a writer from an older build publishing after the first listing.
+          injected = true;
+          return names.filter(entry => !entry.startsWith('.page-reply-'));
+        }
+        return names;
+      });
+    }
+    await row.tray();
+    await patch;
+    assert.equal(injected, timing === 'after enumeration');
+    assert.ok(staged);
+    assert.deepEqual(requests, ['PATCH one']);
+    assert.deepEqual(row.copied, []);
+  });
+}
 
 test('Page Copy excludes a concurrent stage writer but never blocks write-ahead behind the receipt lock', async t => {
   const { rec, id, read, file, requests, reply } = await removalFixture(t, 'live');
@@ -4846,3 +4864,217 @@ test('Page Copy guards preserve automatic creation after a busy final meeting re
   assert.deepEqual(requests, ['POST']);
   assert.equal(read().shared_page.id, 'accepted');
 });
+
+test('Page Copy ignores a late second 404 superseded by another queue’s successful PATCH', async t => {
+  const { ctx, rec, id, read, save, file, requests, reply } = await removalFixture(t, 'live');
+  const info = read();
+  save({ ...info, page_pending: { missing: { target: info.page_creation.target, launch: 'previous', confirmed: false } } });
+  const older = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  const other = setup({ dataDir: ctx.dataDir }).rec;
+  t.after(() => other.shutdown());
+  other.d.auth.pageOwner = () => 'A';
+  other.pages.fetch = async (_, init) => { requests.push(init.method); return Response.json({}); };
+  assert.ok((await other.pages.update(id, { immediate: true })).ok);
+  const current = store.readJson(other.pages.acknowledgementFile(id));
+  reply.resolve(new Response(null, { status: 404 }));
+  await older;
+  await other.shutdown();
+  const [stage] = pageStages(file);
+  assert.equal(stage.ack.missing.confirmed, true);
+  assert.notEqual(stage.ack.attempt, current.attempt);
+  const next = reopenPages(t, ctx);
+  const fresh = await pageRow(next, id);
+  await fresh.tray();
+  assert.deepEqual(requests, ['PATCH one', 'PATCH']);
+  assert.deepEqual(fresh.copied, [next.pages.state(id).url]);
+  assert.match(fresh.copied[0], /\/one$/);
+  assert.deepEqual(store.readJson(next.pages.acknowledgementFile(id)), current);
+  assert.deepEqual(pageStages(file), [stage]);
+
+  // An unreadable request identity cannot prove that this reply was superseded.
+  const dir = path.dirname(file);
+  const staged = fs.readdirSync(dir).find(name => name.startsWith('.page-reply-'));
+  store.writeJson(path.join(dir, staged), { ...stage, binding: 'truncated' });
+  await fresh.tray();
+  assert.equal(fresh.copied.length, 1);
+});
+
+for (const change of ['clipboard account', 'POST account', 'POST credential']) {
+  test(`Page Copy refuses a changed ${change} during the final evidence read`, async t => {
+    const posting = change.startsWith('POST');
+    const { rec, ctx, id, row, requests, reply, read } = await removalFixture(t, posting ? 'replacement' : 'live');
+    const before = read();
+    const dir = rec.pages.dir(id);
+    const stat = fs.lstatSync;
+    let switched = false;
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+      if (!switched && file === dir && fs.existsSync(path.join(dir, '.page-ack.lock'))) {
+        switched = true;
+        if (change === 'POST credential') rec.d.auth.pageOwner = key => key === undefined ? 'A' : null;
+        else ctx.account.owner = 'B';
+      }
+      return stat(file, ...args);
+    });
+    reply.resolve(Response.json({ id: 'unexpected' }));
+    if (posting) await row.copy();
+    else await row.tray();
+    assert.ok(switched);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(row.copied, []);
+    assert.deepEqual(read(), before);
+  });
+}
+
+for (const method of ['POST', 'PATCH', 'DELETE']) {
+  test(`Page Copy keeps the exact ${method} reply when the stage lock is busy through Quit`, async t => {
+    const { ctx, rec, file, id, requests, remove, reply } = await removalFixture(t, method === 'POST' ? 'initial' : 'live');
+    rec.pages.fetch = async (_, init) => { requests.push(init.method); return reply.promise; };
+    const action = method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true });
+    await until(() => requests.length);
+    const mkdir = fs.mkdirSync;
+    const write = store.writeJson;
+    const lock = path.join(path.dirname(file), '.page-ack.lock');
+    let failures = 0, staged;
+    const busy = t.mock.method(fs, 'mkdirSync', (name, ...args) => {
+      if (path.basename(name).startsWith('.page-stage-')) {
+        failures++;
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return mkdir(name, ...args);
+    });
+    t.mock.method(store, 'writeJson', (dest, value, ...args) => {
+      if (path.basename(dest).startsWith('.page-reply-')) {
+        staged = { ack: value.ack, protected: fs.existsSync(lock) };
+      }
+      return write(dest, value, ...args);
+    });
+    reply.resolve(method === 'PATCH' ? new Response(null, { status: 429 }) : Response.json({ id: 'accepted' }));
+    await until(() => failures);
+    await rec.shutdown({ deadline: performance.now() + 120 });
+    await action;
+    busy.mock.restore();
+    const next = reopenPages(t, ctx);
+    const info = next.pages.readForResume(id);
+    const saved = store.readJson(next.pages.acknowledgementFile(id));
+    assert.equal(saved.method, method);
+    assert.ok(staged?.protected);
+    assert.deepEqual(saved, JSON.parse(JSON.stringify(staged.ack)));
+    if (method === 'DELETE') {
+      assert.ok(info.page_removed);
+      assert.equal(next.pages.state(id).url, undefined);
+    } else if (method === 'POST') assert.equal(info.shared_page.id, 'accepted');
+    else {
+      assert.equal(saved.status, 'rate_limited');
+      assert.equal(info.page_pending.retryAt, saved.retryAt);
+    }
+    assert.deepEqual(requests, [method]);
+  });
+}
+
+for (const method of ['PATCH', 'DELETE']) {
+  test(`Page Copy checks the exact credential at ${method} dispatch`, async t => {
+    const { rec, id, read, requests, reply, remove } = await removalFixture(t, 'live');
+    const dir = rec.pages.dir(id);
+    const original = rec.d.auth.pageOwner;
+    let rotated = false;
+    rec.d.auth.pageOwner = key => {
+      if (key === undefined) return original();
+      const ready = method === 'PATCH' ? read().page_pending?.patch_id :
+        fs.readdirSync(dir).some(name => name.startsWith('.page-delete-'));
+      if (ready) rotated = true;
+      return rotated ? null : original(key);
+    };
+    reply.resolve(Response.json({}));
+    const result = await (method === 'DELETE' ? remove() : rec.pages.update(id, { immediate: true }));
+    assert.ok(rotated);
+    assert.equal(result.ok, false);
+    assert.deepEqual(requests, []);
+    assert.equal(read().shared_page.id, 'one');
+  });
+}
+
+for (const route of ['Calls', 'Recent', 'live']) {
+  const recovery = route !== 'live';
+  const phases = ['menu', 'commit', 'owner removed', 'link refreshed'];
+  if (recovery) phases.push('credential', 'after dispatch');
+  for (const phase of phases) {
+    test(`Page Copy pins the recording and owner from ${route} through ${phase}`, async t => {
+      const { rec, id, read, save, requests, reply } = await removalFixture(t, recovery ? 'replacement' : 'live');
+      const video = (name, revision = 1) => save({ ...read(), export: {
+        status: 'ready', source: 'file', video_id: name, stream_url: `https://example.invalid/${name}.m3u8?v=${revision}`,
+      } });
+      video('first');
+      const row = await pageRow(rec, id);
+      const last = require('../lib/menus').recentCallsMenuItems({ recentCalls: rec.recentCalls() })
+        .find(item => item.action === 'copy-page');
+      const copy = rec.copyCallPage.bind(rec);
+      rec.copyCallPage = async (...args) => {
+        const result = await copy(...args);
+        if (phase === 'commit') video('second');
+        if (phase === 'owner removed') {
+          const info = read();
+          delete info.media_owner;
+          save(info);
+        }
+        return result;
+      };
+      const entered = Promise.withResolvers();
+      const credential = Promise.withResolvers();
+      if (phase === 'credential') rec.d.auth.credential = () => { entered.resolve(); return credential.promise; };
+      if (phase === 'menu') video('second');
+      if (phase === 'link refreshed') video('first', 2);
+      const action = route === 'Calls' ? row.copy() : row.tray(last.pageOffer);
+      if (phase === 'credential') {
+        await entered.promise;
+        video('second');
+        credential.resolve('key-123');
+      }
+      if (phase === 'after dispatch') {
+        await until(() => requests.length);
+        video('second');
+      }
+      reply.resolve(Response.json({ id: 'accepted' }));
+      await action;
+      const sent = recovery && !['menu', 'credential'].includes(phase);
+      assert.deepEqual(requests, sent ? ['POST'] : []);
+      assert.equal(row.copied.length, phase === 'link refreshed' ? 1 : 0);
+      if (sent) {
+        assert.equal(store.readJson(rec.pages.acknowledgementFile(id)).page_id, 'accepted');
+        if (phase === 'after dispatch') assert.equal(read().export.video_id, 'second');
+      }
+    });
+  }
+}
+
+for (const where of ['receipt', 'staged', 'archived']) {
+  for (const complete of [true, false]) {
+    test(`Page Copy refuses a stale link with a ${complete ? 'complete' : 'partial'} ${where} deletion`, async t => {
+      const { rec, id, row, remove, read, save, reply, requests } = await removalFixture(t, 'live');
+      const dir = rec.pages.dir(id);
+      const before = read();
+      const offered = rec.pages.copyOffer(id);
+      const receipt = rec.pages.acknowledgementFile(id);
+      const previous = store.readJson(receipt);
+      assert.ok((await remove()).ok);
+      const tombstone = path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('.page-removed-')));
+      const record = store.readJson(tombstone);
+      assert.equal(record.ack.creationAttempt, before.page_creation.attempt);
+      if (!complete) delete record.ack.creationAttempt;
+      save(before);
+      fs.unlinkSync(tombstone);
+      if (where === 'receipt') store.writeJson(receipt, record.ack);
+      else {
+        store.writeJson(receipt, previous);
+        const stage = path.join(dir, `.page-reply-${record.identity}-test.json`);
+        store.writeJson(where === 'staged' ? stage : tombstone, record);
+      }
+      reply.resolve(Response.json({ id: 'unexpected' }));
+      assert.equal(rec.pages.copyOffer(id), null);
+      await row.tray(offered);
+      await row.tray();
+      assert.deepEqual(row.copied, []);
+      assert.deepEqual(requests, ['DELETE one']);
+    });
+  }
+}

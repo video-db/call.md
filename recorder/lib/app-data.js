@@ -72,6 +72,7 @@ async function callRow(dataDir, id) {
   }
   const page = info?.page_pending && {
     meeting_id: id, page_owner: info.page_owner, media_owner: info.media_owner, collection_id: info.collection_id,
+    started_at: info.started_at, capture_session_id: info.capture_session_id, export: info.export,
     shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
   };
   const entry = { key, row, page };

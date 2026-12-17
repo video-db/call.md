@@ -3450,7 +3450,7 @@ try {
           if (x.classList.contains('su-choices')) {
             const pair = [...x.querySelectorAll('.su-choice')];
             const mark = pair.every((b) => getComputedStyle(b, '::before').maskImage !== 'none');
-            return { text: pair.map((b) => b.textContent).join(' / '), mark, info: x.querySelector('.su-info').dataset.tip };
+            return { text: pair.map((b) => b.innerText).join(' / '), mark, tip: pair[0].dataset.tip };
           }
           // The default's Ask is one row with the other app's logo beside it (.lead-row): its words and mark are on .lead.
           if (x.classList.contains('lead-row')) x = x.querySelector('.lead');
@@ -3504,7 +3504,7 @@ try {
     await shoot('list-not-connected');
     await w3.click('#more-btn', { force: true });
     const plain = (r) => r.rows.filter((x) => x !== '---' && !x.mark && x.text !== 'Show controls' && !/during calls/.test(x.text));
-    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings, Send feedback, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].info === 'Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
+    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings, Send feedback, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].tip === 'Connect Claude · Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
     // Claude set up as Ask's assistant; detected calls off again, so no call card covers the controls.
     const saved3 = JSON.parse(fs.readFileSync(settings3, 'utf8'));
     fs.writeFileSync(settings3, JSON.stringify({ ...saved3, detect_calls: false, assistants: { ...(saved3.assistants || {}), default: 'claude', claude: 'added' } }));
@@ -3531,7 +3531,7 @@ try {
       if (await w3.evaluate(() => document.getElementById('more').hidden)) await w3.click('#more-btn', { force: true });
       return until(() => w3.evaluate(() => {
         const b = [...document.querySelectorAll('#more .mi')].find((x) => /^Open Claude/.test(x.textContent));
-        return b ? { text: b.textContent, title: b.nextElementSibling?.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
+        return b ? { text: b.innerText, title: b.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
       }), 4000);
     };
     const before = await switchRow();

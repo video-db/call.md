@@ -28,6 +28,17 @@ function closeMore() {
   render();
 }
 
+// Keep the explanation available before the shared hover tooltip opens.
+function menuHelp(row, id, text) {
+  const help = el('span', '', text);
+  help.id = 'more-help-' + id;
+  help.hidden = true;
+  row.append(help);
+  row.classList.add('bar-help');
+  row.setAttribute('aria-describedby', help.id);
+  row.dataset.tip = text;
+}
+
 // Reuse the bar artwork when an action moves into the during-call group.
 function barMenuItem(label, icon, { control, ...options }) {
   const row = moreItem(label, options);
@@ -37,15 +48,7 @@ function barMenuItem(label, icon, { control, ...options }) {
   row.ariaLabel = label;
   row.prepend(glyph);
   if (control) {
-    // Keep the description available even before the shared hover tooltip opens.
-    const help = document.createElement('span');
-    help.id = 'more-help-' + control.id;
-    help.hidden = true;
-    help.textContent = control.dataset.tip;
-    row.append(help);
-    row.classList.add('bar-help');
-    row.setAttribute('aria-describedby', help.id);
-    row.dataset.tip = help.textContent;
+    menuHelp(row, control.id, control.dataset.tip);
     if (control.dataset.tipSettle) row.dataset.tipSettle = control.dataset.tipSettle;
   }
   return row;
@@ -585,8 +588,7 @@ function duringCallRow(o) {
   const label = `Open ${using.name} during calls`;
   const b = moreSwitch(label, o.duringCall === true, 'during');
   b.setAttribute('aria-label', label);
-  const row = el('div', 'during-row');
-  row.append(b, infoMark('A chat follows the call, a few minutes in'));
+  menuHelp(b, 'during', 'A chat follows the call, a few minutes in');
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');
@@ -603,5 +605,5 @@ function duringCallRow(o) {
     }
     b.firstChild.append(line);
   }
-  return [row];
+  return [b];
 }

@@ -2334,10 +2334,16 @@ test('floating actions keep short names and separate help from the switch', asyn
       await page.evaluate(items => { window.callmd.invoke = async () => items; }, items);
       await show(page, status, { signedIn, askDefault: 'claude', assistants: [{ id: 'claude', name: 'Claude', state: 'setup' }] });
       await page.locator('#more-btn').click();
+      assert.equal(await page.locator('#more .su-info').count(), 0);
       if (signedIn) {
-        const row = page.locator('.during-row');
-        assert.equal(await row.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true }).count(), 1);
-        assert.equal(await row.locator('button + .su-info').getAttribute('aria-label'), 'A chat follows the call, a few minutes in');
+        const row = page.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true });
+        const text = 'A chat follows the call, a few minutes in';
+        assert.equal(await page.locator('#' + await row.getAttribute('aria-describedby')).textContent(), text);
+        if (status === 'idle' && !shared) {
+          await row.hover();
+          await page.waitForFunction(text => tipEl.classList.contains('show') && tipTextEl.textContent === text, text);
+          assert.equal(await row.getAttribute('title'), null);
+        }
       }
       await page.locator('.recent-item').click();
       await page.locator('.recent-card').waitFor();

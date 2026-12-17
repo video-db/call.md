@@ -361,7 +361,8 @@ test('the connect pair keeps short labels, accessible names, masks and the recom
   }, assistants);
   await p.locator('#more-btn').click();
   const buttons = p.locator('#more .su-choice');
-  assert.deepEqual(await buttons.allTextContents(), ['Claude', 'ChatGPT']);
+  assert.deepEqual(await buttons.allInnerTexts(), ['Claude', 'ChatGPT']);
+  assert.equal(await p.locator('#more .su-info').count(), 0);
   for (const colorScheme of ['light', 'dark']) {
     await p.emulateMedia({ colorScheme });
     const pair = await buttons.evaluateAll((items) => items.map((b) => {
@@ -372,11 +373,14 @@ test('the connect pair keeps short labels, accessible names, masks and the recom
     assert.equal(pair[1].x - pair[0].x - pair[0].w, 6);
     assert.ok(pair.every((b) => b.h === 30 && b.border === '0px' && b.mask && b.mono && b.size === '14px'));
   }
-  for (const label of ['Ask Claude', 'Connect ChatGPT', 'Claude is recommended']) {
+  for (const label of ['Ask Claude', 'Connect ChatGPT']) {
     const b = p.getByRole('menuitem', { name: label, exact: true });
-    assert.equal(await b.getAttribute('data-tip'), label);
+    const tip = label === 'Ask Claude' ? 'Ask Claude · Claude is recommended' : label;
+    if (label === 'Ask Claude') {
+      assert.equal(await p.locator('#' + await b.getAttribute('aria-describedby')).textContent(), 'Claude is recommended');
+    }
     await b.hover();
-    await p.waitForFunction((label) => document.querySelector('#tip.show #tip-text')?.textContent === label, label);
+    await p.waitForFunction(text => document.querySelector('#tip.show #tip-text')?.textContent === text, tip);
   }
   await buttons.last().click();
   assert.ok(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'option-action' && m.id === 'connect-chatgpt')));

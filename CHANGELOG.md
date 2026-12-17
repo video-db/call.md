@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Help in the ⋮ menu.** Hover over an assistant choice or its during-call switch for an explanation. Settings keeps its ⓘ buttons.
+
 - **Copy last call link** in Recent calls always targets the newest call. Page removal is no longer in the menus. The separate **Copy page link** in Calls still appears only for page recovery.
 
 - **Shorter menu and Settings names.** Hover over ⓘ or focus it for an explanation. Current values stay visible beside their controls.

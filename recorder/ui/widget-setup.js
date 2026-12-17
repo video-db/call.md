@@ -29,16 +29,19 @@ function connectPair(list, menu = false) {
     const svg = MARKS[c.mark].replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
     b.style.setProperty('--mark', `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
     b.append(el('b', '', c.title));
-    setTip(b, c.tip || `Connect ${c.title}`);
+    const action = c.tip || `Connect ${c.title}`;
+    setTip(b, action);
+    if (menu && c.mark === 'claude') {
+      menuHelp(b, 'claude', 'Claude is recommended');
+      b.dataset.tip = action + ' · ' + b.dataset.tip;
+    }
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       c.onClick();
     });
     box.append(b);
   }
-  const info = infoMark('Claude is recommended');
-  if (menu) info.setAttribute('role', 'menuitem');
-  box.append(info);
+  if (!menu) box.append(infoMark('Claude is recommended'));
   return box;
 }
 

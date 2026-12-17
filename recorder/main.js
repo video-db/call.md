@@ -2750,7 +2750,14 @@ function buildMenu(items, source) {
 // Native menus take the pointer outside the renderer until they close.
 function popupWidgetMenu(menu) {
   sendWidget({ type: 'native-menu', open: true });
-  menu.popup({ window: widget, callback: () => sendWidget({ type: 'native-menu', open: false }) });
+  const win = widget;
+  menu.popup({ window: win, callback: () => {
+    if (win !== widget || win.isDestroyed()) return;
+    // Native menus capture pointer input. Both measurements are in screen DIP.
+    const point = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    sendWidget({ type: 'native-menu', open: false, cursor: { clientX: point.x - bounds.x, clientY: point.y - bounds.y } });
+  } });
 }
 
 /** The right-click menu on the floating controls. */

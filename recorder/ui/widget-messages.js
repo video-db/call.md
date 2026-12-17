@@ -46,8 +46,19 @@ function glowBar() {
 window.callmd.on('widget', (msg) => {
   if (!msg) return;
   if (msg.type === 'shape') return msg.refresh ? refreshShape?.() : watchShape();
-  if (msg.type === 'native-menu') nativeMenuOpen = msg.open;
-  else if (msg.type === 'state') {
+  if (msg.type === 'native-menu') {
+    nativeMenuOpen = msg.open;
+    if (!msg.open) {
+      if (msg.cursor) {
+        const { clientX, clientY } = msg.cursor;
+        hitTest({ clientX, clientY, target: document.elementFromPoint(clientX, clientY) });
+      }
+      if (sizeMode === 'peek') {
+        if (overRecordingControls()) trackPeek(pointer);
+        else peek.leave();
+      }
+    }
+  } else if (msg.type === 'state') {
     const before = state;
     state = { ...state, ...msg.state, sentAt: Date.now() };
     compactState(before);

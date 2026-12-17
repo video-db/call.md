@@ -2,7 +2,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -2466,5 +2467,83 @@ for (const platform of ['MacIntel', 'Win32']) {
     await page.locator('#stop').click({ button: 'right' });
     assert.deepEqual(await actions(), [{ type: 'minimise', on: false }, { type: 'menu' }]);
     assert.equal(await page.evaluate(() => sizeMode), 'full');
+  });
+}
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('native dismissal samples the cursor without a renderer move on ' + platform, async t => {
+    const page = await fixture(t, 'light', platform === 'Win32' ? 1.5 : 1, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, txHeight: 175 });
+    await page.evaluate(() => chooseCompact(true));
+    await page.clock.install();
+    const source = await readFile(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const messages = [];
+    let close, cursor;
+    const widget = { isDestroyed: () => false, getContentBounds: () => ({ x: -840, y: 120 }) };
+    const popup = runInNewContext(source.match(/^function popupWidgetMenu\([^]*?^}/m)[0] + '\npopupWidgetMenu', {
+      widget, screen: { getCursorScreenPoint: () => cursor }, sendWidget: msg => messages.push(msg),
+    });
+    for (const target of ['outside', 'tx', 'stop']) {
+      await page.locator('#tx').click({ button: 'right' });
+      popup({ popup(opts) { close = opts.callback; } });
+      await page.evaluate(msg => emit(msg), messages.shift());
+      if (target !== 'outside') await page.evaluate(() => document.dispatchEvent(new MouseEvent('mouseleave')));
+      await page.clock.runFor(1500);
+      assert.equal(await page.evaluate(() => sizeMode), 'peek');
+      const [x, y] = target === 'outside' ? [2, 2] : await center(page, '#' + target);
+      cursor = { x: x - 840, y: y + 120 };
+      close();
+      await page.evaluate(msg => emit(msg), messages.shift());
+      if (target !== 'outside') {
+        await page.clock.runFor(1500);
+        assert.equal(await page.evaluate(() => sizeMode), 'peek');
+        await page.mouse.move(2, 2);
+      }
+      await page.clock.runFor(1150);
+      assert.equal(await page.evaluate(() => sizeMode), 'peek');
+      await page.clock.runFor(100);
+      assert.ok(await page.evaluate(() => compactActive() && state.minimised));
+    }
+  });
+}
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('a quick native dismissal counts leave time during the opening reveal on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, txHeight: 175 });
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => compactActive() && !changing);
+    for (const outside of [true, false]) {
+      await page.locator('#tx').click({ button: 'right' });
+      await page.evaluate(() => emit({ type: 'native-menu', open: true }));
+      await page.waitForTimeout(100);
+      const [clientX, clientY] = outside ? [1, 1] : await center(page, '#tx');
+      const opening = await page.evaluate(cursor => {
+        window.times = { start: performance.now() };
+        const observer = new MutationObserver(() => {
+          if (compactActive()) {
+            times.fold = performance.now();
+            observer.disconnect();
+          }
+        });
+        observer.observe(bar, { attributes: true, attributeFilter: ['data-size'] });
+        emit({ type: 'native-menu', open: false, cursor });
+        return changing && sizeMode === 'peek';
+      }, { clientX, clientY });
+      assert.ok(opening);
+      if (!outside) {
+        await page.waitForTimeout(100);
+        await page.evaluate(() => document.addEventListener('mousemove', () => { times.start = performance.now(); }, { once: true }));
+        await page.mouse.move(1, 1);
+      }
+      await page.waitForFunction(() => compactActive() && !changing);
+      const delay = await page.evaluate(() => times.fold - times.start);
+      assert.ok(delay >= 1190 && delay < 1350, 'leave delay ' + delay);
+    }
   });
 }

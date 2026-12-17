@@ -169,7 +169,8 @@ function autoShrink() {
 
 function holdPeek() {
   // Cards keep an open peek from folding, but must not prevent opening it.
-  peek.hold(changing || (sizeMode === 'peek' ? blocksFold() : inputBusy()));
+  // The leave delay outlasts the reveal. Count it from dismissal even during opening.
+  peek.hold(sizeMode === 'peek' ? blocksFold() : changing || inputBusy());
   autoShrink();
 }
 
@@ -318,6 +319,7 @@ function peekRect() {
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
 }
 function trackPeek(e) {
+  if (nativeMenuOpen) return;
   const over = e.type !== 'mouseleave' && window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY);
   if (!changing && !press) {
     if (!over || compactActive() || releasingStop) holdStopPosition(over);

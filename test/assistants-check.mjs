@@ -1721,7 +1721,7 @@ for (const theme of ['light', 'dark']) {
     await p.locator('#q').fill('Project');
     await p.keyboard.press('Shift+Enter');
     await p.waitForFunction(() => document.getElementById('count').textContent === '120/120');
-    for (const width of [460, 360, 460]) {
+    for (const width of [460, 400, 360, 460]) {
       await p.setViewportSize({ width, height: 420 });
       await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       const state = await p.evaluate(() => {
@@ -1749,6 +1749,55 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+for (const theme of ['light', 'dark']) {
+  test('the 400×440 transcript keeps three lines, suggestions and controls usable in ' + theme, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 400, height: 440 });
+    // The snapshot may arrive after the initially hidden chips have finished layout.
+    await p.evaluate(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))));
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (const [i, text] of ['Can we share the notes?', 'Yes, after the meeting.', 'Thanks for checking.'].entries()) {
+        emit({ type: 'caption', caption: { uid: i + 1, src: i === 1 ? 'them' : 'me', text, final: true, at: 6000 * i } });
+      }
+    });
+    await p.waitForSelector('.ut');
+    await p.evaluate(() => document.fonts.ready.then(() => true));
+    const visible = await p.evaluate(() => {
+      const mid = document.querySelector('.mid').getBoundingClientRect();
+      return [...document.querySelectorAll('.ut')].filter(row => {
+        const r = row.getBoundingClientRect();
+        return r.top >= mid.top && r.bottom <= mid.bottom &&
+          row.contains(document.elementFromPoint(r.left + 5, r.top + 5));
+      }).length;
+    });
+    assert.equal(visible, 3);
+    assert.equal(await p.locator('#clock').innerText(), '1:02:03');
+    assert.match(await p.locator('#band-t').innerText(), /^Tip/);
+    for (const id of ['tab-tx', 'tab-coach', 'dock', 'q', 'copy', 'band-x', 'stop', 'ask']) {
+      await p.locator('#' + id).click({ trial: true });
+    }
+    const chips = p.locator('#chips');
+    assert.ok(await chips.locator('.chip').count() > 1);
+    await p.waitForFunction(() => document.querySelector('#chips.more-end:not(.more-start)'));
+    await chips.hover();
+    await p.mouse.wheel(0, 300);
+    await p.waitForFunction(() => document.querySelector('#chips.more-start:not(.more-end)'));
+    assert.notEqual(await chips.evaluate(el => getComputedStyle(el).maskImage), 'none');
+    const last = chips.locator('.chip').last();
+    const end = await last.boundingBox();
+    const strip = await chips.boundingBox();
+    assert.ok(end.x >= strip.x && end.x + end.width <= strip.x + strip.width + 0.5);
+    await last.click({ trial: true });
+    await p.locator('#q').fill('notes');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '1/1');
+    assert.ok((await p.locator('#q').boundingBox()).width >= 96);
+  });
+}
+
 test('the transcript header drags the window and its buttons and fields keep their own input', async t => {
   const p = await page(t, 'sidepanel', {});
   const region = selector => p.locator(selector).first().evaluate(e => getComputedStyle(e).webkitAppRegion);
@@ -1761,7 +1810,7 @@ test('the transcript header drags the window and its buttons and fields keep the
   assert.deepEqual(await p.evaluate(() => window.qa.sent.map(m => m.type)), ['ready', 'dock']);
 });
 
-for (const [width, height] of [[360, 320], [460, 632], [540, 420], [460, 800]]) {
+for (const [width, height] of [[360, 320], [400, 440], [460, 632], [540, 420], [460, 800]]) {
   test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
     const panel = { width, height };
     const p = await page(t, 'sidepanel', {});

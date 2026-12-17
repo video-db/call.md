@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function harness({ displays, area, session = 'x11', python = true, reveal, ...callbacks }) {
+function harness({ displays, area, session = 'x11', outer, client, python = true, reveal, ...callbacks }) {
   const listeners = new Map();
   const created = [];
   const reveals = [];
@@ -36,8 +36,13 @@ function harness({ displays, area, session = 'x11', python = true, reveal, ...ca
       created.push(this);
     }
     setBounds(b) { this.bounds = { ...b }; }
+    setSize(width, height) { Object.assign(this.bounds, { width, height }); }
+    setMinimumSize(width, height) { this.options.minWidth = width; this.options.minHeight = height; }
     getBounds() { return { ...this.bounds }; }
-    getNormalBounds() { return this.getBounds(); }
+    getContentBounds() { return client ? client(this.bounds) : this.getBounds(); }
+    getNormalBounds() { return outer ? outer(this.bounds) : this.getBounds(); }
+    isMaximized() { return false; }
+    isFullScreen() { return false; }
     isMinimized() { return !!this.minimized; }
     setMenuBarVisibility(on) { assert.equal(on, false); }
     isVisible() { return this.visible; }
@@ -90,8 +95,8 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(w.shows, 1);
     assert.equal(w.options.frame, false);
     assert.equal(w.options.resizable, true);
-    assert.equal(w.options.minWidth, 360);
-    assert.equal(w.options.minHeight, 320);
+    assert.equal(w.options.minWidth, 400);
+    assert.equal(w.options.minHeight, 440);
     for (const key of ['alwaysOnTop', 'skipTaskbar', 'transparent', 'type', 'titleBarStyle']) assert.ok(!w.options[key], key);
     assert.equal(w.options.webPreferences.sandbox, true);
     assert.equal(w.options.webPreferences.contextIsolation, true);
@@ -134,6 +139,180 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   });
 }
 
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`old transcript frames grow in place and shift only enough to fit on ${platform}`, () => {
+    const second = { id: 2, workArea: { x: -910, y: -40, width: 910, height: 480 } };
+    second.bounds = second.workArea;
+    for (const [x, y, width, height, expected] of [
+      [-800, -20, 360, 320, [-800, -20, 400, 440]],
+      [-365, 100, 365, 340, [-400, 0, 400, 440]],
+      [-720, 0, 520, 380, [-720, 0, 520, 440]],
+    ]) {
+      const frame = { id: 2, x, y, width, height };
+      const h = harness({ platform, displays: [laptop, second], frame });
+      h.panel.show();
+      const b = h.win().getBounds();
+      assert.deepEqual([b.x, b.y, b.width, b.height], expected);
+    }
+  });
+}
+
+for (const session of ['x11', 'wayland']) {
+  test(`the transcript minimum follows the available work area on ${session}`, () => {
+    const display = { ...laptop, workArea: { x: 0, y: 25, width: 380, height: 410 } };
+    const h = harness({ platform: 'linux', session, displays: [display],
+      frame: { id: 1, x: 0, y: 25, width: 360, height: 320 } });
+    h.panel.show();
+    const w = h.win();
+    const position = session === 'wayland' ? { x: undefined, y: undefined } : { x: 0, y: 25 };
+    const check = (width, height) => {
+      assert.deepEqual([w.options.minWidth, w.options.minHeight], [width, height]);
+      assert.deepEqual(w.getBounds(), { ...position, width, height });
+    };
+    check(380, 410);
+    display.workArea = laptop.workArea;
+    h.panel.displayChanged();
+    check(400, 440);
+    display.workArea = { x: 0, y: 25, width: 340, height: 300 };
+    h.panel.displayChanged();
+    check(340, 300);
+  });
+}
+
+for (const scale of [1.25, 1.5, 1.75]) {
+  test(`the Windows pop-out keeps its viewport through five dock cycles at ${scale}x`, () => {
+    // The Windows outer rect encloses fractional edges. The renderer gets the client size.
+    const enclosing = dip => Math.ceil((Math.round(dip * scale) + 0.5) / scale);
+    const outer = b => ({ ...b, width: enclosing(b.width), height: enclosing(b.height) });
+    const target = { x: 85, y: 60, width: 510, height: 530 };
+    assert.equal(outer(target).height, 531);
+    let frame;
+    const h = harness({ platform: 'win32', displays: [laptop], outer,
+      onPlace(next) { frame = { ...next }; return { transcript: { frame } }; },
+      onDock() { h.panel.destroy(); } });
+    h.panel.show();
+    h.win().setBounds(target);
+    h.win().emit('resize');
+    for (let n = 0; n < 5; n++) {
+      if (n === 2) h.win().minimize();
+      h.send({ type: 'dock' });
+      assert.deepEqual(frame, { ...target, id: laptop.id });
+      h.panel.show();
+      assert.deepEqual(h.win().getContentBounds(), target);
+    }
+  });
+}
+
+// Electron 42 on Windows 11. Replay both sides of the fractional conversion.
+// The same display can shrink or grow a window depending on its origin.
+for (const [scale, x, y, clientWidth, clientHeight, outerWidth, outerHeight] of [
+  [1,    84, 60, 510, 530, 510, 530],
+  [1.25, 84, 60, 511, 531, 512, 531],
+  [1.5,  84, 60, 510, 530, 511, 531],
+  [1.75, 84, 60, 509, 530, 511, 530],
+  [1.75, 85, 38, 509, 530, 512, 531],
+]) {
+  test(`Windows ${scale}x at x=${x} preserves content and saved size through five dock cycles`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = b => {
+      if (scale === 1.25) {
+        const rounded = dip => dip + (dip % 4 >= 2 ? 1 : 0);
+        return { ...b, width: rounded(b.width), height: rounded(b.height) };
+      }
+      if (scale === 1.75) {
+        const width = b.x === 84 && b.width === 509 ? 509 : b.width - 1;
+        return { ...b, x: b.x + 1, width };
+      }
+      if (scale === 1.5) return { ...b, x: b.x + 1 };
+      return b;
+    };
+    const outer = b => ({ ...b, width: b.width + outerWidth - 510, height: b.height + outerHeight - 530 });
+    const display = { ...laptop, scaleFactor: scale };
+    const target = { x, y, width: 510, height: 530 };
+    let frame;
+    let writes = 0;
+    const open = () => {
+      const h = harness({ platform: 'win32', displays: [display], frame, outer, client,
+        onPlace(next) {
+          writes++;
+          frame = { ...next };
+          return { transcript: { frame } };
+        },
+        onDock() { h.panel.destroy(); } });
+      h.panel.show();
+      return h;
+    };
+    let h = open();
+    h.win().setBounds(target);
+    h.win().emit('resize');
+    t.mock.timers.tick(201);
+    assert.deepEqual(frame, { id: laptop.id, x, y, width: clientWidth, height: clientHeight });
+    let first;
+    for (let cycle = 1; cycle <= 5; cycle++) {
+      if (cycle === 3) h.win().minimize();
+      h.send({ type: 'dock' });
+      assert.ok(h.win().isDestroyed());
+      if (cycle === 4) h = open(); // Include a restart from the persisted frame.
+      else h.panel.show();
+      const w = h.win();
+      w.emit('resize'); // Even a late programmatic notification must not update settings.
+      t.mock.timers.tick(201);
+      assert.deepEqual(w.getContentBounds(), client(target));
+      const normal = w.getNormalBounds();
+      assert.deepEqual([normal.x, normal.y], [x, y]);
+      assert.ok(Math.abs(normal.width - outerWidth) <= 1);
+      assert.equal(normal.height, outerHeight);
+      first ??= normal;
+      assert.deepEqual(normal, first);
+      assert.equal(writes, 1);
+    }
+  });
+}
+
+test('the Windows default and work-area clamp never become a user resize', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const display = { ...laptop, scaleFactor: 1.75 };
+  const h = harness({ platform: 'win32', displays: [display],
+    client: b => ({ ...b, width: b.width - 1 }),
+    onPlace() { assert.fail('programmatic placement must not overwrite settings'); } });
+  for (let i = 0; i < 2; i++) {
+    h.panel.show();
+    const w = h.win();
+    assert.deepEqual(w.getBounds(), { x: 980, y: 25, width: 460, height: 850 });
+    w.emit('resize');
+    t.mock.timers.tick(201);
+    display.workArea = { x: 0, y: 0, width: 380, height: 410 };
+    h.panel.displayChanged();
+    assert.deepEqual(w.getBounds(), display.workArea);
+    w.emit('move');
+    t.mock.timers.tick(201);
+    h.panel.destroy();
+    display.workArea = laptop.workArea;
+  }
+});
+
+test('a Windows restore never saves an unreachable size back, but a real one-DIP resize counts', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frame = { id: 1, x: 85, y: 60, width: 510, height: 530 };
+  const saved = [];
+  const h = harness({ platform: 'win32', displays: [laptop], frame,
+    client: b => ({ ...b, width: b.width === 510 ? 511 : b.width }),
+    onPlace(next) { saved.push({ ...next }); return { transcript: { frame: next } }; } });
+  h.panel.show();
+  h.panel.destroy();
+  assert.deepEqual(saved, []);
+  h.panel.show();
+  const w = h.win();
+  w.setBounds({ ...w.getBounds(), x: 86 });
+  w.emit('move');
+  t.mock.timers.tick(201);
+  assert.deepEqual(saved, [{ ...frame, x: 86 }]);
+  w.setBounds({ ...w.getBounds(), height: 531 });
+  w.emit('resize');
+  h.panel.destroy();
+  assert.deepEqual(saved[1], { ...frame, x: 86, height: 531 });
+});
+
 test('Wayland leaves positioning to the compositor', () => {
   const saved = [];
   const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace(frame) { saved.push({ ...frame }); return { transcript: { frame } }; } });
@@ -141,12 +320,12 @@ test('Wayland leaves positioning to the compositor', () => {
   assert.equal(h.win().options.x, undefined);
   assert.equal(h.win().options.y, undefined);
   assert.equal(h.win().shows, 0);
-  h.win().setBounds({ x: 0, y: 0, width: 540, height: 420 });
+  h.win().setBounds({ x: 0, y: 0, width: 540, height: 470 });
   h.win().emit('resize');
   h.panel.destroy();
-  assert.deepEqual(saved, [{ width: 540, height: 420 }]);
+  assert.deepEqual(saved, [{ width: 540, height: 470 }]);
   h.panel.show();
-  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 420 });
+  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 470 });
 });
 
 test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length', () => {
@@ -227,7 +406,7 @@ for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minim
   const h = harness({ platform: 'win32', displays: [laptop], onPlace(frame) { frames.push({ ...frame }); return { transcript: { frame } }; } });
   h.panel.show();
   const w = h.win();
-  const bounds = { x: 177, y: 140, width: 540, height: 420 };
+  const bounds = { x: 177, y: 140, width: 540, height: 470 };
   w.setBounds(bounds);
   w.emit('resize');
   w.minimized = true;

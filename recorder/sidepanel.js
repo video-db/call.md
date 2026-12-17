@@ -5,12 +5,24 @@ const { BrowserWindow, screen, ipcMain } = require('electron');
 const windows = require('./windows');
 
 const QUESTION_LIMIT = 4000;
-const minWidth = 360;
-const minHeight = 320;
+
+function minimum(a) {
+  return { minWidth: Math.min(400, a.width), minHeight: Math.min(440, a.height) };
+}
 
 function fits(b, a) {
-  return b.width >= minWidth && b.height >= minHeight && b.x >= a.x && b.y >= a.y
-    && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
+  return b.x >= a.x && b.y >= a.y && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
+}
+
+// Preserve a saved origin unless growing the old window would cross an edge.
+function fit(b, a, compositor) {
+  const { minWidth, minHeight } = minimum(a);
+  const width = Math.min(a.width, Math.max(minWidth, b.width));
+  const height = Math.min(a.height, Math.max(minHeight, b.height));
+  if (compositor) return { width, height };
+  const x = Math.max(a.x, Math.min(b.x, a.x + a.width - width));
+  const y = Math.max(a.y, Math.min(b.y, a.y + a.height - height));
+  return { x, y, width, height };
 }
 
 function createSidePanel({
@@ -25,36 +37,87 @@ function createSidePanel({
   let ready = false;
   let openings = 0;
   let saveTimer;
+  let lastContent;
+  let placement;
+  let limits;
 
-  function restore() {
-    const a = area();
-    const width = Math.min(460, a.width);
-    if (compositor) {
-      if (frame && frame.width <= a.width && frame.height <= a.height) return { width: frame.width, height: frame.height };
-      return { width, height: a.height };
+  function normalFrame(own) {
+    const bounds = own.getNormalBounds();
+    if (platform !== 'win32') return bounds;
+    // Keep the normal origin. Windows can inset the content origin by a DIP.
+    if (!own.isMinimized() && !own.isMaximized() && !own.isFullScreen()) {
+      const { width, height } = own.getContentBounds();
+      lastContent = { width, height };
     }
-    if (frame) {
-      const display = screen.getAllDisplays().find(d => d.id === frame.id);
-      if (display && fits(frame, display.workArea)) {
-        const { x, y, width, height } = frame;
-        return { x, y, width, height };
+    return { ...bounds, ...lastContent };
+  }
+
+  function placeWindowsPanel(own, bounds, work, saved) {
+    lastContent = { width: bounds.width, height: bounds.height };
+    own.setBounds(bounds);
+    // Windows rounds even the client size in either direction at fractional
+    // scales. Check the adjacent DIP request before showing a restored frame.
+    if (saved) {
+      const measured = normalFrame(own);
+      const adjacent = (key, min, max) => {
+        const value = bounds[key] + Math.sign(bounds[key] - measured[key]);
+        return value >= min && value <= max ? value : bounds[key];
+      };
+      const width = adjacent('width', limits.minWidth, work.x + work.width - bounds.x);
+      const height = adjacent('height', limits.minHeight, work.y + work.height - bounds.y);
+      if (width !== bounds.width || height !== bounds.height) {
+        own.setBounds({ ...bounds, width, height });
+        const actual = normalFrame(own);
+        // Some sizes fall between two possible client sizes. Keep the original
+        // request on each axis where the adjustment didn't improve the fit.
+        const closer = key => Math.abs(actual[key] - bounds[key]) < Math.abs(measured[key] - bounds[key]);
+        const bestWidth = closer('width') ? width : bounds.width;
+        const bestHeight = closer('height') ? height : bounds.height;
+        if (bestWidth !== width || bestHeight !== height) own.setBounds({ ...bounds, width: bestWidth, height: bestHeight });
       }
     }
-    return { x: a.x + a.width - width, y: a.y, width, height: a.height };
+    placement = { requested: bounds, actual: normalFrame(own), frame };
+  }
+
+  function restore() {
+    // Check the old frame against its own display before applying the new minimum.
+    if (frame && !compositor) {
+      const work = screen.getAllDisplays().find(d => d.id === frame.id)?.workArea;
+      if (work && fits(frame, work)) return { bounds: fit(frame, work, false), work, saved: true };
+    }
+    const work = area();
+    const width = Math.min(460, work.width);
+    const initial = { x: work.x + work.width - width, y: work.y, width, height: work.height };
+    return { bounds: fit(compositor && frame ? frame : initial, work, compositor), work };
+  }
+
+  function updateMinimum(own, work) {
+    const { minWidth, minHeight } = minimum(work);
+    if (minWidth !== limits.minWidth || minHeight !== limits.minHeight) {
+      limits = { minWidth, minHeight };
+      own.setMinimumSize(minWidth, minHeight);
+    }
   }
 
   function remember(own) {
     if (own !== win || own.isDestroyed()) return;
-    // Normal bounds retain the last restore size even when a minimise beats the debounce.
-    const bounds = own.getNormalBounds();
-    const { width, height } = bounds;
-    if (width < minWidth || height < minHeight) return;
-    let next = { width, height };
-    if (!compositor) {
-      const display = screen.getDisplayMatching(bounds);
-      if (!fits(bounds, display.workArea)) return;
-      next = { ...bounds, id: display.id };
+    const bounds = normalFrame(own);
+    // A move must not turn an unrepresentable size into a new preference.
+    // Compare exactly, so even a one-DIP manual resize still counts.
+    if (placement) {
+      const keys = ['x', 'y', 'width', 'height'];
+      if (frame === placement.frame && keys.every(k => bounds[k] === placement.actual[k])) return;
+      for (const k of keys) {
+        if (bounds[k] === placement.actual[k]) bounds[k] = placement.requested[k];
+      }
     }
+    const { width, height } = bounds;
+    const display = compositor ? null : screen.getDisplayMatching(bounds);
+    const work = display ? display.workArea : area();
+    if (display && !fits(bounds, work)) return;
+    const { minWidth, minHeight } = minimum(work);
+    if (width < minWidth || height < minHeight) return;
+    const next = display ? { ...bounds, id: display.id } : { width, height };
     // Wayland writes only size. A previous X11 position may still be present on disk.
     const matches = saved => saved && Object.keys(next).every(k => saved[k] === next[k]);
     if (matches(frame)) return;
@@ -65,27 +128,35 @@ function createSidePanel({
   function make(popOutAt) {
     ready = false;
     openings += 1;
-    const bounds = restore();
+    const { bounds, work, saved } = restore();
+    limits = minimum(work);
     // Only an explicit X11 pop-out needs the one-time restack. Without
     // the system helper, retain the ordinary inactive window from the start.
     const reveal = platform === 'linux' && !compositor && popOutAt !== undefined
       && require('node:fs').existsSync('/usr/bin/python3');
     const own = (win = new BrowserWindow({
       ...(reveal && { type: 'utility' }),
-      ...bounds, minWidth, minHeight, resizable: true, frame: false, show: false,
+      ...bounds, ...limits, resizable: true, frame: false, show: false,
       title: 'Call.md transcript', backgroundColor: background(), acceptFirstMouse: true,
       webPreferences: windows.webPreferences({ spellcheck: false }),
     }));
     own.setMenuBarVisibility(false);
     own.setContentProtection(contentProtected());
     windows.lockNavigation(own);
-    if (platform === 'win32') own.setBounds(bounds);
+    if (platform === 'win32') placeWindowsPanel(own, bounds, work, saved);
     function scheduleSave() {
       if (own !== win || (!own.isVisible() && !own.isMinimized())) return;
+      // A minimise can beat the debounce. Capture the normal content size now.
+      if (platform === 'win32') normalFrame(own);
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => remember(own), 200);
     }
-    own.on('move', scheduleSave);
+    own.on('move', () => {
+      if (own === win && !compositor && !own.isDestroyed()) {
+        updateMinimum(own, screen.getDisplayMatching(own.getNormalBounds()).workArea);
+      }
+      scheduleSave();
+    });
     own.on('resize', scheduleSave);
     own.on('close', () => remember(own));
     own.webContents.on('did-start-loading', () => { if (win === own) ready = false; });
@@ -197,9 +268,15 @@ function createSidePanel({
     },
     destroy: retire,
     displayChanged() {
-      if (compositor || !win || win.isDestroyed()) return;
-      const bounds = win.getNormalBounds();
-      if (!screen.getAllDisplays().some(d => fits(bounds, d.workArea))) win.setBounds(restore());
+      if (!win || win.isDestroyed()) return;
+      const bounds = normalFrame(win);
+      const work = compositor ? area() : screen.getDisplayMatching(bounds).workArea;
+      const next = fit(bounds, work, compositor);
+      updateMinimum(win, work);
+      if (Object.keys(next).every(k => bounds[k] === next[k])) return;
+      if (compositor) win.setSize(next.width, next.height);
+      else if (platform === 'win32') placeWindowsPanel(win, next, work, false);
+      else win.setBounds(next);
     },
     send,
     state(next) {

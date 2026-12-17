@@ -62,11 +62,16 @@ function createSidePanel({
     if (matches(onPlace(next)?.transcript?.frame)) frame = next;
   }
 
-  function make() {
+  function make(popOutAt) {
     ready = false;
     openings += 1;
     const bounds = restore();
+    // Only an explicit X11 pop-out needs the one-time restack. Without
+    // the system helper, retain the ordinary inactive window from the start.
+    const reveal = platform === 'linux' && !compositor && popOutAt !== undefined
+      && require('node:fs').existsSync('/usr/bin/python3');
     const own = (win = new BrowserWindow({
+      ...(reveal && { type: 'utility' }),
       ...bounds, minWidth, minHeight, resizable: true, frame: false, show: false,
       title: 'Call.md transcript', backgroundColor: background(), acceptFirstMouse: true,
       webPreferences: windows.webPreferences({ spellcheck: false }),
@@ -96,6 +101,17 @@ function createSidePanel({
       ready = false;
       onDock('closed');
     });
+    if (reveal) {
+      const cancel = () => { popOutAt = null; };
+      const events = ['hide', 'minimize', 'focus', 'blur'];
+      for (const event of events) own.once(event, cancel);
+      own.once('ready-to-show', () => {
+        for (const event of events) own.removeListener(event, cancel);
+        if (win !== own || own.isDestroyed()) return;
+        // Even a cancelled request needs its ordinary window type back.
+        require('./lib/x11-transcript').revealTranscript(own, popOutAt);
+      });
+    }
     own.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
   }
 
@@ -139,8 +155,8 @@ function createSidePanel({
   });
 
   return {
-    show() {
-      if (!win || win.isDestroyed()) make();
+    show(popOutAt) {
+      if (!win || win.isDestroyed()) make(popOutAt);
       // State updates must never restore a minimised window or raise it over the call.
       if (win.isVisible() || win.isMinimized()) return;
       if (compositor) win.show(); // Wayland decides focus. showInactive is unsupported.

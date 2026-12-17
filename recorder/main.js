@@ -1331,11 +1331,11 @@ function coachTip(msg) {
 // The transcript window follows the live session independently of the bar's visibility.
 let sidePanel = null;
 
-function syncSidePanel(state) {
+function syncSidePanel(state, popOutAt) {
   if (!sidePanel) return;
   const t = getSettings().transcript || {};
   if (!live(state.status) || !state.captions) sidePanel.destroy();
-  else if (t.popped === true && CAP.txShown(state, txModel)) sidePanel.show();
+  else if (t.popped === true && CAP.txShown(state, txModel)) sidePanel.show(popOutAt);
   else sidePanel.hide();
 }
 
@@ -1343,12 +1343,14 @@ function syncSidePanel(state) {
 function setTranscriptPopped(on, why = 'button') {
   if (quitting || exiting) return;
   if (Boolean((getSettings().transcript || {}).popped) === on) return;
+  // Only this click can request a one-time reveal. A later state update must not inherit it.
+  const popOutAt = on ? process.hrtime.bigint() : undefined;
   setSettings({ transcript: { popped: on } });
   ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
   if (on) tipDone('pop-out');
   else if (sidePanel) sidePanel.destroy();
   log('info', on ? 'transcript popped out' : 'transcript docked', { why });
-  pushState();
+  pushState(popOutAt);
 }
 
 /** A click on a line of the live transcript: its moment is pinned with the call, the line shows a pin, and a toast says when. */
@@ -1535,7 +1537,7 @@ function setCaptions(on) {
   refreshTray(true);
 }
 
-function pushState() {
+function pushState(popOutAt) {
   if (!recorder || !auth) return;
   const m = recorder.m;
   const state = {
@@ -1579,7 +1581,7 @@ function pushState() {
   sendWidget({ type: 'state', state });
   if (sidePanel) {
     sidePanel.state(state);
-    syncSidePanel(state);
+    syncSidePanel(state, popOutAt);
   }
 }
 

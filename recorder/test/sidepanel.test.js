@@ -9,9 +9,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function harness({ displays, area, session = 'x11', ...callbacks }) {
+function harness({ displays, area, session = 'x11', python = true, ...callbacks }) {
   const listeners = new Map();
   const created = [];
+  const reveals = [];
   // As Electron's: the display a rect is most on, or else the nearest one.
   const gap = (b, d) => Math.hypot(Math.max(0, d.bounds.x - (b.x + b.width / 2), b.x + b.width / 2 - (d.bounds.x + d.bounds.width)), Math.max(0, d.bounds.y - (b.y + b.height / 2), b.y + b.height / 2 - (d.bounds.y + d.bounds.height)));
   const screen = {
@@ -55,6 +56,8 @@ function harness({ displays, area, session = 'x11', ...callbacks }) {
     process,
     require(id) {
       if (id === 'electron') return electron;
+      if (id === 'node:fs') return { existsSync: () => python };
+      if (id === './lib/x11-transcript') return { revealTranscript: (own, at) => reveals.push([own, at]) };
       if (id === './windows') {
         const windows = require('../windows');
         return { ...windows, placedByCompositor: platform => windows.placedByCompositor(platform, { XDG_SESSION_TYPE: session }) };
@@ -67,7 +70,7 @@ function harness({ displays, area, session = 'x11', ...callbacks }) {
   const panel = context.module.exports.createSidePanel({ area, platform: 'darwin', ...callbacks });
   const win = () => created.at(-1);
   const send = (msg) => listeners.get('transcript')({ sender: win().webContents }, msg);
-  return { panel, win, send };
+  return { panel, win, send, reveals };
 }
 
 const laptop = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 850 } };
@@ -282,3 +285,63 @@ for (const session of ['x11', 'wayland']) for (const failOnce of [false, true]) 
     if (session === 'x11') assert.deepEqual(saved, { ...bounds, id: laptop.id });
   });
 }
+
+test('only the explicit pop-out carries the click time, even when saving takes time', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const settings = { transcript: { popped: false } };
+  const state = { status: 'recording', transcript: true, captions: true };
+  const shows = [];
+  let now = 10n;
+  const CAP = require('../ui/captions');
+  const context = {
+    CAP, txModel: CAP.create(), live: () => true, quitting: false, exiting: false,
+    process: { hrtime: { bigint: () => now } },
+    sidePanel: { show: at => shows.push(at) },
+    getSettings: () => settings,
+    setSettings(next) { now = 20n; Object.assign(settings, next); },
+    ui() {}, tipDone() {}, log() {}, pushState(at) { context.syncSidePanel(state, at); },
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function syncSidePanel('), source.indexOf('function pinMoment(')), context);
+  context.setTranscriptPopped(true);
+  context.pushState();
+  assert.deepEqual(shows, [10n, undefined]);
+});
+
+for (const [platform, session] of [['linux', 'x11'], ['linux', 'wayland'], ['win32'], ['darwin']]) {
+  test(`explicit transcript open on ${session || platform} requests at most one inactive reveal`, () => {
+    const h = harness({ platform, session, displays: [laptop] });
+    h.panel.show(100n);
+    const own = h.win();
+    h.panel.show();
+    assert.equal(h.reveals.length, 0);
+    own.emit('ready-to-show');
+    own.emit('ready-to-show');
+    h.panel.show();
+    assert.equal(own.shows, session === 'wayland' ? 0 : 1);
+    assert.equal(own.options.type, session === 'x11' ? 'utility' : undefined);
+    assert.deepEqual(h.reveals, session === 'x11' ? [[own, 100n]] : []);
+    h.panel.destroy();
+    h.panel.show(); // The preference survived Stop. No new user request.
+    h.win().emit('ready-to-show');
+    assert.equal(h.win().options.type, undefined);
+    assert.equal(h.reveals.length, session === 'x11' ? 1 : 0);
+  });
+}
+
+test('an old X11 paint cannot raise a replacement or undo a newer choice', () => {
+  for (const event of ['minimize', 'hide', 'focus', 'blur', 'closed']) {
+    const h = harness({ platform: 'linux', displays: [laptop] });
+    h.panel.show(200n);
+    const old = h.win();
+    old.emit(event);
+    if (event === 'closed') h.panel.show(300n);
+    old.emit('ready-to-show');
+    assert.deepEqual(h.reveals, event === 'closed' ? [] : [[old, null]]);
+  }
+  const h = harness({ platform: 'linux', displays: [laptop], python: false });
+  h.panel.show(100n);
+  h.win().emit('ready-to-show');
+  assert.equal(h.win().options.type, undefined);
+  assert.equal(h.win().shows, 1);
+  assert.equal(h.reveals.length, 0);
+});

@@ -466,17 +466,17 @@ try {
   await wait(400);
   check('UI-S13', 'the screen share switch applies at once, both ways', shown && (await status()).content_protected === true && settings().controls_in_screen_share === false);
 
-  // ----- Recording the screen follows the release switch (recorder/lib/release.json) and the computer. Off: Settings has no row
-  // for it and no screen icon. On, on a Mac: a line on what the screen icon records, and the icon. On elsewhere: why there is no
-  // window here, and no icon. Never a switch.
-  const windowRow = await st.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').dataset.tip }));
-  if (WINDOW_RECORDING && ON_MAC) {
-    check('UI-S22', 'on a Mac Settings has no switch, and one line says the screen button chooses a display or one window', !windowRow.box && windowRow.hidden === false && windowRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(windowRow));
-  } else if (WINDOW_RECORDING) {
-    check('UI-S22', 'not on a Mac: Settings has no switch, and one line says recording a window works on macOS only', !windowRow.box && windowRow.hidden === false && windowRow.hint === `Recording a window works on macOS only for now. ${process.platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.'}`, JSON.stringify(windowRow));
-  } else {
-    check('UI-S22', 'this release records audio only: Settings has no switch and no row about recording a window', !windowRow.box && windowRow.hidden === true && windowRow.hint === '', JSON.stringify(windowRow));
-  }
+  const screen = await st.evaluate(() => ({
+    picker: !document.getElementById('screen-row').hidden,
+    quality: !document.getElementById('quality-row').hidden,
+    audio: !document.getElementById('screen-audio').hidden,
+    value: document.querySelector('#screen-audio .value').textContent,
+    control: Boolean(document.querySelector('#screen-audio :is(input, select, button)')),
+    windowRow: Boolean(document.querySelector('#window-row, #record-window')),
+  }));
+  const linux = process.platform === 'linux';
+  const video = WINDOW_RECORDING && !linux;
+  check('UI-S22', 'Recording shows the supported screen choices or a plain Audio only value on Linux', !screen.windowRow && screen.picker === video && screen.quality === video && screen.audio === linux && screen.value === 'Audio only' && !screen.control, JSON.stringify(screen));
   const iconHidden = await widget.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING && (ON_MAC || process.platform === 'win32')) check('UI-W19', 'on Mac and Windows the controls show the screen icon', !iconHidden);
   else check('UI-W19', WINDOW_RECORDING ? 'on Linux the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
@@ -875,19 +875,16 @@ try {
     await closed;
   };
 
-  // This app records as if on a Mac, as the release ships. With recording a window switched off, nothing shows about it;
-  // with it on, Settings says what the screen icon does and the controls have the icon.
+  // This app records as if on a Mac, as the release ships.
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
-  const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').dataset.tip }));
+  check('UI-S24', 'Recording has no separate window row', !(await setC.$('#window-row, #window-hint')));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
-    check('UI-S24', 'on a Mac, as shipped: Settings says what the screen button does', macRow.hidden === false && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
     check('UI-W20', 'on a Mac, as shipped: the controls have the screen icon', iconHidden === false);
   } else {
-    check('UI-S24', 'on a Mac, as shipped: Settings has no row about recording a window', macRow.hidden === true && macRow.hint === '', JSON.stringify(macRow));
     check('UI-W20', 'on a Mac, as shipped: the controls have no screen icon', iconHidden);
   }
   // No test build tag anywhere, and no API key, even on servers other than production.
@@ -2862,12 +2859,11 @@ try {
   const w3 = await page3('widget.html');
   const text3 = (sel) => w3.textContent(sel).catch(() => '');
 
-  // Settings on a Mac: a line on what the screen icon does, and no switch.
+  // The bar owns window selection even when the capture program supports it.
   await request(ep3, 'POST', '/settings', {});
   const set3 = await page3('settings.html');
-  await until(() => set3.evaluate(() => document.getElementById('window-hint').dataset.tip.length > 0), 4000);
-  const macRow = await set3.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hint: document.getElementById('window-hint').dataset.tip }));
-  check('UI-S23', 'on a Mac Settings has no switch and says the screen button chooses a display or one window', !macRow.box && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
+  await set3.waitForFunction(() => document.getElementById('language').options.length > 0);
+  check('UI-S23', 'Settings has no window picker or explanation', !(await set3.$('#record-window, #window-row, #window-hint')));
   await set3.evaluate(() => window.close()).catch(() => {});
 
   // The screen button on the bar: before a call it names what the next recording records; during a call it is the

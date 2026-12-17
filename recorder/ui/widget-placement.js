@@ -202,7 +202,7 @@ function alignIcons(b, origin = b.left, top = b.top) {
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
     // Chromium rounds the SVG viewport to CSS pixels before painting. Place
     // the viewport there, then compensate for its device-pixel phase inside.
-    const fill = icon.matches('.ico-pause, .ico-sq, #more-btn svg');
+    const fill = icon.matches('.ico-pause, .ico-sq');
     const snap = (n, start) => fill ? Math.round((start + n) / grid) * grid - start : pixel(n);
     const dx = layoutUnit(snap(x, origin) - x);
     const dy = layoutUnit(snap(y, top) - y);
@@ -221,35 +221,33 @@ function alignIcons(b, origin = b.left, top = b.top) {
   }
 }
 
-// Round sizes once, then place pairs symmetrically about the same centre.
+// Snap the painted edges inside the viewport without changing the button or its slot.
 function alignFills(icon, left, top) {
   const scale = devicePixelRatio;
-  // Match the rasteriser's single-precision origin before subtracting it.
   const x = Math.fround(left * scale), y = Math.fround(top * scale);
-  const set = (el, attrs) => {
-    for (const [name, px] of Object.entries(attrs)) {
-      const value = String(px / scale);
-      if (el.getAttribute(name) !== value) el.setAttribute(name, value);
-    }
-  };
-  const centre = (start, size, at = 9) => Math.round(start + at * scale - size / 2) - start;
+  const path = icon.firstElementChild;
   if (icon.classList.contains('ico-pause')) {
-    const width = Math.round(3 * scale), height = Math.round(10 * scale);
-    const gap = Math.round(2 * scale);
-    const start = centre(x, width * 2 + gap);
-    const attrs = { width, height, y: centre(y, height) };
-    set(icon.children[0], { ...attrs, x: start });
-    set(icon.children[1], { ...attrs, x: start + width + gap });
-  } else if (icon.classList.contains('ico-sq')) {
-    const side = Math.round(9 * scale);
-    const at = Number.isInteger(scale) ? 9.5 : 9;
-    set(icon.firstElementChild, { x: centre(x, side, at), y: centre(y, side, at), width: side, height: side });
+    // The 256-unit drawing has stems at 96 and 160. Snap their outside edges
+    // together so odd pixel strokes centre on half pixels, even ones on whole pixels.
+    const unit = 18 * scale / 256;
+    const width = Math.max(1, Math.round(barIcons.pauseWidth * unit));
+    const gap = Math.round(64 * unit);
+    const start = Math.round(x + 9 * scale - (gap + width) / 2) - x;
+    const sx = gap / (64 * unit);
+    path.setAttribute('transform', `translate(${(start + width / 2) / unit - 96 * sx} 0) scale(${sx} 1)`);
+    path.style.strokeWidth = String(width / (unit * sx));
+    // The recording dot finishes its morph on those same stems.
+    setLength(mainBtn, '--pause-width', width / scale);
+    setLength(mainBtn, '--pause-gap', gap / scale);
+    setLength(mainBtn, '--pause-x', start / scale - 2.5);
+    setLength(mainBtn, '--pause-y', (13 - 10.125 - width / scale) / 2);
   } else {
-    const size = Math.round(2 * scale);
-    const cx = centre(x, size) + size / 2;
-    const cy = centre(y, size) + size / 2;
-    const spacing = Math.round(4 * scale);
-    for (let i = 0; i < 3; i++) set(icon.children[i], { cx, cy: cy + (i - 1) * spacing, r: size / 2 });
+    // Phosphor Stop occupies 40..216 of the 256-unit viewBox, or 11 DIP at 16.
+    const unit = 16 * scale / 256;
+    const side = Math.round(176 * unit);
+    const size = side / (176 * unit);
+    const offset = start => (Math.round(start + 8 * scale - side / 2) - start) / unit - 40 * size;
+    path.setAttribute('transform', `translate(${offset(x)} ${offset(y)}) scale(${size})`);
   }
 }
 

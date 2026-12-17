@@ -240,6 +240,33 @@ test('Settings selects its platform before the first load and keeps the Windows 
   }
 });
 
+test('Settings tabs stay in place across both narrow spacing breakpoints', async t => {
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  const data = { ...settings({ routes: routes() }), platform: 'win32' };
+  const app = await page(t, 'app', data, { deviceScaleFactor: 1.5, engine });
+  const pane = await page(t, 'settings', data, { deviceScaleFactor: 1.5, engine, pane: true });
+  const rows = { credits: true, summary: true, promptHeight: 94 };
+  const positions = (page, selector) => page.locator(selector).evaluateAll(async tabs => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const left = document.getElementById('content')?.getBoundingClientRect().left || 0;
+    return tabs.map(tab => Math.round(tab.getBoundingClientRect().left - left));
+  });
+  for (const width of [764, 765, 768, 820, 821, 824]) {
+    await app.setViewportSize({ width, height: 1102 });
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'about', rows }), rows);
+    const rect = await app.locator('#content').boundingBox();
+    await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    await delayedSettings(pane, rows, 'about');
+    const shell = await positions(app, '.settings-loading nav > *');
+    assert.equal(shell.length, 6);
+    assert.deepEqual(await positions(pane, '.tabs button'), shell);
+    await fillSettings(pane);
+    assert.deepEqual(await positions(pane, '.tabs button'), shell);
+  }
+});
+
 for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
   const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
   const app = await page(t, 'app', data);

@@ -544,18 +544,20 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 
 /* The window can paint Settings while its isolated renderer starts. */
 .win .content.settings-content { overflow-y: scroll; }
-.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; container-type: inline-size; }
+/* The pane's media queries measure the full slot, including padding and the scrollbar. */
+.main:has(> .settings-content) { container-type: inline-size; }
+.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; }
 .settings-loading { max-width: 640px; font: 450 14px/20px var(--font); color: var(--win-text); }
 .settings-loading nav { display: flex; gap: 22px; height: 31px; border-bottom: 1px solid var(--win-hair); margin-bottom: 18px; color: var(--win-muted); }
 .settings-loading nav > * { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 10px; font-weight: 500; flex: none; }
 .settings-loading svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .settings-loading strong { color: var(--win-text); box-shadow: 0 2px currentColor; }
 .settings-loading strong svg { color: var(--accent); }
-@container (max-width: 576px) {
+@container (max-width: 640px) {
   .settings-loading nav { gap: 14px; }
   .settings-loading nav > * { gap: 5px; }
 }
-@container (max-width: 520px) {
+@container (max-width: 584px) {
   .settings-loading nav { margin-inline: -20px; justify-content: space-between; gap: 0; }
   .settings-loading nav > * { gap: 3px; }
 }

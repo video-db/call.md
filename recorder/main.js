@@ -6451,7 +6451,7 @@ async function boot() {
     appWindow.open(null, { minimised: true });
     // Packaged Windows builds start at their own entry point. Electron needs the script and profile.
     const args = standaloneAppPath() ? [] : [__filename, '--data-dir=' + DATA, '--runtime=' + RUNTIME].map(quoteArg);
-    taskbar = Taskbar.createTaskbar({ app, win: appWindow.window(), program: process.execPath, args, nativeImage, log });
+    taskbar = Taskbar.createTaskbar({ app, win: appWindow.window(), program: process.execPath, args, log });
   }
   tray = new Tray(trayImageFor('idle'));
   if (!IS_MAC) tray.on('click', () => appWindow.reveal());

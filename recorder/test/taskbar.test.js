@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const Taskbar = require('../lib/taskbar');
 
-test('Windows tasks and red overlay follow recording state, including pause and stop', () => {
+test('Windows clears the overlay once at startup and only updates tasks as recording changes', () => {
   const overlays = [], lists = [];
   const bar = Taskbar.createTaskbar({
     win: { setOverlayIcon: (...args) => overlays.push(args) },
     app: { setUserTasks: tasks => { lists.push(tasks); return true; } },
-    nativeImage: { createFromBuffer: png => png }, program: 'Call.md.exe', args: ['"app folder/main.js"'], log: assert.fail,
+    program: 'Call.md.exe', args: ['"app folder/main.js"'], log: assert.fail,
   });
+  assert.deepEqual(overlays, [[null, '']]);
   for (const state of ['idle', 'idle', 'starting', 'recording', 'recording', 'paused', 'recording', 'stopping', 'idle']) bar.update(state);
   assert.deepEqual(lists.map(list => list.map(t => t.title)), [
     ['New Recording', 'Settings', 'Quit Call.md'], ['Stop Recording', 'Settings', 'Quit Call.md'],
@@ -23,10 +24,21 @@ test('Windows tasks and red overlay follow recording state, including pause and 
     assert.equal(task.iconPath, task.program);
     assert.match(task.arguments, /^"app folder\/main.js" --taskbar-action=(start|stop|settings|quit)$/);
   }
-  assert.deepEqual(overlays.map(([icon, text]) => [!!icon, text]), [
-    [false, ''], [true, 'Recording'], [false, ''],
-  ]);
-  assert.equal(overlays[1][0].readUInt32BE(16), 16);
+  assert.deepEqual(overlays, [[null, '']]);
+});
+
+test('a failed overlay clear does not block Windows tasks or retry during recording', () => {
+  let clears = 0;
+  const actions = [];
+  const bar = Taskbar.createTaskbar({
+    win: { setOverlayIcon() { clears++; throw new Error('unavailable'); } },
+    app: { setUserTasks(tasks) { actions.push(tasks[0].title); return true; } },
+    program: 'Call.md.exe', args: [], log() {},
+  });
+  bar.update('paused');
+  bar.update('idle');
+  assert.equal(clears, 1);
+  assert.deepEqual(actions, ['Stop Recording', 'New Recording']);
 });
 
 test('a jump list action during launch waits for the recorder, and Quit uses the same coordinator', () => {
@@ -66,7 +78,7 @@ test('installed task links use the packaged executable and exit after handoff ev
   const context = {
     app: { setUserTasks(list) { for (const item of list) tasks.set(item.title, item); return true; } },
     IS_WIN: true, Taskbar, taskbar: null, standaloneAppPath: () => 'C:\\Program Files\\Call.md',
-    appWindow: { window: () => ({ setOverlayIcon() {} }) }, nativeImage: { createFromBuffer: b => b },
+    appWindow: { window: () => ({ setOverlayIcon() {} }) },
     log: assert.fail, process: { execPath, defaultApp: true },
   };
   const config = source.match(/const args = standaloneAppPath\(\) [^\n]+\n +taskbar = Taskbar.createTaskbar\(.*;/)[0];
@@ -93,9 +105,10 @@ test('installed task links use the packaged executable and exit after handoff ev
 test('a rejected jump list retries on an unchanged tray refresh until published', () => {
   const source = fs.readFileSync(require.resolve('../main.js'), 'utf8');
   let attempts = 0;
+  const overlays = [];
   const taskbar = Taskbar.createTaskbar({
-    win: { setOverlayIcon() {} }, app: { setUserTasks() { return ++attempts > 1; } },
-    nativeImage: { createFromBuffer: b => b }, program: 'Call.md.exe', args: [], log() {},
+    win: { setOverlayIcon: (...args) => overlays.push(args) }, app: { setUserTasks() { return ++attempts > 1; } },
+    program: 'Call.md.exe', args: [], log() {},
   });
   const context = { taskbar, tray: {}, recorder: {}, auth: {}, trayKey: '{"status":"idle"}',
     menuState: () => ({ status: 'idle' }), report: assert.fail };
@@ -104,6 +117,7 @@ test('a rejected jump list retries on an unchanged tray refresh until published'
   context.refreshTray();
   context.refreshTray();
   assert.equal(attempts, 2);
+  assert.deepEqual(overlays, [[null, '']]);
 });
 
 for (const [action, status] of [['start', 'starting'], ['start', 'stopping'], ['stop', 'stopping'], ['stop', 'idle']]) {

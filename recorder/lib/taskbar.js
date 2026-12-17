@@ -1,7 +1,5 @@
 'use strict';
 
-const { encodePng } = require('./icons');
-
 const prefix = '--taskbar-action=';
 const actions = new Set(['start', 'stop', 'settings', 'quit']);
 
@@ -22,27 +20,14 @@ function eligible(action, status) {
   return actions.has(action);
 }
 
-function dot() {
-  const pixels = Buffer.alloc(16 * 16 * 4);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      const alpha = Math.max(0, Math.min(1, 6.5 - Math.hypot(x - 7.5, y - 7.5)));
-      pixels.set([255, 59, 48, Math.round(255 * alpha)], 4 * (16 * y + x));
-    }
-  }
-  return encodePng(16, 16, pixels);
-}
+function createTaskbar({ app, win, program, args, log }) {
+  // Clear any overlay left by an earlier version without blocking startup or the jump list.
+  try { win.setOverlayIcon(null, ''); }
+  catch (error) { log('warn', 'Could not clear the Windows taskbar overlay', { error: error.message }); }
 
-function createTaskbar({ app, win, program, args, nativeImage, log }) {
-  const overlay = nativeImage.createFromBuffer(dot());
-  let previous;
   let previousTasks;
   function update(status) {
     const recording = live(status);
-    if (previous !== recording) {
-      win.setOverlayIcon(recording ? overlay : null, recording ? 'Recording' : '');
-      previous = recording;
-    }
     if (previousTasks === recording) return;
     const commands = [recording ? ['stop', 'Stop Recording'] : ['start', 'New Recording'],
       ['settings', 'Settings'], ['quit', 'Quit Call.md']];

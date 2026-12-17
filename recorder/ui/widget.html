@@ -26,8 +26,8 @@
   #bar-frame, #panel, #tx { position: absolute; }
   #panel { max-height: var(--room, none); }
   #panel.more-open { overflow-y: auto; overscroll-behavior: contain; }
-  #panel.more-open { width: 300px; }
-  #panel.more-open.with-recent:not(.recent-overlay) { width: 560px; }
+  #panel.more-open { --column: 300px; width: var(--column); }
+  #panel.more-open.with-recent:not(.recent-overlay) { width: calc(var(--column) + 260px); }
   #panel.more-open.morphing { overflow: hidden; } /* no scrollbar while the size eases */
   /* While the list's width eases (widget.js resizeSmoothly), its rows keep their final width against its right edge. */
   #panel.more-open.morphing > .more { width: var(--more-w, auto); margin-left: calc(100% - var(--more-w, 100%)); }
@@ -59,7 +59,7 @@
   .recent-card small { font: 500 11.5px/1.2 var(--font); color: rgb(var(--fg) / 0.55); }
   #panel .recent-card.is-hover { background: rgb(var(--fg) / 0.08); }
   .more .mi.recent-item.on { background: rgb(var(--fg) / 0.08); }
-  #panel.more-open.people-view { width: 346px; }
+  #panel.more-open.people-view { --column: 346px; }
   .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   .panel, #tx { left: var(--stack-x); bottom: 70px; --tx: 0px; }

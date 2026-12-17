@@ -2060,6 +2060,76 @@ async function recentMenu(page, layout, shared, live = false) {
   await page.locator('.recent-item').scrollIntoViewIfNeeded();
 }
 
+for (const [os, scale] of [['MacIntel', 1], ['Win32', 1.5]]) {
+  test(`Recent calls chooses a side on the display and fits the fixed window on ${os}`, async t => {
+    const Layout = require('../recorder/ui/layout');
+    const main = await readFile(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const send = main.slice(main.indexOf('function sendLayout()'), main.indexOf('function placeWidget()'));
+    const page = await fixture(t, 'light', scale, os);
+    if (os === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    for (const [width, h, side] of [
+      [1440, 'center', 'left'], [1440, 'left', 'right'], [1440, 'right', 'left'],
+      [580, 'left', 'right'], [580, 'right', 'left'], [560, 'center', 'left'], [559, 'left', 'overlay'],
+    ]) {
+      // A display to the left of the primary tests both translation and clipping.
+      const area = { x: -width, y: 0, width, height: 900 };
+      const bar = { width: 337, height: 40 };
+      const anchor = Layout.screenAnchor({ dock: { h, v: 'bottom' } }, area, bar);
+      const layout = Layout.place({ area, anchor, bar, panel: { width: 720, height: 700 } });
+      const { bounds } = layout;
+      let place;
+      runInNewContext(send + 'sendLayout();', {
+        Layout, layout, anchor, widgetGate: null, workAreaFor: () => area, sendWidget: msg => { place = msg.layout; },
+      });
+      assert.equal(place.areaLeft, area.x - bounds.x);
+      assert.equal(place.areaRight, area.x + width - bounds.x);
+      await recentMenu(page, { ...place, bounds }, true);
+      const menu = await clientBox(page, '#panel');
+      const trigger = page.locator('.recent-item');
+      await page.waitForFunction(() => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === 300);
+      const mark = await page.evaluate(() => sent.length);
+      assert.equal(await trigger.locator('.k').innerText(), side === 'right' ? '›' : '‹');
+      await trigger.click();
+      await page.locator('.recent-card').last().waitFor();
+      const open = await clientBox(page, '#panel');
+      const target = side === 'left' ? menu.x - 260 : menu.x;
+      assert.equal(open.width, side === 'overlay' ? 300 : 560);
+      assert.equal(open.x, Math.max(place.workLeft, Math.min(target, place.workRight - open.width)));
+      assert.equal(open.height, menu.height);
+      assert.equal(await page.locator('.recent-back').isVisible(), side === 'overlay');
+      if (width === 580) assert.notEqual(open.x, target);
+      if (os === 'Win32') {
+        await page.waitForFunction(box => sent.filter(m => m.type === 'shape').at(-1)?.parts.some(
+          p => p.x === box.x && p.width === box.width), open);
+        const parts = await page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts);
+        const region = widgetRects(parts, bounds, 'win32');
+        for (const x of [open.x + 8, open.x + open.width - 8]) {
+          const y = open.y + open.height / 2;
+          assert.ok(region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height));
+        }
+      }
+      if (shots) {
+        for (const colorScheme of ['light', 'dark']) {
+          await page.emulateMedia({ colorScheme });
+          await shot(page, `recent-${os}-${width}-${h}-${colorScheme}`);
+        }
+      }
+      await page.waitForFunction(w => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === w, open.width);
+      if (side === 'overlay') await page.locator('.recent-back').click();
+      else await page.keyboard.press('Escape');
+      assert.deepEqual(await clientBox(page, '#panel'), menu);
+      await page.waitForFunction(() => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === 300);
+      const reports = await page.evaluate(i => sent.slice(i).filter(m => m.type === 'size'), mark);
+      if (side !== 'overlay') assert.ok(reports.some(m => m.panel?.width === open.width));
+      for (const { bar, panel: content } of reports) {
+        const next = Layout.screenAnchor({ dock: anchor.dock }, area, bar);
+        assert.deepEqual(Layout.place({ area, anchor: next, bar, content, panel: { width: 720, height: 700 } }).bounds, bounds);
+      }
+      await page.locator('#more-btn').click();
+    }
+  });
+}
+
 async function scrollRecent(page) {
   const list = page.locator('.recent-scroll');
   await list.hover();

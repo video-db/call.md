@@ -10,7 +10,7 @@
  * it shows what the control under the pointer carries in data-tip (setTip), the shortcut in a key chip, and
  * follows the pointer the way the hover highlight above does, so it works while clicks pass through and on
  * Windows, where the pointer's moves are forwarded. When it shows and where it goes are ui/tooltip.js's rules.
- * Only the connect pair uses these tooltips inside the ⋮ list. Other rows keep the system tooltip.
+ * The connect pair and bar controls moved into ⋮ use these tooltips. Other rows keep the system tooltip.
  */
 const TIP = window.CallmdTooltip;
 const tipEl = $('tip');
@@ -33,7 +33,7 @@ function tipFor(el) {
  * No tooltip behind a list, while the bar is dragged, or once the controls hide; and
  * none on the screen icon while the list of windows it opened shows above it.
  */
-const tipBlocked = (el) => (moreOpen && !el.closest('.more .su-choices')) || Boolean(press && press.moved) || state.visible === false || (el === chScreen && screenListOpen());
+const tipBlocked = (el) => (moreOpen && !el.closest('.more .su-choices, .more .mi.bar-help')) || Boolean(press && press.moved) || state.visible === false || (el === chScreen && screenListOpen());
 
 /** The control is there to point at: on the page, and not folded away or in a panel that closed. */
 const tipCanShow = (el) => Boolean(el && el.isConnected && el.dataset.tip && el.checkVisibility({ visibilityProperty: true }));

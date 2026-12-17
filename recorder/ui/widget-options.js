@@ -29,13 +29,25 @@ function closeMore() {
 }
 
 // Reuse the bar artwork when an action moves into the during-call group.
-function barMenuItem(label, icon, options) {
+function barMenuItem(label, icon, { control, ...options }) {
   const row = moreItem(label, options);
   const glyph = icon.cloneNode(true);
   glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
   glyph.classList.add('bar-icon');
   row.ariaLabel = label;
   row.prepend(glyph);
+  if (control) {
+    // Keep the description available even before the shared hover tooltip opens.
+    const help = document.createElement('span');
+    help.id = 'more-help-' + control.id;
+    help.hidden = true;
+    help.textContent = control.dataset.tip;
+    row.append(help);
+    row.classList.add('bar-help');
+    row.setAttribute('aria-describedby', help.id);
+    row.dataset.tip = help.textContent;
+    if (control.dataset.tipSettle) row.dataset.tipSettle = control.dataset.tipSettle;
+  }
   return row;
 }
 
@@ -420,16 +432,16 @@ function fillMore() {
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
   if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
   if (askInMenu) {
-    const row = barMenuItem('Ask', askBot, { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
-    row.dataset.tip = askInMenu;
+    const row = barMenuItem('Ask', askBot, { control: askBtn, cls: 'ask', onClick: () => { closeMore(); askNow(); } });
     top.push(row);
   }
   if (screenInMenu) {
     const { kind, paused } = screenSaid;
     const icon = chScreen.querySelector(kind === 'window' ? '.ico-win' : '.ico-disp');
-    const label = kind === 'window' && state.screen.canPick ? 'Choose window' : `${paused ? 'Resume' : 'Pause'} ${kind}`;
-    const row = barMenuItem(label, icon, { onClick: () => { closeMore(); screenAction(); } });
-    row.dataset.tip = screenInMenu;
+    const label = kind === 'window'
+      ? (state.screen.canPick ? 'Choose window' : 'Window controls')
+      : (paused ? 'Resume display' : 'Pause display');
+    const row = barMenuItem(label, icon, { control: chScreen, onClick: () => { closeMore(); screenAction(); } });
     if (paused) row.querySelector('.bar-icon').classList.add('slashed');
     top.push(row);
   }

@@ -2346,7 +2346,7 @@ for (const platform of ['MacIntel', 'Win32']) {
       if (platform === 'MacIntel') {
         for (const paused of [false, true]) for (const canPick of [true, false]) {
           states.push([{ app: 'Notes', state: 'recording', paused, canPick },
-            canPick ? 'Choose window' : paused ? 'Resume window' : 'Pause window']);
+            canPick ? 'Choose window' : 'Window controls']);
         }
       }
       for (const [screen, name] of states) {
@@ -2355,10 +2355,24 @@ for (const platform of ['MacIntel', 'Win32']) {
           assert.equal(await item(label).count(), 1, width + ' ' + label);
         }
         for (const [label, selector] of [[name, '#ch-screen'], ['Ask', '#ask']]) {
-          assert.equal(await item(label).getAttribute('data-tip'), await page.locator(selector).getAttribute('data-tip'));
+          const row = item(label);
+          const tip = await page.locator(selector).getAttribute('data-tip');
+          assert.equal(await row.getAttribute('title'), null);
+          assert.equal(await page.locator('#' + await row.getAttribute('aria-describedby')).textContent(), tip);
+          if (width === 360) {
+            await row.hover();
+            await page.waitForFunction(tip => tipEl.classList.contains('show') && tipTextEl.textContent === tip, tip);
+            assert.ok(await page.locator('#tip').isVisible());
+            assert.equal(await row.getAttribute('aria-label'), label);
+          }
           assert.ok(label.split(/\s+/).length <= 4 && !label.endsWith('…'));
         }
         assert.equal(await item(name).locator('.slashed').count(), Number(Boolean(screen.paused || screen.state === 'paused')));
+        if (name === 'Window controls') {
+          await item(name).click();
+          assert.deepEqual(await page.evaluate(() => sent.splice(0).filter(m => ['screen', 'screen-pause'].includes(m.type))), [{ type: 'screen' }]);
+          await page.locator('#more-btn').click();
+        }
       }
       await page.evaluate(() => emit({ type: 'state', state: { screen: { available: true, state: 'no_screen' } } }));
       assert.equal(await page.locator('#more .ico-win, #more .ico-disp').count(), 0);

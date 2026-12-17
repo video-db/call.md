@@ -28,8 +28,10 @@
         <div id="tools" class="tools">
           <span id="tm" class="tm" title="Recording time"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span id="clock">0:00</span></span>
           <svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="q" type="text" placeholder="Search" aria-label="Search the transcript" autocomplete="off" spellcheck="false" maxlength="200">
-          <span id="count" class="cnt" aria-live="polite"></span>
+          <div class="search-field">
+            <input id="q" type="text" placeholder="Search" aria-label="Search the transcript" autocomplete="off" spellcheck="false" maxlength="200">
+            <span id="count" class="cnt" aria-live="polite"></span>
+          </div>
           <button id="prev" class="ib sm" type="button" title="Previous (Shift+Enter)" aria-label="Previous match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
           <button id="next" class="ib sm" type="button" title="Next (Enter)" aria-label="Next match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
           <button id="clear" class="ib sm" type="button" title="Clear (Esc)" aria-label="Clear the search" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>

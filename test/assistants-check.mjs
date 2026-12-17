@@ -1526,6 +1526,51 @@ for (const anchored of [false, true]) {
   });
 }
 
+for (const theme of ['light', 'dark']) {
+  test('pop-out Search keeps room for the query and controls at the minimum width, ' + theme, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 460, height: 420 });
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (let uid = 1; uid <= 120; uid++) {
+        emit({ type: 'caption', caption: { uid, src: 'me', text: 'Project status', final: true, at: uid * 30000 } });
+      }
+      emit({ type: 'pinned', uid: 1 });
+    });
+    await p.locator('#q').fill('Project');
+    await p.keyboard.press('Shift+Enter');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '120/120');
+    for (const width of [460, 360, 460]) {
+      await p.setViewportSize({ width, height: 420 });
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const state = await p.evaluate(() => {
+        const el = id => document.getElementById(id);
+        const hit = ['q', 'prev', 'next', 'clear', 'pins', 'copy'].every(id => {
+          const b = el(id).getBoundingClientRect();
+          return el(id).contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        });
+        return { hit, query: el('q').value, width: el('q').getBoundingClientRect().width,
+          clock: el('clock').textContent, time: !el('tm').hidden, pins: el('pins-n').checkVisibility(),
+          label: el('pins').ariaLabel, title: el('pins').title, count: el('count').textContent };
+      });
+      assert.ok(state.hit && state.width >= 96, JSON.stringify(state));
+      assert.equal(state.query, 'Project');
+      assert.equal(state.count, '120/120');
+      assert.equal(state.clock, '1:02:03');
+      assert.equal(state.time, width === 460);
+      if (width === 460) assert.ok(state.pins);
+      if (!state.pins) assert.ok(state.label.includes('1') && state.title === state.label);
+    }
+    await p.setViewportSize({ width: 360, height: 320 });
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('#q').inputValue(), '');
+    assert.ok(await p.locator('#tm').isVisible());
+  });
+}
+
 test('the transcript header drags the window and its buttons and fields keep their own input', async t => {
   const p = await page(t, 'sidepanel', {});
   const region = selector => p.locator(selector).first().evaluate(e => getComputedStyle(e).webkitAppRegion);

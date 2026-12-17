@@ -51,6 +51,14 @@
 .tm.paused { color: var(--amber); }
 .tools > .ico { flex: none; margin-right: 6px; color: var(--faint); }
 .tools input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--ink); font: 450 14px/1 var(--font); user-select: text; -webkit-user-select: text; }
+.search-field { display: contents; }
+.tools.tight { gap: 0; }
+.tools.tight .tm { margin-right: 8px; }
+.tools.tight > .ico { margin-right: 4px; }
+.tools.inline-count .search-field { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; }
+.tools.inline-count .cnt { margin: 0 0 0 2px; font-size: 12px; }
+.tools.icon-pins .pins b { display: none; }
+.tools.icon-pins { padding-inline: 6px 4px; }
 .tools input::placeholder { color: var(--faint); }
 .cnt { margin-right: 4px; color: var(--muted); font: 450 13px/1 var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vsep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--edge); }

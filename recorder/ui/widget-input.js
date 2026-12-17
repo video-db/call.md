@@ -315,11 +315,13 @@ for (const el of [bar, panel, txBox]) {
     e.preventDefault();
     if (el !== txBox && compactActive()) chooseCompact(false);
     afterMorph(() => {
-      // A transcript menu holds a temporary peek, without changing the call's size preference.
-      if (el === txBox && compactActive()) {
+      // A transcript menu uses the visible edges even when hover already opened the bar.
+      if (el === txBox && sizeMode !== 'full') {
         menuPeek = true;
-        peek.reset('peek');
-        changeSize('peek');
+        if (compactActive()) {
+          peek.reset('peek');
+          changeSize('peek');
+        }
         if (!overRecordingControls()) peek.leave();
       }
       send({ type: 'menu' });

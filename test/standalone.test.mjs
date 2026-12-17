@@ -381,6 +381,20 @@ function releaseFixture() {
   return cwd;
 }
 
+test('assembly excludes ignored files from a clean release checkout', () => {
+  const pluginRoot = releaseFixture();
+  fs.writeFileSync(path.join(pluginRoot, 'recorder', 'local.log'), 'fixture');
+  fs.mkdirSync(path.join(pluginRoot, 'recorder', '.prod-data'));
+  fs.writeFileSync(path.join(pluginRoot, 'recorder', '.prod-data', 'local.json'), '{}');
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: pluginRoot, encoding: 'utf8' }), '');
+  const appDir = tmpDir('callmd-app-');
+  assemble({ pluginRoot, appDir, runtime: fakeRuntime() });
+  const recorder = path.join(appDir, 'plugin', 'recorder');
+  assert.ok(fs.existsSync(path.join(recorder, 'main.js')));
+  assert.ok(!fs.existsSync(path.join(recorder, 'local.log')));
+  assert.ok(!fs.existsSync(path.join(recorder, '.prod-data')));
+});
+
 test('all package and publish commands reject a dirty release before creating output', () => {
   const cwd = releaseFixture();
   fs.appendFileSync(path.join(cwd, 'README.md'), 'local edit');

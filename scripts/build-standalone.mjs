@@ -33,7 +33,7 @@
 // npm_config_arch, so npm and the downloads it starts are Intel too. The build refuses an app whose Electron is
 // not built for the processor it is named for.
 
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -177,10 +177,16 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
 
   const plugin = path.join(appDir, 'plugin');
   fs.mkdirSync(paths.userPath(plugin));
+  // A clean status still permits ignored files, including logs and local recorder data.
+  const tracked = new Set(execFileSync('git', ['ls-tree', '-r', '-t', '--name-only', '-z', 'HEAD'],
+    { cwd: PLUGIN_ROOT, encoding: 'utf8' }).split('\0'));
   for (const part of PLUGIN_PARTS) {
     const from = path.join(pluginRoot, part);
     if (!fs.existsSync(from)) throw new Error(`${part} is missing from the plugin`);
-    copyTree(from, path.join(plugin, part), (file) => file !== from && (SKIPPED_NAMES.has(path.basename(file)) || RELEASE_ONLY.has(path.relative(pluginRoot, file).split(path.sep).join('/'))));
+    copyTree(from, path.join(plugin, part), (file) => {
+      const relative = path.relative(pluginRoot, file).split(path.sep).join('/');
+      return !tracked.has(relative) || SKIPPED_NAMES.has(path.basename(file)) || RELEASE_ONLY.has(relative);
+    });
   }
 
   const modules = path.join(runtime, 'node_modules');

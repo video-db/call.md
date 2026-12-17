@@ -336,7 +336,10 @@ function morePeople(now = Date.now()) {
 // extra fade padding only after two calls fit. Give the last complete row priority over actions.
 let recentSizer;
 function fitRecent(pane, back, heading, scroll, actions, all) {
-  const fade = () => scroll.classList.toggle('more-below', scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1);
+  const fade = () => {
+    scroll.classList.toggle('more-above', scroll.scrollTop > 1);
+    scroll.classList.toggle('more-below', scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1);
+  };
   scroll.addEventListener('scroll', fade);
   const fit = () => {
     heading.hidden = false;

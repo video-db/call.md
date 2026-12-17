@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Copy last call link** in Recent calls always targets the newest call. Page removal is no longer in the menus. The separate **Copy page link** in Calls still appears only for page recovery.
+
 - **Shorter menu and Settings names.** Hover over ⓘ or focus it for an explanation. Current values stay visible beside their controls.
 
 - **Clips and automatic titles stay with the recording account.** If you switch accounts, sign back in with the account that recorded the call to make a clip. The call keeps its original title if naming was still in progress.
@@ -21,8 +23,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A cleaner Windows setup.** Call.md installs in one step, with its own icon and progress, and opens when it's done. If Call.md is open, setup asks you to quit or offers to close it for you. It never closes Call.md while you record.
 - **A roomier Call.md window.** It opens at 1344 × 880, or smaller on smaller screens, leaving a margin around it where space allows.
 - **The Call.md window opens on the screen you're using.** With more than one display, it opens centred on the display your pointer is on, sized to fit it, instead of sometimes opening oversized on another screen. On Linux under Wayland, the desktop chooses where it opens.
-- **Quit waits for your recordings.** The bar hides while processing continues. Call.md waits for recordings to appear on their call pages before closing, for up to 30 minutes. If a recording cannot be processed, Call.md stays open. If only the page needs attention, Call.md lets you know and closes. If Call.md couldn’t confirm the page was created, choose **Copy call page link** from that call’s ⋯ menu in Calls.
-- **A missing call page can be replaced.** If a call's page is gone and still missing the next time you open Call.md, choose **Copy call page link** in that call's ⋯ menu in Calls to make a new private page and copy its link. Pages you took down stay down.
+- **Quit waits for your recordings.** The bar hides while processing continues. Call.md waits for recordings to appear on their call pages before closing, for up to 30 minutes. If a recording cannot be processed, Call.md stays open. If only the page needs attention, Call.md lets you know and closes. If Call.md couldn’t confirm the page was created, choose **Copy page link** from that call’s ⋯ menu in Calls.
+- **A missing call page can be replaced.** If a call's page is gone and still missing the next time you open Call.md, choose **Copy page link** in that call's ⋯ menu in Calls to make a new private page and copy its link. Pages you took down stay down.
 - **The stop countdown ticks.** When the bar says a recording stops in a set time, that time now counts down every second instead of standing still, and holds while you pause.
 - **A quieter meeting reminder.** The reminder card no longer shows a countdown beside the title. It appears shortly before the meeting, and its time range says when. Reminder cards receive no invitee names.
 - **Windows call cards go away after you point at them.** The card that offers to record a call, or to stop after one ends, stays while the pointer is on it, then goes away as usual once you move away. Clicks in the clear space around the card reach the window underneath from the moment it appears.
@@ -51,7 +53,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.0.10
 
-- **Every call gets a VideoDB page at Stop.** By default it opens in your browser while the recording processes. Anyone with the link can see the title, date and length, then the player, transcript and notes as they become ready. Call.md still publishes the page if you choose Call.md app or turn off automatic opening. In Recent Calls you can copy the link or take the page down.
+- **Every call gets a VideoDB page at Stop.** By default it opens in your browser while the recording processes. Anyone with the link can see the title, date and length, then the player, transcript and notes as they become ready. Call.md still publishes the page if you choose Call.md app or turn off automatic opening.
 - **Call pages stay with the recording account.** Pending changes wait for that account. For an older call with neither an owner nor a link, the first account to publish it becomes its owner. Older links without a known owner are read-only. If a new page may already exist, Call.md waits. Choosing Copy link can create another public page. The earlier copy may stay online.
 - **Sign in with VideoDB.** After sign-in your browser opens the Call.md welcome page on VideoDB. Access lasts up to an hour. Call.md renews it in the background as needed. Sign Out clears your sign-in on this computer and asks VideoDB to revoke access.
 - **Mac permissions after the update.** VideoDB signs Call.md with its Apple Developer ID and Apple notarises it. macOS may ask for microphone or screen access again. Call.md keeps existing grants. If screen access is missing, it resets its Screen & System Audio Recording entry once.

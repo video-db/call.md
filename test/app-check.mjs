@@ -2547,9 +2547,11 @@ try {
     await pickMenu('View', 'Calls');
     routed.calls = Boolean(await viewIs('nav-calls'));
     await pickMenu('View', 'Settings');
-    routed.settings = Boolean(await pageQ('settings.html'));
+    const settingsPage = await pageQ('settings.html');
+    await settingsPage.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+    routed.settings = true;
     await pickMenu('View', 'Calls');
-    await until(() => (!pagesQ().some((p) => p.url().endsWith('settings.html')) ? true : null), 4000);
+    await settingsPage.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
     await pickMenu('Call.md', 'About Call.md');
     const aboutPage = await pageQ('settings.html');
     routed.about = Boolean(aboutPage) && Boolean(await until(() => aboutPage.evaluate(() => !document.getElementById('tab-about').hidden).catch(() => false).then((v) => v || null), 4000));
@@ -3902,7 +3904,7 @@ try {
   await shoot4(w4, 'ask-notice');
   check('UI-AS05', 'with Claude set up and no app, the ⋮ list leads with Ask Claude, which opens the web, and the notice says "Asking Claude" with Change in Settings', rowsSetUp[0] === 'Ask Claude' && /"opens":"web"/.test(chats().at(-1) || '') && /"assistant":"claude"/.test(chats().at(-1) || '') && Boolean(notice) && notice.text === 'Asking Claude' && JSON.stringify(notice.actions) === '["Change in Settings"]', JSON.stringify({ rowsSetUp, notice, chat: chats().at(-1) }));
   await w4.click('#msg-actions button', { force: true });
-  set4 = await page4('settings.html'); // the window's Calls closed the Settings page opened earlier
+  set4 = await page4('settings.html'); // returning from Calls refreshes the same Settings page
   set4.on('pageerror', (e) => errors4.push(String(e)));
   const toAssistants = await until(() => set4.evaluate(() => !document.getElementById('tab-assistants').hidden || null), 4000);
   check('UI-AS06', "Change in Settings on Ask's notice opens Settings at Assistants", Boolean(toAssistants));

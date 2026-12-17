@@ -76,7 +76,7 @@ function npmCodexExe(cmdFile, { arch = process.arch, exists = fs.existsSync, env
  * The program's path, or null. id: 'codex' or 'claude'. On Windows, an npm codex.cmd is resolved to its codex.exe;
  * one that can't be is passed over.
  */
-function findProgram(id, { platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
+function probeProgram(id, { platform = process.platform, env = process.env, home = P.userHome(env), exists = fs.existsSync, arch = process.arch, readdir = fs.readdirSync } = {}) {
   const p = PROGRAMS[id];
   if (!p) return null;
   // Development and the app checks only: CALL_MD_AGENT_PROGRAMS=codex,claude (or empty, for none) limits what is
@@ -103,4 +103,33 @@ function findProgram(id, { platform = process.platform, env = process.env, home 
   return null;
 }
 
-module.exports = { PROGRAMS, searchFolders, findProgram, npmCodexExe, nvmBins };
+// Several Settings cards ask about the same programs. Share the last result only
+// while building that synchronous model. Launches and explicit checks still probe.
+let snapshot = null;
+function findProgram(id, options) {
+  if (snapshot && snapshot.has(id)) return snapshot.get(id);
+  return probeProgram(id, options);
+}
+
+function programCache({ probe = probeProgram, defer = setImmediate } = {}) {
+  let paths = null, pending = false;
+  const read = () => new Map(Object.keys(PROGRAMS).map(id => [id, probe(id)]));
+  function refresh(changed) {
+    if (pending) return;
+    pending = true;
+    defer(() => {
+      pending = false;
+      const before = paths;
+      paths = read();
+      if (before && [...paths].some(([id, file]) => before.get(id) !== file)) changed();
+    });
+  }
+  function use(build) {
+    const previous = snapshot;
+    snapshot = paths ||= read();
+    try { return build(); } finally { snapshot = previous; }
+  }
+  return { refresh, use };
+}
+
+module.exports = { programCache, PROGRAMS, searchFolders, findProgram, npmCodexExe, nvmBins };

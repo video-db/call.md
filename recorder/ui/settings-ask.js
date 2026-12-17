@@ -225,7 +225,7 @@
   }
 
   function render(next) {
-    if (!next || !next.features) return;
+    if (!activePane || !next?.features) return;
     data = next;
     if (next.needsConsent) consent[next.needsConsent.feature] = { engine: next.needsConsent.engine, text: next.needsConsent.text };
     if (next.chosen) {
@@ -271,6 +271,14 @@
     if (!sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
   }
   window.callmd.on('settings', msg => {
+    if (msg?.type === 'hide') {
+      data = null;
+      setupRequested = false;
+      for (const state of [asking, consent]) for (const key of Object.keys(state)) delete state[key];
+      clearTimeout(toastTimer);
+      $('toast').hidden = true;
+      return;
+    }
     if (msg?.type !== 'focus' || msg.field !== 'meetings-setup') return;
     setupRequested = true;
     showRequestedSetup();
@@ -565,10 +573,11 @@
     const opener = flow?.opener;
     flow = null;
     sheet.replaceChildren();
-    opener?.focus({ preventScroll: true });
+    if (activePane) opener?.focus({ preventScroll: true });
   });
 
   async function recheck() {
+    if (!activePane || !loaded) return;
     const next = await window.callmd.invoke('settings', { type: flow ? 'ask-recheck' : 'engines-check' });
     if (next && next.settings) apply(next); // a reply without the settings changes nothing
   }

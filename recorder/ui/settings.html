@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>Call.md Settings</title>
+<link rel="preload" href="fonts/FigtreeVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="theme.css">
 <style>
   /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
-  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
+  @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: swap; }
 
   /* Settings is a page in the app window's main area: the window's palette (theme.css --win-*), its 30 px controls with 8 px corners.
      Groups are one soft fill (--card); buttons, fields and segmented controls a second fill on it (--fill), with no outline or shadow. */
@@ -312,9 +313,19 @@
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
   #tab-coach textarea { field-sizing: content; max-height: 300px; resize: none; }
+  /* Mask controls in place, keeping each row's actual height and label. */
+  body[aria-busy=true] .row.with-hint { min-height: 73px; }
+  body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 11px; transform: none; }
+  body[aria-busy=true] .row { position: relative; }
+  body[aria-busy=true] .row:not(#screen-audio) > :not(:first-child, .sk),
+  body[aria-busy=true] :is(.asst, .meetings-status, .engine-note, #summary-prompt, .quick > :not(.sk)) { visibility: hidden; }
+  .row > .sk { display: none; }
+  body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
+  body[aria-busy=true] .stack > .sk { top: 39px; transform: none; height: 120px; width: 100%; max-width: none; }
+  body[data-hidden] .sk { animation: none; }
 </style>
 </head>
-<body>
+<body aria-busy="true">
   <nav class="tabs" role="tablist" aria-label="Settings">
     <span class="tab-thumb" aria-hidden="true"></span>
     <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span data-t="General">General</span></button>
@@ -455,9 +466,9 @@
   <dialog id="meetings-sheet" aria-labelledby="meetings-sheet-title"></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <div class="footer"><span id="msg" role="status" aria-live="polite">Changes save as you make them.</span></div>
-  <script src="wording.js"></script>
-  <script src="marks.js"></script>
-  <script src="settings.js"></script>
-  <script src="settings-ask.js"></script>
+  <script defer src="wording.js"></script>
+  <script defer src="marks.js"></script>
+  <script defer src="settings.js"></script>
+  <script defer src="settings-ask.js"></script>
 </body>
 </html>

@@ -17,6 +17,26 @@ let capturing = null; // the action whose shortcut is being set
 let coachDefault = '';
 let promptMax = 2000;
 let loaded = false;
+let activePane = !window.callmd.settingsPane;
+let visit = 0;
+let pendingFocus = null;
+const panels = document.querySelectorAll('[role="tabpanel"]');
+function pendingValues(pending) {
+  document.body.setAttribute('aria-busy', String(pending));
+  for (const panel of panels) panel.inert = pending;
+}
+for (const row of document.querySelectorAll('.row:not(#screen-audio)')) {
+  const sk = document.createElement('i');
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
+  if (row.querySelector('.keys') && window.callmd.platform === 'darwin') row.classList.add('with-hint');
+  sk.setAttribute('aria-hidden', 'true');
+  row.append(sk);
+}
+pendingValues(true);
+if (window.callmd.platform === 'linux') {
+  for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
+  $('screen-audio').hidden = false;
+}
 
 function explain(button, text) {
   button.dataset.tip = text;
@@ -175,15 +195,6 @@ $('coach-default').addEventListener('click', () => {
   showPromptNote();
   savePrompt();
 });
-// Closing the window right after typing: the last words still save (without waiting for an answer).
-window.addEventListener('beforeunload', () => {
-  clearTimeout(promptTimer);
-  const value = promptValue();
-  if (loaded && value !== savedPrompt) {
-    savedPrompt = value;
-    window.callmd.send('settings', { type: 'save-now', patch: { coach_prompt: value } });
-  }
-});
 let summaryPromptTimer = null;
 let savedSummaryPrompt = '';
 function saveSummaryPrompt() {
@@ -200,11 +211,18 @@ $('summary-prompt').addEventListener('input', () => {
 $('summary-prompt').addEventListener('blur', saveSummaryPrompt);
 $('open-during').addEventListener('change', () => save({ assistants: { open_during: $('open-during').checked } }));
 function summaryFollows() { $('summary-prompt').hidden = !$('summary').checked; }
-window.addEventListener('beforeunload', () => {
+// Navigation keeps the page alive. Window teardown can still happen before the hide message.
+function flushPrompts() {
+  clearTimeout(promptTimer);
   clearTimeout(summaryPromptTimer);
-  const value = $('summary-prompt').value.trim();
-  if (loaded && value !== savedSummaryPrompt) window.callmd.send('settings', { type: 'save-now', patch: { summary_prompt: value } });
-});
+  if (!loaded) return;
+  const patch = {};
+  const coach = promptValue(), summary = $('summary-prompt').value.trim();
+  if (coach !== savedPrompt) patch.coach_prompt = savedPrompt = coach;
+  if (summary !== savedSummaryPrompt) patch.summary_prompt = savedSummaryPrompt = summary;
+  if (Object.keys(patch).length) window.callmd.send('settings', { type: 'save-now', patch });
+}
+window.addEventListener('beforeunload', flushPrompts);
 $('language').addEventListener('change', () => save({ language: $('language').value }));
 $('reminders').addEventListener('change', () => {
   const minutes = Number($('reminders').value);
@@ -436,7 +454,7 @@ function showAccount(account) {
 
 /** Puts the saved values on screen. Leaves alone what the user is in the middle of: a prompt being typed, a shortcut being pressed. */
 function apply(data, { initial = false } = {}) {
-  if (!data || !data.settings) return;
+  if (!activePane || (!loaded && !initial) || !data?.settings) return;
   showAsk(data.ask, data.account);
   window.renderAgents?.(data);
   const s = data.settings;
@@ -520,11 +538,27 @@ function apply(data, { initial = false } = {}) {
   }
   showPromptNote();
   showAccount(data.account || {});
-  loaded = true;
+  if (!loaded) {
+    loaded = true;
+    pendingValues(false);
+    if (currentTab === 'assistants') window.settingsAskRefresh?.();
+    pendingFocus?.();
+    pendingFocus = null;
+  }
 }
 
 async function load() {
-  apply(await window.callmd.invoke('settings', { type: 'load' }), { initial: !loaded });
+  const current = visit;
+  let data;
+  try {
+    data = await window.callmd.invoke('settings', { type: 'load' });
+  } catch (error) {
+    if (current === visit && activePane) throw error;
+    return;
+  }
+  if (current !== visit || !activePane) return;
+  if (!data?.settings) throw new Error(Wd.saveError(platform));
+  apply(data, { initial: !loaded });
 }
 
 /** Something changed elsewhere (the menu, a tip's x, sign-in finishing): show it. */
@@ -539,10 +573,10 @@ async function refresh() {
   try {
     do {
       refreshAgain = false;
-      apply(await window.callmd.invoke('settings', { type: 'load' }));
-    } while (refreshAgain);
-  } catch {
-    // the window is closing
+      await load();
+    } while (refreshAgain && activePane);
+  } catch (error) {
+    if (activePane) message(String(error), true);
   } finally {
     refreshing = false;
   }
@@ -555,12 +589,12 @@ let currentTab = 'general';
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
-  const animate = name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate = loaded && name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Measure before switching labels, then place the underline at its destination before easing the two widths.
   const widths = animate && tabButtons.map(b => b.getBoundingClientRect().width);
   stopTabMotion();
-  if (name !== currentTab) {
-    window.callmd.send('settings', { type: 'tab', tab: name }); // analytics: the tab's name only
+  if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
+  if (name !== currentTab && loaded) {
     const panel = $(`tab-${name}`);
     panel.classList.remove('enter');
     void panel.offsetWidth; // restart the fade
@@ -572,7 +606,8 @@ function showTab(name) {
     $(`tabbtn-${t}`).setAttribute('aria-selected', String(t === name));
     $(`tabbtn-${t}`).tabIndex = t === name ? 0 : -1;
   }
-  if (thumb) placeThumb();
+  if (loaded) placeThumb();
+  else requestAnimationFrame(placeThumb);
   if (animate) {
     const target = tabButtons.map(b => b.getBoundingClientRect().width);
     tabButtons.forEach((b, i) => {
@@ -583,7 +618,7 @@ function showTab(name) {
     });
   }
   // Assistants: settings-ask.js looks again for the assistants' apps each time the tab shows.
-  if (name === 'assistants') {
+  if (name === 'assistants' && loaded) {
     document.dispatchEvent(new CustomEvent('settings-shown', { detail: { tab: name } }));
   }
 }
@@ -608,10 +643,9 @@ function fitTabs() {
   tabRow.classList.toggle('compact', tabButtons.at(-1).getBoundingClientRect().right > tabRow.getBoundingClientRect().right);
   placeThumb();
 }
-fitTabs();
 window.addEventListener('resize', fitTabs);
 document.fonts.ready.then(() => {
-  fitTabs();
+  requestAnimationFrame(fitTabs);
   requestAnimationFrame(() => thumb.classList.add('ease'));
 });
 window.showTab = showTab; // for the app check
@@ -628,15 +662,50 @@ tabRow.addEventListener('keydown', (e) => {
 
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
+  if (msg.type === 'hide') {
+    flushPrompts();
+    endCapture();
+    closeOptions();
+    $('meetings-sheet').close();
+    document.activeElement?.blur();
+    activePane = loaded = false;
+    visit++;
+    pendingFocus = null;
+    pendingValues(true);
+    document.body.dataset.hidden = 'true';
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (msg.type === 'show') {
+    activePane = true;
+    if (msg.rows) {
+      $('login-row').hidden = !msg.rows.login;
+      $('update-quit-row').hidden = !msg.rows.updates;
+      $('update-check').hidden = !msg.rows.updates;
+      $('muted-row').hidden = !msg.rows.muted || window.callmd.platform === 'linux';
+      $('credits-row').hidden = !msg.rows.credits;
+    }
+    delete document.body.dataset.hidden;
+    message('');
+    currentTab = 'general';
+    showTab('general');
+    refresh();
+    return;
+  }
+  if (!activePane) return;
   if (msg.type === 'changed') refresh();
   if (msg.type === 'focus' && typeof msg.tab === 'string') showTab(msg.tab);
   if (msg.type === 'focus' && msg.field === 'detect-calls') {
     showTab('general');
-    $('call-action').focus();
+    if (loaded) $('call-action').focus();
+    else pendingFocus = () => $('call-action').focus();
   }
   // There is no API key field; a request for it opens the Account tab.
   if (msg.type === 'focus' && msg.field === 'apikey') showTab('account');
-  if (msg.type === 'focus' && ROWS.has(msg.field)) focusRow(msg.field);
+  if (msg.type === 'focus' && ROWS.has(msg.field)) {
+    if (loaded) focusRow(msg.field);
+    else pendingFocus = () => focusRow(msg.field);
+  }
 });
 
 // The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
@@ -692,7 +761,8 @@ $('auth').addEventListener('click', async () => {
   if (result.settings) apply(result);
 });
 
-load().catch((e) => message(String(e), true));
+if (activePane) refresh();
+else document.body.dataset.hidden = 'true';
 
 // Segmented controls slide (settings.html .seg-thumb): every .seg and .engines group gets one thumb that moves to its
 // picked segment, wherever the group is drawn or redrawn (settings-ask.js replaces the engine chips on each change, so

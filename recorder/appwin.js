@@ -10,13 +10,14 @@ const VIEWS = new Set(['calls', 'connect', 'settings']);
 /**
  * The app window: Calls, a call's page, Connect and Settings. Settings is its own page (ui/settings.html), loaded in a
  * WebContentsView over the window's main area, so it keeps its own isolated bridge and the `settings` channel's sender
- * check (main.js settingsSender) still names exactly one page. The view exists only while Settings shows: leaving it
- * closes the page as closing the Settings window used to, so its last edits save and a shortcut being typed is let go.
+ * check (main.js settingsSender) still names exactly one page. One view per window warms up at idle. Leaving Settings
+ * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
 function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
-  let paneClosing = null; // the Settings page being closed (beforeunload still running)
+  let paneOpen = false;
+  let openingTab = null;
   let win = null;
   let selected = null;
   let focusRow = null;
@@ -119,7 +120,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     send({ type: 'open', view: 'calls', search: true });
   }
   function placeSettings() {
-    if (!pane) return;
+    if (!pane || !paneOpen) return;
     if (paneBounds) pane.setBounds(paneBounds);
     pane.setVisible(Boolean(paneReady && paneBounds));
   }
@@ -129,46 +130,54 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     else paneQueue.push(message);
   }
   function dropSettings(contents) {
-    if (paneClosing === contents) paneClosing = null;
     if (!pane || paneContents !== contents) return;
     const old = pane;
     pane = null; paneContents = null; paneReady = false; paneQueue = [];
     if (win && !win.isDestroyed()) { try { win.contentView.removeChildView(old); } catch {} }
-    send({ type: 'settings-closed' });
-    onClosed();
+    if (paneOpen) {
+      paneOpen = false;
+      send({ type: 'settings-closed' });
+      onClosed();
+    }
   }
   function createSettings() {
-    pane = new WebContentsView({ webPreferences: windows.webPreferences() });
+    pane = new WebContentsView({ webPreferences: windows.webPreferences({ additionalArguments: ['--settings-pane'] }) });
     pane.setBackgroundColor(background());
     pane.setVisible(false);
     const contents = paneContents = pane.webContents;
     windows.lockNavigation(pane);
     contents.on('will-attach-webview', event => event.preventDefault());
     contents.on('before-input-event', shortcut);
-    contents.on('did-finish-load', () => {
+    contents.on('dom-ready', () => {
       if (paneContents !== contents) return;
       paneReady = true;
       for (const message of paneQueue.splice(0)) contents.send('settings', message);
       placeSettings();
-      if (win && !win.isDestroyed() && win.isFocused()) contents.focus();
+      if (paneOpen && win && !win.isDestroyed() && win.isFocused()) contents.focus();
     });
-    // The page closed itself (window.close()) or was closed when Settings was left.
+    // A renderer crash or a page closing itself must not leave a dead view over Calls.
+    contents.once('render-process-gone', () => { if (!contents.isDestroyed()) contents.close(); });
     contents.once('destroyed', () => dropSettings(contents));
     win.contentView.addChildView(pane);
     onContents(contents);
     contents.loadFile(path.join(__dirname, 'ui', 'settings.html'));
   }
-  function closeSettings() {
-    if (!pane) return;
-    const contents = paneContents;
+  function hideSettings() {
+    if (!paneOpen) return;
+    paneOpen = false;
+    paneBounds = null;
+    paneQueue = [];
     pane.setVisible(false);
-    paneClosing = contents;
-    // Like closing the old Settings window: beforeunload runs, so a prompt typed a moment ago still saves.
-    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: true });
-    else dropSettings(contents);
+    if (paneReady && paneAlive()) paneContents.send('settings', { type: 'hide' });
+    onClosed();
+  }
+  function closeSettings() {
+    hideSettings();
+    if (paneAlive()) paneContents.close({ waitForBeforeUnload: true });
   }
   function sendOpen() {
-    send({ type: 'open', id: selected, view, ...(focusRow ? { row: focusRow } : {}) });
+    const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(settings.rows && { rows: settings.rows() }) } : {};
+    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}) });
     if (ready) focusRow = null;
   }
   function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
@@ -256,20 +265,17 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
   /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {
+    openingTab = tab || (focus === 'apikey' ? 'account' : null);
     open(null, { view: 'settings' });
-    if (pane && !paneAlive()) dropSettings(paneContents);
-    // Reopened while the last one is still closing: let it finish on its own, out of the window, and start a new one,
-    // so its end does not take the window back to Calls.
-    if (pane && paneClosing && paneClosing === paneContents) {
-      const old = pane;
-      pane = null; paneContents = null; paneReady = false; paneQueue = [];
-      if (win && !win.isDestroyed()) { try { win.contentView.removeChildView(old); } catch {} }
-      onClosed(); // the old page's shortcut recording, if any, ends with it
-    }
     if (!pane) createSettings();
+    if (!paneOpen) {
+      paneOpen = true;
+      settingsMessage({ type: 'show', ...(settings.rows && { rows: settings.rows() }) });
+      placeSettings();
+    }
     if (tab) settingsMessage({ type: 'focus', tab });
     if (focus) settingsMessage({ type: 'focus', field: focus });
-    if (paneReady && paneAlive()) paneContents.focus();
+    if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
   }
   function bounds(rect) {
     const n = key => (rect && typeof rect[key] === 'number' && Number.isFinite(rect[key]) ? Math.max(0, Math.round(rect[key])) : null);
@@ -280,6 +286,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (!sender(event) || !msg || typeof msg !== 'object') return { ok: false };
     try {
       if (msg.type === 'state') return state();
+      // The app can draw the same labels and icons before the isolated Settings page is ready.
+      if (msg.type === 'settings-template') return await require('fs').promises.readFile(path.join(__dirname, 'ui', 'settings.html'), 'utf8');
       if (msg.type === 'call') {
         const model = detail(msg.id);
         if (model.ok !== false) {
@@ -313,14 +321,21 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
       onView(msg.view); // analytics: which page, from the fixed list above
-      if (view !== 'settings') closeSettings();
+      if (view !== 'settings') hideSettings();
       return;
     }
-    if (msg.type === 'settings-bounds') { paneBounds = bounds(msg.rect); placeSettings(); return; }
+    if (msg.type === 'warm-settings') {
+      if (!pane) createSettings();
+      return;
+    }
+    if (msg.type === 'settings-bounds') {
+      if (paneOpen) { paneBounds = bounds(msg.rect); placeSettings(); }
+      return;
+    }
     Promise.resolve(action(msg)).catch(error => log('warn', 'app window action failed', { error: String(error) }));
   });
   return {
-    open, reveal, refresh, openSettings,
+    open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
     /** A message for the page (the streamed answer of Answer in Call.md: lib/answer-here.js). */
     post: (message) => send(message),
     /** The window, for dialogs that belong to it (updates, diagnostics), or null. */

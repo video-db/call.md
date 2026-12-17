@@ -4205,7 +4205,10 @@ function tipDone(id) {
 
 let settingsPushTimer = null;
 let settingsContents = null; // the Settings page, kept past its closing so its last message (save-now) still counts
-const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestroyed());
+// Only layout flags pass to the window. Account and preference values stay in the Settings pane.
+let settingsRows = { login: INSTALLED, credits: false, muted: false };
+const settingsPrograms = require('./lib/agent-programs').programCache();
+const settingsOpen = () => Boolean(appWindow?.settingsVisible() && settingsContents && !settingsContents.isDestroyed());
 
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
@@ -4409,7 +4412,12 @@ function refreshMeetings() {
 
 async function settingsInvoke(event, msg) {
   if (!settingsSender(event) || !msg) return { ok: false };
-  if (msg.type === 'load') return settingsData();
+  if (msg.type === 'load') {
+    settingsPrograms.refresh(settingsChanged);
+    const data = settingsPrograms.use(settingsData);
+    settingsRows = { login: data.options.loginAvailable, credits: data.account.signedIn, muted: Boolean(data.settings.muted_apps?.length) };
+    return data;
+  }
   if (String(msg.type).startsWith('feature-') || String(msg.type).startsWith('engine') || msg.type === 'meetings-set-up-again' || msg.type === 'meetings-engine-confirm' || msg.type === 'install-copy' || msg.type === 'install-open') return featureMessage(event, msg);
   // Settings, Assistants: which assistant, each one's app or web, Connect, and the connection check.
   if (msg.type === 'ask-set') {
@@ -4522,6 +4530,7 @@ async function settingsInvoke(event, msg) {
   }
   if (msg.type === 'keys-capture') {
     // While a new shortcut is typed in Settings, the current ones must not fire.
+    if (msg.on && !settingsOpen()) return { ok: false };
     capturingKeys = Boolean(msg.on);
     if (capturingKeys) globalShortcut.unregisterAll();
     else registerHotkeys();
@@ -6446,7 +6455,7 @@ async function boot() {
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
   }, action: appAction, background: windowBackground, log,
     taskbar: IS_WIN ? { icon: nativeIcon(trayImages.app), quitting: () => quitting || exiting } : null,
-    settings: { onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
+    settings: { rows: () => ({ ...settingsRows, updates: Boolean(updater) }), onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
   if (IS_WIN) {
     appWindow.open(null, { minimised: true });
     // Packaged Windows builds start at their own entry point. Electron needs the script and profile.

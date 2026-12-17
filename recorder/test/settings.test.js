@@ -424,3 +424,29 @@ test('the Screen Recording reset marker is kept across a save and a reload, so t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Settings shares program lookups, refreshes misses and leaves independent checks alone', () => {
+  const { programCache, findProgram } = require('../lib/agent-programs');
+  let installed = null, calls = 0, changes = 0;
+  const jobs = [];
+  const cache = programCache({
+    probe: id => { calls++; return id === 'codex' ? installed : null; },
+    defer: fn => jobs.push(fn),
+  });
+  const read = () => cache.use(() => [findProgram('codex'), findProgram('codex'), findProgram('claude')]);
+  assert.deepEqual(read(), [null, null, null]);
+  installed = '/example/codex';
+  cache.refresh(() => changes++);
+  cache.refresh(() => changes++);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(read(), [null, null, null]);
+  assert.equal(calls, 2);
+  jobs.shift()();
+  assert.equal(changes, 1);
+  assert.deepEqual(read(), [installed, installed, null]);
+  cache.refresh(() => changes++);
+  jobs.shift()();
+  assert.equal(changes, 1, 'no refresh loop when paths have not changed');
+  assert.throws(() => cache.use(() => { throw Error('interrupted'); }), /interrupted/);
+  assert.equal(findProgram('codex', { exists: () => false, readdir: () => [] }), null);
+});

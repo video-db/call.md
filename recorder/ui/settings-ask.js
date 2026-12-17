@@ -268,6 +268,9 @@
   };
   window.callmd.on('settings', msg => {
     if (msg?.type !== 'hide') return;
+    // close fires in a later task. Discard this visit before a fast reopen can redraw the old choices.
+    // Main already cancels the setup when it hides the pane.
+    clearSheet();
     data = null;
     for (const state of [asking, consent]) for (const key of Object.keys(state)) delete state[key];
     clearTimeout(toastTimer);
@@ -294,7 +297,7 @@
       : last?.updatedAt
       ? `Updated ${time(last.updatedAt)} · ${last.count} meeting${last.count === 1 ? '' : 's'} · via ${e ? e.name : 'your assistant'}${account ? ' (' + account + ')' : ''}`
       : '';
-    if (flow?.page === 'choose') drawChoices();
+    if (sheet.open && flow?.page === 'choose') drawChoices();
   }
 
   const invokeMeetings = (m) => window.callmd.invoke('settings', { feature: 'meetings', ...m });
@@ -543,8 +546,10 @@
   }
 
   function openSheet(opener) {
-    flow = { opener };
-    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(render).catch(() => null);
+    const current = flow = { opener };
+    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
+      if (flow === current && sheet.open) render(reply);
+    }).catch(() => null);
     drawChoices();
   }
   setupButton.addEventListener('click', () => openSheet(setupButton));
@@ -555,13 +560,16 @@
     }
     send({ type: 'feature-on', feature: 'meetings', on: sw.checked });
   });
-  sheet.addEventListener('close', () => {
-    if (sheet.open) return;
-    if (!flow?.completed && (flow?.page !== 'choose' || flow?.opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+  function clearSheet() {
     clearTimeout(flow?.timer);
-    const opener = flow?.opener;
     flow = null;
     sheet.replaceChildren();
+  }
+  sheet.addEventListener('close', () => {
+    if (sheet.open || !flow) return;
+    const { completed, page, opener } = flow;
+    if (!completed && (page !== 'choose' || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+    clearSheet();
     if (activePane) opener?.focus({ preventScroll: true });
   });
 

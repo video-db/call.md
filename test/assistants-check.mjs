@@ -188,6 +188,22 @@ test('a newer Settings choice cancels delayed shortcut focus and meeting setup',
   }
 });
 
+test('reopening Settings before the sheet close event keeps the new tab free of the previous setup', async t => {
+  const p = await page(t, 'settings', settings({ routes: routes() }));
+  const result = await p.evaluate(async () => {
+    const sheet = document.getElementById('meetings-sheet');
+    qa.emit({ type: 'focus', field: 'meetings-setup' });
+    if (!sheet.open) throw new Error('Expected the setup sheet to open');
+    const closed = new Promise(resolve => sheet.addEventListener('close', resolve, { once: true }));
+    qa.emit({ type: 'hide' });
+    qa.emit({ type: 'show' });
+    qa.emit({ type: 'focus', tab: 'about' });
+    await closed;
+    return { stale: sheet.open, about: !document.getElementById('tab-about').hidden };
+  });
+  assert.deepEqual(result, { stale: false, about: true });
+});
+
 for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
   const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
   const app = await page(t, 'app', data);

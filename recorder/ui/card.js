@@ -77,7 +77,7 @@ function cardElement(c) {
     send({ type: 'close', card: c.id });
   });
   el.append(x, iconOf(c.action.logo === 'stop' ? 'stop' : 'callmd'), text, act);
-  // The rest (Don't ask for this app, Keep going, Notification settings…), on a right-click as on macOS.
+  // The rest (Don't ask for this app, Keep going, Notification settings), on a right-click as on macOS.
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     send({ type: 'menu', card: c.id, x: Math.round(e.clientX), y: Math.round(e.clientY) });

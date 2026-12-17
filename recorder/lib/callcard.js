@@ -107,7 +107,7 @@ function linkApp(link) {
   }
 }
 
-const SETTINGS_ITEM = { id: 'settings', label: 'Notification settings…' };
+const SETTINGS_ITEM = { id: 'settings', label: 'Notification settings' };
 
 /**
  * The card for a call the capture program noticed, or null when none should show: something records, calls

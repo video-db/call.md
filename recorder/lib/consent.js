@@ -6,7 +6,7 @@
  * - The notice: when a recording starts, the floating controls show
  *   "Let people know you're recording" with a Copy button. Copy puts a short
  *   line for the meeting chat on the clipboard. It shows on every recording,
- *   unless "Remind me to tell people I'm recording" is off in Settings.
+ *   unless "Recording notice" is off in Settings.
  * - The invite note: when a calendar meeting is recorded, the Claude session
  *   that started or follows the recording is told once that it may offer to
  *   add one line to the invite. Claude asks the user first and does it with a

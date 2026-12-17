@@ -1987,7 +1987,7 @@ for (const [dock, width, side] of [['left', 752, 'right'], ['center', 752, 'left
         return [
           ...Array.from({ length: 5 }, (_, i) => ({ label: 'Planning ' + i + ' · Today · 2 min', id: i, action: 'review-meeting' })),
           { label: "Copy Last Call's Page Link", action: 'copy-page' },
-          { label: 'All Calls…', action: 'all-calls' },
+          { label: 'All Calls', action: 'all-calls' },
         ].map(item => ({ ...item, enabled: true }));
       };
       emit({ type: 'shape' });

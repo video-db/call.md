@@ -1141,7 +1141,7 @@ test('the menu says what is on its way, and offers VideoDB in Claude and in Chat
   const labels = (s) => trayMenu(s).filter((i) => i.label).map((i) => i.label);
   assert.deepEqual(labels({ ...base, sending: { state: 'sending', percent: 40, count: 1 } }).slice(0, 3), ['Open Call.md', 'Call.md · Ready to record', 'Processing the last recording: 40%']);
   const items = flatItems(trayMenu(base)).filter((i) => /^connect-/.test(i.action || ''));
-  assert.deepEqual(items.map((i) => [i.label, i.enabled]), [['Connect Claude…', undefined], ['Connect ChatGPT…', undefined]], 'never greyed out');
+  assert.deepEqual(items.map((i) => [i.label, i.enabled]), [['Connect Claude', undefined], ['Connect ChatGPT', undefined]], 'never greyed out');
   assert.ok(!labels({ ...base, testServers: true }).some((l) => /test/i.test(l)), 'no test build tag');
 });
 

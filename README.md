@@ -41,7 +41,7 @@ The standalone app updates itself from 2.0.5 onwards. If you have an earlier ver
 
 - **Records with one click.** Floating controls at the bottom of your screen, or a keyboard shortcut. It records your microphone and your computer's audio, so it works with Zoom, Google Meet, Microsoft Teams or any other call app.
 - **Record your screen on Mac and Windows.** Both record the main display by default. Click the screen icon during a call to pause the picture while audio continues. Before recording, click the screen button to choose a display or Audio only. On Mac you can also choose a window. Linux records audio only.
-- **Minimise the controls.** The bar shrinks to ■ time a moment into each recording. It stays full while you use the controls, read the transcript or have a menu, picker or card open. Turn off **Minimise the bar while recording** in Settings › General to keep it full. You can still double-click a gap to minimise it. Hover over the pill to see the controls or click the time to stop.
+- **Minimise the controls.** The bar shrinks to ■ time a moment into each recording. It stays full while you use the controls, read the transcript or have a menu, picker or card open. Turn off **Minimise while recording** in Settings › General to keep it full. You can still double-click a gap to minimise it. Hover over the pill to see the controls or click the time to stop.
 - **Live transcript.** The latest lines appear above the controls. The transcript hides when the bar shrinks and returns when you hover or click Expand. Use the corner button to keep it in a separate window.
 - **Live coaching.** Short tips when you talk too much, run a long monologue or ask few questions, plus an AI coach you can steer in plain words.
 - **Review your calls.** At Stop, Call.md creates a private VideoDB page and opens it in your browser by default. Use **Share** in VideoDB to add viewers by email or enable access for anyone with the link. Viewers can see the title, date, length and current step, then play the recording and read the transcript and notes as they become ready. Copy the link or take the page down in Recent Calls. Choosing **Settings › General › Open calls in › Call.md app** or turning off automatic opening still publishes the page.
@@ -67,9 +67,9 @@ VideoDB is the common place between the two. Call.md writes each call into your 
 
 | Where | Setting it up |
 |---|---|
-| Claude (web, desktop, mobile) | Open [VideoDB in Claude](https://claude.ai/directory/videodb), connect it, and sign in with the same VideoDB account you use in Call.md. Call.md's connect card opens this page too: **Connect Claude…** in the menu when Claude needs connecting |
-| ChatGPT | Open [VideoDB in ChatGPT](https://chatgpt.com/plugins/videodb) and connect it with the same account. Choose **Connect ChatGPT…** in the menu when ChatGPT needs connecting |
-| Cursor, Claude Code and any other MCP app | Add `https://mcp.videodb.io/mcp` in the app as a remote MCP server, then sign in with the same account. In the Call.md menu, **Assistants ▸ Other Apps · Copy the MCP Address** copies it, and **Other Apps’ Setup…** opens [VideoDB's guide for each app](https://videodb.io/agents). |
+| Claude (web, desktop, mobile) | Open [VideoDB in Claude](https://claude.ai/directory/videodb), connect it, and sign in with the same VideoDB account you use in Call.md. Call.md's connect card opens this page too: **Connect Claude** in the menu when Claude needs connecting |
+| ChatGPT | Open [VideoDB in ChatGPT](https://chatgpt.com/plugins/videodb) and connect it with the same account. Choose **Connect ChatGPT** in the menu when ChatGPT needs connecting |
+| Cursor, Claude Code and any other MCP app | Add `https://mcp.videodb.io/mcp` in the app as a remote MCP server, then sign in with the same account. In the Call.md menu, **Assistants ▸ Copy MCP Address** copies it, and **Set Up Other Apps** opens [VideoDB's guide for each app](https://videodb.io/agents). |
 
 Then ask, for example: "Find my pricing call from Tuesday and list what we agreed."
 
@@ -77,7 +77,7 @@ Call.md has no plugin or connector of its own for this. It uses VideoDB's, and y
 
 In **2.0.10**, open **Settings › Assistants**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks which VideoDB account the assistant sees.
 
-While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The browser page has no Ask. With Claude set up as your default, the menu offers **Ask Claude About the Last Call** for an hour.
+While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The browser page has no Ask. With Claude set up as your default, **Ask Claude** uses the last call for an hour.
 
 For answers inside Call.md, turn on **Settings › Assistants › Chat with the meeting** (preview). Choose Claude Code or Codex. In a saved call, choose **Or answer here with Claude Code** or **Or answer here with Codex**. Call.md asks once per assistant before sharing call text with Anthropic or OpenAI under your account.
 

@@ -411,7 +411,7 @@ function fillMore() {
       moreSwitch('Coaching tips', o.coaching !== false, 'coaching'),
       moreSwitch('Live transcript', o.captions !== false, 'captions'),
       sep(),
-      moreItem('Coaching style…', { onClick: act('coach') })
+      moreItem('Coaching style', { onClick: act('coach') })
     );
     return;
   }
@@ -436,13 +436,13 @@ function fillMore() {
     moreSwitch('Show in screen shares', o.share === true, 'share'),
     sep(),
     moreItem('Recent calls', { cls: `recent-item${recentOpen ? ' on' : ''}`, key: '‹', onClick: () => (recentOpen ? closeRecent() : openRecent()) }),
-    moreItem('Settings…', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
-    moreItem('Send feedback…', { onClick: act('feedback') }),
+    moreItem('Settings', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
+    moreItem('Send feedback', { onClick: act('feedback') }),
     ...(canMinimise() ? [moreItem('Minimise controls', { key: state.keys?.minimise || '', onClick: () => { closeMore(); chooseCompact(true); } })] : []),
     moreItem('Hide controls', { onClick: act('hide') }),
     moreItem('Quit Call.md', { cls: 'quit', key: ON_MAC ? '⌘Q' : '', onClick: act('quit') }),
   ];
-  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls….
+  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls.
   if (!recentOpen) return moreBox.replaceChildren(...main);
   const run = (r) => () => {
     window.callmd.invoke('widget', { type: 'recent-run', action: r.action, id: r.id }).catch(() => {});
@@ -530,22 +530,21 @@ function goToTip(id) {
 
 /**
  * The ⋮ list's top: Claude and ChatGPT side by side until one is picked (the first click picks it, and asks or
- * connects), then "Ask Claude about the last call". Nothing is picked for the person.
+ * connects), then "Ask Claude". Nothing is picked for the person.
  */
 function aiRow(act) {
   const routes = state.assistants || [];
   if (!state.signedIn || !routes.length) return [];
-  const about = state.askLive ? 'this call' : 'the last call';
   const using = routes.find((r) => r.id === state.askDefault);
   if (using) {
     // The default leads; the other app stays one click away, as its logo (Ask, or Connect until it is set up).
     const row = el('div', 'lead-row');
-    row.append(moreItem(`Ask ${using.name} about ${about}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
+    row.append(moreItem(`Ask ${using.name}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
     const other = routes.find((r) => r.id !== using.id);
     if (other) {
       const ready = ['setup', 'connected'].includes(other.state);
       const b = moreItem('', { cls: 'lead-other', mark: other.id, onClick: act(`${ready ? 'ask' : 'connect'}-${other.id}`) });
-      b.setAttribute('aria-label', ready ? `Ask ${other.name} about ${about}` : `Connect ${other.name}`);
+      b.setAttribute('aria-label', ready ? `Ask ${other.name}` : `Connect ${other.name}`);
       setTip(b, b.getAttribute('aria-label'));
       row.append(b);
     }
@@ -553,20 +552,20 @@ function aiRow(act) {
   }
   return [connectPair(routes.map((r) => {
     const ready = ['setup', 'connected'].includes(r.state);
-    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name} about ${about}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
+    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
   }), true)];
 }
 
 /**
- * Open Claude during each call (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
+ * Open Claude during calls (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
  * into each call the assistant opens on it (main.js duringStep). Signed out there is no call to ask about.
  */
 function duringCallRow(o) {
   if (!state.signedIn) return [];
   const using = (state.assistants || []).find((r) => r.id === state.askDefault);
   if (!using || !['setup', 'connected'].includes(using.state)) return [];
-  const b = moreSwitch(`Open ${using.name} during each call`, o.duringCall === true, 'during');
-  b.title = 'A chat that follows the call, a few minutes in';
+  const b = moreSwitch(`Open ${using.name} during calls`, o.duringCall === true, 'during');
+  b.firstChild.append(infoMark('A chat follows the call, a few minutes in'));
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');

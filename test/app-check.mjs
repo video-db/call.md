@@ -469,7 +469,7 @@ try {
   // ----- Recording the screen follows the release switch (recorder/lib/release.json) and the computer. Off: Settings has no row
   // for it and no screen icon. On, on a Mac: a line on what the screen icon records, and the icon. On elsewhere: why there is no
   // window here, and no icon. Never a switch.
-  const windowRow = await st.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').textContent }));
+  const windowRow = await st.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').dataset.tip }));
   if (WINDOW_RECORDING && ON_MAC) {
     check('UI-S22', 'on a Mac Settings has no switch, and one line says the screen button chooses a display or one window', !windowRow.box && windowRow.hidden === false && windowRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(windowRow));
   } else if (WINDOW_RECORDING) {
@@ -880,8 +880,8 @@ try {
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
-  check('UI-MN14', 'Minimise the bar while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
-  const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').textContent }));
+  check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
+  const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').dataset.tip }));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
     check('UI-S24', 'on a Mac, as shipped: Settings says what the screen button does', macRow.hidden === false && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
@@ -926,7 +926,7 @@ try {
   check(
     'UI-C01',
     'Settings has "Remind me to tell people I\'m recording", on, and "Note in calendar invites": Ask each time or Never, set to Ask each time',
-    rows.notice === "Remind me to tell people I'm recording" && rows.noticeOn && rows.invite === 'Note in calendar invites' && rows.inviteValue === 'ask' && rows.choices.join('|') === 'Ask each time|Never',
+    rows.notice === "Recording notice" && rows.noticeOn && rows.invite === 'Note in calendar invites' && rows.inviteValue === 'ask' && rows.choices.join('|') === 'Ask each time|Never',
     JSON.stringify(rows)
   );
   await stC.selectOption('#invite-note', 'never');
@@ -2013,7 +2013,7 @@ try {
     await w.mouse.move(1, 1);
     const timing2 = await again;
     check('UI-MN11', 'after Expand in one recording, the next recording still becomes the pill', !timing2.early && timing2.delay >= 1800 && timing2.delay <= 3000, JSON.stringify(timing2));
-    // Settings › General › Minimise the bar while recording, off during a recording: the full bar at once, and the next
+    // Settings › General › Minimise while recording, off during a recording: the full bar at once, and the next
     // recording stays full.
     await request(epC, 'POST', '/settings', {});
     const stMin = await pageC('settings.html');
@@ -2027,7 +2027,7 @@ try {
     await recording();
     await wait(3500);
     const later = await size();
-    check('UI-MN12', 'Minimise the bar while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+    check('UI-MN12', 'Minimise while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
 
     // A window opened by hand remains the same window across both ways of revealing the controls.
     await w.click('#tx-pop', { force: true });
@@ -2396,7 +2396,7 @@ if (savedSignIn) {
 }
 
 // ----- Quit during a recording (UI-Q*), in an app of its own: asked on a card on the controls, never with a system
-// alert, which can open out of sight and stop every Call.md window taking clicks; and Send feedback… saves without
+// alert, which can open out of sight and stop every Call.md window taking clicks; and Send feedback saves without
 // a save panel. The app starts from a small wrapper that writes down every system dialog Call.md opens and answers
 // it at once, as Cancel, so the check can tell none was asked. Its Downloads folder is a throwaway one, and a file
 // it shows in Finder or Explorer is written down instead. Recordings use the recorder tests' stand-ins, with a capture program that keeps the recording
@@ -2539,15 +2539,15 @@ try {
   if (ON_MAC) {
     const idleMenu = await until(() => { const m = lastMenu(); const file = menuNamed(m, 'File'); return file && menuLines(file).includes('New Recording') ? m : null; }, 8000);
     const want = {
-      'Call.md': ['About Call.md', '---', 'Settings…', '---', 'Services', '---', 'Hide Call.md', 'Hide Others', 'Show All', '---', 'Quit Call.md'],
+      'Call.md': ['About Call.md', '---', 'Settings', '---', 'Services', '---', 'Hide Call.md', 'Hide Others', 'Show All', '---', 'Quit Call.md'],
       File: ['Open Call.md Window', 'New Recording', '---', 'Close Window'],
       View: ['Calls', 'Connect', 'Settings', '---', 'Reload', 'Toggle Developer Tools'], // a run from the source: Reload and the developer tools
       Window: ['Minimize', 'Zoom', '---', 'Call.md', '---', 'Bring All to Front'],
-      Help: ['VideoDB Docs', 'Report an Issue', '---', 'Export Diagnostics…', '---', 'Restart Call.md'], // no updater in a source run: no Check for Updates…
+      Help: ['VideoDB Docs', 'Report an Issue', '---', 'Export Diagnostics', '---', 'Restart Call.md'], // no updater in a source run: no Check for Updates
     };
     const got = Object.fromEntries(Object.keys(want).map((k) => [k, menuLines(menuNamed(idleMenu, k))]));
     const tops = (idleMenu || []).map((i) => i.label);
-    const keysShown = { settings: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Settings…') || {}).accelerator, quit: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Quit Call.md') || {}).accelerator, close: ((menuNamed(idleMenu, 'File') || []).find((i) => i.label === 'Close Window') || {}).accelerator };
+    const keysShown = { settings: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Settings') || {}).accelerator, quit: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Quit Call.md') || {}).accelerator, close: ((menuNamed(idleMenu, 'File') || []).find((i) => i.label === 'Close Window') || {}).accelerator };
     check(
       'UI-Q11',
       'on a Mac the app menu reads Call.md, File, Edit, View, Window, Help, each in a Mac app\'s order, with ⌘, ⌘Q and ⌘W',
@@ -2638,21 +2638,21 @@ try {
   await wait(1000);
   check('UI-Q04', 'the × on the card is Cancel: the card goes and the recording goes on', Boolean(closedX) && (await statusQ()).status === 'recording');
 
-  // Send feedback… in the ⋮ list during the recording: no save panel; the zip is in Downloads, shown, and the controls say so.
+  // Send feedback in the ⋮ list during the recording: no save panel; the zip is in Downloads, shown, and the controls say so.
   if (await wq.evaluate(() => document.getElementById('more').hidden)) await wq.click('#more-btn', { force: true });
   await wq.click('#more .mi:has-text("Send feedback")', { force: true });
   const zipQ = await until(() => { try { return fs.readdirSync(path.join(dataQ, 'Downloads')).find((f) => /^Call\.md Diagnostics CM-\d{6}-[A-Z0-9]{4}\.zip$/.test(f)) || null; } catch { return null; } }, 8000);
   // (After any message already showing, as the start's "Audio only" hint.)
   const noticeQ = await until(async () => { const c = await cardQ(); return c.kind === 'hint' && /Downloads/.test(c.line) ? c : null; }, 15_000);
   const shownQ = dialogsQ().filter((l) => l.shown).map((l) => path.basename(l.shown));
-  check('UI-Q10', 'Send feedback… during a recording opens no save panel: the zip goes to Downloads, is shown in Finder or Explorer, and the controls say so', Boolean(zipQ) && shownQ.includes(zipQ) && Boolean(noticeQ) && noticeQ.line === `Saved in Downloads as ${zipQ}.` && (await statusQ()).status === 'recording', JSON.stringify({ zipQ, shownQ, notice: noticeQ && noticeQ.line }));
-  // Help ▸ Export Diagnostics… in the app menu does the same (UI-Q14): another zip in Downloads, said on the controls.
+  check('UI-Q10', 'Send feedback during a recording opens no save panel: the zip goes to Downloads, is shown in Finder or Explorer, and the controls say so', Boolean(zipQ) && shownQ.includes(zipQ) && Boolean(noticeQ) && noticeQ.line === `Saved in Downloads as ${zipQ}.` && (await statusQ()).status === 'recording', JSON.stringify({ zipQ, shownQ, notice: noticeQ && noticeQ.line }));
+  // Help ▸ Export Diagnostics in the app menu does the same (UI-Q14): another zip in Downloads, said on the controls.
   if (ON_MAC) {
     const zipsBefore = fs.readdirSync(path.join(dataQ, 'Downloads'));
-    await pickMenu('Help', 'Export Diagnostics…');
+    await pickMenu('Help', 'Export Diagnostics');
     const menuZip = await until(() => fs.readdirSync(path.join(dataQ, 'Downloads')).find((f) => /^Call\.md Diagnostics CM-\d{6}-[A-Z0-9]{4}\.zip$/.test(f) && !zipsBefore.includes(f)) || null, 8000);
     const menuNotice = await until(async () => { const c = await cardQ(); return c.kind === 'hint' && c.line === `Saved in Downloads as ${menuZip}.` ? c : null; }, 15_000);
-    check('UI-Q14', 'Help ▸ Export Diagnostics… in the app menu saves the zip to Downloads with no save panel, and the controls say so', Boolean(menuZip) && Boolean(menuNotice) && (await statusQ()).status === 'recording', JSON.stringify({ menuZip, notice: menuNotice && menuNotice.line }));
+    check('UI-Q14', 'Help ▸ Export Diagnostics in the app menu saves the zip to Downloads with no save panel, and the controls say so', Boolean(menuZip) && Boolean(menuNotice) && (await statusQ()).status === 'recording', JSON.stringify({ menuZip, notice: menuNotice && menuNotice.line }));
     if (menuNotice) await wq.evaluate(() => document.getElementById('msg-close').click());
   }
 
@@ -2887,8 +2887,8 @@ try {
   // Settings on a Mac: a line on what the screen icon does, and no switch.
   await request(ep3, 'POST', '/settings', {});
   const set3 = await page3('settings.html');
-  await until(() => set3.evaluate(() => document.getElementById('window-hint').textContent.length > 0), 4000);
-  const macRow = await set3.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hint: document.getElementById('window-hint').textContent }));
+  await until(() => set3.evaluate(() => document.getElementById('window-hint').dataset.tip.length > 0), 4000);
+  const macRow = await set3.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hint: document.getElementById('window-hint').dataset.tip }));
   check('UI-S23', 'on a Mac Settings has no switch and says the screen button chooses a display or one window', !macRow.box && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
   await set3.evaluate(() => window.close()).catch(() => {});
 
@@ -3459,7 +3459,7 @@ try {
         return { rows, words: rows.map((r) => (r === '---' ? r : r.text)), extra: box.querySelectorAll('.mh, .mfoot').length, height: Math.round(document.getElementById('panel').getBoundingClientRect().height), glass: getComputedStyle(document.getElementById('panel')).backgroundColor };
       });
     };
-    const ENDS = ['---', 'Recent calls', 'Settings…', 'Send feedback…', 'Hide controls', 'Quit Call.md'];
+    const ENDS = ['---', 'Recent calls', 'Settings', 'Send feedback', 'Hide controls', 'Quit Call.md'];
     const say3 = sayTo(FEED3);
     const log3 = () => fs.readFileSync(path.join(data3, 'logs', 'recorder.log'), 'utf8');
     const count = (re) => (log3().match(re) || []).length;
@@ -3503,8 +3503,8 @@ try {
     const notConnected = await listRows();
     await shoot('list-not-connected');
     await w3.click('#more-btn', { force: true });
-    const plain = (r) => r.rows.filter((x) => x !== '---' && !x.mark && x.text !== 'Show controls' && !/during each call/.test(x.text));
-    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings…, Send feedback…, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].info === 'Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
+    const plain = (r) => r.rows.filter((x) => x !== '---' && !x.mark && x.text !== 'Show controls' && !/during calls/.test(x.text));
+    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings, Send feedback, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].info === 'Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
     // Claude set up as Ask's assistant; detected calls off again, so no call card covers the controls.
     const saved3 = JSON.parse(fs.readFileSync(settings3, 'utf8'));
     fs.writeFileSync(settings3, JSON.stringify({ ...saved3, detect_calls: false, assistants: { ...(saved3.assistants || {}), default: 'claude', claude: 'added' } }));
@@ -3531,7 +3531,7 @@ try {
       if (await w3.evaluate(() => document.getElementById('more').hidden)) await w3.click('#more-btn', { force: true });
       return until(() => w3.evaluate(() => {
         const b = [...document.querySelectorAll('#more .mi')].find((x) => /^Open Claude/.test(x.textContent));
-        return b ? { text: b.textContent, title: b.title, on: b.getAttribute('aria-checked') === 'true' } : null;
+        return b ? { text: b.textContent, title: b.querySelector('.su-info')?.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
       }), 4000);
     };
     const before = await switchRow();
@@ -3540,9 +3540,9 @@ try {
     const turnedOn = await switchRow();
     await shoot('during-call-list');
     const connectedIdle = await listRows();
-    check('UI-M02', 'with Claude connected, the ⋮ list leads with one row, Ask Claude about the last call, with its mark, between calls', connectedIdle.words.join('|') === ['Ask Claude about the last call', 'Open Claude during each call', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && connectedIdle.rows[0].mark && connectedIdle.extra === 0, JSON.stringify(connectedIdle));
+    check('UI-M02', 'with Claude connected, the ⋮ list leads with one row, Ask Claude, with its mark, between calls', connectedIdle.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && connectedIdle.rows[0].mark && connectedIdle.extra === 0, JSON.stringify(connectedIdle));
     await w3.click('#more-btn', { force: true });
-    check('UI-DC01', 'the ⋮ list has Open Claude during each call, its old line as the tooltip, off by default; a click turns it on and saves it', Boolean(before) && before.text === 'Open Claude during each call' && before.title === 'A chat that follows the call, a few minutes in' && !before.on && Boolean(turnedOn) && turnedOn.on, JSON.stringify({ before, turnedOn }));
+    check('UI-DC01', 'the ⋮ list has Open Claude during calls, its old line as the tooltip, off by default; a click turns it on and saves it', Boolean(before) && before.text === 'Open Claude during calls' && before.title === 'A chat follows the call, a few minutes in' && !before.on && Boolean(turnedOn) && turnedOn.on, JSON.stringify({ before, turnedOn }));
 
     // Only their side speaks (you present, or speak late): 12 lines are enough at the 3-minute mark (4 s here, the
     // 5 minutes 6.7 s), so the countdown comes then; then the chat opens in the background, and a notice says so.
@@ -3558,14 +3558,14 @@ try {
     const askLine = log3().split('\n').filter((l) => /"msg":"ask"/.test(l)).pop() || '';
     check('UI-DC02', 'with the switch on and only their side speaking, nothing shows before the 3-minute mark; with 12 lines then, "Opening Claude in 4…" with Don\'t open on its × and a draining line, then the chat opens on the live call in the background and a one-line notice with a green dot says "Claude is following this call", with Show', dueAt >= 4 && dueAt <= 6 && Boolean(counting) && counting.text === 'It follows this call and tells you where it stands.' && counting.buttons.join('|') === '' && /tone-ask/.test(counting.tile) && counting.icon === 'bot' && counting.timed && Boolean(opened) && opened.toast && opened.oneLine && opened.tone === 'ok' && opened.text === 'Claude is following this call' && opened.buttons.join('|') === (ON_MAC ? 'Show*' : '') && opens() === opens1 + 1 && /"background":true/.test(openLine) && /"live":true/.test(askLine) && /"topic":"call"/.test(askLine) && decided('early') >= 1, JSON.stringify({ dueAt, counting, opened, openLine, askLine }));
     // The ⋮ list opened over the notice: it waits, and comes back when the list closes. During the call, the list
-    // leads with Ask Claude about this call, and the switch's row says "Following this call", with Show on a Mac.
+    // leads with Ask Claude, and the switch's row says "Following this call", with Show on a Mac.
     const during = await listRows();
     const following = await w3.evaluate(() => { const s = document.querySelector('#more small.following'); return s ? s.textContent : null; });
     await shoot('during-call-list-following');
     const hidden = !(await notice()).shown;
     await w3.click('#more-btn', { force: true });
     const back = await noticeUp(2000);
-    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude about this call, then Open Claude during each call with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude about this call', 'Open Claude during each call', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Minimise controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
+    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude, then Open Claude during calls with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Minimise controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
     await shoot('during-call-notice');
     if (ON_MAC) {
       const shows = count(/the chat would come in front here/g);
@@ -3710,7 +3710,7 @@ try {
       const opensG = opens();
       await record('QA during the call with ChatGPT');
       const chatRows = await listRows();
-      check('UI-M05g', 'the during-call switch names the connected ChatGPT default', chatRows.words.includes('Open ChatGPT during each call'), JSON.stringify(chatRows.words));
+      check('UI-M05g', 'the during-call switch names the connected ChatGPT default', chatRows.words.includes('Open ChatGPT during calls'), JSON.stringify(chatRows.words));
       await shoot('list-chatgpt');
       await w3.click('#more-btn', { force: true });
       talk(12, { sides: ['them'] });
@@ -3926,7 +3926,7 @@ try {
     return !document.getElementById('panel').hidden && !m.hidden && document.getElementById('msg-text').textContent === 'Asking Claude' ? { text: document.getElementById('msg-text').textContent, actions: [...document.querySelectorAll('#msg-actions button')].map((b) => b.textContent) } : null;
   }), 8000);
   await shoot4(w4, 'ask-notice');
-  check('UI-AS05', 'with Claude set up and no app, the ⋮ list leads with Ask Claude about the last call, which opens the web, and the notice says "Asking Claude" with Change in Settings', rowsSetUp[0] === 'Ask Claude about the last call' && /"opens":"web"/.test(chats().at(-1) || '') && /"assistant":"claude"/.test(chats().at(-1) || '') && Boolean(notice) && notice.text === 'Asking Claude' && JSON.stringify(notice.actions) === '["Change in Settings"]', JSON.stringify({ rowsSetUp, notice, chat: chats().at(-1) }));
+  check('UI-AS05', 'with Claude set up and no app, the ⋮ list leads with Ask Claude, which opens the web, and the notice says "Asking Claude" with Change in Settings', rowsSetUp[0] === 'Ask Claude' && /"opens":"web"/.test(chats().at(-1) || '') && /"assistant":"claude"/.test(chats().at(-1) || '') && Boolean(notice) && notice.text === 'Asking Claude' && JSON.stringify(notice.actions) === '["Change in Settings"]', JSON.stringify({ rowsSetUp, notice, chat: chats().at(-1) }));
   await w4.click('#msg-actions button', { force: true });
   set4 = await page4('settings.html'); // the window's Calls closed the Settings page opened earlier
   set4.on('pageerror', (e) => errors4.push(String(e)));

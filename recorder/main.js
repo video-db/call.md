@@ -5914,7 +5914,7 @@ function recordingChanged(failedId, pageIssue) {
     quitPending.pageNotices.add(id);
     const checkAgain = 'Your recording is ready. Call.md will check its call page again next time it opens.';
     const body = {
-      uncertain: 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.',
+      uncertain: 'Your recording is ready. Choose Copy page link in Calls to finish its call page.',
       signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
       missing: checkAgain,
       conflict: checkAgain,

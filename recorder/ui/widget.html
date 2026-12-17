@@ -47,10 +47,12 @@
   .more-recent > :not(.recent-scroll) { flex: none; }
   .more .more-recent .ms { margin: 0 6px; height: 11px; border-block: 5px solid transparent; background-clip: padding-box; }
   .recent-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.22) transparent; }
-  .recent-scroll.more-below { mask-image: linear-gradient(#000 calc(100% - 12px), transparent); }
+  .recent-scroll.more-above { --fade-top: min(12px, 50%); }
+  .recent-scroll.more-below { --fade-bottom: min(12px, 50%); }
+  .recent-scroll:is(.more-above, .more-below) { mask-image: linear-gradient(transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent); }
   .recent-scroll + .mi { position: relative; }
   .recent-scroll + .mi::before { content: ""; position: absolute; inset: 0 6px auto; height: 1px; background: rgb(var(--fg) / 0.1); }
-  .recent-scroll.faded { padding: 16px 0; mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+  .recent-scroll.faded { padding: 16px 0; }
   .more-recent .mi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 32px; }
   .recent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; transition: background 0.15s ease; }
   .recent-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.25 var(--font); }

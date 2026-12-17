@@ -75,8 +75,8 @@ test('Microphone is the bar switch, checked is on; there is no Computer Audio sw
   for (const status of ['starting', 'stopping']) assert.equal(item(trayMenu({ ...base, status }), 'Microphone').enabled, false, status);
 });
 
-test('Recent Calls: the last calls with when and how long, each to its page, then share the newest finished call and All Calls', () => {
-  const share = "Copy Page Link"; // the page's link, not the recording's
+test('Recent Calls: the last calls with when and how long, each to its page, then copy the latest link and All Calls', () => {
+  const share = "Copy Last Call Link"; // the page's link, not the recording's
   const calls = sub(trayMenu(base), 'Recent Calls');
   assert.equal(item(calls, share).action, 'copy-page');
   assert.equal(item(calls, share).id, 'm1');
@@ -84,9 +84,9 @@ test('Recent Calls: the last calls with when and how long, each to its page, the
   assert.equal(item(sub(trayMenu({ ...base, recentCalls: mixed }), 'Recent Calls'), share).id, 'm1');
   assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share, 'All Calls']);
   assert.equal(calls[calls.length - 1].action, 'all-calls');
-  assert.ok(!labels(calls).includes("Take Down Page"), 'not shared: no Stop Sharing');
   const shared = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true, shared: true }, base.recentCalls[1]] }), 'Recent Calls');
-  assert.deepEqual([item(shared, "Take Down Page").action, item(shared, "Take Down Page").id], ['unshare-page', 'm1']);
+  assert.deepEqual(shared.filter(i => i.action).map(i => i.action), ['review-meeting', 'review-meeting', 'copy-page', 'all-calls']);
+  assert.equal(item(shared, share).id, 'm1');
   const busy = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true }] }), 'Recent Calls');
   assert.equal(item(busy, share).id, 'm1');
   assert.deepEqual([busy[0].label, busy[0].action, busy[0].id], ['Weekly sync · Processing', 'review-meeting', 'm1']);
@@ -452,6 +452,7 @@ test('tray, controls and app menus keep action names short in every state', () =
           recentCalls: [{ ...base.recentCalls[0], shared }], ai: { use: 'claude', state: 'setup' } };
         for (const menu of [trayMenu, controlsMenu, appMenu]) {
           const items = flatItems(menu(state));
+          assert.ok(!items.some(i => i.action === 'unshare-page'));
           for (const item of items) {
             // Call titles, status text and account values are data, not command names.
             if (!item.label || item.action === 'review-meeting' || (!item.action && !item.submenu && !item.role)) continue;

@@ -1645,7 +1645,7 @@ for (const [reason, message] of [
   ['missing', 'Your recording is ready. Call.md will check its call page again next time it opens.'],
   ['invalid', 'Your recording is ready. Its call page will finish when you next open Call.md.'],
   ['signed_out', 'Your recording is ready. Sign in to Call.md to finish its call page.'],
-  ['uncertain', 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.'],
+  ['uncertain', 'Your recording is ready. Choose Copy page link in Calls to finish its call page.'],
 ]) {
   test(`Quit releases once and preserves page work when the page is ${reason}`, async t => {
     const ctx = pageCall(t, n => {
@@ -2105,7 +2105,7 @@ test('a local read error after a lost creation reply still forbids automatic cre
   await until(() => menu.exits.length);
   assert.equal(failures(), 1);
   assert.equal(infoOf(m.dir).page_pending.status, 'uncertain');
-  assert.equal(menu.notices[1].body, 'Your recording is ready. Choose Copy call page link in Calls to finish its call page.');
+  assert.equal(menu.notices[1].body, 'Your recording is ready. Choose Copy page link in Calls to finish its call page.');
   ctx.rec.pages.signedIn();
   ctx.rec.rerenderReview(m.id);
   await tick(50);
@@ -2840,7 +2840,7 @@ test('two missing replies on different launches offer one explicit private repla
   assert.equal((await next.share({ meeting: m.id, what: 'page' })).ok, false);
   assert.equal(ctx.requests.length, 4, 'no automatic create or further update');
   const row = await pageRow(next, m.id);
-  assert.deepEqual(row.labels, ['Open', 'Copy call page link', 'Show files']);
+  assert.deepEqual(row.labels, ['Open', 'Copy page link', 'Show files']);
   ctx.account.owner = 'B';
   assert.equal((await row.copy()).ok, false);
   assert.equal(ctx.requests.length, 4);
@@ -2889,7 +2889,7 @@ for (const lockedReply of [1, 2]) {
     }
     const rec = reopenPages(t, ctx);
     const row = await pageRow(rec, m.id);
-    assert.deepEqual(row.labels, ['Open', 'Copy call page link', 'Show files']);
+    assert.deepEqual(row.labels, ['Open', 'Copy page link', 'Show files']);
     const prior = infoOf(m.dir);
     assert.equal((await rec.unsharePage({ meeting: m.id })).ok, true);
     assert.equal((await row.copy()).ok, false);
@@ -2983,7 +2983,7 @@ test('a lost creation reply followed by another call can be resolved only from t
   second.c.delivered();
   await until(() => !infoOf(second.m.dir).page_pending);
   assert.deepEqual(await labels(second.m.id), normal);
-  assert.deepEqual(await labels(first.m.id), ['Open', 'Copy call page link', 'Show files']);
+  assert.deepEqual(await labels(first.m.id), ['Open', 'Copy page link', 'Show files']);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST', 'POST', 'PATCH']);
   const copy = (await items(first.m.id))[1][1];
   ctx.account.owner = 'B';
@@ -3403,7 +3403,7 @@ async function removalFixture(t, state) {
     } else assert.ok((await rec.pages.remove(id)).ok);
   }
   const row = await pageRow(rec, id);
-  if (state === 'replacement') assert.equal(row.labels[1], 'Copy call page link');
+  if (state === 'replacement') assert.equal(row.labels[1], 'Copy page link');
   const reply = Promise.withResolvers();
   t.after(() => reply.resolve(Response.json({ id: 'unused' })));
   const requests = [];

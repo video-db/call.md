@@ -229,26 +229,49 @@ panel.addEventListener('click', (e) => {
 
 // Drag the bar or the panel with pointer capture; a press that barely moves is a click.
 let press = null;
+const cancelledPresses = new Map();
+function clearDragClick(id) {
+  clearTimeout(cancelledPresses.get(id));
+  cancelledPresses.delete(id);
+}
+document.addEventListener('pointerdown', e => clearDragClick(e.pointerId), true);
+document.addEventListener('pointercancel', e => clearDragClick(e.pointerId));
+// Capture can be lost long before the finger or mouse lifts. Only its own release starts the grace period.
+document.addEventListener('pointerup', ({ pointerId }) => {
+  if (cancelledPresses.has(pointerId)) cancelledPresses.set(pointerId, setTimeout(clearDragClick, 400, pointerId));
+});
+// Ignore only the click generated on release, before the morph can queue it for replay.
+document.addEventListener('click', e => {
+  if (!e.detail || !cancelledPresses.has(e.pointerId)) return;
+  clearDragClick(e.pointerId);
+  e.stopImmediatePropagation();
+}, true);
+
 function onDown(e) {
-  if (e.button !== 0 || (e.target.closest('button, input, .pick-list') && !e.target.closest('#quick-stop'))) return;
-  const grip = e.target.closest('#quick-stop') || e.currentTarget;
+  if (e.button !== 0 || press) return;
+  const control = e.target.closest('#stop, #quick-stop, .flagged');
+  if (!control && e.target.closest('button, input, .pick-list')) return;
+  const grip = control || e.currentTarget;
+  const draggable = grip !== stopBtn;
   grip.setPointerCapture(e.pointerId);
   // Where the pointer is in the window, so the window follows it exactly.
-  press = { el: grip, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+  press = { el: grip, id: e.pointerId, draggable, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
 }
 function onMove(e) {
-  if (!press) return;
+  if (!press || press.id !== e.pointerId) return;
   const dx = e.screenX - press.x;
   const dy = e.screenY - press.y;
   if (!press.moved && Math.hypot(dx, dy) < 4) return;
-  if (!press.moved) send({ type: 'drag', phase: 'start' });
+  if (press.draggable && !press.moved) send({ type: 'drag', phase: 'start' });
   press.moved = true;
+  if (!press.draggable) return;
   tipHide(true);
   send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY, offsetX: press.offsetX, offsetY: press.offsetY });
 }
 function onUp(e) {
-  if (!press) return;
-  const { el, moved } = press;
+  if (!press || press.id !== e.pointerId) return;
+  if (e.type === 'pointerup' && !press.moved) onMove(e);
+  const { el, moved, draggable } = press;
   press = null;
   try {
     el.releasePointerCapture(e.pointerId);
@@ -256,8 +279,8 @@ function onUp(e) {
     // already released
   }
   // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
-  if (moved) {
-    suppressCompactClick = el === quickStop;
+  if ((moved || e.type === 'lostpointercapture') && el !== bar && el !== panel) cancelledPresses.set(e.pointerId, null);
+  if (moved && draggable) {
     send({ type: 'drag', phase: 'end', still: REDUCED.matches });
   }
 }
@@ -266,6 +289,13 @@ for (const el of [bar, panel]) {
   el.addEventListener('pointermove', onMove);
   el.addEventListener('pointerup', onUp);
   el.addEventListener('pointercancel', onUp);
+  // A lost capture can leave the release outside the window. Normal releases already cleared press.
+  el.addEventListener('lostpointercapture', e => {
+    if (press?.el !== e.target || press.id !== e.pointerId) return;
+    onUp(e);
+    pressing = false;
+    holdPeek();
+  });
 }
 for (const el of [bar, panel, txBox]) {
   el.addEventListener('contextmenu', (e) => {
@@ -320,3 +350,22 @@ document.addEventListener('mouseleave', () => {
   overControls = false;
   send({ type: 'hit', over: false });
 });
+
+// Keep the ink clipped to the button without clipping badges or focus outlines.
+for (const button of bar.querySelectorAll('button')) {
+  const layer = document.createElement('span');
+  layer.className = 'layer';
+  layer.ariaHidden = 'true';
+  button.append(layer);
+  button.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || REDUCED.matches) return;
+    const { left, top, width, height } = button.getBoundingClientRect();
+    const radius = Math.hypot(width, height);
+    const ink = document.createElement('span');
+    ink.className = 'ripple';
+    ink.style.cssText = `width:${2 * radius}px;height:${2 * radius}px;left:${e.clientX - left - radius}px;top:${e.clientY - top - radius}px`;
+    layer.append(ink);
+    ink.animate([{ transform: 'scale(0)', opacity: .2 }, { transform: 'scale(1)', opacity: 0 }],
+      { duration: 650, easing: 'ease-out' }).onfinish = () => ink.remove();
+  });
+}

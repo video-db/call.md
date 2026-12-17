@@ -209,7 +209,7 @@ function renderPanel() {
  * bar), else next to the bar; its room is what is left on that side.
  */
 function placeStack() {
-  const barH = Math.ceil(bar.getBoundingClientRect().height) || 46;
+  const barH = Math.ceil(bar.getBoundingClientRect().height) || window.CallmdLayout.BAR_HEIGHT;
   const txH = txOn ? Math.ceil(txBox.offsetHeight) : 0;
   const offset = stackOffset(barH, GAP + (txH ? txH + GAP : 0));
   if (place.v === 'below') panel.style.top = offset;

@@ -9,6 +9,19 @@
  * Ember is for actions only; the live dot takes the accent's tone, not an orange of its own.
  */
 :root {
+  /* Floating bar only */
+  --m3-primary: #ffb59c;
+  --m3-on-primary: #5c1a00;
+  --m3-pc: #832d0c;
+  --m3-on-pc: #ffdbcf;
+  --m3-sc: #573a30;
+  --m3-on-sc: #ffdbcf;
+  --m3-surf: #2a211e;
+  --m3-on-surf: #f1dfd9;
+  --m3-on-surf-v: #d8c2bb;
+  --m3-amber-c: #5c4300;
+  --m3-on-amber-c: #ffdea6;
+  --m3-amber: #f5bd48;
   --accent: #c94f24; /* Record and every primary fill: white text on it is 4.5:1 */
   --accent-hover: #d65a2d;
   --on-accent: #fff; /* text and marks on an accent fill */
@@ -68,6 +81,19 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
+    /* Floating bar only */
+    --m3-primary: #a33d18;
+    --m3-on-primary: #fff;
+    --m3-pc: #ffdbcf;
+    --m3-on-pc: #3a0b00;
+    --m3-sc: #f4e0d8;
+    --m3-on-sc: #2c160e;
+    --m3-surf: #f8efeb;
+    --m3-on-surf: #231a16;
+    --m3-on-surf-v: #53433e;
+    --m3-amber-c: #ffdea6;
+    --m3-on-amber-c: #5a4100;
+    --m3-amber: #9a6a00;
     --tonal-bg: rgba(201, 79, 36, 0.1);
     --tonal-fg: #a63d16;
     --tonal-edge: rgba(201, 79, 36, 0.28);

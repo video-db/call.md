@@ -1343,7 +1343,7 @@ try {
         card: !panel.hidden && panel.classList.contains('show') && panel.dataset.kind === 'nudge' && !panel.classList.contains('more-open') ? document.getElementById('msg-text').textContent : null,
         count: count.textContent,
         countShown: getComputedStyle(count).display !== 'none',
-        countTeal: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--coach)'),
+        countPrimary: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--m3-primary)') && getComputedStyle(count).color === probe('color', 'var(--m3-on-primary)'),
         ok: probe('color', 'var(--ok)'),
         list: !more.hidden && panel.classList.contains('more-open') ? [...more.querySelectorAll('.mh, .tli')].map((e) => e.textContent) : null,
         listUnseen: [...more.querySelectorAll('.tli.unseen')].length,
@@ -1374,9 +1374,9 @@ try {
   );
   check(
     'UI-TX08',
-    'the coach button shows 1 on a teal badge for the tip not seen yet, its row has the unseen dot, and the bar\'s top edge pulsed once',
-    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countTeal && row.unseen && tipped.glows === 1,
-    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, teal: tipped.countTeal, unseen: row && row.unseen, glows: tipped.glows })
+    'the coach button shows 1 on a primary badge for the tip not seen yet, its row has the unseen dot, and the bar\'s inner edge pulsed once',
+    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countPrimary && row.unseen && tipped.glows === 1,
+    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, primary: tipped.countPrimary, unseen: row && row.unseen, glows: tipped.glows })
   );
   // Pointing at the coach button lists the tips; a click on one goes to its row and sees it; the button's click is as before.
   await pointAt('#ai-btn', 300);
@@ -1779,9 +1779,7 @@ try {
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();
 
-  // ----- Record's count-in (UI-W45): each frame from the click until it records, the number and "Starting…" on one
-  // line (their middles together, the number standing on the words' baseline: centred on its own bigger size it sat
-  // half a pixel low), and Record as wide through 3, 2, 1 and "Starting…". First Record has opened out again after the stop.
+  // Count-in stays centred as each number pops in.
   const recordWidth = await until(() => w.evaluate(() => new Promise((done) => {
     const width = () => document.getElementById('main').getBoundingClientRect().width;
     const was = width();
@@ -1791,30 +1789,19 @@ try {
     const main = document.getElementById('main');
     const count = main.querySelector('.rec-count');
     const label = main.querySelector('.rec-label');
-    // A baseline: the foot of an empty inline box standing on it, there only while it is read.
-    const baseline = (el) => {
-      const probe = document.createElement('span');
-      probe.style.cssText = 'display:inline-block;width:0;height:0';
-      el.append(probe);
-      const y = probe.getBoundingClientRect().bottom;
-      probe.remove();
-      return y;
-    };
     const mid = (r) => r.top + r.height / 2;
     window.__countIn = [];
     const look = () => {
       const state = (document.getElementById('bar').className.match(/state-(\w+)/) || [])[1];
       const n = count.textContent;
-      // While it pops in, the number is scaled about its middle: the middle holds, the baseline not yet.
-      const settled = /^matrix\(1, 0, 0, 1,/.test(getComputedStyle(count).transform);
       window.__countIn.push({
         state,
         n,
         label: label.textContent,
         time: document.querySelector('#status .tv')?.textContent || '',
         width: main.getBoundingClientRect().width,
-        dMid: n ? mid(count.getBoundingClientRect()) - mid(label.getBoundingClientRect()) : null,
-        dBase: n && settled ? baseline(count) - baseline(label) : null,
+        dMid: n ? mid(count.getBoundingClientRect()) - mid(main.getBoundingClientRect()) : null,
+        labelVisible: Number(getComputedStyle(label).opacity) > 0,
       });
       if (state !== 'recording' && window.__countIn.length < 1500) requestAnimationFrame(look);
     };
@@ -1826,22 +1813,17 @@ try {
   const counting = frames.filter((f) => f.state === 'counting');
   const numbered = counting.filter((f) => f.n);
   const digits = numbered.map((f) => f.n).filter((n, i, all) => n !== all[i - 1]);
-  const settledOn = (n) => numbered.filter((f) => f.n === n && f.dBase !== null);
   const countIn = {
     digits: digits.join(','),
-    labels: [...new Set(counting.map((f) => f.label))],
-    // At zero the number goes and "Starting…" stays, while it counts or already starts (the stand-in starts at once).
-    starting: frames.some((f, i) => i > frames.indexOf(numbered[numbered.length - 1]) && /^(counting|starting)$/.test(f.state) && !f.n && f.label === 'Starting…'),
+    starting: frames.some(f => !f.n && /^(counting|starting)$/.test(f.state) && f.label === 'Starting…'),
     widths: [...new Set(counting.map((f) => f.width))],
     maxMid: Math.max(...numbered.map((f) => Math.abs(f.dMid))),
-    maxBase: Math.max(...numbered.filter((f) => f.dBase !== null).map((f) => Math.abs(f.dBase))),
-    settled: { 2: settledOn('2').length, 1: settledOn('1').length },
   };
   check(
     'UI-W45',
-    'Record counts in 3, 2, 1 on the same line as "Starting…" (middles within 1 px, the same baseline), then "Starting…" alone, and stays 108 px wide throughout',
-    Boolean(live3) && recordWidth === 108 && countIn.digits === '3,2,1' && countIn.labels.join() === 'Starting…' && countIn.starting && countIn.widths.join() === '108' &&
-      countIn.maxMid <= 1 && countIn.settled[2] > 0 && countIn.settled[1] > 0 && countIn.maxBase <= 0.25,
+    'Record counts in 3, 2, 1 at the centre, then shows Starting… without changing the count-in width',
+    Boolean(live3) && recordWidth === 88 && countIn.digits === '3,2,1' && countIn.starting &&
+      countIn.widths.join() === '88' && countIn.maxMid <= 1 && !numbered.at(-1).labelVisible,
     JSON.stringify({ recordWidth, ...countIn })
   );
   const firstLive = frames.find((f) => f.state === 'recording');
@@ -1923,7 +1905,7 @@ try {
       return { stop: shown('stop'), status: shown('status'), compact: shown('compact'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
     });
     await move(-12);
-    await wait(350);
+    await wait(150);
     const early = await size();
     const open = await until(async () => (await size()) === 'peek', 2200);
     await until(async () => (await size()) === 'peek' ? true : null, 1000);
@@ -2947,7 +2929,7 @@ try {
   );
   const icon = await until(async () => {
     const i = await icon3();
-    return i.live && i.on && !i.display && i.name === 'zoom.us' && i.title === 'Choose a window or pause it' && Math.round(i.width) === 36 ? i : null;
+    return i.live && i.on && !i.display && i.name === 'zoom.us' && i.title === 'Choose a window or pause it' && Math.round(i.width) === 30 ? i : null;
   }, 4000);
   check('UI-P06', 'recording a window, the bar shows the compact window icon, named by its app, and its tooltip says a click chooses or pauses', Boolean(icon), JSON.stringify(icon));
 
@@ -3230,9 +3212,9 @@ try {
     const displayCall = await until(async () => ((await st3()).status === 'recording' && fs.existsSync(path.join(data3, 'qa-capture.json')) ? JSON.parse(fs.readFileSync(path.join(data3, 'qa-capture.json'), 'utf8')) : null), 8000);
     const compact = await until(async () => {
       const i = await icon3();
-      return i.live && i.display && !i.audio && !i.paused && Math.round(i.width) === 36 ? i : null;
+      return i.live && i.display && !i.audio && !i.paused && Math.round(i.width) === 30 ? i : null;
     }, 6000);
-    check('UI-SI03', 'while a display records, the screen button shows again as one compact 36 pt display icon, with no dot', Boolean(displayCall) && displayCall.some((c) => c.channelId === 'display:1') && Boolean(compact) && compact.on && compact.title === 'Pause recording the display', JSON.stringify(compact));
+    check('UI-SI03', 'while a display records, the screen button shows again as one compact 30 pt display icon, with no dot', Boolean(displayCall) && displayCall.some((c) => c.channelId === 'display:1') && Boolean(compact) && compact.on && compact.title === 'Pause recording the display', JSON.stringify(compact));
     await w3.mouse.move(5, 5);
     const opening = sampleWidths(700);
     await w3.hover('#ch-screen', { force: true });
@@ -3249,7 +3231,7 @@ try {
     const paused = await until(async () => {
       const r = await st3();
       const i = await icon3();
-      return r.meeting.screen.state === 'paused' && i.paused && Math.round(i.width) === 36 ? { r, i, track: lastTrack() } : null;
+      return r.meeting.screen.state === 'paused' && i.paused && Math.round(i.width) === 30 ? { r, i, track: lastTrack() } : null;
     }, 4000);
     await wait(600);
     const stillCompact = await icon3();
@@ -3262,7 +3244,7 @@ try {
     await w3.hover('#ch-screen', { force: true });
     const pausedTip = await until(async () => ((await tipText()) === 'Display paused · click to record it again' ? true : null), 2000, 50);
     const notice = await until(() => noticed('Display paused. Your microphone and their audio keep recording.'), 3000);
-    check('UI-SI05', 'a click pauses the display: only its track pauses, the icon folds back to 36 pt in amber with the slash, stays compact under the pointer, and the bar says so with no tooltip over it until the pointer comes back', Boolean(paused) && JSON.stringify(paused.track) === JSON.stringify({ pause: ['screen'] }) && steady(folded, false) && Math.round(stillCompact.width) === 36 && stillCompact.off && tipAfterClick === '' && Boolean(pausedTip) && notice === true, JSON.stringify({ folded, paused, stillCompact, tipAfterClick, notice, queue: await w3.evaluate(() => [messages.current, ...messages.waiting].map((m) => m && `${m.kind}: ${m.text}`)) }));
+    check('UI-SI05', 'a click pauses the display: only its track pauses, the icon folds back to 30 pt in amber with the slash, stays compact under the pointer, and the bar says so with no tooltip over it until the pointer comes back', Boolean(paused) && JSON.stringify(paused.track) === JSON.stringify({ pause: ['screen'] }) && steady(folded, false) && Math.round(stillCompact.width) === 30 && stillCompact.off && tipAfterClick === '' && Boolean(pausedTip) && notice === true, JSON.stringify({ folded, paused, stillCompact, tipAfterClick, notice, queue: await w3.evaluate(() => [messages.current, ...messages.waiting].map((m) => m && `${m.kind}: ${m.text}`)) }));
     const t1 = await st3();
     await wait(1500);
     const t2 = await st3();
@@ -3288,7 +3270,7 @@ try {
     await request(ep3, 'POST', '/start', { title: 'QA audio only', window: false });
     const audio = await until(async () => {
       const i = await icon3();
-      return (await st3()).status === 'recording' && i.live && i.audio && Math.round(i.width) === 36 ? i : null;
+      return (await st3()).status === 'recording' && i.live && i.audio && Math.round(i.width) === 30 ? i : null;
     }, 8000);
     await w3.hover('#ch-screen', { force: true });
     const audioOpen = await until(async () => {

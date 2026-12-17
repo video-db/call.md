@@ -20,6 +20,7 @@
 })(typeof self !== 'undefined' ? self : this, () => {
   'use strict';
 
+  const BAR_HEIGHT = 40;
   const MARGIN = 16; // transparent edge around the controls, for their shadow
   const GAP = 8; // between the panel and the bar
 
@@ -46,7 +47,7 @@
    */
   function place({ anchor, area, bar, panel, content = null, hold = null, keepFrame = false, previous = null, margin = MARGIN, gap = GAP }) {
     const bw = Math.max(1, Number(bar && bar.width) || 1);
-    const bh = Math.max(1, Number(bar && bar.height) || 1);
+    const bh = Math.max(1, Number(bar && bar.height) || BAR_HEIGHT);
     const pw = panel ? Math.max(1, Number(panel.width) || 1) : 0;
     const want = panel ? Math.max(1, Number(panel.height) || 1) : 0;
 
@@ -177,11 +178,12 @@
   /** The anchor that puts the bar at a dock ({ h: 'left' | 'center' | 'right', v: 'top' | 'bottom' }) on a work area. */
   function dockAnchor({ dock, area, bar, margin = MARGIN, edge = EDGE }) {
     const bw = Math.max(1, Number(bar && bar.width) || 1);
-    const bh = Math.max(1, Number(bar && bar.height) || 1);
+    const bh = Math.max(1, Number(bar && bar.height) || BAR_HEIGHT);
     const inset = margin + edge; // from the bar's side to the screen's
     const x = dock.h === 'left' ? area.x + inset + bw / 2 : dock.h === 'right' ? area.x + area.width - inset - bw / 2 : area.x + area.width / 2;
     const bottom = dock.v === 'top' ? area.y + inset + bh + margin : area.y + area.height - edge;
-    return { x: Math.round(x), bottom: Math.round(bottom) };
+    // place rounds the side inset upwards at half points. Round odd widths towards the dock.
+    return { x: dock.h === 'left' ? Math.floor(x) : Math.round(x), bottom: Math.round(bottom) };
   }
 
   /**
@@ -325,5 +327,5 @@
     return { display, bounds: fitPanel(a, bounds, controls.bar), preferred: { width, height } };
   }
 
-  return { MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
+  return { BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, fitPanel, panelPlacement, restorePanel };
 });

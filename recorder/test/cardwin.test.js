@@ -237,3 +237,21 @@ for (const platform of ['darwin', 'linux']) {
     assert.equal(win.bounds.y, 0);
   });
 }
+
+test('Ignore this app confirms the saved app by name only after settings accept it', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const CC = require('../lib/callcard');
+  for (const result of ['saved', 'failed', 'capped']) {
+    const hints = [];
+    const settings = { muted_apps: [] };
+    const menu = vm.runInNewContext(source.match(/^function cardMenu\([^]*?^}/m)[0] + '\ncardMenu', {
+      CC, dropCard() {}, getSettings: () => settings, flash: hint => hints.push(hint.text),
+      saveFromSettings(patch) {
+        if (result === 'saved') Object.assign(settings, patch);
+        return { ok: result !== 'failed' };
+      },
+    });
+    menu({ kind: 'detected', app: 'ms-teams.exe' }, 'mute');
+    assert.deepEqual(hints, result === 'saved' ? ["Call.md won't ask about Microsoft Teams again."] : []);
+  }
+});

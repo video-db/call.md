@@ -1163,7 +1163,13 @@ function cardMenu(card, id) {
   dropCard(card.id);
   if (card.kind === 'ended' && id === 'keep') recorder.keepGoing();
   if (id === 'not-now') notNow.set(card.app || 'unknown', Date.now() + CC.DISMISS_MS);
-  else if (id === 'mute' && card.app) saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
+  else if (id === 'mute' && card.app) {
+    const saved = saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
+    // Settings can reject or cap the list. Confirm only an app that was saved.
+    if (saved.ok && getSettings().muted_apps.includes(card.app)) {
+      flash({ kind: 'hint', text: `Call.md won't ask about ${CC.appInfo(card.app).name} again.` });
+    }
+  }
 }
 
 function cardExpired(card) {

@@ -8,7 +8,7 @@
 
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,6 @@ const require = createRequire(import.meta.url);
 const S = require('../recorder/boot/standalone.js');
 const P = require('../recorder/lib/paths.js');
 const CLI = path.join(ROOT, 'scripts', 'callmd.mjs');
-const BUILD = path.join(ROOT, 'scripts', 'build-standalone.mjs');
 const skipOnWindows = { skip: process.platform === 'win32' };
 
 after(removeAll);
@@ -366,10 +365,37 @@ test('an app the user quit stays quit until they ask for something; an app that 
 
 // -------------------------------------------- build, install, open, use
 
+// Simulated builds use a real local release ref without contacting the project's remote.
+function releaseFixture() {
+  const cwd = tmpDir('callmd-source-');
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' });
+  for (const file of files.split('\0').filter(Boolean)) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(cwd, file));
+  }
+  const git = (...args) => execFileSync('git', args, { cwd });
+  git('init', '-q', '-b', 'release/' + PLUGIN_VERSION);
+  git('remote', 'add', 'origin', cwd);
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture');
+  return cwd;
+}
+
+test('all package and publish commands reject a dirty release before creating output', () => {
+  const cwd = releaseFixture();
+  fs.appendFileSync(path.join(cwd, 'README.md'), 'local edit');
+  for (const script of ['build-standalone', 'build-windows', 'build-linux', 'publish-update']) {
+    const result = spawnSync(process.execPath, ['scripts/' + script + '.mjs'], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 1, script);
+    assert.match(result.stderr, /uncommitted changes:[\s\S]*README.md/, script);
+    assert.ok(!fs.existsSync(path.join(cwd, 'dist')));
+  }
+});
+
 /** The whole build on the simulated Mac: the plugin's installer, then the app, signed and zipped. Returns the release folder. */
 function buildRelease(env) {
   const out = tmpDir('callmd-release-');
-  const r = spawnSync(process.execPath, [BUILD, '--out', out], { encoding: 'utf8', env: { ...env, SIM_PLUTIL: 'json' }, timeout: 180_000 });
+  const r = spawnSync(process.execPath, [path.join(releaseFixture(), 'scripts', 'build-standalone.mjs'), '--out', out], { encoding: 'utf8', env: { ...env, SIM_PLUTIL: 'json' }, timeout: 180_000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return { out, said: r.stdout };
 }

@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs';
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
+import { checkReleaseSource } from './release-preflight.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -443,6 +444,7 @@ export function pack({ app, out, version = PLUGIN_VERSION, arch = process.arch, 
 }
 
 async function main(args) {
+  checkReleaseSource(PLUGIN_VERSION);
   const flag = (name) => {
     const i = args.indexOf(name);
     return i >= 0 ? args[i + 1] : undefined;

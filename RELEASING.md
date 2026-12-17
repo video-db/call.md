@@ -61,7 +61,7 @@ When the previous release can't run a step, record that step as unavailable and 
 
 - [ ] Before freeze, verify the scenarios against the app and review Platform differences against each system's golden paths. Check that the interface guide pins the exact release branch head. Repeat after the version bump and any later merge.
 
-The repository root is the installed plugin. Keep its top level free of npm manifests and lockfiles. From the root of each clean checkout, run `npm ci --prefix tools/ui-states --ignore-scripts` before the full root suite or release preflight. Only the guide checker needs these development dependencies. Set `CALL_MD_UI_STATES` to the local path of the current `ui-states.md` guide. Give it one full commit link of the form `https://github.com/video-db/call.md/tree/<40-character SHA>`. Put literal interface text in double quotes on one line. Quote only fixed fragments around dynamic values. Use curly quotes for interface text inside Mermaid diagrams. The checker compares each fragment with a single JavaScript string or template segment, HTML text node or interface attribute in the committed app and plugin. It cannot prove the text appears in the correct state. Run `node scripts/check-ui-states.mjs` after the version is set. Release preflight runs the same check and fails on a missing guide, stale pin or missing text. Keep the release branch available through preflight. `--no-fetch` uses the previously fetched release ref for offline checks.
+The repository root is the installed plugin. Keep its top level free of npm manifests and lockfiles. From the root of each clean checkout, run `npm ci --prefix tools/ui-states --ignore-scripts` before the full root suite or release preflight. Only the guide checker needs these development dependencies. Set `CALL_MD_UI_STATES` to the local path of the current `ui-states.md` guide. Give it one full commit link of the form `https://github.com/video-db/call.md/tree/<40-character SHA>`. Put literal interface text in double quotes on one line. Quote only fixed fragments around dynamic values. Use curly quotes for interface text inside Mermaid diagrams. The checker compares each fragment with a single JavaScript string or template segment, HTML text node or interface attribute in the committed app and plugin. It cannot prove the text appears in the correct state. Run `node scripts/check-ui-states.mjs` after the version is set. Release preflight runs the same check and fails on a missing guide, stale pin or missing text. Keep the release branch available through preflight. For offline guide diagnostics only, `node scripts/check-ui-states.mjs --no-fetch` uses the cached ref. Release preflight always fetches the release branch.
 
 Prepare and check the release on a clean preparation branch created from the release branch.
 
@@ -87,7 +87,7 @@ node scripts/next-version.mjs
 node scripts/release-preflight.mjs
 ```
 
-Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
+Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Each platform build command and `publish-update.mjs` repeat the clean checkout and remote head checks. Use a Git checkout with access to origin on every build machine. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
 
 ## Verify one attempt
 

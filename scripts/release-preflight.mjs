@@ -3,8 +3,7 @@
 // Read-only: it fetches origin and the live feed, and changes nothing.
 //
 //   npm ci --prefix tools/ui-states --ignore-scripts
-//   node scripts/release-preflight.mjs [--no-fetch]
-// --no-fetch checks the cached release ref for offline diagnostics.
+//   node scripts/release-preflight.mjs
 import { releaseHead, checkUiStates } from './check-ui-states.mjs';
 import { STEPPING_STONES } from './lib/stepping-stones.mjs';
 import { SIGNING_HOME, SIGNING_NAME, NOTARY_PROFILE, signingIdentity } from './lib/signing.mjs';
@@ -38,9 +37,12 @@ export function releaseConfigProblems(release) {
   return problems;
 }
 
-export function checkReleaseSource(version, { cwd = ROOT, fetch = true } = {}) {
+export function checkReleaseSource(version, { cwd = ROOT } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
-  const expected = releaseHead(git, version, fetch);
+  if (git('rev-parse', '--show-prefix')) throw Error('Build from the repository root');
+  const dirty = git('status', '--porcelain', '--untracked-files=normal');
+  if (dirty) throw Error(`uncommitted changes:\n${dirty}`);
+  const expected = releaseHead(git, version, true);
   const head = git('rev-parse', 'HEAD');
   const source = `origin/release/${version} ${expected}`;
   if (head !== expected) throw Error(`HEAD ${head} must match ${source}`);
@@ -54,7 +56,11 @@ async function fetchText(url) {
 }
 
 async function main() {
-  const args = new Set(process.argv.slice(2));
+  if (process.argv.length > 2) {
+    console.error('Usage: node scripts/release-preflight.mjs');
+    process.exitCode = 1;
+    return;
+  }
   const results = [];
   const ok = (msg) => results.push(['ok', msg]);
   const fail = (msg) => results.push(['fail', msg]);
@@ -63,16 +69,13 @@ async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number);
   (major > 22 || (major === 22 && minor >= 12) ? ok : fail)(`Node ${process.versions.node} (22.12 or later)`);
 
-  const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' }).trim();
-  (dirty ? fail : ok)(dirty ? `uncommitted changes:\n${dirty}` : 'working tree clean');
-
   const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
   const files = readRelease(ROOT);
   const version = files.plugin.version;
   const vp = versionProblems(files);
   if (vp.length) vp.forEach(fail); else ok(`version ${version} in manifests, lockfile, README and CHANGELOG`);
   try {
-    ok(checkReleaseSource(version, { fetch: !args.has('--no-fetch') }));
+    ok(checkReleaseSource(version));
     // Use the ref fetched above for the guide as well.
     ok(checkUiStates({ fetch: false }));
   } catch (error) {

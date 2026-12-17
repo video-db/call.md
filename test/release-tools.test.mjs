@@ -62,15 +62,20 @@ test('preflight requires the exact version branch tip, including on a detached c
   git('remote', 'add', 'origin', cwd);
   commit();
   const old = git('rev-parse', 'HEAD');
-  assert.throws(() => checkReleaseSource('1.2.3', { cwd, fetch: false }), /rev-parse/);
   assert.equal(checkReleaseSource('1.2.3', { cwd }), 'at origin/release/1.2.3 ' + old);
   commit();
   const tip = git('rev-parse', 'HEAD');
   git('checkout', '-q', '--detach', old);
   git('update-ref', 'refs/remotes/origin/main', old);
   assert.throws(() => checkReleaseSource('1.2.3', { cwd }), /must match origin\/release\/1\.2\.3/);
-  assert.throws(() => checkReleaseSource('1.2.3', { cwd, fetch: false }), /must match/);
   git('checkout', '-q', '--detach', tip);
   assert.equal(checkReleaseSource('1.2.3', { cwd }), 'at origin/release/1.2.3 ' + tip);
   assert.throws(() => checkReleaseSource('1.2.4', { cwd }), /fetch/);
+});
+
+test('release preflight rejects trial and offline arguments before running checks', () => {
+  for (const flag of ['--trial', '--no-fetch']) {
+    assert.throws(() => execFileSync(process.execPath, ['scripts/release-preflight.mjs', flag],
+      { cwd: new URL('../', import.meta.url), stdio: 'pipe' }), /Usage: node scripts\/release-preflight/);
+  }
 });

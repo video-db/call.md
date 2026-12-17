@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Calls and Settings on Linux X11** ask the desktop for focus again if the first request fails. If you have already switched to another app, you keep typing there.
 - **Hindi and English together.** The app includes a Devanagari font for mixed-language summaries and transcripts. Shared pages use local fonts for Indic scripts.
 - **Windows taskbar.** Calls stays in the taskbar with a recording indicator. Right-click to record, open Settings or quit.
 - **Recording controls.** The spinner stays centred on the button as a recording starts and saves.

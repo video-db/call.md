@@ -1,8 +1,9 @@
 'use strict';
 
 const path = require('path');
-const { BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
 const windows = require('./windows');
+const { requestActivation } = require('./lib/x11-activation');
 
 const VIEWS = new Set(['calls', 'connect', 'settings']);
 
@@ -23,6 +24,55 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   let ready = false;
   let loaded = null;
   let refreshTimer = null;
+  const x11 = process.platform === 'linux' && windows.shapeWidget(process.platform, process.env);
+
+  let cancelActivation;
+  function bringForward(started = x11 && process.hrtime.bigint()) {
+    cancelActivation?.();
+    const own = win;
+    if (own.isMinimized()) own.restore();
+    own.show();
+    own.focus();
+    if (!x11 || win !== own || own.isDestroyed() || own.isFocused() || !own.isVisible() || own.isMinimized()) return;
+
+    // A denied open never receives blur. Stop the request on a newer local
+    // choice, even in another window. The helper checks input across apps.
+    let child;
+    try {
+      child = requestActivation(own, started);
+    } catch {
+      log('warn', 'could not request desktop activation');
+    }
+    if (!child) return;
+    const events = ['focus', 'blur', 'minimize', 'hide', 'closed'];
+    const pages = BrowserWindow.getAllWindows().map(w => w.webContents);
+    function input(_event, action) {
+      if (action.type === 'mouseDown' || action.type === 'keyDown') cancel();
+    }
+    function cleanup() {
+      if (cancelActivation !== cancel) return;
+      cancelActivation = null;
+      for (const event of events) own.removeListener(event, cancel);
+      app.removeListener('browser-window-focus', cancel);
+      for (const page of pages) {
+        page.removeListener('before-mouse-event', input);
+        page.removeListener('before-input-event', input);
+      }
+    }
+    function cancel() {
+      cleanup();
+      if (child.exitCode === null && !child.killed) child.kill();
+    }
+    cancelActivation = cancel;
+    child.once('close', cleanup);
+    for (const event of events) own.on(event, cancel);
+    app.on('browser-window-focus', cancel);
+    for (const page of pages) {
+      page.on('before-mouse-event', input);
+      page.on('before-input-event', input);
+    }
+  }
+
   // Settings in the main area
   let pane = null;
   let paneContents = null; // its page; a WebContentsView forgets its webContents once that is destroyed
@@ -96,13 +146,14 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (ready) focusRow = null;
   }
   function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
+    const started = x11 && !behind && process.hrtime.bigint();
     focusRow = row;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
       sendOpen();
       if (row) refresh();
-      if (!behind) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+      if (!behind) bringForward(started);
       return;
     }
     // On the display the pointer is on, sized and centred on that same display. Under Wayland the compositor places
@@ -125,9 +176,16 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     win.webContents.on('will-attach-webview', event => event.preventDefault());
     win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) ready = false; });
     win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
+    const own = win;
     // The initial taskbar window must never steal focus, even if restored before its page loads.
     if (minimised) win.minimize();
-    else win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
+    else own.once('ready-to-show', () => {
+      if (win !== own || own.isDestroyed()) return;
+      if (x11 && own.isVisible()) return; // a newer foreground open already showed it
+      if (behind) own.showInactive();
+      else bringForward(started);
+      onShown();
+    });
     win.on('focus', () => {
       if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
       onShown();
@@ -156,8 +214,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
    */
   function reveal() {
     if (!win || win.isDestroyed()) return open();
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
+    bringForward();
   }
   /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {

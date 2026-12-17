@@ -189,21 +189,65 @@ function setLength(el, key, value) {
 // Text and gaps can put a glyph between pixels even inside a snapped frame.
 // Measure relative to the row so a slide or reveal never gets counted twice.
 const iconOffsets = new WeakMap();
-function alignIcons(b) {
+function alignIcons(b, origin = b.left, top = b.top) {
   const changes = [];
+  const scale = devicePixelRatio;
+  // At half scales an even CSS pixel is also a whole device pixel.
+  const grid = !Number.isInteger(scale) && Number.isInteger(2 * scale) ? 2 : 1;
   for (const icon of bar.querySelectorAll('svg, .levels, .dot')) {
     const r = icon.getBoundingClientRect();
     if (!r.width) continue;
     const old = iconOffsets.get(icon);
     const x = layoutUnit(r.left - b.left - (old?.x || 0));
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
-    const dx = pixel(x) - x;
-    const dy = pixel(y) - y;
-    if (dx !== old?.x || dy !== old?.y) changes.push([icon, dx, dy]);
+    // Chromium rounds the SVG viewport to CSS pixels before painting. Place
+    // the viewport there, then compensate for its device-pixel phase inside.
+    const fill = icon.matches('.ico-pause, .ico-sq');
+    const snap = (n, start) => fill ? Math.round((start + n) / grid) * grid - start : pixel(n);
+    const dx = layoutUnit(snap(x, origin) - x);
+    const dy = layoutUnit(snap(y, top) - y);
+    const left = fill ? Math.round(origin + x + dx) : null;
+    const y0 = fill ? Math.round(top + y + dy) : null;
+    if (!old || dx !== old.x || dy !== old.y || left !== old.left || y0 !== old.top || scale !== old.scale) {
+      changes.push([icon, { x: dx, y: dy, left, top: y0, scale }]);
+    }
   }
-  for (const [icon, x, y] of changes) {
-    iconOffsets.set(icon, { x, y });
-    icon.style.setProperty('--snap', x + 'px ' + y + 'px');
+  for (const [icon, offset] of changes) {
+    const { x, y, left, top } = offset;
+    if (left !== null) alignFills(icon, left, top);
+    iconOffsets.set(icon, offset);
+    setLength(icon, '--snap-x', x);
+    setLength(icon, '--snap-y', y);
+  }
+}
+
+// Snap the painted edges inside the viewport without changing the button or its slot.
+function alignFills(icon, left, top) {
+  const scale = devicePixelRatio;
+  const x = Math.fround(left * scale), y = Math.fround(top * scale);
+  const path = icon.firstElementChild;
+  if (icon.classList.contains('ico-pause')) {
+    // The 256-unit drawing has stems at 96 and 160. Snap their outside edges
+    // together so odd pixel strokes centre on half pixels, even ones on whole pixels.
+    const unit = 18 * scale / 256;
+    const width = Math.max(1, Math.round(barIcons.pauseWidth * unit));
+    const gap = Math.round(64 * unit);
+    const start = Math.round(x + 9 * scale - (gap + width) / 2) - x;
+    const sx = gap / (64 * unit);
+    path.setAttribute('transform', `translate(${(start + width / 2) / unit - 96 * sx} 0) scale(${sx} 1)`);
+    path.style.strokeWidth = String(width / (unit * sx));
+    // The recording dot finishes its morph on those same stems.
+    setLength(barFrame, '--pause-width', width / scale);
+    setLength(mainBtn, '--pause-gap', gap / scale);
+    setLength(mainBtn, '--pause-x', start / scale - 2.5);
+    setLength(mainBtn, '--pause-y', (13 - 10.125 - width / scale) / 2);
+  } else {
+    // Phosphor Stop occupies 40..216 of the 256-unit viewBox, or 11 DIP at 16.
+    const unit = 16 * scale / 256;
+    const side = Math.round(176 * unit);
+    const size = side / (176 * unit);
+    const offset = start => (Math.round(start + 8 * scale - side / 2) - start) / unit - 40 * size;
+    path.setAttribute('transform', `translate(${offset(x)} ${offset(y)}) scale(${size})`);
   }
 }
 
@@ -303,13 +347,15 @@ function fitBar() {
   const top = parseFloat(style.top);
   at = pixel(at);
   const delta = at - x;
-  if (stopWidth && stopOffset !== start - natural) {
-    stopOffset = start - natural;
-    stopBtn.style.translate = stopOffset + 'px';
+  // Round the absolute target once so separate margins cannot accumulate a layout unit.
+  const offset = layoutUnit(at + start) - layoutUnit(at) - natural;
+  if (stopWidth && stopOffset !== offset) {
+    stopOffset = offset;
+    stopBtn.style.left = stopOffset + 'px';
   }
-  alignIcons(b);
+  alignIcons(b, at, pixel(top));
   setLength(barFrame, '--origin-x', x - base);
-  setLength(barFrame, '--origin-y', pixel(top) - top);
+  setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
   setLength(barFrame, '--slide', delta);
   fitStack(h, at, pixel(width), growth, left, right);
   if (live) updateReveal(width, start, stopWidth);

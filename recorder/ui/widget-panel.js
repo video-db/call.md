@@ -8,10 +8,8 @@ function wantedPanel() {
   return CAP.panelMode({ pill, flash });
 }
 
-// The banner's tile icons (Lucide's 24 px grid, as the bar's), and which card shows which, with its title.
+// The banner's tile icons (24 px grid, except the shared bar icons), and which card shows which, with its title.
 const TILE_ICONS = {
-  screen: '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>',
-  mic: '<rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/>',
   toggle: '<rect x="2" y="6" width="20" height="12" rx="6"/><circle cx="16" cy="12" r="2.6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
@@ -76,7 +74,9 @@ function fillMessage(m, { isPill }) {
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {
-      msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
+      const glyph = { screen: 'monitor', mic: 'microphone' }[look.icon];
+      if (glyph) msgTile.replaceChildren(barIcons.draw(document.createElementNS('http://www.w3.org/2000/svg', 'svg'), glyph));
+      else msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
       msgTile.dataset.icon = look.icon;
     }
     // Something new to say: the tile turns and the words rise in (not on every render of the same question).

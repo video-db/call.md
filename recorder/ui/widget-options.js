@@ -152,7 +152,6 @@ function alignMoreRight() {
   panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';
 }
 
-const SVG_SPK = '<path d="M3.5 9h4l5-4.5v15l-5-4.5h-4z"/><path d="M16.5 8a5.5 5.5 0 0 1 0 8"/>';
 const SVG_SCREEN = '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/>';
 const SVG_CHEV = '<path d="M6 9.5l6 6 6-6"/>';
 const svg = (paths, cls = '') => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${paths}</svg>`;

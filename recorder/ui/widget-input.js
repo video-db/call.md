@@ -59,7 +59,6 @@ stopBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   if (inRecording(state) || state.status === 'starting') send({ type: 'stop' });
 });
-speakerBtn.innerHTML = svg(SVG_SPK, 'slashed');
 speakerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   if (inRecording(state) && state.muted?.them) send({ type: 'mute', side: 'them', muted: false });

@@ -830,6 +830,50 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
+for (const scale of [1, 1.2, 1.25, 1.5, 1.75, 2]) test('Pause and Stop have solid device-pixel edges at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale, Number.isInteger(scale) ? 'MacIntel' : 'Win32');
+  await page.setViewportSize({ width: 752, height: 180 });
+  await show(page, 'recording');
+  await page.waitForTimeout(500);
+  for (const h of ['center', 'left', 'right']) {
+    await page.evaluate(h => emit({ type: 'layout', layout: { h, barSide: 24, workLeft: 0, workRight: 752 } }), h);
+    await page.waitForTimeout(100);
+    const png = await page.screenshot();
+    const samples = await page.evaluate(async data => {
+      const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const pause = document.querySelector('#main .ico-pause path');
+      const { left, right, top, bottom } = pause.getBoundingClientRect();
+      const half = parseFloat(getComputedStyle(pause).strokeWidth) * pause.getScreenCTM().a / 2;
+      const stop = document.querySelector('#stop .ico-sq path').getBoundingClientRect();
+      const shapes = [[left - half, left + half, top, bottom], [right - half, right + half, top, bottom],
+        [stop.left, stop.right, stop.top, stop.bottom]];
+      return shapes.map((bounds, i) => {
+        const edges = bounds.map(v => v * devicePixelRatio);
+        const [l, r, a, b] = edges.map(Math.round);
+        const row = ctx.getImageData(l - 1, Math.floor((a + b) / 2), r - l + 2, 1);
+        const column = ctx.getImageData(Math.floor((l + r) / 2), a - 1, 1, b - a + 2);
+        const lines = [row, column].map(image => Array.from(new Uint32Array(image.data.buffer)));
+        // The round caps are antialiased. The two straight sides must be sharp.
+        return i === 2 ? { edges, lines } : { edges: edges.slice(0, 2), lines: lines.slice(0, 1) };
+      });
+    }, png.toString('base64'));
+    assert.equal(samples.length, 3);
+    for (const [i, { edges, lines }] of samples.entries()) {
+      assert.ok(edges.every(n => Math.abs(n - Math.round(n)) < .03), JSON.stringify(edges));
+      const dimensions = i === 2 ? [11, 11] : [18 * 16 / 256];
+      for (const [axis, pixels] of lines.entries()) {
+        assert.equal(pixels.length - 2, Math.round(dimensions[axis] * scale));
+        // A partially covered edge would add a third colour to this scanline.
+        assert.equal(new Set(pixels.slice(1, -1)).size, 1, JSON.stringify(pixels));
+        assert.notEqual(pixels[0], pixels[1]);
+        assert.equal(pixels[0], pixels.at(-1));
+      }
+    }
+  }
+});
+
 for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device pixels at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale);
   await page.setViewportSize({ width: 753, height: 121 });
@@ -852,11 +896,18 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
     assert.deepEqual(result.off, [], [h, stage, JSON.stringify(result.off)].join(' '));
     if (stage === 'small') assert.ok(result.icons.includes('expand'));
     if (stage === 'recording') {
-      const art = await page.locator('#stop svg, #ask .bot').evaluateAll(icons => icons.map(el => {
+      const drawings = await page.locator('#bar svg[data-bar-icon]').evaluateAll(els => els.map(el => {
         const style = getComputedStyle(el);
-        return parseFloat(style.width) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const path = el.querySelector('path');
+        return [el.dataset.barIcon, el.getAttribute('viewBox'), style.width, style.height, path.getAttribute('d')];
       }));
-      assert.deepEqual(art, [17, 19]);
+      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'monitor', 'play', 'pause', 'stop', 'more']);
+      for (const [name, box, width, height, path] of drawings) {
+        const size = name === 'stop' ? '16px' : '18px';
+        assert.deepEqual([box, width, height], ['0 0 256 256', size, size]);
+        assert.ok(path?.startsWith('M'), name);
+        if (name === 'pause') assert.equal(path, 'M96 56V200M160 56V200');
+      }
       for (const id of ['ch-screen', 'speaker', 'ask', 'stop', 'people-btn']) assert.ok(result.icons.includes(id), id);
     }
   }
@@ -882,12 +933,21 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
     await check(h, 'paused');
   }
   if (scale === 1) {
+    await show(page, 'recording');
     const session = await page.context().newCDPSession(page);
-    for (const deviceScaleFactor of [1.5, 2, 1]) {
+    for (const deviceScaleFactor of [1.25, 1.5, 1.75, 2, 1]) {
       await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor, mobile: false });
       await page.waitForFunction(dpr => devicePixelRatio === dpr &&
         parseFloat(barFrame.style.getPropertyValue('--pixel')) === 1 / dpr, deviceScaleFactor);
-      await check('right', 'display change to ' + deviceScaleFactor);
+      // An 18 DIP viewport can itself span a half pixel at quarter scales.
+      if (Number.isInteger(18 * deviceScaleFactor)) await check('right', 'display change to ' + deviceScaleFactor);
+      const widths = await page.evaluate(() => {
+        const pause = document.querySelector('#main .ico-pause path');
+        const stop = document.querySelector('#stop .ico-sq path');
+        return [parseFloat(getComputedStyle(pause).strokeWidth) * pause.getScreenCTM().a,
+          stop.getBoundingClientRect().width].map(n => Math.round(n * devicePixelRatio * 100) / 100);
+      });
+      assert.deepEqual(widths, [18 * 16 / 256, 11].map(n => Math.round(n * deviceScaleFactor)));
     }
   }
 });
@@ -1064,9 +1124,10 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
         sample();
       }, { h, width });
       await page.mouse.move(...await center(page, '#ch-screen'));
-      await page.waitForFunction(() => chScreen.offsetWidth > 50 && !chScreen.style.width);
+      await page.waitForFunction(() => getComputedStyle(chScreen).willChange === 'width');
+      await page.waitForFunction(() => chScreen.offsetWidth > 50 && !chScreen.style.width && getComputedStyle(chScreen).willChange === 'auto');
       await page.mouse.move(0, 0);
-      await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width);
+      await page.waitForFunction(() => chScreen.offsetWidth === 30 && !chScreen.style.width && getComputedStyle(chScreen).willChange === 'auto');
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       // Only the name hover has a stationary right shape edge. The
       // subsequent reveal moves the clip, but never the cards or the host.
@@ -1249,7 +1310,7 @@ for (const mode of ['small', 'shrink', 'open', 'full']) test('Stop grows from th
       assert.equal(sample.badge, badge, note);
       assert.equal(sample.name.endsWith(' left'), Boolean(badge), note);
       if (badge) assert.ok(sample.name.endsWith(badge[0] + (badge === '1 min' ? ' minute left' : ' minutes left')), note);
-      assert.equal(sample.icon, 18, note);
+      assert.equal(sample.icon, 16, note);
       assert.ok(sample.shape, note);
       if (h === 'right') assert.equal(sample.right, original.x + original.width, note);
       else assert.equal(sample.x, original.x, note);
@@ -1379,7 +1440,7 @@ test('narrow displays use spare margins, then compact the screen, Ask and People
     assert.ok(b.x >= 7.99 && b.x + b.width <= Math.ceil(width) + 8.01, JSON.stringify({ b, width }));
     assert.equal(Math.abs((await page.locator('#ch-screen').boundingBox()).width - screen.width) < .01, step > 0);
     assert.equal((await page.locator('#ask').boundingBox()).width === 30, step >= 2);
-    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 20);
+    assert.equal((await page.locator('#ask .bot').boundingBox()).width, 18);
     assert.equal(await page.locator('#people-btn').isVisible(), step < 3);
     assert.deepEqual(await page.evaluate(() => [askBtn.dataset.tip, askBtn.ariaLabel, chScreen.dataset.tip, chScreen.ariaLabel]), tips);
     await page.mouse.move(0, 0);

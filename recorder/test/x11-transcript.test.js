@@ -8,7 +8,7 @@ const { revealTranscript } = require('../lib/x11-transcript');
 test('X11 requests a normal window above the editor only while the click is current', t => {
   const win = { getNativeWindowHandle: () => Buffer.from([42, 0, 0, 0]) };
   let script;
-  revealTranscript(win, 100n, (command, args, options) => {
+  revealTranscript(win, 100n, () => assert.fail(), (command, args, options) => {
     assert.equal(command, '/usr/bin/python3');
     assert.deepEqual(args.slice(0, 3), ['-I', '-S', '-c']);
     assert.deepEqual(args.slice(4), ['42', '100']);
@@ -53,11 +53,20 @@ class Server:
 c.CDLL = lambda lib: Server
 time.monotonic_ns = lambda: 1200000000
 time.monotonic = lambda: polls * 0.2
-time.sleep = lambda seconds: None
-for idle_ms, available, visible, cancelled, raises in [
-    (205, True, True, False, True), (20, True, True, False, False),
-    (205, False, True, False, False), (205, True, False, False, False),
-    (205, True, True, True, False)]:
+def wait_for_map(seconds):
+    global idle_ms
+    if click_during_map:
+        assert polls == 1
+        idle_ms = 20  # another window was clicked before the transcript became viewable
+time.sleep = wait_for_map
+for idle_ms, available, visible, cancelled, raises, click_during_map in [
+    (205, True, True, False, True, False), (20, True, True, False, False, False),
+    # The original release truncates into the preceding X11 millisecond.
+    (199, True, True, False, True, False), (198, True, True, False, False, False),
+    (180, True, True, False, False, False), (0, True, True, False, False, False),
+    (205, True, True, False, False, True),
+    (205, False, True, False, False, False), (205, True, False, False, False, False),
+    (205, True, True, True, False, False)]:
     atoms, sent, polls = [], [], 0
     sys.argv = ['probe', '42', 'cancelled' if cancelled else '1000000000']
     try:

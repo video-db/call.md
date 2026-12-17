@@ -105,14 +105,41 @@ function createSidePanel({
       const cancel = () => { popOutAt = null; };
       const events = ['hide', 'minimize', 'focus', 'blur'];
       for (const event of events) own.once(event, cancel);
+      // Electron cannot change a utility back to a normal window. If
+      // first paint or the optional helper fails, replace only this opening.
+      const fallback = () => {
+        if (win !== own || own.isDestroyed()) return;
+        const visible = own.isVisible();
+        const minimized = own.isMinimized();
+        const bounds = own.getNormalBounds();
+        retire();
+        if (!visible && !minimized) return;
+        make();
+        win.setBounds(bounds);
+        if (minimized) win.minimize();
+        else win.showInactive();
+      };
+      const firstPaint = setTimeout(fallback, 5000);
+      own.once('closed', () => clearTimeout(firstPaint));
       own.once('ready-to-show', () => {
+        clearTimeout(firstPaint);
         for (const event of events) own.removeListener(event, cancel);
         if (win !== own || own.isDestroyed()) return;
         // Even a cancelled request needs its ordinary window type back.
-        require('./lib/x11-transcript').revealTranscript(own, popOutAt);
+        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback);
       });
     }
     own.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+  }
+
+  function retire() {
+    if (!win || win.isDestroyed()) return;
+    const own = win;
+    remember(own);
+    clearTimeout(saveTimer);
+    win = null;
+    ready = false;
+    own.destroy();
   }
 
   function send(msg) {
@@ -168,15 +195,7 @@ function createSidePanel({
       remember(win);
       win.hide();
     },
-    destroy() {
-      if (!win || win.isDestroyed()) return;
-      const own = win;
-      remember(own);
-      clearTimeout(saveTimer);
-      win = null;
-      ready = false;
-      own.destroy();
-    },
+    destroy: retire,
     displayChanged() {
       if (compositor || !win || win.isDestroyed()) return;
       const bounds = win.getNormalBounds();

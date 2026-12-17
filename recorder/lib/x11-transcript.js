@@ -68,16 +68,23 @@ restack = atom(b'_NET_RESTACK_WINDOW')
 if (x.XGetWindowAttributes(d, window, c.byref(attrs)) and attrs.map_state == 2
         and saver.XScreenSaverQueryInfo(d, root, c.byref(idle))):
     age = time.monotonic_ns() - int(sys.argv[2])
-    if 0 <= age < (idle.idle - 1) * 1000000:
+    # The originating release itself resets idle. Both X event time and
+    # X idle truncate to milliseconds. Include that same release, but never
+    # add the renderer, IPC or mapping latency to the comparison.
+    if idle.idle and 0 <= age < (idle.idle + 2) * 1000000:
         send(restack, 2, 0, 0)  # Above, no sibling
 x.XCloseDisplay(d)
 `;
 
-function revealTranscript(win, started, run = execFile) {
-  const xid = win.getNativeWindowHandle().readUInt32LE(0);
-  if (!xid) return;
-  return run('/usr/bin/python3', ['-I', '-S', '-c', reveal, String(xid), started === null ? 'cancelled' : String(started)],
-    { timeout: 1500 }, () => {});
+function revealTranscript(win, started, onFailure, run = execFile) {
+  try {
+    const xid = win.getNativeWindowHandle().readUInt32LE(0);
+    if (!xid) return onFailure();
+    run('/usr/bin/python3', ['-I', '-S', '-c', reveal, String(xid), started === null ? 'cancelled' : String(started)],
+      { timeout: 1500 }, error => { if (error) onFailure(); });
+  } catch {
+    onFailure();
+  }
 }
 
 module.exports = { revealTranscript };

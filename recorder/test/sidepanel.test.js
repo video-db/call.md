@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function harness({ displays, area, session = 'x11', python = true, ...callbacks }) {
+function harness({ displays, area, session = 'x11', python = true, reveal, ...callbacks }) {
   const listeners = new Map();
   const created = [];
   const reveals = [];
@@ -44,7 +44,9 @@ function harness({ displays, area, session = 'x11', python = true, ...callbacks 
     isDestroyed() { return this.destroyed; }
     show() { this.visible = true; }
     showInactive() { this.shows++; this.visible = true; }
-    hide() { this.visible = false; }
+    hide() { this.visible = false; this.emit('hide'); }
+    minimize() { this.visible = false; this.minimized = true; this.emit('minimize'); }
+    getNativeWindowHandle() { return Buffer.from([42, 0, 0, 0]); }
     destroy() { this.destroyed = true; this.emit('closed'); }
     loadFile() {}
     setContentProtection(on) { this.protected = on; }
@@ -57,7 +59,7 @@ function harness({ displays, area, session = 'x11', python = true, ...callbacks 
     require(id) {
       if (id === 'electron') return electron;
       if (id === 'node:fs') return { existsSync: () => python };
-      if (id === './lib/x11-transcript') return { revealTranscript: (own, at) => reveals.push([own, at]) };
+      if (id === './lib/x11-transcript') return { revealTranscript: reveal || ((own, at) => reveals.push([own, at])) };
       if (id === './windows') {
         const windows = require('../windows');
         return { ...windows, placedByCompositor: platform => windows.placedByCompositor(platform, { XDG_SESSION_TYPE: session }) };
@@ -286,25 +288,60 @@ for (const session of ['x11', 'wayland']) for (const failOnce of [false, true]) 
   });
 }
 
-test('only the explicit pop-out carries the click time, even when saving takes time', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const settings = { transcript: { popped: false } };
-  const state = { status: 'recording', transcript: true, captions: true };
-  const shows = [];
-  let now = 10n;
-  const CAP = require('../ui/captions');
-  const context = {
-    CAP, txModel: CAP.create(), live: () => true, quitting: false, exiting: false,
-    process: { hrtime: { bigint: () => now } },
-    sidePanel: { show: at => shows.push(at) },
-    getSettings: () => settings,
-    setSettings(next) { now = 20n; Object.assign(settings, next); },
-    ui() {}, tipDone() {}, log() {}, pushState(at) { context.syncSidePanel(state, at); },
-  };
-  vm.runInNewContext(source.slice(source.indexOf('function syncSidePanel('), source.indexOf('function pinMoment(')), context);
-  context.setTranscriptPopped(true);
-  context.pushState();
-  assert.deepEqual(shows, [10n, undefined]);
+test('X11 timestamps the originating click, before IPC, tip handling and synchronous settings reads', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const widget = fs.readFileSync(path.join(__dirname, '..', 'ui', 'widget-panel.js'), 'utf8');
+  const dispatch = main.slice(main.indexOf("case 'tip-action':"), main.indexOf("case 'tx-height':"));
+  for (const tip of [false, true]) {
+    let now = 1005, click;
+    const settings = { transcript: { popped: false } };
+    const shows = [];
+    const context = {
+      CAP: { txShown: () => true }, txModel: {}, live: () => true, quitting: false, exiting: false,
+      process: { platform: 'linux', hrtime: { bigint: () => BigInt(now) * 1000000n } },
+      performance: { timeOrigin: 0, now: () => now }, Date: { now: () => now },
+      $: () => ({ addEventListener: (_, fn) => { click = fn; } }), tipHide() {},
+      send: msg => { context.msg = msg; },
+      sidePanel: { show: at => shows.push(at) },
+      getSettings() { now += 45; return settings; },
+      setSettings(next) { Object.assign(settings, next); },
+      ui() {}, tipDone() {}, log() {},
+      useTip(_, act, where, at) {
+        assert.equal(where, 'bar');
+        assert.equal(act, 'pop-out');
+        now += 50;
+        context.setTranscriptPopped(true, 'tip', at);
+      },
+      pushState(at) { context.syncSidePanel({ status: 'recording', captions: true }, at); },
+    };
+    vm.runInNewContext(main.slice(main.indexOf('function syncSidePanel('), main.indexOf('function pinMoment(')), context);
+    vm.runInNewContext(widget.slice(widget.indexOf('function popOutIntent('), widget.indexOf('function renderTx(')), context);
+    const event = { isTrusted: true, timeStamp: 1000, stopPropagation() {} };
+    if (tip) {
+      context.CAP.dismissMessage = () => {};
+      context.messages = {};
+      context.render = () => {};
+      vm.runInNewContext(widget.slice(widget.indexOf('function messageAction('), widget.indexOf('const txView =')), context);
+      context.messageAction({ kind: 'tip', id: 'pop-out' }, 'pop-out', event);
+    } else click(event);
+    now = 1050;
+    vm.runInNewContext('switch (msg.type) {' + dispatch + '}', context);
+    context.pushState();
+    assert.deepEqual(shows, [1000000000n, undefined]);
+    for (const at of [undefined, NaN, now + 1000, now - 3000]) {
+      settings.transcript.popped = false;
+      context.setTranscriptPopped(true, 'button', at);
+      assert.equal(shows.at(-1), undefined);
+    }
+    for (const invalid of [{ ...event, isTrusted: false }, { ...event, timeStamp: now + 10 }]) {
+      click(invalid);
+      assert.equal(context.msg.clickAt, undefined);
+    }
+    context.Date.now = () => now + 30;
+    settings.transcript.popped = false;
+    context.setTranscriptPopped(true, 'button', now - 10);
+    assert.equal(shows.at(-1), undefined);
+  }
 });
 
 for (const [platform, session] of [['linux', 'x11'], ['linux', 'wayland'], ['win32'], ['darwin']]) {
@@ -337,10 +374,97 @@ test('an old X11 paint cannot raise a replacement or undo a newer choice', () =>
     if (event === 'closed') h.panel.show(300n);
     old.emit('ready-to-show');
     assert.deepEqual(h.reveals, event === 'closed' ? [] : [[old, null]]);
+    h.panel.destroy();
   }
   const h = harness({ platform: 'linux', displays: [laptop], python: false });
   h.panel.show(100n);
   h.win().emit('ready-to-show');
+  assert.equal(h.win().options.type, undefined);
+  assert.equal(h.win().shows, 1);
+  assert.equal(h.reveals.length, 0);
+});
+
+test('X11 re-show after hide is inactive and never repeats an old restack', () => {
+  for (const painted of [true, false]) {
+    const h = harness({ platform: 'linux', displays: [laptop] });
+    h.panel.show(100n);
+    const own = h.win();
+    if (painted) own.emit('ready-to-show');
+    h.panel.hide();
+    h.panel.show();
+    own.emit('ready-to-show');
+    assert.equal(h.win(), own);
+    assert.equal(own.shows, 2);
+    assert.deepEqual(h.reveals, [[own, painted ? 100n : null]]);
+  }
+});
+
+test('X11 docking then reopening on a second display uses only the new click and window', () => {
+  const other = { id: 2, bounds: { x: -1920, y: -124, width: 1920, height: 1080 },
+    workArea: { x: -1920, y: -98, width: 1920, height: 1040 } };
+  let display = laptop;
+  const h = harness({ platform: 'linux', displays: [laptop, other], area: () => display.workArea,
+    onDock(reason) { assert.equal(reason, 'button'); h.panel.destroy(); } });
+  h.panel.show(100n);
+  const old = h.win();
+  h.send({ type: 'dock' });
+  display = other;
+  h.panel.show(200n);
+  const next = h.win();
+  old.emit('ready-to-show');
+  next.emit('ready-to-show');
+  assert.ok(old.isDestroyed());
+  assert.equal(next.shows, 1);
+  assert.deepEqual(next.getBounds(), { x: -460, y: -98, width: 460, height: 1040 });
+  assert.deepEqual(h.reveals, [[next, 200n]]);
+});
+
+for (const code of ['EACCES', 'ETIMEDOUT']) {
+  test('X11 helper ' + code + ' restores an ordinary inactive window only for the current opening', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const action of ['active', 'hide', 'minimize', 'retire', 'replace']) {
+      let attempts = 0;
+      const h = harness({ platform: 'linux', displays: [laptop],
+        onDock: () => assert.fail('a failed reveal is not a dock request'),
+        reveal: (win, at, failed) => require('../lib/x11-transcript').revealTranscript(win, at, failed,
+          (_, args, options, done) => {
+            attempts++;
+            setTimeout(() => done(Object.assign(new Error(code), { code })), code === 'EACCES' ? 0 : options.timeout);
+          }),
+      });
+      h.panel.show(100n);
+      const original = h.win();
+      const bounds = { x: 180, y: 60, width: 500, height: 450 };
+      original.setBounds(bounds);
+      original.emit('ready-to-show');
+      if (action === 'retire' || action === 'replace') h.panel.destroy();
+      if (action === 'replace') h.panel.show();
+      if (action === 'hide') h.panel.hide();
+      if (action === 'minimize') original.minimize();
+      const current = h.win();
+      t.mock.timers.tick(6000);
+      assert.equal(attempts, 1);
+      assert.ok(original.isDestroyed());
+      if (action === 'retire' || action === 'hide' || action === 'replace') {
+        assert.equal(h.win(), current);
+        continue;
+      }
+      assert.equal(h.win().options.type, undefined);
+      assert.equal(h.win().shows, action === 'active' ? 1 : 0);
+      assert.equal(h.win().isMinimized(), action === 'minimize');
+      assert.deepEqual(h.win().getBounds(), bounds);
+    }
+  });
+}
+
+test('X11 first paint timeout falls back once and ignores a late paint', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness({ platform: 'linux', displays: [laptop] });
+  h.panel.show(100n);
+  const old = h.win();
+  t.mock.timers.tick(6000);
+  old.emit('ready-to-show');
+  assert.ok(old.isDestroyed());
   assert.equal(h.win().options.type, undefined);
   assert.equal(h.win().shows, 1);
   assert.equal(h.reveals.length, 0);

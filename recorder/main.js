@@ -1340,11 +1340,20 @@ function syncSidePanel(state, popOutAt) {
 }
 
 /** The corner button pops the transcript out; the side panel's dock button, or its window closing, docks it back. */
-function setTranscriptPopped(on, why = 'button') {
+function setTranscriptPopped(on, why = 'button', clickAt) {
   if (quitting || exiting) return;
+  let popOutAt;
+  if (on && process.platform === 'linux' && Number.isFinite(clickAt)) {
+    // Translate the renderer's event into CLOCK_MONOTONIC. Never substitute
+    // delivery time for missing, delayed or uncertain input.
+    const mono = process.hrtime.bigint();
+    const now = performance.timeOrigin + performance.now();
+    const age = now - clickAt;
+    if (age >= 0 && age < 2000 && Math.abs(now - Date.now()) <= 2) {
+      popOutAt = mono - BigInt(Math.ceil(age * 1e6));
+    }
+  }
   if (Boolean((getSettings().transcript || {}).popped) === on) return;
-  // Only this click can request a one-time reveal. A later state update must not inherit it.
-  const popOutAt = on ? process.hrtime.bigint() : undefined;
   setSettings({ transcript: { popped: on } });
   ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
   if (on) tipDone('pop-out');
@@ -2842,13 +2851,13 @@ ipcMain.on('widget', (event, msg) => {
       if (barTip && barTip.id === msg.id) barTip = null;
       break;
     case 'tip-action':
-      useTip(String(msg.id || ''), String(msg.act || ''), 'bar');
+      useTip(String(msg.id || ''), String(msg.act || ''), 'bar', msg.clickAt);
       break;
     case 'tip-close':
       closeTip(String(msg.id || ''));
       break;
     case 'tx-pop':
-      setTranscriptPopped(true);
+      setTranscriptPopped(true, 'button', msg.clickAt);
       break;
     case 'tx-height': {
       // The live transcript was resized by its handle: remembered for the next call (lib/settings.js cleans it).
@@ -4133,7 +4142,7 @@ function tipsOff() {
 }
 
 /** A tip's button: it is done, and it opens what Call.md already has. where: 'bar' or 'window'. */
-function useTip(id, act, where) {
+function useTip(id, act, where, clickAt) {
   const tip = Tips.tipById(id);
   if (!tip || !tip.actions.some((a) => a.id === act)) return false;
   setSettings({ tips: { seen: Tips.markTip((getSettings().tips || {}).seen, id, 'used', Date.now()) } });
@@ -4145,7 +4154,7 @@ function useTip(id, act, where) {
     if (use) askIn(use, { from: 'tip' });
   } else if (act === 'every') setOption('during', true);
   else if (act === 'shortcut') openSettings({ tab: 'general', focus: 'key-record' });
-  else if (act === 'pop-out') setTranscriptPopped(true, 'tip');
+  else if (act === 'pop-out') setTranscriptPopped(true, 'tip', clickAt);
   else if (act === 'transcript') {
     if (getSettings().captions === false) setCaptions(true);
   } else if (act === 'answer-here') openSettings({ tab: 'assistants', focus: 'answer-here' });

@@ -1478,7 +1478,7 @@ function optionAction(id) {
   if (action) ui('controls', action);
   if (id === 'recent') {
     const items = recentCallsMenuItems(menuState());
-    buildMenu(items, 'widget').popup({ window: widget });
+    popupWidgetMenu(buildMenu(items, 'widget'));
   } else if (id === 'settings') openSettings();
   else if (id === 'feedback') exportDiagnostics({ from: 'controls' });
   else if (id === 'coach') openSettings({ tab: 'coach' });
@@ -2737,6 +2737,12 @@ function buildMenu(items, source) {
   return Menu.buildFromTemplate(template(items));
 }
 
+// Native menus take the pointer outside the renderer until they close.
+function popupWidgetMenu(menu) {
+  sendWidget({ type: 'native-menu', open: true });
+  menu.popup({ window: widget, callback: () => sendWidget({ type: 'native-menu', open: false }) });
+}
+
 /** The right-click menu on the floating controls. */
 function contextMenu() {
   return buildMenu(controlsMenu(menuState()), 'widget');
@@ -2854,7 +2860,7 @@ ipcMain.on('widget', (event, msg) => {
       optionAction(String(msg.id || ''));
       break;
     case 'menu':
-      contextMenu().popup({ window: widget });
+      popupWidgetMenu(contextMenu());
       break;
     case 'list-open':
       if (msg.open && !listOpen) panelBeforeList = parts.panel;

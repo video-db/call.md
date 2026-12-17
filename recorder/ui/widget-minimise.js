@@ -2,9 +2,12 @@
 
 // The compact toolbar uses the same protected window, placement and recording actions as the bar.
 const RESTORE_MS = 2000;
-const { MORPH } = window.CallmdPeek;
+const { MORPH, LEAVE } = window.CallmdPeek;
 const expandBtn = $('expand');
-let restoreTimer = null;
+let shrinkTimer = null;
+let shrinkAfter = 0;
+let waitingForLeave = false;
+let nativeMenuOpen = false;
 let sizeMode = 'full';
 let changing = false;
 let reveal = null;
@@ -13,7 +16,6 @@ let pendingClick = null; // a click made during a size change: the person's inpu
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
 const pressedPointers = new Set();
 let minuteLabel = '';
-let resumeSmall = false;
 const peek = window.CallmdPeek.create(changeSize);
 
 const compactActive = () => sizeMode === 'small';
@@ -28,8 +30,7 @@ function afterMorph(action, button = null) {
 }
 
 function setMinimised(on) {
-  clearTimeout(restoreTimer);
-  resumeSmall = false;
+  cancelShrink();
   state.minimised = on;
   send({ type: 'minimise', on });
 }
@@ -50,10 +51,8 @@ function chooseCompact(on) {
 // Save the resize first. A pending fold then uses the ordinary peek leave delay,
 // including when the grip was released outside both the transcript and the bar.
 function settleTxResize(e, manual) {
-  if (!inRecording(state)) return;
-  if (manual && canMinimise()) setMinimised(true);
-  else if (!resumeSmall || !state.minimised) return;
-  resumeSmall = false;
+  if (!manual || !canMinimise()) return;
+  setMinimised(true);
   peek.reset('peek');
   changeSize('peek');
   peek.move(e.clientX, e.clientY, peekRect());
@@ -72,8 +71,7 @@ function compactState(before) {
   if (txResize && (before.minimised !== state.minimised || !inRecording(state))) txResize.minimise = false;
   if (!inRecording(state)) {
     // Stopping expands the bar for Saving and Saved. The next recording shrinks unless turned off in Settings › General.
-    clearTimeout(restoreTimer);
-    resumeSmall = false;
+    cancelShrink();
     peek.reset('full');
     // Saving replaces Stop immediately. Never finish a fold against the old Stop insets.
     if (reveal) {
@@ -87,51 +85,82 @@ function compactState(before) {
     changeSize('full');
   } else if (!inRecording(before) && state.minimised) {
     // A recording starts on the full bar, so its start is seen, and becomes the pill a moment in.
-    restoreTimer = setTimeout(() => {
-      if (!state.minimised || !inRecording(state)) return;
-      resumeSmall = true;
-      render();
-    }, RESTORE_MS);
+    shrinkAfter = performance.now() + RESTORE_MS;
   } else if (before.minimised && !state.minimised) {
     // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
     // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-reveal.
-    clearTimeout(restoreTimer);
-    resumeSmall = false;
+    cancelShrink();
     if (sizeMode !== 'full' || changing) {
       peek.reset('full');
       changeSize('full');
     }
   } else if (!before.minimised && state.minimised && inRecording(before)) {
-    // Minimise the bar while recording, switched on in Settings during this recording: the pill now, as a recording
-    // that started with it on becomes the pill (renderCompact waits while a list or picker needs the bar). During a
-    // size change it settles from the latest state when the change ends, replacing any full restore queued before.
-    clearTimeout(restoreTimer);
+    // The next render checks the current pointer and panels before applying Settings.
     if (changing) pendingSettle = true;
-    else if (sizeMode === 'full') {
-      resumeSmall = true;
-      render();
-    }
   } else if (state.captions && (!before.captions || (before.txPopped && !state.txPopped))) {
     // An explicit request for the transcript also reveals its controls.
     if (state.minimised) chooseCompact(false);
   }
 }
 
+function cancelShrink() {
+  clearTimeout(shrinkTimer);
+  shrinkTimer = null;
+  shrinkAfter = 0;
+  waitingForLeave = false;
+}
+
+// Use the visible surfaces, including their gaps between buttons. A shaped window
+// receives real pointer events but never sends the Mac click-through "hit" messages.
+function overRecordingControls() {
+  if (!pointer) return false;
+  if (pointerOnBar()) return true;
+  if (!txOn || txBox.hidden) return false;
+  const r = txBox.getBoundingClientRect();
+  return pointer.clientX >= r.left && pointer.clientX < r.right && pointer.clientY >= r.top && pointer.clientY < r.bottom;
+}
+
+function controlsBusy() {
+  return changing || pressedPointers.size > 0 || press || txResize || moreOpen || nativeMenuOpen || (!compactActive() && panelMode) || !state.visible;
+}
+
+// The initial two seconds are a minimum. Every interaction buys a fresh leave
+// delay, even when the control or card disappears under a stationary pointer.
+function autoShrink() {
+  if (sizeMode !== 'full' || !state.minimised || !inRecording(state)) return;
+  if (controlsBusy() || overRecordingControls()) {
+    clearTimeout(shrinkTimer);
+    shrinkTimer = null;
+    waitingForLeave = true;
+    return;
+  }
+  if (shrinkTimer !== null) return;
+  if (waitingForLeave) {
+    waitingForLeave = false;
+    shrinkAfter = Math.max(shrinkAfter, performance.now() + LEAVE);
+  }
+  const delay = shrinkAfter - performance.now();
+  if (delay > 0) {
+    shrinkTimer = setTimeout(() => {
+      shrinkTimer = null;
+      autoShrink();
+    }, delay);
+    return;
+  }
+  cancelShrink();
+  peek.reset('small');
+  changeSize('small');
+}
+
 function holdPeek() {
-  const busy = sizeMode === 'peek' && (moreOpen || Boolean(panelMode));
-  peek.hold(changing || pressedPointers.size > 0 || Boolean(txResize) || Boolean(press) || busy || !state.visible);
+  peek.hold(Boolean(controlsBusy()));
+  autoShrink();
 }
 
 function renderCompact(now) {
-  const needsBar = holdsBar();
-  if (needsBar && sizeMode !== 'full' && !changing) {
-    resumeSmall = state.minimised;
+  if (holdsBar() && sizeMode !== 'full' && !changing) {
     peek.reset('full');
     changeSize('full');
-  } else if (resumeSmall && state.minimised && !txResize && !needsBar && canMinimise() && !changing) {
-    resumeSmall = false;
-    peek.reset('small');
-    changeSize('small');
   }
   if (sizeMode !== 'small') return;
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
@@ -249,22 +278,13 @@ function finishReveal() {
 /**
  * The size the bar should have now, from the latest state rather than from whichever request came last during a
  * change: full when not recording or when Minimise is off; the pill when it's on, unless a list or picker holds the
- * bar full (then the pill once they go, through resumeSmall).
+ * bar full. Automatic folds always go through the same interaction check.
  */
 function settle() {
   if (!inRecording(state) || !state.minimised) {
-    resumeSmall = false;
+    cancelShrink();
     if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
-    return;
-  }
-  const needsBar = holdsBar();
-  if (txResize || needsBar || !canMinimise()) {
-    resumeSmall = true;
-    if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
-    return;
-  }
-  resumeSmall = false;
-  if (sizeMode !== 'small') { peek.reset('small'); changeSize('small'); }
+  } else autoShrink();
 }
 
 // The bar and, while it shows, the transcript above it: reading the transcript keeps a peek open.
@@ -279,7 +299,7 @@ function trackPeek(e) {
   if (!changing && !press) {
     if (!over || compactActive() || releasingStop) holdStopPosition(over);
   }
-  if (sizeMode === 'full') return;
+  if (sizeMode === 'full') return autoShrink();
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
   if (compactActive() && !over) return peek.leave();
@@ -290,11 +310,12 @@ new ResizeObserver(() => {
   if (!pointer || press) return;
   reportHit(document.elementFromPoint(pointer.clientX, pointer.clientY));
   if (compactActive()) trackPeek(pointer);
+  else autoShrink();
 }).observe(surface);
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
 document.addEventListener('pointerdown', e => {
-  pressedPointers.add(e.pointerId);
+  if (e.button === 0) pressedPointers.add(e.pointerId);
   holdPeek();
 }, true);
 for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, e => {

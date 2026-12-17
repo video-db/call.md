@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Check the external interface guide against the release tree, even on a merged main checkout.
+// Check the external interface guide against the committed release tree.
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -136,16 +136,20 @@ export function checkGuide(guide, releaseHead, source) {
   return `${count} interface strings checked at ${pin}`;
 }
 
+export function releaseHead(git, version, fetch) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a stable release version');
+  const branch = 'release/' + version;
+  const ref = 'refs/remotes/origin/' + branch;
+  if (fetch) git('fetch', '-q', 'origin', 'refs/heads/' + branch + ':' + ref);
+  return git('rev-parse', '--verify', ref + '^{commit}');
+}
+
 export function checkUiStates({ file = process.env.CALL_MD_UI_STATES, fetch = true, cwd = root } = {}) {
   if (!file) throw Error('Set CALL_MD_UI_STATES to the path of ui-states.md');
   const guide = readFileSync(file, 'utf8');
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe', maxBuffer: 32 * 1024 * 1024 }).trim();
   const { version } = JSON.parse(readFileSync(resolve(cwd, '.claude-plugin/plugin.json'), 'utf8'));
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a stable release version');
-  const branch = 'release/' + version;
-  const ref = 'refs/remotes/origin/' + branch;
-  if (fetch) git('fetch', '-q', 'origin', 'refs/heads/' + branch + ':' + ref);
-  const head = git('rev-parse', '--verify', ref + '^{commit}');
+  const head = releaseHead(git, version, fetch);
   return checkGuide(guide, head, pin => runtimeStrings(git, pin));
 }
 

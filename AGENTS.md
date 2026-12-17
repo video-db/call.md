@@ -4,11 +4,11 @@ Call.md 2.0 is a meeting recorder: a Claude Code plugin (`.claude-plugin/`, `ski
 
 ## Before you change anything
 
-Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). Send product changes to the active release branch. Send process-only changes to `main`. Apply one release type label and describe the user-visible change in the changelog.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md). Target the active release branch for all changes, including tooling and documentation. Never merge Call.md into `main`. Apply one release type label and describe the user-visible change in the changelog.
 
 ## Rules that hold in this repository
 
-- The maintainers set version numbers, merge, and build release files, which come only from a clean checkout of `main` that passes `node scripts/release-preflight.mjs`.
+- The maintainers set version numbers, merge, and build release files and test binaries, which come only from a clean checkout of the matching `origin/release/X.Y.Z` head that passes `node scripts/release-preflight.mjs`.
 - Every Mac change must also work on Windows and Linux: check the macOS-only gates and Mac wording, and the build scripts' file lists.
 - Shipped code and docs are written for the public: no people's names, colleagues' email addresses, private decision numbers or internal links.
 

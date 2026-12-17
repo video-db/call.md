@@ -54,7 +54,7 @@ function renderScreenButton(screen) {
   // screen permission is off: then "Audio only", since nothing on screen can be recorded.
   const label = (said.on || screen.state === 'no_screen') && screen.label ? String(screen.label) : '';
   if (screenName.textContent !== label) widenSmoothly(chScreen, () => (screenName.textContent = label));
-  chScreen.classList.toggle('is-display', Boolean(screen.display));
+  chScreen.classList.toggle('is-display', !said.on || !screen.app || Boolean(screen.display));
   chScreen.classList.toggle('no-screen', screen.state === 'no_screen');
 }
 

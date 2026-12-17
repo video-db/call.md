@@ -13,7 +13,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Windows taskbar.** Calls keeps the same taskbar icon while you record or pause. Right-click to record, open Settings or quit.
 - **Recording controls.** The spinner stays centred on the button as a recording starts and saves.
 
-- **Recording controls.** The bar uses Phosphor icons, including a monitor for display capture, without changing the size of the controls.
+- **Recording controls.** The bar uses Phosphor icons, including a monitor for displays and a window for single-window capture. The chooser uses the same window icon and a speaker for Audio only. On the bar, Audio only shows a slashed monitor both before and during a call.
 - **The ⋮ menu.** Recent calls opens beside the menu when the display has room for both columns. Hover over an assistant choice or its during-call switch for an explanation. Settings keeps its ⓘ buttons. On Mac the Help submenu uses text only.
 
 - **Copy last call link** in Recent calls always targets the newest call. Page removal is no longer in the menus. The separate **Copy page link** in Calls still appears only for page recovery.

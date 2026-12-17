@@ -845,8 +845,8 @@ try {
   const small = await until(() => widget.evaluate(() => state.status === 'recording' && document.querySelector('#bar[data-size="small"]:not([data-changing])') !== null), 10_000);
   check('UI-MN13', 'a fresh profile shrinks to the small bar on its first recording', small && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).minimise_bar_chosen);
   const sideOpened = browserAI.contexts().some(c => c.pages().some(p => p.url().endsWith('sidepanel.html')));
-  check('UI-MN15', 'automatic shrink hides the inline transcript without opening a window',
-    small && await widget.isHidden('#tx') && !sideOpened && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).transcript.popped);
+  check('UI-MN15', 'automatic shrink keeps the inline transcript without opening a window',
+    small && await widget.isVisible('#tx.show') && !sideOpened && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).transcript.popped);
   await request(epAI, 'POST', '/stop', {}, 30_000);
   await browserAI.close();
 } catch (error) {
@@ -1890,7 +1890,7 @@ try {
     await until(async () => (await size()) === 'small', 3000);
     await wait(350);
     await move(-45); await wait(100); await move(25); await move(110); await wait(750);
-    const hiddenInline = await w.isHidden('#tx') && !sideWindow();
+    const smallInline = await inlineTranscript();
     const wave = await w.evaluate(() => {
       const levels = document.querySelector('#expand .levels');
       const stop = document.getElementById('stop');
@@ -1928,7 +1928,7 @@ try {
     const open = await until(async () => (await size()) === 'peek', 2200);
     await until(async () => (await size()) === 'peek' ? true : null, 1000);
     const peeked = await fullBar();
-    check('UI-MN16', 'manual shrink hides the transcript without a side window and hover brings it back inline', hiddenInline && await inlineTranscript());
+    check('UI-MN16', 'manual shrink and hover keep the transcript inline', smallInline && await inlineTranscript());
     await shotBar('peek');
     check('UI-MN02', 'resting on the pill opens the normal full bar: its own Stop and time, no pill control, no extra space at either end',
       early === 'small' && open && peeked.stop && peeked.time && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
@@ -2020,7 +2020,7 @@ try {
     await stMin.locator('#minimise-bar').uncheck();
     await closePageC(stMin);
     const fullNow = await until(async () => (await size()) === 'full' ? true : null, 4000);
-    check('UI-MN17', 'switching automatic minimise off brings the live transcript back inline', fullNow && await inlineTranscript());
+    check('UI-MN17', 'switching automatic minimise off keeps the live transcript inline', fullNow && await inlineTranscript());
     await request(epC, 'POST', '/stop', {}, 30_000);
     await idle();
     await w.click('#main', { force: true });

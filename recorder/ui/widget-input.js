@@ -313,8 +313,19 @@ for (const el of [bar, panel]) {
 for (const el of [bar, panel, txBox]) {
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    if (compactActive()) chooseCompact(false);
-    afterMorph(() => send({ type: 'menu' }));
+    if (el !== txBox && compactActive()) chooseCompact(false);
+    afterMorph(() => {
+      // A transcript menu uses the visible edges even when hover already opened the bar.
+      if (el === txBox && sizeMode !== 'full') {
+        menuPeek = true;
+        if (compactActive()) {
+          peek.reset('peek');
+          changeSize('peek');
+        }
+        if (!overRecordingControls()) peek.leave();
+      }
+      send({ type: 'menu' });
+    });
   });
 }
 

@@ -10,6 +10,8 @@ let shrinkAfter = 0;
 let autoFolding = false;
 let waitingForLeave = false;
 let nativeMenuOpen = false;
+let nativeMenuGeneration = 0;
+let menuPeek = false;
 let sizeMode = 'full';
 let changing = false;
 let reveal = null;
@@ -100,9 +102,6 @@ function compactState(before) {
   } else if (!before.minimised && state.minimised && inRecording(before)) {
     // The next render checks the current pointer and panels before applying Settings.
     if (changing) pendingSettle = true;
-  } else if (state.captions && (!before.captions || (before.txPopped && !state.txPopped))) {
-    // An explicit request for the transcript also reveals its controls.
-    if (state.minimised) chooseCompact(false);
   }
 }
 
@@ -172,7 +171,8 @@ function autoShrink() {
 
 function holdPeek() {
   // Cards keep an open peek from folding, but must not prevent opening it.
-  peek.hold(changing || (sizeMode === 'peek' ? blocksFold() : inputBusy()));
+  // The leave delay outlasts the reveal. Count it from dismissal even during opening.
+  peek.hold(sizeMode === 'peek' ? blocksFold() : changing || inputBusy());
   autoShrink();
 }
 
@@ -242,6 +242,7 @@ function releaseLayout() {
 
 function setSizeMode(next) {
   const shrinking = next === 'small';
+  if (next !== 'peek') menuPeek = false;
   sizeMode = next;
   bar.dataset.size = next;
   if (!shrinking) {
@@ -321,11 +322,14 @@ function peekRect() {
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
 }
 function trackPeek(e) {
+  if (nativeMenuOpen) return;
   const over = e.type !== 'mouseleave' && window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY);
   if (!changing && !press) {
     if (!over || compactActive() || releasingStop) holdStopPosition(over);
   }
   if (sizeMode === 'full' || autoFolding) return autoShrink();
+  // Only a normal hover peek gets the margin around the combined rectangle.
+  if (menuPeek && !overRecordingControls()) return peek.leave();
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
   if (compactActive() && !over) return peek.leave();

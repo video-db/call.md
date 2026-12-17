@@ -2749,14 +2749,21 @@ function buildMenu(items, source) {
 
 // Native menus take the pointer outside the renderer until they close.
 function popupWidgetMenu(menu) {
-  sendWidget({ type: 'native-menu', open: true });
   const win = widget;
+  const previous = win.controlsPopup;
+  const generation = (previous?.generation || 0) + 1;
+  // Invalidate the previous callback first. Closing a native popup may run it synchronously.
+  const current = { menu, generation };
+  win.controlsPopup = current;
+  previous?.menu?.closePopup?.(win);
+  sendWidget({ type: 'native-menu', generation, open: true });
   menu.popup({ window: win, callback: () => {
-    if (win !== widget || win.isDestroyed()) return;
+    if (win !== widget || win.isDestroyed() || win.controlsPopup !== current || !current.menu) return;
+    current.menu = null;
     // Native menus capture pointer input. Both measurements are in screen DIP.
     const point = screen.getCursorScreenPoint();
     const bounds = win.getContentBounds();
-    sendWidget({ type: 'native-menu', open: false, cursor: { clientX: point.x - bounds.x, clientY: point.y - bounds.y } });
+    sendWidget({ type: 'native-menu', generation, open: false, cursor: { clientX: point.x - bounds.x, clientY: point.y - bounds.y } });
   } });
 }
 

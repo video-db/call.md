@@ -2547,3 +2547,75 @@ for (const platform of ['MacIntel', 'Win32']) {
     }
   });
 }
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('a transcript menu peek ends 7 DIP outside the transcript on ' + platform, async t => {
+    const page = await fixture(t, 'light', platform === 'Win32' ? 1.5 : 1, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, txHeight: 175 });
+    await page.evaluate(() => chooseCompact(true));
+    await page.clock.install();
+    await page.locator('#tx').click({ button: 'right' });
+    const tx = await clientBox(page, '#tx');
+    const y = tx.y + tx.height / 2;
+    await page.evaluate(cursor => {
+      emit({ type: 'native-menu', generation: 1, open: true });
+      emit({ type: 'native-menu', generation: 1, open: false, cursor });
+    }, { clientX: tx.x + tx.width / 2, clientY: y });
+    await page.clock.runFor(1300);
+    assert.equal(await page.evaluate(() => sizeMode), 'peek');
+    await page.mouse.move(tx.x - 7, y);
+    await page.clock.runFor(1100);
+    assert.equal(await page.evaluate(() => sizeMode), 'peek');
+    await page.clock.runFor(200);
+    assert.equal(await page.evaluate(() => sizeMode), 'small');
+
+    // A later ordinary pill hover still gets the usual margin.
+    await page.mouse.move(...await center(page, '#stop'));
+    await page.clock.runFor(1500);
+    assert.equal(await page.evaluate(() => sizeMode), 'peek');
+    await page.mouse.move(tx.x - 7, y);
+    await page.clock.runFor(1300);
+    assert.equal(await page.evaluate(() => sizeMode), 'peek');
+  });
+}
+
+test('only the current native popup releases the transcript peek', async t => {
+  const page = await fixture(t, 'light', 1, 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 600 });
+  await show(page, 'recording', { minimised: true, captions: true, transcript: true });
+  await page.evaluate(() => chooseCompact(true));
+  await page.clock.install();
+  await page.locator('#tx').click({ button: 'right' });
+  const source = await readFile(new URL('../recorder/main.js', import.meta.url), 'utf8');
+  const messages = [], events = [], callbacks = [];
+  const widget = { isDestroyed: () => false, getContentBounds: () => ({ x: 0, y: 0 }) };
+  const popup = runInNewContext(source.match(/^function popupWidgetMenu\([^]*?^}/m)[0] + '\npopupWidgetMenu', {
+    widget, screen: { getCursorScreenPoint: () => ({ x: 1, y: 1 }) }, sendWidget: msg => messages.push(msg),
+  });
+  for (const id of [1, 2]) {
+    popup({
+      popup(opts) { events.push('open ' + id); callbacks.push(opts.callback); },
+      closePopup(win) { assert.equal(win, widget); events.push('close ' + id); },
+    });
+  }
+  assert.deepEqual(events, ['open 1', 'close 1', 'open 2']);
+  const [first, second] = messages.splice(0);
+  assert.notEqual(first.generation, second.generation);
+  await page.evaluate(([a, b]) => {
+    emit(a);
+    emit(b);
+    emit({ ...a, open: false, cursor: { clientX: 1, clientY: 1 } });
+  }, [first, second]);
+  callbacks[0]();
+  assert.equal(messages.length, 0);
+  await page.clock.runFor(1400);
+  assert.ok(await page.evaluate(() => nativeMenuOpen && sizeMode === 'peek'));
+  callbacks[1]();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].generation, second.generation);
+  await page.evaluate(msg => emit(msg), messages[0]);
+  await page.clock.runFor(1300);
+  assert.ok(await page.evaluate(() => !nativeMenuOpen && compactActive()));
+});

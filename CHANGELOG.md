@@ -48,10 +48,9 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Silence no longer stops a recording by default.** By default, five quiet minutes prompt “Meeting over?” An optional timer in Settings › Recording starts only after Call.md also detects the end of a recognized call, and sound returning cancels it. If you used the old 2-minute timer, select it again; other timer choices stay as they were.
 - **Recording ends are based on audio, not the transcript.** Call.md decides a meeting may be over from the audio it records and the call app's microphone use, never from the transcript.
 - **Summaries generate when the draft has Windows line endings.** If summary.md was saved by an editor with Windows line endings, the automatic summary now still writes it, and any notes you added below the draft are kept.
-- **The Screen button on Windows tells you where to change the source.** Before a call, its hint says whether you’ll record your display or audio only and points to Settings.
-- **No stray taskbar button on Windows.** Typing in the popped-out transcript's Ask field no longer adds a Call.md button to the taskbar.
-- **Call.md's window comes in front of the pop-out transcript.** While you use the Call.md window or Settings, the transcript stays behind it where they overlap, then returns on top when you switch to another app.
-- **The popped-out transcript fits short screens.** It stays within the display, and it moves once, not twice, when displays change.
+- **Check the recording source on Windows.** Before recording, hover over the screen button. The hint shows the display number or says “Screen off” for audio only. Click the button to change the source.
+- **Calls stays on the Windows taskbar.** Closing the Calls window minimises it. Recording and pausing leave the icon unchanged, with no red dot. Right-click for the jump list. **Stop Recording** replaces **New Recording** while recording or paused. **Settings** and **Quit Call.md** stay available.
+- **The pop-out transcript behaves like a regular window.** Drag it next to the bar without changing its size. Calls, Settings and other apps can cover it. Switching apps no longer brings the transcript back to the front.
 - **Every Settings tab fits on small screens.** When the window is very narrow, the tabs show their icons, and the open tab keeps its name.
 - **No empty divider in Settings.** The Default AI app card no longer starts with a stray line when no apps are listed.
 - **Call pages no longer list who was invited.** Viewers still see the title, recording, transcript, summary and coach's take, but not the meeting's invitees. They stay in the Call.md window. Speaker names from the transcript are unchanged.

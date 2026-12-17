@@ -307,7 +307,10 @@
   button:not(:disabled), a[href], summary, select, input[type=checkbox]:not(:disabled), input[type=radio]:not(:disabled), label:has(> input:not(:disabled)), [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="tab"] { cursor: pointer; }
 
   /* Windows (html.win, set by settings.js): the app font on buttons, shortcut boxes for words, thin scrollbars, an accent focus ring. */
-  html.win { scrollbar-width: thin; }
+  /* Match the app's .content gutter. Windows can resolve "thin" to 10px at 150% scaling. */
+  html.win { overflow-y: scroll; }
+  html.win::-webkit-scrollbar { width: 8px; }
+  html.win::-webkit-scrollbar-thumb { background: var(--win-pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
   html.win .keys { letter-spacing: 0; }
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

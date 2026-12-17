@@ -29,8 +29,8 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce', pane = false } = {}) {
-  const p = await browser.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
+async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce', pane = false, engine = browser } = {}) {
+  const p = await engine.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', (e) => errors.push(e.message));
@@ -204,6 +204,42 @@ test('reopening Settings before the sheet close event keeps the new tab free of 
   assert.deepEqual(result, { stale: false, about: true });
 });
 
+test('Settings selects its platform before the first load and keeps the Windows card edge fixed', async t => {
+  // Headless Chromium normally hides the viewport scrollbar, but not the shell's nested scrollbar.
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  for (const [platform, name] of [['win32', 'win'], ['darwin', 'mac'], ['linux', 'linux']]) {
+    const data = { ...settings({ routes: routes() }), platform };
+    const pane = await page(t, 'settings', data, { pane: true, deviceScaleFactor: 1.5, engine });
+    assert.equal(await pane.evaluate(() => document.documentElement.className), name);
+    const app = await page(t, 'app', data, { deviceScaleFactor: 1.5, engine });
+    await app.setViewportSize({ width: 896, height: 604 });
+    await pane.setViewportSize({ width: 684, height: 552 });
+    const rows = { credits: true, summary: true, promptHeight: 94 };
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+    await delayedSettings(pane, rows, 'assistants');
+    const geometry = (page, selector) => page.locator(selector).first().evaluate(card => {
+      const slot = document.getElementById('content');
+      const scroller = slot || document.scrollingElement;
+      return {
+        gutter: getComputedStyle(scroller).scrollbarGutter,
+        scrollbar: getComputedStyle(scroller, '::-webkit-scrollbar').width,
+        right: card.getBoundingClientRect().right - (slot?.getBoundingClientRect().left || 0),
+      };
+    });
+    const shell = await geometry(app, '.settings-loading section');
+    const pending = await geometry(pane, '#tab-assistants .card');
+    await fillSettings(pane);
+    assert.equal(shell.gutter, 'stable');
+    if (platform === 'win32') assert.equal(shell.scrollbar, '8px');
+    assert.deepEqual(pending, shell);
+    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+    // A short page must keep the same edge even when no thumb is needed.
+    await pane.setViewportSize({ width: 684, height: 1050 });
+    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+  }
+});
+
 for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
   const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
   const app = await page(t, 'app', data);
@@ -331,22 +367,21 @@ test('the summary focus grows, hides with the switch and keeps its text', async 
 
 test('signed-out controls on each platform', async (t) => {
   const data = settings({ routes: routes() });
-  const s = await page(t, 'settings', data);
   const cases = [
     ['darwin', 'signed-out', 'signin', 'Sign in to'],
     ['linux', 'needs-update', 'update', 'Update'],
     ['win32', 'not-found', 'install', 'Install'],
   ];
   for (const [platform, state, fix, words] of cases) {
+    const s = await page(t, 'settings', { ...data, platform });
     for (const signedIn of [false, true]) {
-      await s.evaluate(({ platform, state, fix, signedIn }) => {
+      await s.evaluate(({ state, fix, signedIn }) => {
         const qa = window.qa;
-        qa.data.platform = platform;
         qa.data.account.signedIn = signedIn;
         qa.data.assistants.codex = { state, fix };
         qa.data.answerHere.ready = false;
         qa.emit({ type: 'changed' });
-      }, { platform, state, fix, signedIn });
+      }, { state, fix, signedIn });
       assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);

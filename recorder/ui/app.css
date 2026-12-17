@@ -493,8 +493,9 @@ svg.icon.talk-chev { width: 14px; height: 14px; color: var(--faint); transform: 
 @keyframes quote-in { from { opacity: 0; transform: scale(.94); } }
 .quote small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .quote small b.me { color: var(--you); }
-.content::-webkit-scrollbar, .call-body::-webkit-scrollbar, .rail::-webkit-scrollbar { width: 8px; }
-.content::-webkit-scrollbar-thumb, .call-body::-webkit-scrollbar-thumb, .rail::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
+/* The Settings shell follows its pane's native scrollbar on macOS and Linux. */
+:is(.content:not(.settings-content), .win .content, .call-body, .rail)::-webkit-scrollbar { width: 8px; }
+:is(.content:not(.settings-content), .win .content, .call-body, .rail)::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
 /* Pages. List ⇄ a call's page is a View Transition (app.js pageVT): the row's title and app tile morph into the page's,
  * the rest fades and rises 8px; back reverses. Calls, Connect and Settings rise in; so does any page without the API. */
 .content.vfin { animation: vt-rise var(--t-view) var(--ease-out) both; }
@@ -542,6 +543,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .agent-toggle[aria-pressed="true"] { background: var(--tonal-bg); color: var(--tonal-fg); }
 
 /* The window can paint Settings while its isolated renderer starts. */
+.win .content.settings-content { overflow-y: scroll; }
 .content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; container-type: inline-size; }
 .settings-loading { max-width: 640px; font: 450 14px/20px var(--font); color: var(--win-text); }
 .settings-loading nav { display: flex; gap: 22px; height: 31px; border-bottom: 1px solid var(--win-hair); margin-bottom: 18px; color: var(--win-muted); }

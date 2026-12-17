@@ -68,6 +68,7 @@
 
   const doc = root.document, page = root.CallPage;
   doc.documentElement.classList.toggle('mac', /Mac/.test(root.navigator.platform));
+  doc.documentElement.classList.toggle('win', root.callmd.platform === 'win32');
   const $ = (id) => doc.getElementById(id);
   const invoke = (message) => root.callmd.invoke('app', message);
   const send = (message) => root.callmd.send('app', message);

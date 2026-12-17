@@ -170,15 +170,29 @@
   .state-idle .main .dot, .state-signedout .main .dot, .state-signin .main .dot { display: block; }
   .state-signedout .main, .state-signin .main { background: rgb(var(--fg) / 0.08); color: rgb(var(--fg) / 0.4); }
   .state-starting .main { background: rgb(var(--fg) / 0.12); color: rgb(var(--fg) / 0.55); }
-  /* A circle of its own size, not the button's: drawn on Record while it folds from its wide shape, an inset ring was a
-     large ellipse. It fades in once the button is round. */
-  .state-starting .main::before { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.18); border-top-color: var(--ink); animation: turn 0.9s linear infinite, ring-in 0.16s ease 0.22s backwards; }
+  /* One band from radius 9 to 11 DIP (5 to 7 while saving). Its arc
+     changes only the colour. Leave room for antialiasing beyond the band. */
+  :is(.state-starting, .state-stopping) .main::before {
+    content: ""; position: absolute; inset: 0; margin: auto;
+    width: calc(2 * var(--outer) + 2px); height: calc(2 * var(--outer) + 2px);
+    --inner: calc(var(--outer) - 2px);
+    --aa: calc(var(--pixel, 1px) / 2);
+    background: conic-gradient(from -45deg, var(--ink) 90deg, rgb(var(--fg) / var(--track)) 90deg);
+    mask: radial-gradient(circle, transparent calc(var(--inner) - var(--aa)), black calc(var(--inner) + var(--aa)),
+      black calc(var(--outer) - var(--aa)), transparent calc(var(--outer) + var(--aa)));
+  }
+  .state-starting .main::before {
+    --outer: 11px; --track: .18;
+    animation: turn 0.9s linear infinite, ring-in 0.16s ease 0.22s backwards;
+  }
+  /* Don't cross-fade the old artwork underneath a spinner. */
+  .state-starting .main > :not(.dot), .state-stopping .main > * { visibility: hidden; }
   @keyframes ring-in { from { opacity: 0; } }
   .state-starting .stop { --hover: .08; }
   .state-recording .ico-pause, .state-paused .ico-play, .state-blocked .ico-alert { display: block; }
   /* Saving: a turning ring where the button was. */
   .state-stopping .main { pointer-events: none; background: rgb(var(--fg) / 0.08); }
-  .state-stopping .main::before { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 2px solid rgb(var(--fg) / 0.3); border-top-color: var(--ink); animation: turn 0.9s linear infinite; }
+  .state-stopping .main::before { --outer: 7px; --track: .3; }
   @keyframes turn { to { transform: rotate(360deg); } }
   .stop svg { display: block; width: 17px; height: 17px; }
   @media (prefers-reduced-motion: reduce) {
@@ -650,7 +664,8 @@
   /* The round button cross-fades between its icons: record, pause, play, the alert, the stop spinner. */
   #main .dot, #main svg { display: block; position: absolute; left: 50%; top: 50%; opacity: 0; transform: scale(0.6); transition: opacity 0.14s ease, transform 0.22s var(--ease-out); }
   .state-idle #main .dot, .state-signedout #main .dot, .state-signin #main .dot, .state-starting #main .dot, .state-recording #main .ico-pause, .state-paused #main .ico-play, .state-blocked #main .ico-alert { opacity: 1; transform: none; }
-  .state-starting #main .dot { width: 12px; height: 12px; }
+  /* Follow the shrinking button centre immediately instead of sliding from the idle label. */
+  .state-starting #main .dot { width: 12px; height: 12px; transition-property: opacity, transform; }
   #main { overflow: hidden; transition: width 350ms var(--ease-out), background 250ms, color 250ms, var(--press); }
   :is(.state-idle, .state-signedout, .state-signin, .state-counting) #main { width: 88px; }
   #main .dot { transition: opacity 0.14s ease, transform 0.22s var(--ease-out), left 0.24s var(--ease-out); }

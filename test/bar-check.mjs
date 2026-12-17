@@ -830,6 +830,71 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
+for (const scale of [1, 1.5, 2]) test('Starting and Saving share the button centre at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale, scale === 1.5 ? 'Win32' : 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 180 });
+  await show(page, 'idle');
+  await page.waitForTimeout(100);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const status of ['starting', 'stopping']) {
+    await show(page, status);
+    const samples = await page.locator('#main').evaluate(async b => {
+      const rows = [];
+      const start = performance.now();
+      do {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const ring = getComputedStyle(b, '::before');
+        const box = b.getBoundingClientRect();
+        const dot = b.querySelector('.dot').getBoundingClientRect();
+        const x = parseFloat(ring.left) + parseFloat(ring.marginLeft) + parseFloat(ring.width) / 2 + parseFloat(ring.borderLeftWidth);
+        const y = parseFloat(ring.top) + parseFloat(ring.marginTop) + parseFloat(ring.height) / 2 + parseFloat(ring.borderTopWidth);
+        rows.push([x - box.width / 2, y - box.height / 2,
+          dot.left + dot.width / 2 - box.left - x, dot.top + dot.height / 2 - box.top - y]);
+      } while (performance.now() - start < 450);
+      return rows;
+    });
+    for (const row of samples) assert.ok(row.every(n => Math.abs(n * scale) <= .25), status + ' ' + row);
+  }
+});
+
+for (const scale of [1, 1.5, 2]) test('Starting and Saving paint the arc on the track at ' + scale + '×', async t => {
+  const page = await fixture(t, 'light', scale, scale === 1.5 ? 'Win32' : 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 180 });
+  for (const [status, radius] of [['starting', 10], ['stopping', 6]]) for (const colorScheme of ['light', 'dark']) {
+    await show(page, status);
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    const png = await page.locator('#main').screenshot();
+    const axes = await page.evaluate(async ([data, radius]) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const mid = Math.round(16 * devicePixelRatio);
+      const background = ctx.getImageData(mid, 2, 1, 1).data[0];
+      return [ctx.getImageData(0, mid, image.width, 1), ctx.getImageData(mid, 0, 1, image.height)].map(line => {
+        // Weight each pixel by its contrast so a half-covered edge contributes half a pixel.
+        function centre(side) {
+          let sum = 0, mass = 0;
+          for (let i = 0; i < line.data.length; i += 4) {
+            const pos = i / 4 + .5;
+            const distance = (pos - mid) / devicePixelRatio;
+            if (side ? Math.abs(distance * side - radius) > 3 : Math.abs(distance) > 7) continue;
+            const weight = Math.abs(line.data[i] - background);
+            mass += weight;
+            sum += pos * weight;
+          }
+          return sum / mass;
+        }
+        const a = centre(-1), b = centre(1);
+        return { dot: centre(0), ring: (a + b) / 2, radius: (b - a) / 2 };
+      });
+    }, [png.toString('base64'), radius]);
+    for (const axis of axes) {
+      if (status === 'starting') assert.ok(Math.abs(axis.dot - axis.ring) <= .25, JSON.stringify(axis));
+      assert.ok(Math.abs(axis.radius - radius * scale) <= .12, JSON.stringify(axis));
+    }
+  }
+});
+
 for (const scale of [1, 1.2, 1.25, 1.5, 1.75, 2]) test('Pause and Stop have solid device-pixel edges at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale, Number.isInteger(scale) ? 'MacIntel' : 'Win32');
   await page.setViewportSize({ width: 752, height: 180 });

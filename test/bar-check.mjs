@@ -857,6 +857,11 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         return parseFloat(style.width) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       }));
       assert.deepEqual(art, [18, 18]);
+      const mic = await page.locator('#ch-me svg rect').evaluate(el => {
+        const { x, width } = el.getBBox();
+        return { centre: x + width / 2, opening: width - parseFloat(getComputedStyle(el).strokeWidth) };
+      });
+      assert.deepEqual(mic, { centre: 9, opening: 6 });
       const drawings = await page.locator('#bar button > svg:not(.ask-mark)').evaluateAll(els => els.map(el => {
         const style = getComputedStyle(el);
         return [el.getAttribute('viewBox'), style.width, style.height, style.stroke === 'none' ? null : style.strokeWidth];

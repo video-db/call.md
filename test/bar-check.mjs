@@ -2230,3 +2230,40 @@ for (const platform of ['MacIntel', 'Win32']) {
     assert.ok(await page.evaluate(() => compactActive()));
   });
 }
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('auto-shrink reverses during the fold on re-entry on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true });
+    await page.waitForFunction(() => changing && compactActive() && reveal.currentTime > 70);
+    await page.locator('#stop').hover({ force: true });
+    await page.waitForTimeout(550);
+    assert.ok(await page.evaluate(() => sizeMode === 'full' && !changing));
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(1040);
+    assert.ok(await page.evaluate(() => sizeMode === 'full'));
+    await page.waitForFunction(() => compactActive(), null, { timeout: 700 });
+    await page.waitForFunction(() => !changing);
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => !changing);
+    await page.evaluate(() => chooseCompact(true));
+    await page.locator('#stop').hover({ force: true });
+    await page.waitForFunction(() => !changing);
+    assert.ok(await page.evaluate(() => compactActive()), 'manual Minimise stays deliberate');
+  });
+
+  test('auto-shrink respects the start deadline when enabled mid-start on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1, platform);
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.clock.install();
+    await show(page, 'recording', { minimised: false });
+    await page.clock.runFor(500);
+    await page.evaluate(() => emit({ type: 'state', state: { minimised: true } }));
+    await page.clock.runFor(1300);
+    assert.ok(await page.evaluate(() => sizeMode === 'full'));
+    await page.clock.runFor(400);
+    assert.ok(await page.evaluate(() => compactActive()));
+  });
+}

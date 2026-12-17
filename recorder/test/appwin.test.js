@@ -23,6 +23,13 @@ function contents() {
 
 function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) {
   const created = [];
+  const requests = [];
+  function requestActivation(win, started) {
+    const child = Object.assign(new EventEmitter(), { win, started, exitCode: null, killed: false,
+      kill() { this.killed = true; } });
+    requests.push(child);
+    return child;
+  }
   const views = [];
   const settingsEvents = [];
   const timers = new Set();
@@ -67,12 +74,21 @@ function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) 
     setVisible(on) { this.visible = on; }
     setBounds(rect) { this.bounds = rect; }
   }
-  const electron = { app: { dock: { show() {}, hide() {} } }, BrowserWindow: Window, WebContentsView: View,
+  Window.getAllWindows = () => created.filter(w => !w.isDestroyed());
+  const app = Object.assign(new EventEmitter(), { dock: { show() {}, hide() {} } });
+  const electron = { app, BrowserWindow: Window, WebContentsView: View,
     ipcMain: { handle: (key, fn) => invokes.set(key, fn), on: (key, fn) => listeners.set(key, fn) },
     screen: screenApi || { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
   };
   const context = { module: { exports: {} }, __dirname: path.join(__dirname, '..'), process: platform || env ? Object.create(process, { ...(platform ? { platform: { value: platform } } : {}), ...(env ? { env: { value: env } } : {}) }) : process,
-    require(id) { if (id === 'electron') return electron; if (id === './windows') return windows; if (id === './lib/app-data') return appData; return require(id); },
+    require(id) {
+      if (id === './lib/x11-activation') return { requestActivation };
+      if (id === 'electron') return electron;
+      if (id === './windows') return windows;
+      if (id === './lib/app-data') return appData;
+      return require(id);
+    },
+    setTimeout, clearTimeout,
     setInterval(fn) { const timer = { fn, unref() {} }; timers.add(timer); return timer; }, clearInterval(timer) { timers.delete(timer); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
@@ -87,7 +103,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) 
   const current = () => created.at(-1);
   const event = () => ({ sender: current().webContents, senderFrame: current().webContents.mainFrame });
   return {
-    controller, created, timers, calls, current, embed, executions, selections, views, settingsEvents,
+    controller, app, Window, requests, created, timers, calls, current, embed, executions, selections, views, settingsEvents,
     view: () => views.at(-1),
     invoke: (msg, sender = event()) => invokes.get('app:invoke')(sender, msg),
     send: (msg, sender = event()) => listeners.get('app')(sender, msg),
@@ -151,6 +167,195 @@ test('refresh messages wait for load and only poll a visible, unminimized window
   w.minimized = true; timer.fn(); assert.equal(w.sent.length, 1);
   w.close(); assert.equal(h.timers.size, 0);
   h.controller.open(); assert.equal(h.created.length, 2);
+});
+
+const x11 = { platform: 'linux', env: { XDG_SESSION_TYPE: 'x11' } };
+
+test('X11 first paint leaves activation to the input-checked helper, using the original open time', () => {
+  for (const view of ['calls', 'settings', 'connect']) {
+    const h = harness(x11);
+    if (view === 'settings') h.controller.openSettings();
+    else h.controller.open(null, { view });
+    const beforePaint = process.hrtime.bigint();
+    const w = h.current();
+    const show = w.show.bind(w);
+    w.show = w.focus = () => assert.fail('a delayed Electron activation can take focus before X input is checked');
+    w.emit('ready-to-show');
+    assert.equal(w.isVisible(), true);
+    assert.equal(w.inactive, true);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].win, w);
+    assert.ok(h.requests[0].started <= beforePaint);
+    w.show = show;
+    w.focus = () => {};
+    h.controller.reveal();
+    assert.equal(h.requests[0].killed, true);
+    h.requests[0].emit('close');
+    assert.equal(h.requests.length, 2);
+    w.emit('focus');
+    assert.equal(h.requests[1].killed, true, 'completion of the older request cannot disarm the newer one');
+  }
+});
+
+test('X11 opens inactive if another window takes focus or input before first paint', () => {
+  for (const action of ['focus', 'click', 'key', 'background']) {
+    const h = harness(x11);
+    const other = new h.Window({});
+    h.controller.openSettings();
+    const w = h.current();
+    w.focus = () => assert.fail('the newer choice owns the keyboard');
+    if (action === 'focus') h.app.emit('browser-window-focus', {}, other);
+    if (action === 'click') other.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    if (action === 'key') other.webContents.emit('before-input-event', {}, { type: 'keyDown' });
+    if (action === 'background') h.controller.open('call-a', { background: true });
+    w.emit('ready-to-show');
+    assert.equal(w.isVisible(), true);
+    assert.equal(w.inactive, true);
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  }
+});
+
+test('X11 foreground open supersedes a background first show even if another window then takes focus', () => {
+  const h = harness(x11);
+  h.controller.open('call-a', { background: true });
+  const w = h.current();
+  w.focus = () => {};
+  const other = new h.Window({});
+  h.controller.openSettings();
+  assert.equal(h.requests.length, 1);
+  h.app.emit('browser-window-focus', {}, other);
+  assert.equal(h.requests[0].killed, true);
+  w.emit('ready-to-show');
+  assert.equal(w.inactive, undefined);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  assert.equal(other.webContents.listenerCount('before-input-event'), 0);
+});
+
+test('X11 first paint cannot restore, show or refocus a dismissed window', () => {
+  for (const second of ['none', 'reveal', 'settings']) {
+    for (const [event, visible] of [['hide', false], ['minimize', false], ['minimize', true]]) {
+      const h = harness(x11);
+      if (second === 'reveal') h.controller.openSettings();
+      else h.controller.open();
+      const w = h.current();
+      let focuses = 0;
+      w.focus = () => { focuses++; };
+      if (second === 'reveal') h.controller.reveal();
+      if (second === 'settings') h.controller.openSettings();
+      const shown = second !== 'none';
+      assert.equal(w.isVisible(), shown);
+      w.visible = visible;
+      w.minimized = event === 'minimize';
+      w.emit(event);
+      if (shown) assert.equal(h.requests[0].killed, true);
+      w.restore = w.show = w.showInactive = () => assert.fail('the first show is no longer pending');
+      w.emit('ready-to-show');
+      assert.equal(focuses, shown ? 1 : 0);
+      assert.equal(h.requests.length, focuses);
+      assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+    }
+  }
+});
+
+test('X11 never retries focus on a timer after input elsewhere or a failed helper launch', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(x11);
+  h.controller.openSettings();
+  const w = h.current();
+  let requests = 0;
+  w.focus = () => { requests++; };
+  w.emit('ready-to-show');
+  // The helper declines activation after input in another app. There is
+  // no local event, and no fallback focus call should override that choice.
+  h.requests[0].emit('close', 0);
+  t.mock.timers.tick(1200);
+  assert.equal(requests, 0);
+  h.controller.reveal();
+  assert.equal(requests, 1, 'a fresh reveal can focus directly');
+  h.requests[1].emit('close', -2); // The activation helper could not start.
+  t.mock.timers.tick(1200);
+  assert.equal(requests, 1);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+  assert.equal(w.webContents.listenerCount('before-mouse-event'), 0);
+});
+
+test('X11 cancels a denied activation on a newer choice even when the main window never had focus', () => {
+  for (const action of ['focus', 'blur', 'hide', 'minimize', 'closed', 'other focus', 'click', 'key']) {
+    const h = harness(x11);
+    const other = new h.Window({});
+    h.controller.openSettings();
+    const main = h.current();
+    main.focus = () => {};
+    main.emit('ready-to-show');
+    const [request] = h.requests;
+    assert.equal(request.killed, false);
+    if (action === 'other focus') h.app.emit('browser-window-focus', {}, other);
+    else if (action === 'click') other.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    else if (action === 'key') other.webContents.emit('before-input-event', {}, { type: 'keyDown' });
+    else main.emit(action);
+    assert.equal(request.killed, true, action);
+    assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+    assert.equal(other.webContents.listenerCount('before-mouse-event'), 0);
+    assert.equal(other.webContents.listenerCount('before-input-event'), 0);
+  }
+});
+
+test('X11 watches new non-focusable windows until activation ends, including before first paint', () => {
+  for (const phase of ['loading', 'checking', 'complete']) {
+    const h = harness(x11);
+    h.controller.openSettings();
+    const w = h.current();
+    if (phase !== 'loading') w.emit('ready-to-show');
+    const card = new h.Window({ focusable: false });
+    const page = card.webContents;
+    h.app.emit('browser-window-created', {}, card);
+    assert.equal(page.listenerCount('before-mouse-event'), 1);
+    assert.equal(page.listenerCount('before-input-event'), 1);
+    if (phase === 'complete') h.requests[0].emit('close', 0);
+    else page.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    if (phase === 'loading') {
+      w.emit('ready-to-show');
+      assert.equal(w.inactive, true);
+      assert.equal(h.requests.length, 0);
+    } else {
+      assert.equal(h.requests[0].killed, phase === 'checking');
+    }
+    assert.equal(h.app.listenerCount('browser-window-created'), 0);
+    assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+    for (const contents of [page, w.webContents]) {
+      assert.equal(contents.listenerCount('before-mouse-event'), 0);
+      assert.equal(contents.listenerCount('before-input-event'), 0);
+    }
+  }
+});
+
+test('X11 leaves background opens and successful foreground activation alone', () => {
+  const h = harness(x11);
+  h.controller.open('call-a', { background: true });
+  const w = h.current();
+  w.emit('ready-to-show');
+  assert.equal(w.inactive, true);
+  assert.equal(w.isFocused(), false);
+  h.controller.open();
+  assert.equal(w.isFocused(), true);
+  assert.equal(h.requests.length, 0);
+});
+
+test('macOS, Windows, Wayland and XWayland never use the X11 retry', () => {
+  for (const [platform, env] of [['darwin', {}], ['win32', {}], ['linux', { XDG_SESSION_TYPE: 'wayland' }],
+    ['linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }]]) {
+    const h = harness({ platform, env });
+    h.controller.openSettings();
+    const w = h.current();
+    let requests = 0;
+    w.focus = () => { requests++; };
+    w.emit('ready-to-show');
+    assert.equal(requests, 1);
+    assert.equal(h.requests.length, 0);
+  }
 });
 
 test('background open does not focus the window', () => {

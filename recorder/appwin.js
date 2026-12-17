@@ -1,8 +1,9 @@
 'use strict';
 
 const path = require('path');
-const { BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
 const windows = require('./windows');
+const { requestActivation } = require('./lib/x11-activation');
 
 const VIEWS = new Set(['calls', 'connect', 'settings']);
 
@@ -23,6 +24,81 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   let ready = false;
   let loaded = null;
   let refreshTimer = null;
+  const x11 = process.platform === 'linux' && windows.shapeWidget(process.platform, process.env);
+
+  let pendingShow = null;
+  let cancelActivation;
+
+  // Start watching at open, before the first paint. A denied window may
+  // never receive blur, so a newer choice in another window matters too.
+  function watchActivation(own, started) {
+    let child;
+    const events = ['focus', 'blur', 'minimize', 'hide', 'closed'];
+    // Non-focusable windows (for example a new call card) can take a
+    // click without ever generating browser-window-focus.
+    const pages = new Set();
+    function observe(_event, window) {
+      const page = window.webContents;
+      if (!page || pages.has(page)) return;
+      pages.add(page);
+      page.on('before-mouse-event', input);
+      page.on('before-input-event', input);
+    }
+    function input(_event, action) {
+      if (action.type === 'mouseDown' || action.type === 'keyDown') cancel();
+    }
+    function cleanup() {
+      if (cancelActivation !== cancel) return;
+      cancelActivation = null;
+      for (const event of events) own.removeListener(event, cancel);
+      app.removeListener('browser-window-focus', cancel);
+      app.removeListener('browser-window-created', observe);
+      for (const page of pages) {
+        page.removeListener('before-mouse-event', input);
+        page.removeListener('before-input-event', input);
+      }
+      pages.clear();
+    }
+    function cancel() {
+      cleanup();
+      if (child && child.exitCode === null && !child.killed) child.kill();
+    }
+    cancelActivation = cancel;
+    for (const event of events) own.on(event, cancel);
+    app.on('browser-window-focus', cancel);
+    app.on('browser-window-created', observe);
+    for (const window of BrowserWindow.getAllWindows()) observe(null, window);
+    return {
+      current: () => cancelActivation === cancel,
+      activateIfCurrent() {
+        if (cancelActivation !== cancel) return;
+        if (win !== own || own.isDestroyed() || own.isFocused() || !own.isVisible() || own.isMinimized()) return cleanup();
+        try {
+          child = requestActivation(own, started);
+        } catch {
+          log('warn', 'could not request desktop activation');
+        }
+        if (child) child.once('close', cleanup);
+        else cleanup();
+      },
+    };
+  }
+
+  function bringForward(own, intent) {
+    if (own.isMinimized()) own.restore();
+    own.show();
+    if (intent && !intent.current()) return;
+    own.focus();
+    if (intent) intent.activateIfCurrent();
+  }
+
+  function revealExisting(started) {
+    // Consume the first show even if this window is hidden again before paint.
+    pendingShow = null;
+    cancelActivation?.();
+    bringForward(win, x11 && watchActivation(win, started));
+  }
+
   // Settings in the main area
   let pane = null;
   let paneContents = null; // its page; a WebContentsView forgets its webContents once that is destroyed
@@ -96,13 +172,15 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (ready) focusRow = null;
   }
   function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
+    const started = x11 && !behind && process.hrtime.bigint();
     focusRow = row;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
       sendOpen();
       if (row) refresh();
-      if (!behind) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+      if (behind) cancelActivation?.();
+      else revealExisting(started);
       return;
     }
     // On the display the pointer is on, sized and centred on that same display. Under Wayland the compositor places
@@ -125,9 +203,27 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     win.webContents.on('will-attach-webview', event => event.preventDefault());
     win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) ready = false; });
     win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
+    const own = win;
+    const intent = x11 && !behind && watchActivation(own, started);
+    if (x11) {
+      pendingShow = own;
+      for (const event of ['hide', 'minimize', 'closed']) {
+        own.on(event, () => { if (pendingShow === own) pendingShow = null; });
+      }
+    }
     // The initial taskbar window must never steal focus, even if restored before its page loads.
     if (minimised) win.minimize();
-    else win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
+    else own.once('ready-to-show', () => {
+      if (win !== own || own.isDestroyed() || (x11 && pendingShow !== own)) return;
+      pendingShow = null;
+      // Paint can arrive long after the user switched apps. On X11 only
+      // the helper can check desktop input immediately before activating.
+      if (behind || x11) {
+        own.showInactive();
+        if (intent) intent.activateIfCurrent();
+      } else bringForward(own);
+      onShown();
+    });
     win.on('focus', () => {
       if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
       onShown();
@@ -156,8 +252,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
    */
   function reveal() {
     if (!win || win.isDestroyed()) return open();
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
+    revealExisting(x11 && process.hrtime.bigint());
   }
   /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {

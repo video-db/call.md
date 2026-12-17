@@ -1,6 +1,6 @@
 'use strict';
 
-// "During each call · Open Claude": when the assistant opens on the live call, waits, asks first, or never opens, and why.
+// "Open Claude during calls": when the assistant opens on the live call, waits, asks first, or never opens, and why.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

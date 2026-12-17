@@ -564,8 +564,11 @@ function duringCallRow(o) {
   if (!state.signedIn) return [];
   const using = (state.assistants || []).find((r) => r.id === state.askDefault);
   if (!using || !['setup', 'connected'].includes(using.state)) return [];
-  const b = moreSwitch(`Open ${using.name} during calls`, o.duringCall === true, 'during');
-  b.firstChild.append(infoMark('A chat follows the call, a few minutes in'));
+  const label = `Open ${using.name} during calls`;
+  const b = moreSwitch(label, o.duringCall === true, 'during');
+  b.setAttribute('aria-label', label);
+  const row = el('div', 'during-row');
+  row.append(b, infoMark('A chat follows the call, a few minutes in'));
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');
@@ -582,5 +585,5 @@ function duringCallRow(o) {
     }
     b.firstChild.append(line);
   }
-  return [b];
+  return [row];
 }

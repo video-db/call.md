@@ -1986,7 +1986,7 @@ for (const [dock, width, side] of [['left', 752, 'right'], ['center', 752, 'left
         if (msg.type === 'recent-run') return sent.push(msg);
         return [
           ...Array.from({ length: 5 }, (_, i) => ({ label: 'Planning ' + i + ' · Today · 2 min', id: i, action: 'review-meeting' })),
-          { label: "Copy Last Call's Page Link", action: 'copy-page' },
+          { label: "Copy Page Link", action: 'copy-page' },
           { label: 'All Calls', action: 'all-calls' },
         ].map(item => ({ ...item, enabled: true }));
       };
@@ -2303,3 +2303,29 @@ for (const platform of ['MacIntel', 'Win32']) {
     assert.ok(await page.evaluate(() => sizeMode === 'full' && txOn));
   });
 }
+
+test('floating actions keep short names and separate help from the switch', async t => {
+  const { recentCallsMenuItems } = require('../recorder/lib/menus');
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  for (const status of ['idle', 'recording', 'paused']) {
+    for (const signedIn of [true, false]) for (const shared of [true, false]) {
+      const items = recentCallsMenuItems({ recentCalls: [{ id: '1', title: 'A long title for a call', shared }] })
+        .filter(i => i.type !== 'separator').map(i => ({ ...i, enabled: true }));
+      await page.evaluate(items => { window.callmd.invoke = async () => items; }, items);
+      await show(page, status, { signedIn, askDefault: 'claude', assistants: [{ id: 'claude', name: 'Claude', state: 'setup' }] });
+      await page.locator('#more-btn').click();
+      if (signedIn) {
+        const row = page.locator('.during-row');
+        assert.equal(await row.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true }).count(), 1);
+        assert.equal(await row.locator('button + .su-info').getAttribute('aria-label'), 'A chat follows the call, a few minutes in');
+      }
+      await page.locator('.recent-item').click();
+      await page.locator('.recent-card').waitFor();
+      const labels = await page.locator('#more .mi > span:first-of-type, #more .seg button').evaluateAll(nodes => nodes.map(n => n.firstChild?.textContent || ''));
+      assert.ok(labels.includes('All calls'));
+      assert.deepEqual(labels.filter(s => s.endsWith('…') || s.split(/\s+/).length > 4), []);
+      await page.locator('#more-btn').click();
+    }
+  }
+});

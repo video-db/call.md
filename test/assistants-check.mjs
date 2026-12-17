@@ -1859,6 +1859,15 @@ test('Settings separates short names from explanations and live values', async t
     assert.equal(await info.getAttribute('aria-label'), text);
     assert.equal(await info.getAttribute('data-tip'), text);
   }
+  for (const info of await s.locator('.explain .info').all()) {
+    assert.equal(await info.evaluate(b => b.closest('label, [role="switch"]') === null), true);
+    assert.equal(await info.getAttribute('aria-label'), await info.getAttribute('data-tip'));
+    const label = info.locator('..').locator('label[for]');
+    if (await label.count()) {
+      const control = s.locator('#' + await label.getAttribute('for'));
+      assert.equal(await s.getByLabel(await label.textContent(), { exact: true }).and(control).count(), 1);
+    }
+  }
   assert.equal(await s.locator('#shortcuts-head .info').getAttribute('data-tip'), 'They work from any app.');
   assert.equal(await s.locator('#keys-note').isHidden(), true);
   await s.evaluate(() => { window.qa.data.settings.dnd_until = Date.now() + 3600000; window.qa.emit({ type: 'changed' }); });

@@ -97,6 +97,10 @@ function widenSmoothly(el, change, ms = MORPH_MS) {
   el.style.width = `${from}px`;
   void el.offsetWidth;
   el.style.width = `${to}px`;
+  releaseWidthAfter(el, ms);
+}
+
+function releaseWidthAfter(el, ms) {
   clearTimeout(el.widenTimer);
   el.widenTimer = setTimeout(() => (el.style.width = ''), ms);
 }

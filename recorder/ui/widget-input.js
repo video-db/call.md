@@ -60,10 +60,9 @@ stopBtn.addEventListener('click', (e) => {
   if (inRecording(state) || state.status === 'starting') send({ type: 'stop' });
 });
 speakerBtn.innerHTML = svg(SVG_SPK, 'slashed');
-setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
 speakerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'mute', side: 'them' }); // the computer's audio, turned off another way, back on
+  if (inRecording(state) && state.muted?.them) send({ type: 'mute', side: 'them', muted: false });
 });
 
 chMe.addEventListener('click', (e) => {
@@ -74,6 +73,9 @@ chMe.addEventListener('click', (e) => {
 
 peopleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  togglePeople();
+});
+function togglePeople() {
   recentOpen = false; // the Recent calls pane belongs to the ⋮ list
   const switching = moreOpen; // from one list to another: its size eases
   const showing = moreOpen && moreView === 'people';
@@ -84,7 +86,7 @@ peopleBtn.addEventListener('click', (e) => {
   moreKey = null;
   if (switching && moreOpen) resizeSmoothly(render);
   else render();
-});
+}
 
 aiBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -165,6 +167,9 @@ moreBtn.addEventListener('click', (e) => {
 });
 askBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  askNow();
+});
+function askNow() {
   // On a Mac the chat that follows the call opened behind it: Ask brings it forward rather than starting another.
   if (state.following && ON_MAC) {
     send({ type: 'during-show' });
@@ -174,7 +179,7 @@ askBtn.addEventListener('click', (e) => {
   // none chosen yet, the card offers both.
   const chosen = state.askDefault && (state.assistants || []).find((r) => r.id === state.askDefault);
   send({ type: 'option-action', id: chosen ? `ask-${chosen.id}` : 'ask' });
-});
+}
 // The x: on a question it hides it; on a message it goes (a tip about Call.md counts it: main.js closeTip).
 msgClose.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -312,6 +317,7 @@ let nativeHit = document.documentElement.classList.contains('win');
 let overControls = null;
 let lastHitSent = 0;
 let hoverEl = null;
+let pointer = null;
 // Hover, drawn from the pointer itself: while the window lets clicks through, :hover does not follow reliably.
 function hoverTo(el) {
   if (el === hoverEl) return;
@@ -333,8 +339,13 @@ function hitTest(e) {
   // The coach button pointed at: its list of tips.
   coachHover(Boolean(t && t.closest && t.closest('#ai-btn')), onPanel);
   tipTo(t && t.closest && !txResize ? t.closest('#bar [data-tip], #panel [data-tip], #tx [data-tip]') : null);
-  if (nativeHit) return; // native hit testing
-  const over = Boolean(t && t.closest && (t.closest('#bar') || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
+  if (e) pointer = { clientX: e.clientX, clientY: e.clientY };
+  reportHit(t);
+}
+function reportHit(t) {
+  if (nativeHit || !pointer) return;
+  const onBar = t?.closest('#bar') && window.CallmdLayout.containsBar(visibleBarRect(), pointer.clientX, pointer.clientY);
+  const over = Boolean(t && t.closest && (onBar || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
   const now = Date.now();
   if (over === overControls && !(over && now - lastHitSent > 500)) return;
   overControls = over;
@@ -343,6 +354,7 @@ function hitTest(e) {
 }
 document.addEventListener('mousemove', hitTest, { passive: true });
 document.addEventListener('mouseleave', () => {
+  pointer = null;
   hoverTo(null);
   txView.hover(false);
   tipTo(null);

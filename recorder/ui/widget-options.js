@@ -28,6 +28,16 @@ function closeMore() {
   render();
 }
 
+// Reuse the bar artwork when an action moves into the during-call group.
+function barMenuItem(label, icon, options) {
+  const row = moreItem(label, options);
+  const glyph = icon.cloneNode(true);
+  glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
+  glyph.classList.add('bar-icon');
+  row.prepend(glyph);
+  return row;
+}
+
 function moreItem(label, { cls = '', key = '', disabled = false, title = '', mark = '', onClick } = {}) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -309,7 +319,10 @@ function fillMore() {
   // The People panel draws again as people speak, but not while a name is being typed (the field would go).
   const peopleKey = moreView !== 'people' ? null : renaming ? ['renaming', renaming.key] : [state.people, Math.round(Number(state.talkMe) || 0), speakingNow(), Math.round((Number(state.elapsedMs) || 0) / 60_000)];
   const tipsKey = moreView === 'tips' ? caps.tips : null;
-  const key = JSON.stringify([canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
+  const peopleInMenu = bar.hasAttribute('data-menu-people') && !peopleBtn.hidden ? peopleCount.textContent : '';
+  const askInMenu = bar.hasAttribute('data-menu-ask') && bar.classList.contains('can-ask') && askBtn.dataset.tip;
+  const screenInMenu = bar.hasAttribute('data-menu-screen') && screenSaid?.click && chScreen.dataset.tip;
+  const key = JSON.stringify([askInMenu, screenInMenu, peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
   panel.classList.toggle('people-view', moreView === 'people');
@@ -362,6 +375,19 @@ function fillMore() {
   }
   const sources = moreSources();
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
+  if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
+  if (askInMenu) {
+    const row = barMenuItem('Ask', askBot, { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
+    setTip(row, askInMenu);
+    top.push(row);
+  }
+  if (screenInMenu) {
+    const icon = chScreen.querySelector(screenSaid.kind === 'window' ? '.ico-win' : '.ico-disp');
+    const row = barMenuItem(screenInMenu, icon, { onClick: () => { closeMore(); screenAction(); } });
+    setTip(row, screenInMenu);
+    row.ariaLabel = chScreen.ariaLabel;
+    top.push(row);
+  }
   const main = [
     ...(top.length ? [...top, sep()] : []),
     moreChoice('Show controls', o.show === 'recording' ? 'recording' : 'always', [['always', 'Always'], ['recording', 'Recording']], 'show'),

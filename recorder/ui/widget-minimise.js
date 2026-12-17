@@ -2,11 +2,13 @@
 
 // The compact toolbar uses the same protected window, placement and recording actions as the bar.
 const RESTORE_MS = 2000;
-const { MORPH, FADE_MS } = window.CallmdPeek;
+const { MORPH } = window.CallmdPeek;
 const expandBtn = $('expand');
 let restoreTimer = null;
 let sizeMode = 'full';
 let changing = false;
+let reveal = null;
+let frozenWidths = null;
 let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
 let pressing = false;
@@ -20,8 +22,8 @@ const canMinimise = () => inRecording(state) && !isPicker(pill);
 // What holds the bar full while it shows: the window picker or the ⋮ list.
 const holdsBar = () => isPicker(pill) || moreOpen;
 
-function afterMorph(action) {
-  if (changing) pendingClick = action;
+function afterMorph(action, button = null) {
+  if (changing) pendingClick = { action, button };
   else action();
 }
 
@@ -50,6 +52,15 @@ function compactState(before) {
     clearTimeout(restoreTimer);
     resumeSmall = false;
     peek.reset('full');
+    // Saving replaces Stop immediately. Never finish a fold against the old Stop insets.
+    if (reveal) {
+      reveal.cancel();
+      reveal = null;
+      pendingSettle = false;
+      pendingClick = null;
+      if (sizeMode === 'full') return finishReveal();
+      changing = false;
+    }
     changeSize('full');
   } else if (!inRecording(before) && state.minimised) {
     // A recording starts on the full bar, so its start is seen, and becomes the pill a moment in.
@@ -60,7 +71,7 @@ function compactState(before) {
     }, RESTORE_MS);
   } else if (before.minimised && !state.minimised) {
     // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
-    // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-fade.
+    // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-reveal.
     clearTimeout(restoreTimer);
     resumeSmall = false;
     if (sizeMode !== 'full' || changing) {
@@ -110,58 +121,111 @@ function renderCompact(now) {
   }
 }
 
-async function changeSize(next) {
+// Keep the full layout as the positioning reference even while only Stop and Expand are visible.
+function updateReveal(width, start, stopWidth) {
+  const insets = window.CallmdLayout.revealInsets(
+    { left: 0, right: width }, { left: start, right: start + stopWidth }, devicePixelRatio);
+  setBarLength('--small-left', layoutUnit(insets.left));
+  setBarLength('--small-right', layoutUnit(insets.right));
+}
+
+// Keep the controls in flow. Pause any width changes already underway and defer new
+// layout changes until the full bar is back. The clock, warnings and audio levels stay live.
+function freezeLayout() {
+  fitBar();
+  clearTimeout(chScreen.widenTimer);
+  frozenWidths = widthTransitions();
+  for (const a of frozenWidths) {
+    const time = a.currentTime;
+    a.pause();
+    a.currentTime = time;
+  }
+  if (bar.contains(hoverEl)) hoverTo(null);
+  coachHover(false, false);
+}
+
+// A vanished control can still reserve space, but it immediately loses its action.
+function updateSpacer(button, available) {
+  button.inert = compactActive() || !available;
+  if (available) {
+    button.removeAttribute('aria-hidden');
+    return;
+  }
+  if (!frozenWidths && button.ariaHidden !== 'true') return;
+  if (pendingClick?.button === button) pendingClick = null;
+  if (hoverEl === button) hoverTo(null);
+  if (tipOver === button || tipOn === button) {
+    tipTo(null);
+    tipHide(true);
+  }
+  button.ariaHidden = 'true';
+  delete button.dataset.tip;
+}
+
+function releaseLayout() {
+  for (const a of frozenWidths) if (a.playState === 'paused') a.play();
+  frozenWidths = null;
+  if (chScreen.style.width) releaseWidthAfter(chScreen, SCREEN_OPEN_MS);
+  if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
+}
+
+function changeSize(next) {
   if (sizeMode === next && !changing) return;
   // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
   if (changing) { pendingSettle = true; return; }
   changing = true;
   holdPeek();
   tipHide(true);
-  const old = bar.getBoundingClientRect();
-  const reduce = REDUCED.matches;
-  const fade = (el, from, to) => el.animate([{ opacity: from }, { opacity: to }], FADE_MS).finished;
-  const extras = [...bar.children].filter(el => el !== expandBtn && el !== stopBtn);
   const shrinking = next === 'small';
-  // Becoming the pill: the transcript fades with the bar's own controls while its window starts to open (main.js
-  // pillTranscript), so the two cross over in one motion rather than one after the other.
-  const popping = shrinking && sizeMode === 'full';
-  if (popping) {
+  const animate = !REDUCED.matches && inRecording(state) && (compactActive() !== shrinking);
+  // Only a permanent size change moves the transcript to or from its side panel.
+  if (shrinking && sizeMode === 'full') {
     send({ type: 'pill-tx', small: true });
     if (txOn) txBox.classList.remove('show');
   }
-  if (reduce) await fade(bar, 1, 0);
-  else if (shrinking) await Promise.all(extras.map(el => fade(el, 1, 0)));
-
-  // Stop may have arrived during the fade, before the bar began to narrow.
-  if (!inRecording(state)) next = 'full';
-  // The pill has no room for the transcript: it moves to its own window (above), and back with the full bar, where
-  // the window fades as the transcript fades in. A peek in between says nothing, so the window never flickers.
-  if (next === 'full' && (sizeMode !== 'full' || popping)) send({ type: 'pill-tx', small: false });
+  if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
+  if (shrinking && sizeMode === 'full') peek.coolDown();
+  if (shrinking) freezeLayout();
+  else if (compactActive() && inRecording(state)) holdStopPosition(true);
   sizeMode = next;
+  if (animate) bar.dataset.changing = '';
   bar.dataset.size = next;
-  bar.dataset.dock = place.dock || 'center';
-  if (next === 'full') {
+  if (!shrinking) {
     minuteLabel = '';
     bar.setAttribute('aria-label', 'Call.md controls');
   }
-  render();
-  const target = bar.getBoundingClientRect();
-  if (reduce) await fade(bar, 0, 1);
-  else {
-    bar.dataset.changing = '';
-    const frame = r => ({ width: r.width + 'px', height: r.height + 'px' });
-    if (!shrinking) {
-      for (const el of extras) el.animate([{ opacity: 0 }, { opacity: 1 }], { delay: MORPH - FADE_MS, duration: FADE_MS, fill: 'backwards' });
-    }
-    await bar.animate([frame(old), frame(target)], { duration: MORPH, easing: 'cubic-bezier(.22,.8,.25,1)' }).finished;
-    delete bar.dataset.changing;
+  for (const el of bar.children) {
+    if (el !== expandBtn && el !== stopBtn) el.inert = shrinking;
   }
+  if (!animate) return finishReveal();
+  render();
+  // Separate keyframes at the same offset give the clip its easing and the waves a linear clock.
+  const from = shrinking ? '0' : '1', to = shrinking ? '1' : '0';
+  reveal = barFrame.animate([
+    { '--fold': from, offset: 0, easing: 'cubic-bezier(.2,.8,.2,1)' },
+    { '--waves': from, offset: 0 },
+    { '--waves': '0', offset: shrinking ? .5 : .35 },
+    { '--waves': to, '--fold': to, offset: 1 },
+  ], MORPH);
+  reveal.onfinish = e => {
+    if (e.target === reveal) finishReveal();
+  };
+}
+
+function finishReveal() {
+  reveal = null;
+  delete bar.dataset.changing;
   changing = false;
+  if (!compactActive() && frozenWidths) releaseLayout();
+  // A shortcut can finish expanding with the pointer elsewhere. Release
+  // its temporary hold before the name closes, but keep a peek anchored.
+  const expanded = sizeMode === 'full' && heldStop;
+  if ((expanded || stopBtn.style.width) && !pointerOnBar() && !press && inRecording(state)) holdStopPosition(false);
   render();
   const click = pendingClick, settleNow = pendingSettle;
   pendingClick = null;
   pendingSettle = false;
-  if (click) click();
+  if (click) click.action();
   if (settleNow && !changing) settle(); // a click that began its own change wins; that change settles in turn
 }
 
@@ -188,17 +252,28 @@ function settle() {
 
 // The bar and, while it shows, the transcript above it: reading the transcript keeps a peek open.
 function peekRect() {
-  const b = bar.getBoundingClientRect();
+  const b = visibleBarRect();
   if (!txOn || txBox.hidden) return b;
   const t = txBox.getBoundingClientRect();
   return { left: Math.min(b.left, t.left), right: Math.max(b.right, t.right), top: Math.min(b.top, t.top), bottom: Math.max(b.bottom, t.bottom) };
 }
 function trackPeek(e) {
+  const over = e.type !== 'mouseleave' && window.CallmdLayout.containsBar(visibleBarRect(), e.clientX, e.clientY);
+  if (!changing && !press) {
+    if (!over || compactActive() || releasingStop) holdStopPosition(over);
+  }
   if (sizeMode === 'full') return;
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
+  if (compactActive() && !over) return peek.leave();
   peek.move(e.clientX, e.clientY, peekRect());
 }
+// The window can close under a stationary pointer. Refresh both peek and pass-through.
+new ResizeObserver(() => {
+  if (!pointer || press) return;
+  reportHit(document.elementFromPoint(pointer.clientX, pointer.clientY));
+  if (compactActive()) trackPeek(pointer);
+}).observe(surface);
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
 document.addEventListener('pointerdown', () => {
@@ -207,6 +282,7 @@ document.addEventListener('pointerdown', () => {
 }, true);
 for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, () => {
   pressing = false;
+  if (!changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
   holdPeek();
 });
 bar.addEventListener('click', e => {
@@ -215,12 +291,13 @@ bar.addEventListener('click', e => {
   e.stopImmediatePropagation();
   e.preventDefault();
   const button = e.target.closest('button');
+  if (button === expandBtn && !compactActive()) return; // The opening pad shields Pause even after the waves fade.
   const action = view();
   if (button) afterMorph(() => {
     if (action !== view()) return;
     if (button === expandBtn) expandNow();
-    else if (button.checkVisibility()) button.click();
-  });
+    else if (!button.inert && !button.hidden && button.checkVisibility({ visibilityProperty: true })) button.click();
+  }, button);
 }, true);
 bar.addEventListener('dblclick', e => {
   if (!e.target.closest('button')) toggleCompact();

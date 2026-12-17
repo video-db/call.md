@@ -15,7 +15,7 @@
  * rebuilt, so a click never makes it snap shut and open again.
  */
 
-const SCREEN_OPEN_MS = 340; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.32 s)
+const SCREEN_OPEN_MS = 440; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.42 s)
 const SCREEN_TIP_MS = 600; // the tooltip waits until the icon has opened under the pointer
 const SCREEN_LIST_LEAVE_MS = 1500; // the list of windows goes this long after the pointer leaves it, as the ⋮ list does
 let screenPointed = false; // the pointer is on the screen button (widget-input.js hoverTo)
@@ -72,7 +72,7 @@ function renderScreenIcon(screen) {
   const name = `${said.paused ? `${said.label}, paused` : said.label}. ${said.tip}`;
   if (chScreen.getAttribute('aria-label') !== name) chScreen.setAttribute('aria-label', name);
   chScreen.dataset.tipSettle = String(SCREEN_TIP_MS);
-  const open = screenPointed && said.opens;
+  const open = screenPointed && said.opens && !bar.hasAttribute('data-icon-screen');
   const change = () => {
     chScreen.classList.toggle('shows-name', open);
     if (screenName.textContent !== said.label) screenName.textContent = said.label;
@@ -88,7 +88,7 @@ function screenPointer(on) {
   if (on === screenPointed) return;
   screenPointed = on;
   if (on && !screenSaid) send({ type: 'screen-warm' }); // before a call the lists are fetched ahead of the click (recorder.js warmScreen)
-  if (screenSaid) renderScreen(view());
+  if (screenSaid && !frozenWidths) renderScreen(view());
 }
 
 /** The list of windows the icon opened during a call (the chooser in its compact mode) is showing. */
@@ -111,6 +111,9 @@ function screenListBack() {
 
 chScreen.addEventListener('click', (e) => {
   e.stopPropagation();
+  screenAction();
+});
+function screenAction() {
   const said = screenSaid;
   // Before a call, and a window during one: the chooser, or the list of windows (a second click closes it).
   if (!said || said.click === 'list') return send({ type: 'screen' });
@@ -119,4 +122,4 @@ chScreen.addEventListener('click', (e) => {
   // the bar's notice says what the click did, and the tooltip would cover it.
   send({ type: 'screen-pause', paused: said.click === 'pause' });
   return undefined;
-});
+}

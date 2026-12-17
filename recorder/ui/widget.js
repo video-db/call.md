@@ -15,6 +15,9 @@
 
 const $ = (id) => document.getElementById(id);
 const bar = $('bar');
+const barFrame = $('bar-frame');
+const surface = $('bar-surface');
+const visibleBarRect = () => surface.getBoundingClientRect();
 const mainBtn = $('main');
 const aiBtn = $('ai-btn');
 const aiCount = $('ai-count'); // the coach's tips not seen yet
@@ -122,6 +125,36 @@ function spokenTime(ms) {
   return units.filter(([n]) => n).map(([n, unit]) => n + ' ' + unit + (n === 1 ? '' : 's')).join(' ') || '0 seconds';
 }
 
+// The side docks already pin the correct edge. At the centre, compensate for
+// half of Stop's growth so the left edge stays put as the contents widen.
+let stopGrowth = 0;
+function resetStopGrowth() {
+  stopGrowth = 0;
+}
+
+function adjustStopGrowth(delta) {
+  if (!delta || barFrame.dataset.h !== 'center') return;
+  stopGrowth += delta;
+}
+
+function updateStopText(text, badge, live) {
+  // Tabular seconds tick in place. Only a different digit count or badge changes the layout.
+  const resizing = timeEl.textContent.length !== text.length || leftEl.textContent !== badge;
+  const before = resizing && live ? stopBtn.getBoundingClientRect() : null;
+  // The words, tooltip and accessible name change immediately. Blank space
+  // after the digits still belongs to Stop until the pointer leaves.
+  const hold = before && (changing || pointerOnBar() || press?.el === stopBtn);
+  if (timeEl.textContent !== text) timeEl.textContent = text;
+  if (leftEl.textContent !== badge) leftEl.textContent = badge;
+  leftEl.hidden = !badge;
+  if (!before) return;
+  const after = stopBtn.getBoundingClientRect().width;
+  if (hold && after < before.width) {
+    heldStop = before;
+    stopBtn.style.width = layoutUnit(before.width) + 'px';
+  } else adjustStopGrowth(after - before.width);
+}
+
 function renderStop(v, now) {
   const starting = v === 'starting';
   if (starting && lastView !== v) startingSince = now;
@@ -129,11 +162,12 @@ function renderStop(v, now) {
   if (statusEl.textContent !== status) statusEl.textContent = status;
   statusEl.hidden = !status;
   stopBtn.hidden = !starting && !inRecording(state);
+  const wasLive = lastView === 'recording' || lastView === 'paused';
+  if (wasLive && !inRecording(state)) resetStopGrowth();
   if (stopBtn.hidden) return;
 
   const elapsed = state.elapsedMs + (state.running ? now - state.sentAt : 0);
   const text = starting ? (now - startingSince >= 10000 ? 'Still starting…' : 'Starting…') : clock(elapsed);
-  if (timeEl.textContent !== text) timeEl.textContent = text;
   const isLive = !starting;
   // The last five minutes before the recording stops by itself.
   const remaining = isLive && Number(state.limitMs) > 0 ? Number(state.limitMs) - elapsed : null;
@@ -142,8 +176,7 @@ function renderStop(v, now) {
   const soonest = [remaining, disk].filter((x) => x !== null && x > 0).sort((a, b) => a - b)[0];
   const minutes = soonest !== undefined && (soonest <= 300000 || soonest === disk) ? Math.ceil(soonest / 60000) : 0;
   const badge = minutes ? minutes + ' min' : '';
-  if (leftEl.textContent !== badge) leftEl.textContent = badge;
-  leftEl.hidden = !badge;
+  updateStopText(text, badge, isLive && wasLive);
   const key = (state.keys || {}).stop;
   const tip = starting ? 'Cancel' : 'Stop' + (badge ? ' · ' + badge + ' left' : '') + (key ? ': ' + key : '');
   const left = minutes ? ', ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' left' : '';
@@ -194,7 +227,8 @@ function renderBar(now) {
   const v = view();
   const muted = state.muted || {};
   const isLive = v === 'recording' || v === 'paused';
-  const canAsk = isLive && (Number(state.askUntil) || 0) > now;
+  const askAvailable = isLive && (Number(state.askUntil) || 0) > now;
+  const canAsk = frozenWidths ? bar.classList.contains('can-ask') : askAvailable;
   const cls = `bar state-${v}${canAsk ? ' can-ask' : ''}`;
   if (bar.className !== cls) bar.className = cls;
   // The words on Record: the count, then "Starting…", while it counts in, and still as it folds once the start begins.
@@ -217,7 +251,7 @@ function renderBar(now) {
   setTip(mainBtn, mainTitle(v));
   // The assistant Ask opens: its mark in place of the bot once one is chosen, and its name in the tooltip.
   const askWith = state.askDefault === 'chatgpt' || state.askDefault === 'claude' ? state.askDefault : null;
-  if (askMarkOf !== askWith) {
+  if (!frozenWidths && askMarkOf !== askWith) {
     askMarkOf = askWith;
     askMark.innerHTML = askWith ? MARKS[askWith] : '';
     askMark.hidden = !askWith;
@@ -266,11 +300,12 @@ function renderBar(now) {
   );
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
-  speakerBtn.hidden = !spkOff;
+  if (!frozenWidths) speakerBtn.hidden = !spkOff;
+  if (spkOff) setTip(speakerBtn, "Your computer's audio is off. Click to turn it on.");
   expandBtn.classList.toggle('warning', spkOff);
   // The People button: during a call with speaker names, how many there are; it opens their list.
   const people = isLive && state.names ? state.people || [] : [];
-  peopleBtn.hidden = people.length === 0;
+  if (!frozenWidths) peopleBtn.hidden = people.length === 0;
   const count = people.length ? String(people.length) : '';
   if (peopleCount.textContent !== count) peopleCount.textContent = count;
   setTip(peopleBtn, people.length === 1 ? '1 person on this call' : `${people.length} people on this call`);
@@ -285,5 +320,10 @@ function renderBar(now) {
     moreOpen = false;
     moreKey = null;
   }
-  renderScreen(v); // the screen button before a call, the screen icon during one (widget-screen.js)
+  if (!frozenWidths) renderScreen(v);
+  updateSpacer(speakerBtn, spkOff);
+  updateSpacer(peopleBtn, people.length > 0);
+  updateSpacer(askBtn, askAvailable);
+  updateSpacer(chScreen, frozenWidths ? state.screen?.available : !chScreen.hidden);
+  fitBar();
 }

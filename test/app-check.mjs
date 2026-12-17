@@ -1864,7 +1864,7 @@ try {
     const barSmall = () => w.evaluate(() => state.minimised);
     await request(epC, 'POST', '/qa-full-bar', { on: false }); // from here, recordings shrink as they do for people
     const move = (offset) => w.evaluate((dx) => {
-      const r = document.getElementById('bar').getBoundingClientRect();
+      const r = document.getElementById('bar-surface').getBoundingClientRect();
       const x = (r.left + r.right) / 2 + dx, y = (r.top + r.bottom) / 2;
       (document.elementFromPoint(x, y) || document.body).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
     }, offset);
@@ -1881,7 +1881,7 @@ try {
     check('UI-MN09', 'the three microphone bars sit before the Stop and time button, outside its click target', wave);
     // CALL_MD_QA_SHOTS=<folder>: the pill, dark and light, to compare with its design (design/call-md-2-pill-proportions).
     if (process.env.CALL_MD_QA_SHOTS) {
-      const box = await w.evaluate(() => { const r = document.getElementById('bar').getBoundingClientRect(); return { x: r.x - 12, y: r.y - 12, width: r.width + 24, height: r.height + 24 }; });
+      const box = await w.evaluate(() => { const r = document.getElementById('bar-surface').getBoundingClientRect(); return { x: r.x - 12, y: r.y - 12, width: r.width + 24, height: r.height + 24 }; });
       for (const colorScheme of ['dark', 'light']) {
         await w.emulateMedia({ colorScheme });
         await wait(200);
@@ -1892,7 +1892,7 @@ try {
     check('UI-MN01', 'passing over the pill keeps it small', (await size()) === 'small' && await barSmall() === true);
     const shotBar = async (name) => {
       if (!process.env.CALL_MD_QA_SHOTS) return;
-      const box = await w.evaluate(() => { const r = document.getElementById('bar').getBoundingClientRect(), p = document.getElementById('panel'); const t = p.hidden ? r.top : Math.min(r.top, p.getBoundingClientRect().top); return { x: Math.max(0, r.x - 40), y: Math.max(0, t - 12), width: r.width + 80, height: r.bottom - t + 24 }; });
+      const box = await w.evaluate(() => { const r = document.getElementById('bar-surface').getBoundingClientRect(), p = document.getElementById('panel'); const t = p.hidden ? r.top : Math.min(r.top, p.getBoundingClientRect().top); return { x: Math.max(0, r.x - 40), y: Math.max(0, t - 12), width: r.width + 80, height: r.bottom - t + 24 }; });
       for (const colorScheme of ['dark', 'light']) { await w.emulateMedia({ colorScheme }); await wait(200); await w.screenshot({ path: path.join(process.env.CALL_MD_QA_SHOTS, `${name}-${colorScheme}.png`), clip: box }); }
       await w.emulateMedia({ colorScheme: null });
     };
@@ -1918,13 +1918,13 @@ try {
     await until(() => w.evaluate(() => document.getElementById('panel').hidden), 20000);
     await move(-12);
     await move(325);
-    await wait(2100);
+    await wait(900);
     const held = await size();
     const closed = await until(async () => (await size()) === 'small', 2000);
     check('UI-MN03', 'leaving the peek waits before shrinking', held === 'peek' && closed);
     await move(-12);
-    await wait(820);
-    check('UI-MN04', 'a rest during the cool-down does not reopen the bar', (await size()) === 'small');
+    await wait(350);
+    check('UI-MN04', 'a rest does not reopen the bar before the cool-down ends', (await size()) === 'small');
     // Expand opens the full bar at once, says once how to keep it full, and becomes the pill again after the pointer leaves.
     const clickedAt = Date.now();
     await w.click('#expand', { force: true });
@@ -3223,7 +3223,7 @@ try {
     const opened = await opening;
     const open = await icon3();
     const tip = await until(async () => ((await tipText()) ? await tipText() : null), 2000, 50);
-    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Math.min(...opened) >= 35.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
+    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Boolean(compact) && Math.min(...opened) >= compact.width - 0.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
 
     const pausing = sampleWidths(900);
     await w3.click('#ch-screen', { force: true });

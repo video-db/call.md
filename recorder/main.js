@@ -451,7 +451,7 @@ let dragPanel = null;
 let panelBeforeList = null;
 let sideTimer = null;
 const SIDE_FADE_MS = 160;
-let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
+let dragGrip = null; // where the pointer holds the bar relative to its anchor
 let widgetReady = false;
 let widgetShapeId; // A reload reuses the same WebContents but replaces the document.
 let widgetGate = null;
@@ -493,8 +493,7 @@ function savedAnchor() {
 
 /** Where the bar goes now: a bar snapped to a place keeps that corner of its screen as it grows or narrows. */
 function placedAnchor() {
-  if (!anchor || !anchor.dock) return anchor;
-  return Layout.dockAnchor({ dock: anchor.dock, area: workAreaFor(anchor), bar: parts.bar });
+  return anchor && Layout.screenAnchor(anchor, workAreaFor(anchor), parts.bar);
 }
 
 function workAreaFor(a) {
@@ -570,7 +569,12 @@ function settleWidget(from, still) {
 
 function sendLayout() {
   widgetGate?.retryLayout();
-  if (layout) sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null } });
+  if (!layout) return;
+  // The transparent window reserves room for cards and can be wider than the display.
+  const area = workAreaFor(layout.anchor);
+  const workLeft = Math.max(0, area.x - layout.bounds.x);
+  const workRight = Math.min(layout.bounds.width, area.x + area.width - layout.bounds.x);
+  sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null, workLeft, workRight } });
 }
 
 function placeWidget() {
@@ -2651,6 +2655,8 @@ function connectAfterSignIn() {
   tidyLibrary();
 }
 
+const restoreComputerAudio = () => act(recorder.setMuted('them', false), "turn the computer's audio on");
+
 const menuAction = (source) => ({
   'open-app': () => appWindow && appWindow.reveal(),
   start: () => recordAction(source),
@@ -2659,7 +2665,7 @@ const menuAction = (source) => ({
   // Checked means on, as the bar's switches: unchecking mutes (or leaves it out of the next recording).
   microphone: (item) => act(recorder.setMuted('me', !item.checked), 'switch the microphone'),
   // Only "Turn Computer Audio On" now: there is no switch to turn it off.
-  'computer-audio': () => act(recorder.setMuted('them', false), "turn the computer's audio on"),
+  'computer-audio': restoreComputerAudio,
   'show-widget': () => setWidgetVisible(true, { byPerson: true }),
   'hide-widget': () => setWidgetVisible(false),
   'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
@@ -2781,6 +2787,7 @@ ipcMain.on('widget', (event, msg) => {
       break;
     case 'size': {
       const bar = { width: clampInt(msg.bar && msg.bar.width, 40, 720), height: clampInt(msg.bar && msg.bar.height, 20, 120) };
+      if (msg.bar?.nameWidth) bar.nameWidth = clampInt(msg.bar.nameWidth, 0, Math.min(180, bar.width));
       // The live transcript (up to 45% of the screen, resized on the controls) and the panel beyond it (the ⋮ list
       // with its People group is about 640): up to 2400 px high, for the tallest screens. layout.js keeps the window
       // on the screen, uses the real height to choose the side the panel opens on, and a taller panel scrolls.
@@ -2841,7 +2848,8 @@ ipcMain.on('widget', (event, msg) => {
       break;
     }
     case 'mute':
-      if (msg.side === 'me' || msg.side === 'them') act(recorder.toggleMute(msg.side), msg.side === 'me' ? 'mute your microphone' : "mute the computer's audio");
+      if (msg.side === 'me') act(recorder.toggleMute('me'), 'mute your microphone');
+      else if (msg.side === 'them' && msg.muted === false && recorder.m?.muted?.them) restoreComputerAudio();
       break;
     case 'option':
       setOption(String(msg.key || ''), msg.value);
@@ -2964,14 +2972,12 @@ ipcMain.on('widget', (event, msg) => {
         dragGrip = null;
       } else if (msg.phase === 'move' && Number.isFinite(msg.screenX) && Number.isFinite(msg.offsetX) && layout) {
         if (!dragGrip) {
-          // Where the pointer holds the bar, from where it pressed in the window before anything moved.
-          const r = Layout.barRect(layout, parts.bar);
+          // A transient label can close during a drag. Keep the initial
+          // offset from the anchor independent of the painted width.
           const w = widget.getBounds();
-          dragGrip = { x: msg.offsetX - (r.left - w.x), y: msg.offsetY - (r.top - w.y) };
+          dragGrip = { x: msg.offsetX + w.x - layout.anchor.x, y: msg.offsetY + w.y - layout.anchor.bottom };
         }
-        const left = msg.screenX - dragGrip.x;
-        const top = msg.screenY - dragGrip.y;
-        anchor = { x: Math.round(left + parts.bar.width / 2), bottom: Math.round(top + parts.bar.height + Layout.MARGIN) };
+        anchor = { x: Math.round(msg.screenX - dragGrip.x), bottom: Math.round(msg.screenY - dragGrip.y) };
         moveWidgetTo(anchor);
       } else if (msg.phase === 'end') {
         dragGrip = null;

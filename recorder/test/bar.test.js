@@ -37,3 +37,65 @@ test('odd and even bars keep both dock insets with room reserved for cards', () 
     assert.equal(area.height - r.top - r.height, 24);
   }
 });
+
+test('the reveal leaves 31 px for Expand and 4 px after Stop, including scaled bounds', () => {
+  for (const z of [1, 1.5]) {
+    const bar = { left: 12, right: 12 + 350 * z, width: 350 * z, layoutWidth: 350 };
+    assert.deepEqual(Layout.revealInsets(bar, { left: 12 + 180 * z, right: 12 + 260 * z }), { left: 149, right: 86 });
+  }
+  for (const scale of [1, 1.5, 2]) {
+    const { left, right } = Layout.revealInsets({ left: 0, right: 350 }, { left: 180.4, right: 260.6 }, scale);
+    assert.equal(left * scale, Math.round(149.4 * scale));
+    assert.equal(right * scale, Math.round(85.4 * scale));
+  }
+  const rect = { left: 149, right: 264, height: 40, top: 0 };
+  assert.equal(Layout.containsBar(rect, 150, 1), false);
+  assert.equal(Layout.containsBar(rect, 150, 20), true);
+  assert.equal(Layout.containsBar(rect, 265, 20), false);
+});
+
+test('opening and closing the display name keeps the same outside edge at every dock', () => {
+  const area = { x: 0, y: 0, width: 1440, height: 900 };
+  for (const h of ['center', 'left', 'right']) {
+    const anchor = { x: 720, bottom: 860, dock: { h, v: 'bottom' } };
+    const edges = [0, 26, 58, 26, 0].map(nameWidth => {
+      const bar = { width: 350 + nameWidth, height: 40, nameWidth };
+      const at = Layout.screenAnchor(anchor, area, bar);
+      const layout = Layout.place({ anchor: at, area, bar, panel: { width: 720, height: 700 } });
+      const r = Layout.barRect(layout, bar);
+      return h === 'right' ? r.left + r.width : r.left;
+    });
+    assert.equal(new Set(edges).size, 1);
+  }
+});
+
+test('the reserved window stays put as the name, clock, warnings and optional controls change', () => {
+  const panel = { width: 720, height: 700 };
+  for (const width of [330, 440, 560, 751, 752, 780, 1470]) {
+    const area = { x: -width, y: 33, width, height: 872 };
+    for (const h of ['left', 'center', 'right']) {
+      const dock = { h, v: 'bottom' };
+      let initial;
+      for (const [size, nameWidth] of [[370, 0], [429, 59], [370, 0], [382, 0], [429, 0], [330, 0], [307, 0]]) {
+        const bar = { width: Math.min(width - 16, size), height: 40, nameWidth };
+        const anchor = Layout.screenAnchor({ dock }, area, bar);
+        const layout = Layout.place({ anchor, area, bar, panel });
+        initial ??= layout.bounds;
+        assert.deepEqual(layout.bounds, initial, JSON.stringify({ width, h, bar }));
+      }
+    }
+  }
+});
+
+test('a free bar keeps its pin and inset when the name crosses a half point', () => {
+  const area = { x: 0, y: 0, width: 1440, height: 900 };
+  for (const x of [230, 356, 1090, 1210]) for (const width of [369, 370]) {
+    const edges = [0, 59, 58, 0].map(nameWidth => {
+      const bar = { width: width + nameWidth, height: 40, nameWidth };
+      const anchor = Layout.screenAnchor({ x, bottom: 860 }, area, bar);
+      const { bounds, h, barSide } = Layout.place({ anchor, area, bar, panel: { width: 720, height: 700 } });
+      return [bounds.x, h, barSide];
+    });
+    for (const edge of edges) assert.deepEqual(edge, edges[0]);
+  }
+});

@@ -13,7 +13,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings']);
  * closes the page as closing the Settings window used to, so its last edits save and a shortcut being typed is let go.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {} }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneClosing = null; // the Settings page being closed (beforeunload still running)
   let win = null;
@@ -95,7 +95,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     send({ type: 'open', id: selected, view, ...(focusRow ? { row: focusRow } : {}) });
     if (ready) focusRow = null;
   }
-  function open(id = null, { background: behind = false, view: wanted = null, row = null } = {}) {
+  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
     focusRow = row;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
@@ -114,6 +114,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // The native minimum wins over the size we ask for, so on a screen smaller than 680 x 440 it is capped too.
     const minWidth = Math.min(680, area.width), minHeight = Math.min(440, area.height);
     win = new BrowserWindow({ ...windows.openBounds(area, 1344, 880, { position: !compositor, fill: 0.85, minWidth, minHeight }), minWidth, minHeight,
+      ...(taskbar ? { icon: taskbar.icon } : {}),
       title: 'Call.md', backgroundColor: windowColour(), show: false, acceptFirstMouse: true, webPreferences: windows.webPreferences(),
       // Mac: no separate title bar; the window's controls sit in the sidebar's top row, which drags the window (app.css).
       // The sidebar is the system's translucent sidebar material: the window is clear and the page paints only its
@@ -124,12 +125,21 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     win.webContents.on('will-attach-webview', event => event.preventDefault());
     win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) ready = false; });
     win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
-    win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
+    // The initial taskbar window must never steal focus, even if restored before its page loads.
+    if (minimised) win.minimize();
+    else win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
     win.on('focus', () => {
       if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
       onShown();
     });
-    win.on('close', closeSettings);
+    win.on('close', event => {
+      if (taskbar && !taskbar.quitting()) {
+        event.preventDefault();
+        if (!win.isMinimized()) win.minimize();
+        return;
+      }
+      closeSettings();
+    });
     win.on('closed', () => {
       if (pane) dropSettings(paneContents); // still closing: a window opened next gets a Settings page of its own
       win = null; ready = false; selected = null; loaded = null; view = 'calls'; paneBounds = null;

@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env } = {}) {
+function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) {
   const created = [];
   const views = [];
   const settingsEvents = [];
@@ -48,13 +48,18 @@ function harness({ select, platform, capturing, screenApi, env } = {}) {
     isDestroyed() { return this.destroyed; }
     isVisible() { return this.visible; }
     isMinimized() { return this.minimized; }
+    minimize() { this.minimized = true; this.focused = false; this.emit('minimize'); }
     restore() { this.minimized = false; }
     show() { this.visible = true; }
     showInactive() { this.visible = true; this.inactive = true; }
     focus() { this.focused = true; }
     setBackgroundColor(colour) { this.colour = colour; }
     isFocused() { return Boolean(this.focused); }
-    close() { this.emit('close'); this.destroyed = true; this.emit('closed'); }
+    close() {
+      let prevented = false;
+      this.emit('close', { preventDefault: () => { prevented = true; } });
+      if (!prevented) { this.destroyed = true; this.emit('closed'); }
+    }
   }
   class View {
     constructor(options) { this.options = options; this.webContents = contents(); this.visible = true; views.push(this); }
@@ -72,6 +77,7 @@ function harness({ select, platform, capturing, screenApi, env } = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
   const controller = context.module.exports.createAppWindow({
+    taskbar,
     state: () => { calls.push('state'); return { calls: [] }; },
     detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
@@ -421,4 +427,27 @@ test('a page notice opens the matching Calls row after relaunch without exposing
     await restore();
     assert.deepEqual(opened, [row]);
   }
+});
+
+test('Windows starts Calls minimised, keeps its taskbar window on close and lets Quit finish', () => {
+  let quitting = false;
+  const h = harness({ platform: 'win32', taskbar: { icon: 'app', quitting: () => quitting } });
+  h.controller.open(null, { minimised: true });
+  const w = h.current();
+  w.emit('ready-to-show');
+  assert.equal(w.isMinimized(), true);
+  assert.equal(w.isVisible(), false);
+  assert.equal(w.isFocused(), false);
+  assert.equal(w.options.icon, 'app');
+  assert.ok(!w.options.skipTaskbar);
+  h.controller.reveal();
+  assert.ok(w.isFocused() && !w.isMinimized());
+  w.close();
+  assert.ok(w.isMinimized() && !w.isDestroyed() && !w.isFocused());
+  h.controller.reveal();
+  assert.equal(h.created.length, 1);
+  assert.ok(w.isFocused() && !w.isMinimized());
+  quitting = true;
+  w.close();
+  assert.ok(w.isDestroyed());
 });

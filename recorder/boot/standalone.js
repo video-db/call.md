@@ -14,8 +14,8 @@
  * plugin/recorder/lib/paths.js), never an argument.
  *
  * The app holds the Microphone and Screen & System Audio Recording permissions, so it starts only
- * its own recorder. Arguments are refused, except the ones the recorder's own Restart hands back
- * (its main file and the two folders), and those are not believed: both folders are worked out again.
+ * its own recorder. Windows taskbar commands and the recorder’s own Restart are allowed
+ * (the main file and both folders are always worked out again).
  */
 
 const fs = require('fs');
@@ -61,7 +61,11 @@ function planStart(argv, here, deps = {}) {
   const ownMain = (a) => !a.startsWith('-') && (path.resolve(a) === main || (mainReal !== null && real(a) === mainReal));
   // -psn_…: macOS's own, when it opens an app. --updated: Windows' installer, when it opens Call.md after an update.
   // --tidy-copies-now: Call.md itself, opening again after an older copy was quit for it (passed on to the recorder).
-  const extra = rest.filter((a) => !ownMain(a) && !/^--(data-dir|runtime)=/.test(a) && !/^-psn_/.test(a) && a !== '--updated' && !PASSED.includes(a));
+  // The installed task links carry a single action and never supply a script or profile.
+  const task = (deps.platform || process.platform) === 'win32' && rest.length === 1 &&
+    /^--taskbar-action=(start|stop|settings|quit)$/.test(rest[0]);
+  const passed = (a) => task || PASSED.includes(a);
+  const extra = rest.filter((a) => !ownMain(a) && !/^--(data-dir|runtime)=/.test(a) && !/^-psn_/.test(a) && a !== '--updated' && !passed(a));
   if (extra.length) return { main: null, refused: true, removed: false, damaged: false, reason: `unexpected arguments: ${extra.join(' ')}`, dataDir: null };
   const missing = [
     [path.join(here, CONFIG), CONFIG],
@@ -77,7 +81,7 @@ function planStart(argv, here, deps = {}) {
   } catch (error) {
     return { main: null, refused: false, removed: false, damaged: true, reason: `the data folder could not be worked out: ${error.message}`, dataDir: null };
   }
-  return { main, argv: [exe, main, `--data-dir=${dataDir}`, `--runtime=${runtime}`, ...rest.filter((a) => PASSED.includes(a))], dataDir, runtime };
+  return { main, argv: [exe, main, `--data-dir=${dataDir}`, `--runtime=${runtime}`, ...rest.filter(passed)], dataDir, runtime };
 }
 
 function note(dataDir, line) {

@@ -59,7 +59,7 @@ function boot(show = 'always', platform = 'win32') {
     crash() { this.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); }
   }
   const ctx = {
-    setImmediate, app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), process: { env: {} },
+    setImmediate, app: new EventEmitter(), appWindow: null, Startup: require('../lib/startup'), Taskbar: require('../lib/taskbar'), process: { env: {} },
     callOffQuit() {}, ensureRecorderJson() {}, settingsChanged() {}, track() {},
     notifications: new Set(), NAME: 'Call.md', trayImages: null,
     PageNotice: require('../lib/page-notice'), quitPending: null,
@@ -382,6 +382,18 @@ test('person-initiated Show paths recover after failure, automatic setup and bac
     win.send('shape', [bar]);
     assert.deepEqual(calls.slice(-3), ['apply', 'show', 'visible']);
   }
+});
+
+test('a Windows task dispatches without showing the bar or activating Calls', () => {
+  const { ctx, calls } = timedOut();
+  const tasks = [];
+  ctx.runTask = task => tasks.push(task);
+  ctx.appWindow = { reveal: assert.fail };
+  const before = [...calls];
+  for (const action of ['start', 'stop', 'quit', 'settings']) ctx.app.emit('second-instance', {}, ['Call.md.exe', '--taskbar-action=' + action]);
+  ctx.app.emit('second-instance', {}, ['Call.md.exe'], '', { taskbarAction: 'settings' });
+  assert.deepEqual(tasks, ['start', 'stop', 'quit', 'settings', 'settings']);
+  assert.deepEqual(calls, before);
 });
 
 test('opening a call page from a notification does not spend a controls retry', () => {

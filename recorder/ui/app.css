@@ -493,8 +493,9 @@ svg.icon.talk-chev { width: 14px; height: 14px; color: var(--faint); transform: 
 @keyframes quote-in { from { opacity: 0; transform: scale(.94); } }
 .quote small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .quote small b.me { color: var(--you); }
-.content::-webkit-scrollbar, .call-body::-webkit-scrollbar, .rail::-webkit-scrollbar { width: 8px; }
-.content::-webkit-scrollbar-thumb, .call-body::-webkit-scrollbar-thumb, .rail::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
+/* The Settings shell follows its pane's native scrollbar on macOS and Linux. */
+:is(.content:not(.settings-content), .win .content, .call-body, .rail)::-webkit-scrollbar { width: 8px; }
+:is(.content:not(.settings-content), .win .content, .call-body, .rail)::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
 /* Pages. List ⇄ a call's page is a View Transition (app.js pageVT): the row's title and app tile morph into the page's,
  * the rest fades and rises 8px; back reverses. Calls, Connect and Settings rise in; so does any page without the API. */
 .content.vfin { animation: vt-rise var(--t-view) var(--ease-out) both; }
@@ -542,18 +543,21 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .agent-toggle[aria-pressed="true"] { background: var(--tonal-bg); color: var(--tonal-fg); }
 
 /* The window can paint Settings while its isolated renderer starts. */
-.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; container-type: inline-size; }
+.win .content.settings-content { overflow-y: scroll; }
+/* The pane's media queries measure the full slot, including padding and the scrollbar. */
+.main:has(> .settings-content) { container-type: inline-size; }
+.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; }
 .settings-loading { max-width: 640px; font: 450 14px/20px var(--font); color: var(--win-text); }
 .settings-loading nav { display: flex; gap: 22px; height: 31px; border-bottom: 1px solid var(--win-hair); margin-bottom: 18px; color: var(--win-muted); }
 .settings-loading nav > * { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 10px; font-weight: 500; flex: none; }
 .settings-loading svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .settings-loading strong { color: var(--win-text); box-shadow: 0 2px currentColor; }
 .settings-loading strong svg { color: var(--accent); }
-@container (max-width: 576px) {
+@container (max-width: 640px) {
   .settings-loading nav { gap: 14px; }
   .settings-loading nav > * { gap: 5px; }
 }
-@container (max-width: 520px) {
+@container (max-width: 584px) {
   .settings-loading nav { margin-inline: -20px; justify-content: space-between; gap: 0; }
   .settings-loading nav > * { gap: 3px; }
 }
@@ -584,6 +588,10 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading .ask-default .assistant + div:not(.assistant) { margin-top: 6px; border-top: 1px solid var(--win-hair); }
 .settings-loading .summary-card > div:first-child { min-height: 55px; }
 .settings-loading .summary-card > div:nth-child(2) { border: 0; }
+.settings-loading .summary-card .summary-name { margin-left: 0; }
+.settings-loading .summary-name svg { width: 18px; height: 18px; padding: 2px; margin-left: 2px; vertical-align: -4px; }
+.settings-loading .summary-card .summary-engines { max-width: none; flex: none; }
+.settings-loading .summary-card .toggle { flex: none; }
 .settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 14px; }
 .settings-loading .summary-card { display: flow-root; }
 .settings-loading .meetings-card .meeting-status .sk { margin: 0; height: 12px; }

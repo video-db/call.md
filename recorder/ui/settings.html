@@ -307,7 +307,10 @@
   button:not(:disabled), a[href], summary, select, input[type=checkbox]:not(:disabled), input[type=radio]:not(:disabled), label:has(> input:not(:disabled)), [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="tab"] { cursor: pointer; }
 
   /* Windows (html.win, set by settings.js): the app font on buttons, shortcut boxes for words, thin scrollbars, an accent focus ring. */
-  html.win { scrollbar-width: thin; }
+  /* Match the app's .content gutter. Windows can resolve "thin" to 10px at 150% scaling. */
+  html.win { overflow-y: scroll; }
+  html.win::-webkit-scrollbar { width: 8px; }
+  html.win::-webkit-scrollbar-thumb { background: var(--win-pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
   html.win .keys { letter-spacing: 0; }
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -328,6 +331,8 @@
   body[aria-busy=true] #summary-prompt::placeholder { color: transparent; }
   .row > .sk { display: none; }
   body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
+  body[aria-busy=true] [data-feature="summary"] .engines { display: none; }
+  body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
   body[aria-busy=true] .stack > .sk { top: 39px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
 </style>

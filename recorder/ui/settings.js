@@ -1,8 +1,11 @@
 'use strict';
 
+// The pane becomes visible at DOM readiness, before the first Settings reply.
+const platform = window.callmd.platform || 'darwin';
+document.documentElement.classList.add({ win32: 'win', darwin: 'mac', linux: 'linux' }[platform]);
+
 const $ = (id) => document.getElementById(id);
 let signedIn = false;
-let platform = 'darwin';
 let keys = { record: '', stop: '' };
 let defaults = { record: '', stop: '' };
 let suggested = '';
@@ -34,7 +37,7 @@ function pendingValues(pending) {
 for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
   const sk = document.createElement('i');
   sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
-  if (row.querySelector('.keys') && window.callmd.platform === 'darwin') row.classList.add('with-hint');
+  if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
 }
@@ -43,8 +46,19 @@ new ResizeObserver(() => {
   const prompt = $('summary-prompt');
   if (activePane && loaded && prompt.offsetHeight) window.callmd.send('settings', { type: 'prompt-height', height: prompt.offsetHeight });
 }).observe($('summary-prompt'));
+// Cache only the space the switcher occupied, including fractional widths at display scale.
+const summaryEngines = document.querySelector('[data-feature="summary"] .engines');
+const summaryPlaceholder = document.createElement('i');
+summaryPlaceholder.className = 'sk summary-engines';
+summaryPlaceholder.hidden = true;
+summaryPlaceholder.setAttribute('aria-hidden', 'true');
+summaryEngines.after(summaryPlaceholder);
+new ResizeObserver(([entry]) => {
+  const width = entry.borderBoxSize[0].inlineSize;
+  if (activePane && loaded && width) window.callmd.send('settings', { type: 'summary-width', width });
+}).observe(summaryEngines, { box: 'border-box' });
 pendingValues(true);
-if (window.callmd.platform === 'linux') {
+if (platform === 'linux') {
   for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
   $('screen-audio').hidden = false;
 }
@@ -469,8 +483,6 @@ function apply(data, { initial = false } = {}) {
   showAsk(data.ask, data.account);
   window.renderAgents?.(data);
   const s = data.settings;
-  platform = data.platform || platform;
-  document.documentElement.classList.toggle('win', platform === 'win32'); // Windows-only styling (settings.html, html.win)
   defaults = data.defaults || defaults;
   suggested = data.suggested || suggested;
   active = data.active || active;
@@ -695,12 +707,14 @@ window.callmd.on('settings', (msg) => {
       $('login-row').hidden = !msg.rows.login;
       $('update-quit-row').hidden = !msg.rows.updates;
       $('update-check').hidden = !msg.rows.updates;
-      $('muted-row').hidden = !msg.rows.muted || window.callmd.platform === 'linux';
+      $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
       $('ask-default').hidden = !msg.rows.credits;
       $('ask-signed-out').hidden = msg.rows.credits;
       $('summary-prompt').hidden = !msg.rows.summary;
       $('summary-info').hidden = !msg.rows.summaryChoice;
+      summaryPlaceholder.hidden = !msg.rows.summaryWidth;
+      summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
       $('meetings-setup').hidden = !msg.rows.configured;
       $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';

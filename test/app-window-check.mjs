@@ -277,6 +277,7 @@ async function platformCheck(settingsData, appState) {
 const fs = require('fs');
 const read = () => JSON.parse(fs.readFileSync(${JSON.stringify(dataFile)}, 'utf8'));
 window.callmd = {
+  get platform() { return read().settings.platform; },
   send() {},
   on() {},
   invoke(channel, message) {

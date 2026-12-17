@@ -988,7 +988,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         const path = el.querySelector('path');
         return [el.dataset.barIcon, el.getAttribute('viewBox'), style.width, style.height, path.getAttribute('d')];
       }));
-      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'monitor', 'play', 'pause', 'stop', 'more']);
+      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'appWindow', 'monitor', 'play', 'pause', 'stop', 'more']);
       for (const [name, box, width, height, path] of drawings) {
         const size = name === 'stop' ? '16px' : '18px';
         assert.deepEqual([box, width, height], ['0 0 256 256', size, size]);
@@ -1737,7 +1737,10 @@ test('narrow Options uses the window glyph and keeps only the available audio-on
   await page.locator('#more-btn').click();
   await source({ available: true, app: 'Notes', state: 'recording', canPick: true });
   const row = page.getByRole('menuitem', { name: 'Choose window', exact: true });
-  assert.ok(await row.locator('.ico-win').isVisible());
+  const windowPath = await page.locator('#ch-screen .ico-win path').getAttribute('d');
+  assert.ok(await row.locator('.ico-win[data-bar-icon="appWindow"]').isVisible());
+  assert.equal(await row.locator('.ico-win path').getAttribute('d'), windowPath);
+  assert.equal((await row.locator('.ico-win').boundingBox()).width, 18);
   assert.equal(await row.getAttribute('data-tip'), 'Choose a window or pause it');
   await shot(page, 'narrow-window');
   await row.click();
@@ -1750,6 +1753,7 @@ test('narrow Options uses the window glyph and keeps only the available audio-on
     assert.equal(await page.locator('#more .mi .ico-disp, #more .mi .ico-win').count(), 0);
     assert.equal(await page.locator('#more .mscr').isVisible(), canPick);
   }
+  assert.equal(await page.locator('#more .mscr [data-bar-icon="appWindow"] path').getAttribute('d'), windowPath);
   await shot(page, 'narrow-audio-picker');
   await page.locator('#more .mscr').click();
   assert.deepEqual(await commands(), [{ type: 'screen' }]);
@@ -1900,6 +1904,31 @@ test('the full bar holds a cleared warning even at the minimum work area', async
     assert.ok((await stop.boundingBox()).width < original.width);
   }
 });
+for (const platform of ['MacIntel', 'Win32']) {
+  test('the screen chooser uses the bar window and speaker artwork on ' + platform, async t => {
+    const displaysOnly = platform === 'Win32';
+    const page = await fixture(t, 'light', displaysOnly ? 1.5 : 2, platform);
+    await page.setViewportSize({ width: 752, height: 640 });
+    const screen = displaysOnly ? { display: 1, label: 'Display 1' } : { app: 'Notes', label: 'Notes' };
+    await show(page, 'idle', { screen: { available: true, state: 'next', displaysOnly, ...screen } });
+    const icon = page.locator('#ch-screen svg:visible');
+    assert.equal(await icon.getAttribute('data-bar-icon'), displaysOnly ? 'monitor' : 'appWindow');
+    const path = await icon.locator('path').getAttribute('d');
+    await page.locator('#ch-screen').click();
+    await page.evaluate(displaysOnly => emit({ type: 'pill', pill: {
+      kind: 'window', mode: 'next', displaysOnly, pickerId: 1, windows: [],
+      displays: [{ id: 'display:1', name: 'Main', index: 1 }],
+    } }), displaysOnly);
+    const tabs = page.locator('#pick-tabs button:visible svg');
+    await tabs.first().waitFor();
+    assert.deepEqual(await tabs.evaluateAll(icons => icons.map(i => i.dataset.barIcon)),
+      displaysOnly ? ['speaker', 'monitor'] : ['speaker', 'appWindow', 'monitor']);
+    assert.match(await tabs.first().locator('path').getAttribute('d'), /^M/);
+    assert.equal(await tabs.nth(1).locator('path').getAttribute('d'), path);
+    if (!displaysOnly) assert.equal((await tabs.nth(1).boundingBox()).width, 18);
+  });
+}
+
 for (const scale of [1, 1.5]) test('Windows display chooser is shaped and keeps the host fixed at ' + scale, async t => {
   const page = await fixture(t, 'light', scale, 'Win32');
   await page.setViewportSize({ width: 752, height: 780 });

@@ -152,7 +152,6 @@ function alignMoreRight() {
   panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';
 }
 
-const SVG_SCREEN = '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/>';
 const SVG_CHEV = '<path d="M6 9.5l6 6 6-6"/>';
 const svg = (paths, cls = '') => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${paths}</svg>`;
 
@@ -174,8 +173,7 @@ function moreSources() {
     p.setAttribute('aria-pressed', 'false');
     const label = document.createElement('span');
     label.textContent = 'Screen off';
-    p.innerHTML = svg(SVG_SCREEN);
-    p.appendChild(label);
+    p.append(chScreen.querySelector('.ico-win').cloneNode(true), label);
     p.insertAdjacentHTML('beforeend', svg(SVG_CHEV, 'chev'));
     setTitle(p, PICK.iconText(scr).title);
     p.addEventListener('click', (e) => {

@@ -4233,7 +4233,7 @@ function settingsData() {
     summaryEngine: summaryEngines.engineChoice(s), // who writes the summary and whose credits it uses (ui/settings-ask.js)
     features: featuresState(s, { forSettings: true }), // Inside Call.md: Chat, Upcoming meetings, Summary and their engines (lib/features.js)
     languages: LANGUAGES,
-    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // the call card's "Don't ask for
+    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // Ignore this app on the call card
     account: {
       signedIn: Boolean(account.signedIn),
       email: account.email || null,

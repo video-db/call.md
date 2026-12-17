@@ -10,7 +10,7 @@ const { range } = require('../ui/coming-up-rules');
  *
  * A card: { id, kind: 'detected' | 'calendar' | 'ended', line: 'dashed' |
  * 'solid', title, sub, action: { id, label, note?, logo: 'callmd' | app },
- * menu: [{ id, label }], ttlMs, app?, eventId? }.
+ * menu: [{ id, label, toolTip? }], ttlMs, app?, eventId? }.
  */
 
 const CARD_MS = 30_000; // how long a card stays (held while the pointer is on it)
@@ -131,7 +131,7 @@ function detectedCard(signal, ctx) {
   const device = app ? (signal.microphone ? 'microphone' : 'camera') : signal.camera ? 'camera' : 'microphone';
   const what = info ? `${info.name} is using your ${device}` : signal.camera ? 'Your camera is on' : 'Your microphone is in use';
   const event = matchEvent(ctx.events, ctx.now);
-  const menu = [{ id: 'not-now', label: 'Not now' }, ...(app ? [{ id: 'mute', label: `Don't ask for ${info.name}` }] : []), SETTINGS_ITEM];
+  const menu = [{ id: 'not-now', label: 'Not now' }, ...(app ? [{ id: 'mute', label: 'Ignore this app', toolTip: `Never ask about calls in ${info.name}` }] : []), SETTINGS_ITEM];
   const base = { id: `detected:${key}`, kind: 'detected', app: named, ttlMs: CARD_MS, at: ctx.now, close: 'not-now', action: { id: 'record', label: 'Record', logo: 'callmd' }, menu };
   if (event) {
     return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${range(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };

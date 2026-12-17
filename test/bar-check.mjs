@@ -2432,3 +2432,39 @@ for (const [theme, platform] of [['light', 'MacIntel'], ['dark', 'Win32']]) {
     assert.ok(await page.evaluate(() => compactActive()));
   });
 }
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('right-clicking the small transcript holds a peek without changing Minimise on ' + platform, async t => {
+    const page = await fixture(t, 'light', platform === 'Win32' ? 1.5 : 1, platform);
+    await page.setViewportSize({ width: 752, height: 600 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, txHeight: 175 });
+    await page.evaluate(() => { chooseCompact(true); sent.length = 0; });
+    await page.clock.install();
+    const actions = () => page.evaluate(() => sent.filter(m => ['menu', 'minimise', 'expanded'].includes(m.type)));
+    for (const leaveFirst of [false, true]) {
+      await page.locator('#tx').click({ button: 'right' });
+      assert.deepEqual(await actions(), [{ type: 'menu' }]);
+      await page.evaluate(() => emit({ type: 'native-menu', open: true }));
+      if (leaveFirst) await page.mouse.move(1, 1);
+      await page.clock.runFor(1500);
+      assert.ok(await page.evaluate(() => sizeMode === 'peek' && state.minimised && txOn));
+      await page.evaluate(() => emit({ type: 'native-menu', open: false }));
+      if (!leaveFirst) {
+        await page.clock.runFor(1500);
+        assert.equal(await page.evaluate(() => sizeMode), 'peek');
+        await page.mouse.move(1, 1);
+      }
+      await page.clock.runFor(1100);
+      assert.equal(await page.evaluate(() => sizeMode), 'peek');
+      await page.clock.runFor(200);
+      assert.ok(await page.evaluate(() => compactActive() && state.minimised && txOn));
+      assert.deepEqual(await actions(), [{ type: 'menu' }]);
+      await page.evaluate(() => { sent.length = 0; });
+    }
+    // The pill itself still requests the full controls before opening its menu.
+    await page.locator('#stop').click({ button: 'right' });
+    assert.deepEqual(await actions(), [{ type: 'minimise', on: false }, { type: 'menu' }]);
+    assert.equal(await page.evaluate(() => sizeMode), 'full');
+  });
+}

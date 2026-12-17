@@ -22,6 +22,7 @@ const MAX_TITLE = 200;
 const CLOSE_GRACE_MS = 1000;
 const PLAYBACK_VERSION = 1;
 const SUPERSEDED = Symbol('page request superseded');
+const INVALID_EVIDENCE = Symbol('invalid page evidence');
 
 function receiptVersion(receipt) {
   return receipt && createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
@@ -199,6 +200,7 @@ function appliesToRequest(id, info, staged, current, version) {
 // Receipt versions control committing a response. A confirmed deletion
 // suppresses links and updates for the entire creation, even across versions.
 function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
+  if (current !== null && !validAck(current)) return INVALID_EVIDENCE;
   const identity = pageIdentity(id, info);
   const version = receiptVersion(current);
   const deletion = staged => {
@@ -206,10 +208,13 @@ function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
       info.shared_page?.id, info.page_creation?.attempt)) return null;
     return { ...staged, superseded: staged.version !== version && receiptVersion(staged.ack) !== version };
   };
-  const removed = store.readInfo(tombstoneFile(dir, identity));
+  const removed = readEvidence(tombstoneFile(dir, identity));
   if (removed === store.READ_BUSY) return removed;
-  const tombstone = deletion(removed);
-  if (tombstone) return { ...tombstone, archived: true, superseded: receiptVersion(tombstone.ack) !== version };
+  if (removed) {
+    const tombstone = validStage(removed, identity) && deletion(removed);
+    if (!tombstone) return INVALID_EVIDENCE;
+    return { ...tombstone, archived: true, superseded: receiptVersion(tombstone.ack) !== version };
+  }
   // A POST can be staged before its page ID is known. Include that creation
   // attempt when checking a meeting that finished its own write first.
   const prefixes = [stagePrefix(identity)];
@@ -224,15 +229,14 @@ function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
   for (const name of names) {
     if (!name.endsWith('.json') || !prefixes.some(prefix => name.startsWith(prefix))) continue;
     const file = path.join(dir, name);
-    const staged = store.readInfo(file);
-    if (staged === store.READ_BUSY) return staged;
-    if (!staged?.ack) continue;
+    const staged = readEvidence(file);
+    if (staged === store.READ_BUSY || staged === null) return store.READ_BUSY;
+    if (!validStage(staged, identity) && !validStage(staged, info.page_creation?.attempt)) return INVALID_EVIDENCE;
+    if (!name.startsWith(stagePrefix(staged.identity))) return INVALID_EVIDENCE;
     if (staged.ack.method === 'DELETE') {
       const removal = deletion(staged);
-      if (removal) return { ...removal, file };
-      continue;
+      return removal ? { ...removal, file } : INVALID_EVIDENCE;
     }
-    if (staged.identity !== identity && staged.identity !== info.page_creation?.attempt) continue;
     if (verifiedOnly && receiptVersion(staged.ack) !== version) continue;
     if (!appliesToRequest(id, info, staged, current, version)) continue;
     if (!matching || staged.ack.status === 'cancelled') matching = { ...staged, file };
@@ -298,7 +302,7 @@ function removalTarget(id, intent, info) {
 }
 
 function matchesRemoval(receipt, target, pageId, creationAttempt) {
-  return receipt?.method === 'DELETE' && receipt.status === 'removed' &&
+  return receipt?.method === 'DELETE' && validAck(receipt) &&
     target && receipt.target === target && receipt.page_id === pageId &&
     receipt.creationAttempt === creationAttempt;
 }
@@ -308,17 +312,31 @@ function missingPage(info) {
   return missing?.target && missing.target === pageKey(info.meeting_id, info) ? missing : null;
 }
 
+// Older mixes have no render ID. Ignore only signing parameters on the
+// same output, preserving path and query parameters that select the media.
+function mixOutput(exp) {
+  if (exp.render_id) return exp.render_id;
+  if (!exp.stream_url) return exp.player_url;
+  try {
+    const url = new URL(exp.stream_url);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(sig|signature|expires|token|policy|key-pair-id|x-amz-.+)$/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.href;
+  } catch {
+    return exp.stream_url;
+  }
+}
+
 // Keep this out of requestBinding: a server reply must still be recorded
-// if the recording changes while the request is in flight. Signed links can
-// rotate without changing the video or mix. Older exports may have only a URL.
+// if the recording changes while the request is in flight.
 function recordingIdentity(info) {
   const exp = info.export || {};
   const tracks = exp.source === 'mix' && Array.isArray(exp.tracks)
-    ? exp.tracks.map(t => [t?.rtstream_id, t?.asset_id, t?.side]) : [];
-  const fallback = exp.video_id || tracks.some(([stream, asset]) => stream || asset)
-    ? null : exp.stream_url || exp.player_url;
-  return receiptVersion([info.started_at, info.capture_session_id, info.collection_id,
-    exp.source, exp.video_id, tracks, fallback]);
+    ? exp.tracks.map(t => [t?.rtstream_id, t?.asset_id, t?.side, t?.created_at, t?.start_ms, t?.duration]) : [];
+  const output = exp.source === 'mix' ? [mixOutput(exp), exp.length_sec, tracks]
+    : exp.video_id || exp.stream_url || exp.player_url;
+  return receiptVersion([info.started_at, info.capture_session_id, info.collection_id, exp.source, exp.video_id, output]);
 }
 
 // The renderer gets only a digest. An open menu cannot grant authority for
@@ -450,17 +468,19 @@ function hasPage(info) {
 // stored URL, or infer a creation receipt from the meeting's own copy.
 function pageBinding(dir, id, info, receipt) {
   if (!info || info.page_removed || uncertainPage(info)) return {};
-  let ack = receipt === undefined ? store.readInfo(path.join(dir, 'page-ack.json')) : receipt;
+  let ack = receipt === undefined ? readEvidence(path.join(dir, 'page-ack.json')) : receipt;
   if (ack === store.READ_BUSY) return ack;
   const staged = stagedReply(dir, id, info, ack);
   if (staged === store.READ_BUSY) return staged;
+  if (staged === INVALID_EVIDENCE) return { conflict: pending('invalid'), invalid: true };
   if (staged) ack = staged.ack;
   if (matchesRemoval(ack, pageKey(id, info), info.shared_page?.id, info.page_creation?.attempt)) {
-    if (staged?.superseded || (ack.binding && ack.binding !== requestBinding(id, info))) {
+    if (staged?.superseded || ack.binding !== requestBinding(id, info)) {
       return { conflict: pending('conflict'), superseded: true };
     }
     return { removed: true };
   }
+  if (ack?.method === 'DELETE' && info.shared_page) return { conflict: pending('invalid'), invalid: true };
   if (patchConflict(id, info, ack) || !matchesCreation(id, info, ack?.creation)) return { conflict: pending('conflict') };
   const url = hasPage(info) ? `${SERVERS.console}/artifact/${info.shared_page.id}` : null;
   return { creation: ack?.creation, url };
@@ -483,7 +503,8 @@ const messages = {
 function validAck(ack) {
   if (!ack || !Number.isFinite(ack.ts)) return false;
   const { method, status, attempt, page_id: page, creation } = ack;
-  if (method === 'DELETE') return status === 'removed' && validId(page) && validId(ack.target);
+  if (method === 'DELETE') return status === 'removed' && validId(page) && digest(ack.target) && digest(ack.binding) &&
+    (ack.creationAttempt === undefined || validId(ack.creationAttempt));
   if (!validId(attempt) || !['POST', 'PATCH'].includes(method)) return false;
   if (method === 'PATCH' && !validId(page)) return false;
   if (Object.hasOwn(ack, 'creation') && (!creation || creation.page !== page || !validId(creation.target) || !validId(creation.attempt))) return false;
@@ -493,6 +514,28 @@ function validAck(ack) {
   if (status === 'cancelled') return method === 'POST';
   return method === 'PATCH' && status === 'missing' && validId(ack.missing?.target) &&
     validId(ack.missing.launch) && typeof ack.missing.confirmed === 'boolean';
+}
+
+function digest(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+function validStage(stage, identity) {
+  return Boolean(identity && stage?.identity === identity && digest(stage.binding) &&
+    (stage.version === null || digest(stage.version)) && validAck(stage.ack) &&
+    (stage.ack.method !== 'DELETE' || stage.ack.binding === stage.binding));
+}
+
+// Only an absent file permits the legacy path. A malformed or incomplete
+// record must not authorize a link, a receipt write or a meeting mutation.
+function readEvidence(file) {
+  try {
+    if (!fs.lstatSync(userPath(file)).isFile()) return INVALID_EVIDENCE;
+    return store.readInfo(file) ?? INVALID_EVIDENCE;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    return store.TRANSIENT_IO.has(error.code) ? store.READ_BUSY : INVALID_EVIDENCE;
+  }
 }
 
 function copyRecord(file) {
@@ -547,13 +590,11 @@ function copyEvidence(dir, id, info) {
     if (patchConflict(id, info, ack)) return null;
     const records = [ack];
     const version = receiptVersion(ack);
-    const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     for (const name of names) {
       if (name === primary) continue;
       const stage = copyRecord(path.join(dir, name));
-      if (!identities.has(stage?.identity) || !name.startsWith(stagePrefix(stage.identity)) ||
-          !digest(stage.binding) || !(stage.version === null || digest(stage.version)) ||
-          !validAck(stage.ack) || stage.ack.method === 'DELETE') return null;
+      if (!identities.has(stage?.identity) || !validStage(stage, stage.identity) ||
+          !name.startsWith(stagePrefix(stage.identity)) || stage.ack.method === 'DELETE') return null;
       if (!appliesToRequest(id, info, stage, ack, version)) continue;
       if (!matches(stage.ack) || (held && receiptVersion(stage.ack) !== version)) return null;
       records.push(stage);
@@ -726,7 +767,7 @@ class PageQueue {
       if (ack.method === 'PATCH') {
         const staged = stagedReply(this.dir(id), id, info, current);
         if (staged === store.READ_BUSY) return staged;
-        if (staged?.ack.method === 'DELETE') {
+        if (staged === INVALID_EVIDENCE || staged?.ack.method === 'DELETE') {
           guard.superseded = pending('conflict');
           return SUPERSEDED;
         }
@@ -758,7 +799,7 @@ class PageQueue {
   }
 
   // Reconcile before scheduling and again after each wait before dispatch.
-  readForResume(id, explicit = false, info = store.readInfo(this.file(id))) {
+  readForResume(id, explicit = false, info = store.readInfo(this.file(id)), { removalOnly = false } = {}) {
     const file = this.file(id);
     const attempt = attemptKey(id, info);
     const active = this.jobs.get(id);
@@ -768,11 +809,13 @@ class PageQueue {
     if (target && active?.removal?.target === target) return store.READ_BUSY;
     if ((!attempt && !target) || info.page_removed || (attempt && active?.running && active.attempt === attempt)) return info;
     try {
-      let ack = store.readInfo(this.acknowledgementFile(id));
+      let ack = readEvidence(this.acknowledgementFile(id));
       if (ack === store.READ_BUSY) return ack;
       const staged = stagedReply(this.dir(id), id, info, ack);
       if (staged === store.READ_BUSY) return staged;
-      if (staged && (staged.superseded || !ownsStage(id, info, staged))) return info;
+      if (staged === INVALID_EVIDENCE || (staged && (staged.superseded || !ownsStage(id, info, staged)))) return info;
+      const candidate = staged?.ack ?? ack;
+      if (removalOnly && !matchesRemoval(candidate, target, info.shared_page?.id, info.page_creation?.attempt)) return info;
       if (staged && !staged.archived) {
         const guard = { version: staged.version, staged: staged.file,
           owns: latest => ownsStage(id, latest, staged) };
@@ -782,12 +825,12 @@ class PageQueue {
         ack = staged.ack;
       }
       if (matchesRemoval(ack, target, info.shared_page?.id, info.page_creation?.attempt) && !uncertainPage(info)) {
-        if (ack.binding && ack.binding !== requestBinding(id, info)) return info;
+        if (ack.binding !== requestBinding(id, info)) return info;
         this.applyRemoval(info);
         store.writeJson(file, info);
         return info;
       }
-      if (!attempt || patchConflict(id, info, ack)) return info;
+      if (removalOnly || !attempt || patchConflict(id, info, ack)) return info;
       if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
         // Older builds saved interrupted creates in the meeting log.
         const events = store.readJsonLines(path.join(this.dir(id), 'events.jsonl'), { strict: true });
@@ -863,7 +906,7 @@ class PageQueue {
 
   updateBinding(id, info, receipt) {
     const binding = pageBinding(this.dir(id), id, info, receipt);
-    if (binding.superseded) return binding;
+    if (binding.superseded || binding.invalid) return binding;
     if (binding === store.READ_BUSY || binding.removed) return store.READ_BUSY;
     if (!binding.conflict) return binding;
     const conflict = this.parkConflict(id, info);
@@ -982,8 +1025,14 @@ class PageQueue {
         // started on an already removed page may authorize a new publication.
         if (info && info !== store.READ_BUSY) restoreOffered ??= Boolean(info.page_removed);
         if (!retryUncertain && uncertainPage(info)) return { info };
+        if (retryUncertain && expectedPage === null && info && info !== store.READ_BUSY) {
+          // Recent Calls saw no usable link. Finish a verified take-down
+          // only. A different, freshly offered action must request a restore.
+          if (this.owns(info)) this.readForResume(id, false, info, { removalOnly: true });
+          return { conflict: copyFailure() };
+        }
         if (retryUncertain && expectedPage !== undefined && info && info !== store.READ_BUSY &&
-            (!expectedPage || expectedPage !== this.copyOffer(id, info))) return { conflict: copyFailure() };
+            expectedPage !== this.copyOffer(id, info)) return { conflict: copyFailure() };
         return this.readLink(id, this.readForResume(id, retryUncertain, info));
       },
       cancelled: () => this.closed || !current(),
@@ -1106,6 +1155,68 @@ class PageQueue {
     }
   }
 
+  // Render, bind the request marker and dispatch from a single snapshot.
+  // A POST enters here under the creation guards, before the first await.
+  async publishSnapshot(id, info, { client, job, creation, current, url, version }) {
+    if (!publishable(info)) return pending();
+    const model = R.buildReview(R.loadMeeting(this.dir(id), info));
+    // Regeneration can also come from progress, title changes or notes arriving
+    // before the player. Send only visible steps, folding those changes into the next one.
+    const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
+    if (client.id && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
+      return { ok: true, updated: true, unchanged: true, id: client.id, url };
+    }
+    // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
+    const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
+    if (model.pageStage === 'ready' && !sharedPlayback(html, model, info.export.stream_url)) return pending();
+    // Another resumed job can dispatch during credential renewal. Space
+    // actual requests, excluding time spent rendering the first page.
+    if (job.resumed && Date.now() < this.nextResume) {
+      job.dirty = true;
+      return;
+    }
+    if (!current() || this.closed || (!client.id && this.quitting()) ||
+        !this.owns(info) || !this.owns(info, client.credential)) return { superseded: copyFailure() };
+    // A crash after dispatch may leave an untracked page. Only server-side
+    // idempotency can make a retry safe when the POST response was lost.
+    const beforePost = () => {
+      // No await between the verified snapshot and this marker.
+      delete info.page_removed;
+      info.page_creation = null;
+      info.page_pending = { post_in_flight: true, post_id: randomUUID() };
+      store.writeJson(this.file(id), info);
+      job.attempt = attemptKey(id, info);
+      job.optionalPatch = false;
+      const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
+      job.posting = posting;
+      job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info), owns: latest => posting.accepted
+        ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
+        : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
+    };
+    if (client.id) {
+      const previous = missingPage(info);
+      job.creation = creation;
+      job.pageOwner = info.page_owner;
+      job.missing = { target: pageKey(id, info), launch: this.launch, confirmed: Boolean(previous?.launch && previous.launch !== this.launch) };
+      const request = randomUUID();
+      const binding = { request, target: pageKey(id, info), version };
+      info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
+      store.writeJson(this.file(id), info);
+      job.patchId = request;
+      job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
+        owns: latest => latest.page_pending?.patch_id === request };
+      job.attempt = attemptKey(id, info);
+      job.pageId = client.id;
+    }
+    job.previousStep = info.page_step;
+    job.previousPlayback = info.page_playback_version;
+    if (!this.owns(info, client.credential)) return { superseded: this.unavailable() };
+    const publishing = publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
+    if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
+    const page = await publishing;
+    return { ok: true, ...page, step };
+  }
+
   async send(id, { remove, job, recovery, current = () => true }) {
     let credential;
     try {
@@ -1144,93 +1255,35 @@ class PageQueue {
           if (!deleted && !this.owns(info, credential)) return pending('invalid');
           return { ok: true };
         }
-        if (!publishable(info)) return pending();
-        const model = R.buildReview(R.loadMeeting(this.dir(id), info));
-        // Regeneration can also come from progress, title changes or notes arriving
-        // before the player. Send only visible steps, folding those changes into the next one.
-        const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
-        if (client.id && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
-          return { ok: true, updated: true, unchanged: true, id: client.id, url };
+        const publish = snapshot => this.publishSnapshot(id, snapshot, { client, job, creation, current, url, version });
+        if (client.id) return publish(info);
+        // The lease spans the network request and its acknowledgement. A
+        // second queue cannot mistake this POST for an abandoned marker.
+        const dir = this.dir(id);
+        const identity = pageIdentity(id, info);
+        const release = reserve(dir, postLock);
+        if (typeof release !== 'function') {
+          if (release === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
+          return { superseded: copyFailure() };
         }
-        // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
-        const html = R.renderSharedHtml(model, { streamUrl: info.export.stream_url });
-        if (model.pageStage === 'ready' && !sharedPlayback(html, model, info.export.stream_url)) return pending();
-        // Another resumed job can dispatch during credential renewal. Space
-        // actual requests, excluding time spent rendering the first page.
-        if (job.resumed && Date.now() < this.nextResume) {
-          job.dirty = true;
-          return;
+        job.releasePost = release;
+        const publishing = guardCreation(dir, identity, () => {
+          const latest = store.readInfo(this.file(id));
+          if (latest === store.READ_BUSY) return latest;
+          if (!latest || requestBinding(id, latest) !== requestBinding(id, info) ||
+              latest.page_removed !== info.page_removed || heldKey(latest) !== heldKey(info) ||
+              recordingIdentity(latest) !== recordingIdentity(info)) return null;
+          const evidence = copyEvidence(dir, id, latest);
+          if (evidence === store.READ_BUSY) return evidence;
+          if (!evidence || evidence.version !== version || (job.generation.offer && job.generation.offer !== evidence.offer)) return null;
+          if (this.closed || this.quitting() || !current()) return null;
+          return publish(latest);
+        });
+        if (!publishing?.then) {
+          if (publishing === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
+          return { superseded: copyFailure() };
         }
-        // A crash after dispatch may leave an untracked page. Only server-side
-        // idempotency can make a retry safe when the POST response was lost.
-        const beforePost = () => {
-          // No await between the verified snapshot and this marker.
-          delete info.page_removed;
-          info.page_creation = null;
-          info.page_pending = { post_in_flight: true, post_id: randomUUID() };
-          store.writeJson(this.file(id), info);
-          job.attempt = attemptKey(id, info);
-          job.optionalPatch = false;
-          const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
-          job.posting = posting;
-          job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info), owns: latest => posting.accepted
-            ? !attemptKey(id, latest) && matchesCreation(id, latest, posting.accepted.creation)
-            : latest.page_pending?.post_in_flight && posting.prior === latest.shared_page?.id && attemptKey(id, latest) === posting.attempt };
-        };
-        if (client.id) {
-          const previous = missingPage(info);
-          job.creation = creation;
-          job.pageOwner = info.page_owner;
-          job.missing = { target: pageKey(id, info), launch: this.launch, confirmed: Boolean(previous?.launch && previous.launch !== this.launch) };
-          const request = randomUUID();
-          const binding = { request, target: pageKey(id, info), version };
-          info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
-          store.writeJson(this.file(id), info);
-          job.patchId = request;
-          job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
-            owns: latest => latest.page_pending?.patch_id === request };
-          job.attempt = attemptKey(id, info);
-          job.pageId = client.id;
-        }
-        job.previousStep = info.page_step;
-        job.previousPlayback = info.page_playback_version;
-        const publish = () => publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
-        let publishing;
-        if (client.id) {
-          if (!this.owns(info, credential)) return { superseded: this.unavailable() };
-          publishing = publish();
-        } else {
-          // The lease spans the network request and its acknowledgement. A
-          // second queue cannot mistake this POST for an abandoned marker.
-          const dir = this.dir(id);
-          const identity = pageIdentity(id, info);
-          const release = reserve(dir, postLock);
-          if (typeof release !== 'function') {
-            if (release === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
-            return { superseded: copyFailure() };
-          }
-          job.releasePost = release;
-          publishing = guardCreation(dir, identity, () => {
-            const latest = store.readInfo(this.file(id));
-            if (latest === store.READ_BUSY) return latest;
-            if (!latest || requestBinding(id, latest) !== requestBinding(id, info) ||
-                latest.page_removed !== info.page_removed || heldKey(latest) !== heldKey(info) ||
-                recordingIdentity(latest) !== recordingIdentity(info)) return null;
-            const evidence = copyEvidence(dir, id, latest);
-            if (evidence === store.READ_BUSY) return evidence;
-            if (!evidence || evidence.version !== version || (job.generation.offer && job.generation.offer !== evidence.offer)) return null;
-            if (this.closed || this.quitting() || !current()) return null;
-            if (!this.owns(latest) || !this.owns(latest, credential)) return null;
-            return publish();
-          });
-          if (!publishing?.then) {
-            if (publishing === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
-            return { superseded: copyFailure() };
-          }
-        }
-        if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
-        const page = await publishing;
-        return { ok: true, ...page, step };
+        return publishing;
       }, {
         read: () => {
           const raw = store.readInfo(this.file(id));
@@ -1241,8 +1294,9 @@ class PageQueue {
           }
           const info = this.readForResume(id, true, raw);
           if (info === store.READ_BUSY) return info;
-          const receipt = store.readInfo(this.acknowledgementFile(id));
+          const receipt = readEvidence(this.acknowledgementFile(id));
           if (receipt === store.READ_BUSY) return receipt;
+          if (receipt === INVALID_EVIDENCE) return { conflict: copyFailure() };
           const binding = remove ? pageBinding(this.dir(id), id, info, receipt) : this.updateBinding(id, info, receipt);
           return binding === store.READ_BUSY ? binding : { info, version: receiptVersion(receipt), ...binding };
         },

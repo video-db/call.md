@@ -711,7 +711,7 @@ const commands = {
       if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
       if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
       if (link.conflict) {
-        if (!link.superseded && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
         return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
       }
       const { url } = link;

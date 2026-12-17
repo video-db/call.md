@@ -4496,7 +4496,9 @@ class Recorder {
    * video in the account (saveVideo), counted from now.
    */
   mixRecord(exp, r, lengthSec) {
-    return { status: 'ready', source: 'mix', stream_url: r.streamUrl, player_url: r.playerUrl, length_sec: lengthSec, tracks: exp.tracks || [], save: { since: Date.now(), tries: 0 } };
+    // A new render may reuse all the same assets. Save its identity once,
+    // alongside the result, so refreshing a signed link preserves it.
+    return { status: 'ready', source: 'mix', render_id: randomUUID(), stream_url: r.streamUrl, player_url: r.playerUrl, length_sec: lengthSec, tracks: exp.tracks || [], save: { since: Date.now(), tries: 0 } };
   }
 
   async mediaReady(job, record) {

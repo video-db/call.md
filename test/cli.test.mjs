@@ -242,7 +242,7 @@ test('offline review and show verify the page receipt before reporting a link', 
   const saved = { ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner', media_owner: 'owner',
     shared_page: { id: 'another', url: 'https://console.videodb.io/artifact/another' }, page_creation: creation };
   fs.writeFileSync(file, JSON.stringify(saved));
-  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({ method: 'POST', status: 'accepted', page_id: 'one', attempt: 'first', creation }));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({ method: 'POST', status: 'accepted', page_id: 'one', attempt: 'first', creation, ts: Date.now(), step: 'ready:none:none' }));
   const show = () => JSON.parse(cli(['show', '--json'], { data }).out);
   const shown = show();
   assert.equal(shown.info.shared_page?.url, undefined);
@@ -257,12 +257,21 @@ test('offline review and show verify the page receipt before reporting a link', 
   fs.writeFileSync(file, JSON.stringify(saved));
   assert.match(show().info.shared_page.url, /\/one$/);
   assert.match(JSON.parse(cli(['review', '--refresh', '--json'], { data }).out).url, /\/one$/);
+  // Without a timestamp even an exact deletion binding is incomplete.
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const binding = createHash('sha256').update(JSON.stringify([id, 'owner', 'owner', 'one', 'first', target, 'one', null, null, null])).digest('hex');
+  const removal = { method: 'DELETE', status: 'removed', page_id: 'one', creationAttempt: 'first', target, binding };
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify(removal));
+  assert.equal(show().info.shared_page?.url, undefined);
+  const damaged = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(damaged.code, 1);
+  assert.doesNotMatch(damaged.out, /artifact\//);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), saved);
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({ ...removal, ts: Date.now() }));
+  assert.equal(JSON.parse(cli(['review', '--refresh', '--json'], { data }).out).message, "This call's page is taken down");
   // A later edit of the same page cannot make a deleted link usable again.
   const newer = { ...saved, page_pending: { patch_id: 'next' } };
   fs.writeFileSync(file, JSON.stringify(newer));
-  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({
-    method: 'DELETE', status: 'removed', page_id: 'one', creationAttempt: 'first', target, binding: 'earlier',
-  }));
   assert.equal(show().info.shared_page?.url, undefined);
   const conflict = cli(['review', '--refresh', '--json'], { data });
   assert.equal(JSON.parse(conflict.out).status, 'conflict');

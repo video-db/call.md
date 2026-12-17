@@ -1551,16 +1551,16 @@ test('the smallest bar keeps audio and Stop live and moves every optional action
     await page.locator('.ppl-panel').waitFor();
     await page.evaluate(() => closeMore());
     await menu();
-    const ask = item(await page.locator('#ask').getAttribute('aria-label'));
+    const ask = item(/^Ask$/);
     assert.equal(await ask.innerText(), 'Ask');
     assert.ok(await ask.locator('.bot').isVisible());
     await ask.click();
     assert.deepEqual(await barActions(page), [{ type: 'option-action', id: 'ask' }]);
     for (const paused of [true, false]) {
       await menu();
-      const screen = item(await page.locator('#ch-screen').getAttribute('aria-label'));
+      const screen = item(paused ? 'Pause display' : 'Resume display');
       assert.ok(await screen.locator('.ico-disp').isVisible());
-      assert.equal(await screen.innerText(), await page.locator('#ch-screen').getAttribute('data-tip'));
+      assert.equal(await screen.getAttribute('data-tip'), await page.locator('#ch-screen').getAttribute('data-tip'));
       await screen.click();
       assert.deepEqual(await barActions(page), [{ type: 'screen-pause', paused }]);
       await page.evaluate(() => emit({ type: 'state', state: { screen: { ...state.screen, state: 'paused' } } }));
@@ -1580,9 +1580,9 @@ test('narrow Options uses the window glyph and keeps only the available audio-on
   const commands = () => page.evaluate(() => sent.splice(0).filter(m => m.type === 'screen' || m.type === 'screen-pause'));
   await page.locator('#more-btn').click();
   await source({ available: true, app: 'Notes', state: 'recording', canPick: true });
-  const row = page.getByRole('menuitem', { name: await page.locator('#ch-screen').getAttribute('aria-label') });
+  const row = page.getByRole('menuitem', { name: 'Choose window', exact: true });
   assert.ok(await row.locator('.ico-win').isVisible());
-  assert.equal(await row.innerText(), 'Choose a window or pause it');
+  assert.equal(await row.getAttribute('data-tip'), 'Choose a window or pause it');
   await shot(page, 'narrow-window');
   await row.click();
   assert.deepEqual(await commands(), [{ type: 'screen' }]);
@@ -2329,3 +2329,40 @@ test('floating actions keep short names and separate help from the switch', asyn
     }
   }
 });
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('narrow floating actions keep short accessible names and descriptive tips on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    const item = name => page.getByRole('menuitem', { name, exact: true });
+    for (const width of [376, 360]) {
+      await narrowPill(page, 'right', width, 752 - width, true, true);
+      await growPill(page);
+      await page.evaluate(() => chooseCompact(false));
+      await page.locator('#more-btn').click();
+      const states = [
+        [{ display: 1, state: 'recording' }, 'Pause display'],
+        [{ display: 1, state: 'paused' }, 'Resume display'],
+      ];
+      if (platform === 'MacIntel') {
+        for (const paused of [false, true]) for (const canPick of [true, false]) {
+          states.push([{ app: 'Notes', state: 'recording', paused, canPick },
+            canPick ? 'Choose window' : paused ? 'Resume window' : 'Pause window']);
+        }
+      }
+      for (const [screen, name] of states) {
+        await page.evaluate(screen => emit({ type: 'state', state: { screen: { ...screen, available: true } } }), screen);
+        for (const label of ['People on this call', 'Ask', name, 'Hide controls']) {
+          assert.equal(await item(label).count(), 1, width + ' ' + label);
+        }
+        for (const [label, selector] of [[name, '#ch-screen'], ['Ask', '#ask']]) {
+          assert.equal(await item(label).getAttribute('data-tip'), await page.locator(selector).getAttribute('data-tip'));
+          assert.ok(label.split(/\s+/).length <= 4 && !label.endsWith('…'));
+        }
+        assert.equal(await item(name).locator('.slashed').count(), Number(Boolean(screen.paused || screen.state === 'paused')));
+      }
+      await page.evaluate(() => emit({ type: 'state', state: { screen: { available: true, state: 'no_screen' } } }));
+      assert.equal(await page.locator('#more .ico-win, #more .ico-disp').count(), 0);
+      await page.locator('#more-btn').click();
+    }
+  });
+}

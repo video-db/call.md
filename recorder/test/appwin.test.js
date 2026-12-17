@@ -171,18 +171,23 @@ test('refresh messages wait for load and only poll a visible, unminimized window
 
 const x11 = { platform: 'linux', env: { XDG_SESSION_TYPE: 'x11' } };
 
-test('X11 retries a missed foreground open once, using the original intent even on first load', () => {
+test('X11 first paint leaves activation to the input-checked helper, using the original open time', () => {
   for (const view of ['calls', 'settings', 'connect']) {
     const h = harness(x11);
     if (view === 'settings') h.controller.openSettings();
     else h.controller.open(null, { view });
     const beforePaint = process.hrtime.bigint();
     const w = h.current();
-    w.focus = () => {};
+    const show = w.show.bind(w);
+    w.show = w.focus = () => assert.fail('a delayed Electron activation can take focus before X input is checked');
     w.emit('ready-to-show');
+    assert.equal(w.isVisible(), true);
+    assert.equal(w.inactive, true);
     assert.equal(h.requests.length, 1);
     assert.equal(h.requests[0].win, w);
     assert.ok(h.requests[0].started <= beforePaint);
+    w.show = show;
+    w.focus = () => {};
     h.controller.reveal();
     assert.equal(h.requests[0].killed, true);
     h.requests[0].emit('close');
@@ -262,15 +267,16 @@ test('X11 never retries focus on a timer after input elsewhere or a failed helpe
   let requests = 0;
   w.focus = () => { requests++; };
   w.emit('ready-to-show');
-  // Switching between other apps emits no Call.md event. The X server's
-  // input check can decline the request without a second Electron focus.
+  // The helper declines activation after input in another app. There is
+  // no local event, and no fallback focus call should override that choice.
   h.requests[0].emit('close', 0);
   t.mock.timers.tick(1200);
-  assert.equal(requests, 1);
+  assert.equal(requests, 0);
   h.controller.reveal();
+  assert.equal(requests, 1, 'a fresh reveal can focus directly');
   h.requests[1].emit('close', -2); // The activation helper could not start.
   t.mock.timers.tick(1200);
-  assert.equal(requests, 2);
+  assert.equal(requests, 1);
   assert.equal(h.requests.length, 2);
   assert.equal(h.app.listenerCount('browser-window-focus'), 0);
   assert.equal(w.webContents.listenerCount('before-mouse-event'), 0);
@@ -294,6 +300,35 @@ test('X11 cancels a denied activation on a newer choice even when the main windo
     assert.equal(h.app.listenerCount('browser-window-focus'), 0);
     assert.equal(other.webContents.listenerCount('before-mouse-event'), 0);
     assert.equal(other.webContents.listenerCount('before-input-event'), 0);
+  }
+});
+
+test('X11 watches new non-focusable windows until activation ends, including before first paint', () => {
+  for (const phase of ['loading', 'checking', 'complete']) {
+    const h = harness(x11);
+    h.controller.openSettings();
+    const w = h.current();
+    if (phase !== 'loading') w.emit('ready-to-show');
+    const card = new h.Window({ focusable: false });
+    const page = card.webContents;
+    h.app.emit('browser-window-created', {}, card);
+    assert.equal(page.listenerCount('before-mouse-event'), 1);
+    assert.equal(page.listenerCount('before-input-event'), 1);
+    if (phase === 'complete') h.requests[0].emit('close', 0);
+    else page.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    if (phase === 'loading') {
+      w.emit('ready-to-show');
+      assert.equal(w.inactive, true);
+      assert.equal(h.requests.length, 0);
+    } else {
+      assert.equal(h.requests[0].killed, phase === 'checking');
+    }
+    assert.equal(h.app.listenerCount('browser-window-created'), 0);
+    assert.equal(h.app.listenerCount('browser-window-focus'), 0);
+    for (const contents of [page, w.webContents]) {
+      assert.equal(contents.listenerCount('before-mouse-event'), 0);
+      assert.equal(contents.listenerCount('before-input-event'), 0);
+    }
   }
 });
 

@@ -34,7 +34,16 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   function watchActivation(own, started) {
     let child;
     const events = ['focus', 'blur', 'minimize', 'hide', 'closed'];
-    const pages = BrowserWindow.getAllWindows().map(w => w.webContents);
+    // Non-focusable windows (for example a new call card) can take a
+    // click without ever generating browser-window-focus.
+    const pages = new Set();
+    function observe(_event, window) {
+      const page = window.webContents;
+      if (!page || pages.has(page)) return;
+      pages.add(page);
+      page.on('before-mouse-event', input);
+      page.on('before-input-event', input);
+    }
     function input(_event, action) {
       if (action.type === 'mouseDown' || action.type === 'keyDown') cancel();
     }
@@ -43,10 +52,12 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       cancelActivation = null;
       for (const event of events) own.removeListener(event, cancel);
       app.removeListener('browser-window-focus', cancel);
+      app.removeListener('browser-window-created', observe);
       for (const page of pages) {
         page.removeListener('before-mouse-event', input);
         page.removeListener('before-input-event', input);
       }
+      pages.clear();
     }
     function cancel() {
       cleanup();
@@ -55,13 +66,11 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     cancelActivation = cancel;
     for (const event of events) own.on(event, cancel);
     app.on('browser-window-focus', cancel);
-    for (const page of pages) {
-      page.on('before-mouse-event', input);
-      page.on('before-input-event', input);
-    }
+    app.on('browser-window-created', observe);
+    for (const window of BrowserWindow.getAllWindows()) observe(null, window);
     return {
       current: () => cancelActivation === cancel,
-      retry() {
+      activateIfCurrent() {
         if (cancelActivation !== cancel) return;
         if (win !== own || own.isDestroyed() || own.isFocused() || !own.isVisible() || own.isMinimized()) return cleanup();
         try {
@@ -76,12 +85,11 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
 
   function bringForward(own, intent) {
-    if (intent && !intent.current()) return own.showInactive();
     if (own.isMinimized()) own.restore();
     own.show();
     if (intent && !intent.current()) return;
     own.focus();
-    if (intent) intent.retry();
+    if (intent) intent.activateIfCurrent();
   }
 
   function revealExisting(started) {
@@ -208,8 +216,12 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     else own.once('ready-to-show', () => {
       if (win !== own || own.isDestroyed() || (x11 && pendingShow !== own)) return;
       pendingShow = null;
-      if (behind) own.showInactive();
-      else bringForward(own, intent);
+      // Paint can arrive long after the user switched apps. On X11 only
+      // the helper can check desktop input immediately before activating.
+      if (behind || x11) {
+        own.showInactive();
+        if (intent) intent.activateIfCurrent();
+      } else bringForward(own);
       onShown();
     });
     win.on('focus', () => {

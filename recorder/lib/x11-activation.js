@@ -56,8 +56,8 @@ if saver.XScreenSaverQueryInfo(d, root, c.byref(idle)):
 x.XCloseDisplay(d)
 `;
 
-// Only the main process supplies the target. Missing desktop support leaves
-// Electron's usual focus request in effect.
+// Only the main process supplies the target. If the check is unavailable,
+// a newly painted window stays inactive. Explicit reveals can focus directly.
 function requestActivation(win, started, run = execFile) {
   const xid = win.getNativeWindowHandle().readUInt32LE(0);
   if (!xid) return;

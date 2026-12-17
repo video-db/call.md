@@ -2548,14 +2548,19 @@ for (const platform of ['MacIntel', 'Win32']) {
   });
 }
 
-for (const platform of ['MacIntel', 'Win32']) {
-  test('a transcript menu peek ends 7 DIP outside the transcript on ' + platform, async t => {
+for (const platform of ['MacIntel', 'Win32', 'Linux x86_64']) for (const from of ['small', 'existing hover peek']) {
+  test(`a transcript menu peek ends 7 DIP outside the transcript on ${platform} from ${from}`, async t => {
     const page = await fixture(t, 'light', platform === 'Win32' ? 1.5 : 1, platform);
     await page.setViewportSize({ width: 752, height: 600 });
-    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    if (platform !== 'MacIntel') await page.evaluate(() => emit({ type: 'shape' }));
     await show(page, 'recording', { minimised: true, captions: true, transcript: true, txHeight: 175 });
-    await page.evaluate(() => chooseCompact(true));
     await page.clock.install();
+    await page.evaluate(() => chooseCompact(true));
+    if (from === 'existing hover peek') {
+      await page.mouse.move(...await center(page, '#stop'));
+      await page.clock.runFor(1500);
+      assert.equal(await page.evaluate(() => sizeMode), 'peek');
+    }
     await page.locator('#tx').click({ button: 'right' });
     const tx = await clientBox(page, '#tx');
     const y = tx.y + tx.height / 2;
@@ -2566,10 +2571,11 @@ for (const platform of ['MacIntel', 'Win32']) {
     await page.clock.runFor(1300);
     assert.equal(await page.evaluate(() => sizeMode), 'peek');
     await page.mouse.move(tx.x - 7, y);
+    assert.equal(await page.evaluate(() => overRecordingControls()), false);
     await page.clock.runFor(1100);
     assert.equal(await page.evaluate(() => sizeMode), 'peek');
     await page.clock.runFor(200);
-    assert.equal(await page.evaluate(() => sizeMode), 'small');
+    assert.ok(await page.evaluate(() => compactActive() && state.minimised));
 
     // A later ordinary pill hover still gets the usual margin.
     await page.mouse.move(...await center(page, '#stop'));

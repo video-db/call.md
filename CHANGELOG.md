@@ -4,6 +4,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Recording controls.** The spinner stays centred on the button as a recording starts and saves.
+
 - **Recording controls.** The bar uses Phosphor icons, including a monitor for display capture, without changing the size of the controls.
 - **The ⋮ menu.** Recent calls opens beside the menu when the display has room for both columns. Hover over an assistant choice or its during-call switch for an explanation. Settings keeps its ⓘ buttons. On Mac the Help submenu uses text only.
 

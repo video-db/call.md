@@ -1859,8 +1859,8 @@ test('Settings separates short names from explanations and live values', async t
     assert.equal(await info.getAttribute('aria-label'), text);
     assert.equal(await info.getAttribute('data-tip'), text);
   }
-  for (const info of await s.locator('.explain .info').all()) {
-    assert.equal(await info.evaluate(b => b.closest('label, [role="switch"]') === null), true);
+  for (const info of await s.locator('button.info').all()) {
+    assert.equal(await info.evaluate(b => b.closest('label, h2, [role="switch"]') === null), true);
     assert.equal(await info.getAttribute('aria-label'), await info.getAttribute('data-tip'));
     const label = info.locator('..').locator('label[for]');
     if (await label.count()) {
@@ -1868,11 +1868,18 @@ test('Settings separates short names from explanations and live values', async t
       assert.equal(await s.getByLabel(await label.textContent(), { exact: true }).and(control).count(), 1);
     }
   }
-  assert.equal(await s.locator('#shortcuts-head .info').getAttribute('data-tip'), 'They work from any app.');
   assert.equal(await s.locator('#keys-note').isHidden(), true);
   await s.evaluate(() => { window.qa.data.settings.dnd_until = Date.now() + 3600000; window.qa.emit({ type: 'changed' }); });
   await s.waitForFunction(() => document.querySelector('#dnd').value === 'hour');
   assert.match(await s.locator('#dnd option:checked').textContent(), /^Until /);
   const labels = await s.locator('.row label').evaluateAll(nodes => nodes.map(n => n.innerText.trim()));
   assert.deepEqual(labels.filter(name => name.endsWith('…') || name.split(/\s+/).length > 4), []);
+  await s.locator('#tabbtn-assistants').click();
+  assert.ok(await s.locator('label[for="summary"] + #summary-info').isVisible());
+  assert.equal(await s.getByRole('switch', { name: 'Summary after each call', exact: true }).count(), 1);
+  await s.locator('#tabbtn-general').click();
+  for (const role of ['heading', 'group']) {
+    assert.equal(await s.getByRole(role, { name: 'Shortcuts', exact: true }).count(), 1, role);
+  }
+  assert.equal(await s.locator('#shortcuts-head + .info').getAttribute('aria-label'), 'They work from any app.');
 });

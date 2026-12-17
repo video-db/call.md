@@ -293,6 +293,7 @@
   .stack { display: block; }
   .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
   .row .explain { flex: 1; }
+  .seg-head h2 { display: inline; font: inherit; margin: 0; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--win-hair); border-radius: var(--ctl-r); background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); resize: vertical; }
   textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
   .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
@@ -342,7 +343,7 @@
     <div class="row"><span class="explain"><label for="show-tips">Show tips</label><button class="info" type="button" data-tip="Now and then, a short tip about something Call.md can do"></button></span><input id="show-tips" type="checkbox"></div>
     <div class="row" id="muted-row" hidden><span class="explain"><label>Don't ask for</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
   </div>
-  <h2 id="shortcuts-head" class="seg-head explain">Shortcuts<button class="info" type="button" data-tip="They work from any app."></button></h2>
+  <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
     <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
     <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
@@ -404,7 +405,7 @@
       <div class="engine-note" hidden></div>
     </div>
     <div class="feat" data-feature="summary">
-      <div class="row"><label for="summary">Summary after each call<button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></label><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
+      <div class="row"><span><label for="summary">Summary after each call</label><button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
       <div class="engine-note" hidden></div>
     <textarea id="summary-prompt" aria-label="Summary focus" rows="3" maxlength="2000" spellcheck="true" placeholder="For example:&#10;Lead with the decisions and who owns each next step.&#10;List risks and open questions.&#10;Keep it short."></textarea>
     </div>

@@ -41,6 +41,7 @@ function harness({ displays, area, session = 'x11', ...callbacks }) {
     setMenuBarVisibility(on) { assert.equal(on, false); }
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
+    show() { this.visible = true; }
     showInactive() { this.shows++; this.visible = true; }
     hide() { this.visible = false; }
     destroy() { this.destroyed = true; this.emit('closed'); }
@@ -129,12 +130,18 @@ for (const platform of ['darwin', 'win32', 'linux']) {
 }
 
 test('Wayland leaves positioning to the compositor', () => {
-  const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace: assert.fail });
+  const saved = [];
+  const h = harness({ platform: 'linux', session: 'wayland', displays: [laptop], onPlace: f => saved.push({ ...f }) });
   h.panel.show();
   assert.equal(h.win().options.x, undefined);
   assert.equal(h.win().options.y, undefined);
-  h.win().emit('move');
+  assert.equal(h.win().shows, 0);
+  h.win().setBounds({ x: 0, y: 0, width: 540, height: 420 });
+  h.win().emit('resize');
   h.panel.destroy();
+  assert.deepEqual(saved, [{ width: 540, height: 420 }]);
+  h.panel.show();
+  assert.deepEqual(h.win().getBounds(), { x: undefined, y: undefined, width: 540, height: 420 });
 });
 
 test('the side panel: pins, Copy, Stop and Ask go to main.js, an Ask only with a question of a sane length', () => {
@@ -186,14 +193,14 @@ test('a late close from a replaced transcript window leaves the new one live', (
   assert.equal(h.win().isVisible(), false);
 });
 
-test('Live transcript off closes the pop-out, pop-in restores inline, and the recording ending hides it', () => {
+test('Live transcript off closes the pop-out, pop-in restores inline, and a new session reopens a fresh window', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const changes = [];
   const settings = { transcript: { popped: true } };
   const CAP = require('../ui/captions');
   const context = {
     sidePanel: { show: () => changes.push('show'), hide: () => changes.push('hide'), destroy: () => changes.push('destroy') },
-    CAP, txModel: CAP.create(), getSettings: () => settings, setSettings: next => Object.assign(settings, next),
+    live: status => status === 'recording' || status === 'paused', CAP, txModel: CAP.create(), getSettings: () => settings, setSettings: next => Object.assign(settings, next),
     ui() {}, tipDone() {}, log() {}, pushState() {}, quitting: false, exiting: false,
   };
   vm.runInNewContext(source.slice(source.indexOf('function syncSidePanel('), source.indexOf('function pinMoment(')), context);
@@ -202,7 +209,38 @@ test('Live transcript off closes the pop-out, pop-in restores inline, and the re
   context.syncSidePanel({ ...live, captions: false });
   context.syncSidePanel(live);
   context.syncSidePanel({ ...live, status: 'idle' });
+  assert.equal(settings.transcript.popped, true);
+  context.syncSidePanel(live);
   context.setTranscriptPopped(false);
-  assert.deepEqual(changes, ['show', 'destroy', 'show', 'hide', 'destroy']);
+  assert.deepEqual(changes, ['show', 'destroy', 'show', 'destroy', 'show', 'destroy']);
   assert.equal(settings.transcript.popped, false);
+});
+
+for (const end of ['quit', 'stop', 'debounce']) test('a resize just before minimise survives ' + end, t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = [];
+  const h = harness({ platform: 'win32', displays: [laptop], onPlace: f => frames.push({ ...f }) });
+  h.panel.show();
+  const w = h.win();
+  const bounds = { x: 177, y: 140, width: 540, height: 420 };
+  w.setBounds(bounds);
+  w.emit('resize');
+  w.minimized = true;
+  w.visible = false;
+  if (end === 'quit') {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const context = { sidePanel: h.panel, exiting: false, stopAgentRuns() {}, globalShortcut: { unregisterAll() {} },
+      removeRecorderJson() {}, app: { exit() { assert.equal(frames.length, 1); } } };
+    vm.runInNewContext(source.slice(source.indexOf('function exitNow()'), source.indexOf('function beginQuit(')), context);
+    context.exitNow();
+  } else if (end === 'stop') {
+    h.panel.hide();
+    assert.ok(w.isDestroyed());
+    h.panel.show();
+    assert.notEqual(h.win(), w);
+    assert.equal(h.win().shows, 1);
+    assert.deepEqual(h.win().getBounds(), bounds);
+  }
+  t.mock.timers.tick(250);
+  assert.deepEqual(frames, [{ ...bounds, id: laptop.id }]);
 });

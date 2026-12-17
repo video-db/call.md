@@ -157,9 +157,10 @@ function sanitizeTranscript(t) {
   else if (typeof t.height === 'number' && Number.isFinite(t.height)) out.height = Math.round(Math.min(Math.max(t.height, TRANSCRIPT_HEIGHT_PX.min), TRANSCRIPT_HEIGHT_PX.max));
   if (typeof t.popped === 'boolean') out.popped = t.popped;
   const f = t.frame;
-  if (f && [f.id, f.x, f.y, f.width, f.height].every(Number.isSafeInteger) && f.width >= 360 && f.height >= 320) {
+  if (f && [f.width, f.height].every(Number.isSafeInteger) && f.width >= 360 && f.height >= 320) {
     const { id, x, y, width, height } = f;
-    out.frame = { id, x, y, width, height };
+    if ([id, x, y].every(Number.isSafeInteger)) out.frame = { id, x, y, width, height };
+    else if ([id, x, y].every(n => n === undefined)) out.frame = { width, height }; // Wayland
   }
   return out;
 }

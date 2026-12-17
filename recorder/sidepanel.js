@@ -29,7 +29,10 @@ function createSidePanel({
   function restore() {
     const a = area();
     const width = Math.min(460, a.width);
-    if (compositor) return { width, height: a.height };
+    if (compositor) {
+      if (frame && frame.width <= a.width && frame.height <= a.height) return { width: frame.width, height: frame.height };
+      return { width, height: a.height };
+    }
     if (frame) {
       const display = screen.getAllDisplays().find(d => d.id === frame.id);
       if (display && fits(frame, display.workArea)) {
@@ -41,12 +44,19 @@ function createSidePanel({
   }
 
   function remember(own) {
-    if (own !== win || compositor || own.isDestroyed() || own.isMinimized()) return;
+    if (own !== win || own.isDestroyed()) return;
+    // Normal bounds retain the last restore size even when a minimise beats the debounce.
     const bounds = own.getNormalBounds();
-    const display = screen.getDisplayMatching(bounds);
-    if (!fits(bounds, display.workArea)) return;
-    if (frame?.id === display.id && Object.keys(bounds).every(k => frame[k] === bounds[k])) return;
-    frame = { ...bounds, id: display.id };
+    const { width, height } = bounds;
+    if (width < minWidth || height < minHeight) return;
+    let next = { width, height };
+    if (!compositor) {
+      const display = screen.getDisplayMatching(bounds);
+      if (!fits(bounds, display.workArea)) return;
+      next = { ...bounds, id: display.id };
+    }
+    if (frame && Object.keys(next).every(k => frame[k] === next[k]) && frame.id === next.id) return;
+    frame = next;
     onPlace(frame);
   }
 
@@ -64,7 +74,7 @@ function createSidePanel({
     windows.lockNavigation(own);
     if (platform === 'win32') own.setBounds(bounds);
     function scheduleSave() {
-      if (compositor || own !== win || !own.isVisible()) return;
+      if (own !== win || (!own.isVisible() && !own.isMinimized())) return;
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => remember(own), 200);
     }
@@ -130,10 +140,13 @@ function createSidePanel({
     show() {
       if (!win || win.isDestroyed()) make();
       // State updates must never restore a minimised window or raise it over the call.
-      if (!win.isVisible() && !win.isMinimized()) win.showInactive();
+      if (win.isVisible() || win.isMinimized()) return;
+      if (compositor) win.show(); // Wayland decides focus. showInactive is unsupported.
+      else win.showInactive();
     },
     hide() {
-      if (!win || win.isDestroyed() || !win.isVisible()) return;
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) return this.destroy();
       remember(win);
       win.hide();
     },

@@ -1334,7 +1334,7 @@ let sidePanel = null;
 function syncSidePanel(state) {
   if (!sidePanel) return;
   const t = getSettings().transcript || {};
-  if (!state.captions) sidePanel.destroy();
+  if (!live(state.status) || !state.captions) sidePanel.destroy();
   else if (t.popped === true && CAP.txShown(state, txModel)) sidePanel.show();
   else sidePanel.hide();
 }
@@ -6018,6 +6018,7 @@ async function shutdownAndExit(why) {
 function exitNow() {
   if (exiting) return;
   exiting = true;
+  sidePanel?.destroy(); // app.exit bypasses close, so save the last normal frame here.
   stopAgentRuns('quit');
   try {
     globalShortcut.unregisterAll();

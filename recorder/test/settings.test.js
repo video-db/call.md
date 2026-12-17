@@ -193,6 +193,8 @@ test('the live transcript height, as resized on the controls: whole px in range,
 test('the transcript remembers one normal frame and ignores legacy edge and per-display data', () => {
   const frame = { id: 3, x: -980, y: 51, width: 460, height: 740 };
   assert.deepEqual(S.sanitizeTranscript({ frame: { ...frame, extra: true }, popped: true }), { frame, popped: true });
+  const size = { width: 540, height: 420 };
+  assert.deepEqual(S.sanitizeTranscript({ frame: size }), { frame: size });
   for (const invalid of [null, {}, { ...frame, width: 359 }, { ...frame, height: 319 }, { ...frame, x: Infinity }]) {
     assert.deepEqual(S.sanitizeTranscript({ frame: invalid }), {});
   }

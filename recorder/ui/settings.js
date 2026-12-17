@@ -19,19 +19,30 @@ let promptMax = 2000;
 let loaded = false;
 let activePane = !window.callmd.settingsPane;
 let visit = 0;
+// A newer route or user action supersedes a field or setup request waiting for the first model.
 let pendingFocus = null;
+function cancelPendingFocus() { pendingFocus = null; }
+document.addEventListener('pointerdown', cancelPendingFocus, true);
+document.addEventListener('keydown', cancelPendingFocus, true);
+document.addEventListener('focusin', cancelPendingFocus, true);
 const panels = document.querySelectorAll('[role="tabpanel"]');
 function pendingValues(pending) {
   document.body.setAttribute('aria-busy', String(pending));
+  $('summary-prompt').classList.toggle('sk', pending);
   for (const panel of panels) panel.inert = pending;
 }
-for (const row of document.querySelectorAll('.row:not(#screen-audio)')) {
+for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
   const sk = document.createElement('i');
   sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
   if (row.querySelector('.keys') && window.callmd.platform === 'darwin') row.classList.add('with-hint');
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
 }
+// Remember only the height of wrapped text, never the prompt itself, for the next shell.
+new ResizeObserver(() => {
+  const prompt = $('summary-prompt');
+  if (activePane && loaded && prompt.offsetHeight) window.callmd.send('settings', { type: 'prompt-height', height: prompt.offsetHeight });
+}).observe($('summary-prompt'));
 pendingValues(true);
 if (window.callmd.platform === 'linux') {
   for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
@@ -540,6 +551,7 @@ function apply(data, { initial = false } = {}) {
   showAccount(data.account || {});
   if (!loaded) {
     loaded = true;
+    $('summary-prompt').style.removeProperty('height');
     pendingValues(false);
     if (currentTab === 'assistants') window.settingsAskRefresh?.();
     pendingFocus?.();
@@ -589,6 +601,7 @@ let currentTab = 'general';
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
+  cancelPendingFocus();
   const animate = loaded && name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Measure before switching labels, then place the underline at its destination before easing the two widths.
   const widths = animate && tabButtons.map(b => b.getBoundingClientRect().width);
@@ -684,6 +697,13 @@ window.callmd.on('settings', (msg) => {
       $('update-check').hidden = !msg.rows.updates;
       $('muted-row').hidden = !msg.rows.muted || window.callmd.platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
+      $('ask-default').hidden = !msg.rows.credits;
+      $('ask-signed-out').hidden = msg.rows.credits;
+      $('summary-prompt').hidden = !msg.rows.summary;
+      $('summary-info').hidden = !msg.rows.summaryChoice;
+      $('meetings-setup').hidden = !msg.rows.configured;
+      $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
+      $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }
     delete document.body.dataset.hidden;
     message('');
@@ -694,17 +714,22 @@ window.callmd.on('settings', (msg) => {
   }
   if (!activePane) return;
   if (msg.type === 'changed') refresh();
-  if (msg.type === 'focus' && typeof msg.tab === 'string') showTab(msg.tab);
-  if (msg.type === 'focus' && msg.field === 'detect-calls') {
+  if (msg.type !== 'focus') return;
+  cancelPendingFocus();
+  if (typeof msg.tab === 'string') showTab(msg.tab);
+  if (msg.field === 'apikey') showTab('account');
+  if (msg.field === 'detect-calls') {
     showTab('general');
-    if (loaded) $('call-action').focus();
-    else pendingFocus = () => $('call-action').focus();
+    pendingFocus = () => $('call-action').focus();
+  } else if (msg.field === 'meetings-setup') {
+    showTab('assistants');
+    pendingFocus = () => window.openMeetingSetup();
+  } else if (ROWS.has(msg.field)) {
+    pendingFocus = () => focusRow(msg.field);
   }
-  // There is no API key field; a request for it opens the Account tab.
-  if (msg.type === 'focus' && msg.field === 'apikey') showTab('account');
-  if (msg.type === 'focus' && ROWS.has(msg.field)) {
-    if (loaded) focusRow(msg.field);
-    else pendingFocus = () => focusRow(msg.field);
+  if (loaded) {
+    pendingFocus?.();
+    pendingFocus = null;
   }
 });
 

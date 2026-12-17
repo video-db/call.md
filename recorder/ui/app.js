@@ -929,7 +929,7 @@
     const visible = {
       'login-row': settingsRows.login, 'update-quit-row': settingsRows.updates, 'credits-row': settingsRows.credits,
       'muted-row': settingsRows.muted && !linux, 'call-row': !linux, 'stop-row': !linux,
-      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !settingsRows.credits,
+      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !settingsRows.credits, 'ask-default': settingsRows.credits,
     };
     for (const group of panel.children) {
       if (!(visible[group.id] ?? !group.hidden)) continue;
@@ -940,20 +940,38 @@
         shell.append(heading);
         continue;
       }
-      const card = el('section');
+      const card = el('section', group.id);
+      for (const assistant of group.querySelectorAll('.asst')) {
+        const row = el('div', 'assistant', assistant.querySelector('.nm').firstChild.textContent.trim());
+        row.prepend(mark(assistant.dataset.assistant));
+        row.append(el('i', 'sk'));
+        card.append(row);
+      }
       for (const source of group.querySelectorAll('.row')) {
         if (!(visible[source.id] ?? !source.hidden)) continue;
         const label = source.querySelector('label') || source.firstElementChild;
         const row = el('div', source.classList.contains('stack') ? 'stack' : '', label.firstChild?.textContent || '');
         if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
         if (source.querySelector('#auth') || (source.querySelector('#update-check') && settingsRows.updates)) row.classList.add('with-hint');
-        if (source.querySelector('.info')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        if (source.id === 'during-row') row.textContent = label.textContent;
+        if (source.querySelector('.info') && (!source.querySelector('#summary-info') || settingsRows.summaryChoice)) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
           const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > .seg') ? 'wide' : '';
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);
+      }
+      if (group.id === 'summary-card' && settingsRows.summary) {
+        const prompt = el('i', 'sk prompt');
+        prompt.style.height = settingsRows.promptHeight + 'px';
+        card.append(prompt);
+      }
+      if (group.id === 'meetings-card') {
+        const status = el('div', 'meeting-status');
+        status.style.minHeight = (settingsRows.updated ? 65 : settingsRows.configured ? 51 : 45) + 'px';
+        status.append(el('i', 'sk'));
+        card.append(status);
       }
       if (card.childElementCount) shell.append(card);
     }

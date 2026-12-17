@@ -161,6 +161,7 @@
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; background: var(--win-grid); } }
 
 /* Keep the shimmer visible against the card fill in both themes. */
-.row > .sk, .settings-loading .sk { width: 190px; max-width: 46%; height: 30px; border-radius: 8px; box-shadow: inset 0 0 0 20px var(--win-fill-2); }
+.row > .sk, .settings-loading .sk, .asst > .sk { width: 190px; max-width: 46%; height: 30px; border-radius: 8px; }
+.row > .sk, .settings-loading .sk, .asst > .sk, .meetings-status > .sk, #summary-prompt.sk { box-shadow: inset 0 0 0 120px var(--win-fill-2); }
 :is(.settings-loading, .row) .sk.toggle { width: 34px; height: 20px; border-radius: 12px; }
 :is(.settings-loading, .row) .sk.wide { width: 178px; }

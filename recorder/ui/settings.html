@@ -318,7 +318,14 @@
   body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 11px; transform: none; }
   body[aria-busy=true] .row { position: relative; }
   body[aria-busy=true] .row:not(#screen-audio) > :not(:first-child, .sk),
-  body[aria-busy=true] :is(.asst, .meetings-status, .engine-note, #summary-prompt, .quick > :not(.sk)) { visibility: hidden; }
+  body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .meetings-status > :not(.sk), .engine-note, .quick > :not(.sk)) { visibility: hidden; }
+  body[aria-busy=true] :is(.asst, .meetings-status) { position: relative; }
+  body[aria-busy=true] .asst .logo svg { opacity: .35; }
+  .asst > .sk, .meetings-status > .sk { display: none; }
+  body[aria-busy=true] .asst > .sk { display: block; position: absolute; right: 10px; width: 190px; height: 30px; }
+  body[aria-busy=true] .meetings-status > .sk { display: block; position: absolute; width: 190px; margin: 0; }
+  body[aria-busy=true] #summary-prompt { color: transparent; border-color: transparent; overflow: hidden; }
+  body[aria-busy=true] #summary-prompt::placeholder { color: transparent; }
   .row > .sk { display: none; }
   body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
   body[aria-busy=true] .stack > .sk { top: 39px; transform: none; height: 120px; width: 100%; max-width: none; }

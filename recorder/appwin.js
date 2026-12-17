@@ -17,7 +17,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings']);
 function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
-  let openingTab = null;
+  let openingTab = null, openingRows;
   let win = null;
   let selected = null;
   let focusRow = null;
@@ -176,7 +176,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (paneAlive()) paneContents.close({ waitForBeforeUnload: true });
   }
   function sendOpen() {
-    const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(settings.rows && { rows: settings.rows() }) } : {};
+    const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(openingRows && { rows: openingRows }) } : {};
     send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}) });
     if (ready) focusRow = null;
   }
@@ -265,12 +265,13 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
   /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {
+    openingRows = settings.rows?.();
     openingTab = tab || (focus === 'apikey' ? 'account' : null);
     open(null, { view: 'settings' });
     if (!pane) createSettings();
     if (!paneOpen) {
       paneOpen = true;
-      settingsMessage({ type: 'show', ...(settings.rows && { rows: settings.rows() }) });
+      settingsMessage({ type: 'show', ...(openingRows && { rows: openingRows }) });
       placeSettings();
     }
     if (tab) settingsMessage({ type: 'focus', tab });

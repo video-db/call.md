@@ -34,6 +34,7 @@ function barMenuItem(label, icon, options) {
   const glyph = icon.cloneNode(true);
   glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
   glyph.classList.add('bar-icon');
+  row.ariaLabel = label;
   row.prepend(glyph);
   return row;
 }
@@ -420,14 +421,16 @@ function fillMore() {
   if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
   if (askInMenu) {
     const row = barMenuItem('Ask', askBot, { cls: 'ask', onClick: () => { closeMore(); askNow(); } });
-    setTip(row, askInMenu);
+    row.dataset.tip = askInMenu;
     top.push(row);
   }
   if (screenInMenu) {
-    const icon = chScreen.querySelector(screenSaid.kind === 'window' ? '.ico-win' : '.ico-disp');
-    const row = barMenuItem(screenInMenu, icon, { onClick: () => { closeMore(); screenAction(); } });
-    setTip(row, screenInMenu);
-    row.ariaLabel = chScreen.ariaLabel;
+    const { kind, paused } = screenSaid;
+    const icon = chScreen.querySelector(kind === 'window' ? '.ico-win' : '.ico-disp');
+    const label = kind === 'window' && state.screen.canPick ? 'Choose window' : `${paused ? 'Resume' : 'Pause'} ${kind}`;
+    const row = barMenuItem(label, icon, { onClick: () => { closeMore(); screenAction(); } });
+    row.dataset.tip = screenInMenu;
+    if (paused) row.querySelector('.bar-icon').classList.add('slashed');
     top.push(row);
   }
   const main = [

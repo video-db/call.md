@@ -1151,7 +1151,7 @@ test('Screen has the right accessible hint before a call and stays hidden withou
   }
 });
 
-test('the live transcript comes back with the full bar after the pill: Expand, the shortcut, and again', async (t) => {
+test('the live transcript stays with the pill and the full bar: Expand, the shortcut, and again', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
   await p.evaluate(() => {
@@ -1160,7 +1160,7 @@ test('the live transcript comes back with the full bar after the pill: Expand, t
     window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 0, running: true } });
   });
   await size('small');
-  await p.locator('#tx').waitFor({ state: 'hidden' }); // the pill hides it, after its short fade
+  await p.locator('#tx').waitFor({ state: 'visible' });
   await p.locator('#expand').click();
   await size('peek');
   await p.locator('#tx').waitFor({ state: 'visible' });
@@ -1169,7 +1169,7 @@ test('the live transcript comes back with the full bar after the pill: Expand, t
   await p.locator('#tx').waitFor({ state: 'visible' }); // full again, without the coach button
   await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
   await size('small');
-  await p.locator('#tx').waitFor({ state: 'hidden' });
+  await p.locator('#tx').waitFor({ state: 'visible' });
   await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
   await size('full');
   await p.locator('#tx').waitFor({ state: 'visible' });
@@ -1208,7 +1208,7 @@ test('Minimise while recording, switched on during a recording, shrinks the bar 
   assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 3000, running: true } }), base);
   await size('small');
-  assert.equal(await p.locator('#tx').isVisible(), false);
+  assert.equal(await p.locator('#tx').isVisible(), true);
   await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
   await size('full');
   assert.equal(await p.locator('#tx').isVisible(), true);

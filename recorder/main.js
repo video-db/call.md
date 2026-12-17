@@ -110,6 +110,7 @@ const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
+const Taskbar = require('./lib/taskbar');
 const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
@@ -340,6 +341,21 @@ const SIGNED_OUT_TEXT = 'Sign in again. Call.md could not read the sign-in it sa
 let tray = null;
 let widget = null;
 let appWindow = null;
+let taskbar = null;
+const pendingTasks = IS_WIN ? [Taskbar.command(process.argv)].filter(Boolean) : [];
+let tasksReady = false;
+
+function runTask(action) {
+  if (!tasksReady) return pendingTasks.push(action);
+  if (quitting || exiting) return;
+  if (action !== 'quit') callOffQuit('reopened');
+  Taskbar.dispatch(action, recorder.status, {
+    start: () => recordAction('taskbar'),
+    stop: stopAction,
+    settings: () => openSettings(),
+    quit: () => requestQuit({ fromMenu: true }).catch(report),
+  });
+}
 let auth = null;
 let recorder = null;
 // The chooser's pictures of each display and window (lib/previews.js): taken while it is open, sent to the controls only.
@@ -2101,7 +2117,10 @@ let mainChain = Promise.resolve();
 const CHAIN_WAIT_MS = 15_000; // a press that hangs never blocks the next one for longer than this
 function recordAction(source, extra = {}) {
   const previous = Promise.race([mainChain, new Promise((resolve) => setTimeout(resolve, CHAIN_WAIT_MS).unref())]);
-  const run = previous.then(() => recordActionNow(source, extra)).catch((error) => {
+  const run = previous.then(() => {
+    if (source === 'taskbar' && recorder.status !== 'idle') return null;
+    return recordActionNow(source === 'taskbar' ? 'menu' : source, extra);
+  }).catch((error) => {
     report(error);
     return null;
   });
@@ -3069,6 +3088,9 @@ function refreshTray(force = false) {
   if (!force && key === trayKey) return;
   trayKey = key;
   // The icon alone, no timer beside it: the menu bar shows in screen shares and recordings.
+  if (taskbar) {
+    try { taskbar.update(state.status); } catch (error) { report(error); }
+  }
   tray.setImage(trayImageFor(state.status));
   tray.setToolTip(`Call.md: ${menuHeader(state)}`);
   tray.setContextMenu(buildMenu(trayMenu(state), 'tray'));
@@ -5829,7 +5851,7 @@ function windowsIdentity() {
     const link = P.userPath(path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk'));
     const args = process.argv
       .slice(1)
-      .filter((a) => !/^--(remote-debugging|inspect)/.test(a))
+      .filter((a) => !/^--(remote-debugging|inspect)/.test(a) && !a.startsWith(Taskbar.prefix))
       .map(quoteArg)
       .join(' ');
     const want = { target: process.execPath, args, appUserModelId: APP_ID, description: 'Call.md by VideoDB: meeting recorder for Claude', icon, iconIndex: 0 };
@@ -6442,7 +6464,14 @@ async function boot() {
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
   }, action: appAction, background: windowBackground, log,
+    taskbar: IS_WIN ? { icon: nativeIcon(trayImages.app), quitting: () => quitting || exiting } : null,
     settings: { onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
+  if (IS_WIN) {
+    appWindow.open(null, { minimised: true });
+    // Packaged Windows builds start at their own entry point. Electron needs the script and profile.
+    const args = process.defaultApp ? [__filename, '--data-dir=' + DATA, '--runtime=' + RUNTIME].map(quoteArg) : [];
+    taskbar = Taskbar.createTaskbar({ app, win: appWindow.window(), program: process.execPath, args, nativeImage, log });
+  }
   tray = new Tray(trayImageFor('idle'));
   if (!IS_MAC) tray.on('click', () => appWindow.reveal());
   // The controls show every time call-md starts, whatever was hidden last time.
@@ -6560,6 +6589,8 @@ async function boot() {
   require('./lib/tidy').tidyLater({ installed: INSTALLED, version: PLUGIN.version, exe: app.getPath('exe'), dataDir: DATA, trash: (p) => shell.trashItem(p), busy: () => quitting || updatesBusy(), doneVersion: () => getSettings().tidied_version, markDone: (v) => setSettings({ tidied_version: v }), log });
   log('info', 'recorder ready', { version: PLUGIN.version, port, platform: `${process.platform}-${process.arch}`, servers: SERVERS.name });
   launchEvents();
+  tasksReady = true;
+  for (const task of pendingTasks.splice(0)) runTask(task);
 }
 
 /**
@@ -6697,6 +6728,8 @@ if (!app.requestSingleInstanceLock()) {
     .finally(() => app.exit(0));
 } else {
   app.on('second-instance', (_event, argv) => {
+    const action = IS_WIN && Taskbar.command(argv);
+    if (action) return runTask(action);
     // Opened again from Finder, Spotlight, the Start Menu or a relaunch: show the controls. Opened again while it waits
     // to close for a recording still processing, by a person or by the plugin asking for it, Call.md stays open.
     callOffQuit('reopened');

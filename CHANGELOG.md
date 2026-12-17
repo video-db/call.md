@@ -4,6 +4,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 ## 2.1.0
 
+- **Windows taskbar.** Calls stays in the taskbar with a recording indicator. Right-click to record, open Settings or quit.
 - **Recording controls.** The spinner stays centred on the button as a recording starts and saves.
 
 - **Recording controls.** The bar uses Phosphor icons, including a monitor for display capture, without changing the size of the controls.

@@ -28,6 +28,17 @@ function closeMore() {
   render();
 }
 
+// Keep the explanation available before the shared hover tooltip opens.
+function menuHelp(row, id, text) {
+  const help = el('span', '', text);
+  help.id = 'more-help-' + id;
+  help.hidden = true;
+  row.append(help);
+  row.classList.add('bar-help');
+  row.setAttribute('aria-describedby', help.id);
+  row.dataset.tip = text;
+}
+
 // Reuse the bar artwork when an action moves into the during-call group.
 function barMenuItem(label, icon, { control, ...options }) {
   const row = moreItem(label, options);
@@ -37,15 +48,7 @@ function barMenuItem(label, icon, { control, ...options }) {
   row.ariaLabel = label;
   row.prepend(glyph);
   if (control) {
-    // Keep the description available even before the shared hover tooltip opens.
-    const help = document.createElement('span');
-    help.id = 'more-help-' + control.id;
-    help.hidden = true;
-    help.textContent = control.dataset.tip;
-    row.append(help);
-    row.classList.add('bar-help');
-    row.setAttribute('aria-describedby', help.id);
-    row.dataset.tip = help.textContent;
+    menuHelp(row, control.id, control.dataset.tip);
     if (control.dataset.tipSettle) row.dataset.tipSettle = control.dataset.tipSettle;
   }
   return row;
@@ -119,22 +122,34 @@ function placeMore(open) {
   alignMoreRight();
 }
 
-// Anchor the original column, including during the width transition. Use an
-// overlay when neither side of that column can hold the extra 260 DIP.
+// Choose a side on the display, then slide only as far as the current
+// animated width needs to fit inside the fixed transparent window.
 function alignMoreRight() {
   const left = place.workLeft || 0;
   const right = Math.min(innerWidth, place.workRight || innerWidth);
   const width = panel.classList.contains('people-view') ? 346 : 300;
   const end = Math.min(right, Math.max(left + width, pixel(bar.getBoundingClientRect().right)));
   const start = end - width;
-  const attachRight = start - left < 260 && right - end >= 260;
+  const before = start - (place.areaLeft ?? left);
+  const after = (place.areaRight ?? right) - end;
+  const overlay = right - left < width + 260;
+  const attachRight = !overlay && before < 260 && after > before;
   const chevron = moreBox.querySelector('.recent-item .k');
   const arrow = attachRight ? '›' : '‹';
   if (chevron && chevron.textContent !== arrow) chevron.textContent = arrow;
+  // Clamp the painted frame first. A split and an overlay have different
+  // natural widths, so discard the old inline target before measuring again.
+  setLength(panel, '--more-limit', right - left);
+  const retarget = panel.classList.contains('with-recent') && panel.classList.contains('morphing')
+    && panel.classList.contains('recent-overlay') !== overlay;
+  const from = retarget && panel.getBoundingClientRect();
+  if (retarget) clearPanelSize();
   panel.classList.toggle('recent-right', attachRight);
-  panel.classList.toggle('recent-overlay', !attachRight && start - left < 260);
-  panel.style.left = attachRight ? start + 'px' : 'auto';
-  panel.style.right = attachRight ? 'auto' : innerWidth - end + 'px';
+  panel.classList.toggle('recent-overlay', overlay);
+  if (retarget) easePanelSize(from);
+  const span = parseFloat(getComputedStyle(panel).width);
+  panel.style.left = attachRight ? Math.min(start, right - span) + 'px' : 'auto';
+  panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';
 }
 
 const SVG_SPK = '<path d="M3.5 9h4l5-4.5v15l-5-4.5h-4z"/><path d="M16.5 8a5.5 5.5 0 0 1 0 8"/>';
@@ -585,8 +600,7 @@ function duringCallRow(o) {
   const label = `Open ${using.name} during calls`;
   const b = moreSwitch(label, o.duringCall === true, 'during');
   b.setAttribute('aria-label', label);
-  const row = el('div', 'during-row');
-  row.append(b, infoMark('A chat follows the call, a few minutes in'));
+  menuHelp(b, 'during', 'A chat follows the call, a few minutes in');
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');
@@ -603,5 +617,5 @@ function duringCallRow(o) {
     }
     b.firstChild.append(line);
   }
-  return [row];
+  return [b];
 }

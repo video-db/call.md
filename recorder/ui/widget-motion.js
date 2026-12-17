@@ -54,6 +54,19 @@ function resizeSmoothly(change) {
   if (REDUCED.matches || panel.hidden || !panel.classList.contains('show') || panel.classList.contains('morphing')) return change();
   const from = panel.getBoundingClientRect();
   change();
+  easePanelSize(from);
+}
+
+function clearPanelSize() {
+  clearTimeout(morphTimer2);
+  panel.classList.remove('morphing');
+  panel.style.width = '';
+  panel.style.height = '';
+  panel.style.removeProperty('--more-w');
+}
+
+function easePanelSize(from) {
+  if (REDUCED.matches) return;
   const to = panel.getBoundingClientRect();
   if (Math.abs(to.width - from.width) < 1 && Math.abs(to.height - from.height) < 1) return undefined;
   clearTimeout(morphTimer2);
@@ -70,13 +83,7 @@ function resizeSmoothly(change) {
   panel.classList.add('morphing');
   panel.style.width = `${to.width}px`;
   panel.style.height = `${to.height}px`;
-  morphTimer2 = setTimeout(() => {
-    panel.style.width = '';
-    panel.style.height = '';
-    panel.style.removeProperty('--more-w');
-    panel.classList.remove('morphing');
-  }, MORPH_MS);
-  return undefined;
+  morphTimer2 = setTimeout(clearPanelSize, MORPH_MS);
 }
 
 /**
@@ -112,9 +119,7 @@ function finishMorph(m) {
   panel.classList.remove('pop-more', 'pop-back');
   if (m.pop) {
     // A size easing in the list (resizeSmoothly) stops here, so it must not leave its size behind.
-    panel.classList.remove('morphing');
-    panel.style.width = '';
-    panel.style.height = '';
+    clearPanelSize();
     void panel.offsetWidth; // restart the animation
     panel.classList.add(m.pop);
     morphTimer2 = setTimeout(() => panel.classList.remove(m.pop), MORPH_MS);

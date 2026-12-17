@@ -49,11 +49,6 @@ const ICONS = {
   list: 'list.bullet.rectangle',
   settings: 'gearshape',
   help: 'questionmark.circle',
-  about: 'info.circle',
-  setup: 'checklist',
-  updates: 'arrow.down.circle',
-  diagnostics: 'stethoscope',
-  restart: 'arrow.clockwise',
   credits: 'creditcard',
   account: 'person.crop.circle',
   signIn: 'person.crop.circle',
@@ -250,9 +245,9 @@ function recentCallsMenuItems(s) {
 
 // The Help items the menu bar menu and the Mac app menu share. Check for Updates only in the standalone app, which
 // updates itself; Restart waits while a recording starts, runs or is saved.
-const updatesItems = (s) => (s.updates ? [{ label: 'Check for Updates', icon: ICONS.updates, action: 'updates' }] : []);
-const diagnosticsItem = () => ({ label: 'Export Diagnostics', icon: ICONS.diagnostics, action: 'diagnostics' });
-const restartItem = (s) => ({ label: 'Restart Call.md', icon: ICONS.restart, enabled: s.status === 'idle', action: 'restart' });
+const updatesItems = (s) => (s.updates ? [{ label: 'Check for Updates', action: 'updates' }] : []);
+const diagnosticsItem = () => ({ label: 'Export Diagnostics', action: 'diagnostics' });
+const restartItem = (s) => ({ label: 'Restart Call.md', enabled: s.status === 'idle', action: 'restart' });
 
 /** "Help ▸": About (Settings' About tab), setup again, a check for updates (the standalone app), a diagnostics report to send us, and a restart. Setup and restart wait while a recording starts, runs or is saved. */
 function helpItem(s) {
@@ -260,9 +255,9 @@ function helpItem(s) {
     label: 'Help',
     icon: ICONS.help,
     submenu: [
-      { label: 'About Call.md', icon: ICONS.about, action: 'about' },
+      { label: 'About Call.md', action: 'about' },
       // Setup on the controls again: Connect, Permissions and Ready, at the step that fits now.
-      { label: 'Set Up Call.md', icon: ICONS.setup, enabled: s.status === 'idle', action: 'setup' },
+      { label: 'Set Up Call.md', enabled: s.status === 'idle', action: 'setup' },
       ...updatesItems(s),
       diagnosticsItem(),
       restartItem(s),
@@ -278,14 +273,13 @@ function helpItem(s) {
  * source, with Reload and the developer tools under View.
  */
 function appMenu(s, { dev = false } = {}) {
-  const plain = (it) => Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'icon'));
   const keys = s.keys || {};
   return [
     {
       label: 'Call.md',
       submenu: [
         { label: 'About Call.md', action: 'about' },
-        ...updatesItems(s).map(plain),
+        ...updatesItems(s),
         SEP,
         { label: 'Settings', accelerator: SETTINGS_KEY, menuKey: true, action: 'settings' },
         SEP,
@@ -328,10 +322,10 @@ function appMenu(s, { dev = false } = {}) {
         { label: 'VideoDB Docs', action: 'docs' },
         { label: 'Report an Issue', action: 'report-issue' },
         SEP,
-        plain(diagnosticsItem()),
-        ...updatesItems(s).map(plain),
+        diagnosticsItem(),
+        ...updatesItems(s),
         SEP,
-        plain(restartItem(s)),
+        restartItem(s),
       ],
     },
   ];

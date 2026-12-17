@@ -2060,6 +2060,161 @@ async function recentMenu(page, layout, shared, live = false) {
   await page.locator('.recent-item').scrollIntoViewIfNeeded();
 }
 
+function recentLayout(width, h = 'center') {
+  const L = require('../recorder/ui/layout');
+  const area = { x: -width, y: 30, width, height: 900 };
+  const bar = { width: 337, height: 40 };
+  const anchor = L.screenAnchor({ dock: { h, v: 'bottom' } }, area, bar);
+  const layout = L.place({ area, anchor, bar, panel: { width: 720, height: 700 } });
+  const { bounds } = layout;
+  const areaLeft = area.x - bounds.x, areaRight = areaLeft + width;
+  return { ...L.forPage(layout), bounds, dock: h, areaLeft, areaRight,
+    workLeft: Math.max(0, areaLeft), workRight: Math.min(bounds.width, areaRight) };
+}
+
+for (const [os, scale] of [['MacIntel', 1], ['Win32', 1.5]]) {
+  test(`Recent calls retargets a split in flight when the work area shrinks on ${os}`, async t => {
+    const page = await fixture(t, 'light', scale, os);
+    if (os === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await recentMenu(page, recentLayout(580), true);
+    await page.waitForTimeout(300);
+    await page.locator('.recent-item').click();
+    await page.waitForFunction(() => panel.classList.contains('morphing') && panel.getBoundingClientRect().width > 550);
+    const layout = recentLayout(410, 'right');
+    const frames = await page.evaluate(async layout => {
+      emit({ type: 'layout', layout });
+      const boxes = [];
+      do {
+        const { x, right, width } = panel.getBoundingClientRect();
+        boxes.push({ x, right, width });
+        await new Promise(requestAnimationFrame);
+      } while (panel.classList.contains('morphing') && boxes.length < 90);
+      return boxes;
+    }, layout);
+    assert.ok(frames.every(f => f.x >= layout.workLeft - .05 && f.right <= layout.workRight + .05), JSON.stringify(frames));
+    assert.ok(frames.some(f => f.width > 300 && f.width < 410), JSON.stringify(frames));
+    assert.equal((await clientBox(page, '#panel')).width, 300);
+    assert.ok(await page.locator('.recent-back').isVisible());
+    // A motion-free change back across the threshold settles synchronously.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const wide = recentLayout(580, 'left');
+    const settled = await page.evaluate(layout => {
+      emit({ type: 'layout', layout });
+      const { x, width } = panel.getBoundingClientRect();
+      return { x, width, morphing: panel.classList.contains('morphing') };
+    }, wide);
+    assert.deepEqual(settled, { x: wide.workRight - 560, width: 560, morphing: false });
+  });
+}
+
+for (const [os, scale, platform] of [['Win32', 1.5, 'win32'], ['Linux x86_64', 1, 'linux']]) {
+  test(`Recent calls reports the painted panel origin throughout expansion on ${os}`, async t => {
+    const page = await fixture(t, 'dark', scale, os);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => emit({ type: 'shape' }));
+    for (const width of [560, 1440]) {
+      const layout = recentLayout(width);
+      await recentMenu(page, layout, true);
+      await page.waitForTimeout(300);
+      const frames = await page.evaluate(async () => {
+        const samples = [];
+        // Observe after placement, so a stale origin in the earlier shape report is visible.
+        const observer = new ResizeObserver(() => {
+          const { x, y, width, height } = panel.getBoundingClientRect();
+          const { parts } = sent.filter(m => m.type === 'shape').at(-1);
+          samples.push({ x, y, width, height, parts });
+        });
+        observer.observe(panel);
+        panel.querySelector('.recent-item').click();
+        await new Promise(resolve => setTimeout(resolve, 400));
+        observer.disconnect();
+        return samples;
+      });
+      assert.ok(frames.some(f => f.width > 300 && f.width < 560));
+      for (const f of frames) {
+        const region = widgetRects(f.parts, layout.bounds, platform);
+        const y = f.y + f.height / 2;
+        for (const x of [f.x + 8, f.x + f.width - 8]) {
+          assert.ok(region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height), JSON.stringify(f));
+        }
+      }
+      await page.locator('#more-btn').click();
+      await page.waitForTimeout(280);
+    }
+  });
+}
+
+for (const [os, scale] of [['MacIntel', 1], ['Win32', 1.5]]) {
+  test(`Recent calls chooses a side on the display and fits the fixed window on ${os}`, async t => {
+    const Layout = require('../recorder/ui/layout');
+    const main = await readFile(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const send = main.slice(main.indexOf('function sendLayout()'), main.indexOf('function placeWidget()'));
+    const page = await fixture(t, 'light', scale, os);
+    if (os === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    for (const [width, h, side] of [
+      [1440, 'center', 'left'], [1440, 'left', 'right'], [1440, 'right', 'left'],
+      [580, 'left', 'right'], [580, 'right', 'left'], [560, 'center', 'left'], [559, 'left', 'overlay'],
+    ]) {
+      // A display to the left of the primary tests both translation and clipping.
+      const area = { x: -width, y: 0, width, height: 900 };
+      const bar = { width: 337, height: 40 };
+      const anchor = Layout.screenAnchor({ dock: { h, v: 'bottom' } }, area, bar);
+      const layout = Layout.place({ area, anchor, bar, panel: { width: 720, height: 700 } });
+      const { bounds } = layout;
+      let place;
+      runInNewContext(send + 'sendLayout();', {
+        Layout, layout, anchor, widgetGate: null, workAreaFor: () => area, sendWidget: msg => { place = msg.layout; },
+      });
+      assert.equal(place.areaLeft, area.x - bounds.x);
+      assert.equal(place.areaRight, area.x + width - bounds.x);
+      await recentMenu(page, { ...place, bounds }, true);
+      const menu = await clientBox(page, '#panel');
+      const trigger = page.locator('.recent-item');
+      await page.waitForFunction(() => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === 300);
+      const mark = await page.evaluate(() => sent.length);
+      assert.equal(await trigger.locator('.k').innerText(), side === 'right' ? '›' : '‹');
+      await trigger.click();
+      await page.locator('.recent-card').last().waitFor();
+      const open = await clientBox(page, '#panel');
+      const target = side === 'left' ? menu.x - 260 : menu.x;
+      assert.equal(open.width, side === 'overlay' ? 300 : 560);
+      assert.equal(open.x, Math.max(place.workLeft, Math.min(target, place.workRight - open.width)));
+      assert.equal(open.height, menu.height);
+      assert.equal(await page.locator('.recent-back').isVisible(), side === 'overlay');
+      if (width === 580) assert.notEqual(open.x, target);
+      if (os === 'Win32') {
+        await page.waitForFunction(box => sent.filter(m => m.type === 'shape').at(-1)?.parts.some(
+          p => p.x === box.x && p.width === box.width), open);
+        const parts = await page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts);
+        const region = widgetRects(parts, bounds, 'win32');
+        for (const x of [open.x + 8, open.x + open.width - 8]) {
+          const y = open.y + open.height / 2;
+          assert.ok(region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height));
+        }
+      }
+      if (shots) {
+        for (const colorScheme of ['light', 'dark']) {
+          await page.emulateMedia({ colorScheme });
+          await shot(page, `recent-${os}-${width}-${h}-${colorScheme}`);
+        }
+      }
+      await page.waitForFunction(w => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === w, open.width);
+      if (side === 'overlay') await page.locator('.recent-back').click();
+      else await page.keyboard.press('Escape');
+      assert.deepEqual(await clientBox(page, '#panel'), menu);
+      await page.waitForFunction(() => sent.filter(m => m.type === 'size').at(-1)?.panel?.width === 300);
+      const reports = await page.evaluate(i => sent.slice(i).filter(m => m.type === 'size'), mark);
+      if (side !== 'overlay') assert.ok(reports.some(m => m.panel?.width === open.width));
+      for (const { bar, panel: content } of reports) {
+        const next = Layout.screenAnchor({ dock: anchor.dock }, area, bar);
+        assert.deepEqual(Layout.place({ area, anchor: next, bar, content, panel: { width: 720, height: 700 } }).bounds, bounds);
+      }
+      await page.locator('#more-btn').click();
+    }
+  });
+}
+
 async function scrollRecent(page) {
   const list = page.locator('.recent-scroll');
   await list.hover();
@@ -2334,10 +2489,16 @@ test('floating actions keep short names and separate help from the switch', asyn
       await page.evaluate(items => { window.callmd.invoke = async () => items; }, items);
       await show(page, status, { signedIn, askDefault: 'claude', assistants: [{ id: 'claude', name: 'Claude', state: 'setup' }] });
       await page.locator('#more-btn').click();
+      assert.equal(await page.locator('#more .su-info').count(), 0);
       if (signedIn) {
-        const row = page.locator('.during-row');
-        assert.equal(await row.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true }).count(), 1);
-        assert.equal(await row.locator('button + .su-info').getAttribute('aria-label'), 'A chat follows the call, a few minutes in');
+        const row = page.getByRole('menuitemcheckbox', { name: 'Open Claude during calls', exact: true });
+        const text = 'A chat follows the call, a few minutes in';
+        assert.equal(await page.locator('#' + await row.getAttribute('aria-describedby')).textContent(), text);
+        if (status === 'idle' && !shared) {
+          await row.hover();
+          await page.waitForFunction(text => tipEl.classList.contains('show') && tipTextEl.textContent === text, text);
+          assert.equal(await row.getAttribute('title'), null);
+        }
       }
       await page.locator('.recent-item').click();
       await page.locator('.recent-card').waitFor();

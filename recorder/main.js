@@ -508,8 +508,7 @@ function workAreaFor(a) {
 // the controls change: on macOS a resize draws the old frame at the new position for one frame, and the
 // panel's and the bar's transitions would resize it on every frame. The room left empty lets clicks
 // through to the app behind (windows.widgetHit).
-// 720 wide: the ⋮ list with Recent calls (560) hangs from the bar's right end, which takes 2 × 560 − the bar's width
-// (widget.js reportSize; at most 720, see 'size').
+// The renderer fits the menu and Recent calls together within this fixed width.
 const PANEL_ROOM = { width: 720, height: 700 };
 let reservedPanel = { ...PANEL_ROOM };
 
@@ -574,9 +573,12 @@ function sendLayout() {
   if (!layout) return;
   // The transparent window reserves room for cards and can be wider than the display.
   const area = workAreaFor(layout.anchor);
-  const workLeft = Math.max(0, area.x - layout.bounds.x);
-  const workRight = Math.min(layout.bounds.width, area.x + area.width - layout.bounds.x);
-  sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null, workLeft, workRight } });
+  // The display edges in widget coordinates can lie outside the reserved window.
+  const areaLeft = area.x - layout.bounds.x;
+  const areaRight = areaLeft + area.width;
+  const workLeft = Math.max(0, areaLeft);
+  const workRight = Math.min(layout.bounds.width, areaRight);
+  sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null, workLeft, workRight, areaLeft, areaRight } });
 }
 
 function placeWidget() {

@@ -88,8 +88,6 @@ function applyLayout(l) {
   // The room on this side of the bar (layout.js), less the transcript's: a taller panel, such as the ⋮ list near
   // the middle of a small screen, scrolls inside it. The panel sits beyond the transcript while it shows.
   if (typeof placeStack === 'function') placeStack();
-  // The ⋮ list keeps its place at the bar's right end through any new layout.
-  if (panel.classList.contains('more-open')) alignMoreRight();
 }
 
 // The full bar is the only layout. Its clip changes during the reveal, never
@@ -361,7 +359,8 @@ function fitStack(h, at, width, growth, left, right) {
 // Toasts, Welcome and the in-call picker keep their own widths and
 // centre on the bar as far as the edge of the window allows.
 function placePopover() {
-  if (panel.hidden || panel.classList.contains('more-open')) return;
+  if (panel.hidden) return;
+  if (panel.classList.contains('more-open')) return alignMoreRight();
   const width = panel.offsetWidth;
   const side = window.CallmdLayout.cardSide(place, width, innerWidth, MARGIN);
   const x = place.h === 'center' ? (innerWidth - width) / 2 : place.h === 'right' ? innerWidth - side - width : side;

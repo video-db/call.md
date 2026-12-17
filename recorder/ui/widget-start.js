@@ -25,9 +25,7 @@ function reportSize() {
     lastBar = { width, height: Math.ceil(height), nameWidth: Math.ceil(width) - Math.ceil(width - screenGrowth()) };
   }
   const p = panel.hidden ? null : panel.getBoundingClientRect();
-  // The ⋯ list hangs from the bar's right end, not its centre: a window centred on the bar needs
-  // 2 × list − bar of width for a list wider than the bar to fit, or its left is cut off.
-  const pw = p ? (panel.classList.contains('more-open') && p.width > lastBar.width ? 2 * p.width - lastBar.width : p.width) : 0;
+  const pw = p?.width || 0;
   // With the transcript showing, the room beyond the bar holds it and the panel beyond it (its own size, not
   // its size mid-transition).
   // The transcript's wanted height, not the one the room allows now: a window too short for it then grows.
@@ -86,6 +84,9 @@ function watchShape() {
     cancelAnimationFrame(frame);
     frame = 0;
     if (releasingStop) fitBar();
+    // A width transition advances before ResizeObserver places this frame.
+    // Sample the panel and its input region at the same origin.
+    if (!panel.hidden && panel.classList.contains('more-open')) alignMoreRight();
     const inMotion = Boolean(changing || settleBar || releasingStop);
     if (inMotion) schedule();
     const parts = [];

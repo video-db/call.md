@@ -26,8 +26,8 @@
   #bar-frame, #panel, #tx { position: absolute; }
   #panel { max-height: var(--room, none); }
   #panel.more-open { overflow-y: auto; overscroll-behavior: contain; }
-  #panel.more-open { width: 300px; }
-  #panel.more-open.with-recent:not(.recent-overlay) { width: 560px; }
+  #panel.more-open { --column: 300px; width: var(--column); max-width: var(--more-limit, 100%); }
+  #panel.more-open.with-recent:not(.recent-overlay) { width: calc(var(--column) + 260px); }
   #panel.more-open.morphing { overflow: hidden; } /* no scrollbar while the size eases */
   /* While the list's width eases (widget.js resizeSmoothly), its rows keep their final width against its right edge. */
   #panel.more-open.morphing > .more { width: var(--more-w, auto); margin-left: calc(100% - var(--more-w, 100%)); }
@@ -59,7 +59,7 @@
   .recent-card small { font: 500 11.5px/1.2 var(--font); color: rgb(var(--fg) / 0.55); }
   #panel .recent-card.is-hover { background: rgb(var(--fg) / 0.08); }
   .more .mi.recent-item.on { background: rgb(var(--fg) / 0.08); }
-  #panel.more-open.people-view { width: 346px; }
+  #panel.more-open.people-view { --column: 346px; }
   .fade-copy { position: fixed !important; margin: 0 !important; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
   #bar-frame { left: 50%; bottom: 16px; width: max-content; } /* its own width, never squeezed by where it is pinned */
   .panel, #tx { left: var(--stack-x); bottom: 70px; --tx: 0px; }
@@ -225,10 +225,6 @@
   .more .mi small .show { margin-left: 6px; color: var(--tonal-fg); cursor: pointer; }
   .more .mi.lead { min-height: 34px; font-weight: 600; } /* Ask about the call: the list's one action, a little taller and bolder */
   /* The default's Ask, then the other app's logo: one click away, never a second full row. */
-  .more .during-row { display: grid; grid-template-columns: max-content auto 1fr; align-items: center; }
-  .more .during-row .mi { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; gap: 0; }
-  .more .during-row .sw { grid-column: 3; }
-  .more .during-row .su-info { grid-area: 1 / 2; }
   .more .lead-row { display: flex; align-items: center; gap: 4px; }
   .more .lead-row > .lead { flex: 1; min-width: 0; }
   .more .mi.lead-other { flex: 0 0 34px; min-height: 34px; justify-content: center; padding: 0; opacity: .7; }
@@ -255,7 +251,7 @@
   /* #panel: a hidden card stays hidden under the list, whatever its kind's own layout (.msg.banner's grid) says. */
   .panel[hidden], #panel .msg[hidden], .tag[hidden] { display: none; }
   /* A layout that moves the cards from centred to pinned at an edge (or back) is applied at once (widget-placement.js). */
-  #panel.no-slide, #tx.no-slide { transition: opacity 0.16s ease !important; }
+  #panel.no-slide:not(.more-open.morphing), #tx.no-slide { transition: opacity 0.16s ease !important; }
   #panel.changing-side, #tx.changing-side { opacity: 0 !important; transition: opacity 160ms ease !important; }
   /* A message that asks nothing is a toast: one line as
      wide as its words, no label, no x; a click closes it, and a thin line drains as its time runs. */

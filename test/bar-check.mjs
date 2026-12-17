@@ -1905,6 +1905,39 @@ test('the full bar holds a cleared warning even at the minimum work area', async
   }
 });
 for (const platform of ['MacIntel', 'Win32']) {
+  test('Audio only keeps the slashed monitor before and during a call on ' + platform, async t => {
+    const displaysOnly = platform === 'Win32';
+    const page = await fixture(t, 'dark', displaysOnly ? 1.5 : 2, platform);
+    const source = (status, screen) => show(page, status, { screen: { available: true, displaysOnly, ...screen } });
+    const visible = page.locator('#ch-screen svg:visible');
+    for (const [status, screen] of [
+      ['idle', { state: 'off' }], ['idle', {}],
+      ['idle', { state: 'no_screen', label: 'Mic only' }],
+      ['recording', { state: 'off' }],
+    ]) {
+      await source(status, screen);
+      assert.equal(await visible.getAttribute('data-bar-icon'), 'monitor');
+      assert.notEqual(await visible.evaluate(el => getComputedStyle(el).maskImage), 'none');
+      const slash = await page.locator('#ch-screen').evaluate(el => {
+        const s = getComputedStyle(el, '::after');
+        return [s.content, s.clipPath, s.height];
+      });
+      assert.notEqual(slash[0], 'none');
+      assert.ok(['none', 'inset(0px)'].includes(slash[1]));
+      assert.ok(parseFloat(slash[2]) > 0);
+    }
+    await source('idle', { state: 'next', display: 1, label: 'Display 1' });
+    assert.equal(await visible.getAttribute('data-bar-icon'), 'monitor');
+    assert.equal(await visible.evaluate(el => getComputedStyle(el).maskImage), 'none');
+    if (!displaysOnly) {
+      await source('idle', { state: 'next', app: 'Notes', label: 'Notes' });
+      assert.equal(await visible.getAttribute('data-bar-icon'), 'appWindow');
+      await source('recording', { state: 'recording', app: 'Notes', paused: true });
+      assert.equal(await visible.getAttribute('data-bar-icon'), 'appWindow');
+      assert.notEqual(await visible.evaluate(el => getComputedStyle(el).maskImage), 'none');
+    }
+  });
+
   test('the screen chooser uses the bar window and speaker artwork on ' + platform, async t => {
     const displaysOnly = platform === 'Win32';
     const page = await fixture(t, 'light', displaysOnly ? 1.5 : 2, platform);

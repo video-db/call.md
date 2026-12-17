@@ -242,7 +242,7 @@ test('Ignore this app confirms once where visible, only after settings accept it
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const CC = require('../lib/callcard');
   for (const visible of [true, false]) for (const result of ['saved', 'failed', 'capped']) {
-    const hints = [], notices = [], opened = [];
+    const hints = [], notices = [], opened = [], dropped = [];
     const settings = { muted_apps: [] };
     class Notification extends EventEmitter {
       static isSupported() { return true; }
@@ -253,7 +253,7 @@ test('Ignore this app confirms once where visible, only after settings accept it
       source.match(/^function notify\([^]*?^}/m)[0],
       source.match(/^function cardMenu\([^]*?^}/m)[0], 'cardMenu',
     ].join('\n'), {
-      CC, dropCard() {}, getSettings: () => settings, flash: hint => hints.push(hint.text),
+      CC, dropCard: id => dropped.push(id), getSettings: () => settings, flash: hint => hints.push(hint.text),
       widgetShown: () => visible, showControls: () => opened.push('bar'), appWindow: { open: () => opened.push('app') },
       process, Notification, notifications: new Set(), NAME: 'Call.md', PageNotice: { options: () => ({}) },
       IS_MAC: false, trayImages: null,
@@ -262,7 +262,8 @@ test('Ignore this app confirms once where visible, only after settings accept it
         return { ok: result !== 'failed' };
       },
     });
-    menu({ kind: 'detected', app: 'ms-teams.exe' }, 'mute');
+    menu({ id: 'meeting', kind: 'detected', app: 'ms-teams.exe' }, 'mute');
+    assert.deepEqual(dropped, result === 'saved' ? ['meeting'] : []);
     const text = "Call.md won't ask about Microsoft Teams again.";
     assert.deepEqual(hints, visible && result === 'saved' ? [text] : []);
     assert.equal(notices.length, Number(!visible && result === 'saved'));

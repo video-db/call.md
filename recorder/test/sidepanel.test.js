@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function harness({ displays, area, session = 'x11', python = true, reveal, ...callbacks }) {
+function harness({ displays, area, session = 'x11', outer, python = true, reveal, ...callbacks }) {
   const listeners = new Map();
   const created = [];
   const reveals = [];
@@ -37,7 +37,10 @@ function harness({ displays, area, session = 'x11', python = true, reveal, ...ca
     }
     setBounds(b) { this.bounds = { ...b }; }
     getBounds() { return { ...this.bounds }; }
-    getNormalBounds() { return this.getBounds(); }
+    getContentBounds() { return this.getBounds(); }
+    getNormalBounds() { return outer ? outer(this.bounds) : this.getBounds(); }
+    isMaximized() { return false; }
+    isFullScreen() { return false; }
     isMinimized() { return !!this.minimized; }
     setMenuBarVisibility(on) { assert.equal(on, false); }
     isVisible() { return this.visible; }
@@ -130,6 +133,30 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       other.win().setBounds({ ...b, x: -1000 });
       other.panel.displayChanged();
       assert.ok(other.win().getBounds().x >= 0);
+    }
+  });
+}
+
+for (const scale of [1.25, 1.5, 1.75]) {
+  test(`the Windows pop-out keeps its viewport through five dock cycles at ${scale}x`, () => {
+    // The Windows outer rect encloses fractional edges. The renderer gets the client size.
+    const enclosing = dip => Math.ceil((Math.round(dip * scale) + 0.5) / scale);
+    const outer = b => ({ ...b, width: enclosing(b.width), height: enclosing(b.height) });
+    const target = { x: 85, y: 60, width: 510, height: 530 };
+    assert.equal(outer(target).height, 531);
+    let frame;
+    const h = harness({ platform: 'win32', displays: [laptop], outer,
+      onPlace(next) { frame = { ...next }; return { transcript: { frame } }; },
+      onDock() { h.panel.destroy(); } });
+    h.panel.show();
+    h.win().setBounds(target);
+    h.win().emit('resize');
+    for (let n = 0; n < 5; n++) {
+      if (n === 2) h.win().minimize();
+      h.send({ type: 'dock' });
+      assert.deepEqual(frame, { ...target, id: laptop.id });
+      h.panel.show();
+      assert.deepEqual(h.win().getContentBounds(), target);
     }
   });
 }

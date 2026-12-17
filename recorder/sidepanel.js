@@ -25,6 +25,19 @@ function createSidePanel({
   let ready = false;
   let openings = 0;
   let saveTimer;
+  let lastContent;
+
+  function normalFrame(own) {
+    const bounds = own.getNormalBounds();
+    if (platform !== 'win32') return bounds;
+    // At fractional scaling the outer rectangle can round out by a DIP.
+    // Keep its origin, but never feed that rounding back into the viewport.
+    if (!own.isMinimized() && !own.isMaximized() && !own.isFullScreen()) {
+      const { width, height } = own.getContentBounds();
+      lastContent = { width, height };
+    }
+    return { ...bounds, ...lastContent };
+  }
 
   function restore() {
     const a = area();
@@ -45,8 +58,7 @@ function createSidePanel({
 
   function remember(own) {
     if (own !== win || own.isDestroyed()) return;
-    // Normal bounds retain the last restore size even when a minimise beats the debounce.
-    const bounds = own.getNormalBounds();
+    const bounds = normalFrame(own);
     const { width, height } = bounds;
     if (width < minWidth || height < minHeight) return;
     let next = { width, height };
@@ -79,9 +91,15 @@ function createSidePanel({
     own.setMenuBarVisibility(false);
     own.setContentProtection(contentProtected());
     windows.lockNavigation(own);
-    if (platform === 'win32') own.setBounds(bounds);
+    if (platform === 'win32') {
+      lastContent = null;
+      own.setBounds(bounds);
+      normalFrame(own);
+    }
     function scheduleSave() {
       if (own !== win || (!own.isVisible() && !own.isMinimized())) return;
+      // A minimise can beat the debounce. Capture the normal content size now.
+      if (platform === 'win32') normalFrame(own);
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => remember(own), 200);
     }
@@ -198,7 +216,7 @@ function createSidePanel({
     destroy: retire,
     displayChanged() {
       if (compositor || !win || win.isDestroyed()) return;
-      const bounds = win.getNormalBounds();
+      const bounds = normalFrame(win);
       if (!screen.getAllDisplays().some(d => fits(bounds, d.workArea))) win.setBounds(restore());
     },
     send,

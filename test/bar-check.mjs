@@ -863,33 +863,55 @@ for (const scale of [1, 1.5, 2]) test('Starting and Saving paint the arc on the 
   for (const [status, radius] of [['starting', 10], ['stopping', 6]]) for (const colorScheme of ['light', 'dark']) {
     await show(page, status);
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-    const png = await page.locator('#main').screenshot();
-    const axes = await page.evaluate(async ([data, radius]) => {
-      const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
-      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
-      ctx.drawImage(image, 0, 0);
+    const capture = async css => {
+      const style = await page.addStyleTag({ content: css });
+      const png = await page.locator('#main').screenshot();
+      await style.evaluate(el => el.remove());
+      return png.toString('base64');
+    };
+    const images = [
+      (await page.locator('#main').screenshot()).toString('base64'),
+      await capture('#main::before { visibility: hidden !important }'),
+      await capture('#main::before, #main > * { visibility: hidden !important }'),
+    ];
+    const axes = await page.evaluate(async ([images, radius]) => {
+      const contexts = await Promise.all(images.map(async data => {
+        const image = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }));
+        const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        return ctx;
+      }));
+      const { width, height } = contexts[0].canvas;
       const mid = Math.round(16 * devicePixelRatio);
-      const background = ctx.getImageData(mid, 2, 1, 1).data[0];
-      return [ctx.getImageData(0, mid, image.width, 1), ctx.getImageData(mid, 0, 1, image.height)].map(line => {
+      const axes = [
+        contexts.map(ctx => ctx.getImageData(0, mid, width, 1)),
+        contexts.map(ctx => ctx.getImageData(mid, 0, 1, height)),
+      ];
+      return axes.map(([normal, noRing, empty]) => {
         // Weight each pixel by its contrast so a half-covered edge contributes half a pixel.
+        let diameter;
         function centre(side) {
           let sum = 0, mass = 0;
-          for (let i = 0; i < line.data.length; i += 4) {
+          for (let i = 0; i < normal.data.length; i += 4) {
             const pos = i / 4 + .5;
             const distance = (pos - mid) / devicePixelRatio;
             if (side ? Math.abs(distance * side - radius) > 3 : Math.abs(distance) > 7) continue;
-            const weight = Math.abs(line.data[i] - background);
+            const weight = side ? Math.abs(normal.data[i] - noRing.data[i]) : Math.abs(noRing.data[i] - empty.data[i]);
             mass += weight;
             sum += pos * weight;
           }
+          if (!side) diameter = mass / Math.abs(noRing.data[mid * 4] - empty.data[mid * 4]);
           return sum / mass;
         }
         const a = centre(-1), b = centre(1);
-        return { dot: centre(0), ring: (a + b) / 2, radius: (b - a) / 2 };
+        return { dot: centre(0), diameter, ring: (a + b) / 2, radius: (b - a) / 2 };
       });
-    }, [png.toString('base64'), radius]);
+    }, [images, radius]);
     for (const axis of axes) {
-      if (status === 'starting') assert.ok(Math.abs(axis.dot - axis.ring) <= .25, JSON.stringify(axis));
+      if (status === 'starting') {
+        assert.ok(Math.abs(axis.dot - axis.ring) <= .25, JSON.stringify(axis));
+        assert.ok(Math.abs(axis.diameter - 11 * scale) <= .25, JSON.stringify(axis));
+      } else assert.ok(Number.isNaN(axis.dot));
       assert.ok(Math.abs(axis.radius - radius * scale) <= .12, JSON.stringify(axis));
     }
   }

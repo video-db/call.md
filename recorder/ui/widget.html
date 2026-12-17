@@ -692,7 +692,12 @@
   #bar .ask .bot { margin: .5px; stroke-width: 2; }
   #bar #main svg { margin: -9px; }
   #main:not(.morphing) .dot { margin: -6.5px; }
-  .state-starting #main:not(.morphing) .dot { margin: -6px; }
+  /* Paint the 11 DIP dot from the ring centre. Fractional padding can round to one side. */
+  .state-starting #main:not(.morphing) .dot {
+    margin: -6px; padding: 0;
+    --aa: calc(var(--pixel, 1px) / 2);
+    background: radial-gradient(circle, currentColor calc(5.5px - var(--aa)), transparent calc(5.5px + var(--aa)));
+  }
   :is(.state-idle, .state-signedout, .state-signin) #main:not(.morphing) .dot { margin: -5px; }
   #bar button:not(#main) svg, #bar .levels { position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
   #bar #main svg { left: calc(50% + var(--snap-x, 0px)); top: calc(50% + var(--snap-y, 0px)); }

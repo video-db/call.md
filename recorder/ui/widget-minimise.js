@@ -5,7 +5,9 @@ const RESTORE_MS = 2000;
 const { MORPH, LEAVE } = window.CallmdPeek;
 const expandBtn = $('expand');
 let shrinkTimer = null;
+let startDeadline = 0;
 let shrinkAfter = 0;
+let autoFolding = false;
 let waitingForLeave = false;
 let nativeMenuOpen = false;
 let sizeMode = 'full';
@@ -16,7 +18,7 @@ let pendingClick = null; // a click made during a size change: the person's inpu
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
 const pressedPointers = new Set();
 let minuteLabel = '';
-const peek = window.CallmdPeek.create(changeSize);
+const peek = window.CallmdPeek.create(next => changeSize(next, next === 'small'));
 
 const compactActive = () => sizeMode === 'small';
 const inRecording = s => s.status === 'recording' || s.status === 'paused';
@@ -75,6 +77,7 @@ function compactState(before) {
     peek.reset('full');
     // Saving replaces Stop immediately. Never finish a fold against the old Stop insets.
     if (reveal) {
+      autoFolding = false;
       reveal.cancel();
       reveal = null;
       pendingSettle = false;
@@ -83,9 +86,9 @@ function compactState(before) {
       changing = false;
     }
     changeSize('full');
-  } else if (!inRecording(before) && state.minimised) {
+  } else if (!inRecording(before)) {
     // A recording starts on the full bar, so its start is seen, and becomes the pill a moment in.
-    shrinkAfter = performance.now() + RESTORE_MS;
+    startDeadline = performance.now() + RESTORE_MS;
   } else if (before.minimised && !state.minimised) {
     // Minimise the bar while recording, switched off in Settings during this recording: the full bar now, and no
     // shrink left pending from a time the bar was held full (a countdown, list or picker) or mid-reveal.
@@ -121,14 +124,24 @@ function overRecordingControls() {
 }
 
 function controlsBusy() {
-  return changing || pressedPointers.size > 0 || press || txResize || moreOpen || nativeMenuOpen || (!compactActive() && panelMode) || !state.visible;
+  return pressedPointers.size > 0 || press || txResize || moreOpen || nativeMenuOpen || panelMode || !state.visible;
 }
 
 // The initial two seconds are a minimum. Every interaction buys a fresh leave
 // delay, even when the control or card disappears under a stationary pointer.
 function autoShrink() {
-  if (sizeMode !== 'full' || !state.minimised || !inRecording(state)) return;
-  if (controlsBusy() || overRecordingControls()) {
+  if (!state.minimised || !inRecording(state)) return;
+  if (autoFolding && (overRecordingControls() || controlsBusy())) {
+    // Reverse the existing clip at its current position. Manual folds stay deliberate.
+    autoFolding = false;
+    peek.reset('full');
+    setSizeMode('full');
+    reveal.reverse();
+    render();
+    return;
+  }
+  if (sizeMode !== 'full') return;
+  if (changing || controlsBusy() || overRecordingControls()) {
     clearTimeout(shrinkTimer);
     shrinkTimer = null;
     waitingForLeave = true;
@@ -139,7 +152,7 @@ function autoShrink() {
     waitingForLeave = false;
     shrinkAfter = Math.max(shrinkAfter, performance.now() + LEAVE);
   }
-  const delay = shrinkAfter - performance.now();
+  const delay = Math.max(startDeadline, shrinkAfter) - performance.now();
   if (delay > 0) {
     shrinkTimer = setTimeout(() => {
       shrinkTimer = null;
@@ -149,11 +162,11 @@ function autoShrink() {
   }
   cancelShrink();
   peek.reset('small');
-  changeSize('small');
+  changeSize('small', true);
 }
 
 function holdPeek() {
-  peek.hold(Boolean(controlsBusy()));
+  peek.hold(changing || Boolean(controlsBusy()));
   autoShrink();
 }
 
@@ -221,7 +234,20 @@ function releaseLayout() {
   if (pointer && inRecording(state)) hitTest({ ...pointer, target: document.elementFromPoint(pointer.clientX, pointer.clientY) });
 }
 
-function changeSize(next) {
+function setSizeMode(next) {
+  const shrinking = next === 'small';
+  sizeMode = next;
+  bar.dataset.size = next;
+  if (!shrinking) {
+    minuteLabel = '';
+    bar.setAttribute('aria-label', 'Call.md controls');
+  }
+  for (const el of bar.children) {
+    if (el !== expandBtn && el !== stopBtn) el.inert = shrinking;
+  }
+}
+
+function changeSize(next, automatic = false) {
   if (sizeMode === next && !changing) return;
   // During a change only the latest size waits, and never in place of a click the person made meanwhile (Stop).
   if (changing) { pendingSettle = true; return; }
@@ -233,16 +259,8 @@ function changeSize(next) {
   if (shrinking && sizeMode === 'full') peek.coolDown();
   if (shrinking) freezeLayout();
   else if (compactActive() && inRecording(state)) holdStopPosition(true);
-  sizeMode = next;
   if (animate) bar.dataset.changing = '';
-  bar.dataset.size = next;
-  if (!shrinking) {
-    minuteLabel = '';
-    bar.setAttribute('aria-label', 'Call.md controls');
-  }
-  for (const el of bar.children) {
-    if (el !== expandBtn && el !== stopBtn) el.inert = shrinking;
-  }
+  setSizeMode(next);
   if (!animate) return finishReveal();
   render();
   // Separate keyframes at the same offset give the clip its easing and the waves a linear clock.
@@ -253,12 +271,14 @@ function changeSize(next) {
     { '--waves': '0', offset: shrinking ? .5 : .35 },
     { '--waves': to, '--fold': to, offset: 1 },
   ], MORPH);
+  autoFolding = automatic;
   reveal.onfinish = e => {
     if (e.target === reveal) finishReveal();
   };
 }
 
 function finishReveal() {
+  autoFolding = false;
   reveal = null;
   delete bar.dataset.changing;
   changing = false;
@@ -299,7 +319,7 @@ function trackPeek(e) {
   if (!changing && !press) {
     if (!over || compactActive() || releasingStop) holdStopPosition(over);
   }
-  if (sizeMode === 'full') return autoShrink();
+  if (sizeMode === 'full' || autoFolding) return autoShrink();
   // A shaped window stops receiving motion at its edge, before the usual 16 px margin.
   if (e.type === 'mouseleave' && document.documentElement.classList.contains('shaped')) return peek.leave();
   if (compactActive() && !over) return peek.leave();

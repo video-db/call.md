@@ -142,9 +142,9 @@
   @media (prefers-reduced-motion: reduce) { #ch-me .wave { display: none; } }
   /* Muted, or the screen off: dimmer, with a line through. */
   .ch.muted, .ch.screen.off { color: rgb(var(--fg) / 0.55); }
-  .ch.screen.off::after { content: ""; position: absolute; width: 22px; height: 1.8px; border-radius: 2px; background: currentColor; transform: rotate(-45deg); }
+  .ch.screen.off::after { content: ""; position: absolute; width: 22px; height: var(--pause-width, 1.125px); border-radius: 2px; background: currentColor; transform: rotate(-45deg); }
   /* The microphone's slash draws across it as it mutes, and back as it unmutes (not over the silent dot below). */
-  #ch-me:not(.silent)::after { content: ""; position: absolute; width: 22px; height: 1.8px; border-radius: 2px; background: currentColor; transform: rotate(-45deg); clip-path: inset(0 100% 0 0); transition: clip-path 0.24s var(--ease-out); }
+  #ch-me:not(.silent)::after { content: ""; position: absolute; width: 22px; height: var(--pause-width, 1.125px); border-radius: 2px; background: currentColor; transform: rotate(-45deg); clip-path: inset(0 100% 0 0); transition: clip-path 0.24s var(--ease-out); }
   #ch-me.muted::after { clip-path: inset(0); }
   /* Leave a narrow break where the animated slash crosses the outline. */
   #ch-me.muted svg, .ch.screen:is(.off, .slashed) .ico-disp, .more .bar-icon.slashed[data-bar-icon="monitor"] path {
@@ -553,7 +553,7 @@
   .ch.screen.live svg, .ch.screen.live .screen-name { flex: none; } /* clipped by the icon as it eases, never squeezed to an ellipsis */
   .ch.screen.live .screen-name { position: absolute; left: 31.5px; top: 0; font: 700 12.5px/30px var(--font); color: inherit; opacity: 0; transform: translateX(-4px); transition: opacity 280ms ease, transform 420ms var(--ease-out); }
   .ch.screen.live.shows-name .screen-name { position: static; opacity: 1; transform: none; transition-delay: 60ms, 0s; }
-  .ch.screen.live::after { content: ""; position: absolute; left: 4px; width: 22px; height: 1.8px; border-radius: 2px; background: currentColor; transform: rotate(-45deg); clip-path: inset(0 100% 0 0); transition: clip-path 0.3s var(--ease-out); }
+  .ch.screen.live::after { content: ""; position: absolute; left: 4px; width: 22px; height: var(--pause-width, 1.125px); border-radius: 2px; background: currentColor; transform: rotate(-45deg); clip-path: inset(0 100% 0 0); transition: clip-path 0.3s var(--ease-out); }
   .ch.screen.live.slashed::after { clip-path: inset(0); }
   #bar .ch.screen.live.audio { color: rgb(var(--fg) / 0.55); cursor: default; }
   @media (prefers-reduced-motion: reduce) { .ch.screen.live, .ch.screen.live .screen-name, .ch.screen.live::after { transition: none; } }

@@ -237,7 +237,7 @@ function alignFills(icon, left, top) {
     path.setAttribute('transform', `translate(${(start + width / 2) / unit - 96 * sx} 0) scale(${sx} 1)`);
     path.style.strokeWidth = String(width / (unit * sx));
     // The recording dot finishes its morph on those same stems.
-    setLength(mainBtn, '--pause-width', width / scale);
+    setLength(barFrame, '--pause-width', width / scale);
     setLength(mainBtn, '--pause-gap', gap / scale);
     setLength(mainBtn, '--pause-x', start / scale - 2.5);
     setLength(mainBtn, '--pause-y', (13 - 10.125 - width / scale) / 2);

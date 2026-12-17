@@ -330,7 +330,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       };
       fs.writeFileSync(dataFile, JSON.stringify({ settings }));
       await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
-      await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0);
+      await p.waitForFunction(() => document.getElementById('language').options.length > 0);
       await p.evaluate(() => window.showTab('assistants'));
       const tab = p.locator('#tab-assistants');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
@@ -363,7 +363,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
         fs.writeFileSync(dataFile, JSON.stringify({ settings, app }));
         const label = `${platform}, ${signedIn ? 'signed in' : 'signed out'}`;
         await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
-        await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('meetings-dir').textContent.length > 0);
+        await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('language').options.length > 0);
         await p.evaluate(() => window.showTab('assistants'));
         await sleep(300);
         const look = await broken('#tab-assistants');
@@ -425,7 +425,7 @@ try {
   await shot('calls-dark');
   const settingsPage = async () => { for (let i = 0; i < 60; i++) { const p = context.pages().find(p => !p.isClosed() && p.url().endsWith('/settings.html')); if (p) return p; await sleep(100); } return null; };
   const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
-  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0); };
+  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.getElementById('language').options.length > 0); };
   const account = async (message) => {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);

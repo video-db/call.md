@@ -342,7 +342,7 @@ try {
   const keysNote = await until(async () => { const t = await text(st, '#keys-note'); return /can't be used as a shortcut/.test(t) ? t : null; }, 4000);
   check('UI-W05c', 'Settings, under Shortcuts, says the saved shortcut could not be used', Boolean(keysNote), await text(st, '#keys-note'));
   // A request for the old API key field opens the Account tab; there is no key field, only Sign in with VideoDB.
-  await until(() => st.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => st.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   const atAccount = await until(() => st.evaluate(() => !document.getElementById('tab-account').hidden), 6000);
   check('UI-W11', 'a request for the API key field opens Settings at the Account tab', Boolean(atAccount));
   // Settings is in the app window: the window shows Settings and the Settings page fills its main area, below the toolbar.
@@ -428,7 +428,7 @@ try {
   await st.selectOption('#limit', '120');
   await wait(400);
   check('UI-S20', 'Longest recording saves at once', settings().max_recording_minutes === 120);
-  check('UI-S21', 'Settings says where meetings are saved', (await text(st, '#meetings-dir')) === MEETINGS, await text(st, '#meetings-dir'));
+  check('UI-S21', 'About has no meetings folder shortcut', !(await st.$('#meetings-dir, #open-folder')));
   await st.click('#key-record');
   await st.keyboard.down('Alt');
   await st.keyboard.down('Shift');
@@ -510,7 +510,7 @@ try {
   // ----- Pause cards and reminders, until tomorrow: Settings opened again still says so (not "For 1 hour").
   await request(ep, 'POST', '/settings', {});
   st = await page('settings.html');
-  await until(() => st.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => st.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   await st.selectOption('#dnd', 'tomorrow');
   await until(() => settings().dnd_until > Date.now(), 4000);
   await closePage(st);
@@ -879,7 +879,7 @@ try {
   // with it on, Settings says what the screen icon does and the controls have the icon.
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
-  await until(() => setC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
   const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').dataset.tip }));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
@@ -915,7 +915,7 @@ try {
   // Settings: the switch and the choice are there, with their defaults, and save at once.
   await request(epC, 'POST', '/settings', {});
   let stC = await pageC('settings.html');
-  await until(() => stC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => stC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   const rows = await stC.evaluate(() => ({
     notice: document.querySelector('label[for="notice"]').firstChild.textContent,
     noticeOn: document.getElementById('notice').checked,
@@ -1755,7 +1755,7 @@ try {
   // The switch off: the next recording shows no card.
   await request(epC, 'POST', '/settings', {});
   stC = await pageC('settings.html');
-  await until(() => stC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => stC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   await stC.click('#notice');
   await wait(400);
   const offSaved = settingsC().recording_notice === false && (await stC.textContent('#msg')).includes('Saved');

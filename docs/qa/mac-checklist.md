@@ -86,7 +86,7 @@ Use a second device (a phone in the call, or a YouTube video playing) as "Them".
 | E2 | Click Watch and the recording notification. Let a pending summary finish. | Each opens the same link. The summary and coach update in place. Automatic reloading ends once both arrive. |
 | E3 | Play the recording while notes are pending, seek and go full screen. | The recording plays without interruption through the next 20-second check. |
 | E4 | Menu bar: Recent Calls ▸, the newest call | The same page opens; the line says when and how long |
-| E5 | Menu bar › Recent Calls › All Calls then Settings › About › Meetings folder › Open | The Calls list opens in Call.md. Finder opens `~/Call.md`. |
+| E5 | Menu bar › Recent Calls › All Calls then ⋯ › Show files on a saved call | Finder opens that call’s folder. Settings › About has no folder shortcut. |
 | E5a | Set General › Open calls in to Call.md app. Stop a test call and reopen it from Recent Calls. Switch back to VideoDB and repeat. | Each action opens the selected destination. All Calls continues to open the list in the app. |
 | E5b | With Codex ready, turn on Settings › Assistants › Inside Call.md › Answers in Call.md. Open a synthetic saved call in the app. Try Ask, then Or answer here with Codex. Choose Not now, retry, approve and stop the answer. Repeat on Windows | Ask opens Claude or ChatGPT or its setup. The separate field explains what goes to OpenAI under the Codex account. Not now cancels. After consent the answer streams on the page and Stop ends it. During recording it says Available after the call. Browser review has no Codex field |
 | E6 | Ask Claude "recap the meeting" | summary.md is written and the review page shows the summary after `review --refresh` |

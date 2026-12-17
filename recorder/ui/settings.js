@@ -430,7 +430,6 @@ $('diagnostics').addEventListener('click', async () => {
   if (r && r.ok) message(`Saved diagnostics ${r.reportId}. ${platform === 'darwin' ? 'Finder' : 'File Explorer'} shows the file.`, 'note');
   else if (r && r.message) message(r.message, 'error');
 });
-$('open-folder').addEventListener('click', () => window.callmd.invoke('settings', { type: 'open-folder' }));
 
 /** Shows the account: who is signed in, or the ways to sign in. */
 function showAccount(account) {
@@ -519,7 +518,6 @@ function apply(data, { initial = false } = {}) {
   $('update-quit-row').hidden = !data.updates;
   $('update-quit').checked = s.update_on_quit !== false;
   $('share-usage').checked = s.share_usage !== false;
-  if (data.meetings_dir) $('meetings-dir').textContent = data.meetings_dir;
   coachDefault = data.coach_prompt_default || coachDefault;
   promptMax = Number(data.coach_prompt_max) || promptMax;
   $('coach-prompt').maxLength = promptMax;

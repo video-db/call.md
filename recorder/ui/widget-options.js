@@ -106,15 +106,22 @@ function placeMore(open) {
   alignMoreRight();
 }
 
-/** Its right edge on the bar's: measured from the window's right, so the list's own width never matters. */
+// Anchor the original column, including during the width transition. Use an
+// overlay when neither side of that column can hold the extra 260 DIP.
 function alignMoreRight() {
-  const b = bar.getBoundingClientRect();
-  panel.style.left = 'auto';
-  // Against a screen edge the window cannot grow to the bar's left: the list moves right as far as it must.
-  // While its width eases, the width it is going to (measured mid-way, the list would slide as it widens).
-  const eased = panel.classList.contains('morphing') && parseFloat(panel.style.width);
-  const room = Math.max(0, window.innerWidth - (eased || panel.offsetWidth));
-  panel.style.right = `${Math.min(room, Math.max(0, pixel(window.innerWidth - b.right)))}px`;
+  const left = place.workLeft || 0;
+  const right = Math.min(innerWidth, place.workRight || innerWidth);
+  const width = panel.classList.contains('people-view') ? 346 : 300;
+  const end = Math.min(right, Math.max(left + width, pixel(bar.getBoundingClientRect().right)));
+  const start = end - width;
+  const attachRight = start - left < 260 && right - end >= 260;
+  const chevron = moreBox.querySelector('.recent-item .k');
+  const arrow = attachRight ? '›' : '‹';
+  if (chevron && chevron.textContent !== arrow) chevron.textContent = arrow;
+  panel.classList.toggle('recent-right', attachRight);
+  panel.classList.toggle('recent-overlay', !attachRight && start - left < 260);
+  panel.style.left = attachRight ? start + 'px' : 'auto';
+  panel.style.right = attachRight ? 'auto' : innerWidth - end + 'px';
 }
 
 const SVG_SPK = '<path d="M3.5 9h4l5-4.5v15l-5-4.5h-4z"/><path d="M16.5 8a5.5 5.5 0 0 1 0 8"/>';
@@ -312,6 +319,40 @@ function morePeople(now = Date.now()) {
   return box;
 }
 
+// Keep Back outside the scroll at every height. Spend spare space on a heading and
+// extra fade padding only after two calls fit. Give the last complete row priority over actions.
+let recentSizer;
+function fitRecent(pane, back, heading, scroll, actions, all) {
+  const fade = () => scroll.classList.toggle('more-below', scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1);
+  scroll.addEventListener('scroll', fade);
+  const fit = () => {
+    heading.hidden = false;
+    const room = pane.clientHeight - back.offsetHeight;
+    const row = Math.ceil(parseFloat(getComputedStyle(scroll.firstElementChild).height));
+    const withAll = room - (all?.offsetHeight || 0);
+    const list = withAll - actions.reduce((sum, el) => sum + el.offsetHeight, 0);
+    const spare = list - 2 * row - heading.offsetHeight;
+    heading.hidden = spare < 0;
+    scroll.classList.toggle('faded', spare >= 32);
+    const parent = list < row ? scroll : pane;
+    for (const action of actions) {
+      if (action.parentNode !== parent) parent.insertBefore(action, all?.parentNode === parent ? all : null);
+    }
+    if (all) {
+      // In the smallest overlay even a button is taller than the viewport.
+      // Centre the last label in the visible part of the button at scroll end.
+      all.style.paddingTop = withAll < 0 ? -withAll + 'px' : '';
+      const end = withAll < row ? scroll : pane;
+      if (all.parentNode !== end) end.append(all);
+    }
+    fade();
+  };
+  recentSizer = new ResizeObserver(fit);
+  recentSizer.observe(pane);
+  recentSizer.observe(back);
+  fit();
+}
+
 function fillMore() {
   const o = state.options || {};
   const isLive = view() === 'recording' || view() === 'paused';
@@ -324,6 +365,8 @@ function fillMore() {
   const key = JSON.stringify([askInMenu, screenInMenu, peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
+  recentSizer?.disconnect();
+  recentSizer = null;
   panel.classList.toggle('people-view', moreView === 'people');
   // Only the ⋮ list widens for Recent calls; the AI list keeps its own width.
   panel.classList.toggle('with-recent', recentOpen && moreView === 'menu');
@@ -406,9 +449,16 @@ function fillMore() {
     panel.classList.add('chosen'); // a call's page opens: the list goes at once, without shrinking towards ⋮
     closeMore();
   };
-  // Each call a small card: its name, and under it when and how long (or Processing). All calls… stays a row.
-  const items = recentList.map((r) => {
-    if (r.action !== 'review-meeting') return moreItem(CAP.recentRow(r.label), { disabled: !r.enabled || !r.action, onClick: run(r) });
+  const footer = [];
+  let all;
+  const calls = [];
+  for (const r of recentList) {
+    if (r.action !== 'review-meeting') {
+      const row = moreItem(CAP.recentRow(r.label), { disabled: !r.enabled || !r.action, onClick: run(r) });
+      if (r.action === 'all-calls') all = row;
+      else (r.action ? footer : calls).push(row);
+      continue;
+    }
     const { title, meta } = CAP.recentCard(r.label);
     const card = Object.assign(document.createElement('button'), { type: 'button', className: 'recent-card', title: r.label });
     card.append(Object.assign(document.createElement('b'), { textContent: title }), Object.assign(document.createElement('small'), { textContent: meta }));
@@ -416,16 +466,22 @@ function fillMore() {
       e.stopPropagation();
       run(r)();
     });
-    return card;
-  });
-  if (items.length > 1 && recentList[recentList.length - 1].action === 'all-calls') items.splice(items.length - 1, 0, sep());
+    calls.push(card);
+  }
   const pane = Object.assign(document.createElement('div'), { className: 'more-recent' });
-  pane.append(moreHeading('Recent calls'), ...(items.length ? items : [moreItem('Looking for calls…', { disabled: true })]));
+  const scroll = Object.assign(document.createElement('div'), { className: 'recent-scroll' });
+  scroll.append(...(calls.length ? calls : [moreItem('Looking for calls…', { disabled: true })]));
+  const back = moreItem('Back', { cls: 'recent-back back', onClick: closeRecent });
+  const heading = moreHeading('Recent calls');
+  if (footer.length || all) footer.unshift(sep());
+  pane.append(back, heading, scroll, ...footer);
+  if (all) pane.append(all);
   const list = Object.assign(document.createElement('div'), { className: 'more-main' });
   list.append(...main);
   const cols = Object.assign(document.createElement('div'), { className: 'more-cols' });
   cols.append(pane, list);
-  return moreBox.replaceChildren(cols);
+  moreBox.replaceChildren(cols);
+  fitRecent(pane, back, heading, scroll, footer, all);
 }
 
 // ---------------------------------------------------------- the coach's list

@@ -58,7 +58,8 @@ function showKeys() {
     $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
   }
   const problem = notes.record || notes.stop || notes.minimise;
-  $('keys-note').textContent = problem || 'They work from any app.';
+  $('keys-note').hidden = !problem;
+  $('keys-note').textContent = problem || '';
   $('use-suggested').textContent = `Use ${label(suggested)} to record`;
   $('use-defaults').textContent = 'Restore defaults';
 }
@@ -235,7 +236,9 @@ function showDnd(until) {
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
   if (document.activeElement !== $('dnd')) $('dnd').value = !on ? 'off' : Number(until) === midnight ? 'tomorrow' : 'hour';
-  $('dnd-note').textContent = on ? `Paused until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Do not disturb';
+  $('dnd').querySelector('[value="hour"]').textContent = on && Number(until) !== midnight
+    ? `Until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : 'For 1 hour';
 }
 
 /** Open at login, Show the controls and Speaker names live with the ⋮ list's options (main.js setOption). */

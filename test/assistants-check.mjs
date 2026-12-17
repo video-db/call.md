@@ -1847,11 +1847,11 @@ test('Windows registers the bar shape even when hit testing already starts in na
 
 test('Settings separates short names from explanations and live values', async t => {
   const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
-  for (const id of ['account', 'version', 'meetings-dir', 'name-record', 'name-stop', 'name-minimise', 'dnd-note']) {
+  for (const id of ['account', 'version', 'meetings-dir', 'name-record', 'name-stop', 'name-minimise']) {
     assert.equal(await s.locator('#' + id).evaluate(node => node.parentNode.matches('.value') && !node.closest('label')), true, id);
   }
   for (const [id, text] of Object.entries({
-    'call-action': 'In Zoom, Meet, Teams or Slack huddles',
+    dnd: 'Do not disturb', 'call-action': 'In Zoom, Meet, Teams or Slack huddles',
     review: 'Opens in Call.md', 'coach-prompt': 'Uses a little VideoDB credit',
     notice: 'A reminder to tell people, with Copy', 'open-during': 'A chat follows the call, a few minutes in',
   })) {
@@ -1859,6 +1859,11 @@ test('Settings separates short names from explanations and live values', async t
     assert.equal(await info.getAttribute('aria-label'), text);
     assert.equal(await info.getAttribute('data-tip'), text);
   }
+  assert.equal(await s.locator('#shortcuts-head .info').getAttribute('data-tip'), 'They work from any app.');
+  assert.equal(await s.locator('#keys-note').isHidden(), true);
+  await s.evaluate(() => { window.qa.data.settings.dnd_until = Date.now() + 3600000; window.qa.emit({ type: 'changed' }); });
+  await s.waitForFunction(() => document.querySelector('#dnd').value === 'hour');
+  assert.match(await s.locator('#dnd option:checked').textContent(), /^Until /);
   const labels = await s.locator('.row label').evaluateAll(nodes => nodes.map(n => n.innerText.trim()));
   assert.deepEqual(labels.filter(name => name.endsWith('…') || name.split(/\s+/).length > 4), []);
 });

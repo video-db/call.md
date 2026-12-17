@@ -24,7 +24,9 @@ let tipGoneAt = 0; // when the pointer left a showing tooltip: the next control'
 
 /** What a control's tooltip says now: its name, and its shortcut when it has one. */
 function tipFor(el) {
-  return TIP.split(el.dataset.tip || '', Object.values(state.keys || {}));
+  const tip = TIP.split(el.dataset.tip || '', Object.values(state.keys || {}));
+  if (el === stopBtn) tip.keys = tip.keys.replace(/\+Period$/, '+.');
+  return tip;
 }
 
 /**

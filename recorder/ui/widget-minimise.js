@@ -3,9 +3,6 @@
 // The compact toolbar uses the same protected window, placement and recording actions as the bar.
 const RESTORE_MS = 2000;
 const { MORPH, FADE_MS } = window.CallmdPeek;
-const quickStop = $('quick-stop');
-const quickTime = $('quick-time');
-const compact = $('compact');
 const expandBtn = $('expand');
 let restoreTimer = null;
 let sizeMode = 'full';
@@ -104,14 +101,11 @@ function renderCompact(now) {
   }
   if (sizeMode !== 'small') return;
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  const time = clock(ms);
-  if (quickTime.textContent !== time) quickTime.textContent = time;
-  quickStop.dataset.tip = `Stop · ${time}`;
-  compact.querySelector('.levels').classList.toggle('live', state.status === 'recording' && !state.micSilent && CAP.speaking(caps, state, 'me', now));
+  expandBtn.querySelector('.levels').classList.toggle('live', state.status === 'recording' && !state.micSilent && CAP.speaking(caps, state, 'me', now));
   const minute = [sizeMode, view(), Math.floor(ms / 60000)].join('/');
   if (minuteLabel !== minute) {
     minuteLabel = minute;
-    const description = `${view()} ${time}`;
+    const description = `${view()} ${clock(ms)}`;
     bar.setAttribute('aria-label', `Call.md controls, ${compactActive() ? 'minimised, ' : ''}${description}`);
   }
 }
@@ -126,7 +120,7 @@ async function changeSize(next) {
   const old = bar.getBoundingClientRect();
   const reduce = REDUCED.matches;
   const fade = (el, from, to) => el.animate([{ opacity: from }, { opacity: to }], FADE_MS).finished;
-  const extras = [...bar.children].filter(el => el !== compact);
+  const extras = [...bar.children].filter(el => el !== expandBtn && el !== stopBtn);
   const shrinking = next === 'small';
   // Becoming the pill: the transcript fades with the bar's own controls while its window starts to open (main.js
   // pillTranscript), so the two cross over in one motion rather than one after the other.
@@ -216,30 +210,20 @@ for (const event of ['pointerup', 'pointercancel']) document.addEventListener(ev
   holdPeek();
 });
 bar.addEventListener('click', e => {
-  if (!changing) return;
+  // Stop always stays mounted. Its native click (including Enter and Space) runs immediately.
+  if (!changing || stopBtn.contains(e.target)) return;
   e.stopImmediatePropagation();
   e.preventDefault();
   const button = e.target.closest('button');
   const action = view();
   if (button) afterMorph(() => {
     if (action !== view()) return;
-    if (button === quickStop || button === stopBtn) button.click();
-    else if (button === expandBtn) expandNow();
+    if (button === expandBtn) expandNow();
     else if (button.checkVisibility()) button.click();
   });
 }, true);
 bar.addEventListener('dblclick', e => {
-  if (!e.target.closest('button, .flagged')) toggleCompact();
-});
-quickStop.addEventListener('click', () => {
-  if (inRecording(state)) stopBtn.click();
-});
-quickStop.addEventListener('keydown', e => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    chooseCompact(false);
-    afterMorph(() => stopBtn.focus());
-  }
+  if (!e.target.closest('button')) toggleCompact();
 });
 // Expand opens the full bar at once, for now: it becomes the pill again once the pointer leaves, as after a peek.
 // Keeping it full is Settings › General › Minimise the bar while recording; the first Expands say so (main.js).
@@ -250,10 +234,11 @@ function expandNow() {
     peek.reset('peek');
     changeSize('peek');
     send({ type: 'expanded' });
+    afterMorph(() => {
+      // Hiding Expand can blur it to the body. A newer keyboard selection takes precedence.
+      const focus = document.activeElement;
+      if (sizeMode === 'peek' && canMinimise() && (focus === expandBtn || focus === document.body)) mainBtn.focus();
+    });
   });
 }
-expandBtn.addEventListener('click', () => {
-  const focused = document.activeElement === expandBtn;
-  expandNow();
-  if (focused) afterMorph(() => mainBtn.focus());
-});
+expandBtn.addEventListener('click', expandNow);

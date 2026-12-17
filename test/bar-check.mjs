@@ -5,7 +5,9 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const { defaultHotkeys, keyText } = require('../recorder/lib/keys');
 const shots = process.env.BAR_SHOTS;
 let browser;
 const errors = [];
@@ -63,6 +65,8 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
       for (const [id, height] of [['bar', 40], ['main', 32], ['ai-btn', 30], ['ch-me', 30], ['more-btn', 30], ['hide-btn', 30]]) {
         assert.equal((await page.locator('#' + id).boundingBox()).height, height, id);
       }
+      assert.equal(await page.locator('#ch-me').evaluate(el => getComputedStyle(el).borderTopRightRadius), '6px');
+      assert.equal(await page.locator('#ai-btn').evaluate(el => getComputedStyle(el).borderTopLeftRadius), '6px');
       await snap(name);
       if (name === 'ready' || name === 'recording') {
         const btn = page.locator(name === 'ready' ? '#main' : '#stop');
@@ -85,6 +89,9 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5]) {
     await page.evaluate(() => chooseCompact(true));
     await page.waitForFunction(() => !changing);
     await snap('small');
+    await show(page, 'recording', { minimised: true, muted: { them: true } });
+    await snap('small-audio-off');
+    assert.ok(await page.locator('#expand').evaluate(el => el.classList.contains('warning')));
     await show(page, 'paused', { minimised: true });
     await snap('small-paused');
   });
@@ -102,7 +109,7 @@ test('Stop, Cancel and the speaker restore action each send a single command', a
       assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop')), [{ type: 'stop' }]);
     }
   }
-  await page.locator('#status').click();
+  await page.locator('#speaker').click();
   assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'mute')), [{ type: 'mute', side: 'them' }]);
 });
 
@@ -129,7 +136,7 @@ test('losing capture ends the drag once and leaves the next click available', as
   await show(page, 'recording');
   await page.evaluate(() => chooseCompact(true));
   await page.waitForFunction(() => !changing);
-  const r = await page.locator('#quick-stop').boundingBox();
+  const r = await page.locator('#stop').boundingBox();
   const x = r.x + r.width / 2, y = r.y + r.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -150,9 +157,9 @@ async function actions(page) {
 test('a moved press never activates audio or Stop, and never blocks keyboard input', async t => {
   const page = await fixture(t);
   await show(page, 'recording', { muted: { them: true } });
-  await drag(page, '#status', 10);
-  assert.deepEqual(await actions(page), ['start', 'move', 'end']);
-  await page.locator('#status').click();
+  await drag(page, '#speaker', 10);
+  assert.deepEqual(await actions(page), []);
+  await page.locator('#speaker').click();
   assert.deepEqual(await actions(page), ['mute']);
   for (const distance of [4, 22]) {
     await drag(page, '#stop', distance);
@@ -162,14 +169,17 @@ test('a moved press never activates audio or Stop, and never blocks keyboard inp
   assert.deepEqual(await actions(page), ['stop']);
   await page.evaluate(() => chooseCompact(true));
   await page.waitForFunction(() => !changing);
-  const small = page.locator('#quick-stop');
-  await drag(page, '#quick-stop', 10);
+  const small = page.locator('#stop');
+  await drag(page, '#stop', 10);
   await small.press('Space');
   assert.deepEqual(await actions(page), ['start', 'move', 'end', 'stop']);
   await small.click();
   assert.deepEqual(await actions(page), ['stop']);
   await small.press('Enter');
-  await page.waitForFunction(() => !changing && document.activeElement === stopBtn);
+  assert.deepEqual(await actions(page), ['stop']);
+  assert.ok(await page.evaluate(() => compactActive() && !changing));
+  await page.locator('#expand').press('Enter');
+  await page.waitForFunction(() => !changing && document.activeElement === mainBtn);
   assert.deepEqual(await actions(page), []);
 });
 
@@ -208,21 +218,74 @@ for (const scale of [1, 1.5]) test('Windows margins stay transparent during a co
   }
 });
 
-test('full Stop during expansion replays once per activation', async t => {
+test('the time is the accessible Stop name, including remaining minutes', async t => {
+  const page = await fixture(t);
+  await show(page, 'starting');
+  const stop = page.locator('#stop');
+  assert.equal(await stop.getAttribute('aria-label'), 'Cancel starting');
+  assert.equal(await stop.getAttribute('data-tip'), 'Cancel');
+  await page.evaluate(() => { startingSince -= 10000; render(); });
+  assert.equal(await stop.innerText(), 'Still starting…');
+  await show(page, 'recording');
+  assert.equal(await stop.getAttribute('aria-label'), 'Stop recording, 12 minutes 4 seconds');
+  assert.equal(await stop.getAttribute('data-tip'), 'Stop: ⌥⇧.');
+  await show(page, 'paused', { elapsedMs: 5160000, limitMs: 5400000 });
+  assert.equal(await stop.getAttribute('aria-label'), 'Stop recording, 1 hour 26 minutes, 4 minutes left');
+  assert.equal(await stop.locator('#left').innerText(), '4 min');
+  await show(page, 'stopping');
+  assert.equal(await stop.isVisible(), false);
+  assert.equal(await page.locator('#status').innerText(), 'Saving');
+});
+
+test('the same Stop handles both sizes, mid-motion input and drag release', async t => {
   const page = await fixture(t);
   await show(page, 'recording');
-  for (const key of ['click', 'Enter', 'Space']) {
-    await page.evaluate(() => chooseCompact(true));
+  await page.evaluate(() => { window.original = stopBtn; });
+  const stop = page.locator('#stop');
+  const stops = () => page.evaluate(() => sent.filter(m => m.type === 'stop').length);
+  for (const small of [false, true]) {
+    if (small) await page.evaluate(() => chooseCompact(true));
     await page.waitForFunction(() => !changing);
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.evaluate(() => chooseCompact(false));
-    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
-    if (key === 'click') await page.evaluate(() => stopBtn.click());
-    else await page.locator('#stop').press(key);
-    await page.waitForFunction(() => !changing);
-    assert.deepEqual(await actions(page), ['stop']);
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const { x, y } = await stop.boundingBox();
+    await page.mouse.move(x + 10, y + 10);
+    await page.mouse.down();
+    await page.mouse.move(x + 24, y + 10);
+    await page.mouse.up();
+    assert.equal(await stops(), 0);
+    for (const action of ['Enter', 'Space', 'click']) {
+      if (action === 'click') await stop.click();
+      else await stop.press(action);
+      assert.equal(await stops(), 1);
+      await page.evaluate(() => { sent.length = 0; });
+    }
   }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.mouse.move(0, 0);
+  for (const small of [false, true]) {
+    await page.evaluate(on => chooseCompact(on), small);
+    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
+    // Hold the actual animation at its midpoint, leaving pointer hit testing enabled.
+    await page.evaluate(() => {
+      window.motion = bar.getAnimations().find(a => a.effect.getTiming().duration === 420);
+      motion.pause();
+      motion.currentTime = 210;
+    });
+    const box = await stop.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await stops(), 1);
+    await stop.press('Enter');
+    assert.equal(await stops(), 2);
+    await stop.press('Space');
+    assert.equal(await stops(), 3);
+    assert.ok(await page.evaluate(() => changing && stopBtn === original));
+    await page.evaluate(() => motion.play());
+    await page.waitForFunction(() => !changing);
+    assert.equal(await stops(), 3);
+    await page.evaluate(() => { sent.length = 0; });
+  }
+  await page.locator('#expand').press('Enter');
+  await page.waitForFunction(() => !changing && document.activeElement === mainBtn);
+  assert.equal(await stops(), 0);
 });
 
 test('a second touch cannot clear a cancelled mouse press on Stop', async t => {
@@ -258,8 +321,12 @@ test('a delayed physical release after lost capture cannot activate the pressed 
   const page = await fixture(t);
   await show(page, 'recording', { muted: { them: true } });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  for (const id of ['stop', 'status']) for (const [dx, delay] of [[1, 50], [8, 550]]) {
-    const button = page.locator('#' + id);
+  for (const id of ['stop', 'speaker', 'small']) for (const [dx, delay] of [[1, 50], [8, 550]]) {
+    if (id === 'small' && dx === 1) {
+      await page.evaluate(() => chooseCompact(true));
+      await page.waitForFunction(() => !changing);
+    }
+    const button = page.locator(id === 'speaker' ? '#speaker' : '#stop');
     const r = await button.boundingBox();
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     await page.mouse.move(x, y);
@@ -270,10 +337,82 @@ test('a delayed physical release after lost capture cannot activate the pressed 
     await page.waitForFunction(() => !press && !pressing);
     await page.waitForTimeout(delay);
     await page.mouse.up();
-    assert.deepEqual(await actions(page), id === 'stop' || dx < 4 ? [] : ['start', 'move', 'end']);
+    assert.deepEqual(await actions(page), id !== 'small' || dx < 4 ? [] : ['start', 'move', 'end']);
     await page.locator('#stop').press('Space');
     assert.deepEqual(await actions(page), ['stop']);
     await button.click();
-    assert.deepEqual(await actions(page), [id === 'stop' ? 'stop' : 'mute']);
+    assert.deepEqual(await actions(page), [id === 'speaker' ? 'mute' : 'stop']);
   }
+});
+
+test('Stop shows its shortcut separately from the label and remaining minutes', async t => {
+  const page = await fixture(t);
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const stop = keyText(defaultHotkeys(platform).stop, platform);
+    const chip = platform === 'darwin' ? '⌥⇧.' : 'Ctrl+Alt+Shift+.';
+    for (const near of [false, true]) {
+      await page.mouse.move(0, 0);
+      await show(page, 'recording', { keys: { stop }, limitMs: near ? 964000 : null });
+      await page.locator('#stop').hover();
+      await page.waitForFunction(() => tipOn === stopBtn);
+      await shot(page, 'stop-tip-' + platform + (near ? '-limit' : ''));
+      assert.equal(await page.locator('#tip-text').innerText(), near ? 'Stop · 4 min left' : 'Stop');
+      assert.equal(await page.locator('#tip-keys').innerText(), chip);
+      assert.ok(await page.locator('#tip-keys').isVisible());
+    }
+  }
+});
+
+test('Expand during shrink always restores Pause focus without stopping', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const key of ['click', 'Enter', 'Space']) {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => bar.hasAttribute('data-changing'));
+    await page.evaluate(() => {
+      window.motion = bar.getAnimations().find(a => a.effect.getTiming().duration === 420);
+      motion.pause();
+      motion.currentTime = 160;
+    });
+    const pad = page.locator('#expand');
+    if (key === 'click') {
+      const r = await pad.boundingBox();
+      await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    } else await pad.press(key);
+    await page.evaluate(() => motion.play());
+    await page.waitForFunction(() => !changing && sizeMode === 'peek' && document.activeElement === mainBtn);
+    assert.deepEqual(await actions(page), []);
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => !changing);
+  }
+});
+
+for (const queued of [false, true]) test((queued ? 'Queued' : 'Direct') + ' Expand respects Tab to Stop before the reveal ends', async t => {
+  const page = await fixture(t);
+  await show(page, 'recording');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const pauseAt = async (mode, ms) => {
+    await page.waitForFunction(mode => changing && sizeMode === mode && bar.hasAttribute('data-changing'), mode);
+    await page.evaluate(ms => {
+      window.motion = bar.getAnimations().find(a => a.effect.getTiming().duration === 420);
+      motion.pause();
+      motion.currentTime = ms;
+    }, ms);
+  };
+  await page.evaluate(() => chooseCompact(true));
+  if (queued) await pauseAt('small', 160);
+  else await page.waitForFunction(() => !changing && sizeMode === 'small');
+  await page.locator('#expand').press('Enter');
+  if (queued) await page.evaluate(() => motion.play());
+  await pauseAt('peek', 120);
+  for (let i = 0; i < 12 && !await page.evaluate(() => document.activeElement === stopBtn); i++) await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'stop');
+  await page.evaluate(() => motion.play());
+  await page.waitForFunction(() => !changing);
+  const selected = await page.evaluate(() => document.activeElement.id);
+  await page.keyboard.press('Space');
+  assert.equal(selected, 'stop');
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'stop' || m.type === 'main').map(m => m.type)), ['stop']);
 });

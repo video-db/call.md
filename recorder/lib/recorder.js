@@ -496,6 +496,7 @@ class Recorder {
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.openWhenReady = new Set();
     this.pages = new Pages.PageQueue({
+      quitting: () => this.quitting,
       verifyLegacy: async (id, info) => {
         const job = new MediaJob(this, id, info);
         await job.verifyOwner({ explicit: true });
@@ -1573,7 +1574,8 @@ class Recorder {
       // A call still processing is listed as such, and opens its page all the same.
       const held = this.pages.held(id, info);
       const processing = Boolean(info.export && info.export.status === 'pending') || info.status === 'processing' || Boolean(!held && info.page_pending && !info.shared_page);
-      out.push({ id, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.hasPage(info) ? { shared: true } : {}) });
+      const last = out.length === 0 ? { pageOffer: this.pages.copyOffer(id, info) } : {};
+      out.push({ id, ...last, title: typeof info.title === 'string' ? info.title : null, started_at: info.started_at || null, ended_at: info.ended_at, ...(processing ? { processing: true } : {}), ...(Pages.hasPage(info) ? { shared: true } : {}) });
     }
     return out;
   }
@@ -5857,7 +5859,7 @@ class Recorder {
     if (this.openWhenReady.has(id)) {
       if (result.status === 'uncertain') {
         this.openWhenReady.delete(id);
-        this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, text: result.message, actions: [{ id: 'copy-page', label: 'Copy link', quiet: true }], ms: 7000 });
+        this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, pageOffer: this.pages.copyOffer(id), text: result.message, actions: [{ id: 'copy-page', label: 'Copy link', quiet: true }], ms: 7000 });
         return;
       }
       if (result.ok || result.status === 'removed') {
@@ -5890,7 +5892,7 @@ class Recorder {
     const removed = state.status === 'removed';
     if (removed || state.status === 'uncertain' || state.status === 'recording_failed') this.openWhenReady.delete(id);
     else this.openWhenReady.add(id);
-    this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, text: state.message,
+    this.d.ui.flash({ kind: 'hint', slot: 'call-page', meeting: id, pageOffer: this.pages.copyOffer(id), text: state.message,
       actions: removed || state.status === 'uncertain' ? [{ id: 'copy-page', label: 'Copy link', quiet: true }] : [], ms: 7000 });
   }
 
@@ -6406,10 +6408,10 @@ class Recorder {
     const base = { meeting_id: id, transcript_file: path.join(dir, 'transcript.md'), summary_file: path.join(dir, 'summary.md') };
     if (what === 'transcript') return { ok: true, ...base, title: (store.readJson(path.join(dir, 'info.json')) || {}).title };
     if (what === 'page') {
-      const { page, title, restored } = await this.pages.copy(id, retryUncertain, expectedPage) || {};
+      const { page, title, restored, source } = await this.pages.copy(id, retryUncertain, expectedPage) || {};
       if (!page) return { ok: false, message: 'Could not copy the link. Try again later.' };
       if (!page.ok) return page;
-      return { ok: true, ...base, title, page: { url: page.url, restored: Boolean(restored) },
+      return { ok: true, ...base, title, ...(retryUncertain ? { source } : {}), page: { url: page.url, restored: Boolean(restored) },
         access: "Open Share in VideoDB to check or change who can open this page. New pages start private; pages made by earlier versions keep the access they had. Viewers can see the recording, transcript, summary and coach's take." };
     }
     const { info, rec, live } = await this.readyRecording(id);

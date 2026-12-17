@@ -56,9 +56,9 @@
       return u.href;
     } catch { return null; }
   }
-  function callMenuItems({ id, unresolvedPage }, open, act) {
+  function callMenuItems({ id, unresolvedPage, pageOffer }, open, act) {
     const items = [['Open', () => open(id)]];
-    if (unresolvedPage) items.push(['Copy page link', () => act({ type: 'copy-call-page', id })]);
+    if (unresolvedPage) items.push(['Copy page link', () => act({ type: 'copy-call-page', id, pageOffer })]);
     items.push(['Show files', () => act({ type: 'open-folder', id })]);
     return items;
   }

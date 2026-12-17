@@ -458,7 +458,7 @@
     const tip = kind === 'nudge' && Number.isInteger(f.tip) ? f.tip : null; // the coach tip it shows (addTip's id)
     const id = kind === 'tip' && typeof f.id === 'string' && f.id ? f.id : null; // a tip about Call.md: which (lib/tips.js)
     // inline: its button sits on the line beside the words (Ask's notice), never on a row of its own.
-    const msg = { kind, tag: f.tag || '', text: f.text.trim(), ms, left: ms, at: now, closable: true, warn, actions, ...(f.inline === true ? { inline: true } : {}), ...(slot ? { slot } : {}), ...(meeting ? { meeting } : {}), ...(tip ? { tip } : {}), ...(id ? { id } : {}) };
+    const msg = { kind, tag: f.tag || '', text: f.text.trim(), ms, left: ms, at: now, closable: true, warn, actions, ...(f.inline === true ? { inline: true } : {}), ...(slot ? { slot } : {}), ...(meeting ? { meeting } : {}), ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}), ...(tip ? { tip } : {}), ...(id ? { id } : {}) };
     if (slot) {
       q.waiting = q.waiting.filter((m) => m.slot !== slot);
       if (q.current && q.current.slot === slot) {

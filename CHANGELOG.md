@@ -5,6 +5,8 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 ## 2.1.0
 
 - **Calls and Settings on Linux X11** keep the keyboard in the app you switched to while the window was opening. Bringing the window forward again requests focus immediately.
+- **Settings opens faster.** Tabs and labels appear while your preferences load. Returning to Settings refreshes the values.
+
 - **Settings.** Recording no longer has a separate window explanation. On Linux, Screen shows **Audio only**. About no longer lists the meetings folder. In Calls, choose **Show files** from a call’s menu to open its folder.
 
 - **Hindi and English together.** The app includes a Devanagari font for mixed-language summaries and transcripts. Shared pages use local fonts for Indic scripts.

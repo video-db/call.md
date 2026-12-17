@@ -1,4 +1,4 @@
-@font-face { font-family: Figtree; src: url('fonts/FigtreeVariable.woff2') format('woff2'); font-weight: 360 900; font-display: block; }
+@font-face { font-family: Figtree; src: url('fonts/FigtreeVariable.woff2') format('woff2'); font-weight: 360 900; font-display: swap; }
 /* The window's own palette (theme.css --win-*), with the theme's accents. Type: three sizes (14 reading, 12.5 hints and
  * meta, 11 caps labels) and three weights (450, 500, 600); only the call's title (26) and the summary's outcome (17) are larger. */
 :root { color-scheme: light dark; --font: Figtree, "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --bg: var(--win-bg); --side: var(--win-side); --text: var(--win-text); --muted: var(--win-muted); --faint: var(--win-faint); --edge: var(--win-edge); --hair: var(--win-hair); --fill: var(--win-fill); --hover: var(--win-hover); --selected: var(--win-pick);
@@ -313,7 +313,6 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .tab-content > .button + .button { margin-left: 8px; }
 .failure { color: var(--amber); }
 .skeleton { padding: 2px 0 4px; }
-.sk { height: 12px; margin: 10px 0; border-radius: 6px; background: linear-gradient(90deg, var(--win-grid) 0%, var(--win-grid) 30%, var(--win-raised) 50%, var(--win-grid) 70%, var(--win-grid) 100%); background-size: 300% 100%; animation: shimmer 1.8s ease-in-out infinite; }
 /* Transcript, as the popped-out window draws it: a search row, then each speaker's name (14/500, You in your colour)
  * with the time, over their lines as bubbles (14/20 at 450); a click on either plays it. */
 .search.transcript-search { width: 100%; height: 40px; margin: 0 0 12px; padding: 0 10px 0 12px; border-radius: 12px; }
@@ -519,7 +518,6 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 @keyframes appear { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes draw { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
-@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 /* Reduce Motion: nothing moves; colours and opacity still change, at once or with a fade. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-property: opacity, background-color, color !important; scroll-behavior: auto !important; }
@@ -542,3 +540,50 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .connect-actions .more { width: 28px; min-height: 28px; padding: 0; border-radius: 8px; color: var(--muted); }
 .connect-actions .more:hover, .connect-actions .more.open { background: var(--hover); }
 .agent-toggle[aria-pressed="true"] { background: var(--tonal-bg); color: var(--tonal-fg); }
+
+/* The window can paint Settings while its isolated renderer starts. */
+.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; container-type: inline-size; }
+.settings-loading { max-width: 640px; font: 450 14px/20px var(--font); color: var(--win-text); }
+.settings-loading nav { display: flex; gap: 22px; height: 31px; border-bottom: 1px solid var(--win-hair); margin-bottom: 18px; color: var(--win-muted); }
+.settings-loading nav > * { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 10px; font-weight: 500; flex: none; }
+.settings-loading svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.settings-loading strong { color: var(--win-text); box-shadow: 0 2px currentColor; }
+.settings-loading strong svg { color: var(--accent); }
+@container (max-width: 576px) {
+  .settings-loading nav { gap: 14px; }
+  .settings-loading nav > * { gap: 5px; }
+}
+@container (max-width: 520px) {
+  .settings-loading nav { margin-inline: -20px; justify-content: space-between; gap: 0; }
+  .settings-loading nav > * { gap: 3px; }
+}
+.settings-loading nav.compact { height: 37px; }
+.settings-loading nav.compact > * { justify-content: center; padding: 0 8px 6px; min-width: 36px; gap: 5px; }
+.settings-loading nav.compact > span span { display: none; }
+.settings-loading section { padding: 0 16px; background: var(--win-fill); border-radius: 12px; margin-bottom: 16px; }
+.settings-loading section div { display: flex; align-items: center; min-height: 54px; padding: 11px 0; gap: 12px; }
+.settings-loading section div:not(:last-child) { border-bottom: 1px solid var(--win-hair); }
+.settings-loading section svg { margin-left: -8px; color: var(--win-faint); width: 14px; height: 14px; }
+.settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; }
+.settings-loading section .with-hint { min-height: 73px; }
+.settings-loading section .with-hint .sk { width: 132px; align-self: flex-start; }
+.settings-loading section span { margin-left: auto; }
+.settings-loading h2 { margin: 22px 2px 8px; color: var(--win-faint); font: 600 11px/1 var(--font); letter-spacing: .06em; text-transform: uppercase; }
+.settings-loading section + h2:has(svg) { line-height: 18px; }
+.settings-loading nav + h2 { margin-top: 0; }
+.settings-loading p { margin: 0 2px 10px; color: var(--win-muted); font-size: 13px; }
+.settings-loading footer { position: sticky; bottom: 0; background: var(--win-bg); color: var(--win-muted); padding: 12px 0 4px; font-size: 12.5px; }
+.settings-loading .sk { margin: 0 0 0 auto; animation-iteration-count: 5; }
+.settings-loading section .stack { display: block; }
+.settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 36px; }
+.settings-loading .ask-default { padding-top: 6px; }
+.settings-loading .ask-default .assistant { gap: 14px; min-height: 48px; padding: 6px 0; border: 0; }
+.settings-loading .assistant .assistant-mark { margin: 0; width: 30px; height: 30px; background: var(--win-fill-2); }
+.settings-loading .assistant .assistant-mark svg { margin: 0; width: 20px; height: 20px; fill: currentColor; stroke: none; opacity: .35; }
+.settings-loading .assistant .assistant-mark path { fill: var(--win-text); }
+.settings-loading .ask-default .assistant + div:not(.assistant) { margin-top: 6px; border-top: 1px solid var(--win-hair); }
+.settings-loading .summary-card > div:first-child { min-height: 55px; }
+.settings-loading .summary-card > div:nth-child(2) { border: 0; }
+.settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 14px; }
+.settings-loading .summary-card { display: flow-root; }
+.settings-loading .meetings-card .meeting-status .sk { margin: 0; height: 12px; }

@@ -900,15 +900,95 @@
     go('connect'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; quoteHide(); header(); renderConnect();
     if (from !== 'connect') rise();
   }
-  // Settings is its own page (settings.html), which main lays over this main area: this page keeps the area empty
-  // and says where it is, now and whenever the window is resized.
+  // Parse the bundled page once, off the open path. Only static labels and SVGs are copied.
+  let settingsPage;
+  invoke({ type: 'settings-template' }).then(html => {
+    if (typeof html !== 'string') return;
+    settingsPage = new DOMParser().parseFromString(html, 'text/html');
+    if (S.view === 'settings') paintSettingsShell();
+  });
+  let requestedTab, settingsRows;
+  function paintSettingsShell() {
+    const shell = el('div', 'settings-loading');
+    shell.setAttribute('aria-hidden', 'true');
+    if (!settingsPage) {
+      shell.append(el('div', 'sk'));
+      $('content').replaceChildren(shell);
+      return;
+    }
+    const page = settingsPage;
+    const panel = page.getElementById('tab-' + requestedTab) || page.getElementById('tab-general');
+    const tabs = el('nav');
+    for (const button of page.querySelectorAll('.tabs button')) {
+      const label = el(button.getAttribute('aria-controls') === panel.id ? 'strong' : 'span');
+      label.append(button.querySelector('svg').cloneNode(true), el('span', '', button.textContent));
+      tabs.append(label);
+    }
+    shell.append(tabs);
+    const linux = root.callmd.platform === 'linux';
+    const visible = {
+      'login-row': settingsRows.login, 'update-quit-row': settingsRows.updates, 'credits-row': settingsRows.credits,
+      'muted-row': settingsRows.muted && !linux, 'call-row': !linux, 'stop-row': !linux,
+      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !settingsRows.credits, 'ask-default': settingsRows.credits,
+    };
+    for (const group of panel.children) {
+      if (!(visible[group.id] ?? !group.hidden)) continue;
+      if (group.previousElementSibling?.id === 'ask-signed-out' && !settingsRows.credits) continue;
+      if (group.matches('.seg-head, .lede')) {
+        const heading = el(group.matches('.lede') ? 'p' : 'h2', '', group.textContent);
+        if (group.querySelector('.info')) heading.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        shell.append(heading);
+        continue;
+      }
+      const card = el('section', group.id);
+      for (const assistant of group.querySelectorAll('.asst')) {
+        const row = el('div', 'assistant', assistant.querySelector('.nm').firstChild.textContent.trim());
+        row.prepend(mark(assistant.dataset.assistant));
+        row.append(el('i', 'sk'));
+        card.append(row);
+      }
+      for (const source of group.querySelectorAll('.row')) {
+        if (!(visible[source.id] ?? !source.hidden)) continue;
+        const label = source.querySelector('label') || source.firstElementChild;
+        const row = el('div', source.classList.contains('stack') ? 'stack' : '', label.firstChild?.textContent || '');
+        if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
+        if (source.querySelector('#auth') || (source.querySelector('#update-check') && settingsRows.updates)) row.classList.add('with-hint');
+        if (source.id === 'during-row') row.textContent = label.textContent;
+        if (source.querySelector('.info') && (!source.querySelector('#summary-info') || settingsRows.summaryChoice)) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
+        else {
+          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > .seg') ? 'wide' : '';
+          row.append(el('i', 'sk ' + kind));
+        }
+        card.append(row);
+      }
+      if (group.id === 'summary-card' && settingsRows.summary) {
+        const prompt = el('i', 'sk prompt');
+        prompt.style.height = settingsRows.promptHeight + 'px';
+        card.append(prompt);
+      }
+      if (group.id === 'meetings-card') {
+        const status = el('div', 'meeting-status');
+        status.style.minHeight = (settingsRows.updated ? 65 : settingsRows.configured ? 51 : 45) + 'px';
+        status.append(el('i', 'sk'));
+        card.append(status);
+      }
+      if (card.childElementCount) shell.append(card);
+    }
+    shell.append(el('footer', '', page.getElementById('msg').textContent));
+    $('content').replaceChildren(shell);
+    tabs.classList.toggle('compact', tabs.lastElementChild.getBoundingClientRect().right > tabs.getBoundingClientRect().right);
+  }
   function settingsBounds() {
     const r = $('content').getBoundingClientRect();
     send({ type: 'settings-bounds', rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
   }
-  function showSettings() {
+  function showSettings(tab, rows) {
+    requestedTab = tab === 'ask' ? 'assistants' : tab;
+    settingsRows = rows;
     go('settings'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; quoteHide(); header();
-    $('content').className = 'content settings-content'; $('content').replaceChildren(); $('content').setAttribute('aria-busy', 'false');
+    $('content').className = 'content settings-content'; $('content').setAttribute('aria-busy', 'false');
+    paintSettingsShell();
     settingsBounds();
   }
   new ResizeObserver(() => { if (S.view === 'settings') settingsBounds(); }).observe($('content'));
@@ -978,7 +1058,7 @@
         showCalls();
       } else if (message.id) openCall(message.id);
       else if (message.view === 'connect') showConnect();
-      else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(); }
+      else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(message.tab, message.rows); }
       else showCalls(message.search === true);
     } else if (message.type === 'settings-closed') { if (S.view === 'settings') showCalls(); }
     else if (message.type === 'refresh') { refreshState(); if (S.view === 'call') refreshCall(); }
@@ -990,6 +1070,7 @@
     if (r.active && !r.paused && sec(r.elapsedSec) !== null) $('rec-clock').textContent = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
   }, 1000);
   send({ type: 'ready' });
+  root.requestIdleCallback(() => send({ type: 'warm-settings' }), { timeout: 1000 });
   refreshState();
   // Main refreshes the visible window every three seconds; do not run a second disk poll here.
   doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { refreshState(); if (S.view === 'call') refreshCall(); } });

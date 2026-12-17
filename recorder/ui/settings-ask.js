@@ -225,7 +225,7 @@
   }
 
   function render(next) {
-    if (!next || !next.features) return;
+    if (!activePane || !next?.features) return;
     data = next;
     if (next.needsConsent) consent[next.needsConsent.feature] = { engine: next.needsConsent.engine, text: next.needsConsent.text };
     if (next.chosen) {
@@ -263,17 +263,18 @@
   const meetingModel = () => data?.features?.meetings;
   const engineNames = { 'claude-code': 'Claude Code', codex: 'Codex' };
   let flow = null;
-  let setupRequested = false;
-  // The Calls window can request setup before Settings has received its first model.
-  function showRequestedSetup() {
-    if (!setupRequested || !meetingModel()) return;
-    setupRequested = false;
-    if (!sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
-  }
+  window.openMeetingSetup = () => {
+    if (meetingModel() && !sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
+  };
   window.callmd.on('settings', msg => {
-    if (msg?.type !== 'focus' || msg.field !== 'meetings-setup') return;
-    setupRequested = true;
-    showRequestedSetup();
+    if (msg?.type !== 'hide') return;
+    // close fires in a later task. Discard this visit before a fast reopen can redraw the old choices.
+    // Main already cancels the setup when it hides the pane.
+    clearSheet();
+    data = null;
+    for (const state of [asking, consent]) for (const key of Object.keys(state)) delete state[key];
+    clearTimeout(toastTimer);
+    $('toast').hidden = true;
   });
 
   function drawMeetings(model) {
@@ -296,8 +297,7 @@
       : last?.updatedAt
       ? `Updated ${time(last.updatedAt)} · ${last.count} meeting${last.count === 1 ? '' : 's'} · via ${e ? e.name : 'your assistant'}${account ? ' (' + account + ')' : ''}`
       : '';
-    if (flow?.page === 'choose') drawChoices();
-    showRequestedSetup();
+    if (sheet.open && flow?.page === 'choose') drawChoices();
   }
 
   const invokeMeetings = (m) => window.callmd.invoke('settings', { feature: 'meetings', ...m });
@@ -546,8 +546,10 @@
   }
 
   function openSheet(opener) {
-    flow = { opener };
-    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(render).catch(() => null);
+    const current = flow = { opener };
+    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
+      if (flow === current && sheet.open) render(reply);
+    }).catch(() => null);
     drawChoices();
   }
   setupButton.addEventListener('click', () => openSheet(setupButton));
@@ -558,17 +560,21 @@
     }
     send({ type: 'feature-on', feature: 'meetings', on: sw.checked });
   });
-  sheet.addEventListener('close', () => {
-    if (sheet.open) return;
-    if (!flow?.completed && (flow?.page !== 'choose' || flow?.opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+  function clearSheet() {
     clearTimeout(flow?.timer);
-    const opener = flow?.opener;
     flow = null;
     sheet.replaceChildren();
-    opener?.focus({ preventScroll: true });
+  }
+  sheet.addEventListener('close', () => {
+    if (sheet.open || !flow) return;
+    const { completed, page, opener } = flow;
+    if (!completed && (page !== 'choose' || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+    clearSheet();
+    if (activePane) opener?.focus({ preventScroll: true });
   });
 
   async function recheck() {
+    if (!activePane || !loaded) return;
     const next = await window.callmd.invoke('settings', { type: flow ? 'ask-recheck' : 'engines-check' });
     if (next && next.settings) apply(next); // a reply without the settings changes nothing
   }

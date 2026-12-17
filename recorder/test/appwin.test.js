@@ -417,7 +417,7 @@ test('Settings opens in the app window: its own isolated page over the main area
   assert.equal(v.visible, false);
   h.send({ type: 'settings-bounds', rect: { x: 212.4, y: 52, width: 900, height: 700 } });
   assert.equal(v.visible, false);
-  v.webContents.emit('did-finish-load');
+  v.webContents.emit('dom-ready');
   assert.equal(v.visible, true);
   same(v.bounds, { x: 212, y: 52, width: 900, height: 700 });
   for (const rect of [null, { x: 'a', y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: Infinity, height: 1 }]) {
@@ -434,54 +434,82 @@ test('openSettings({ tab, focus }) routes to the tab or field, before and after 
   const v = h.view();
   h.controller.openSettings({ focus: 'detect-calls' });
   same(v.webContents.sent, [], 'nothing is sent before the page can listen');
-  v.webContents.emit('did-finish-load');
-  same(v.webContents.sent, [['settings', { type: 'focus', tab: 'about' }], ['settings', { type: 'focus', field: 'detect-calls' }]]);
+  v.webContents.emit('dom-ready');
+  same(v.webContents.sent, [['settings', { type: 'show' }], ['settings', { type: 'focus', tab: 'about' }], ['settings', { type: 'focus', field: 'detect-calls' }]]);
   h.controller.openSettings({ tab: 'coach', focus: 'apikey' });
-  same(v.webContents.sent.slice(2), [['settings', { type: 'focus', tab: 'coach' }], ['settings', { type: 'focus', field: 'apikey' }]]);
+  same(v.webContents.sent.slice(3), [['settings', { type: 'focus', tab: 'coach' }], ['settings', { type: 'focus', field: 'apikey' }]]);
   assert.equal(h.views.length, 1);
 });
 
-test('leaving Settings or closing the window closes its page with beforeunload; the next Settings loads a new one', () => {
-  const h = harness(); h.controller.openSettings();
-  const w = h.current(), first = h.view();
-  w.webContents.emit('did-finish-load'); w.sent.length = 0;
-  h.send({ type: 'view', view: 'settings' });
-  assert.equal(first.webContents.destroyed, false, 'staying on Settings keeps it');
-  h.send({ type: 'view', view: 'calls' });
-  same(first.webContents.closedWith, { waitForBeforeUnload: true });
-  same(w.children, []);
-  same(h.settingsEvents.at(-1), ['closed'], 'a shortcut being typed is let go');
-  same(w.sent.at(-1), ['app', { type: 'settings-closed' }]);
-  h.controller.openSettings();
-  const second = h.view();
-  assert.notEqual(second, first);
-  assert.equal(h.settingsEvents.at(-1)[1], second.webContents);
-  // The page closing itself (window.close()) is the same as leaving.
-  second.webContents.close();
-  same(w.children, []);
-  h.controller.openSettings();
-  const third = h.view();
-  w.close();
-  same(third.webContents.closedWith, { waitForBeforeUnload: true });
-  h.controller.openSettings();
-  assert.equal(h.created.length, 2, 'Settings opens a new window after the last one closed');
-  assert.equal(h.current().children[0], h.view());
+test('only the app main frame can request the bundled Settings layout', async () => {
+  const h = harness();
+  h.controller.open();
+  const message = { type: 'settings-template' };
+  same(await h.invoke(message, { ...h.event(), senderFrame: {} }), { ok: false });
+  assert.equal(await h.invoke(message), fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.html'), 'utf8'));
 });
 
-test('reopening Settings while it is still closing keeps Settings open, and ⌘K is left alone while a shortcut is recorded', () => {
+test('idle warm-up keeps a single hidden page, never focuses it and defers loading values until open', () => {
+  const h = harness();
+  h.controller.open();
+  const w = h.current();
+  w.webContents.emit('did-finish-load');
+  w.focus();
+  h.send({ type: 'warm-settings' });
+  h.send({ type: 'warm-settings' });
+  const v = h.view();
+  v.webContents.emit('dom-ready');
+  assert.equal(h.views.length, 1);
+  assert.equal(v.visible, false);
+  assert.equal(v.webContents.focused, undefined);
+  same(v.webContents.sent, []);
+  h.controller.openSettings();
+  same(v.webContents.sent, [['settings', { type: 'show' }]]);
+  h.send({ type: 'settings-bounds', rect: { x: 20, y: 30, width: 500, height: 400 } });
+  assert.equal(v.visible, true);
+  h.send({ type: 'view', view: 'calls' });
+  assert.equal(v.visible, false);
+  same(v.webContents.sent.at(-1), ['settings', { type: 'hide' }]);
+  same(h.settingsEvents.at(-1), ['closed'], 'a shortcut being typed is let go');
+  h.send({ type: 'settings-bounds', rect: v.bounds });
+  assert.equal(h.controller.settingsVisible(), false);
+  assert.equal(v.visible, false, 'a late resize cannot reveal the hidden pane');
+  h.controller.openSettings({ tab: 'about' });
+  assert.equal(h.view(), v);
+  assert.equal(h.controller.settingsVisible(), true);
+  same(v.webContents.sent.slice(-2), [['settings', { type: 'show' }], ['settings', { type: 'focus', tab: 'about' }]]);
+  w.close();
+  same(v.webContents.closedWith, { waitForBeforeUnload: true });
+  h.controller.openSettings();
+  assert.equal(h.created.length, 2);
+  assert.notEqual(h.view(), v);
+});
+
+test('leaving before DOM readiness cancels queued focus and an unexpected close returns to Calls', () => {
+  const h = harness();
+  h.controller.openSettings({ tab: 'coach' });
+  const w = h.current(), v = h.view();
+  w.webContents.emit('did-finish-load');
+  h.send({ type: 'view', view: 'calls' });
+  v.webContents.emit('dom-ready');
+  same(v.webContents.sent, []);
+  assert.equal(v.visible, false);
+  h.controller.openSettings();
+  same(v.webContents.sent, [['settings', { type: 'show' }]]);
+  v.webContents.close();
+  same(w.children, []);
+  same(w.sent.at(-1), ['app', { type: 'settings-closed' }]);
+});
+
+test('reopening Settings reuses its shortcuts and leaves ⌘K alone during capture', () => {
   let recording = false;
   const h = harness({ capturing: () => recording }); h.controller.openSettings();
   const w = h.current(), first = h.view();
-  w.webContents.emit('did-finish-load'); first.webContents.emit('did-finish-load');
-  // Closing waits for beforeunload: hold it open.
-  first.webContents.close = (opts) => { first.webContents.closedWith = opts; };
+  w.webContents.emit('did-finish-load'); first.webContents.emit('dom-ready');
   h.send({ type: 'view', view: 'calls' });
   h.controller.openSettings();
   const second = h.view();
-  assert.notEqual(second, first, 'a new Settings page');
-  w.sent.length = 0;
-  first.webContents.destroyed = true; first.webContents.emit('destroyed'); // the old one finishes closing
-  assert.ok(!w.sent.some((m) => m[1] && m[1].type === 'settings-closed'), 'its end does not send the window back to Calls');
+  assert.equal(second, first);
   // ⌘K from Settings searches Calls, unless a shortcut is being recorded there.
   const key = { type: 'keyDown', key: 'k', meta: process.platform === 'darwin', control: process.platform !== 'darwin', alt: false };
   let prevented = false;

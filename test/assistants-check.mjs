@@ -29,16 +29,17 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce' } = {}) {
+async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce', pane = false } = {}) {
   const p = await browser.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', (e) => errors.push(e.message));
   await p.route(/^https?:/, (route) => { errors.push('unexpected network request'); return route.abort(); });
-  await p.addInitScript((data) => {
+  await p.addInitScript(({ data, template, pane }) => {
     const handlers = [];
     const qa = window.qa = { data, sent: [], emit: (m) => handlers.forEach((fn) => fn(m)) };
     window.callmd = {
+      platform: data.platform, settingsPane: pane,
       on: (_, fn) => handlers.push(fn),
       send: (_, m) => qa.sent.push(m),
       async invoke(channel, m) {
@@ -47,6 +48,7 @@ async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = '
           const result = qa.reply(m);
           if (result) return result;
         }
+        if (m.type === 'settings-template') return template;
         if (channel === 'settings' || m.type === 'state') return qa.data;
         if (m.type === 'call') return { id: m.id, title: 'Example', durationSec: 60 };
         if (m.type === 'ask-here') return qa.agreed ? { ok: true, token: 'one' } : { needsConsent: true, agent: 'codex' };
@@ -54,9 +56,9 @@ async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = '
         return { ok: true };
       },
     };
-  }, data);
+  }, { data, pane, template: surface === 'app' ? fs.readFileSync(new URL('../recorder/ui/settings.html', import.meta.url), 'utf8') : null });
   await p.goto(new URL('../recorder/ui/' + surface + '.html', import.meta.url).href);
-  if (surface === 'settings') await p.evaluate(() => window.showTab('assistants'));
+  if (surface === 'settings' && !pane) await p.evaluate(() => window.showTab('assistants'));
   return p;
 }
 
@@ -151,6 +153,81 @@ test('an answer cannot follow the person to another call', async (t) => {
   await p.locator('#ask-here-toggle').click();
   await question(p);
   assert.equal((await asks(p)).at(-1).id, 'second');
+});
+
+// Hold only the data reply. Tabs and the shell must work before that reply arrives.
+async function delayedSettings(p, rows, tab, field) {
+  await p.evaluate(({ rows, tab, field }) => {
+    if (!document.body.dataset.hidden) qa.emit({ type: 'hide' });
+    qa.reply = m => m.type === 'load' && new Promise(resolve => { qa.fill = () => resolve(qa.data); });
+    qa.emit({ type: 'show', rows });
+    qa.emit({ type: 'focus', tab });
+    if (field) qa.emit({ type: 'focus', field });
+  }, { rows, tab, field });
+  await p.waitForFunction(() => typeof qa.fill === 'function');
+}
+async function fillSettings(p) {
+  await p.evaluate(() => { qa.fill(); delete qa.fill; });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+}
+
+test('a newer Settings choice cancels delayed shortcut focus and meeting setup', async t => {
+  const p = await page(t, 'settings', settings({ routes: routes() }));
+  for (const [tab, field] of [['general', 'key-record'], ['assistants', 'meetings-setup']]) {
+    await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
+    await p.click('#tabbtn-about');
+    await fillSettings(p);
+    assert.equal(await p.locator('#tab-about').isVisible(), true);
+    assert.equal(await p.locator('dialog[open]').count(), 0);
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'tabbtn-about');
+    await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
+    await p.evaluate(() => qa.emit({ type: 'focus', tab: 'recording' }));
+    await fillSettings(p);
+    assert.equal(await p.locator('#tab-recording').isVisible(), true);
+    assert.equal(await p.locator('dialog[open]').count(), 0);
+  }
+});
+
+test('reopening Settings before the sheet close event keeps the new tab free of the previous setup', async t => {
+  const p = await page(t, 'settings', settings({ routes: routes() }));
+  const result = await p.evaluate(async () => {
+    const sheet = document.getElementById('meetings-sheet');
+    qa.emit({ type: 'focus', field: 'meetings-setup' });
+    if (!sheet.open) throw new Error('Expected the setup sheet to open');
+    const closed = new Promise(resolve => sheet.addEventListener('close', resolve, { once: true }));
+    qa.emit({ type: 'hide' });
+    qa.emit({ type: 'show' });
+    qa.emit({ type: 'focus', tab: 'about' });
+    await closed;
+    return { stale: sheet.open, about: !document.getElementById('tab-about').hidden };
+  });
+  assert.deepEqual(result, { stale: false, about: true });
+});
+
+for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
+  const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
+  const app = await page(t, 'app', data);
+  const p = await page(t, 'settings', data, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const bounds = (page, selector) => page.locator(selector).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  for (const summary of [true, false]) {
+    const rows = { credits: signedIn, summary, summaryChoice: true, promptHeight: 94, configured: !summary };
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+    await p.evaluate(on => { qa.data.features.summary.on = on; qa.data.settings.summary = on; qa.data.features.meetings.configured = !on; }, summary);
+    await delayedSettings(p, rows, 'assistants');
+    const shell = await bounds(app, '.settings-loading section');
+    const pending = await bounds(p, '#tab-assistants .card');
+    await fillSettings(p);
+    const filled = await bounds(p, '#tab-assistants .card');
+    assert.equal(filled.length, signedIn ? 3 : 2);
+    assert.deepEqual(shell, filled);
+    assert.deepEqual(pending, filled);
+    await app.evaluate(() => qa.emit({ type: 'open', view: 'calls' }));
+  }
 });
 
 test('Settings, Connect and Ask distinguish a config entry from a set-up account', async (t) => {

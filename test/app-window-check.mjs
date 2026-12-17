@@ -425,12 +425,13 @@ try {
   await shot('calls-dark');
   const settingsPage = async () => { for (let i = 0; i < 60; i++) { const p = context.pages().find(p => !p.isClosed() && p.url().endsWith('/settings.html')); if (p) return p; await sleep(100); } return null; };
   const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
-  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.getElementById('language').options.length > 0); };
+  const hiddenSettings = p => p.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
+  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false'); };
   const account = async (message) => {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);
     const reply = await s.evaluate((m) => window.callmd.invoke('settings', m), message);
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     return reply;
   };
   // Signed out, Claude and ChatGPT need the account: the Connect page, a call's page and Settings › Assistants offer
@@ -462,7 +463,7 @@ try {
       await page.waitForFunction((m) => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
       await shot(`settings-assistants-signed-out-${mode}`);
     }
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
   }
   // Signed in from here on (the credit checks at the end sign out and in again).
   assert.equal((await account({ type: 'apikey', key: KEY })).ok, true, 'signed in to the stand-in');
@@ -701,6 +702,11 @@ try {
     return Math.abs(inner.width - slot.width) <= 2 && Math.abs(inner.height - slot.height) <= 2;
   };
   assert.ok(await fits(), 'Settings fills the main area below the toolbar');
+  // The app's loading layer stays behind the pane. Check its geometry against the real controls.
+  const shellRows = await page.locator('.settings-loading section').first().locator('div').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
+  const filledRows = await settings.locator('#tab-general .card').first().locator('.row').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
+  assert.equal(shellRows.length, 2);
+  assert.deepEqual(shellRows.map(([y, h]) => [y - shellRows[0][0], h]), filledRows.map(([y, h]) => [y - filledRows[0][0], h]));
   await shot('settings-dark');
   // A menu entry for a tab (the AI list's Coaching style) shows that tab in the same page.
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
@@ -792,8 +798,9 @@ try {
   await shot('settings-assistants');
   await settings.locator('#summary-prompt').fill('Focus on decisions and owners.');
   await settings.locator('#summary').uncheck();
-  // Leaving Settings closes its page, as closing the Settings window did: the prompt typed a moment ago saves.
-  let settingsClosed = settings.waitForEvent('close');
+  // Leaving Settings flushes the prompt without destroying the page.
+  const firstSettings = settings;
+  let settingsClosed = hiddenSettings(settings);
   await page.locator('#nav-calls').click();
   await settingsClosed;
   for (let i = 0; i < 30; i++) {
@@ -827,8 +834,9 @@ try {
   // Change under a call's Ask (Answer in Call.md) opens Settings at Assistants.
   await page.evaluate(() => window.callmd.invoke('app', { type: 'settings', tab: 'assistants' }));
   settings = await settingsPage(); await loadedSettings(settings);
+  assert.equal(settings, firstSettings, 'returning to Settings reuses the page');
   await settings.waitForFunction(() => !document.getElementById('tab-assistants').hidden);
-  settingsClosed = settings.waitForEvent('close');
+  settingsClosed = hiddenSettings(settings);
   await page.locator('#nav-connect').click();
   await settingsClosed;
   // ⌘, (Ctrl+, elsewhere) in the window opens Settings; a page closing itself returns to Calls.
@@ -944,7 +952,7 @@ try {
     assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
     await shot('settings-open-calls-meetings');
-    const closed = s2.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s2); await page.locator('#nav-calls').click(); await closed;
   }
   // Settings › General: Show tips, right after Pause cards and reminders, with its line; it saves at once.
   {
@@ -961,7 +969,7 @@ try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).show_tips, true, 'Show tips saves');
     await s3.evaluate(() => document.getElementById('show-tips').closest('.row').scrollIntoView({ block: 'center' }));
     await shot('settings-show-tips');
-    const closed = s3.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s3); await page.locator('#nav-calls').click(); await closed;
   }
   // The window's tip (lib/tips.js): with no assistant set up to ask in, a few days after the Saved card offered it, the window opening shows "Ask about any call" at
   // the foot of the sidebar, above the credit; × closes it, and the × counts.
@@ -996,7 +1004,7 @@ try {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);
     const settingsData = await s.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   }
   console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');

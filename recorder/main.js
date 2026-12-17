@@ -4205,7 +4205,22 @@ function tipDone(id) {
 
 let settingsPushTimer = null;
 let settingsContents = null; // the Settings page, kept past its closing so its last message (save-now) still counts
-const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestroyed());
+// Only layout flags pass to the window. Account and preference values stay in the Settings pane.
+let loginAvailable = INSTALLED;
+let summaryChoice = false, promptHeight = null;
+function settingsRows() {
+  const s = getSettings();
+  const job = s.meetings_job, status = s.meetings_job_status;
+  // Four lines of placeholder text when empty. The pane measures wrapped text after a visit.
+  const lines = s.summary_prompt ? String(s.summary_prompt).split('\n').length : 4;
+  return {
+    login: loginAvailable, credits: Boolean(auth.status().signedIn), updates: Boolean(updater), muted: Boolean(s.muted_apps?.length),
+    summary: s.summary !== false, summaryChoice, promptHeight: promptHeight ?? Math.min(220, Math.max(76, lines * 19 + 18)),
+    configured: Boolean(job?.configured || job?.on || status?.ok), updated: Boolean(job?.needsSetup || status?.ok || status?.lastSuccess),
+  };
+}
+const settingsPrograms = require('./lib/agent-programs').programCache();
+const settingsOpen = () => Boolean(appWindow?.settingsVisible() && settingsContents && !settingsContents.isDestroyed());
 
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
@@ -4409,7 +4424,13 @@ function refreshMeetings() {
 
 async function settingsInvoke(event, msg) {
   if (!settingsSender(event) || !msg) return { ok: false };
-  if (msg.type === 'load') return settingsData();
+  if (msg.type === 'load') {
+    settingsPrograms.refresh(settingsChanged);
+    const data = settingsPrograms.use(settingsData);
+    loginAvailable = data.options.loginAvailable;
+    summaryChoice = data.features.summary.engines.some(e => e.id !== 'videodb' && e.state !== 'off-by-terms');
+    return data;
+  }
   if (String(msg.type).startsWith('feature-') || String(msg.type).startsWith('engine') || msg.type === 'meetings-set-up-again' || msg.type === 'meetings-engine-confirm' || msg.type === 'install-copy' || msg.type === 'install-open') return featureMessage(event, msg);
   // Settings, Assistants: which assistant, each one's app or web, Connect, and the connection check.
   if (msg.type === 'ask-set') {
@@ -4522,6 +4543,7 @@ async function settingsInvoke(event, msg) {
   }
   if (msg.type === 'keys-capture') {
     // While a new shortcut is typed in Settings, the current ones must not fire.
+    if (msg.on && !settingsOpen()) return { ok: false };
     capturingKeys = Boolean(msg.on);
     if (capturingKeys) globalShortcut.unregisterAll();
     else registerHotkeys();
@@ -4695,6 +4717,10 @@ async function featureMessage(event, msg) {
 // The window is closing: the last edits arrive without waiting for an answer.
 ipcMain.on('settings', (event, msg) => {
   if (!settingsSender(event) || !msg) return;
+  if (msg.type === 'prompt-height' && Number.isInteger(msg.height) && msg.height >= 76 && msg.height <= 220) {
+    promptHeight = msg.height;
+    return;
+  }
   // A tab shown (ui/settings.js showTab): only its name from the fixed list, for analytics.
   if (msg.type === 'tab' && typeof msg.tab === 'string') return void track('callmd_page_viewed', { section: 'settings', page_name: `settings_${msg.tab}` });
   if (msg.type !== 'save-now' || !msg.patch) return;
@@ -6446,7 +6472,7 @@ async function boot() {
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
   }, action: appAction, background: windowBackground, log,
     taskbar: IS_WIN ? { icon: nativeIcon(trayImages.app), quitting: () => quitting || exiting } : null,
-    settings: { onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
+    settings: { rows: settingsRows, onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
   if (IS_WIN) {
     appWindow.open(null, { minimised: true });
     // Packaged Windows builds start at their own entry point. Electron needs the script and profile.

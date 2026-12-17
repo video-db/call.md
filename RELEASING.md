@@ -44,8 +44,8 @@ Every release candidate passes these on real machines before it is published, st
 | G2 | Sign out and sign in | Back to the signed-in window, on the right account |
 | G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work (audio only on Ubuntu) |
 | G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, automatic shrink and peek, Stop | Every first click works. The bar shrinks to ■ time by default and stays full with the switch off. Hovering the screen icon causes no shake. Stop stops once. Clicks around the controls reach the app behind |
-| G5 | Settings from the window and from ⋮ (and, on Windows, from the screen button before a call); every tab | Every tab and its controls respond; the window takes clicks after it closes |
-| G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: Settings › Recording (display or Audio only). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
+| G5 | Open Settings from the window and from ⋮. Try every tab. On Windows, run the [2.1.0 Settings checks](#windows-settings-checks-for-210) | Every tab and its controls respond. The window accepts clicks after Settings closes |
+| G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: the chooser (Audio only or a display). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
 | G7 | The pop-out transcript: drag, search, Ask, the Call.md window over it, Dock | It keeps its size while dragged where its clearance from the controls is unchanged (near the controls it shortens on purpose); search finds matches; Ask takes typing; no taskbar button; the Call.md window comes in front while in use; Dock returns the transcript to the controls |
 | G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
 | G9 | A calendar reminder before a meeting: Join and record | Join and record works on the first click before the reminder expires, five minutes after the start, even under the pointer |
@@ -56,6 +56,17 @@ Every release candidate passes these on real machines before it is published, st
 Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 and Wayland. Screenshot each step beside the previous release's. A difference that the changelog doesn't explain blocks the release until it is fixed or accepted.
 
 When the previous release can't run a step, record that step as unavailable and compare with the last release where it worked, if it is comparable. On Ubuntu, 2.0.10 could not start for normal users, so its steps are unavailable there and the comparison uses the last working Ubuntu release. A path the previous release didn't have, such as Coming up in 2.1.0, is marked **new** and checked against its expected result instead of a baseline.
+
+### Windows Settings checks for 2.1.0
+
+**Both checks must pass on the release candidate before publishing 2.1.0.** Run them for G5 and G12 on a disposable Windows 11 desktop at 150% scaling. If either fails, fix it forward on the release branch, build a new candidate and rerun both checks before publishing.
+
+Use an isolated test profile in a local QA copy of the candidate. Keep real account data out of screenshots. Hold only the first Settings data reply each time Settings opens. Keep the app’s layout flags and exclude the held replies from timing results.
+
+1. **Native Assistants layout on first open and return.** Open Assistants directly before the Settings pane is ready. Navigate away and open it again. Test both visits in light and dark themes, signed out and signed in. For the signed-in case, label the fixture and use matching synthetic data for the layout flags and reply without signing in or sending account requests. Capture the app content layer, the pane with the reply held and the filled pane after releasing it. Tabs and labels must appear immediately with no blank pane. The app choices, chat, summary and meeting card edges must stay in place across all three captures.
+2. **Tab-click race.** Open Settings targeting the recording shortcut (`key-record`). Click About before releasing the reply. About must remain selected and focused after the reply arrives. Repeat from `meetings-setup`. About must remain selected and focused, and the setup sheet must stay closed. Repeat without clicking About and verify that the sheet opens. Leave Settings from the open sheet and immediately reopen About. The sheet must stay closed.
+
+Quit the isolated app and verify that its processes exit. Record the build ID, scale, labelled screenshots and results for both checks with the release attempt. Share the evidence with design and the release owner.
 
 ## Freeze and build
 

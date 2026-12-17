@@ -158,14 +158,3 @@ test("the popped-out transcript's one state: a change is merged, and listeners h
   assert.equal(s.get().tab, 'coach');
   assert.equal(s.get().query, 'jan');
 });
-
-test('the pill pops the live transcript out only when it is on, and docks only a pop it made', () => {
-  const on = { popped: false, captions: true, live: true, forPill: false };
-  assert.deepEqual(R.pillPop({ ...on, small: true }), { pop: true, forPill: true });
-  assert.deepEqual(R.pillPop({ ...on, small: true, captions: false }), { pop: null, forPill: false }, 'Show Live Transcript off: nothing pops');
-  assert.deepEqual(R.pillPop({ ...on, small: true, popped: true }), { pop: null, forPill: false }, 'already popped by the person: theirs');
-  assert.deepEqual(R.pillPop({ ...on, small: true, live: false }), { pop: null, forPill: false });
-  assert.deepEqual(R.pillPop({ ...on, small: false, popped: true, forPill: true }), { pop: false, forPill: false }, 'full again: docked');
-  assert.deepEqual(R.pillPop({ ...on, small: false, popped: true, forPill: false }), { pop: null, forPill: false }, 'moved or popped by the person: stays');
-  assert.deepEqual(R.pillPop({ ...on, small: false, popped: false, forPill: true }), { pop: null, forPill: false }, 'docked by the person meanwhile');
-});

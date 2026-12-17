@@ -244,7 +244,7 @@ function seeTip(id) {
 let txNoteShown = null;
 
 const txGrip = $('tx-grip');
-let txResize = null; // the handle being dragged: { y0, h0, h }
+let txResize = null; // pointer, dimensions and any manual shrink requested while dragging
 let txAsked = null; // the height the handle set, until the state brings it back from settings
 let txWant = 0; // the height wanted, before the room on this side of the bar limits it (widget-start.js reportSize)
 
@@ -263,7 +263,7 @@ function txHeightNow() {
 // Drag the handle on the transcript's far edge (its top above the bar, its bottom below it): one line to 45% of the
 // screen. The height is remembered for the next call (main.js 'tx-height').
 txGrip.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || txResize || !txOn || txBox.hidden) return;
   e.preventDefault();
   e.stopPropagation();
   try {
@@ -272,20 +272,20 @@ txGrip.addEventListener('pointerdown', (e) => {
     // no such pointer (a synthetic press): the drag still follows it
   }
   const h = txBox.offsetHeight;
-  txResize = { y0: e.screenY, h0: h, h };
+  txResize = { id: e.pointerId, y0: e.screenY, h0: h, h, minimise: false };
   txBox.classList.add('resizing');
   tipHide(true);
 });
 txGrip.addEventListener('pointermove', (e) => {
-  if (!txResize) return;
+  if (txResize?.id !== e.pointerId) return;
   const dy = e.screenY - txResize.y0;
   txResize.h = CAP.txHeight(txResize.h0 + (place.v === 'below' ? dy : -dy), window.screen.height);
   render();
 });
 function endTxResize(e) {
-  if (!txResize) return;
-  const h = txBox.offsetHeight;
-  const moved = h !== txResize.h0;
+  if (txResize?.id !== e.pointerId) return;
+  const { h0, minimise } = txResize;
+  const h = txOn && !txBox.hidden && !compactActive() ? txBox.offsetHeight : null;
   txResize = null;
   try {
     txGrip.releasePointerCapture(e.pointerId);
@@ -293,14 +293,20 @@ function endTxResize(e) {
     // already released
   }
   txBox.classList.remove('resizing');
-  if (moved) {
+  if (h > 0 && h !== h0) {
     txAsked = h;
     send({ type: 'tx-height', height: h });
   }
+  settleTxResize(e, minimise);
   render();
 }
 txGrip.addEventListener('pointerup', endTxResize);
 txGrip.addEventListener('pointercancel', endTxResize);
+txGrip.addEventListener('lostpointercapture', e => {
+  if (txResize?.id !== e.pointerId) return;
+  pressedPointers.delete(e.pointerId);
+  endTxResize(e);
+});
 
 // The corner button: the transcript pops out into its own side panel (sidepanel.js); its dock button brings it back.
 $('tx-pop').addEventListener('click', (e) => {
@@ -311,8 +317,7 @@ $('tx-pop').addEventListener('click', (e) => {
 
 /** The transcript's panel: shows while a recording runs or is paused, unless it is popped out; drawn again when its words change. */
 function renderTx(now) {
-  // Whenever the full bar shows (a peek and Expand too), so does the transcript; only the pill hides it. The peek
-  // counts the transcript as part of the bar (widget-minimise.js trackPeek), so leaving both still shrinks it.
+  // peekRect includes the inline transcript so moving up to read it keeps the peek open.
   const on = sizeMode !== 'small' && CAP.txShown(state, caps) && !state.txPopped;
   const h = `${txHeightNow()}px`;
   if (txBox.style.height !== h) {
@@ -321,17 +326,20 @@ function renderTx(now) {
   }
   if (on !== txOn) {
     txOn = on;
+    txBox.inert = !on;
     clearTimeout(txBox.hideTimer);
     if (on) {
       txBox.hidden = false;
       caps.dirty = true;
       txView.reset();
-      requestAnimationFrame(() => txBox.classList.add('show'));
+      if (REDUCED.matches) txBox.classList.add('show');
+      else requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
     } else {
+      // Keep the return from a fold in place too, without an enter slide.
+      txBox.classList.toggle('folding', sizeMode === 'small');
       txBox.classList.remove('show');
-      txBox.hideTimer = setTimeout(() => {
-        if (!txOn) txBox.hidden = true;
-      }, 170);
+      if (REDUCED.matches) txBox.hidden = true;
+      else txBox.hideTimer = setTimeout(() => { txBox.hidden = true; }, 170);
     }
     placeStack();
   }

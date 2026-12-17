@@ -268,12 +268,13 @@
   #tx[data-h="center"] { --tx: -50%; }
   #tx.below { transform-origin: 50% 0; transform: translateX(var(--tx)) translateY(-8px) scale(0.97); }
   #tx.show { opacity: 1; transform: translateX(var(--tx)); transition: opacity 0.22s ease, transform 0.38s var(--ease-out); }
+  #tx.folding { transform: translateX(var(--tx)); }
   #tx[hidden] { display: none; }
   #tx.below .tx-grip { top: auto; bottom: 4px; }
   #tx.resizing { transition: none; }
   #tx.below .txb { padding-bottom: 12px; }
   #tx.below .live-chip { bottom: 14px; }
-  @media (prefers-reduced-motion: reduce) { #tx, #tx.show { transition: opacity 0.16s ease; transform: translateX(var(--tx)); } }
+  @media (prefers-reduced-motion: reduce) { #tx, #tx.show, #tx.below { transition: none !important; transform: translateX(var(--tx)); } }
 
   .msg { display: flex; align-items: center; gap: 10px; min-height: 28px; font-size: 13px; font-weight: 600; }
   /* A small uppercase label, as on the setup cards; its colour says who speaks: neutral for Call.md, teal for the coach. */

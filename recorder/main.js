@@ -1021,7 +1021,7 @@ let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_B
 let barSmall = !qaFullBar;
 let minimiseWas = null; // Minimise the bar while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
-const minimiseOn = () => getSettings().minimise_bar === true; // off unless turned on in Settings › General
+const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
 let lastSignedIn = null;
 let idleWaiters = [];
@@ -1331,31 +1331,14 @@ function syncSidePanel(state) {
   else sidePanel.hide();
 }
 
-/**
- * The pill: with the live transcript on, it moves to its side panel, and back to the bar when the bar is full again.
- * Only a pop the pill made is undone, and only while the person hasn't moved the panel; a panel
- * they popped out or moved themselves stays.
- */
-let txPoppedForPill = false;
-function pillTranscript(small) {
-  const popped = (getSettings().transcript || {}).popped === true;
-  const next = SideRules.pillPop({ small, popped, captions: getSettings().captions, live: live(recorder.status), forPill: txPoppedForPill });
-  if (next.pop !== null) setTranscriptPopped(next.pop, 'pill');
-  txPoppedForPill = next.forPill;
-}
-
 /** The corner button pops the transcript out; the side panel's dock button, or its window closing, docks it back. */
 function setTranscriptPopped(on, why = 'button') {
   if (quitting || exiting) return;
-  if (why !== 'pill') txPoppedForPill = false; // the person chose: the bar going full leaves it as they set it
   if (Boolean((getSettings().transcript || {}).popped) === on) return;
   setSettings({ transcript: { popped: on } });
-  if (why !== 'pill') {
-    // The person's own pop out or dock; the pill's are not theirs to count.
-    ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
-    if (on) tipDone('pop-out');
-  }
-  if (!on && sidePanel) sidePanel.destroy({ fade: why === 'pill' });
+  ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
+  if (on) tipDone('pop-out');
+  else if (sidePanel) sidePanel.destroy();
   log('info', on ? 'transcript popped out' : 'transcript docked', { why });
   pushState();
 }
@@ -2834,9 +2817,6 @@ ipcMain.on('widget', (event, msg) => {
       break;
     case 'tx-pop':
       setTranscriptPopped(true);
-      break;
-    case 'pill-tx':
-      pillTranscript(msg.small === true);
       break;
     case 'tx-height': {
       // The live transcript was resized by its handle: remembered for the next call (lib/settings.js cleans it).
@@ -6447,10 +6427,7 @@ async function boot() {
     onDock: (why) => setTranscriptPopped(false, why),
     placements: getSettings().transcript.placements,
     raiseBar: () => { if (widget && !widget.isDestroyed() && widget.isVisible()) widget.moveTop(); },
-    onPlace: (placements) => {
-      txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
-      setSettings({ transcript: { placements } });
-    },
+    onPlace: (placements) => setSettings({ transcript: { placements } }),
     onPin: pinMoment,
     onUnpin: unpinMoment,
     onTipSeen: seeCoachTip,

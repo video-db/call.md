@@ -65,7 +65,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   // own side panel instead, against the screen's left or right edge.
   transcript: { height: null, popped: false, edge: 'right' },
   show_tips: true, // Settings › General, Show tips: now and then a short tip (lib/tips.js); off, none anywhere
-  minimise_bar: false, // Settings › General, off by default: when on, each recording becomes the pill a moment in (ui/widget-minimise.js)
+  minimise_bar: true, // on unless turned off in Settings › General
+  minimise_bar_chosen: false,
   expand_nudges: 0, // times "Keep the bar full?" was said after Expand (main.js), at most twice
   // One-time notes already given ({ hidden_told }), and the tips' counts: seen { [id]: { shown, done, closed, last } },
   // idle_at when the last tip on the idle controls showed (lib/tips.js).
@@ -110,6 +111,7 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
   for (const field of ['coaching', 'summary', 'speaker_names', 'detect_calls', 'captions', 'review', 'controls_in_screen_share', 'recording_notice', 'update_on_quit', 'stop_on_call_end', 'sounds', 'show_tips', 'share_usage', 'minimise_bar']) {
     if (typeof patch[field] === 'boolean') out[field] = patch[field];
   }
+  if (typeof patch.minimise_bar === 'boolean') out.minimise_bar_chosen = true;
   if (typeof patch.sounds === 'boolean') out.sounds_chosen = true; // the person's own choice from now on
   if (out.hotkeys) out.hotkeys_chosen = true; // shortcuts set in Settings are the person's own from now on
   if (Array.isArray(patch.muted_apps)) out.muted_apps = [...new Set(patch.muted_apps.filter((a) => typeof a === 'string' && /^[\w.\- ]{1,120}$/.test(a)))].slice(0, 40);
@@ -224,6 +226,8 @@ function fromSaved(saved) {
   // Every save writes the whole settings, so a sounds value saved before 2.0.5 is the old default, not a choice:
   // only a choice made in Settings (sounds_chosen) overrides the default.
   if (saved.sounds_chosen !== true) merged.sounds = DEFAULT_SETTINGS.sounds;
+  // Before 2.1.0 every save wrote the old default even if the switch had never been touched.
+  if (saved.minimise_bar_chosen !== true) merged.minimise_bar = DEFAULT_SETTINGS.minimise_bar;
   // The record shortcut was Option+Shift+R (Ctrl+Alt+Shift+R) before 2.0.8. Saved as that and never chosen in
   // Settings, it is the old default, and the new one applies; any other saved shortcut was someone's choice and stays.
   const OLD_RECORD = ['Alt+Shift+R', 'Control+Alt+Shift+R'];

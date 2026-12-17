@@ -299,7 +299,7 @@ for (const el of [bar, panel]) {
   el.addEventListener('lostpointercapture', e => {
     if (press?.el !== e.target || press.id !== e.pointerId) return;
     onUp(e);
-    pressing = false;
+    pressedPointers.delete(e.pointerId);
     holdPeek();
   });
 }

@@ -11,7 +11,7 @@ let reveal = null;
 let frozenWidths = null;
 let pendingClick = null; // a click made during a size change: the person's input, run first when it ends
 let pendingSettle = false; // a size asked for during a size change: once it ends (after any click), the size follows the latest state
-let pressing = false;
+const pressedPointers = new Set();
 let minuteLabel = '';
 let resumeSmall = false;
 const peek = window.CallmdPeek.create(changeSize);
@@ -27,15 +27,36 @@ function afterMorph(action, button = null) {
   else action();
 }
 
-function chooseCompact(on) {
-  if (!inRecording(state) || (on && !canMinimise())) return;
+function setMinimised(on) {
   clearTimeout(restoreTimer);
   resumeSmall = false;
   state.minimised = on;
   send({ type: 'minimise', on });
+}
+
+function chooseCompact(on) {
+  if (!inRecording(state) || (on && !canMinimise())) return;
+  if (on && txResize) {
+    txResize.minimise = true;
+    return;
+  }
+  if (txResize) txResize.minimise = false;
+  setMinimised(on);
   const next = on ? 'small' : 'full';
   peek.reset(next);
   changeSize(next);
+}
+
+// Save the resize first. A pending fold then uses the ordinary peek leave delay,
+// including when the grip was released outside both the transcript and the bar.
+function settleTxResize(e, manual) {
+  if (!inRecording(state)) return;
+  if (manual && canMinimise()) setMinimised(true);
+  else if (!resumeSmall || !state.minimised) return;
+  resumeSmall = false;
+  peek.reset('peek');
+  changeSize('peek');
+  peek.move(e.clientX, e.clientY, peekRect());
 }
 
 function toggleCompact() {
@@ -47,8 +68,10 @@ function toggleCompact() {
 }
 
 function compactState(before) {
+  // A later Settings choice supersedes a shortcut queued during a resize.
+  if (txResize && (before.minimised !== state.minimised || !inRecording(state))) txResize.minimise = false;
   if (!inRecording(state)) {
-    // Stopping expands the bar for Saving and Saved. The next recording shrinks to the pill again (main.js barSmall).
+    // Stopping expands the bar for Saving and Saved. The next recording shrinks unless turned off in Settings › General.
     clearTimeout(restoreTimer);
     resumeSmall = false;
     peek.reset('full');
@@ -96,7 +119,7 @@ function compactState(before) {
 
 function holdPeek() {
   const busy = sizeMode === 'peek' && (moreOpen || Boolean(panelMode));
-  peek.hold(changing || pressing || Boolean(press) || busy || !state.visible);
+  peek.hold(changing || pressedPointers.size > 0 || Boolean(txResize) || Boolean(press) || busy || !state.visible);
 }
 
 function renderCompact(now) {
@@ -105,7 +128,7 @@ function renderCompact(now) {
     resumeSmall = state.minimised;
     peek.reset('full');
     changeSize('full');
-  } else if (resumeSmall && state.minimised && !needsBar && canMinimise() && !changing) {
+  } else if (resumeSmall && state.minimised && !txResize && !needsBar && canMinimise() && !changing) {
     resumeSmall = false;
     peek.reset('small');
     changeSize('small');
@@ -178,12 +201,6 @@ function changeSize(next) {
   tipHide(true);
   const shrinking = next === 'small';
   const animate = !REDUCED.matches && inRecording(state) && (compactActive() !== shrinking);
-  // Only a permanent size change moves the transcript to or from its side panel.
-  if (shrinking && sizeMode === 'full') {
-    send({ type: 'pill-tx', small: true });
-    if (txOn) txBox.classList.remove('show');
-  }
-  if (next === 'full' && sizeMode !== 'full') send({ type: 'pill-tx', small: false });
   if (shrinking && sizeMode === 'full') peek.coolDown();
   if (shrinking) freezeLayout();
   else if (compactActive() && inRecording(state)) holdStopPosition(true);
@@ -241,7 +258,7 @@ function settle() {
     return;
   }
   const needsBar = holdsBar();
-  if (needsBar || !canMinimise()) {
+  if (txResize || needsBar || !canMinimise()) {
     resumeSmall = true;
     if (sizeMode !== 'full') { peek.reset('full'); changeSize('full'); }
     return;
@@ -276,13 +293,13 @@ new ResizeObserver(() => {
 }).observe(surface);
 document.addEventListener('mousemove', trackPeek);
 document.addEventListener('mouseleave', trackPeek);
-document.addEventListener('pointerdown', () => {
-  pressing = true;
+document.addEventListener('pointerdown', e => {
+  pressedPointers.add(e.pointerId);
   holdPeek();
 }, true);
-for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, () => {
-  pressing = false;
-  if (!changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
+for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, e => {
+  pressedPointers.delete(e.pointerId);
+  if (!pressedPointers.size && !changing && stopBtn.style.width && !pointerOnBar()) holdStopPosition(false);
   holdPeek();
 });
 bar.addEventListener('click', e => {

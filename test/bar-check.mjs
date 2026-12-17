@@ -21,8 +21,8 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function fixture(t, colorScheme = 'light', deviceScaleFactor = 1, platform) {
-  const page = await browser.newPage({ colorScheme, deviceScaleFactor, reducedMotion: 'reduce', offline: true, viewport: { width: 560, height: 120 } });
+async function fixture(t, colorScheme = 'light', deviceScaleFactor = 1, platform, hasTouch = false) {
+  const page = await browser.newPage({ colorScheme, deviceScaleFactor, hasTouch, reducedMotion: 'reduce', offline: true, viewport: { width: 560, height: 120 } });
   t.after(() => page.close());
   page.setDefaultTimeout(3000);
   page.on('pageerror', e => errors.push(e.message));
@@ -169,7 +169,7 @@ test('losing capture ends the drag once and leaves the next click available', as
   await page.mouse.move(x, 10);
   await page.mouse.up();
   assert.deepEqual(await actions(page), ['start', 'move', 'end']);
-  assert.ok(await page.evaluate(() => !press && !pressing));
+  assert.ok(await page.evaluate(() => !press && !pressedPointers.size));
   await page.mouse.click(x, y);
   assert.deepEqual(await actions(page), ['stop']);
 });
@@ -377,6 +377,45 @@ for (const folded of [false, true]) test('Quit reports its height during a ' + (
   assert.deepEqual(result.announced, [Math.ceil(result.height)]);
 });
 
+test('a newer Settings choice cancels the pending fold but saves the grip height', async t => {
+  const page = await fixture(t, 'light', 1.5, 'Win32');
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording', { captions: true, transcript: true, txHeight: 175, running: true, minimised: true });
+  const [x, y] = await center(page, '#tx-grip');
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 25);
+  await page.evaluate(() => emit({ type: 'toggle-minimise' }));
+  await page.waitForFunction(() => txResize?.minimise);
+  await page.evaluate(() => emit({ type: 'state', state: { minimised: false } }));
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => ['tx-height', 'minimise'].includes(m.type))), [{ type: 'tx-height', height: 200 }]);
+  assert.ok(await page.evaluate(() => !state.minimised && sizeMode === 'full'));
+});
+
+test('a mouse release cannot end a touch resize during peek', async t => {
+  const page = await fixture(t, 'light', 1, undefined, true);
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording', { captions: true, transcript: true, txHeight: 175, running: true });
+  await page.evaluate(() => chooseCompact(true));
+  await page.waitForFunction(() => !changing && txBox.hidden);
+  await page.locator('#stop').hover();
+  await page.waitForFunction(() => !changing && sizeMode === 'peek' && txOn);
+  const [x, y] = await center(page, '#tx-grip');
+  const session = await page.context().newCDPSession(page);
+  const touch = (type, touchPoints) => session.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await touch('touchStart', [{ x, y }]);
+  await touch('touchMove', [{ x, y: y - 10 }]);
+  await page.waitForFunction(() => txBox.offsetHeight === 185);
+  await page.locator('#tx').click();
+  await page.mouse.move(3, 206, { steps: 4 });
+  await page.waitForTimeout(1500);
+  assert.ok(await page.evaluate(() => sizeMode === 'peek' && !txBox.hidden && txGrip.hasPointerCapture(txResize.id)));
+  await touch('touchEnd', []);
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'tx-height')), [{ type: 'tx-height', height: 185 }]);
+  await page.waitForFunction(() => compactActive());
+});
+
 test('Windows tags the visible bar and reports movement and settlement for the same document', async t => {
   const page = await fixture(t, 'light', 1.5, 'Win32');
   await page.setViewportSize({ width: 752, height: 640 });
@@ -453,7 +492,7 @@ test('a delayed physical release after lost capture cannot activate the pressed 
     await page.mouse.move(x + dx, y);
     await page.evaluate(() => press.el.releasePointerCapture(press.id));
     await page.mouse.move(x + 9, y);
-    await page.waitForFunction(() => !press && !pressing);
+    await page.waitForFunction(() => !press && !pressedPointers.size);
     await page.waitForTimeout(delay);
     await page.mouse.up();
     assert.deepEqual(await actions(page), id !== 'small' || dx < 4 ? [] : ['start', 'move', 'end']);
@@ -565,6 +604,100 @@ test('a stationary pointer peeks after cooling and clipped controls pass through
   await page.locator('#stop').hover();
   await page.waitForFunction(() => sizeMode === 'peek');
 });
+
+for (const motion of ['reduce', 'no-preference']) {
+  test('a transcript resize across automatic shrink waits for pointer exit, motion ' + motion, async t => {
+    const page = await fixture(t);
+    await page.setViewportSize({ width: 752, height: 640 });
+    await page.emulateMedia({ reducedMotion: motion });
+    await show(page, 'recording', { captions: true, transcript: true, txHeight: 175, running: true, minimised: true });
+    await page.waitForTimeout(1100);
+    const grip = page.locator('#tx-grip');
+    const box = await grip.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 35);
+    await page.waitForTimeout(1400);
+    const visible = () => page.evaluate(() => [txBox.offsetHeight, getComputedStyle(txBox).opacity, changing, compactActive()]);
+    assert.deepEqual(await visible(), [210, '1', false, false]);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'tx-height').map(m => m.height)), [210]);
+    await page.waitForTimeout(1350);
+    assert.deepEqual(await visible(), [210, '1', false, false]);
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(1050);
+    assert.deepEqual(await visible(), [210, '1', false, false]);
+    await page.waitForFunction(() => compactActive(), null, { timeout: 700 });
+    await page.waitForFunction(() => !changing);
+    await page.locator('#expand').click();
+    await page.waitForFunction(() => !changing && txOn && getComputedStyle(txBox).opacity === '1');
+    assert.deepEqual(await visible(), [210, '1', false, false]);
+  });
+}
+
+test('a manual shrink during resize waits for cancellation, saves first and uses the peek delay outside', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording', { captions: true, transcript: true, txHeight: 175 });
+  const events = await page.evaluate(() => {
+    const grip = (type, screenY) => txGrip.dispatchEvent(new PointerEvent(type, {
+      pointerId: 42, bubbles: true, screenY, clientX: 1, clientY: 1,
+    }));
+    const actions = () => sent.filter(m => ['minimise', 'tx-height'].includes(m.type));
+    grip('pointerdown', 200);
+    grip('pointermove', 165);
+    emit({ type: 'toggle-minimise' });
+    const held = [txBox.offsetHeight, sizeMode, actions()];
+    grip('pointercancel', 165);
+    return { held, actions: actions() };
+  });
+  assert.deepEqual(events.held, [210, 'full', []]);
+  assert.deepEqual(events.actions, [{ type: 'tx-height', height: 210 }, { type: 'minimise', on: true }]);
+  await page.waitForTimeout(1000);
+  assert.equal(await page.locator('#tx').isVisible(), true);
+  await page.waitForFunction(() => compactActive(), null, { timeout: 700 });
+});
+
+test('a resize interrupted by hiding the transcript never saves a hidden height', async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 752, height: 640 });
+  await show(page, 'recording', { captions: true, transcript: true, txHeight: 175 });
+  await page.locator('#tx-grip').hover();
+  await page.mouse.down();
+  await page.mouse.move(350, 300);
+  await show(page, 'stopping');
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'tx-height')), []);
+});
+
+for (const motion of ['reduce', 'no-preference']) {
+  test('the inline transcript leaves the input shape when hidden and returns on peek, motion ' + motion, async t => {
+    const page = await fixture(t);
+    await page.setViewportSize({ width: 752, height: 400 });
+    await page.evaluate(() => emit({ type: 'shape' }));
+    const live = { captions: true, transcript: true, running: true };
+    await show(page, 'recording', live);
+    const hasTranscript = () => page.evaluate(() => sent.filter(m => m.type === 'shape').at(-1).parts.some(p => p.height > 40));
+    await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1).parts.length === 2);
+    assert.equal(await hasTranscript(), true);
+    await page.emulateMedia({ reducedMotion: motion });
+    const fade = await page.evaluate(() => {
+      chooseCompact(true);
+      return { hidden: txBox.hidden, inert: txBox.inert, properties: txBox.getAnimations().map(a => a.transitionProperty) };
+    });
+    const reduced = motion === 'reduce';
+    assert.deepEqual(fade, { hidden: reduced, inert: true, properties: reduced ? [] : ['opacity'] });
+    await page.waitForFunction(() => !changing && txBox.hidden && sent.filter(m => m.type === 'shape').at(-1).parts.length === 1);
+    assert.equal(await hasTranscript(), false);
+    await page.locator('#stop').hover();
+    await page.waitForFunction(() => !changing && sizeMode === 'peek' && txOn);
+    assert.equal(await hasTranscript(), true);
+    await show(page, 'recording', { ...live, minimised: false });
+    await page.waitForFunction(() => sizeMode === 'full' && !changing);
+    assert.equal(await hasTranscript(), true);
+  });
+}
 
 test('Saving cannot send another Stop from the keyboard', async t => {
   const page = await fixture(t);

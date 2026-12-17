@@ -2267,3 +2267,21 @@ for (const platform of ['MacIntel', 'Win32']) {
     assert.ok(await page.evaluate(() => compactActive()));
   });
 }
+
+for (const platform of ['MacIntel', 'Win32']) {
+  test('auto-shrink reverses on entry into the painted transcript on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 640 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await page.mouse.move(1, 1);
+    await show(page, 'recording', { minimised: true, captions: true, transcript: true, running: true });
+    await page.waitForFunction(() => txOn && getComputedStyle(txBox).opacity === '1');
+    const { x, y, width, height } = await clientBox(page, '#tx');
+    await page.waitForFunction(() => autoFolding && reveal.currentTime > 0);
+    await page.mouse.move(x + width / 2, y + height / 2);
+    assert.ok(await page.evaluate(() => Number(getComputedStyle(txBox).opacity) > 0 && overRecordingControls()));
+    await page.waitForFunction(() => !changing);
+    assert.ok(await page.evaluate(() => sizeMode === 'full' && txOn));
+  });
+}

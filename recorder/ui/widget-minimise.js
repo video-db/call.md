@@ -118,7 +118,8 @@ function cancelShrink() {
 function overRecordingControls() {
   if (!pointer) return false;
   if (pointerOnBar()) return true;
-  if (!txOn || txBox.hidden) return false;
+  // Match the painted region used by watchShape, even after the logical state changes.
+  if (txBox.hidden || getComputedStyle(txBox).opacity === '0') return false;
   const r = txBox.getBoundingClientRect();
   return pointer.clientX >= r.left && pointer.clientX < r.right && pointer.clientY >= r.top && pointer.clientY < r.bottom;
 }

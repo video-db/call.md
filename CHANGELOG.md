@@ -6,7 +6,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 
 - **Calls and Settings on Linux X11** keep the keyboard in the app you switched to while the window was opening. Bringing the window forward again requests focus immediately.
 - **Hindi and English together.** The app includes a Devanagari font for mixed-language summaries and transcripts. Shared pages use local fonts for Indic scripts.
-- **Windows taskbar.** Calls stays in the taskbar with a recording indicator. Right-click to record, open Settings or quit.
+- **Windows taskbar.** Calls keeps the same taskbar icon while you record or pause. Right-click to record, open Settings or quit.
 - **Recording controls.** The spinner stays centred on the button as a recording starts and saves.
 
 - **Recording controls.** The bar uses Phosphor icons, including a monitor for display capture, without changing the size of the controls.

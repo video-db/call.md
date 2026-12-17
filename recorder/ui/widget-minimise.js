@@ -100,9 +100,6 @@ function compactState(before) {
   } else if (!before.minimised && state.minimised && inRecording(before)) {
     // The next render checks the current pointer and panels before applying Settings.
     if (changing) pendingSettle = true;
-  } else if (state.captions && (!before.captions || (before.txPopped && !state.txPopped))) {
-    // An explicit request for the transcript also reveals its controls.
-    if (state.minimised) chooseCompact(false);
   }
 }
 

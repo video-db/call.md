@@ -398,7 +398,7 @@ test('a mouse release cannot end a touch resize during peek', async t => {
   await page.setViewportSize({ width: 752, height: 640 });
   await show(page, 'recording', { captions: true, transcript: true, txHeight: 175, running: true });
   await page.evaluate(() => chooseCompact(true));
-  await page.waitForFunction(() => !changing && txBox.hidden);
+  await page.waitForFunction(() => !changing && txOn && !txBox.hidden);
   await page.locator('#stop').hover();
   await page.waitForFunction(() => !changing && sizeMode === 'peek' && txOn);
   const [x, y] = await center(page, '#tx-grip');
@@ -655,6 +655,7 @@ for (const motion of ['reduce', 'no-preference']) {
     assert.deepEqual(await visible(), [210, '1', false, false]);
     await page.waitForFunction(() => compactActive(), null, { timeout: 700 });
     await page.waitForFunction(() => !changing);
+    assert.deepEqual(await visible(), [210, '1', false, true]);
     await page.locator('#expand').click();
     await page.waitForFunction(() => !changing && txOn && getComputedStyle(txBox).opacity === '1');
     assert.deepEqual(await visible(), [210, '1', false, false]);
@@ -697,7 +698,7 @@ test('a resize interrupted by hiding the transcript never saves a hidden height'
 });
 
 for (const motion of ['reduce', 'no-preference']) {
-  test('the inline transcript leaves the input shape when hidden and returns on peek, motion ' + motion, async t => {
+  test('the inline transcript keeps its input shape through Minimise and peek, motion ' + motion, async t => {
     const page = await fixture(t);
     await page.setViewportSize({ width: 752, height: 400 });
     await page.evaluate(() => emit({ type: 'shape' }));
@@ -707,14 +708,20 @@ for (const motion of ['reduce', 'no-preference']) {
     await page.waitForFunction(() => sent.filter(m => m.type === 'shape').at(-1).parts.length === 2);
     assert.equal(await hasTranscript(), true);
     await page.emulateMedia({ reducedMotion: motion });
-    const fade = await page.evaluate(() => {
-      chooseCompact(true);
-      return { hidden: txBox.hidden, inert: txBox.inert, properties: txBox.getAnimations().map(a => a.transitionProperty) };
-    });
-    const reduced = motion === 'reduce';
-    assert.deepEqual(fade, { hidden: reduced, inert: true, properties: reduced ? [] : ['opacity'] });
-    await page.waitForFunction(() => !changing && txBox.hidden && sent.filter(m => m.type === 'shape').at(-1).parts.length === 1);
-    assert.equal(await hasTranscript(), false);
+    const before = await clientBox(page, '#tx');
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => !changing && compactActive());
+    assert.deepEqual(await clientBox(page, '#tx'), before);
+    assert.ok(await page.evaluate(() => txOn && !txBox.inert && getComputedStyle(txBox).opacity === '1'));
+    assert.ok(await hasTranscript());
+    for (const off of [{ captions: false }, { txPopped: true }]) {
+      await page.evaluate(state => emit({ type: 'state', state }), off);
+      await page.waitForFunction(() => txBox.hidden && sent.filter(m => m.type === 'shape').at(-1).parts.length === 1);
+      assert.ok(await page.evaluate(() => compactActive()));
+      await page.evaluate(() => emit({ type: 'state', state: { captions: true, txPopped: false } }));
+      await page.waitForFunction(() => txOn && getComputedStyle(txBox).opacity === '1' && sent.filter(m => m.type === 'shape').at(-1).parts.length === 2);
+      assert.ok(await page.evaluate(() => compactActive()));
+    }
     await page.locator('#stop').hover();
     await page.waitForFunction(() => !changing && sizeMode === 'peek' && txOn);
     assert.equal(await hasTranscript(), true);
@@ -1065,7 +1072,7 @@ for (const theme of ['light', 'dark']) for (const scale of [1, 1.5, 2]) {
       const { reports: hoverReports, shapeEdges, shapes } = await page.evaluate(() => ({ reports: trace.reports, shapeEdges: trace.shapeEdges, shapes: trace.shapes }));
       if (width === 1440 && theme === 'light') {
         await page.evaluate(() => chooseCompact(true));
-        await page.waitForFunction(() => sizeMode === 'small' && !changing && txBox.hidden);
+        await page.waitForFunction(() => sizeMode === 'small' && !changing && txOn && !txBox.hidden);
         await page.locator('#stop').hover();
         await page.waitForFunction(() => sizeMode === 'peek' && !changing && txOn);
         await page.evaluate(() => chooseCompact(false));
@@ -2389,5 +2396,39 @@ for (const platform of ['MacIntel', 'Win32']) {
       assert.equal(await page.locator('#more .ico-win, #more .ico-disp').count(), 0);
       await page.locator('#more-btn').click();
     }
+  });
+}
+
+for (const [theme, platform] of [['light', 'MacIntel'], ['dark', 'Win32']]) {
+  test('the small transcript stays readable, resizable and detachable on ' + platform, async t => {
+    const page = await fixture(t, theme, 1.5, platform);
+    await page.setViewportSize({ width: 752, height: 500 });
+    if (platform === 'Win32') await page.evaluate(() => emit({ type: 'shape' }));
+    await show(page, 'recording', { captions: true, transcript: true, txHeight: 175, running: true, askUntil: 0 });
+    await page.evaluate(() => {
+      emit({ type: 'caption', caption: { uid: 1, src: 'me', text: 'When can we share the notes?', final: true, at: 4000 } });
+      emit({ type: 'caption', caption: { uid: 2, src: 'them', text: 'I can send them this afternoon.', final: true, at: 6000 } });
+      chooseCompact(true);
+    });
+    await page.waitForFunction(() => compactActive() && !changing && txOn && txBox.textContent.includes('this afternoon'));
+    for (const h of ['center', 'left', 'right']) {
+      await page.evaluate(h => applyLayout({ h, dock: h, v: 'above', barSide: 24, workLeft: 0, workRight: innerWidth }), h);
+      await page.waitForFunction(() => txBox.offsetWidth === 360);
+      const tx = await clientBox(page, '#tx');
+      const bar = await clientBox(page, '#bar');
+      const align = h === 'center' ? .5 : h === 'left' ? 0 : 1;
+      assert.ok(Math.abs(tx.x + tx.width * align - bar.x - bar.width * align) * 1.5 <= .5);
+      await shot(page, theme + '-small-transcript-' + h);
+    }
+    assert.equal(await page.evaluate(() => txBox.offsetHeight), 175);
+    const [x, y] = await center(page, '#tx-grip');
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 35);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'tx-height').map(m => m.height)), [210]);
+    await page.locator('#tx-pop').click();
+    assert.equal(await page.evaluate(() => sent.filter(m => m.type === 'tx-pop').length), 1);
+    assert.ok(await page.evaluate(() => compactActive()));
   });
 }

@@ -285,7 +285,7 @@ txGrip.addEventListener('pointermove', (e) => {
 function endTxResize(e) {
   if (txResize?.id !== e.pointerId) return;
   const { h0, minimise } = txResize;
-  const h = txOn && !txBox.hidden && !compactActive() ? txBox.offsetHeight : null;
+  const h = txOn && !txBox.hidden ? txBox.offsetHeight : null;
   txResize = null;
   try {
     txGrip.releasePointerCapture(e.pointerId);
@@ -318,7 +318,7 @@ $('tx-pop').addEventListener('click', (e) => {
 /** The transcript's panel: shows while a recording runs or is paused, unless it is popped out; drawn again when its words change. */
 function renderTx(now) {
   // peekRect includes the inline transcript so moving up to read it keeps the peek open.
-  const on = sizeMode !== 'small' && CAP.txShown(state, caps) && !state.txPopped;
+  const on = CAP.txShown(state, caps) && !state.txPopped;
   const h = `${txHeightNow()}px`;
   if (txBox.style.height !== h) {
     txBox.style.height = h;
@@ -335,8 +335,6 @@ function renderTx(now) {
       if (REDUCED.matches) txBox.classList.add('show');
       else requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
     } else {
-      // Keep the return from a fold in place too, without an enter slide.
-      txBox.classList.toggle('folding', sizeMode === 'small');
       txBox.classList.remove('show');
       if (REDUCED.matches) txBox.hidden = true;
       else txBox.hideTimer = setTimeout(() => { txBox.hidden = true; }, 170);

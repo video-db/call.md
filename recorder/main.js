@@ -2699,7 +2699,6 @@ const menuAction = (source) => ({
   'connect-chatgpt': () => optionAction('connect-chatgpt'),
   'mcp-copy': () => copyMcpAddress({ from: source }),
   'mcp-steps': () => openMcpSteps({ from: source }),
-  'open-folder': () => openMeetingsFolder(),
   'all-calls': () => appWindow && appWindow.open(),
   'view-connect': () => appWindow && appWindow.open(null, { view: 'connect' }),
   settings: () => openSettings(),
@@ -4298,7 +4297,6 @@ function settingsData() {
     coach_prompt_max: MAX_COACH_PROMPT,
     recording: accountLocked(),
     limits: S.RECORDING_LIMITS_MIN,
-    meetings_dir: W.shownPath(L.meetings, { home: os.homedir(), platform: process.platform }),
     options: optionsState(), // Open at login and Show the controls, shared with the ⋮ list
     version: PLUGIN.version || null, // About
     updates: updater ? { ...updater.shown(), on_quit: s.update_on_quit !== false } : null, // About: the standalone app's updates
@@ -4306,18 +4304,6 @@ function settingsData() {
     // Which servers this build uses, and whether this is a team test build (VideoDB's test servers).
     servers: { test: SERVERS.name !== 'production', console_host: CONSOLE_HOST, sign_in: auth.mode(), build: `Call.md ${PLUGIN.version || '?'}${RUNTIME_KEY ? `, ${RUNTIME_KEY}` : ''}` },
   };
-}
-
-/** Opens the meetings folder (~/Call.md) in Finder or File Explorer. */
-function openMeetingsFolder() {
-  try {
-    store.ensureDir(L.meetings);
-  } catch (error) {
-    report(error);
-  }
-  return shell.openPath(L.meetings).then((problem) => {
-    if (problem) flash({ kind: 'hint', tag: NAME, text: `Could not open ${W.shownPath(L.meetings, { home: os.homedir(), platform: process.platform })}: ${problem}`, ms: 8000 });
-  });
 }
 
 /**
@@ -4552,10 +4538,6 @@ async function settingsInvoke(event, msg) {
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
     openWeb(menuState().creditsUrl, BILLING_URL);
-    return { ok: true };
-  }
-  if (msg.type === 'open-folder') {
-    await openMeetingsFolder();
     return { ok: true };
   }
   if (msg.type === 'option' && typeof msg.key === 'string' && ['show', 'login', 'names'].includes(msg.key)) {

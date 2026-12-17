@@ -275,19 +275,6 @@ $('share').addEventListener('change', () => save({ controls_in_screen_share: $('
 $('notice').addEventListener('change', () => save({ recording_notice: $('notice').checked }));
 $('invite-note').addEventListener('change', () => save({ invite_note: $('invite-note').value }));
 
-const WINDOW_HINT = 'Choose a display or one window with the screen button.';
-
-/**
- * Recording a window: a line on what the screen icon does, or why it can't work here. There is no switch: the icon decides,
- * one recording at a time. A release that records no window has no row for it.
- */
-function showWindowLine(win) {
-  const can = !win || win.available !== false;
-  $('window-row').hidden = Boolean(win && win.reason === 'not_shipped');
-  // Windows ('platform'): no window, but the main display unless Screen by default says Audio only.
-  const instead = win && win.reason === 'platform' && platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.';
-  explain($('window-hint'), can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '');
-}
 $('limit').addEventListener('change', () => save({ max_recording_minutes: Number($('limit').value) }));
 $('quiet-stop').addEventListener('change', () => save({ quiet_stop_minutes: Number($('quiet-stop').value) }));
 $('screen-default').addEventListener('change', () => save({ screen_default: $('screen-default').value }));
@@ -430,7 +417,6 @@ $('diagnostics').addEventListener('click', async () => {
   if (r && r.ok) message(`Saved diagnostics ${r.reportId}. ${platform === 'darwin' ? 'Finder' : 'File Explorer'} shows the file.`, 'note');
   else if (r && r.message) message(r.message, 'error');
 });
-$('open-folder').addEventListener('click', () => window.callmd.invoke('settings', { type: 'open-folder' }));
 
 /** Shows the account: who is signed in, or the ways to sign in. */
 function showAccount(account) {
@@ -501,16 +487,15 @@ function apply(data, { initial = false } = {}) {
   $('review').checked = s.review !== false;
   $('captions').checked = s.captions !== false;
   $('share').checked = s.controls_in_screen_share === true;
-  showWindowLine(data.window);
   $('notice').checked = s.recording_notice !== false;
   $('invite-note').value = s.invite_note === 'never' ? 'never' : 'ask';
   $('limit').value = String(s.max_recording_minutes || 90);
   $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 0);
   $('screen-default').value = s.screen_default === 'off' ? 'off' : 'display';
   $('quality').value = s.video_quality === '1080p' ? '1080p' : '720p';
-  // Both are about the screen: gone where Call.md records no screen (data.window says why in its own row).
-  // Windows ('platform') chooses no window but records a display, so it keeps both.
-  const screenOn = Boolean(data.window && (data.window.available || (data.window.reason === 'platform' && platform === 'win32')));
+  // Windows records displays without window capture. Linux can only record audio.
+  const screenOn = platform !== 'linux' && (data.window?.available || (platform === 'win32' && data.window?.reason === 'platform'));
+  $('screen-audio').hidden = platform !== 'linux';
   $('screen-row').hidden = !screenOn;
   $('quality-row').hidden = !screenOn;
   const line = updateLine(data.updates);
@@ -519,7 +504,6 @@ function apply(data, { initial = false } = {}) {
   $('update-quit-row').hidden = !data.updates;
   $('update-quit').checked = s.update_on_quit !== false;
   $('share-usage').checked = s.share_usage !== false;
-  if (data.meetings_dir) $('meetings-dir').textContent = data.meetings_dir;
   coachDefault = data.coach_prompt_default || coachDefault;
   promptMax = Number(data.coach_prompt_max) || promptMax;
   $('coach-prompt').maxLength = promptMax;

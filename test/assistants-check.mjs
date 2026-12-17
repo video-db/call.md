@@ -1871,7 +1871,7 @@ test('Windows registers the bar shape even when hit testing already starts in na
 
 test('Settings separates short names from explanations and live values', async t => {
   const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
-  for (const id of ['account', 'version', 'meetings-dir', 'name-record', 'name-stop', 'name-minimise']) {
+  for (const id of ['account', 'version', 'name-record', 'name-stop', 'name-minimise']) {
     assert.equal(await s.locator('#' + id).evaluate(node => node.parentNode.matches('.value') && !node.closest('label')), true, id);
   }
   for (const [id, text] of Object.entries({

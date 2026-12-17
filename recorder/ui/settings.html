@@ -422,8 +422,8 @@
   <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
   <div class="card">
     <div class="row" id="screen-row"><label for="screen-default">Screen</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
+    <div class="row" id="screen-audio" hidden><span>Screen</span><span class="value">Audio only</span></div>
     <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
-    <div class="row" id="window-row"><span class="explain"><label>Recording a window</label><button class="info" id="window-hint" type="button" data-tip=""></button></span></div>
     <div class="row"><label for="share">Show in screen shares</label><input id="share" type="checkbox"></div>
   </div>
   <div class="card">
@@ -450,7 +450,6 @@
   <div class="card">
     <div class="row"><span class="explain"><label>Export Diagnostics</label><button class="info" type="button" data-tip="A redacted zip to send us"></button></span><button id="diagnostics" class="chip" type="button">Export</button></div>
     <div class="row"><span class="explain"><label for="share-usage">Share usage data</label><button class="info" type="button" data-tip="Which features are used, never what is said"></button></span><input id="share-usage" type="checkbox"></div>
-    <div class="row"><label>Meetings folder</label><span class="value"><button id="open-folder" class="chip" type="button">Open</button><span class="hint" id="meetings-dir"></span></span></div>
   </div>
   </section>
   <dialog id="meetings-sheet" aria-labelledby="meetings-sheet-title"></dialog>

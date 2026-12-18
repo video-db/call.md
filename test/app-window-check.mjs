@@ -372,15 +372,15 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       fs.writeFileSync(dataFile, JSON.stringify({ settings }));
       await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
       await p.waitForFunction(() => document.getElementById('language').options.length > 0);
-      await p.evaluate(() => window.showTab('assistants'));
-      const tab = p.locator('#tab-assistants');
+      await p.evaluate(() => window.showTab('ai'));
+      const tab = p.locator('#tab-ai');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
       assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude Default'); // the default's name with its Default tag
       assert.equal(await tab.locator('#open-during-name').innerText(), state === 'normal' ? 'Open Claude' : 'Open');
       assert.equal(await tab.locator('#open-during').isDisabled(), state !== 'normal');
       for (const id of ['meetings-sync', 'answer-here']) {
-        assert.equal(await tab.locator('#' + id).isDisabled(), false, 'an off switch is off, never faded');
-        assert.equal(await tab.locator('#' + id).isChecked(), !none);
+        assert.equal(await p.locator('#' + id).isDisabled(), false, 'an off switch is off, never faded');
+        assert.equal(await p.locator('#' + id).isChecked(), !none);
       }
       for (const scheme of ['light', 'dark']) {
         await p.emulateMedia({ colorScheme: scheme });
@@ -405,9 +405,9 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
         const label = `${platform}, ${signedIn ? 'signed in' : 'signed out'}`;
         await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
         await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('language').options.length > 0);
-        await p.evaluate(() => window.showTab('assistants'));
+        await p.evaluate(() => window.showTab('ai'));
         await sleep(300);
-        const look = await broken('#tab-assistants');
+        const look = await broken('#tab-ai');
         assert.equal(look.bad, false, `${label}: Settings › Assistants has no undefined or null: ${look.text}`);
         assert.deepEqual(look.blank, [], `${label}: no button without words`);
         assert.equal(await p.evaluate(() => document.getElementById('ask-signed-out').getClientRects().length > 0), !signedIn, `${label}: the signed-out line`);
@@ -919,44 +919,43 @@ try {
   assert.ok(await fits(), 'Settings fills the main area below the toolbar');
   // The app's loading layer stays behind the pane. Check its geometry against the real controls.
   const shellRows = await page.locator('.settings-loading section').first().locator('div').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
-  const filledRows = await settings.locator('#tab-general .card').first().locator('.row').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
-  assert.equal(shellRows.length, 2);
+  const filledRows = await settings.locator('#tab-general .card').first().locator('.row:not([hidden])').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
+  assert.equal(shellRows.length, 3);
   assert.deepEqual(shellRows.map(([y, h]) => [y - shellRows[0][0], h]), filledRows.map(([y, h]) => [y - filledRows[0][0], h]));
   await shot('settings-dark');
   // A menu entry for a tab (the AI list's Coaching style) shows that tab in the same page.
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
-  await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
+  await settings.waitForFunction(() => !document.getElementById('tab-transcript').hidden);
   assert.equal(settingsPages(), 1, 'one Settings page');
   await settings.evaluate(() => window.callmd.invoke('settings', { type: 'save', patch: { appearance: 'light' } }));
   await page.waitForFunction(() => matchMedia('(prefers-color-scheme: light)').matches);
   await settings.evaluate(() => window.showTab('general'));
-  // Settings' tabs as a call's page: text tabs over a hairline, no segmented chip; the line under the picked tab slides
-  // to the next one, by click or by the arrow keys, and the picked tab's icon takes the accent.
+  // Settings' sidebar sections: the highlight sits behind the picked item and slides vertically
+  // to the next one, by click or by the arrow keys, and the picked item's icon takes the accent.
   const lineOn = (id) => settings.evaluate((id) => {
     const line = document.querySelector('.tabs .tab-thumb'), b = document.getElementById(id).getBoundingClientRect(), t = line.getBoundingClientRect();
-    return !line.getAnimations().length && Math.abs(t.left - b.left) < 1 && Math.abs(t.width - b.width) < 1 && t.height === 2;
+    return !line.getAnimations().length && Math.abs(t.top - b.top) < 1 && Math.abs(t.left - b.left) < 1 && Math.abs(t.width - b.width) < 1 && Math.abs(t.height - b.height) < 1;
   }, id);
   await settings.waitForFunction(() => !document.getAnimations().length);
   const tabLook = await settings.evaluate(() => {
-    const row = getComputedStyle(document.querySelector('.tabs')), on = document.getElementById('tabbtn-general'), off = document.getElementById('tabbtn-coach');
-    return { chip: document.querySelectorAll('.tabs .chip').length, hairline: row.borderBottomWidth, track: row.backgroundColor, on: getComputedStyle(on).color, off: getComputedStyle(off).color, icon: getComputedStyle(on.querySelector('svg')).color, accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })() };
+    const row = getComputedStyle(document.querySelector('.tabs')), on = document.getElementById('tabbtn-general'), off = document.getElementById('tabbtn-appearance');
+    return { chip: document.querySelectorAll('.tabs .chip').length, hairline: row.borderRightWidth, on: getComputedStyle(on).color, off: getComputedStyle(off).color, icon: getComputedStyle(on.querySelector('svg')).color, accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })() };
   });
   assert.equal(tabLook.chip, 0, 'no segmented chip left');
-  assert.equal(tabLook.hairline, '1px', 'a hairline under the tabs');
-  assert.equal(tabLook.track, 'rgba(0, 0, 0, 0)', 'no segmented track');
-  assert.notEqual(tabLook.on, tabLook.off, 'the picked tab is darker');
-  assert.equal(tabLook.icon, tabLook.accent, 'the picked tab\'s icon is in the accent');
+  assert.equal(tabLook.hairline, '1px', 'a hairline beside the sidebar');
+  assert.notEqual(tabLook.on, tabLook.off, 'the picked section is darker');
+  assert.equal(tabLook.icon, tabLook.accent, 'the picked section\'s icon is in the accent');
   await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
-  assert.ok(await lineOn('tabbtn-general'), 'the line sits under General');
+  assert.ok(await lineOn('tabbtn-general'), 'the highlight sits on General');
   await settings.locator('#tabbtn-general').focus();
-  await settings.keyboard.press('ArrowRight');
-  assert.equal(await settings.evaluate(() => document.activeElement.id + ':' + document.getElementById('tabbtn-coach').getAttribute('aria-selected') + ':' + !document.getElementById('tab-coach').hidden), 'tabbtn-coach:true:true', 'the right arrow picks and focuses Coach');
+  await settings.keyboard.press('ArrowDown');
+  assert.equal(await settings.evaluate(() => document.activeElement.id + ':' + document.getElementById('tabbtn-appearance').getAttribute('aria-selected') + ':' + !document.getElementById('tab-appearance').hidden), 'tabbtn-appearance:true:true', 'the down arrow picks and focuses Appearance');
   await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
-  assert.ok(await lineOn('tabbtn-coach'), 'the line slid to Coach');
-  await settings.keyboard.press('ArrowLeft');
-  await settings.locator('#tabbtn-about').click();
+  assert.ok(await lineOn('tabbtn-appearance'), 'the highlight slid to Appearance');
+  await settings.keyboard.press('ArrowUp');
+  await settings.locator('#tabbtn-account').click();
   await settings.waitForFunction(() => !document.querySelector('.tabs .tab-thumb').getAnimations().length);
-  assert.ok(await lineOn('tabbtn-about'), 'a click slides the line to About');
+  assert.ok(await lineOn('tabbtn-account'), 'a click slides the highlight to Account & about');
   // Share usage data (lib/analytics.js): beside Export Diagnostics, on by default, its line says what is never sent.
   assert.deepEqual(await settings.evaluate(() => {
     const box = document.getElementById('share-usage');
@@ -969,9 +968,9 @@ try {
   // Assistants (it was Ask): a row per assistant with a radio for where Ask opens, and the summary, which left Coach.
   const shown = settings.evaluate(() => new Promise((resolve) => document.addEventListener('settings-shown', (e) => resolve(e.detail.tab), { once: true })));
   await settings.evaluate(() => window.showTab('ask')); // the old name still finds the tab
-  assert.equal(await shown, 'assistants', 'showing the tab tells settings-ask.js');
-  const tab = settings.locator('#tab-assistants');
-  assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'Meeting integration']);
+  assert.equal(await shown, 'ai', 'showing the tab tells settings-ask.js');
+  const tab = settings.locator('#tab-ai');
+  assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
   assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
@@ -995,7 +994,7 @@ try {
   assert.equal(await settings.evaluate(() => document.querySelector('#asst-claude .nm').getAttribute('aria-pressed')), 'true', 'and the default stays');
   await settings.locator('#asst-chatgpt .opens [data-v="app"]').click();
   await settings.waitForFunction(() => document.querySelector('#asst-chatgpt .opens [data-v="app"]').getAttribute('aria-pressed') === 'true');
-  assert.equal(await settings.locator('#tab-coach #summary').count(), 0);
+  assert.equal(await settings.locator('#tab-transcript #summary').count(), 0);
   await settings.locator('#summary').uncheck();
   assert.equal(await settings.locator('#summary-prompt').isHidden(), true);
   assert.equal(await tab.locator('.feat[data-feature="summary"] .engines').isHidden(), true, 'summary off: the switch alone');
@@ -1051,7 +1050,7 @@ try {
   await page.evaluate(() => window.callmd.invoke('app', { type: 'settings', tab: 'assistants' }));
   settings = await settingsPage(); await loadedSettings(settings);
   assert.equal(settings, firstSettings, 'returning to Settings reuses the page');
-  await settings.waitForFunction(() => !document.getElementById('tab-assistants').hidden);
+  await settings.waitForFunction(() => !document.getElementById('tab-ai').hidden);
   settingsClosed = hiddenSettings(settings);
   await page.locator('#nav-connect').click();
   await settingsClosed;
@@ -1078,7 +1077,7 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   await page.emulateMedia({ colorScheme: null });
   settings = await settingsPage(); await loadedSettings(settings);
-  await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
+  await settings.waitForFunction(() => !document.getElementById('tab-transcript').hidden);
   await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Settings');
   assert.ok(await fits(), 'Settings fills the main area of a window it opened');
   await settings.evaluate(() => window.callmd.invoke('settings', { type: 'save', patch: { appearance: 'dark' } }));
@@ -1152,7 +1151,7 @@ try {
     await s2.waitForFunction(() => document.querySelector('#open-calls button[data-v="app"]').getAttribute('aria-pressed') === 'true');
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls, 'app', 'Open finished calls in saves');
     await s2.locator('#open-calls button[data-v="browser"]').click();
-    await s2.evaluate(() => window.showTab('assistants'));
+    await s2.evaluate(() => window.showTab('calendar'));
     assert.equal(await s2.locator('#meetings-sync').count(), 1, 'the Meetings switch is drawn');
     assert.equal(await s2.locator('#meetings-sync').getAttribute('data-key'), null, 'it is not part of the generic save');
     assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
@@ -1163,21 +1162,23 @@ try {
     await s2.getByRole('heading', { name: "Where's your calendar?" }).waitFor();
     await s2.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await s2.locator('#meetings-sync').isChecked(), false);
-    assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
-    assert.deepEqual(await s2.locator('#tab-assistants .seg-head').allInnerTexts(), ['DEFAULT AI APP', 'MEETING INTEGRATION']);
-    assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
+    assert.deepEqual(await s2.locator('#tab-calendar .seg-head').allInnerTexts(), ['CALENDAR', 'REMINDERS']);
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
+    await s2.evaluate(() => window.showTab('ai'));
+    assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
+    assert.deepEqual(await s2.locator('#tab-ai .seg-head').allInnerTexts(), ['DEFAULT AI APP']);
+    assert.equal(await s2.locator('#tab-ai .card').count(), 2, 'Default AI app, chat and summary');
     await shot('settings-open-calls-meetings');
     const closed = hiddenSettings(s2); await page.locator('#nav-calls').click(); await closed;
   }
-  // Settings › General: Show tips, right after Pause cards and reminders, with its line; it saves at once.
+  // Settings › General: Show tips, right after Start and stop sounds, with its line; it saves at once.
   {
     await page.locator('#settings').click();
     const s3 = await settingsPage(); await loadedSettings(s3);
     await s3.evaluate(() => window.showTab('general'));
     const row = await s3.evaluate(() => {
       const box = document.getElementById('show-tips'), r = box.closest('.row');
-      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.info').dataset.tip, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
+      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.info').dataset.tip, after: Boolean(r.previousElementSibling.querySelector('#sounds')), checked: box.checked };
     });
     assert.deepEqual(row, { label: 'Show tips', hint: 'Now and then, a short tip about something Call.md can do', after: true, checked: false }, 'the Show tips row (off in this check until now)');
     await s3.locator('#show-tips').check();

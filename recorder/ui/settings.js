@@ -59,7 +59,7 @@ new ResizeObserver(([entry]) => {
 }).observe(summaryEngines, { box: 'border-box' });
 pendingValues(true);
 if (platform === 'linux') {
-  for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
+  for (const id of ['calls-head', 'calls-card', 'call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
   $('screen-audio').hidden = false;
 }
 
@@ -506,7 +506,9 @@ function apply(data, { initial = false } = {}) {
   $('call-action').value = s.detect_calls === false ? 'off' : s.call_action === 'record' ? 'record' : 'ask';
   $('stop-on-end').checked = s.stop_on_call_end === true;
   $('minimise-bar').checked = s.minimise_bar === true;
-  // Linux has no call detection: its rows go.
+  // Linux has no call detection: its section and rows go.
+  $('calls-head').hidden = platform === 'linux';
+  $('calls-card').hidden = platform === 'linux';
   $('call-row').hidden = platform === 'linux';
   $('stop-row').hidden = platform === 'linux';
   $('sounds').checked = s.sounds === true;
@@ -565,7 +567,7 @@ function apply(data, { initial = false } = {}) {
     loaded = true;
     $('summary-prompt').style.removeProperty('height');
     pendingValues(false);
-    if (currentTab === 'assistants') window.settingsAskRefresh?.();
+    if (['ai', 'calendar'].includes(currentTab)) window.settingsAskRefresh?.();
     pendingFocus?.();
     pendingFocus = null;
   }
@@ -606,24 +608,35 @@ async function refresh() {
   }
 }
 
-/** One of the tabs (General, Coach, Assistants, Recording, Account, About); the others hide. */
-const TABS = ['general', 'coach', 'assistants', 'recording', 'account', 'about'];
-const TAB_ALIASES = { ask: 'assistants' }; // the tab's name before 2.0.8
+/** Eight sections in the sidebar; the others hide. */
+const TABS = ['general', 'appearance', 'recording', 'transcript', 'ai', 'calendar', 'shortcuts', 'account'];
+const TAB_ALIASES = { coach: 'transcript', assistants: 'ai', ask: 'ai', about: 'account' };
+const FIELD_TABS = {
+  apikey: 'account',
+  'detect-calls': 'recording',
+  'minimise-bar': 'appearance',
+  'key-record': 'shortcuts',
+  'open-calls': 'general',
+  'answer-here': 'ai',
+  'summary-prompt': 'ai',
+  'meetings-sync': 'calendar',
+  'meetings-setup': 'calendar',
+};
 let currentTab = 'general';
+const mainPane = document.querySelector('.settings-main');
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
   cancelPendingFocus();
-  const animate = loaded && name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-  // Measure before switching labels, then place the underline at its destination before easing the two widths.
-  const widths = animate && tabButtons.map(b => b.getBoundingClientRect().width);
-  stopTabMotion();
   if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
-  if (name !== currentTab && loaded) {
-    const panel = $(`tab-${name}`);
-    panel.classList.remove('enter');
-    void panel.offsetWidth; // restart the fade
-    panel.classList.add('enter');
+  if (name !== currentTab) {
+    if (mainPane) mainPane.scrollTop = 0;
+    if (loaded) {
+      const panel = $(`tab-${name}`);
+      panel.classList.remove('enter');
+      void panel.offsetWidth; // restart the fade
+      panel.classList.add('enter');
+    }
   }
   currentTab = name;
   for (const t of TABS) {
@@ -632,54 +645,45 @@ function showTab(name) {
     $(`tabbtn-${t}`).tabIndex = t === name ? 0 : -1;
   }
   if (loaded) placeThumb();
-  else requestAnimationFrame(placeThumb);
-  if (animate) {
-    const target = tabButtons.map(b => b.getBoundingClientRect().width);
-    tabButtons.forEach((b, i) => {
-      if (widths[i] !== target[i]) tabMotion.push(b.animate(
-        [{ width: `${widths[i]}px` }, { width: `${target[i]}px` }],
-        { duration: 160, easing: 'cubic-bezier(.22, 1, .36, 1)' }
-      ));
-    });
-  }
-  // Assistants: settings-ask.js looks again for the assistants' apps each time the tab shows.
-  if (name === 'assistants' && loaded) {
+  else requestAnimationFrame(() => placeThumb(false));
+  // AI & summaries and Calendar & reminders look again for connected apps when shown.
+  if (['ai', 'calendar'].includes(name) && loaded) {
     document.dispatchEvent(new CustomEvent('settings-shown', { detail: { tab: name } }));
   }
 }
 const tabRow = document.querySelector('.tabs');
 const tabButtons = TABS.map(t => $(`tabbtn-${t}`));
-const tabMotion = [];
-function stopTabMotion() {
-  for (const motion of tabMotion.splice(0)) motion.cancel();
+for (const b of tabButtons) {
+  b.setAttribute('aria-label', b.textContent.trim());
+  b.tabIndex = b.id === 'tabbtn-general' ? 0 : -1;
 }
-for (const b of tabButtons) b.setAttribute('aria-label', b.textContent.trim());
 const thumb = tabRow.querySelector('.tab-thumb');
-/** The line eases only after its initial placement. */
-function placeThumb() {
+/** The highlight eases only after its initial placement. */
+function placeThumb(animate = true) {
   const b = $(`tabbtn-${currentTab}`);
-  thumb.style.width = `${b.offsetWidth}px`;
-  thumb.style.transform = `translateX(${b.offsetLeft}px)`;
+  if (!b) return;
+  const top = b.getBoundingClientRect().top - tabRow.getBoundingClientRect().top + tabRow.scrollTop;
+  if (!animate) thumb.style.transition = 'none';
+  thumb.style.height = `${b.offsetHeight}px`;
+  thumb.style.transform = `translateY(${top}px)`;
+  tabRow.classList.add('ready');
+  if (!animate) { void thumb.offsetWidth; thumb.style.transition = ''; }
 }
-function fitTabs() {
-  stopTabMotion();
-  // Measure the full row inside the reserved scrollbar gutter, including when growing out of compact mode.
-  tabRow.classList.remove('compact');
-  tabRow.classList.toggle('compact', tabButtons.at(-1).getBoundingClientRect().right > tabRow.getBoundingClientRect().right);
-  placeThumb();
-}
-window.addEventListener('resize', fitTabs);
+new ResizeObserver(() => placeThumb(false)).observe(tabRow);
+window.addEventListener('resize', () => placeThumb(false));
 document.fonts.ready.then(() => {
-  requestAnimationFrame(fitTabs);
+  requestAnimationFrame(() => placeThumb(false));
   requestAnimationFrame(() => thumb.classList.add('ease'));
 });
 window.showTab = showTab; // for the app check
 for (const t of TABS) $(`tabbtn-${t}`).addEventListener('click', () => showTab(t));
-// Left and right arrows move between the tabs, as macOS tab bars do.
+// Up/down (and left/right) arrows, Home and End move between sections in the sidebar.
 tabRow.addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
   const at = TABS.findIndex((t) => $(`tabbtn-${t}`).getAttribute('aria-selected') === 'true');
-  const next = TABS[(at + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+  const next = e.key === 'Home' ? TABS[0]
+    : e.key === 'End' ? TABS.at(-1)
+    : TABS[(at + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
   showTab(next);
   $(`tabbtn-${next}`).focus();
   e.preventDefault();
@@ -698,6 +702,7 @@ window.callmd.on('settings', (msg) => {
     pendingFocus = null;
     pendingValues(true);
     document.body.dataset.hidden = 'true';
+    if (mainPane) mainPane.scrollTop = 0;
     window.scrollTo(0, 0);
     return;
   }
@@ -731,12 +736,10 @@ window.callmd.on('settings', (msg) => {
   if (msg.type !== 'focus') return;
   cancelPendingFocus();
   if (typeof msg.tab === 'string') showTab(msg.tab);
-  if (msg.field === 'apikey') showTab('account');
+  if (msg.field && FIELD_TABS[msg.field]) showTab(FIELD_TABS[msg.field]);
   if (msg.field === 'detect-calls') {
-    showTab('general');
     pendingFocus = () => $('call-action').focus();
   } else if (msg.field === 'meetings-setup') {
-    showTab('assistants');
     pendingFocus = () => window.openMeetingSetup();
   } else if (ROWS.has(msg.field)) {
     pendingFocus = () => focusRow(msg.field);

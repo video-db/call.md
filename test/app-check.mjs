@@ -481,12 +481,13 @@ try {
   if (WINDOW_RECORDING && (ON_MAC || process.platform === 'win32')) check('UI-W19', 'on Mac and Windows the controls show the screen icon', !iconHidden);
   else check('UI-W19', WINDOW_RECORDING ? 'on Linux the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
 
-  // ----- the shortcuts: their own segment at the bottom of General; no tips about them
+  // ----- the shortcuts: their own section in Settings; no tips about them
+  await st.evaluate(() => window.showTab('shortcuts'));
   const seg = await st.evaluate(() => {
-    const cards = [...document.querySelectorAll('#tab-general .card')];
+    const cards = [...document.querySelectorAll('#tab-shortcuts .card')];
     return { head: (document.getElementById('shortcuts-head') || {}).textContent, last: Boolean(cards.at(-1) && cards.at(-1).querySelector('#key-record')), tips: Boolean(document.getElementById('tips')) };
   });
-  check('UI-S14', 'General ends with the Shortcuts segment, and has no Shortcut tips switch', seg.head === 'Shortcuts' && seg.last && !seg.tips, JSON.stringify(seg));
+  check('UI-S14', 'Shortcuts has its own section, and has no Shortcut tips switch', seg.head === 'Shortcuts' && seg.last && !seg.tips, JSON.stringify(seg));
 
   // ----- closing Settings mid-shortcut, and right after typing
   await st.click('#key-record');
@@ -879,7 +880,7 @@ try {
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
-  check('UI-MN14', 'Shrink while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
+  check('UI-MN14', 'Shrink while recording is checked by default in Appearance', await setC.locator('#minimise-bar').isChecked());
   check('UI-S24', 'Recording has no separate window row', !(await setC.$('#window-row, #window-hint')));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
@@ -2554,7 +2555,7 @@ try {
     await settingsPage.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
     await pickMenu('Call.md', 'About Call.md');
     const aboutPage = await pageQ('settings.html');
-    routed.about = Boolean(aboutPage) && Boolean(await until(() => aboutPage.evaluate(() => !document.getElementById('tab-about').hidden).catch(() => false).then((v) => v || null), 4000));
+    routed.about = Boolean(aboutPage) && Boolean(await until(() => aboutPage.evaluate(() => !document.getElementById('tab-account').hidden).catch(() => false).then((v) => v || null), 4000));
     await pickMenu('View', 'Calls');
     // The Call.md window away again, as the quit checks expect it.
     if (appPage) await appPage.evaluate(() => window.close()).catch(() => {});
@@ -3785,7 +3786,7 @@ try {
   };
   const canAsk = () => w4.isVisible('#ask');
 
-  // Signed out: Settings › Assistants has one line for Claude and ChatGPT; Codex's and the summary's rows stay, and say Codex isn't here.
+  // Signed out: Settings › AI & summaries has one line for Claude and ChatGPT; Codex's and the summary's rows stay, and Upcoming meetings is in Calendar & reminders.
   await request(ep4, 'POST', '/settings', {});
   let set4 = await page4('settings.html');
   set4.on('pageerror', (e) => errors4.push(String(e)));
@@ -3808,8 +3809,8 @@ try {
     return {
       claude: row('claude'), chatgpt: row('chatgpt'), line: visibleText('ask-signed-out'),
       rows: shown('ask-default'), during: shown('open-during'), others: shown('ask-copy'),
-      meetings: shown('meetings-sync'), summary: shown('summary'),
-      heads: [...document.querySelectorAll('#tab-assistants h2')].map((h) => h.textContent.trim()),
+      meetings: Boolean(document.querySelector('#tab-calendar #meetings-sync')), summary: shown('summary'),
+      heads: [...document.querySelectorAll('#tab-ai h2')].map((h) => h.textContent.trim()),
       codex: document.querySelector('#summary-card') ? 'card' : '',
       need: (() => { const sw = document.getElementById('answer-here'); return sw && !sw.disabled && !sw.checked && !document.querySelector('.feat[data-feature="chat"] .engine:not([hidden])') ? 'off, nothing installed' : ''; })(),
     };
@@ -3818,7 +3819,7 @@ try {
     const s = await readAssistants();
     return s.line && s.codex ? s : null;
   }, 6000);
-  const outLook = await looks(set4, '#tab-assistants');
+  const outLook = await looks(set4, '#tab-ai');
   await shoot4(set4, 'settings-assistants-signed-out');
   check('UI-AS01', 'signed out, the account reminder replaces the apps and the local agent and summary controls remain', Boolean(outSettings) && outSettings.line === 'Sign in to use your calls in Claude or ChatGPT' && !outSettings.rows && !outSettings.during && !outSettings.others && outSettings.meetings && outSettings.need === 'off, nothing installed' && outSettings.summary && !outLook.bad && !outLook.blank.length, JSON.stringify({ outSettings, outLook }));
   // Signed out, the controls offer no Ask or Connect: not on the bar, not in the ⋮ list.
@@ -3906,8 +3907,8 @@ try {
   await w4.click('#msg-actions button', { force: true });
   set4 = await page4('settings.html'); // returning from Calls refreshes the same Settings page
   set4.on('pageerror', (e) => errors4.push(String(e)));
-  const toAssistants = await until(() => set4.evaluate(() => !document.getElementById('tab-assistants').hidden || null), 4000);
-  check('UI-AS06', "Change in Settings on Ask's notice opens Settings at Assistants", Boolean(toAssistants));
+  const toAssistants = await until(() => set4.evaluate(() => !document.getElementById('tab-ai').hidden || null), 4000);
+  check('UI-AS06', "Change in Settings on Ask's notice opens Settings at AI & summaries", Boolean(toAssistants));
   // ChatGPT asked once from a menu: it isn't set up, so its connect card shows, and Claude stays the default; Not now
   // closes it. Ask and Check never change a state.
   await w4.evaluate(() => send({ type: 'option-action', id: 'ask-chatgpt' }));
@@ -3918,19 +3919,19 @@ try {
   const afterAsks = saved4();
   check('UI-AS07', 'asking ChatGPT once from a menu, not set up, shows its connect card and keeps Claude the default; Ask and Check change no state', Boolean(gptCard) && afterAsks.default === 'claude' && afterAsks.claude === 'setup' && !('chatgpt' in afterAsks), JSON.stringify(afterAsks));
 
-  // Settings › Assistants signed in: both rows, Web pressed and App unavailable on each, Get the app on each; nothing blank.
+  // Settings › AI & summaries signed in: both rows, Web pressed and App unavailable on each, Get the app on each; nothing blank.
   await set4.evaluate(() => window.showTab('assistants'));
   const inSettings = await until(async () => {
     const s = await readAssistants();
     return s.claude && s.chatgpt && s.codex ? s : null;
   }, 4000);
   const webOnly = (row) => row.appDisabled && row.webSelected && row.buttons.includes('Get the app');
-  const inLook = await looks(set4, '#tab-assistants');
+  const inLook = await looks(set4, '#tab-ai');
   await shoot4(set4, 'settings-assistants');
-  check('UI-AS08', 'Settings shows both sections, Claude set up, ChatGPT available to connect, both on the web and a Codex install action',
+  check('UI-AS08', 'Settings shows Default AI app, Claude set up, ChatGPT available to connect, both on the web and a Codex install action',
     Boolean(inSettings) && !inSettings.line && webOnly(inSettings.claude) && webOnly(inSettings.chatgpt) &&
     inSettings.claude.action === 'Claude' && inSettings.claude.buttons.join('|') === 'Check|Connect again|Get the app' &&
-    inSettings.chatgpt.action === 'Connect ChatGPT' && inSettings.heads.join('|') === 'Default AI app|Meeting integration' &&
+    inSettings.chatgpt.action === 'Connect ChatGPT' && inSettings.heads.join('|') === 'Default AI app' &&
     inSettings.need === 'off, nothing installed' && !inLook.bad && !inLook.blank.length, JSON.stringify({ inSettings, inLook }));
   // The Call.md window's Connect page, signed in and then signed out, with nothing installed.
   await appW.locator('#nav-connect').click();

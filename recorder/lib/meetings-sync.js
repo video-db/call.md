@@ -44,10 +44,11 @@ const BACKOFF = Object.freeze({
   offline: { first: 15 * MIN, max: 2 * HOUR },
   'took too long': { first: 15 * MIN, max: 2 * HOUR },
   timeout: { first: 15 * MIN, max: 2 * HOUR },
+  'calendar unavailable': { first: 15 * MIN, max: 2 * HOUR },
 });
 const RETRY = { first: 30 * MIN, max: 4 * HOUR }; // an unreadable reply, or any other failure
 // Until something changes (a sign-in, Check now, Set up again): trying again would say the same.
-const STOP = new Set(['signed out', 'not found', 'calendar unavailable', 'no-calendar']);
+const STOP = new Set(['signed out', 'not found', 'no-calendar']);
 
 const isWork = (d) => SYNC.WORK_DAYS.includes(d.getDay()) && d.getHours() >= SYNC.WORK_START && d.getHours() < SYNC.WORK_END;
 

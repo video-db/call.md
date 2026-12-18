@@ -89,6 +89,25 @@ function upcomingDoc(events, { source = 'calendar', now = Date.now() } = {}) {
   return { generated_at: new Date(now).toISOString(), source, events: normalizeUpcoming(events, now) };
 }
 
+/** Upcoming and in-progress events only (drops events once they have ended). */
+function activeUpcoming(input, now = Date.now()) {
+  return normalizeUpcoming(input, now).filter((e) => Date.parse(e.end) > now);
+}
+
+/** Keeps a recently started meeting through the late reminder window when a new calendar list drops it at start time. */
+function mergeUpcoming(previous, events, { source, now = Date.now(), lateMs = LATE_REMINDER_MS } = {}) {
+  const next = normalizeUpcoming(events, now);
+  if (!previous || previous.calendar === false || (source && previous.source !== source)) return next;
+  const seen = new Set(next.map((e) => e.id));
+  const kept = normalizeUpcoming(previous, now).filter((e) => {
+    if (seen.has(e.id)) return false;
+    const start = Date.parse(e.start);
+    const end = Date.parse(e.end);
+    return start <= now && now - start <= lateMs && end > now;
+  });
+  return [...kept, ...next].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+}
+
 /** Only http(s) meeting links are kept; anything else is dropped. */
 function safeLink(link) {
   try {
@@ -259,6 +278,7 @@ class RecordingClock {
 
 module.exports = {
   REMINDER_LEAD_MS,
+  LATE_REMINDER_MS,
   QUIET_STOP_MS,
   KEEP_QUIET_MS,
   OVERTIME_MS,
@@ -275,6 +295,8 @@ module.exports = {
   LIMIT_WARNING_MS,
   EXTEND_MS,
   normalizeUpcoming,
+  activeUpcoming,
+  mergeUpcoming,
   upcomingDoc,
   dueReminders,
   matchEvent,

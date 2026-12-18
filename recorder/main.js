@@ -5309,7 +5309,13 @@ function dropGoogleCalendar() {
 /** Saves checked meetings as upcoming.json, which the reminders and call names read. source: 'codex', 'claude', 'skill'. */
 /** The meetings list, from a good read; calendar: false (no calendar now) empties it until a good read replaces it. */
 function saveMeetings(events, source, { calendar = true } = {}) {
-  store.writeJson(L.upcoming, calendar ? S.upcomingDoc(events, { source }) : { ...S.upcomingDoc([], { source }), calendar: false });
+  if (!calendar) {
+    store.writeJson(L.upcoming, { ...S.upcomingDoc([], { source }), calendar: false });
+  } else {
+    const previous = store.readJson(L.upcoming, {});
+    const merged = S.mergeUpcoming(previous, events, { source });
+    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source }));
+  }
   setTimeout(checkReminders, 300);
 }
 
@@ -5724,7 +5730,7 @@ function upcomingMeetings(settings = getSettings()) {
     const st = settings.meetings_job_status;
     if (doc.calendar === false || (st && st.via === doc.source && (st.calendarMissing === true || (st.ok !== false && st.calendar === false)))) return [];
   }
-  return S.normalizeUpcoming(doc);
+  return S.activeUpcoming(doc);
 }
 
 /**
@@ -5736,12 +5742,18 @@ function upcomingMeetings(settings = getSettings()) {
 function checkReminders() {
   const now = Date.now();
   const open = questions.get('reminder');
-  if (open && !Q.reminderLive(open, now)) setPill('reminder', null);
+  if (open && !Q.reminderLive(open, now)) {
+    log('info', 'reminder card', { shows: null, reason: 'expired' });
+    setPill('reminder', null);
+  }
   const settings = getSettings();
   const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
   // and takes back one showing for a meeting no longer in it
   const still = questions.get('reminder');
-  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) setPill('reminder', null);
+  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) {
+    log('info', 'reminder card', { shows: null, reason: 'gone' });
+    setPill('reminder', null);
+  }
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
   const handled = new Set(Object.keys(loadReminders().handled));
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
@@ -5753,6 +5765,7 @@ function checkReminders() {
   if (!event) return;
   markHandled(event.id);
   const { busy } = pick;
+  log('info', 'reminder card', { shows: 'calendar', late: Date.parse(event.start) <= now, busy });
   // The call card at the top right asks (it shows even with the controls hidden), in place of a notification.
   setPill('reminder', { ...Q.reminderPill(event, now, { busy }), event });
 }

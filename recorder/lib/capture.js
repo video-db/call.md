@@ -539,7 +539,14 @@ class AudioCapture {
     let placeholder = !noScreen && !window && !display && !displayError && this.caps.placeholder && this.caps.switchWindow;
 
     if (!sessionId && typeof createSession === 'function') {
-      sessionId = await createSession();
+      if (gone()) return bail();
+      try {
+        sessionId = await createSession();
+      } catch (error) {
+        if (gone()) return bail();
+        await this.shutdown();
+        throw error;
+      }
       this.sessionId = sessionId;
       if (gone()) return bail();
       if (this.delivery && sessionId) this.delivery.recordingIn(client, sessionId);

@@ -4804,3 +4804,143 @@ test('capture sessions carry the call title at start, fall back cleanly on gener
   ctxNoAudio.rec.exportFailed(mEmpty.id, 'no_audio');
   await until(() => ctxNoAudio.state.closedSessions.includes(sid), 1000, 'no_audio session closed');
 });
+
+test('in-flight capture session promises are closed on cancel mid-create, token rejection mid-create, and retry attempt 2', async (t) => {
+  // 1. Cancel mid-create closes the late-resolving orphan and never keeps it.
+  {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    let resolveCreate;
+    let entered = false;
+    const realGet = ctx.conn.getCollection;
+    ctx.conn.getCollection = async (id) => {
+      const coll = await realGet(id);
+      return {
+        ...coll,
+        createCaptureSession: () => {
+          entered = true;
+          return new Promise((resolve) => {
+            resolveCreate = () => resolve({
+              id: 'cap-inflight-cancel',
+              delete: async () => ctx.state.closedSessions.push('cap-inflight-cancel'),
+            });
+          });
+        },
+      };
+    };
+    ctx.rec.start({ title: 'Cancel Mid Create' });
+    const startP1 = ctx.rec.startPromise;
+    await until(() => entered, 1000, 'createCaptureSession entered');
+    await ctx.rec.stop();
+    await startP1?.catch(() => {});
+    resolveCreate();
+    await until(() => ctx.state.closedSessions.includes('cap-inflight-cancel'), 1000, 'cancelled in-flight session closed');
+    ctx.conn.getCollection = realGet;
+    const mMedia = await started(ctx, { title: 'Media After Cancel' });
+    say(mMedia, 'me', 'Recorded audio stays open', 1, 3);
+    await ctx.rec.stop();
+    await tick(50);
+    assert.deepEqual(ctx.state.closedSessions, ['cap-inflight-cancel']);
+  }
+
+  // 2. Token rejection mid-create closes the in-flight capture session when it settles.
+  {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    let resolveCreate;
+    let entered = false;
+    const realGet = ctx.conn.getCollection;
+    const realToken = ctx.conn.generateClientToken;
+    ctx.conn.getCollection = async (id) => {
+      const coll = await realGet(id);
+      return {
+        ...coll,
+        createCaptureSession: () => {
+          entered = true;
+          return new Promise((resolve) => {
+            resolveCreate = () => resolve({
+              id: 'cap-token-reject',
+              delete: async () => ctx.state.closedSessions.push('cap-token-reject'),
+            });
+          });
+        },
+      };
+    };
+    ctx.conn.generateClientToken = async () => {
+      await until(() => entered, 1000, 'createCaptureSession in flight');
+      throw Object.assign(new Error('Token denied'), { response: { status: 403 } });
+    };
+    ctx.rec.start({ title: 'Token Reject Mid Create' });
+    const startP2 = ctx.rec.startPromise;
+    await startP2?.catch(() => {});
+    resolveCreate();
+    await until(() => ctx.state.closedSessions.includes('cap-token-reject'), 1000, 'orphan closed after token rejection');
+    ctx.conn.generateClientToken = realToken;
+    ctx.conn.getCollection = realGet;
+    const mMedia = await started(ctx, { title: 'Media After Token Reject' });
+    say(mMedia, 'me', 'Recorded audio stays open', 1, 3);
+    await ctx.rec.stop();
+    await tick(50);
+    assert.deepEqual(ctx.state.closedSessions, ['cap-token-reject']);
+  }
+
+  // 3. runStart retry attempt 2 closes attempt 1's late-resolving orphan and never closes attempt 2's live session.
+  {
+    const ctx = setup();
+    t.after(() => ctx.rec.shutdown());
+    let attempts = 0;
+    let resolveAttempt1;
+    const realGet = ctx.conn.getCollection;
+    ctx.conn.getCollection = async (id) => {
+      const coll = await realGet(id);
+      return {
+        ...coll,
+        createCaptureSession: (cfg) => {
+          attempts += 1;
+          if (attempts === 1) {
+            ctx.state.sessionCount = (ctx.state.sessionCount || 0) + 1;
+            const id1 = `cap-${ctx.state.sessionCount}`;
+            return new Promise((resolve) => {
+              resolveAttempt1 = () => resolve({
+                id: id1,
+                delete: async () => ctx.state.closedSessions.push(id1),
+              });
+            });
+          }
+          return coll.createCaptureSession(cfg);
+        },
+      };
+    };
+    const m = await started(ctx, { title: 'Retry Orphan' });
+    assert.equal(attempts, 2);
+    assert.equal(m.captureSessionId, 'cap-2');
+    assert.ok(ctx.rec.sessions.get('cap-2'), 'live session mapped to meeting folder');
+    resolveAttempt1();
+    await until(() => ctx.state.closedSessions.includes('cap-1'), 1000, 'attempt 1 orphan closed');
+    say(m, 'me', 'Recorded media on retry attempt 2', 1, 3);
+    await ctx.rec.stop();
+    await tick(50);
+    assert.deepEqual(ctx.state.closedSessions, ['cap-1']);
+  }
+});
+
+test('exportFailed with no_audio preserves an unplayable export record that already has video_id and never closes its session', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx, { title: 'Linking Video Preserved' });
+  const sid = m.captureSessionId;
+  await ctx.rec.stop();
+  // Keep video_id unplayable (linking / no player_url yet) even if pollExport ticks while testing.
+  ctx.state.video.streamUrl = null;
+  ctx.state.video.playerUrl = null;
+  const infoPath = path.join(m.dir, 'info.json');
+  const existing = store.readJson(infoPath);
+  const linkingExport = { status: 'pending', stage: 'linking', video_id: 'm-linking-1' };
+  store.writeJson(infoPath, { ...existing, export: linkingExport });
+
+  const out = ctx.rec.exportFailed(m.id, 'no_audio');
+  await tick(50);
+  assert.deepEqual(out, linkingExport);
+  assert.deepEqual(store.readJson(infoPath).export, linkingExport);
+  assert.equal(ctx.state.closedSessions.includes(sid), false);
+});

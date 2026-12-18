@@ -984,6 +984,7 @@ class Recorder {
     this.m = m;
     run.meeting = m;
 
+    const abandonSessions = [];
     try {
       // Only one capture process may run: the one kept from the chooser ends, the idle call watch, and one kept to
       // send an earlier recording (the new one goes on sending). They end while the connections open.
@@ -1008,22 +1009,42 @@ class Recorder {
       // One capture session per start. noMic: the microphone could not start in the first (MicUnavailable), and a
       // session cannot be started twice, so a new one records without it.
       const startCapture = async (noMic) => {
-        let createdSession = null;
+        let sessionCreation = null;
+        let sessionAbandoned = false;
+        const abandonSession = () => {
+          if (sessionAbandoned) return;
+          sessionAbandoned = true;
+          if (!sessionCreation) return;
+          sessionCreation
+            .then((s) => {
+              if (!s || !s.id) return;
+              if (this.sessions.get(s.id) || (m.live && m.captureSessionId === s.id)) return;
+              this.sessions.delete(s.id);
+              if (m.captureSessionId === s.id && !m.live) m.captureSessionId = null;
+              return m.vdb.closeEmptySession(collectionId, s);
+            })
+            .catch(() => {});
+        };
+        abandonSessions.push(abandonSession);
         const makeSession = async () => {
+          if (!sessionCreation) {
+            const raw = Promise.resolve().then(() =>
+              m.vdb.createCaptureSession(collectionId, {
+                wsConnectionId: m.sockets.session.connectionId,
+                name: title,
+                metadata: { app: 'call-md', title, name: title, recording_started_at: m.startedAtIso },
+              })
+            );
+            raw.catch(() => {});
+            sessionCreation = raw;
+          }
           const s = await pending.race(
-            lap(
-              noMic ? 'session_again' : 'session',
-              this.startRequest(
-                m.vdb.createCaptureSession(collectionId, {
-                  wsConnectionId: m.sockets.session.connectionId,
-                  name: title,
-                  metadata: { app: 'call-md', title, name: title, recording_started_at: m.startedAtIso },
-                }),
-                'The capture session'
-              )
-            )
+            lap(noMic ? 'session_again' : 'session', this.startRequest(sessionCreation, 'The capture session'))
           );
-          createdSession = s;
+          if (sessionAbandoned || pending.cancelled || m.closed || this.m !== m) {
+            abandonSession();
+            throw cancelledError();
+          }
           m.captureSessionId = s.id;
           this.sessions.set(s.id, null); // this meeting's own session: known before its folder exists
           return s.id;
@@ -1031,6 +1052,7 @@ class Recorder {
         try {
           const deferSession = Boolean(ask && chooseWindow);
           const sessionAsked = deferSession ? null : makeSession();
+          if (sessionAsked) sessionAsked.catch(() => {});
           // The session is asked for while the token and the clean-up finish, as before (except interactive window pick).
           const token = await pending.race(tokenAsked);
           await pending.race(cleared);
@@ -1066,11 +1088,7 @@ class Recorder {
             )
           );
         } catch (error) {
-          if (createdSession) {
-            this.sessions.delete(createdSession.id);
-            if (m.captureSessionId === createdSession.id) m.captureSessionId = null;
-            m.vdb.closeEmptySession(collectionId, createdSession).catch(() => {});
-          }
+          abandonSession();
           throw error;
         }
       };
@@ -1096,6 +1114,7 @@ class Recorder {
       this.nextMuted = { me: false, them: false };
       for (const side of ['me', 'them']) if (pre[side] && !m.absent[side]) this.setMuted(side, true).catch((e) => this.log('warn', 'starting muted failed', { side, error: String(e) }));
     } catch (error) {
+      if (!m.live) for (const abandon of abandonSessions) abandon();
       // Whatever opened is closed again: connections, the capture, a half-written folder.
       await this.teardown(m);
       this.discardFolder(m);
@@ -5199,6 +5218,7 @@ class Recorder {
     const info = store.readJson(infoFile);
     if (!info) return null;
     if (playable(info.export)) return info.export;
+    if (info.export?.video_id) return info.export;
     // The stale server check can also time out a call outside the regular
     // poll. Recheck the job against the very snapshot we would overwrite.
     if (reason === 'timeout' && (this.delivery.job(info.capture_session_id) || this.mixRendering(info))) return null;

@@ -765,7 +765,8 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   };
   for (let n = 0; n < 31; n++) add(n, { status: 'failed' });
   const ids = ['exporting', 'mixing', 'delivering', undefined].map((stage, n) => add(32 + n, { status: 'pending', stage }));
-  ids.push(add(36, { status: 'ready', video_id: 'waiting-for-links' }));
+  const linking = add(36, { status: 'ready', video_id: 'waiting-for-links' });
+  ids.push(linking);
   const menu = quitMenu(rec);
   assert.ok(menu.post({ when_idle: true, installer: true }).ok);
   rec.resumeExportPolls();
@@ -781,6 +782,10 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
     menu.restartApp();
     assert.equal(menu.post({ when_idle: true, installer: true }).busy, true);
     rec.exportFailed(id, 'timeout');
+    if (id === linking) {
+      assert.deepEqual(rec.notReady(), [linking]);
+      await rec.recordingReady(id, { status: 'ready', video_id: 'waiting-for-links', stream_url: 'https://stream.videodb.io/m/36.m3u8' });
+    }
   }
   assert.deepEqual(rec.notReady(), []);
   menu.auth.pending = true;

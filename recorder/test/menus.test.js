@@ -98,16 +98,16 @@ test('Recent Calls: the last calls with when and how long, each to its page, the
   assert.equal(whenWord(at(20, 10, 0), NOW), '4 Nov');
 });
 
-test('Recent Calls ends with a separator and All Calls even before the first call', () => {
+test('Recent Calls puts one separator before the final actions, even before the first call', () => {
   for (const menu of [trayMenu, controlsMenu]) {
     for (const recentCalls of [[], base.recentCalls]) {
       const recent = sub(menu({ ...base, recentCalls }), 'Recent Calls');
-      assert.equal(recent.at(-2).type, 'separator');
+      assert.equal(recent.filter(i => i.type === 'separator').length, 1);
+      assert.equal(recent[recentCalls.length || 1].type, 'separator');
       assert.equal(recent.at(-1).label, 'All Calls');
       assert.equal(recent.at(-1).action, 'all-calls');
       assert.deepEqual(recent.filter(i => i.action).map(i => i.action),
         recentCalls.length ? ['review-meeting', 'review-meeting', 'copy-page', 'all-calls'] : ['all-calls']);
-      assert.notEqual(recent.at(-3).type, 'separator');
     }
   }
 });

@@ -232,9 +232,9 @@ function recentCallsItem(s) {
   const submenu = calls.length ? calls.map((c) => recentCallItem(c, now)) : [{ label: 'No Calls Yet', enabled: false }];
   // Stop publishes immediately. Never copy an older call while the latest one processes.
   const last = calls[0];
-  if (last) submenu.push(SEP);
+  submenu.push(SEP);
   if (last) submenu.push({ label: "Copy Last Call Link", icon: ICONS.share, action: 'copy-page', id: last.id, pageOffer: last.pageOffer });
-  submenu.push(SEP, { label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
+  submenu.push({ label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
   return { label: 'Recent Calls', icon: ICONS.recent, submenu };
 }
 

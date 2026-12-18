@@ -496,7 +496,11 @@ try {
     await s.evaluate(() => window.showTab('assistants'));
     const out = await s.evaluate(() => {
       const shown = (id) => document.getElementById(id).getClientRects().length > 0;
-      return { line: shown('ask-signed-out') && document.getElementById('ask-signed-out').innerText.trim(), rows: shown('ask-default'), during: shown('open-during'), summary: shown('summary'), meetings: shown('meetings-sync') };
+      const ai = { line: shown('ask-signed-out') && document.getElementById('ask-signed-out').innerText.trim(), rows: shown('ask-default'), during: shown('open-during'), summary: shown('summary') };
+      window.showTab('calendar');
+      const meetings = shown('meetings-sync');
+      window.showTab('ai');
+      return { ...ai, meetings };
     });
     assert.deepEqual(out, { line: 'Sign in to use your calls in Claude or ChatGPT', rows: false, during: false, summary: true, meetings: true });
     for (const mode of ['light', 'dark']) {

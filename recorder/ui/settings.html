@@ -18,47 +18,48 @@
   /* The two font stacks, each written once. */
   :root { --font: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif; --mono: ui-monospace, Menlo, Consolas, monospace; }
   * { box-sizing: border-box; }
-  /* The scrollbar's room is kept on every tab, so the tab bar does not shift between a long tab and a short one. */
-  html { scrollbar-gutter: stable; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
   /* Reading text at 14 and 450. Light text on dark is drawn grayscale, or it blooms; dark text on light keeps the Mac's
      normal rendering, which reads solid rather than thin. No effect on Windows. */
-  body { margin: 0; padding: 14px 32px 0; background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); -webkit-font-smoothing: antialiased; }
+  body { display: flex; background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); -webkit-font-smoothing: antialiased; }
   @media (prefers-color-scheme: light) { body { -webkit-font-smoothing: auto; } }
   /* The page keeps the width of Connect's list, so a wide window does not stretch a row's label away from its control. */
-  .tabs, [role="tabpanel"], .footer { max-width: 640px; }
+  [role="tabpanel"], .footer { max-width: 640px; width: 100%; }
   .seg { flex: none; display: inline-flex; gap: 2px; height: var(--ctl-h); padding: 2px; border-radius: var(--ctl-r); background: var(--fill); }
-  /* Six text tabs over a hairline, as a call's page: each a Lucide icon beside its name. The picked one only darkens (its
-     weight never changes), its icon in the accent, with a 2 px line under it; the window's motion: 240 ms, ease-out. */
+  /* Eight sections in a left sidebar, with Account & about pinned at the foot. One highlight slides vertically between picks. */
   :root { --t-comp: 240ms; --ease-out: cubic-bezier(.22, 1, .36, 1); }
-  .tabs { position: relative; display: flex; gap: 22px; margin: 6px 0 18px; border-bottom: 1px solid var(--win-hair); }
-  /* The line is one element that slides to the tab chosen (placed by settings.js), so a tab change moves rather than jumps. */
-  .tabs .tab-thumb { position: absolute; left: 0; bottom: -1px; width: 0; height: 2px; border-radius: 1px; background: var(--text); pointer-events: none; }
-  .tabs .tab-thumb.ease { transition: transform var(--t-comp) var(--ease-out), width var(--t-comp) var(--ease-out); }
-  .tabs button { flex: none; min-width: 0; display: inline-flex; align-items: center; gap: 7px; height: auto; padding: 0 0 10px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: 500 14px/20px var(--font); cursor: pointer; transition: color var(--t-comp) var(--ease-out); }
+  .tabs { position: relative; flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--win-side); border-right: 1px solid var(--win-hair); overflow-y: auto; }
+  .tabs .tab-thumb { position: absolute; left: 10px; right: 10px; top: 0; height: 30px; border-radius: 8px; background: var(--win-pick); pointer-events: none; z-index: 0; }
+  .tabs .tab-thumb.ease { transition: transform var(--t-comp) var(--ease-out), height var(--t-comp) var(--ease-out); }
+  .tabs:not(.ready) .tab-thumb { display: none; }
+  .tabs:not(.ready) button[aria-selected="true"] { background: var(--win-pick); }
+  .tabs button { position: relative; z-index: 1; flex: none; width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 500 13px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; transition: color var(--t-comp) var(--ease-out), background-color 0.15s ease; }
   .tabs button svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: color var(--t-comp) var(--ease-out); }
-  .tabs button:not([aria-selected="true"]):hover { color: var(--text); }
+  .tabs button:not([aria-selected="true"]):hover { color: var(--text); background: var(--win-hover); }
   .tabs button[aria-selected="true"] { color: var(--text); }
   .tabs button[aria-selected="true"] svg { color: var(--accent); }
-  /* Each name keeps room for its own width, so the tabs do not shift when one is selected. */
-  .tabs button span { display: inline-flex; flex-direction: column; }
-  .tabs button span::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; }
-  /* The tab's page fades in with a small rise; buttons and fields ease on hover. */
+  .tabs button span { min-width: 0; }
+  .nav-spacer { flex: 1; min-height: 8px; }
+  .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--win-hair); }
+  /* The scrollbar's room is kept on every section, so content does not shift between a long section and a short one. */
+  .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 32px 0; display: flex; flex-direction: column; }
+  /* The section's page fades in with a small rise; buttons and fields ease on hover. */
   [role="tabpanel"].enter { animation: tab-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
   @keyframes tab-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
   button, select, input[type=text], textarea { transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
   @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .tab-thumb.ease, button, select, textarea { transition: none; } }
-  .tabs button:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
-  /* A narrow window: the six tabs sit closer, so the row still fits. */
-  @media (max-width: 640px) { .tabs { gap: 14px; } .tabs button { gap: 5px; } }
-  /* Share the remaining space after the stable scrollbar gutter and keep both ends inset. */
-  @media (max-width: 584px) {
-    .tabs { margin-inline: -20px; justify-content: space-between; gap: 0; }
-    .tabs button { gap: 3px; }
+  .tabs button:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+  /* Narrow panes collapse the sidebar to icons with tooltips on hover or focus so the controls keep full width. */
+  @media (max-width: 560px) {
+    .tabs { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
+    .tabs .tab-thumb { left: 8px; right: 8px; height: 36px; }
+    .tabs button { justify-content: center; padding: 0; gap: 0; min-width: 36px; height: 36px; }
+    .tabs button span { display: none; }
+    .tabs button:is(:hover, :focus-visible)::after { content: attr(aria-label); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 10; width: max-content; padding: 5px 9px; border-radius: 7px; background: var(--text); color: var(--bg); font: 500 12px/17px var(--font); pointer-events: none; }
+    .settings-main { padding: 16px 20px 0; }
+    input[type=text], select { width: 156px; }
+    .keys { min-width: 112px; }
   }
-  .tabs.compact { --t-comp: 160ms; }
-  .tabs.compact button { position: relative; justify-content: center; gap: 0; padding: 0 8px 6px; min-width: 36px; height: 36px; }
-  .tabs.compact button span { min-width: 0; overflow: hidden; white-space: nowrap; text-indent: 5px; }
-  .tabs.compact button[aria-selected="false"] span { display: none; }
   [role="tabpanel"][hidden] { display: none; }
   .btns { display: flex; gap: 6px; flex: none; }
   /* Switches in the controls' orange. */
@@ -74,14 +75,17 @@
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 11px 0; border-bottom: 1px solid var(--win-hair); }
   .row:last-child, .card > .row:not([hidden]):not(:has(~ .row:not([hidden]))) { border-bottom: 0; }
   .row label { flex: 1; }
-  #tab-assistants [hidden], #tab-assistants .logo[hidden] { display: none; }
-  #tab-assistants .seg-head:first-child { margin-top: 0; }
-  #tab-assistants .lede { margin: 0 2px 10px; color: var(--muted); font-size: 13px; }
+  #tab-ai [hidden], #tab-ai .logo[hidden] { display: none; }
+  [role="tabpanel"] > .seg-head { margin-top: 0; }
+  [role="tabpanel"] > :not([hidden]) ~ .seg-head { margin-top: 22px; }
+  #tab-ai .lede { margin: 0 2px 10px; color: var(--muted); font-size: 13px; }
   #ask-signed-out:not([hidden]) + .lede { display: none; }
   #ask-default { padding-top: 6px; }
   #summary-card:has(#summary-prompt:not([hidden])) { padding-bottom: 14px; }
-  #tab-assistants .row { opacity: 1; }
-  #tab-assistants input:disabled { opacity: .45; }
+  #tab-ai .row { opacity: 1; }
+  #tab-ai input:disabled { opacity: .45; }
+  .feat .row { flex-wrap: wrap; }
+  .feat .row > :first-child { flex: 1 1 140px; }
   .asst { display: flex; align-items: center; gap: 14px; min-height: 48px; border-radius: 10px; padding: 6px 10px; margin: 0 -10px; cursor: pointer; }
   /* The divider under the apps, only when an app row shows: with none, the card starts at its first row. */
   #ask-default:has(.asst:not([hidden])) .asst + .row { border-top: 1px solid var(--win-hair); margin-top: 6px; }
@@ -89,27 +93,27 @@
   .asst:has(.nm[aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
   /* On the tinted row the usual track fill disappears: a slightly stronger one keeps App | Web one visible control. */
   .asst .seg { background: color-mix(in srgb, var(--text) 8%, transparent); }
-  #tab-assistants .nm { flex: 1; text-align: left; font: inherit; padding: 0; background: transparent; }
-  #tab-assistants .nm[aria-pressed="true"] { font-weight: 550; }
+  #tab-ai .nm { flex: 1; text-align: left; font: inherit; padding: 0; background: transparent; }
+  #tab-ai .nm[aria-pressed="true"] { font-weight: 550; }
   /* The default's small tag beside its name: the other app stays a row away, one click to make it the default. */
-  #tab-assistants .nm .def:not([hidden]) { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 5px; font: 600 11px/16px var(--font); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); vertical-align: 1px; }
-  #tab-assistants button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #tab-ai .nm .def:not([hidden]) { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 5px; font: 600 11px/16px var(--font); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); vertical-align: 1px; }
+  #tab-ai button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .asst .actions { position: relative; }
-  #tab-assistants .more { opacity: 0; font-size: 18px; width: 30px; padding: 0; background: transparent; }
-  #tab-assistants .asst:is(:hover, :focus-within) .more, #tab-assistants .more[aria-expanded="true"] { opacity: 1; }
-  #tab-assistants .more:hover { background: var(--fill); }
+  #tab-ai .more { opacity: 0; font-size: 18px; width: 30px; padding: 0; background: transparent; }
+  #tab-ai .asst:is(:hover, :focus-within) .more, #tab-ai .more[aria-expanded="true"] { opacity: 1; }
+  #tab-ai .more:hover { background: var(--fill); }
   .acts { position: absolute; z-index: 4; right: 0; top: 100%; width: max-content; padding: 4px; border-radius: 10px; background: var(--menu); box-shadow: var(--win-shadow); }
-  #tab-assistants .acts button:not([hidden]) { display: block; background: transparent; text-align: left; width: 100%; }
-  #tab-assistants .acts button:hover { background: var(--fill); }
-  #tab-assistants .logo { position: relative; display: grid; place-items: center; height: 30px; width: 30px; padding: 0; background: var(--fill); }
-  #tab-assistants .logo:hover { background: var(--fill-hover); }
+  #tab-ai .acts button:not([hidden]) { display: block; background: transparent; text-align: left; width: 100%; }
+  #tab-ai .acts button:hover { background: var(--fill); }
+  #tab-ai .logo { position: relative; display: grid; place-items: center; height: 30px; width: 30px; padding: 0; background: var(--fill); }
+  #tab-ai .logo:hover { background: var(--fill-hover); }
   .logo svg { width: 20px; height: 20px; fill: currentColor; }
   .logo path { fill: currentColor; }
   .logo.off svg { opacity: .35; }
   .asst:has(.nm[aria-pressed="true"]) .logo, .agents:has(.logo:not([hidden]) ~ .logo:not([hidden])) .logo[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent); }
   .logo:is(:hover, :focus)::after { content: attr(aria-label); position: absolute; z-index: 3; right: calc(100% + 8px); white-space: nowrap; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12.5px/18px var(--font); pointer-events: none; }
   .asst .logo:is(:hover, :focus)::after { left: calc(100% + 8px); right: auto; }
-  #tab-assistants #ask-copy { font: 12.5px var(--mono); padding: 0 8px; }
+  #tab-ai #ask-copy { font: 12.5px var(--mono); padding: 0 8px; }
   #summary-prompt { field-sizing: content; min-height: 76px; max-height: 220px; margin: 0; resize: none; line-height: 19px; }
   /* Inside Call.md: each feature names the engine it uses in a labelled switcher, shown while its switch is on and
      only when more than VideoDB can run it. Each engine's state is on its chip; what to do about it is one note below. */
@@ -118,9 +122,9 @@
   .feat .row { border-bottom: 0; }
   .engines { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--text) 8%, transparent); animation: agents-in .16s ease-out; }
   .engines:not(:has(> button)), .feat:has(.row > input:not(:checked)) .engines { display: none; } /* the sliding thumb alone is no switcher */
-  #tab-assistants .engine { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 7px; background: transparent; color: var(--muted); font: 500 12.5px/1 var(--font); }
-  #tab-assistants .engine:not([aria-checked="true"]):hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
-  #tab-assistants .engine[aria-checked="true"] { background: var(--pick); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--win-shadow); font-weight: 600; }
+  #tab-ai .engine { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 7px; background: transparent; color: var(--muted); font: 500 12.5px/1 var(--font); }
+  #tab-ai .engine:not([aria-checked="true"]):hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+  #tab-ai .engine[aria-checked="true"] { background: var(--pick); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--win-shadow); font-weight: 600; }
   .engine svg { width: 14px; height: 14px; fill: currentColor; flex: none; }
   .engine svg path, .engine svg polygon { fill: currentColor; }
   /* Not ready: a small amber dot on the chip; checking: a spinner in place of the logo. */
@@ -131,10 +135,7 @@
   #during-row[aria-description]:is(:hover, :focus)::after { content: attr(aria-description); }
   .engine[data-tip]:is(:hover, :focus-visible)::after { content: attr(data-tip); }
   .row[aria-description]:is(:hover, :focus)::after,
-  .engine[data-tip]:is(:hover, :focus-visible)::after,
-  .tabs.compact button[aria-selected="false"]:is(:hover, :focus-visible)::after { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12px/17px var(--font); pointer-events: none; }
-  .tabs.compact button[aria-selected="false"]:is(:hover, :focus-visible)::after { content: attr(aria-label); }
-  .tabs.compact button:first-of-type[aria-selected="false"]:is(:hover, :focus-visible)::after { left: 0; right: auto; }
+  .engine[data-tip]:is(:hover, :focus-visible)::after { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12px/17px var(--font); pointer-events: none; }
   /* Chat shows an engine fix or install help below its row. */
   .engine-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -4px 0 12px; padding: 9px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; line-height: 18px; }
   .engine-note[hidden] { display: none; }
@@ -144,8 +145,8 @@
   .feat .hint.need { margin-top: 2px; }
   /* Summary: a faded logo means it needs signing in or updating (its tip says which); the pop-up after a choice says
      whose plan the summaries now use, under the switcher, and goes by itself. */
-  #tab-assistants .engine.off svg { opacity: .35; }
-  #tab-assistants .engine.off { color: color-mix(in srgb, var(--muted) 70%, transparent); }
+  #tab-ai .engine.off svg { opacity: .35; }
+  #tab-ai .engine.off { color: color-mix(in srgb, var(--muted) 70%, transparent); }
   /* The window's toast (app.css .toast), the same look and motion here: it rises 12px with a little spring, the line
      under it drains for its time and pauses under the pointer. */
   .toast { position: fixed; z-index: 20; bottom: 20px; left: 50%; transform: translateX(-50%); overflow: hidden; display: flex; align-items: center; gap: 8px; max-width: min(540px, 85vw); padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font: 500 13px/1.3 var(--font); box-shadow: 0 4px 20px rgb(0 0 0 / .18); }
@@ -249,6 +250,7 @@
   .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: var(--fill); color: var(--muted); font-size: 11px; line-height: 16px; font-weight: 600; vertical-align: 1px; }
   /* A segment's name above its card, as the ⋮ list's section names. */
   .seg-head { font-size: 11px; line-height: 1; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--win-faint); margin: 22px 2px 8px; }
+  .seg-head.explain { line-height: 18px; }
   .hint { display: block; color: var(--muted); font-size: 12.5px; line-height: 18px; margin-top: 2px; }
   /* One control style: buttons, dropdowns, fields, the shortcut boxes and the Theme control share height, corner and type. */
   input[type=text], select { width: 190px; height: var(--ctl-h); padding: 0 8px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 500 13.5px/1 var(--font); }
@@ -273,8 +275,8 @@
   .seg-thumb { position: absolute; z-index: -1; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 6px; background: var(--pick); box-shadow: var(--win-shadow); pointer-events: none; transition: transform var(--t-comp) var(--ease-out), width var(--t-comp) var(--ease-out); }
   .seg-thumb[hidden] { display: none; }
   .engines .seg-thumb { border-radius: 7px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--win-shadow); }
-  #tab-assistants .sliding > button:is([aria-pressed="true"], [aria-checked="true"]), .sliding > button[aria-pressed="true"] { background: transparent; box-shadow: none; }
-  #tab-assistants :is(.seg, .engines) > button:focus-visible, :is(.seg, .engines) > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #tab-ai .sliding > button:is([aria-pressed="true"], [aria-checked="true"]), .sliding > button[aria-pressed="true"] { background: transparent; box-shadow: none; }
+  #tab-ai :is(.seg, .engines) > button:focus-visible, :is(.seg, .engines) > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   :is(.seg, .engines).by-pointer > button:focus-visible { outline: none; }
   /* The acknowledgement of a change (settings.js ack): a short press-and-settle with a faint accent glow. */
   .seg-thumb.ack { animation: seg-ack 420ms cubic-bezier(.34, 1.32, .64, 1); }
@@ -293,12 +295,13 @@
   .chip { cursor: pointer; }
   .stack { display: block; }
   .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .value .hint:empty { display: none; }
   .row .explain { flex: 1; }
   .seg-head h2 { display: inline; font: inherit; margin: 0; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--win-hair); border-radius: var(--ctl-r); background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); resize: vertical; }
   textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
   .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
-  .footer { position: sticky; bottom: 0; padding: 12px 0 4px; background: var(--bg); }
+  .footer { margin-top: auto; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
   #msg.error { color: var(--red); }
   #msg.ok { color: var(--green); font-weight: 600; }
   #msg.ok::before { content: "✓ "; }
@@ -308,14 +311,14 @@
 
   /* Windows (html.win, set by settings.js): the app font on buttons, shortcut boxes for words, thin scrollbars, an accent focus ring. */
   /* Match the app's .content gutter. Windows can resolve "thin" to 10px at 150% scaling. */
-  html.win { overflow-y: scroll; }
-  html.win::-webkit-scrollbar { width: 8px; }
-  html.win::-webkit-scrollbar-thumb { background: var(--win-pick); border: 2px solid var(--bg); border-radius: 4px; }
+  html.win .settings-main { overflow-y: scroll; }
+  html.win .settings-main::-webkit-scrollbar { width: 8px; }
+  html.win .settings-main::-webkit-scrollbar-thumb { background: var(--win-pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
   html.win .keys { letter-spacing: 0; }
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
-  #tab-coach textarea { field-sizing: content; max-height: 300px; resize: none; }
+  #tab-transcript textarea { field-sizing: content; max-height: 300px; resize: none; }
   /* Mask controls in place, keeping each row's actual height and label. */
   body[aria-busy=true] .row.with-hint { min-height: 73px; }
   body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 11px; transform: none; }
@@ -338,57 +341,78 @@
 </style>
 </head>
 <body aria-busy="true">
-  <nav class="tabs" role="tablist" aria-label="Settings">
+  <nav class="tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
     <span class="tab-thumb" aria-hidden="true"></span>
-    <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span data-t="General">General</span></button>
-    <button id="tabbtn-coach" role="tab" type="button" aria-controls="tab-coach" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/></svg><span data-t="Coach">Coach</span></button>
-    <button id="tabbtn-assistants" role="tab" type="button" aria-controls="tab-assistants" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span data-t="Assistants">Assistants</span></button>
-    <button id="tabbtn-recording" role="tab" type="button" aria-controls="tab-recording" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg><span data-t="Recording">Recording</span></button>
-    <button id="tabbtn-account" role="tab" type="button" aria-controls="tab-account" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg><span data-t="Account">Account</span></button>
-    <button id="tabbtn-about" role="tab" type="button" aria-controls="tab-about" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span data-t="About">About</span></button>
+    <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>General</span></button>
+    <button id="tabbtn-appearance" role="tab" type="button" aria-controls="tab-appearance" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0 0 20 1.7 1.7 0 0 0 1.7-1.7c0-.4-.2-.8-.4-1.1-.3-.3-.5-.7-.5-1.1a1.7 1.7 0 0 1 1.7-1.7h2A5.5 5.5 0 0 0 22 10.9C22 5.9 17.5 2 12 2Z"/><circle cx="7.5" cy="10.5" r=".8"/><circle cx="12" cy="7.5" r=".8"/><circle cx="16.5" cy="10.5" r=".8"/></svg><span>Appearance</span></button>
+    <button id="tabbtn-recording" role="tab" type="button" aria-controls="tab-recording" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg><span>Recording</span></button>
+    <button id="tabbtn-transcript" role="tab" type="button" aria-controls="tab-transcript" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg><span>Transcript &amp; coaching</span></button>
+    <button id="tabbtn-ai" role="tab" type="button" aria-controls="tab-ai" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>AI &amp; summaries</span></button>
+    <button id="tabbtn-calendar" role="tab" type="button" aria-controls="tab-calendar" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg><span>Calendar &amp; reminders</span></button>
+    <button id="tabbtn-shortcuts" role="tab" type="button" aria-controls="tab-shortcuts" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg><span>Shortcuts</span></button>
+    <div class="nav-spacer" aria-hidden="true"></div>
+    <div class="nav-foot">
+      <button id="tabbtn-account" role="tab" type="button" aria-controls="tab-account" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg><span>Account &amp; about</span></button>
+    </div>
   </nav>
+  <main class="settings-main">
   <section id="tab-general" role="tabpanel" aria-labelledby="tabbtn-general">
   <div class="card">
-    <div class="row"><span>Theme</span><span class="seg" id="appearance" role="group" aria-label="Theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></span></div>
-    <div class="row"><label for="show">Show floating bar</label><select id="show"><option value="always">Always</option><option value="recording">While recording</option></select></div>
-  </div>
-  <div class="card">
     <div class="row" id="login-row" hidden><label for="login">Open at login</label><input id="login" type="checkbox"></div>
-    <div class="row"><label for="sounds">Start and stop sounds</label><input id="sounds" type="checkbox"></div>
-  </div>
-  <div class="card">
-    <div class="row"><label for="reminders">Meeting reminders</label><select id="reminders"><option value="0">Off</option><option value="1">1 minute before</option><option value="2">2 minutes before</option><option value="5">5 minutes before</option></select></div>
-    <div class="row" id="call-row"><span class="explain"><label for="call-action">When a call starts</label><button class="info" type="button" data-tip="In Zoom, Meet, Teams or Slack huddles"></button></span><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
     <div class="row" id="open-calls-row"><span class="explain"><label>Open finished calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open finished calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
-    <div class="row" id="stop-row"><label for="stop-on-end">Stop when calls end</label><input id="stop-on-end" type="checkbox"></div>
-    <div class="row" id="minimise-row"><label for="minimise-bar">Shrink while recording</label><input id="minimise-bar" type="checkbox"></div>
-    <div class="row"><span class="explain"><label for="dnd">Pause cards and reminders</label><button class="info" type="button" data-tip="Do not disturb"></button></span><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
+    <div class="row"><label for="sounds">Start and stop sounds</label><input id="sounds" type="checkbox"></div>
     <div class="row"><span class="explain"><label for="show-tips">Show tips</label><button class="info" type="button" data-tip="Now and then, a short tip about something Call.md can do"></button></span><input id="show-tips" type="checkbox"></div>
-    <div class="row" id="muted-row" hidden><span class="explain"><label>Ignored call apps</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
-  </div>
-  <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
-  <div class="card" role="group" aria-labelledby="shortcuts-head">
-    <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
-    <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
-    <div class="row"><label for="key-minimise">Minimise or expand controls</label><span class="value"><button id="key-minimise" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-minimise"></span></span></div>
-    <div class="row quick"><span class="hint" id="keys-note"></span><span class="chips"><button id="use-suggested" class="chip" type="button"></button><button id="use-defaults" class="chip" type="button"></button></span></div>
   </div>
   </section>
-  <section id="tab-coach" role="tabpanel" aria-labelledby="tabbtn-coach" hidden>
+  <section id="tab-appearance" role="tabpanel" aria-labelledby="tabbtn-appearance" hidden>
   <div class="card">
-    <div class="row"><label for="captions">Live transcript</label><input id="captions" type="checkbox"></div>
-    <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
-    <div class="row"><label for="names">Speaker names</label><input id="names" type="checkbox"></div>
-    <div class="row"><span class="explain"><label for="review">Coach review after calls</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
+    <div class="row"><span>Theme</span><span class="seg" id="appearance" role="group" aria-label="Theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></span></div>
   </div>
-  <div class="card">
+  <h2 class="seg-head" id="floating-bar-head">Floating bar</h2>
+  <div class="card" role="group" aria-labelledby="floating-bar-head">
+    <div class="row"><label for="show">Show floating bar</label><select id="show"><option value="always">Always</option><option value="recording">While recording</option></select></div>
+    <div class="row" id="minimise-row"><label for="minimise-bar">Shrink while recording</label><input id="minimise-bar" type="checkbox"></div>
+    <div class="row"><label for="share">Show in screen shares</label><input id="share" type="checkbox"></div>
+  </div>
+  </section>
+  <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
+  <h2 class="seg-head" id="calls-head">Calls</h2>
+  <div class="card" id="calls-card" role="group" aria-labelledby="calls-head">
+    <div class="row" id="call-row"><span class="explain"><label for="call-action">When a call starts</label><button class="info" type="button" data-tip="In Zoom, Meet, Teams or Slack huddles"></button></span><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
+    <div class="row" id="muted-row" hidden><span class="explain"><label>Ignored call apps</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
+    <div class="row" id="stop-row"><label for="stop-on-end">Stop when calls end</label><input id="stop-on-end" type="checkbox"></div>
+  </div>
+  <h2 class="seg-head" id="capture-head">Capture</h2>
+  <div class="card" id="capture-card" role="group" aria-labelledby="capture-head">
+    <div class="row" id="screen-row"><label for="screen-default">Capture</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
+    <div class="row" id="screen-audio" hidden><span>Capture</span><span class="value">Audio only</span></div>
+    <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
+    <div class="row"><span class="explain"><label for="notice">Recording notice</label><button class="info" type="button" data-tip="A reminder to tell people, with Copy"></button></span><input id="notice" type="checkbox"></div>
+  </div>
+  <h2 class="seg-head" id="recording-advanced-head">Advanced</h2>
+  <div class="card" role="group" aria-labelledby="recording-advanced-head">
+    <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
+    <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
+  </div>
+  </section>
+  <section id="tab-transcript" role="tabpanel" aria-labelledby="tabbtn-transcript" hidden>
+  <h2 class="seg-head" id="transcript-head">Transcript</h2>
+  <div class="card" role="group" aria-labelledby="transcript-head">
+    <div class="row"><label for="language">Language</label><select id="language"></select></div>
+    <div class="row"><label for="captions">Live transcript</label><input id="captions" type="checkbox"></div>
+    <div class="row"><label for="names">Speaker names</label><input id="names" type="checkbox"></div>
+  </div>
+  <h2 class="seg-head" id="coaching-head">Coaching</h2>
+  <div class="card" role="group" aria-labelledby="coaching-head">
+    <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
+    <div class="row"><span class="explain"><label for="review">Coach review after calls</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
     <div class="row stack"><span class="explain"><label for="coach-prompt">Coach focus</label><button class="info" type="button" data-tip="Uses a little VideoDB credit"></button></span>
       <textarea id="coach-prompt" maxlength="2000" spellcheck="true" aria-describedby="prompt-note" placeholder="For example: I run sales discovery calls. Coach me on uncovering budget, timeline and who decides."></textarea>
       <div class="prompt-foot"><span class="hint" id="prompt-note"></span><button id="coach-default" class="chip" type="button">Use the default</button></div>
     </div>
   </div>
   </section>
-  <section id="tab-assistants" role="tabpanel" aria-labelledby="tabbtn-assistants" hidden>
+  <section id="tab-ai" role="tabpanel" aria-labelledby="tabbtn-ai" hidden>
   <h2 class="seg-head" id="assistants-head">Default AI app</h2>
   <p class="lede" id="ask-signed-out" hidden>Sign in to use your calls in Claude or ChatGPT</p>
   <p class="lede">Ask opens your default</p>
@@ -433,7 +457,9 @@
     <textarea id="summary-prompt" aria-label="Summary focus" rows="3" maxlength="2000" spellcheck="true" placeholder="For example:&#10;Lead with the decisions and who owns each next step.&#10;List risks and open questions.&#10;Keep it short."></textarea>
     </div>
   </div>
-  <h2 class="seg-head" id="meetings-head">Meeting integration</h2>
+  </section>
+  <section id="tab-calendar" role="tabpanel" aria-labelledby="tabbtn-calendar" hidden>
+  <h2 class="seg-head" id="meetings-head">Calendar</h2>
   <div class="card" id="meetings-card" role="group" aria-labelledby="meetings-head">
     <div class="row"><label for="meetings-sync">Upcoming meetings</label><input id="meetings-sync" type="checkbox" role="switch" aria-haspopup="dialog"></div>
     <div class="meetings-status">
@@ -441,32 +467,32 @@
       <button id="meetings-setup" type="button" aria-haspopup="dialog" hidden>Set up again</button>
     </div>
   </div>
-  </section>
-  <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
   <div class="card">
-    <div class="row" id="screen-row"><label for="screen-default">Capture</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
-    <div class="row" id="screen-audio" hidden><span>Capture</span><span class="value">Audio only</span></div>
-    <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
-    <div class="row"><label for="share">Show in screen shares</label><input id="share" type="checkbox"></div>
-  </div>
-  <div class="card">
-    <div class="row"><label for="language">Language</label><select id="language"></select></div>
-    <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
-    <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
-  </div>
-  <div class="card">
-    <div class="row"><span class="explain"><label for="notice">Recording notice</label><button class="info" type="button" data-tip="A reminder to tell people, with Copy"></button></span><input id="notice" type="checkbox"></div>
     <div class="row"><span class="explain"><label for="invite-note">Note in calendar invites</label><button class="info" type="button" data-tip="Claude asks before adding one line"></button></span><select id="invite-note"><option value="ask">Ask each time</option><option value="never">Never</option></select></div>
+  </div>
+  <h2 class="seg-head" id="reminders-head">Reminders</h2>
+  <div class="card" role="group" aria-labelledby="reminders-head">
+    <div class="row"><label for="reminders">Meeting reminders</label><select id="reminders"><option value="0">Off</option><option value="1">1 minute before</option><option value="2">2 minutes before</option><option value="5">5 minutes before</option></select></div>
+    <div class="row"><span class="explain"><label for="dnd">Pause cards and reminders</label><button class="info" type="button" data-tip="Do not disturb"></button></span><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
+  </div>
+  </section>
+  <section id="tab-shortcuts" role="tabpanel" aria-labelledby="tabbtn-shortcuts" hidden>
+  <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
+  <div class="card" role="group" aria-labelledby="shortcuts-head">
+    <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
+    <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
+    <div class="row"><label for="key-minimise">Minimise or expand controls</label><span class="value"><button id="key-minimise" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-minimise"></span></span></div>
+    <div class="row quick"><span class="hint" id="keys-note"></span><span class="chips"><button id="use-suggested" class="chip" type="button"></button><button id="use-defaults" class="chip" type="button"></button></span></div>
   </div>
   </section>
   <section id="tab-account" role="tabpanel" aria-labelledby="tabbtn-account" hidden>
-  <div class="card">
+  <h2 class="seg-head" id="account-head">Account</h2>
+  <div class="card" role="group" aria-labelledby="account-head">
     <div class="row"><label>Account</label><span class="value"><button id="auth" type="button">Sign in</button><span class="hint" id="account">Not signed in</span></span></div>
     <div class="row" id="credits-row" hidden><label>VideoDB credits</label><button id="credits" class="chip" type="button">Add credits</button></div>
   </div>
-  </section>
-  <section id="tab-about" role="tabpanel" aria-labelledby="tabbtn-about" hidden>
-  <div class="card">
+  <h2 class="seg-head" id="about-head">About</h2>
+  <div class="card" role="group" aria-labelledby="about-head">
     <div class="row"><label>Call.md</label><span class="value"><button id="update-check" class="chip" type="button" hidden>Check for updates</button><span class="hint" id="version"></span></span></div>
     <div class="row" id="update-quit-row" hidden><label for="update-quit">Update when quitting</label><input id="update-quit" type="checkbox"></div>
   </div>
@@ -475,9 +501,10 @@
     <div class="row"><span class="explain"><label for="share-usage">Share usage data</label><button class="info" type="button" data-tip="Which features are used, never what is said"></button></span><input id="share-usage" type="checkbox"></div>
   </div>
   </section>
+  <div class="footer"><span id="msg" role="status" aria-live="polite">Changes save as you make them.</span></div>
+  </main>
   <dialog id="meetings-sheet" aria-labelledby="meetings-sheet-title"></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <div class="footer"><span id="msg" role="status" aria-live="polite">Changes save as you make them.</span></div>
   <script defer src="wording.js"></script>
   <script defer src="marks.js"></script>
   <script defer src="settings.js"></script>

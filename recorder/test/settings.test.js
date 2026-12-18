@@ -450,3 +450,48 @@ test('Settings shares program lookups, refreshes misses and leaves independent c
   assert.throws(() => cache.use(() => { throw Error('interrupted'); }), /interrupted/);
   assert.equal(findProgram('codex', { exists: () => false, readdir: () => [] }), null);
 });
+
+test('Settings organises all existing controls across eight sidebar sections with Account & about pinned at the foot', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../ui/settings.html'), 'utf8');
+  const nav = html.match(/<nav class="tabs"[\s\S]*?<\/nav>/)[0];
+  const buttons = [...nav.matchAll(/<button id="tabbtn-([^"]+)"[^>]*aria-controls="tab-([^"]+)"[^>]*>[\s\S]*?<span>([\s\S]*?)<\/span><\/button>/g)]
+    .map(([, id, controls, label]) => [id, controls, label.replace(/&amp;/g, '&').trim()]);
+  assert.deepEqual(buttons, [
+    ['general', 'general', 'General'],
+    ['appearance', 'appearance', 'Appearance'],
+    ['recording', 'recording', 'Recording'],
+    ['transcript', 'transcript', 'Transcript & coaching'],
+    ['ai', 'ai', 'AI & summaries'],
+    ['calendar', 'calendar', 'Calendar & reminders'],
+    ['shortcuts', 'shortcuts', 'Shortcuts'],
+    ['account', 'account', 'Account & about'],
+  ]);
+  assert.match(nav, /<div class="nav-spacer"[^>]*><\/div>\s*<div class="nav-foot">\s*<button id="tabbtn-account"/);
+
+  const sectionIds = [...html.matchAll(/<section id="(tab-[^"]+)" role="tabpanel"/g)].map(([, id]) => id);
+  assert.deepEqual(sectionIds, buttons.map(([, id]) => `tab-${id}`));
+
+  const panels = new Map();
+  for (const [, id, body] of html.matchAll(/<section id="tab-([^"]+)" role="tabpanel"[^>]*>([\s\S]*?)<\/section>/g)) {
+    panels.set(id, body);
+  }
+  const expectedHome = {
+    general: ['login', 'open-calls', 'sounds', 'show-tips'],
+    appearance: ['appearance', 'show', 'minimise-bar', 'share'],
+    recording: ['call-action', 'muted-apps', 'stop-on-end', 'screen-default', 'screen-audio', 'quality', 'notice', 'quiet-stop', 'limit'],
+    transcript: ['language', 'captions', 'names', 'coaching', 'review', 'coach-prompt', 'coach-default'],
+    ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt'],
+    calendar: ['meetings-sync', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
+    shortcuts: ['key-record', 'key-stop', 'key-minimise', 'use-suggested', 'use-defaults'],
+    account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage'],
+  };
+  for (const [section, ids] of Object.entries(expectedHome)) {
+    const body = panels.get(section);
+    assert.ok(body, section);
+    for (const id of ids) {
+      assert.match(body, new RegExp(`id="${id}"`), `${section} holds ${id}`);
+      const matches = [...panels.values()].filter((text) => new RegExp(`id="${id}"`).test(text));
+      assert.equal(matches.length, 1, `${id} appears once across all sections`);
+    }
+  }
+});

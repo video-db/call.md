@@ -1,10 +1,10 @@
 'use strict';
 
-/* A call's page, the Summary tab and the processing steps (app.html loads it before app.js). The summary is text from
- * main, never markup; a time in it is a chip that moves the player (ctx.chip). */
+/* A call's page, the Summary tab and inline notes/coach status (app.html loads it before app.js). The summary is text
+ * from main, never markup; a time in it is a chip that moves the player (ctx.chip). */
 (function (root) {
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
-  const { list, text, percent } = F;
+  const { list, text } = F;
 
   function summaryState(model) {
     const s = model.summaryData;
@@ -20,55 +20,19 @@
   }
 
   /**
-   * The processing steps, named, from real state: done, now (spinning), waiting or failed. Each has a key that stays as
-   * its words change ("Writing the summary…" becomes "Summary written"), and a step that runs says which of how many
-   * it is ({ at, of }).
+   * The single inline status strip for notes and coach progress: shown only while the summary or coach insights are
+   * being written. Media progress and media failure live in the player slot only.
    */
-  function stepItems(model) {
-    const items = [], summary = summaryState(model), recording = model.recording || {}, pending = model.pending || {};
-    items.push(model.hasSpeech ? { key: 'transcript', label: 'Transcript saved', kind: 'done' } : { key: 'transcript', label: 'No speech was transcribed', kind: 'wait' });
-    if (summary.kind === 'ready' || summary.kind === 'markdown') items.push({ key: 'summary', label: 'Summary written', kind: 'done' });
-    else if (summary.kind === 'pending') items.push({ key: 'summary', label: 'Writing the summary…', kind: 'now' });
-    else if (summary.kind === 'failed') items.push({ key: 'summary', label: 'No summary', kind: 'wait' }); // the reason is in the Summary view
-    if (pending.coach) items.push(pending.summary ? { key: 'coach', label: 'The coach’s notes', kind: 'wait' } : { key: 'coach', label: 'Writing the coach’s notes…', kind: 'now' });
-    else if (model.coachSource === 'ai') items.push({ key: 'coach', label: 'Coach’s notes written', kind: 'done' });
-    const media = model.video ? 'video' : 'audio';
-    if (recording.status === 'ready') items.push({ key: 'media', label: model.video ? 'Video ready' : 'Audio ready', kind: 'done' });
-    else if (recording.status === 'pending') {
-      const p = percent(recording.delivery && recording.delivery.percent);
-      items.push({ key: 'media', label: `Processing the ${media}…${p === null ? '' : ` ${p}%`}`, kind: 'now' });
-    } else if (recording.status === 'failed') items.push({ key: 'media', label: 'Couldn’t process the recording', kind: 'bad', folder: true });
-    items.forEach((item, i) => { if (item.kind === 'now') item.step = { at: i + 1, of: items.length }; });
-    return items;
-  }
-  /** Shown while a call processes (and until the page is left, so the last steps tick in place). */
-  function processing(model) {
-    const summary = summaryState(model), recording = model.recording || {}, pending = model.pending || {};
-    return summary.kind === 'pending' || Boolean(pending.coach) || recording.status === 'pending' || recording.status === 'failed';
-  }
-
-  /** The steps as a card, one a line; a check draws only as a step turns done while the page shows. */
-  function steps(ctx, model) {
-    const { doc, el, button, S } = ctx;
-    const out = el('div', 'steps'); out.setAttribute('role', 'status');
-    stepItems(model).forEach((item) => {
-      const key = item.key, fresh = item.kind === 'done' && S.stepsWas[key] !== undefined && S.stepsWas[key] !== 'done';
-      S.stepsWas[key] = item.kind;
-      const step = el('span', `step ${item.kind}${fresh ? ' fresh' : ''}`);
-      if (item.kind !== 'bad') {
-        const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'step-icon'); svg.setAttribute('aria-hidden', 'true');
-        const arc = doc.createElementNS(svg.namespaceURI, 'circle'); arc.setAttribute('class', 'arc'); arc.setAttribute('cx', '12'); arc.setAttribute('cy', '12'); arc.setAttribute('r', '8');
-        const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('class', 'tick'); tick.setAttribute('d', 'm6 12.5 4 4L18 8');
-        svg.append(arc, tick); step.append(svg);
-      }
-      const counted = item.kind === 'now' && /^(.*?)(\d+)%$/.exec(item.label);
-      if (counted) step.append(doc.createTextNode(counted[1]), ctx.counting(`step-${key}`, Number(counted[2])));
-      else step.append(doc.createTextNode(item.label));
-      if (item.step) step.append(el('span', 'step-count', `step ${item.step.at} of ${item.step.of}`));
-      if (item.folder) step.append(button('Open folder', 'step-link', () => ctx.action({ type: 'open-folder', id: S.selected })));
-      out.append(step);
-    });
-    return out;
+  function notesStatus(model) {
+    const m = model || {}, summary = summaryState(m), pending = m.pending || {};
+    const summaryPending = summary.kind === 'pending', coachPending = Boolean(pending.coach);
+    if (!summaryPending && !coachPending) return null;
+    const label = summaryPending && coachPending
+      ? 'Writing summary & coach insights'
+      : summaryPending
+        ? 'Writing summary'
+        : 'Writing coach insights';
+    return { kind: 'processing', label };
   }
 
   const rowsOf = (rows) => list(rows).filter((row) => row && text(row.text));
@@ -174,8 +138,6 @@
   }
   function render(ctx, pane) {
     const { el, button, S } = ctx, s = summaryState(S.model);
-    // While the call processes (and until the page is left, so the last steps tick in place), its steps come first.
-    if (S.showSteps) pane.append(steps(ctx, S.model));
     if (s.kind === 'ready' || s.kind === 'markdown') pane.append(el('div', 'read', `Summary · ${readingMinutes(s)} min read`));
     if (s.kind === 'ready') structured(ctx, pane, s.data);
     else if (s.kind === 'markdown') markdown(ctx, pane, s.markdown);
@@ -187,7 +149,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, jumpCounts, ownerOf, stepItems, processing, render };
+  const api = { summaryState, readingMinutes, jumpCounts, ownerOf, notesStatus, render };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -500,10 +500,11 @@ try {
     return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
   });
   assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
-  // The call page as approved: named processing steps while the recording processes, the reading time, jump
+  // The call page as approved: media progress stays in the player slot, with the reading time, jump
   // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
-  await page.waitForFunction(() => /Processing the (audio|video)…[\s\S]*42%[\s\S]*step 3 of 3/.test(document.querySelector('.steps')?.innerText || ''));
-  assert.match(await page.locator('.steps').innerText(), /Transcript saved[\s\S]*Summary written[\s\S]*Processing the (audio|video)…/);
+  assert.equal(await page.locator('.steps').count(), 0);
+  assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
+  await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
   assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
@@ -826,11 +827,12 @@ try {
   // The summary being written (the recorder settles a stale one as the call opens, so it is marked after that).
   fs.writeFileSync(path.join(dir, 'summary.md'), `# Design review\n\n## Overview\n\n${SUMMARY_PLACEHOLDER}\n`);
   write(path.join(dir, 'summary.json'), { status: 'pending', at: Date.now() });
-  await page.waitForFunction(() => /Writing the summary…\s*step 2 of \d/.test(document.querySelector('.steps')?.innerText || '') && document.querySelector('.skeleton'));
+  await page.waitForFunction(() => !document.getElementById('status-strip')?.hidden && /Writing summary/.test(document.getElementById('status-strip')?.innerText || '') && Boolean(document.querySelector('.skeleton')));
   await shot('call-processing-light');
   fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
   write(path.join(dir, 'summary.json'), summaryJson);
   await page.locator('.outcome').waitFor();
+  assert.equal(await page.locator('#status-strip').isHidden(), true);
   // This call's page and the window's state as main gives them, for the Answer in Call.md check below.
   const askPage = await page.evaluate((id) => Promise.all([window.callmd.invoke('app', { type: 'call', id }), window.callmd.invoke('app', { type: 'state' })]), id);
   await page.locator('#nav-connect').click();

@@ -132,19 +132,6 @@ test("Ask with the person's own question: the same checks and the call's ids, th
   assert.ok(encodeURIComponent(askQuestion({ live: true, call, connectUrl, ask: 'é'.repeat(600) })).length < 8000, 'short enough for a link');
 });
 
-test('Check: the connector by using it, then which VideoDB account the chat sees, against the one Call.md records into; read only', () => {
-  const { checkQuestion } = require('../lib/assistants');
-  const q = checkQuestion({ connectUrl: 'https://chatgpt.com/plugins/videodb', email: 'alex@example.com' });
-  assert.match(q, /^Only read/);
-  assert.match(q, /1\. Check that the VideoDB connector works in this chat by using one of its tools/);
-  assert.match(q, /2\. Say which VideoDB account this chat uses: its email or name, as the connector reports it\. If you can't tell, say so; don't guess\./);
-  assert.match(q, /3\. Call\.md records into the VideoDB account alex@example\.com\. Say in one line whether this chat's account is the same one\. If it isn't, say to reconnect VideoDB here with alex@example\.com\./);
-  // A new account with no call yet is never told it's the wrong account: nothing looks for a collection or a session.
-  for (const text of [q, checkQuestion()]) assert.equal(/collection|capture session|call\.md Recordings|isn't the one Call\.md records into/.test(text), false);
-  assert.match(checkQuestion(), /3\. Reply in one line: "VideoDB is connected\." and the account\./);
-  assert.match(checkQuestion({ email: 'x" onclick=1 <b>@y' }), /3\. Reply in one line/, 'only an email-shaped account is named');
-});
-
 test('on a Mac Ask finds the desktop app itself, in either Applications folder; elsewhere it keeps the link', () => {
   const { appPath } = require('../lib/assistants');
   const at = (files) => (f) => files.includes(f);
@@ -167,18 +154,26 @@ test('Ask is about one call while it runs, when chosen, or within the hour after
   assert.equal(askAbout({ endedAt: 'not a date', now }), 'calls');
 });
 
-test('the question that finds your calls: read only, the connector checked first, how a call looks in VideoDB, and no ids', () => {
-  const { callsQuestion } = require('../lib/assistants');
-  const q = callsQuestion({ connectUrl: 'https://claude.ai/directory/videodb' });
-  assert.match(q, /only read/);
-  assert.match(q, /^1\. Check that the VideoDB connector works/m);
-  assert.match(q, /Connect VideoDB here: https:\/\/claude\.ai\/directory\/videodb/);
-  assert.match(q, /collection "call\.md Recordings"/);
-  assert.match(q, /one capture session: its mic, system-audio and screen streams belong together/);
-  assert.match(q, /newest first/);
-  assert.doesNotMatch(q, /cap-|rts-|c-[0-9a-f]{8}/, 'no ids');
-  assert.doesNotMatch(q, /remember|future (chats|conversations)/i, 'never asks the assistant to remember anything');
-  assert.match(callsQuestion(), /Add the VideoDB connector here, then ask again\./, 'a test build has no connect page');
+test('history checks collection access and counts processed videos once, with no account or call data in the links', () => {
+  const { callsQuestion, askLink } = require('../lib/assistants');
+  for (const id of ['claude', 'chatgpt']) {
+    const connectUrl = SERVER_SETS.production[id];
+    const q = callsQuestion({ connectUrl });
+    assert.ok(q.includes(connectUrl));
+    assert.match(q, /Read only/);
+    assert.match(q, /List my collections[\s\S]+Find "call\.md Recordings" by full name, ignoring case/);
+    assert.match(q, /If missing,[^\n]+If several match/);
+    assert.match(q, /Use that collection ID to list only processed videos, newest available first/);
+    assert.match(q, /Never list capture sessions or streams/);
+    assert.match(q, /No processed calls yet/);
+    assert.match(q, /one line per distinct video ID/);
+    assert.match(q, /Never guess or use upload time/);
+    assert.doesNotMatch(q, /email|@|cap-|rts-|c-[0-9a-f]{8}|wrong account/i);
+    const web = askLink({ id, question: q }).web;
+    assert.equal(new URL(web).searchParams.get('q'), q);
+    assert.ok(web.length <= 2081);
+  }
+  assert.match(callsQuestion(), /Add the VideoDB connector here, then ask again\./);
 });
 
 // The Claude and ChatGPT desktop apps, installed or not, on each system (sources in the Call.md docs, assistants plan).
@@ -352,5 +347,33 @@ test('desktop discovery checks the final candidate on each platform', (t) => {
     fs.unlinkSync(file);
     fs.mkdirSync(file);
     assert.deepEqual(installedAssistants(opts), ['claude'], platform);
+  }
+});
+
+test('Check, onboarding Try it and idle Ask open identical prompts, while a pending Ask keeps its call', () => {
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const main = readFileSync(require.resolve('../main.js'), 'utf8');
+  const fn = name => main.slice(main.indexOf('function ' + name + '(')).split('\n}')[0] + '\n}';
+  for (const id of ['claude', 'chatgpt']) {
+    const opened = [];
+    const noop = () => {};
+    const setup = { card: { id, done: true } };
+    const env = {
+      ...require('../lib/assistants'), setup, recorder: {}, SERVERS: SERVER_SETS.production,
+      auth: { status: () => ({ signedIn: true, email: 'private@example.test' }) },
+      assistantRoutes: () => [{ id, opens: 'web' }], lastCallEndedAt: () => null,
+      QA_NO_BROWSER: false, shell: { openExternal: async url => opened.push(new URL(url).searchParams.get('q')) },
+      log: noop, track: noop, flash: noop, refreshSetup: noop, showConnectCard: noop, connectCard: null,
+    };
+    runInNewContext(['askTopic', 'askIn', 'connectCardAction'].map(fn).join('\n'), env);
+    env.askIn(id);
+    env.lastCallEndedAt = () => Date.now();
+    env.askIn(id, { check: true, from: 'settings' });
+    env.askIn(id, { check: true, from: 'app' });
+    env.connectCardAction('try', null, setup.card);
+    assert.deepEqual(opened, Array(4).fill(env.callsQuestion({ connectUrl: env.SERVERS[id] })));
+    env.connectCardAction('try', null, { id, done: true, ask: 'What changed?', call: { sessionId: 'cap-demo' } });
+    assert.match(opened[4], /cap-demo[\s\S]*What changed/);
   }
 });

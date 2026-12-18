@@ -184,37 +184,52 @@ test('rejects a symlinked changelog.d directory without deleting target files', 
   assert.throws(() => assembleChangelog(root, { check: true }), /symlinked changelog\.d/);
 });
 
-test('interrupted assembly recovers on retry without duplicating Unreleased entries', t => {
+test('mergeFragments preserves repeated bullets from separate fragments and checks section order first', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n\n## Unreleased\n\n- Pending\n');
+  put('changelog.d/dup-a.md', '- Fix crash on launch.\n');
+  assert.throws(() => assembleChangelog(root), /Expected Unreleased before the first released version/);
+  assert.equal(existsSync(join(root, 'changelog.d/dup-a.md')), true);
+  assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /^# Changelog\n\n## 2\.0\.10/);
+
+  put('CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n- Earlier pending\n\n## 2.0.10\n\n- Earlier\n');
+  put('changelog.d/dup-b.md', '- Fix crash on launch.\n');
+  assembleChangelog(root);
+  assert.equal(existsSync(join(root, 'changelog.d/dup-a.md')), false);
+  assert.equal(existsSync(join(root, 'changelog.d/dup-b.md')), false);
+  const updated = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+  assert.equal(updated.match(/- Fix crash on launch\./g)?.length, 2);
+});
+
+test('failed fragment deletion after writing CHANGELOG.md names leftover files for manual deletion', t => {
   const { root, put } = fixture(t);
   const dir = join(root, 'changelog.d');
   mkdirSync(dir);
-  t.after(() => { try { chmodSync(dir, 0o755); } catch {} });
   put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
   put('changelog.d/a-first.md', '- First entry.\n');
   put('changelog.d/b-second.md', '- Second entry.\n');
 
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     chmodSync(dir, 0o555);
-    assert.throws(() => assembleChangelog(root));
-    assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /- First entry\.\n- Second entry\./);
-    assert.equal(existsSync(join(dir, 'a-first.md')), true);
-    assert.equal(existsSync(join(dir, 'b-second.md')), true);
-    chmodSync(dir, 0o755);
-  } else {
-    assembleChangelog(root);
-    put('changelog.d/b-second.md', '- Second entry.\n');
+    try {
+      assert.throws(
+        () => assembleChangelog(root),
+        (err) => {
+          assert.match(err.message, /changelog\.d\/a-first\.md/);
+          assert.match(err.message, /changelog\.d\/b-second\.md/);
+          assert.match(err.message, /already in CHANGELOG\.md/);
+          assert.match(err.message, /must be deleted by hand/);
+          return true;
+        }
+      );
+      assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /- First entry\.\n- Second entry\./);
+      assert.equal(existsSync(join(dir, 'a-first.md')), true);
+      assert.equal(existsSync(join(dir, 'b-second.md')), true);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
   }
-
-  put('changelog.d/c-third.md', '- Third entry.\n');
-  assembleChangelog(root);
-  assert.equal(existsSync(join(dir, 'a-first.md')), false);
-  assert.equal(existsSync(join(dir, 'b-second.md')), false);
-  assert.equal(existsSync(join(dir, 'c-third.md')), false);
-  const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
-  assert.equal(changelog.match(/- First entry\./g)?.length, 1);
-  assert.equal(changelog.match(/- Second entry\./g)?.length, 1);
-  assert.equal(changelog.match(/- Third entry\./g)?.length, 1);
-  assert.match(changelog, /^# Changelog\n\n## Unreleased\n\n- First entry\.\n- Second entry\.\n- Third entry\.\n\n## 2\.0\.10/);
 });
 
 test('bump consumes changelog.d fragments atomically and versionProblems flags unmerged ones', t => {

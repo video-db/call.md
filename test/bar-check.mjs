@@ -3055,7 +3055,7 @@ test('icon catalogue includes all setup and app-window glyphs in Regular and Bol
     'x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'speaker', 'play',
     'arrowClockwise', 'arrowUp', 'calendarBlank', 'caretLeft', 'copy', 'dotsThree',
     'folderSimple', 'gearSix', 'info', 'link', 'listBullets', 'magnifyingGlass',
-    'pushPin', 'record', 'sparkle', 'textAlignLeft', 'videoCamera', 'waveform',
+    'pushPin', 'record', 'sparkle', 'textAlignLeft', 'transcript', 'videoCamera', 'waveform',
   ];
   const session = await page.context().newCDPSession(page);
   for (const dpr of [1, 1.25, 1.49, 1.5, 2]) {
@@ -3096,6 +3096,17 @@ test('icon catalogue includes all setup and app-window glyphs in Regular and Bol
     }
   }
   await session.detach();
+  const transcriptBoxes = await page.evaluate(() => ['regular', 'bold'].map(weight => {
+    const svg = icon('transcript', weight);
+    document.body.append(svg);
+    const b = svg.firstElementChild.getBBox();
+    svg.remove();
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }));
+  assert.deepEqual(transcriptBoxes, [
+    { x: 64, y: 48, width: 128, height: 160 },
+    { x: 61, y: 48, width: 134, height: 160 },
+  ]);
 });
 
 test('setup and welcome icons follow display scale in place and stay snapped to device pixels', async t => {
@@ -3114,7 +3125,7 @@ test('setup and welcome icons follow display scale in place and stay snapped to 
         ],
       },
       selector: '.su-feat svg',
-      names: ['record', 'textAlignLeft', 'sparkle'],
+      names: ['record', 'transcript', 'sparkle'],
       size: [16, 16],
     },
     {
@@ -3191,4 +3202,15 @@ test('setup and welcome icons follow display scale in place and stay snapped to 
     }
   }
   await session.detach();
+  const transcriptBoxes = await page.evaluate(() => ['regular', 'bold'].map(weight => {
+    const svg = icon('transcript', weight);
+    document.body.append(svg);
+    const b = svg.firstElementChild.getBBox();
+    svg.remove();
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }));
+  assert.deepEqual(transcriptBoxes, [
+    { x: 64, y: 48, width: 128, height: 160 },
+    { x: 61, y: 48, width: 134, height: 160 },
+  ]);
 });

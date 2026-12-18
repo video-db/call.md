@@ -12,7 +12,7 @@ const setupGlyphs = {
   mic: 'microphone',
   screen: 'monitor',
   record: 'record',
-  transcript: 'textAlignLeft',
+  transcript: 'transcript',
   assistant: 'sparkle',
 };
 

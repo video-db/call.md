@@ -221,8 +221,9 @@ function alignIcons(b, origin = b.left, top = b.top) {
   }
 }
 
-function setupPanelAnimating() {
-  if (!REDUCED.matches && (panel.classList.contains('morphing') || panel.classList.contains('fresh'))) return true;
+function panelAnimating() {
+  if (!REDUCED.matches && (panel.classList.contains('morphing') || panel.classList.contains('fresh') ||
+    panel.classList.contains('pop-more') || panel.classList.contains('pop-back'))) return true;
   return panel.getAnimations({ subtree: true }).some(a =>
     a.playState === 'running' &&
     !a.effect?.pseudoElement &&
@@ -231,28 +232,60 @@ function setupPanelAnimating() {
   );
 }
 
-function alignSetupIcons() {
-  if (panel.hidden || setupBox.hidden || !panel.classList.contains('show')) return;
-  if (setupPanelAnimating()) return;
+const IDENTITY_TRANSFORM = new Set([
+  'none',
+  'matrix(1, 0, 0, 1, 0, 0)',
+  'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)',
+]);
+
+function iconReady(svg, root) {
+  for (let el = svg; el && el !== root; el = el.parentElement) {
+    if (el.classList.contains('ghost')) return false;
+    const st = getComputedStyle(el);
+    if (!IDENTITY_TRANSFORM.has(st.transform) || parseFloat(st.opacity) === 0) return false;
+  }
+  return true;
+}
+
+function snapDisplayIcons(svgs) {
   const scale = devicePixelRatio;
   const changes = [];
-  for (const icon of setupBox.querySelectorAll('.su-feat svg, .su-ic svg')) {
-    const r = icon.getBoundingClientRect();
-    if (!r.width) continue;
-    const old = iconOffsets.get(icon);
+  for (const svg of svgs) {
+    const r = svg.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const old = iconOffsets.get(svg);
     const x = layoutUnit(r.left - (old?.x || 0));
     const y = layoutUnit(r.top - (old?.y || 0));
     const dx = layoutUnit(pixel(x) - x);
     const dy = layoutUnit(pixel(y) - y);
     if (!old || dx !== old.x || dy !== old.y || scale !== old.scale) {
-      changes.push([icon, { x: dx, y: dy, scale }]);
+      changes.push([svg, { x: dx, y: dy, scale }]);
     }
   }
-  for (const [icon, offset] of changes) {
-    iconOffsets.set(icon, offset);
-    setLength(icon, '--snap-x', offset.x);
-    setLength(icon, '--snap-y', offset.y);
+  for (const [svg, offset] of changes) {
+    iconOffsets.set(svg, offset);
+    setLength(svg, '--snap-x', offset.x);
+    setLength(svg, '--snap-y', offset.y);
   }
+}
+
+function alignPanelIcons() {
+  if (panel.hidden || !panel.classList.contains('show') || panelAnimating()) return;
+  snapDisplayIcons([...panel.querySelectorAll('svg[data-display-icon]')].filter(svg => iconReady(svg, panel)));
+}
+
+const alignSetupIcons = alignPanelIcons;
+
+function txAnimating() {
+  if (txBox.classList.contains('resizing')) return true;
+  return txBox.getAnimations().some(a =>
+    a.playState === 'running' && a instanceof CSSTransition && a.transitionProperty === 'transform'
+  );
+}
+
+function alignTxIcons() {
+  if (txBox.hidden || !txBox.classList.contains('show') || txAnimating()) return;
+  snapDisplayIcons([...txBox.querySelectorAll('svg[data-display-icon]')].filter(svg => iconReady(svg, txBox)));
 }
 
 // fitBar runs on device-pixel changes even when the DIP viewport stays fixed.
@@ -419,7 +452,8 @@ function fitBar() {
   setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
   setLength(barFrame, '--slide', delta);
   fitStack(h, at, pixel(width), growth, left, right);
-  alignSetupIcons();
+  alignPanelIcons();
+  alignTxIcons();
   if (live) updateReveal(width, start, stopWidth);
 
   // The clip and the full layout travel together. The reveal itself never
@@ -468,14 +502,22 @@ function fitStack(h, at, width, growth, left, right) {
 // centre on the bar as far as the edge of the window allows.
 function placePopover() {
   if (panel.hidden) return;
-  if (panel.classList.contains('more-open')) return alignMoreRight();
+  if (panel.classList.contains('more-open')) {
+    alignMoreRight();
+    alignPanelIcons();
+    return;
+  }
   const width = panel.offsetWidth;
   const side = window.CallmdLayout.cardSide(place, width, innerWidth, MARGIN);
   const x = place.h === 'center' ? (innerWidth - width) / 2 : place.h === 'right' ? innerWidth - side - width : side;
   setLength(panel, '--popover-x', pixel(x));
-  alignSetupIcons();
+  alignPanelIcons();
 }
 new ResizeObserver(placePopover).observe(panel);
+new ResizeObserver(alignTxIcons).observe(txBox);
 for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
-  panel.addEventListener(event, () => alignSetupIcons());
+  panel.addEventListener(event, () => alignPanelIcons());
+}
+for (const event of ['transitionend', 'transitioncancel']) {
+  txBox.addEventListener(event, () => alignTxIcons());
 }

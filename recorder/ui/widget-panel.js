@@ -8,19 +8,21 @@ function wantedPanel() {
   return CAP.panelMode({ pill, flash });
 }
 
-// The banner's tile icons (24 px grid, except the shared bar icons), and which card shows which, with its title.
-const TILE_ICONS = {
-  toggle: '<rect x="2" y="6" width="20" height="12" rx="6"/><circle cx="16" cy="12" r="2.6"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/>',
-  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
-  window: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/>',
-  bot: '<line x1="12" y1="3.6" x2="12" y2="6.6"/><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M9.3 12.2v2.2M14.7 12.2v2.2"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/>',
-  saved: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z"/>',
-  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+// The banner's tile icons and which card shows which, with its title.
+const TILE_GLYPHS = {
+  toggle: 'toggleRight',
+  clock: 'clock',
+  user: 'user',
+  card: 'creditCard',
+  calendar: 'calendarBlank',
+  window: 'appWindow',
+  info: 'info',
+  saved: 'playCircle',
+  power: 'power',
+  screen: 'monitor',
+  mic: 'microphone',
 };
+const BOT_TILE_ICON = '<line x1="12" y1="3.6" x2="12" y2="6.6"/><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M9.3 12.2v2.2M14.7 12.2v2.2"/>';
 function bannerOf(m) {
   if (m.kind === 'saved') return { tone: 'ok', icon: 'saved', title: m.tag || 'Saved' };
   const reopen = Array.isArray(m.actions) && m.actions.some((a) => a.id === 'restart');
@@ -74,9 +76,14 @@ function fillMessage(m, { isPill }) {
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {
-      const glyph = { screen: 'monitor', mic: 'microphone' }[look.icon];
-      if (glyph) msgTile.replaceChildren(icon(glyph));
-      else msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
+      if (look.icon === 'bot') {
+        msgTile.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${BOT_TILE_ICON}</svg>`;
+      } else {
+        const svg = icon(TILE_GLYPHS[look.icon] || 'info', 'auto');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        msgTile.replaceChildren(svg);
+      }
       msgTile.dataset.icon = look.icon;
     }
     // Something new to say: the tile turns and the words rise in (not on every render of the same question).
@@ -341,8 +348,12 @@ function renderTx(now) {
       txBox.hidden = false;
       caps.dirty = true;
       txView.reset();
-      if (REDUCED.matches) txBox.classList.add('show');
-      else requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
+      if (REDUCED.matches) {
+        txBox.classList.add('show');
+        if (typeof alignTxIcons === 'function') alignTxIcons();
+      } else {
+        requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
+      }
     } else {
       txBox.classList.remove('show');
       if (REDUCED.matches) txBox.hidden = true;

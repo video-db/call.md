@@ -65,8 +65,8 @@ function clearPanelSize() {
   panel.style.removeProperty('--more-w');
 }
 
-function settleSetupPanel() {
-  if (!panel.hidden && !setupBox.hidden) placePopover();
+function settlePanel() {
+  if (!panel.hidden) placePopover();
 }
 
 function easePanelSize(from) {
@@ -89,7 +89,7 @@ function easePanelSize(from) {
   panel.style.height = `${to.height}px`;
   morphTimer2 = setTimeout(() => {
     clearPanelSize();
-    settleSetupPanel();
+    settlePanel();
   }, MORPH_MS);
 }
 
@@ -131,7 +131,7 @@ function finishMorph(m) {
     panel.classList.add(m.pop);
     morphTimer2 = setTimeout(() => {
       panel.classList.remove(m.pop);
-      settleSetupPanel();
+      settlePanel();
     }, MORPH_MS);
     return;
   }
@@ -154,7 +154,7 @@ function finishMorph(m) {
     panel.style.width = '';
     panel.style.height = '';
     panel.classList.remove('morphing');
-    settleSetupPanel();
+    settlePanel();
   }, MORPH_MS);
 }
 
@@ -223,6 +223,10 @@ function renderPanel() {
     filledWith = flash;
   }
   finishMorph(morph);
+  if (!panel.hidden && typeof alignPanelIcons === 'function') {
+    if (panel.classList.contains('show')) alignPanelIcons();
+    else if (REDUCED.matches) requestAnimationFrame(() => alignPanelIcons());
+  }
 }
 
 /**

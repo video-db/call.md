@@ -243,6 +243,8 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .pop-menu button:not(:disabled):hover, .pop-menu button:not(:disabled):focus-visible { background: var(--hover); outline: none; }
 .pop-menu button:disabled { opacity: .45; cursor: default; }
 .pop-menu button svg { color: var(--muted); flex: none; }
+/* Each header action anchors its own tip, right-aligned so it never runs off the window. */
+.call-actions .tipped { position: relative; }
 .call-actions .tipped:is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; font-weight: 450; }
 /* A call's page: what was said on the left (Summary, Transcript, Coach); the call itself on the right. */
 .call-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0; padding: 0; }

@@ -111,9 +111,10 @@ function mergeUpcoming(previous, events, { source, now = Date.now(), readFrom = 
     if (!(start <= now && now - start <= lateMs && end > now)) return false;
     const prevTitle = e.title.trim().toLowerCase();
     const replaced = next.some((n) => {
+      if (prevIds.has(n.id)) return false;
       if (n.title.trim().toLowerCase() === prevTitle) return true;
       if (e.link && n.link && e.link === n.link) return true;
-      return !prevIds.has(n.id) && Date.parse(n.start) < end && Date.parse(n.end) > start;
+      return Date.parse(n.start) < end && Date.parse(n.end) > start;
     });
     return !replaced;
   });

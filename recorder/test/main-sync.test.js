@@ -555,18 +555,26 @@ test('when a meeting moves under the same ID, the open reminder updates or is re
   const open1 = h.context.questions.get('reminder');
   assert.equal(open1?.eventId, 'e1');
 
-  // 2. Move e1 by +1 min within the due window -> pill text, expiresAt, and event.start update in place.
+  // 2. Move e1 by +1 min within the due window -> pill text, expiresAt, and event.start update in place and stay marked handled.
   const e1Near = make('e1', 'Weekly Sync', 120e3);
   h.context.saveMeetings([e1Near], 'claude');
+  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), true);
   h.context.checkReminders();
   const open2 = h.context.questions.get('reminder');
   assert.equal(open2?.eventId, 'e1');
   assert.equal(open2.event.start, e1Near.start);
   assert.equal(open2.expiresAt, Date.parse(e1Near.start) + 5 * 60_000);
   assert.notEqual(open2.expiresAt, open1.expiresAt);
+  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), true);
   assert.ok(h.logs.some((l) => l.message === 'reminder card' && l.updated === true));
 
-  // 3. Move e1 by +30 min (outside due window) while e2 starts in 1 min -> e2 replaces e1, and e1's handled mark clears.
+  // Closing an in-place updated reminder never triggers a second reminder while still in the lead window.
+  h.context.setPill('reminder', null);
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+
+  // Re-open e1Near as if it had not been dismissed, then move it +30 min (outside due window) while e2 starts in 1 min.
+  h.context.setPill('reminder', open2);
   const e1Later = make('e1', 'Weekly Sync', 30 * 60e3);
   const e2 = make('e2', 'Ad-hoc Checkin', 60e3);
   h.context.saveMeetings([e1Later, e2], 'claude');

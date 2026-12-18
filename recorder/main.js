@@ -5316,9 +5316,16 @@ function saveMeetings(events, source, { calendar = true, readFrom } = {}) {
     const previous = store.readJson(L.upcoming, {});
     const prevById = new Map(S.normalizeUpcoming(previous, now).map((e) => [e.id, e]));
     const merged = S.mergeUpcoming(previous, events, { source, now, readFrom });
+    const openReminderId = typeof questions !== 'undefined' ? questions.get('reminder')?.eventId || null : null;
     for (const next of merged) {
       const prev = prevById.get(next.id);
-      if (prev && prev.start !== next.start && Date.parse(next.start) > now && typeof unmarkHandled === 'function') {
+      if (
+        prev &&
+        prev.start !== next.start &&
+        next.id !== openReminderId &&
+        Date.parse(next.start) > now &&
+        typeof unmarkHandled === 'function'
+      ) {
         unmarkHandled(next.id);
       }
     }
@@ -5789,10 +5796,13 @@ function checkReminders() {
         ? Q.pickReminder([current], { status: recorder.status, eventId: mNow && mNow.event ? mNow.event.id : null, startedAt: mNow ? mNow.startedAt : null, paused: dndActive(now) })
         : { show: null, busy: false };
       if (pickNow.show) {
+        markHandled(current.id);
         log('info', 'reminder card', { shows: 'calendar', late: Date.parse(current.start) <= now, busy: pickNow.busy, updated: true });
         setPill('reminder', { ...Q.reminderPill(current, now, { busy: pickNow.busy }), event: current });
       } else {
-        if (still.event && current.start !== still.event.start && typeof unmarkHandled === 'function') unmarkHandled(current.id);
+        if (still.event && current.start !== still.event.start && Date.parse(current.start) > now && typeof unmarkHandled === 'function') {
+          unmarkHandled(current.id);
+        }
         log('info', 'reminder card', { shows: null, reason: 'moved' });
         setPill('reminder', null);
       }

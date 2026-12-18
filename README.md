@@ -78,7 +78,7 @@ Then ask, for example: "Find my pricing call from Tuesday and list what we agree
 
 Call.md has no plugin or connector of its own for this. It uses VideoDB's, and you are already signed in to VideoDB in Call.md. During setup, **Which AI app is your default?** offers Claude and ChatGPT. If you click **Skip**, the first Saved card has **Ask** beside Open. Ask keeps your question while you set a default. The first app you use becomes your default, even if both apps already have access to VideoDB, and the other stays one click away.
 
-In **2.0.10**, open **Settings › Assistants**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks which VideoDB account the assistant sees.
+Open **Settings › Assistants**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks the assistant to find your Call.md recordings and list recent processed calls. A new account may have no recordings yet.
 
 While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The browser page has no Ask. With Claude set up as your default, **Ask Claude** uses the last call for an hour.
 

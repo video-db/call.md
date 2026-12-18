@@ -68,7 +68,7 @@ const { savedSignIns } = require('./lib/credentials');
 const Card = require('./lib/connect-card');
 const CodexConfig = require('./lib/codex-config');
 const Clients = require('./lib/connected-clients');
-const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, checkQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
+const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
 const { Recorder } = require('./lib/recorder');
 const { windowSupport, WINDOW_RECORDING, SCREEN_OPTIONAL } = require('./lib/capture');
 const { startControlServer } = require('./lib/control');
@@ -1793,7 +1793,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
   const asked = check ? '' : cleanQuestion(ask);
   const topic = asked ? 'call' : askTopic({ check, selected: Boolean(selectedCall) });
   // The call's ids, so the chat can prove it sees the account Call.md records into; and where to connect if it can't.
-  const call = topic === 'calls' || topic === 'check' ? null : selectedCall || askCall();
+  const call = topic === 'call' ? selectedCall || askCall() : null;
   // A transcript question can wait in the chooser while the recording ends.
   const liveCall = Boolean(recorder.m?.live && (!selectedCall || (call.sessionId && call.sessionId === recorder.m.info?.capture_session_id)));
   if (topic === 'call' && liveCall) {
@@ -1802,9 +1802,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
   }
   const connectUrl = SERVERS[id] || null;
   const question =
-    topic === 'check' ? checkQuestion({ connectUrl, email: auth.status().email || null })
-      : topic === 'calls' ? callsQuestion({ connectUrl })
-        : askQuestion({ live: liveCall, call, connectUrl, ask: asked });
+    topic === 'call' ? askQuestion({ live: liveCall, call, connectUrl, ask: asked }) : callsQuestion({ connectUrl });
   // Settings, Assistants: the app (when installed) or the web; without paste, never an app that needs the clipboard.
   const link = askLink({ id, question, app: route.opens === 'app', paste });
   const inApp = link.app;
@@ -1829,8 +1827,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
   // background: on a Mac the chat opens without coming in front of the call (the card's Show brings it).
   else shell.openExternal(link.url, background && IS_MAC ? { activate: false } : undefined).catch(() => openWeb(link.web));
   // quiet: the during-call card says it itself (openDuring). Every Ask names the assistant and how to change it.
-  if (!quiet && check) flash({ kind: 'hint', tag: route.name, text: 'Asking which VideoDB account it sees.', ms: 8000 });
-  else if (!quiet) flash({ kind: 'hint', tag: route.name, text: link.copy ? `Question copied. Paste it in ${route.name}` : `Asking ${route.name}`, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 7000 });
+  if (!quiet) flash({ kind: 'hint', tag: route.name, text: link.copy ? `Question copied. Paste it in ${route.name}` : `Asking ${route.name}`, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 7000 });
   return { id, name: route.name, inApp };
 }
 
@@ -2589,7 +2586,8 @@ function connectCardAction(act, value = null, c = connectCard) {
   } else return;
   if (inSetup) refreshSetup();
   else showConnectCard();
-  if (act === 'try') askIn(c.id, { call: c.call, ask: c.ask, from: c.from });
+  // Setup demonstrates history even after a recent call. A card opened by Ask resumes its question.
+  if (act === 'try') askIn(c.id, { check: inSetup, call: c.call, ask: c.ask, from: c.from });
 }
 
 /**

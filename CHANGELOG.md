@@ -2,6 +2,10 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## Unreleased
+
+- **Check** in Settings › Assistants and **Try it** during setup now ask for recent processed calls without sharing your email or listing raw captures a second time.
+
 ## 2.1.0
 
 - **Calls and Settings on Linux X11** keep the keyboard in the app you switched to while the window was opening. Bringing the window forward again requests focus immediately.

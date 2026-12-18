@@ -3633,7 +3633,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
     const patch = { ...consent, meetings_job: { on: true, assistant: agent, configured: true, account: setup.account, needsSetup: false }, meetings_job_status: status };
     if (trySettings(patch)) {
       try {
-        saveMeetings(setup.events, agent);
+        saveMeetings(setup.events, agent, { readFrom: setup.readFrom });
       } catch {
         // Keep the existing calendar and restore the settings if upcoming.json could not be written.
         setSettings({ meetings_job: { configured: null, account: null, needsSetup: false, ...s.meetings_job }, meetings_job_status: s.meetings_job_status, meetings_consent: s.meetings_consent });
@@ -5308,13 +5308,21 @@ function dropGoogleCalendar() {
 
 /** Saves checked meetings as upcoming.json, which the reminders and call names read. source: 'codex', 'claude', 'skill'. */
 /** The meetings list, from a good read; calendar: false (no calendar now) empties it until a good read replaces it. */
-function saveMeetings(events, source, { calendar = true } = {}) {
+function saveMeetings(events, source, { calendar = true, readFrom } = {}) {
   if (!calendar) {
     store.writeJson(L.upcoming, { ...S.upcomingDoc([], { source }), calendar: false });
   } else {
+    const now = Date.now();
     const previous = store.readJson(L.upcoming, {});
-    const merged = S.mergeUpcoming(previous, events, { source });
-    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source }));
+    const prevById = new Map(S.normalizeUpcoming(previous, now).map((e) => [e.id, e]));
+    const merged = S.mergeUpcoming(previous, events, { source, now, readFrom });
+    for (const next of merged) {
+      const prev = prevById.get(next.id);
+      if (prev && prev.start !== next.start && Date.parse(next.start) > now && typeof unmarkHandled === 'function') {
+        unmarkHandled(next.id);
+      }
+    }
+    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source, now }));
   }
   setTimeout(checkReminders, 300);
 }
@@ -5570,6 +5578,9 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
     }
   };
   meetingsJobRun = new Promise((resolve) => {
+    const askedAt = Date.now();
+    const lookbackMs = typeof S !== 'undefined' && Number.isFinite(S.LATE_REMINDER_MS) ? S.LATE_REMINDER_MS : 5 * 60 * 1000;
+    const readFrom = askedAt - lookbackMs;
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
     const failed = (reason) => {
       tidy();
@@ -5592,10 +5603,12 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
         return resolve(false);
       }
       if (r.calendar) {
-        if (setup) setup.events = r.events;
-        else {
+        if (setup) {
+          setup.events = r.events;
+          setup.readFrom = readFrom;
+        } else {
           try {
-            saveMeetings(r.events, assistant);
+            saveMeetings(r.events, assistant, { readFrom });
           } catch {
             return failed('failed');
           }
@@ -5624,7 +5637,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
           .ask({
             agent,
             folder,
-            prompt: meetingsJob.prompt(Date.now(), { jsonOnly: true }),
+            prompt: meetingsJob.prompt(askedAt, { jsonOnly: true }),
             signal: stop.signal,
             limitMs: meetingsJob.RUN_LIMIT_MS,
             recording: () => Boolean(recorder && (recorder.m || recorder.startPromise)),
@@ -5648,7 +5661,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
       fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
-      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
+      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder, now: askedAt });
       let ended = false;
       let limit;
       const child = meetingsJob.runProgram(cmd, args, { cwd: folder }, (error, stdout, stderr) => {
@@ -5717,6 +5730,13 @@ function markHandled(id, skip = false) {
   store.writeJson(path.join(DATA, 'reminders.json'), { handled: { ...handled, [id]: Date.now() }, skipped });
 }
 
+function unmarkHandled(id) {
+  const { handled, skipped } = loadReminders();
+  if (!Object.hasOwn(handled, id) || skipped.includes(id)) return;
+  delete handled[id];
+  store.writeJson(path.join(DATA, 'reminders.json'), { handled, skipped });
+}
+
 /**
  * The meetings list everything uses: reminder cards, call naming, the recorder, the Calls window. An engine's list only
  * while it is the one on. Once that engine reports no calendar the list is gone (saveMeetings writes it empty, marked
@@ -5748,15 +5768,39 @@ function checkReminders() {
   }
   const settings = getSettings();
   const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
-  // and takes back one showing for a meeting no longer in it
+  const leadMs = (settings.reminders.lead_minutes || 2) * 60_000;
+  // and takes back one showing for a meeting no longer in it, or updates/replaces one that moved
   const still = questions.get('reminder');
-  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) {
-    log('info', 'reminder card', { shows: null, reason: 'gone' });
-    setPill('reminder', null);
+  if (still && still.eventId) {
+    const current = events.find((e) => e.id === still.eventId);
+    if (!current) {
+      log('info', 'reminder card', { shows: null, reason: 'gone' });
+      setPill('reminder', null);
+    } else if (
+      !still.event ||
+      current.start !== still.event.start ||
+      current.end !== still.event.end ||
+      current.title !== still.event.title ||
+      (current.link || null) !== (still.event.link || null)
+    ) {
+      const mNow = recorder.m;
+      const stillDue = settings.reminders.enabled !== false && S.dueReminders([current], now, { leadMs }).length > 0;
+      const pickNow = stillDue
+        ? Q.pickReminder([current], { status: recorder.status, eventId: mNow && mNow.event ? mNow.event.id : null, startedAt: mNow ? mNow.startedAt : null, paused: dndActive(now) })
+        : { show: null, busy: false };
+      if (pickNow.show) {
+        log('info', 'reminder card', { shows: 'calendar', late: Date.parse(current.start) <= now, busy: pickNow.busy, updated: true });
+        setPill('reminder', { ...Q.reminderPill(current, now, { busy: pickNow.busy }), event: current });
+      } else {
+        if (still.event && current.start !== still.event.start && typeof unmarkHandled === 'function') unmarkHandled(current.id);
+        log('info', 'reminder card', { shows: null, reason: 'moved' });
+        setPill('reminder', null);
+      }
+    }
   }
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
   const handled = new Set(Object.keys(loadReminders().handled));
-  const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
+  const due = S.dueReminders(events, now, { leadMs, handled });
   if (!due.length) return;
   const m = recorder.m;
   const pick = Q.pickReminder(due, { status: recorder.status, eventId: m && m.event ? m.event.id : null, startedAt: m ? m.startedAt : null, paused: dndActive(now) });

@@ -320,6 +320,39 @@ test('release.json names the analytics server address only: https or null, never
   assert.ok(url === null || /^https:\/\//.test(url), String(url));
 });
 
+test('Linux postinst repairs only the two package directories on install and reinstall', { skip: process.platform === 'win32' }, async t => {
+  const { linuxPostInstall, packageConfig } = await import('../scripts/build-linux.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-deb-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = packageConfig({ version: '2.1.1', electron: '42.11.18', appSource: path.join(root, 'builder.json') });
+  assert.equal(config.deb.afterInstall, path.join(root, 'after-install.tpl'));
+  const script = linuxPostInstall('#!/bin/bash\nprintf "configured"\n');
+  assert.ok(script.startsWith('#!/bin/bash\n'));
+  // Exercise the generated script against a disposable package tree.
+  fs.writeFileSync(config.deb.afterInstall, script.replaceAll('/opt/Call.md', './opt/Call.md'));
+  const app = path.join(root, 'opt/Call.md');
+  const resources = path.join(app, 'resources');
+  const configure = () => execFileSync('/bin/bash', [config.deb.afterInstall, 'configure'], { cwd: root, encoding: 'utf8' });
+  fs.mkdirSync(resources, { recursive: true });
+  const modes = { 'call-md': 0o755, 'chrome-sandbox': 0o4755, 'resources/install-update': 0o755, 'resources/data': 0o600 };
+  for (const [name, mode] of Object.entries(modes)) {
+    fs.writeFileSync(path.join(app, name), 'unchanged');
+    fs.chmodSync(path.join(app, name), mode);
+  }
+  for (const mode of [0o755, 0o700, 0o755]) {
+    for (const dir of [app, resources]) fs.chmodSync(dir, mode);
+    assert.equal(configure(), 'configured');
+    for (const dir of [app, resources]) assert.equal(fs.statSync(dir).mode & 0o7777, 0o755);
+    for (const [name, expected] of Object.entries(modes)) assert.equal(fs.statSync(path.join(app, name)).mode & 0o7777, expected);
+  }
+  const outside = path.join(root, 'outside');
+  fs.renameSync(resources, outside);
+  fs.chmodSync(outside, 0o700);
+  fs.symlinkSync(outside, resources);
+  assert.throws(configure);
+  assert.equal(fs.statSync(outside).mode & 0o777, 0o700);
+});
+
 test('Linux staging under umask 077 preserves executables and makes the whole app accessible [RB-34]', async (t) => {
   const { installLinuxApp, checkLinuxPackage } = await import('../scripts/build-linux.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rb34-'));

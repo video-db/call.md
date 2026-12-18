@@ -266,3 +266,37 @@ test('a restart with the clock moved back two hours: the day spent before stays 
   // And it reopens as those reads age out, by the clock as it is now.
   assert.equal(Y.reserve(sync, 'manual', T + 24 * HOUR, {}).ok, true);
 });
+
+test('migrates a persisted 2.1.0 "calendar unavailable" STOP block into backoff', () => {
+  const T0 = TUE - 10 * MIN;
+  const legacy = {
+    lastTry: T0,
+    runs: [T0],
+    holds: {
+      claude: { blocked: 'calendar unavailable', reason: 'calendar unavailable', pausedUntil: 0, backoffUntil: 0, backoffMs: 0 },
+    },
+  };
+  const migrated = Y.full(legacy);
+  assert.deepEqual(migrated.holds.claude, {
+    blocked: null,
+    reason: 'calendar unavailable',
+    pausedUntil: 0,
+    backoffUntil: T0 + 15 * MIN,
+    backoffMs: 15 * MIN,
+  });
+
+  // Inside the 15-minute backoff window after relaunch, the gate is 'backoff' (never permanent 'blocked').
+  const s = base({ agent: 'claude', since: T0 + 2 * MIN, lastTry: T0, sync: legacy });
+  assert.equal(Y.gate(s, T0 + 5 * MIN), 'backoff');
+  assert.equal(Y.nextRun(s, T0 + 5 * MIN).nextAt, new Date(T0 + 15 * MIN).toISOString());
+  assert.deepEqual(Y.reserve(legacy, 'auto', T0 + 5 * MIN, { agent: 'claude' }), { ok: false, why: 'backoff' });
+
+  // After 15 minutes and 24 hours later, sync runs normally again without user intervention.
+  const at16m = Y.reserve(legacy, 'auto', T0 + 16 * MIN, { agent: 'claude' });
+  assert.equal(at16m.ok, true);
+  assert.equal(Y.gate(s, T0 + 16 * MIN), null);
+  assert.equal(Y.nextRun(s, T0 + 24 * HOUR).due, true);
+  const at24h = Y.reserve(legacy, 'auto', T0 + 24 * HOUR, { agent: 'claude' });
+  assert.equal(at24h.ok, true);
+  assert.equal(H(at24h.sync, 'claude').blocked, null);
+});

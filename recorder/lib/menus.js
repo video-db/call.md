@@ -226,21 +226,21 @@ function recentCallItem(c, now) {
 }
 
 /** "Recent Calls ▸": the last few calls, each to its page, then sharing the last one's page, and All Calls for every one. */
-function recentCallsItem(s, { folder }) {
+function recentCallsItem(s) {
   const calls = Array.isArray(s.recentCalls) ? s.recentCalls : [];
   const now = Number.isFinite(s.now) ? s.now : Date.now();
   const submenu = calls.length ? calls.map((c) => recentCallItem(c, now)) : [{ label: 'No Calls Yet', enabled: false }];
   // Stop publishes immediately. Never copy an older call while the latest one processes.
   const last = calls[0];
-  if (last || folder) submenu.push(SEP);
+  if (last) submenu.push(SEP);
   if (last) submenu.push({ label: "Copy Last Call Link", icon: ICONS.share, action: 'copy-page', id: last.id, pageOffer: last.pageOffer });
-  if (folder) submenu.push({ label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
+  submenu.push(SEP, { label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
   return { label: 'Recent Calls', icon: ICONS.recent, submenu };
 }
 
 /** Recent Calls ▸ on its own, for the ⋯ list on the controls: the calls, then All Calls. */
 function recentCallsMenuItems(s) {
-  return recentCallsItem(s, { folder: true }).submenu;
+  return recentCallsItem(s).submenu;
 }
 
 // The Help items the menu bar menu and the Mac app menu share. Check for Updates only in the standalone app, which
@@ -363,7 +363,7 @@ function trayMenu(s) {
   const use = useItems(s);
   items.push(SEP, ...(use.length ? [...use, SEP] : []), ...recordingItems(s), ...audioItems(s), SEP);
   // Signed out, nothing to connect: the assistants and the MCP server wait for the account.
-  if (!now) items.push(recentCallsItem(s, { folder: true }), ...(s.signedIn ? [aiAppsItem(s)] : []));
+  if (!now) items.push(recentCallsItem(s), ...(s.signedIn ? [aiAppsItem(s)] : []));
   items.push(SEP);
   items.push({ label: 'Show Floating Controls', type: 'checkbox', icon: ICONS.controls, checked: s.widgetVisible !== false, action: 'toggle-widget' });
   items.push({ label: 'Show Live Transcript', type: 'checkbox', icon: ICONS.transcript, checked: s.captions !== false, action: 'toggle-captions' });
@@ -378,7 +378,7 @@ function controlsMenu(s) {
   const items = [...recordingItems(s), ...audioItems(s)]; // the screen: on the controls' own button
   if (s.outOfCredits) items.push({ label: 'Add VideoDB Credits', icon: ICONS.credits, action: 'credits' });
   const use = useItems(s);
-  items.push(SEP, ...(use.length ? [...use, SEP] : []), recentCallsItem(s, { folder: false }), SEP);
+  items.push(SEP, ...(use.length ? [...use, SEP] : []), recentCallsItem(s), SEP);
   items.push({ label: 'Show Live Transcript', type: 'checkbox', icon: ICONS.transcript, checked: s.captions !== false, action: 'toggle-captions' });
   items.push({ label: 'Settings', icon: ICONS.settings, action: 'settings' });
   items.push({ label: 'Hide Floating Controls', icon: 'eye.slash', action: 'hide-widget' });

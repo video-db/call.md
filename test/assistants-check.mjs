@@ -1854,6 +1854,178 @@ for (const [width, height] of [[360, 320], [400, 440], [460, 632], [540, 420], [
   });
 }
 
+for (const theme of ['light', 'dark']) {
+  test(`pop-out transcript icons use Phosphor with 150% weight switch and pixel snapping in ${theme}`, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 460, height: 480 });
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (let uid = 1; uid <= 20; uid++) {
+        emit({ type: 'caption', caption: { uid, src: uid % 2 ? 'me' : 'them', text: 'Quarterly plan check-in item ' + uid, final: true, at: uid * 6000 } });
+      }
+      emit({ type: 'pinned', uid: 2 });
+    });
+    await p.locator('#q').fill('Quarterly');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '1/20');
+    await p.locator('#txb').hover();
+    await p.mouse.wheel(0, -400);
+    await p.waitForFunction(() => document.getElementById('tx').classList.contains('behind'));
+    await p.evaluate(() => {
+      window.qa.emit({ type: 'caption', caption: { uid: 21, src: 'me', text: 'Following up on next week', final: true, at: 126000 } });
+    });
+    await p.waitForFunction(() => document.querySelector('#live-chip .n').textContent === '1');
+    await p.locator('#ask').fill('Summarise next steps');
+    await p.evaluate(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))));
+
+    const expectedIcons = [
+      ['#tab-tx svg', 'transcript', 15],
+      ['#tab-coach svg', 'lightbulb', 15],
+      ['#dock svg', 'arrowSquareIn', 15],
+      ['#tm svg', 'clock', 15],
+      ['#tools > .ico', 'magnifyingGlass', 15],
+      ['#prev svg', 'caretUp', 15],
+      ['#next svg', 'caretDown', 15],
+      ['#clear svg', 'x', 15],
+      ['#pins svg', 'pushPin', 15],
+      ['#copy svg', 'copy', 15],
+      ['#band-x svg', 'x', 15],
+      ['#live-chip svg', 'arrowDown', 14],
+      ['#send svg', 'arrowUp', 14],
+    ];
+
+    const session = await p.context().newCDPSession(p);
+    for (const [width, height, withSearch] of [[460, 480, true], [400, 440, true], [400, 440, false]]) {
+      await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await p.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, { width, height });
+      if (!withSearch) {
+        await p.locator('#clear').click();
+        await p.locator('#q').blur();
+      }
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const activeIcons = expectedIcons.filter(([sel]) => {
+        if (withSearch && width === 400 && sel === '#tm svg') return false;
+        if (!withSearch && ['#prev svg', '#next svg', '#clear svg', '#live-chip svg'].includes(sel)) return false;
+        return true;
+      });
+      let baselineBoxes = null;
+      for (const dpr of [1, 1.25, 1.49, 1.5, 1.75, 2]) {
+        await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
+        const expected = dpr < 1.5 ? 'bold' : 'regular';
+        await p.waitForFunction(({ list, dpr, expected }) => {
+          if (Math.abs(devicePixelRatio - dpr) >= 1e-6) return false;
+          return list.every(([sel, name]) => {
+            const svg = document.querySelector(sel);
+            if (!svg) return false;
+            const r = svg.getBoundingClientRect();
+            if (!r.width || !r.height) return false;
+            const dOk = svg.firstElementChild?.getAttribute('d') === icon(name, expected).firstElementChild.getAttribute('d');
+            const snapOk = Math.abs(r.left * dpr - Math.round(r.left * dpr)) < 0.03 && Math.abs(r.top * dpr - Math.round(r.top * dpr)) < 0.03;
+            return dOk && snapOk;
+          });
+        }, { list: activeIcons, dpr, expected });
+
+        const report = await p.evaluate(({ allList, list }) => {
+          const oldSvgs = [...document.querySelectorAll('.ib svg, .ico, .live-chip svg, .send svg')].filter(s => s.getAttribute('viewBox') === '0 0 24 24');
+          const allNames = allList.map(([sel, name]) => {
+            const svg = document.querySelector(sel);
+            return [sel, svg?.dataset.displayIcon, svg?.getAttribute('viewBox'), svg?.getAttribute('aria-hidden'), svg?.getAttribute('focusable')];
+          });
+          const boxes = {};
+          for (const id of ['txh', 'tab-tx', 'tab-coach', 'dock', 'tools', 'prev', 'next', 'clear', 'pins', 'copy', 'band-x', 'live-chip', 'stop', 'ask', 'send']) {
+            const b = document.getElementById(id).getBoundingClientRect();
+            boxes[id] = [Math.round(b.width * 100) / 100, Math.round(b.height * 100) / 100];
+          }
+          return {
+            oldCount: oldSvgs.length,
+            allNames,
+            boxes,
+            icons: list.map(([sel, name, size]) => {
+              const svg = document.querySelector(sel);
+              const r = svg.getBoundingClientRect();
+              return {
+                sel,
+                expectedName: name,
+                expectedSize: size,
+                displayIcon: svg.dataset.displayIcon,
+                displayWeight: svg.dataset.displayWeight,
+                size: [svg.clientWidth, svg.clientHeight],
+                edges: [r.left, r.top, r.right, r.bottom].map(n => n * devicePixelRatio),
+              };
+            }),
+          };
+        }, { allList: expectedIcons, list: activeIcons });
+
+        assert.equal(report.oldCount, 0);
+        for (const [i, [sel, name]] of expectedIcons.entries()) {
+          assert.deepEqual(report.allNames[i], [sel, name, '0 0 256 256', 'true', 'false']);
+        }
+        if (!baselineBoxes) baselineBoxes = report.boxes;
+        else assert.deepEqual(report.boxes, baselineBoxes, `control sizes changed at ${width}x${height} @ ${dpr}x`);
+        for (const glyph of report.icons) {
+          assert.equal(glyph.displayIcon, glyph.expectedName, glyph.sel);
+          assert.equal(glyph.displayWeight, expected, glyph.sel);
+          assert.deepEqual(glyph.size, [glyph.expectedSize, glyph.expectedSize], glyph.sel);
+          assert.ok(glyph.edges.slice(0, 2).every(n => Math.abs(n - Math.round(n)) < 0.03), JSON.stringify({ width, height, withSearch, dpr, glyph }));
+          if (dpr === 1 || dpr === 2 || (dpr === 1.5 && glyph.expectedSize === 14)) {
+            assert.ok(glyph.edges.every(n => Math.abs(n - Math.round(n)) < 0.03), JSON.stringify({ width, height, withSearch, dpr, glyph }));
+          }
+        }
+      }
+    }
+
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 440, deviceScaleFactor: 1.5, mobile: false });
+    await p.locator('#tab-coach').click();
+    await p.waitForFunction(() => !document.getElementById('pane-coach').hidden);
+    await p.locator('#tab-tx').click();
+    await p.waitForFunction(() => document.getElementById('pane-coach').hidden && Math.abs(document.querySelector('#tm svg').getBoundingClientRect().top * 1.5 - Math.round(document.querySelector('#tm svg').getBoundingClientRect().top * 1.5)) < 0.03);
+    await session.detach();
+  });
+}
+
+test('pop-out notice and live-chip icons settle to device pixels after transitions with motion enabled', async t => {
+  const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5, reducedMotion: 'no-preference' });
+  await p.setViewportSize({ width: 400, height: 440 });
+  assert.equal(await p.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), false);
+  await p.evaluate(() => {
+    const { emit } = window.qa;
+    emit({ type: 'snapshot', opening: 1, snapshot: null });
+    emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, muted: { me: true }, elapsedMs: 120000 } });
+    for (let uid = 1; uid <= 20; uid++) {
+      emit({ type: 'caption', caption: { uid, src: uid % 2 ? 'me' : 'them', text: 'Quarterly update item ' + uid, final: true, at: uid * 6000 } });
+    }
+  });
+  await p.waitForFunction(() => {
+    const band = document.getElementById('band');
+    const svg = document.querySelector('#band-x svg');
+    if (!band || band.classList.contains('gone') || !svg) return false;
+    if (band.getAnimations().some(a => a.playState === 'running')) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 0 && Math.abs(r.left * 1.5 - Math.round(r.left * 1.5)) < 0.03 && Math.abs(r.top * 1.5 - Math.round(r.top * 1.5)) < 0.03;
+  });
+  await p.locator('#band-x').click();
+  await p.waitForFunction(() => document.getElementById('band').classList.contains('gone') && !document.getElementById('band').getAnimations().some(a => a.playState === 'running'));
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, muted: { me: false }, elapsedMs: 121000 } }));
+  await p.locator('#txb').hover();
+  await p.mouse.wheel(0, -400);
+  await p.evaluate(() => window.qa.emit({ type: 'caption', caption: { uid: 21, src: 'me', text: 'Back to live check', final: true, at: 126000 } }));
+  await p.waitForFunction(() => {
+    const tx = document.getElementById('tx');
+    const chip = document.getElementById('live-chip');
+    const band = document.getElementById('band');
+    const chipSvg = document.querySelector('#live-chip svg');
+    const bandSvg = document.querySelector('#band-x svg');
+    if (!tx.classList.contains('behind') || band.classList.contains('gone')) return false;
+    if ([chip, band].some(el => el.getAnimations().some(a => a.playState === 'running'))) return false;
+    return [chipSvg, bandSvg].every(svg => {
+      const r = svg.getBoundingClientRect();
+      return r.width > 0 && Math.abs(r.left * 1.5 - Math.round(r.left * 1.5)) < 0.03 && Math.abs(r.top * 1.5 - Math.round(r.top * 1.5)) < 0.03;
+    });
+  });
+});
+
 for (const kind of ['limit', 'window-gone']) {
   test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
     const { Recorder } = require('../recorder/lib/recorder');

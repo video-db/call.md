@@ -7,7 +7,7 @@
  * neutral, the current one in the accent's tint. Enter and Shift+Enter step, Esc clears.
  */
 window.CallmdSideTools = {
-  mount({ $, store, send, view, caps, rules: R, groups }) {
+  mount({ $, store, send, view, caps, rules: R, groups, alignIcons }) {
     const CAP = window.CallmdCaptions;
     const q = $('q');
     let hits = [];
@@ -27,6 +27,7 @@ window.CallmdSideTools = {
       const label = n && row.classList.contains('icon-pins') ? 'Pinned moments (' + n + ')' : 'Pinned moments';
       pinsBtn.title = label;
       pinsBtn.setAttribute('aria-label', label);
+      alignIcons?.();
     }
     new ResizeObserver(fitSearch).observe(row);
     q.addEventListener('focus', fitSearch);

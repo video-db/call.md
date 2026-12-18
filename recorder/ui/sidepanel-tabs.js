@@ -8,7 +8,7 @@
  * The tab row is also what drags the window (sidepanel.js).
  */
 window.CallmdSideTabs = {
-  mount({ $, store, view, caps, rules: R, seeTip }) {
+  mount({ $, store, view, caps, rules: R, seeTip, alignIcons }) {
     const CAP = window.CallmdCaptions;
     const SEE_MS = 1000; // on the Coach tab this long: its tips count as seen
     const tabs = [$('tab-tx'), $('tab-coach')];
@@ -90,6 +90,7 @@ window.CallmdSideTabs = {
       underline();
       if (s.tab === 'coach') coachList();
       else view.settle();
+      alignIcons?.();
       seeSoon();
     });
 

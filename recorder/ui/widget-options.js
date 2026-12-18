@@ -158,9 +158,6 @@ function alignMoreRight() {
   panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';
 }
 
-const SVG_CHEV = '<path d="M6 9.5l6 6 6-6"/>';
-const svg = (paths, cls = '') => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${paths}</svg>`;
-
 /**
  * The ⋮ list's first line during a call, only where the bar's screen icon cannot help: nothing on screen is
  * recorded (the icon says Audio only and a click does nothing), yet a window can be put in now (a capture program
@@ -180,7 +177,11 @@ function moreSources() {
     const label = document.createElement('span');
     label.textContent = 'Screen off';
     p.append(menuGlyph(chScreen.querySelector('.ico-win')), label);
-    p.insertAdjacentHTML('beforeend', svg(SVG_CHEV, 'chev'));
+    const chev = icon('caretDown', 'auto');
+    chev.setAttribute('aria-hidden', 'true');
+    chev.setAttribute('focusable', 'false');
+    chev.classList.add('chev');
+    p.append(chev);
     setTitle(p, PICK.iconText(scr).title);
     p.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -237,8 +238,6 @@ function orderedPeople(people) {
 function sortPeopleNow() {
   peopleOrder = [...(state.people || [])].sort((a, b) => (b.sec || 0) - (a.sec || 0)).map((p) => p.key);
 }
-
-const PEN = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg>';
 
 function personRow({ key, initial, cls, name, sub, share, speaking, editable, person }) {
   const row = document.createElement('div');
@@ -304,7 +303,10 @@ function personRow({ key, initial, cls, name, sub, share, speaking, editable, pe
   pen.type = 'button';
   pen.className = 'pp-pen';
   if (editable) {
-    pen.innerHTML = PEN;
+    const penIcon = icon('pencilSimple', 'auto');
+    penIcon.setAttribute('aria-hidden', 'true');
+    penIcon.setAttribute('focusable', 'false');
+    pen.append(penIcon);
     pen.setAttribute('aria-label', person && person.name ? `Rename ${name}` : `Name ${name}`);
     setTitle(pen, person && person.name ? `Type another name for ${name}` : `Type a name for ${name}`);
     pen.addEventListener('click', (e) => {

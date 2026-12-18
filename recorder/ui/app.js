@@ -62,7 +62,34 @@
     items.push(['Show files', () => act({ type: 'open-folder', id })]);
     return items;
   }
-  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, callMenuItems };
+  /** The call page's header actions: Share (existing link, never publishes), Open in VideoDB, and the ⋯ menu. */
+  function callHeaderActions(model, { summaryReady = false } = {}) {
+    const rec = (model && model.recording) || {};
+    const linkReady = rec.status === 'ready' && Boolean(rec.playerUrl);
+    const unavailableTip = rec.status === 'failed' || rec.status === 'none' ? 'No recording to share' : 'Ready when the recording finishes processing';
+    const hasPage = Boolean(model && model.hasPage);
+    const pagePublishable = Boolean(model && model.pagePublishable && typeof model.pageOffer === 'string');
+    return {
+      share: {
+        label: 'Share',
+        disabled: !linkReady,
+        tip: linkReady ? 'Copies a link to this call' : unavailableTip,
+        kind: hasPage ? 'page' : 'recording',
+      },
+      openVdb: {
+        label: 'Open in VideoDB',
+        disabled: !linkReady,
+        tip: linkReady ? 'Opens the recording in VideoDB in your browser' : unavailableTip,
+      },
+      menu: [
+        { id: 'copy-summary', icon: 'copy', label: 'Copy summary', disabled: !summaryReady },
+        hasPage
+          ? { id: 'copy-link', icon: 'link', label: 'Copy recording link', disabled: !linkReady }
+          : { id: 'copy-call-page', icon: 'link', label: 'Copy page link', disabled: !pagePublishable },
+      ],
+    };
+  }
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, callMenuItems, callHeaderActions };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!root || !root.document || !root.callmd) return;
 
@@ -107,6 +134,38 @@
     }
     return svg;
   }
+  const HDR_PATHS = {
+    link: 'M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.94A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142a8,8,0,1,0-10.66,12,56,56,0,0,0,76.81-2.26l24.14-24.12A56.08,56.08,0,0,0,207.62,48.38Z',
+    check: 'M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z',
+    copy: 'M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z',
+    more: 'M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z',
+  };
+  function headerIcon(name, size = 14) {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 256 256');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('class', 'hdr-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const p = doc.createElementNS(svg.namespaceURI, 'path');
+    p.setAttribute('d', HDR_PATHS[name] || HDR_PATHS.link);
+    svg.append(p);
+    return svg;
+  }
+  function vdbIcon() {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 1056 1056');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('class', 'vdb');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const points of ['12,86 628,86 320,688', '802,86 1046,86 582,942 338,942']) {
+      const poly = doc.createElementNS(svg.namespaceURI, 'polygon');
+      poly.setAttribute('points', points);
+      svg.append(poly);
+    }
+    return svg;
+  }
   /** An ⓘ that explains on hover or focus (app.css .info), reachable by keyboard. */
   function infoMark(text) {
     const b = el('button', 'info'); b.type = 'button'; b.dataset.tip = text; b.setAttribute('aria-label', text); b.append(icon('info'));
@@ -125,7 +184,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { stepsWas: {}, arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null };
+  const S = { stepsWas: {}, arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
     const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
@@ -147,6 +206,7 @@
       else if (reply && reply.message) notice(reply.message);
       else if (reply && reply.ok === false) notice('That action couldn’t be completed. Please try again.');
       await refreshState();
+      if (S.view === 'call') await refreshCall();
     } catch { notice('That action couldn’t be completed. Please try again.'); }
   }
   async function seek(at, source = null) {
@@ -215,10 +275,20 @@
     }
     return b;
   }
+  const callMenuOpen = () => Boolean($('call-more-menu')?.classList.contains('open'));
+  function closeCallMenu() {
+    $('call-more-menu')?.classList.remove('open');
+    const btn = $('call-more');
+    if (btn) { btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  }
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
   function go(view) {
     const was = S.view; S.view = view;
-    if (was !== view) send({ type: 'view', view });
+    if (was !== view) {
+      closeCallMenu();
+      clearTimeout(S.shareTimer); clearTimeout(S.vdbTimer);
+      send({ type: 'view', view });
+    }
   }
   function header() {
     const current = S.view === 'connect' ? 'nav-connect' : S.view === 'settings' ? 'settings' : 'nav-calls';
@@ -231,8 +301,6 @@
     $('view-title').hidden = S.view === 'call';
     $('back').hidden = S.view !== 'call';
     $('search-label').hidden = S.view !== 'calls';
-    $('show-files').hidden = S.view !== 'call';
-    callTools();
     // Record is on the Calls list; while a call records, every view shows the recording with Stop.
     const r = S.state.recording || {}, active = Boolean(r.active);
     $('record').hidden = active || S.view !== 'calls';
@@ -265,12 +333,6 @@
     close.setAttribute('aria-label', 'Close tip'); close.title = 'Close'; close.append(icon('x'));
     const acts = list(tip.actions).filter((a) => a && typeof a.id === 'string').map((a) => button(text(a.label), 'button', () => action({ type: 'tip-action', id: tip.id, act: a.id })));
     box.replaceChildren(close, el('b', 'tip-title', text(tip.title)), el('span', 'tip-line', text(tip.line)), ...acts);
-  }
-  /** A call's page: Copy link only when the recording has a link, Copy summary only when there is a summary to copy. */
-  function callTools() {
-    const m = S.view === 'call' ? S.model : null;
-    $('copy-link').hidden = !(m && m.recording && m.recording.playerUrl);
-    $('copy-summary').hidden = !(m && ['ready', 'markdown'].includes(page.summary.summaryState(m).kind));
   }
   /** The sidebar's one highlight slides to the current item; it is placed at once the first time and on a resize. */
   let glideAt = null;
@@ -604,10 +666,114 @@
     await vt.updateCallbackDone.catch(() => {});
   }
   function detailShell() {
+    clearTimeout(S.shareTimer); clearTimeout(S.vdbTimer);
     $('content').className = 'content detail-content';
+    const head = el('section', 'call-header'); head.id = 'call-head';
+    const titleWrap = el('div', 'call-title-wrap');
+    const title = el('h1', 'call-title'); title.id = 'call-title';
+    const meta = el('div', 'call-meta'); meta.id = 'call-meta';
+    titleWrap.append(title, meta);
+    const actions = el('div', 'call-actions');
+    const shareBtn = el('button', 'act-btn tonal tipped'); shareBtn.type = 'button'; shareBtn.id = 'share-call'; shareBtn.dataset.copyLink = '';
+    shareBtn.append(headerIcon('link', 14), el('span', '', 'Share'));
+    shareBtn.addEventListener('click', async () => {
+      closeCallMenu();
+      if (shareBtn.disabled || !S.selected) return;
+      const id = S.selected;
+      try {
+        const reply = await invoke({ type: 'share-call', id });
+        if (S.selected !== id || S.view !== 'call') return;
+        if (!reply || reply.ok === false) {
+          notice(reply?.message || 'Could not copy the link. Try again later.');
+          await refreshState();
+          await refreshCall();
+          return;
+        }
+        clearTimeout(S.shareTimer);
+        shareBtn.classList.add('copied');
+        shareBtn.querySelector('svg')?.replaceWith(headerIcon('check', 14));
+        shareBtn.querySelector('span').textContent = 'Link copied';
+        S.shareTimer = setTimeout(() => {
+          if (S.selected !== id) return;
+          const b = $('share-call');
+          if (!b) return;
+          b.classList.remove('copied');
+          b.querySelector('svg')?.replaceWith(headerIcon('link', 14));
+          b.querySelector('span').textContent = 'Share';
+        }, 1800);
+        await refreshState();
+        if (S.view === 'call') await refreshCall();
+      } catch {
+        if (S.selected === id && S.view === 'call') notice('Could not copy the link. Try again later.');
+      }
+    });
+    const vdbBtn = el('button', 'act-btn tipped'); vdbBtn.type = 'button'; vdbBtn.id = 'open-videodb'; vdbBtn.dataset.openVdb = '';
+    vdbBtn.append(vdbIcon(), el('span', '', 'Open in VideoDB'));
+    vdbBtn.addEventListener('click', async () => {
+      closeCallMenu();
+      if (vdbBtn.disabled || !S.selected) return;
+      const id = S.selected;
+      clearTimeout(S.vdbTimer);
+      vdbBtn.classList.add('opening');
+      vdbBtn.querySelector('span').textContent = 'Opening in browser…';
+      S.vdbTimer = setTimeout(() => {
+        if (S.selected !== id) return;
+        const b = $('open-videodb');
+        if (!b) return;
+        b.classList.remove('opening');
+        b.querySelector('span').textContent = 'Open in VideoDB';
+      }, 1600);
+      try {
+        const reply = await invoke({ type: 'open-videodb', id });
+        if (S.selected === id && (!reply || reply.ok === false)) {
+          clearTimeout(S.vdbTimer);
+          vdbBtn.classList.remove('opening');
+          vdbBtn.querySelector('span').textContent = 'Open in VideoDB';
+          notice(reply?.message || 'Could not open VideoDB in your browser.');
+        }
+      } catch {
+        if (S.selected === id) {
+          clearTimeout(S.vdbTimer);
+          vdbBtn.classList.remove('opening');
+          vdbBtn.querySelector('span').textContent = 'Open in VideoDB';
+          notice('Could not open VideoDB in your browser.');
+        }
+      }
+    });
+    const moreBtn = el('button', 'dots-btn'); moreBtn.type = 'button'; moreBtn.id = 'call-more'; moreBtn.dataset.moreBtn = '';
+    moreBtn.setAttribute('aria-label', 'More call actions'); moreBtn.setAttribute('aria-haspopup', 'menu'); moreBtn.setAttribute('aria-expanded', 'false');
+    moreBtn.append(headerIcon('more', 16));
+    const moreMenu = el('div', 'pop-menu'); moreMenu.id = 'call-more-menu'; moreMenu.dataset.moreMenu = ''; moreMenu.setAttribute('role', 'menu');
+    const sumItem = el('button'); sumItem.type = 'button'; sumItem.id = 'call-menu-summary'; sumItem.setAttribute('role', 'menuitem');
+    sumItem.append(headerIcon('copy', 14), el('span', '', 'Copy summary'));
+    sumItem.addEventListener('click', () => {
+      closeCallMenu();
+      if (S.selected) action({ type: 'copy-summary', id: S.selected });
+    });
+    const linkItem = el('button'); linkItem.type = 'button'; linkItem.id = 'call-menu-link'; linkItem.setAttribute('role', 'menuitem');
+    linkItem.append(headerIcon('link', 14), el('span', '', 'Copy page link'));
+    linkItem.addEventListener('click', () => {
+      closeCallMenu();
+      if (!S.selected || !S.model) return;
+      if (S.model.hasPage) action({ type: 'copy-link', id: S.selected });
+      else action({ type: 'copy-call-page', id: S.selected, pageOffer: S.model.pageOffer, create: true });
+    });
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeRowMenu();
+      const open = !moreMenu.classList.contains('open');
+      moreMenu.classList.toggle('open', open);
+      moreBtn.classList.toggle('open', open);
+      moreBtn.setAttribute('aria-expanded', String(open));
+      if (open) moreMenu.querySelector('button:not(:disabled)')?.focus();
+    });
+    moreMenu.append(sumItem, linkItem);
+    actions.append(shareBtn, vdbBtn, moreBtn, moreMenu);
+    head.append(titleWrap, actions);
     const grid = el('div', 'call-grid'), body = el('section', 'call-body'), rail = el('aside', 'rail');
     body.id = 'call-body'; rail.id = 'call-rail'; rail.setAttribute('aria-label', 'Recording and moments');
-    const head = el('div'); head.id = 'call-head';
+    body.addEventListener('scroll', closeCallMenu);
+    rail.addEventListener('scroll', closeCallMenu);
     const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Call views');
     const thumb = el('i', 'tab-thumb'); thumb.setAttribute('aria-hidden', 'true'); tabs.append(thumb);
     for (const name of ['Summary', 'Transcript', 'Coach']) {
@@ -619,7 +785,7 @@
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
     const ask = el('div'); ask.id = 'ask-box';
     const rest = el('div'); rest.id = 'rail-rest';
-    body.append(head, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(grid);
+    body.append(tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {
@@ -681,28 +847,74 @@
     const index = matches().indexOf(focused);
     return () => { const replacement = matches()[index]; if (replacement) replacement.focus({ preventScroll: true }); };
   }
+  function renderCallHeader(m) {
+    const meta = $('call-meta'), parts = [], date = time(m.startedAt);
+    if (Number.isFinite(date)) {
+      const d = new Date(date);
+      parts.push(el('span', '', `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
+    }
+    const len = duration(m.durationSec);
+    if (len) parts.push(el('span', '', len));
+    const app = appInfo(m.windowApp);
+    if (app.name) {
+      const where = el('span');
+      where.append(glyph(m.windowApp, true), doc.createTextNode(app.name));
+      parts.push(where);
+    }
+    const nodes = [];
+    parts.forEach((part, i) => {
+      if (i > 0) nodes.push(el('span', '', '·'));
+      nodes.push(part);
+    });
+    $('call-title').textContent = m.title || 'Meeting';
+    meta.replaceChildren(...nodes);
+    const summaryReady = ['ready', 'markdown'].includes(page.summary.summaryState(m).kind);
+    const actions = callHeaderActions(m, { summaryReady });
+    const shareBtn = $('share-call');
+    if (shareBtn) {
+      shareBtn.disabled = actions.share.disabled;
+      shareBtn.dataset.tip = actions.share.tip;
+      shareBtn.setAttribute('aria-description', actions.share.tip);
+      if (actions.share.disabled && shareBtn.classList.contains('copied')) {
+        clearTimeout(S.shareTimer);
+        shareBtn.classList.remove('copied');
+        shareBtn.querySelector('svg')?.replaceWith(headerIcon('link', 14));
+        shareBtn.querySelector('span').textContent = 'Share';
+      } else if (!shareBtn.classList.contains('copied')) {
+        shareBtn.querySelector('span').textContent = actions.share.label;
+      }
+    }
+    const vdbBtn = $('open-videodb');
+    if (vdbBtn) {
+      vdbBtn.disabled = actions.openVdb.disabled;
+      vdbBtn.dataset.tip = actions.openVdb.tip;
+      vdbBtn.setAttribute('aria-description', actions.openVdb.tip);
+      if (actions.openVdb.disabled && vdbBtn.classList.contains('opening')) {
+        clearTimeout(S.vdbTimer);
+        vdbBtn.classList.remove('opening');
+        vdbBtn.querySelector('span').textContent = 'Open in VideoDB';
+      } else if (!vdbBtn.classList.contains('opening')) {
+        vdbBtn.querySelector('span').textContent = actions.openVdb.label;
+      }
+    }
+    const sumItem = $('call-menu-summary');
+    if (sumItem) sumItem.disabled = actions.menu[0].disabled;
+    const linkItem = $('call-menu-link');
+    if (linkItem) {
+      linkItem.disabled = actions.menu[1].disabled;
+      linkItem.dataset.action = actions.menu[1].id;
+      linkItem.querySelector('span').textContent = actions.menu[1].label;
+    }
+  }
   function renderCall() {
     const m = S.model;
-    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins]);
+    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
     if (signature === S.detailStamp) return;
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));
     quoteHide();
-    // The prototype's line: "Wed 9 Dec, 11:02 · 32 min · Zoom · You, Priya, Dan (beta)"; names come from speaker naming, so they say beta.
-    const head = $('call-head'), metadata = el('div', 'call-meta'), date = time(m.startedAt);
-    if (Number.isFinite(date)) {
-      const d = new Date(date);
-      metadata.append(el('span', '', `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`));
-    }
-    metadata.append(el('span', '', duration(m.durationSec)));
-    const app = appInfo(m.windowApp);
-    if (app.name) { const where = el('span'); where.append(glyph(m.windowApp, true), doc.createTextNode(app.name)); metadata.append(where); }
-    const named = [...new Set([...list(m.people).map(p => text(p && p.label)).filter(n => n && n !== 'Them'), ...list(m.attendees).map(text).filter(Boolean)])];
-    const who = el('span', '', ['You', ...named].join(', '));
-    if (named.length) who.append(el('i', 'beta', 'beta'));
-    metadata.append(who);
     if (page.summary.processing(m)) S.showSteps = true;
-    head.replaceChildren(el('h1', 'call-title', m.title || 'Meeting'), metadata);
+    renderCallHeader(m);
     // Do not disturb a transcript search caret when processing status changes.
     const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
     const scroll = $('call-body').scrollTop;
@@ -710,7 +922,7 @@
     const now = { summary: page.summary.summaryState(m).kind, coach: Boolean(m.pending && m.pending.coach) }, was = S.arrival;
     const arrive = Boolean(was) && ((S.tab === 'Summary' && !['ready', 'markdown'].includes(was.summary) && ['ready', 'markdown'].includes(now.summary)) || (S.tab === 'Coach' && was.coach && !now.coach));
     S.arrival = now;
-    renderTab(arrive); page.rail.render(ctx); callTools();
+    renderTab(arrive); page.rail.render(ctx);
     $('call-body').scrollTop = scroll;
     restoreFocus();
     if (editing && $('transcript-search')) { $('transcript-search').focus({ preventScroll: true }); $('transcript-search').setSelectionRange(cursor, cursor); }
@@ -1035,18 +1247,29 @@
   $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
   $('record').addEventListener('click', () => action({ type: 'record' }));
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
-  $('show-files').addEventListener('click', () => { if (S.selected) action({ type: 'open-folder', id: S.selected }); });
-  $('copy-link').addEventListener('click', () => { if (S.selected) action({ type: 'copy-link', id: S.selected }); });
-  $('copy-summary').addEventListener('click', () => { if (S.selected) action({ type: 'copy-summary', id: S.selected }); });
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });
-  doc.addEventListener('pointerdown', (e) => { if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu(); });
-  $('content').addEventListener('scroll', closeRowMenu);
+  doc.addEventListener('pointerdown', (e) => {
+    if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
+    if (callMenuOpen() && !e.target.closest('#call-more, #call-more-menu')) closeCallMenu();
+  });
+  $('content').addEventListener('scroll', () => { closeRowMenu(); closeCallMenu(); });
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings catches it first.
     else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
-    else if (e.key === 'Escape') { quoteHide(); if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); } else if (S.view === 'call') showCalls(); }
-    else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
+    else if (e.key === 'Escape') {
+      quoteHide();
+      if (callMenuOpen()) { $('call-more')?.focus({ preventScroll: true }); closeCallMenu(); }
+      else if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); }
+      else if (S.view === 'call') showCalls();
+    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.closest('#call-more-menu')) {
+      const items = [...$('call-more-menu').querySelectorAll('button:not(:disabled)')];
+      const idx = items.indexOf(e.target);
+      if (items.length) {
+        e.preventDefault();
+        items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+      }
+    } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
       const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
       e.preventDefault(); changeTab(tabs[next].dataset.tab); tabs[next].focus();

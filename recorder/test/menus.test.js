@@ -452,11 +452,17 @@ test('each copy says what it copies: the recording link on a call, the page link
   const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
   const main = read('main.js');
   assert.match(main, /case 'copy-link': \{[\s\S]*?return \{ ok: true, message: 'Recording link copied' \};/);
+  assert.match(main, /case 'share-call': \{[\s\S]*?pageUrl \|\| player/);
+  assert.match(main, /case 'open-videodb': \{[\s\S]*?openWeb\(pageUrl \|\| player\)/);
   assert.match(main, /async function copyCallPage\(id, pageOffer\) \{[\s\S]*?'Page link copied\. The page is back up\.' : 'Page link copied'/);
   assert.doesNotMatch(main, /'Link copied/);
   const html = read('ui/app.html');
-  assert.match(html, /id="copy-link" aria-label="Copy recording link" aria-description="Anyone with this link can play the recording" data-tip="Anyone with this link can play the recording"/);
-  assert.match(html, /<span class="tool-label">Copy recording link<\/span>/);
+  assert.doesNotMatch(html, /id="copy-link"|id="copy-summary"|id="show-files"/);
+  const appJs = read('ui/app.js');
+  assert.match(appJs, /Copies a link to this call/);
+  assert.match(appJs, /Link copied/);
+  assert.match(appJs, /Copy recording link/);
+  assert.match(appJs, /Copy page link/);
   // The page message's own quiet action keeps its short label: it only shows beside the page's message.
   assert.match(read('lib/recorder.js'), /actions: \[\{ id: 'copy-page', label: 'Copy link', quiet: true \}\]/);
 });

@@ -123,3 +123,19 @@ test('Linux checks the codex scheme asynchronously and never treats standalone C
 test('Windows CRLF clipboard conversion preserves the question', () => {
   assert.equal(copyDraft({ writeText() {}, readText: () => question.replace(/\n/g, '\r\n') }, connectUrl), 'copied');
 });
+
+test('a cancelled draft cannot launch after lookup or copy after a delayed manual handoff', async () => {
+  for (const platform of ['linux', 'darwin']) {
+    const { options, opened, writes } = fixture(platform);
+    let active = true;
+    options.current = () => active;
+    options.lookupLinux = async () => true;
+    options.protocolApp = () => '';
+    options.findApp = () => '/Applications/ChatGPT.app';
+    const pending = openDraft(options);
+    active = false;
+    assert.equal(await pending, null);
+    assert.deepEqual(opened, platform === 'linux' ? [] : ['/Applications/ChatGPT.app']);
+    assert.deepEqual(writes, []);
+  }
+});

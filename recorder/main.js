@@ -1776,6 +1776,9 @@ function lastCallEndedAt() {
   const newest = (recorder.recentCalls(1) || [])[0];
   return newest ? newest.ended_at : null;
 }
+// A delayed desktop lookup or fallback must not overwrite a newer Ask or survive sign-out.
+let askGeneration = 0;
+
 function chatGPTDraftHint(outcome) {
   const text = outcome === 'copied' ? 'Question copied. Paste it in ChatGPT'
     : outcome === 'failed' ? "Couldn't copy the prompt" : 'Asking ChatGPT';
@@ -1787,14 +1790,17 @@ function copyChatGPTDraft() {
 }
 
 async function openChatGPTDraft(route, topic, from) {
+  const generation = askGeneration;
+  const current = () => generation === askGeneration && auth?.status().signedIn;
   const desktop = route.opens === 'app';
   const outcome = QA_NO_BROWSER ? (desktop ? 'app' : 'web') : await ChatGPTDraft.openDraft({
-    desktop, connectUrl: SERVERS.chatgpt, shell, clipboard, protocolApp: url => app.getApplicationNameForProtocol(url),
+    desktop, current, connectUrl: SERVERS.chatgpt, shell, clipboard, protocolApp: url => app.getApplicationNameForProtocol(url),
   });
+  if (!current() || !outcome) return;
   const opens = outcome === 'copied' ? 'clipboard' : outcome;
   log('info', 'ask', { assistant: 'chatgpt', app: route.app, opens, topic });
   if (outcome !== 'failed') track('callmd_ask_opened', { assistant: 'chatgpt', opens, topic, from, own_question: false, live: Boolean(recorder.m?.live) });
-  if (auth?.status().signedIn) chatGPTDraftHint(outcome);
+  chatGPTDraftHint(outcome);
 }
 
 /** What Ask opens now, from anywhere but the app window's call page (lib/assistants.js askAbout). */
@@ -1811,6 +1817,7 @@ function askTopic({ check = false, selected = false } = {}) {
 function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet = false, background = false, paste = true, from = 'other' } = {}) {
   const route = assistantRoutes().find((r) => r.id === id);
   if (!route || !auth || !auth.status().signedIn) return null;
+  if (!quiet) askGeneration++;
   // Asking (or checking) never changes the assistant's state: only the person's I've done it sets it up.
   const asked = check ? '' : cleanQuestion(ask);
   const topic = asked ? 'call' : askTopic({ check, selected: Boolean(selectedCall) });
@@ -2504,6 +2511,7 @@ function askOrConnect(asked, { where = 'controls', call = null, ask = '', from =
     const chosen = chosenAssistant();
     if (chosen.use && isSetUp(chosen.state)) return askIn(chosen.use, { call, ask, from });
   }
+  askGeneration++; // The new Ask is waiting for setup.
   return openConnectCard(asked, { where, call, ask, from });
 }
 
@@ -3400,6 +3408,7 @@ function signOut() {
     return { ok: false, message: status === 'stopping' ? 'Wait until the recording is saved, then sign out.' : 'Stop the recording before signing out.' };
   }
   if (auth.pending) auth.cancel();
+  askGeneration++;
   dropHeldCall(); // else it could open the sign-in page half a minute after signing out
   connectCard = null; // the connect card needs the account
   setPill('connect', null);
@@ -6395,6 +6404,7 @@ async function boot() {
     onRevokeFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
     onTemporaryFailure: (text) => flash({ kind: 'hint', text, ms: 7000 }),
     onExpired: (message) => {
+      askGeneration++;
       recorder.publish();
       settingsChanged();
       refreshTray(true);

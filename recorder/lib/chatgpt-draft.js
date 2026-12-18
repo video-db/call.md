@@ -32,16 +32,17 @@ function copyDraft(clipboard, connectUrl) {
 
 // Only generic history can enter a desktop URI. Never accept call data or user text here.
 async function openDraft({ desktop, connectUrl, shell, clipboard, protocolApp, platform = process.platform,
-  findApp = appPath, lookupLinux = linuxHandler, start = spawn }) {
+  findApp = appPath, lookupLinux = linuxHandler, start = spawn, current = () => true }) {
   const encoded = encodeURIComponent(callsQuestion({ connectUrl }));
   const native = `codex://new?prompt=${encoded}`;
   const web = `https://chatgpt.com/?q=${encoded}`;
   const fits = url => platform !== 'win32' || url.length <= 2081;
-  const copy = () => copyDraft(clipboard, connectUrl);
+  const copy = () => current() ? copyDraft(clipboard, connectUrl) : null;
 
   if (desktop) {
     try {
       const registered = platform === 'linux' ? await lookupLinux() : handles(protocolApp, 'codex://');
+      if (!current()) return null;
       if (registered && fits(native)) {
         await shell.openExternal(native);
         return 'app';
@@ -68,6 +69,7 @@ async function openDraft({ desktop, connectUrl, shell, clipboard, protocolApp, p
       // A rejected launch falls through to the browser once. Never log a URL from an OS error.
     }
   }
+  if (!current()) return null;
   try {
     await shell.openExternal(fits(web) ? web : 'https://chatgpt.com/');
     if (fits(web)) return 'web';

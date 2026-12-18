@@ -1,10 +1,10 @@
 @font-face { font-family: Figtree; src: url('fonts/FigtreeVariable.woff2') format('woff2'); font-weight: 360 900; font-display: swap; }
 /* The window's own palette (theme.css --win-*), with the theme's accents. Type: heavier Linen Rail weights (body 490,
  * controls 560-680, titles and headings 730) with 256-grid Phosphor Bold icons. */
-:root { color-scheme: light dark; --font: Figtree, "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --bg: var(--win-bg); --side: var(--win-side); --text: var(--win-text); --muted: var(--win-muted); --faint: var(--win-faint); --edge: var(--win-edge); --hair: var(--win-hair); --fill: var(--win-fill); --hover: var(--win-hover); --selected: var(--win-pick); --sw-on: #ba6343;
+:root { color-scheme: light dark; --font: Figtree, "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --bg: var(--win-bg); --side: var(--win-side); --text: var(--win-text); --muted: var(--win-muted); --faint: var(--win-faint); --edge: var(--win-edge); --hair: var(--win-hair); --fill: var(--win-fill); --hover: var(--win-hover); --selected: var(--win-pick); --sw-on: #ba6343; --pin-fg: #b1411a;
   /* Motion, as the approved prototype: micro for presses and hovers, comp for controls, view for pages. */
   --ease-out: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.34, 1.32, .64, 1); --ease: var(--ease-out); --t-micro: 160ms; --t-comp: 240ms; --t-view: 380ms; }
-@media (prefers-color-scheme: dark) { :root { --sw-on: #c26340; } }
+@media (prefers-color-scheme: dark) { :root { --sw-on: #c26340; --pin-fg: #ee825b; } }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text); background: var(--bg); font: 490 14px/20px var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
 /* Light text on dark is drawn grayscale, or it blooms; dark text on light keeps the Mac's normal rendering, which reads solid, not thin. */
@@ -285,14 +285,10 @@ svg.icon :is(path, rect), .hdr-icon :is(path, rect) { stroke: currentColor; stro
 .tab-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: breathe 1.6s ease-in-out infinite; }
 .tab-content { overflow-wrap: anywhere; }
 .tab-content p { margin: 0 0 10px; }
-/* Summary: cardless Linen Rail rows with hairlines, reading time, outcome (26px line-height), jump chips, and tonal-ember ticks. */
+/* Summary: cardless Linen Rail rows with hairlines, reading time, outcome (26px line-height), and tonal-ember ticks. */
 .read { margin: 0 0 10px; font-size: 11px; line-height: 1.3; font-weight: 730; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
 .tab-content p.outcome { margin: 0 0 14px; font-size: 16px; line-height: 26px; font-weight: 560; }
 .tab-content p.outcome .time-chip { vertical-align: 2px; }
-.jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 6px; }
-.jump button { height: 27px; padding: 0 11px; border-radius: 999px; background: var(--fill); font-size: 12.5px; font-weight: 560; color: var(--text); }
-.jump button:hover { background: var(--win-fill-2); }
-.jump b { margin-left: 4px; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
 .tab-content h3:focus { outline: none; }
 .tab-content ul.items { list-style: none; margin: 0; padding: 0; }
 .tab-content li.item { display: flex; align-items: flex-start; gap: 10px; margin: 0 -4px; padding: 9px 4px; border-bottom: 1px solid var(--hair); border-radius: 6px; }
@@ -302,7 +298,7 @@ svg.icon :is(path, rect), .hdr-icon :is(path, rect) { stroke: currentColor; stro
 .item .dot { flex: none; width: 4.5px; height: 4.5px; margin-top: 8px; border-radius: 50%; background: var(--faint); }
 .item-text { min-width: 0; flex: 1; font-size: 13.5px; line-height: 20px; }
 .owner { display: inline-flex; align-items: center; height: 19px; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: var(--fill); color: var(--muted); font-size: 11.5px; line-height: 16px; font-weight: 560; vertical-align: 1px; }
-.tab-content h3, .rail h3 { margin: 20px 0 6px; font-size: 10.5px; line-height: 1.3; font-weight: 730; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
+.tab-content h3, .rail h3 { margin: 18px 0 6px; font-size: 10.5px; line-height: 1.3; font-weight: 730; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
 .rail h3 { margin-top: 22px; }
 .tab-content ul { margin: 0; padding-left: 18px; }
 .tab-content li { margin: 6px 0; }
@@ -344,7 +340,7 @@ svg.icon :is(path, rect), .hdr-icon :is(path, rect) { stroke: currentColor; stro
 .coach-lede { margin-bottom: 12px; }
 .ctip { margin: 0 -6px; padding: 10px 6px 10px 12px; border-radius: 0 6px 6px 0; border-bottom: 1px solid var(--hair); border-left: 2px solid var(--coach); background: transparent; transition: background-color var(--t-micro) var(--ease-out); }
 .ctip .h { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 10.5px; line-height: 1.3; font-weight: 730; letter-spacing: .07em; text-transform: uppercase; color: var(--coach-fg); }
-.ctip .h span { color: var(--faint); font-size: 12px; font-weight: 490; letter-spacing: 0; text-transform: none; font-variant-numeric: tabular-nums; }
+.ctip .h span { letter-spacing: 0; text-transform: none; font-variant-numeric: tabular-nums; }
 .tab-content .ctip p { margin: 0; }
 .tab-content .ctip p.try { margin-top: 3px; color: var(--muted); font-size: 12.5px; }
 .play-moment { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 3px 8px; border-radius: 6px; background: var(--coach-bg); color: var(--coach-fg); font-size: 11.5px; line-height: 16px; font-weight: 560; }
@@ -462,12 +458,12 @@ svg.icon.talk-chev { width: 12px; height: 12px; color: var(--faint); transform: 
 .talk-fill { height: 100%; border-radius: 3px; background: var(--muted); }
 .talk-fill.me { background: var(--sw-on); }
 .talk-percent { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
-/* The pins: amber marks on a thin track as long as the recording, under the player, and a row each in Pinned moments. */
+/* The pins: tonal-ember marks on a thin track as long as the recording, under the player, and a row each in Pinned moments. */
 .pin-track { position: relative; height: 4px; margin: 9px 2px 4px; border-radius: 2px; background: var(--win-grid); }
 .pins-wrap { margin-top: 2px; }
 .pins-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 2px; border-radius: 6px; text-align: left; font-size: 12px; line-height: 16px; font-weight: 560; color: var(--muted); transition: color var(--t-micro) var(--ease-out); }
 .pins-toggle:hover { color: var(--text); }
-.pins-toggle svg.pin-ico { width: 12px; height: 12px; flex: none; color: var(--amber); }
+.pins-toggle svg.pin-ico { width: 12px; height: 12px; flex: none; color: currentColor; }
 .pins-toggle svg.chev { margin-left: auto; width: 11px; height: 11px; flex: none; color: var(--faint); transform: rotate(180deg); transition: transform var(--t-comp) var(--ease-out); }
 .pins-wrap.open .pins-toggle svg.chev { transform: rotate(270deg); }
 .pins-drawer { overflow: hidden; }
@@ -475,9 +471,9 @@ svg.icon.talk-chev { width: 12px; height: 12px; color: var(--faint); transform: 
 .pin-row { display: flex; align-items: baseline; gap: 8px; width: 100%; margin: 0; padding: 4px 4px; border-radius: 6px; text-align: left; font-size: 12px; line-height: 16px; color: var(--text); }
 .pin-row:hover { background: var(--fill); }
 .pin-row:not(:disabled):active { transform: none; }
-.pin-row .pin-at { flex: none; color: var(--amber); font-weight: 680; font-variant-numeric: tabular-nums; }
+.pin-row .pin-at { flex: none; color: var(--pin-fg); font-weight: 680; font-variant-numeric: tabular-nums; }
 .pin-row .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.pin-mark { position: absolute; top: -3px; width: 3px; height: 10px; margin-left: -1.5px; padding: 0; border-radius: 1px; background: var(--amber); }
+.pin-mark { position: absolute; top: -3px; width: 3px; height: 10px; margin-left: -1.5px; padding: 0; border-radius: 1px; background: var(--pin-fg); }
 .pin-mark::before { content: ''; position: absolute; inset: -6px -6px; }
 .pin-mark:hover { transform: scaleY(1.3); }
 .connect { max-width: 600px; padding: 14px 10px; }

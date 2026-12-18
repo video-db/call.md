@@ -31,13 +31,6 @@ test('Summary’s reading time counts the summary’s words at 200 a minute, at 
   assert.equal(Summary.readingMinutes({ kind: 'pending' }), 1);
 });
 
-test('jump chips list each section with items, in page order, with its count', () => {
-  assert.deepEqual(Summary.jumpCounts({ overview: [{ text: 'o' }], keyPoints: [{ text: 'k' }], decisions: [{ text: 'd' }, { text: '' }, null, { text: 'e' }], actionItems: [] }),
-    [{ key: 'decisions', label: 'Decisions', count: 2 }, { key: 'keyPoints', label: 'Key points', count: 1 }]);
-  assert.deepEqual(Summary.jumpCounts({ overview: [{ text: 'only an overview' }] }), []);
-  assert.deepEqual(Summary.jumpCounts(null), []);
-});
-
 test('an action item shows an owner only when its words name one as “Owner: …”', () => {
   const cases = [
     ['The permissions fix, in review by Thursday (Owner: Dan)', 'The permissions fix, in review by Thursday', 'Dan'],

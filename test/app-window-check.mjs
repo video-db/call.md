@@ -521,24 +521,16 @@ try {
     return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
   });
   assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
-  // The call page as approved: media progress stays in the player slot, with the reading time, jump
-  // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
+  // The call page as approved: media progress stays in the player slot, with the reading time,
+  // hairline sections, an owner only from "Owner: …", tonal-ember ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
   assert.equal(await page.locator('.steps').count(), 0);
   assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
   await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
-  assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
+  assert.equal(await page.locator('.jump').count(), 0, 'no jump chip row in Summary');
   assert.equal(await page.locator('.owner').count(), 1);
   assert.equal(await page.locator('.owner').innerText(), 'Taylor', 'the owner comes only from "Owner: …"');
-  await page.locator('[data-jump="keyPoints"]').click();
-  await page.waitForFunction(() => {
-    const body = document.getElementById('call-body'), heading = document.getElementById('summary-keyPoints');
-    const atTop = Math.abs(heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8) < 3, atEnd = Math.abs(body.scrollTop - (body.scrollHeight - body.clientHeight)) < 2;
-    return document.activeElement === heading && body.scrollTop > 0 && (atTop || atEnd);
-  });
-  await page.locator('[data-jump="decisions"]').click();
-  await page.waitForFunction(() => document.activeElement === document.getElementById('summary-decisions'));
   const ticks = path.join(dir, 'actions.json');
   const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
@@ -567,6 +559,7 @@ try {
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
   assert.match(await page.locator('#pins-box').innerText(), /Pinned moments · 1[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.equal(await page.locator('#pins-box .pin-at').first().evaluate((n) => getComputedStyle(n).color === (() => { const i = document.createElement('i'); i.style.color = 'var(--pin-fg)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()), true, 'pinned time uses tonal ember (--pin-fg)');
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'true');
   await page.locator('#pins-box .pins-toggle').click();
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'false');

@@ -521,29 +521,41 @@ try {
     return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
   });
   assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
-  // The call page as approved: media progress stays in the player slot, with the reading time, jump
-  // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
+  // The call page as approved: media progress stays in the player slot, with the reading time,
+  // hairline sections, an owner only from "Owner: …", tonal-ember ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
   assert.equal(await page.locator('.steps').count(), 0);
   assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
   await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
-  assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
+  assert.equal(await page.locator('.jump').count(), 0, 'no jump chip row in Summary');
   assert.equal(await page.locator('.owner').count(), 1);
   assert.equal(await page.locator('.owner').innerText(), 'Taylor', 'the owner comes only from "Owner: …"');
-  await page.locator('[data-jump="keyPoints"]').click();
-  await page.waitForFunction(() => {
-    const body = document.getElementById('call-body'), heading = document.getElementById('summary-keyPoints');
-    const atTop = Math.abs(heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8) < 3, atEnd = Math.abs(body.scrollTop - (body.scrollHeight - body.clientHeight)) < 2;
-    return document.activeElement === heading && body.scrollTop > 0 && (atTop || atEnd);
-  });
-  await page.locator('[data-jump="decisions"]').click();
-  await page.waitForFunction(() => document.activeElement === document.getElementById('summary-decisions'));
   const ticks = path.join(dir, 'actions.json');
   const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
   await tick.click();
   assert.equal(await tick.getAttribute('aria-checked'), 'true', 'a tick shows at once');
+  await page.waitForFunction(() => {
+    const t = [...document.querySelectorAll('.tick[aria-checked=true]')].find((n) => n.getAttribute('aria-label') === 'Done: Send the deck to finance');
+    if (!t) return false;
+    const i = document.createElement('i'); i.style.color = 'var(--sw-on)'; document.body.append(i);
+    const expected = getComputedStyle(i).color; i.remove();
+    return getComputedStyle(t).backgroundColor === expected;
+  });
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.tabs svg')].map((s) => s.getAttribute('viewBox'))), ['0 0 256 256', '0 0 256 256', '0 0 256 256']);
+  const iconCheck = await page.evaluate(() => {
+    const gear = document.querySelector('#settings svg path');
+    const info = document.querySelector('#rail-rest .rail-head .info svg path');
+    const search = document.querySelector('#search-label svg path');
+    return {
+      gearStroke: gear && getComputedStyle(gear).stroke,
+      gearCounters: Boolean(gear && gear.getAttribute('d').includes('M128,76a52,52') && gear.getAttribute('d').includes('219.23,139.61Z')),
+      infoStroke: info && getComputedStyle(info).stroke,
+      searchStroke: search && getComputedStyle(search).stroke,
+    };
+  });
+  assert.deepEqual(iconCheck, { gearStroke: 'none', gearCounters: true, infoStroke: 'none', searchStroke: 'none' });
   for (let i = 0; i < 30 && !fs.existsSync(ticks); i++) await sleep(100);
   assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: ['Send the deck to finance (Owner: Taylor)'] }, 'and is kept in the call\'s folder');
   await page.waitForFunction(() => document.querySelector('[role=checkbox][aria-label="Done: Send the deck to finance"]')?.getAttribute('aria-checked') === 'true');
@@ -559,6 +571,7 @@ try {
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
   assert.match(await page.locator('#pins-box').innerText(), /Pinned moments · 1[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.equal(await page.locator('#pins-box .pin-at').first().evaluate((n) => getComputedStyle(n).color === (() => { const i = document.createElement('i'); i.style.color = 'var(--pin-fg)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()), true, 'pinned time uses tonal ember (--pin-fg)');
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'true');
   await page.locator('#pins-box .pins-toggle').click();
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'false');
@@ -606,8 +619,9 @@ try {
   assert.ok(await thumbOn(), 'the underline slid under Transcript');
   assert.match(await page.locator('#transcript-lines').innerText(), /<img src=x/);
   assert.equal(await page.locator('#transcript-lines img').count(), 0, 'transcript is escaped');
-  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'lines as bubbles under each speaker');
+  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'speaker lines under each name');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
+  assert.equal(await page.locator('#transcript-lines .bub').first().evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)', 'transcript rows have no bubble background');
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
   await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();

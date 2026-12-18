@@ -70,7 +70,11 @@ async function callRow(dataDir, id) {
       percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null,
     };
   }
-  const page = info?.page_pending && { meeting_id: id, page_owner: info.page_owner, shared_page: info.shared_page, page_pending: info.page_pending };
+  const page = info?.page_pending && {
+    meeting_id: id, page_owner: info.page_owner, media_owner: info.media_owner, collection_id: info.collection_id,
+    started_at: info.started_at, capture_session_id: info.capture_session_id, export: info.export,
+    shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
+  };
   const entry = { key, row, page };
   rowCache.set(dir, entry);
   return entry;
@@ -83,7 +87,8 @@ async function listCalls(dataDir, pages) {
     if (!entry?.row) continue;
     // Check live creates outside the disk cache. A lost reply and an in-flight create share a marker.
     const held = entry.page && pages?.held(id, entry.page);
-    rows.push(held ? { ...entry.row, unresolvedPage: true } : entry.row);
+    const pageOffer = held && pages.copyOffer(id, entry.page);
+    rows.push(pageOffer ? { ...entry.row, unresolvedPage: true, pageOffer } : entry.row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));
   for (const dir of rowCache.keys()) if (!live.has(dir)) rowCache.delete(dir);

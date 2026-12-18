@@ -80,8 +80,10 @@ test('Recent Calls: the last calls with when and how long, each to its page, the
   const calls = sub(trayMenu(base), 'Recent Calls');
   assert.equal(item(calls, share).action, 'copy-page');
   assert.equal(item(calls, share).id, 'm1');
-  const mixed = [{ ...base.recentCalls[0], processing: true }, base.recentCalls[1]];
-  assert.equal(item(sub(trayMenu({ ...base, recentCalls: mixed }), 'Recent Calls'), share).id, 'm1');
+  const mixed = [{ ...base.recentCalls[0], processing: true, pageOffer: 'offered' }, base.recentCalls[1]];
+  const copy = item(sub(trayMenu({ ...base, recentCalls: mixed }), 'Recent Calls'), share);
+  assert.equal(copy.id, 'm1');
+  assert.equal(copy.pageOffer, 'offered');
   assert.deepEqual(labels(calls), ['Weekly sync · Today 11:02 · 32 min', 'Design review · Yesterday · 47 min', share, 'All Calls']);
   assert.equal(calls[calls.length - 1].action, 'all-calls');
   const shared = sub(trayMenu({ ...base, recentCalls: [{ ...base.recentCalls[0], processing: true, shared: true }, base.recentCalls[1]] }), 'Recent Calls');
@@ -438,7 +440,7 @@ test('each copy says what it copies: the recording link on a call, the page link
   const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
   const main = read('main.js');
   assert.match(main, /case 'copy-link': \{[\s\S]*?return \{ ok: true, message: 'Recording link copied' \};/);
-  assert.match(main, /async function copyCallPage\(id\) \{[\s\S]*?'Page link copied\. The page is back up\.' : 'Page link copied'/);
+  assert.match(main, /async function copyCallPage\(id, pageOffer\) \{[\s\S]*?'Page link copied\. The page is back up\.' : 'Page link copied'/);
   assert.doesNotMatch(main, /'Link copied/);
   const html = read('ui/app.html');
   assert.match(html, /id="copy-link" aria-label="Copy recording link" aria-description="Anyone with this link can play the recording" data-tip="Anyone with this link can play the recording"/);

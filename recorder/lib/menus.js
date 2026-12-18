@@ -233,7 +233,7 @@ function recentCallsItem(s, { folder }) {
   // Stop publishes immediately. Never copy an older call while the latest one processes.
   const last = calls[0];
   if (last || folder) submenu.push(SEP);
-  if (last) submenu.push({ label: "Copy Last Call Link", icon: ICONS.share, action: 'copy-page', id: last.id });
+  if (last) submenu.push({ label: "Copy Last Call Link", icon: ICONS.share, action: 'copy-page', id: last.id, pageOffer: last.pageOffer });
   if (folder) submenu.push({ label: 'All Calls', icon: ICONS.list, action: 'all-calls' });
   return { label: 'Recent Calls', icon: ICONS.recent, submenu };
 }

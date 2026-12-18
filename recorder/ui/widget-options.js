@@ -475,7 +475,7 @@ function fillMore() {
   // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls.
   if (!recentOpen) return moreBox.replaceChildren(...main);
   const run = (r) => () => {
-    window.callmd.invoke('widget', { type: 'recent-run', action: r.action, id: r.id }).catch(() => {});
+    window.callmd.invoke('widget', { type: 'recent-run', action: r.action, id: r.id, pageOffer: r.pageOffer }).catch(() => {});
     panel.classList.add('chosen'); // a call's page opens: the list goes at once, without shrinking towards ⋮
     closeMore();
   };

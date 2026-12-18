@@ -5,6 +5,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 ## Unreleased
 
 - **Check** in Settings › Assistants and **Try it** during setup now ask for recent processed calls without sharing your email or listing raw captures a second time.
+- **Copying a call page link checks the page again.** Two copies at once can no longer make two replacement pages. If the page or account changes while you copy, Call.md leaves your clipboard alone.
 
 ## 2.1.0
 

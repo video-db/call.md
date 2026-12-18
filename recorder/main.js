@@ -2688,7 +2688,7 @@ const menuAction = (source) => ({
   'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
   'toggle-captions': (item) => setCaptions(item.checked),
   review: () => reviewLastCall(),
-  'copy-page': (item, it) => copyCallPage(it.id),
+  'copy-page': (item, it) => copyCallPage(it.id, it.pageOffer ?? null),
   'unshare-page': (item, it) => confirmTakeDown(it.id),
   'review-meeting': (item, it) => reviewCall(it.id, { onDemand: false, from: 'recent_calls' }), // opening a recent call: the coach only when it is on
   'ask-claude': () => optionAction('ask-claude'), // as the ⋮ list's: a new chat there about the call
@@ -2891,7 +2891,7 @@ ipcMain.on('widget', (event, msg) => {
       break;
     case 'page-action':
       if (!P.isMeetingId(msg.meeting)) return;
-      if (msg.id === 'copy-page') copyCallPage(msg.meeting);
+      if (msg.id === 'copy-page') copyCallPage(msg.meeting, msg.pageOffer ?? null);
       if (msg.id === 'take-down') unshareCallPage(msg.meeting);
       return;
     case 'option-action':
@@ -3034,9 +3034,9 @@ ipcMain.handle('widget:invoke', (event, msg) => {
   if (!widget || event.sender !== widget.webContents || !msg) return { ok: false };
   if (msg.type === 'count-in') return countIn(msg.phase, msg.go);
   // The ⋮ list's Recent Calls, drawn in the list itself: the same actions as the menu bar.
-  if (msg.type === 'recent-calls') return recentCallsMenuItems(menuState()).filter((i) => i.type !== 'separator').map((i) => ({ label: i.label, action: i.action || null, id: i.id || null, enabled: i.enabled !== false }));
+  if (msg.type === 'recent-calls') return recentCallsMenuItems(menuState()).filter((i) => i.type !== 'separator').map((i) => ({ label: i.label, action: i.action || null, id: i.id || null, pageOffer: i.pageOffer, enabled: i.enabled !== false }));
   if (msg.type === 'recent-run' && (msg.action === 'review-meeting' || msg.action === 'all-calls' || msg.action === 'copy-page' || msg.action === 'unshare-page')) {
-    menuAction('widget')[msg.action](null, { id: typeof msg.id === 'string' ? msg.id : null });
+    menuAction('widget')[msg.action](null, { id: typeof msg.id === 'string' ? msg.id : null, pageOffer: msg.pageOffer });
     return { ok: true };
   }
   if (msg.type === 'saved-ask' && typeof msg.meeting === 'string' && P.isMeetingId(msg.meeting)) {
@@ -3208,13 +3208,15 @@ function reviewLastCall() {
   reviewCall(null);
 }
 
-async function copyCallPage(id) {
+async function copyCallPage(id, pageOffer) {
   if (!P.isMeetingId(id)) return;
   try {
-    const result = await recorder.copyCallPage(id);
+    const result = await recorder.copyCallPage(id, pageOffer);
     if (result.status === 'conflict') return; // The queue reports it once.
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
-    clipboard.writeText(result.page.url);
+    if (!recorder.pages.commitCopy(id, result, url => clipboard.writeText(url))) {
+      return flash({ kind: 'hint', text: 'Could not copy the link. Try again later.' });
+    }
     flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });
   } catch {
     flash({ kind: 'hint', text: 'Could not copy the link. Try again later.' });
@@ -3917,11 +3919,11 @@ async function appAction(msg) {
       // A stale row must never restore a page that has since been taken down.
       const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
       const expectedPage = appData.callInfo(DATA, msg.id)?.info;
-      if (!recorder.pages.held(msg.id, expectedPage)) return failure;
+      if (!expectedPage || !recorder.pages.held(msg.id, expectedPage) || typeof msg.pageOffer !== 'string') return failure;
       try {
-        const result = await recorder.copyCallPage(msg.id, expectedPage);
+        const result = await recorder.copyCallPage(msg.id, msg.pageOffer);
         if (!result.ok) return { ok: false, message: result.message };
-        clipboard.writeText(result.page.url);
+        if (!recorder.pages.commitCopy(msg.id, result, url => clipboard.writeText(url))) return failure;
         return { ok: true, message: 'Call page link copied' };
       } catch {
         return failure;

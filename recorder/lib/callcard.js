@@ -35,18 +35,99 @@ const APPS = [
   [['com.microsoft.edgemac', 'msedge.exe'], { name: 'Microsoft Edge', kind: 'meeting', color: '#0c59a4', browser: true }],
   [['com.brave.browser', 'brave.exe'], { name: 'Brave', kind: 'meeting', color: '#fb542b', browser: true }],
 ];
-// macOS bundle identifiers and Windows executable names, as reported by capture.
-const DICTATION = new Set([
+// macOS bundle identifiers and executable names for apps that use the microphone outside of calls
+// (screen recorders, dictation tools and voice assistants), as reported by capture.
+const NON_CALL_APPS = new Set([
+  // Screen recorders
+  'com.timpler.screenstudio',
+  'screen studio',
+  'screenstudio.exe',
+  'screen studio.exe',
+  'com.loom.desktop',
+  'loom',
+  'loom.exe',
+  'com.obsproject.obs-studio',
+  'obs',
+  'obs64.exe',
+  'obs32.exe',
+  'pl.maketheweb.cleanshotx',
+  'cleanshot x',
+  'com.wulkano.kap',
+  'camtasia.exe',
+  'camtasiarecorder.exe',
+  'snagit32.exe',
+  'snagitcapture.exe',
+  'com.apple.quicktimeplayerx',
+  'com.apple.screencaptureui',
+  'com.descript.beachcube',
+  'descript.exe',
+  'tv.tella.desktop',
+  'com.tella.app',
+  'tella.exe',
+  'so.cap.desktop',
+  'cap.exe',
+  'sharex.exe',
+  'gamebar.exe',
+  'gamebarftserver.exe',
+  'simplescreenrecorder',
+  'kazam',
+  'io.github.seadve.kooha',
+  'vokoscreenng',
+  'com.videodb.record-md',
+  'com.videodb.bloom',
+  'com.videodb.call-md',
+  'record.md.exe',
+  'call.md.exe',
+  // Dictation tools
   'com.electron.wispr-flow',
   'wispr flow.exe',
+  'wisprflow.exe',
   'com.superduper.superwhisper',
+  'superwhisper.exe',
   'com.goodsnooze.macwhisper',
   'com.apple.inputmethod.ironwood', // DictationIM
+  'com.apple.speech.speechsynthesisd',
+  'com.talonvoice.talon',
+  'talon.exe',
+  'com.aquavoice.aquavoice',
+  'aqua voice.exe',
+  'com.spokenly.app',
+  'voiceaccess.exe',
+  'natspeak.exe',
+  // Voice assistants
+  'com.apple.siri',
+  'com.apple.assistantd',
+  'com.microsoft.copilot',
+  'copilot.exe',
+  'com.openai.chat',
+  'chatgpt.exe',
+  'com.anthropic.claudefordesktop',
+  'claude.exe',
 ]);
+const NON_CALL_PREFIXES = [
+  'net.telestream.screenflow',
+  'com.telestream.screenflow',
+  'com.techsmith.camtasia',
+  'com.techsmith.snagit',
+];
+const HELPER_SUFFIX = /^\.helper(?:\.(?:renderer|gpu|plugin|network|alerts|utility|audio))?$/;
+const VERSION_AND_HELPER_SUFFIX = /^(?:\d{1,4})?(?:\.helper(?:\.(?:renderer|gpu|plugin|network|alerts|utility|audio))?)?$/;
 
-function dictationApp(appId) {
-  return typeof appId === 'string' && DICTATION.has(appId.toLowerCase());
+function nonCallApp(appId) {
+  if (typeof appId !== 'string') return false;
+  const id = appId.trim().toLowerCase();
+  if (!id) return false;
+  if (NON_CALL_APPS.has(id)) return true;
+  for (const prefix of NON_CALL_PREFIXES) {
+    if (id.startsWith(prefix) && VERSION_AND_HELPER_SUFFIX.test(id.slice(prefix.length))) return true;
+  }
+  for (const entry of NON_CALL_APPS) {
+    if (!entry.endsWith('.exe') && entry.includes('.') && id.startsWith(entry) && HELPER_SUFFIX.test(id.slice(entry.length))) return true;
+  }
+  return false;
 }
+
+const dictationApp = nonCallApp;
 
 const BY_ID = new Map(APPS.flatMap(([ids, info]) => ids.map((id) => [id, info])));
 
@@ -121,7 +202,7 @@ function detectedCard(signal, ctx) {
   const app = baseApp(signal.app);
   const guess = app ? null : baseApp(signal.guess);
   const named = app || guess;
-  if (dictationApp(named)) return null;
+  if (nonCallApp(named)) return null;
   const key = named || 'unknown';
   if (named && (ctx.muted || []).some((id) => baseApp(id) === named)) return null;
   const until = ctx.dismissed && ctx.dismissed.get(key);
@@ -206,9 +287,9 @@ function knownCallApp(appId) {
 // Other unknown apps must hold the microphone this long before the card appears.
 const HOLD_MS = 30_000;
 
-/** How long a detected call waits before its card: none for a known call app or the camera, else HOLD_MS. */
+/** How long a detected call waits before its card: none for a known call app, a recognized non-call app, or the camera, else HOLD_MS. */
 function holdMs(signal) {
-  if (!signal || signal.kind !== 'detected' || signal.camera || dictationApp(signal.app) || knownCallApp(signal.app)) return 0;
+  if (!signal || signal.kind !== 'detected' || signal.camera || nonCallApp(signal.app) || nonCallApp(signal.guess) || knownCallApp(signal.app)) return 0;
   return HOLD_MS;
 }
 
@@ -265,4 +346,4 @@ function meetingStep(signal, ctx) {
   return { act: 'none' };
 }
 
-module.exports = { dictationApp, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };
+module.exports = { NON_CALL_APPS, nonCallApp, dictationApp, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };

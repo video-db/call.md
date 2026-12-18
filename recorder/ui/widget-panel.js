@@ -171,7 +171,7 @@ function messageAction(m, id, event) {
     return;
   }
   if (id === 'copy-page' || id === 'take-down') {
-    send({ type: 'page-action', id, meeting: m.meeting, pageOffer: m.pageOffer });
+    send({ type: 'page-action', id, meeting: m.meeting, ...(id === 'copy-page' && m.pageOffer ? { pageOffer: m.pageOffer } : {}) });
     CAP.dismissMessage(messages);
     render();
     return;

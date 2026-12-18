@@ -41,7 +41,7 @@ A few tests of the root suite depend on the computer they run on; compare with a
 2. Make your changes with clear commit messages
 3. Run both test suites, and update the docs that describe what you changed in the same PR
 4. Check that a change made on one system also works on the others: Call.md runs on macOS, Windows and Linux
-5. Open a PR against the same base. Request one type label from the [release guide](RELEASING.md) and add a product-language line under `## Unreleased` for a user-visible change. If no release branch exists, agree on the scope with a maintainer first.
+5. Open a PR against the same base. Request one type label from the [release guide](RELEASING.md) and add a changelog fragment under [`changelog.d/`](changelog.d/README.md) with a product-language bullet for a user-visible change instead of editing [CHANGELOG.md](CHANGELOG.md). Check fragments with `node scripts/assemble-changelog.mjs --check`. If no release branch exists, agree on the scope with a maintainer first.
 
 Never commit credentials, recordings or build output (`dist/`). Read [AGENTS.md](AGENTS.md) for the rules that hold in this repository, and the [Code of Conduct](CODE_OF_CONDUCT.md).
 

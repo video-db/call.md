@@ -57,7 +57,7 @@ export const RELEASE_ONLY = new Set([
   'scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs',
   'scripts/publish-update.mjs', 'scripts/release-preflight.mjs', 'scripts/check-ui-states.mjs', 'scripts/release-cleanup.mjs',
   'scripts/lib/signing.mjs', 'scripts/lib/publish-target.mjs',
-  'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/lib/release-version.mjs',
+  'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/assemble-changelog.mjs', 'scripts/lib/release-version.mjs',
 ]);
 /** Left out of the runtime: Electron is the app itself, and .bin holds links for a command line. */
 const SKIPPED_MODULES = new Set(['electron', '.bin']);

@@ -563,6 +563,14 @@ try {
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
   await tick.click();
   assert.equal(await tick.getAttribute('aria-checked'), 'true', 'a tick shows at once');
+  await page.waitForFunction(() => {
+    const t = [...document.querySelectorAll('.tick[aria-checked=true]')].find((n) => n.getAttribute('aria-label') === 'Done: Send the deck to finance');
+    if (!t) return false;
+    const i = document.createElement('i'); i.style.color = 'var(--sw-on)'; document.body.append(i);
+    const expected = getComputedStyle(i).color; i.remove();
+    return getComputedStyle(t).backgroundColor === expected;
+  });
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.tabs svg')].map((s) => s.getAttribute('viewBox'))), ['0 0 256 256', '0 0 256 256', '0 0 256 256']);
   for (let i = 0; i < 30 && !fs.existsSync(ticks); i++) await sleep(100);
   assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: ['Send the deck to finance (Owner: Taylor)'] }, 'and is kept in the call\'s folder');
   await page.waitForFunction(() => document.querySelector('[role=checkbox][aria-label="Done: Send the deck to finance"]')?.getAttribute('aria-checked') === 'true');
@@ -625,8 +633,9 @@ try {
   assert.ok(await thumbOn(), 'the underline slid under Transcript');
   assert.match(await page.locator('#transcript-lines').innerText(), /<img src=x/);
   assert.equal(await page.locator('#transcript-lines img').count(), 0, 'transcript is escaped');
-  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'lines as bubbles under each speaker');
+  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'speaker lines under each name');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
+  assert.equal(await page.locator('#transcript-lines .bub').first().evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)', 'transcript rows have no bubble background');
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
   await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();

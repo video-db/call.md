@@ -14,7 +14,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" start --title "Design review" --
 
 - Use the meeting's name as the title if the user gave one. Without `--title`, a calendar meeting starting around now lends its title, otherwise it is "Meeting at 10:30". For a meeting from the saved calendar list (`upcoming`), `--event <id>` records that event.
 - Run it from the folder the session started in, so this session receives the live feed.
-- **The screen.** On a Mac, Call.md records the main display with the audio unless the user picks a window, another display or Audio Only with the screen icon on the floating controls, or set Screen to Audio only in Settings, Recording. Add `--window` only when the user asks to record a window or the screen of the call ("record this call with the Zoom window"), and `--no-window` when they ask for audio only. The user picks the window on the controls; you never choose it and never see window titles. During the call the same icon switches windows or stops the screen.
+- **The screen.** On a Mac, Call.md records the main display with the audio unless the user picks a window, another display or Audio Only with the screen icon on the floating controls, or set Capture to Audio only in Settings, Recording. Add `--window` only when the user asks to record a window or the screen of the call ("record this call with the Zoom window"), and `--no-window` when they ask for audio only. The user picks the window on the controls; you never choose it and never see window titles. During the call the same icon switches windows or stops the screen.
 
 What the reply means:
 

@@ -1286,7 +1286,7 @@ test('a choice slides at once and stays smooth through main\'s reply and the red
   assert.equal(await s.locator('#answer-here').evaluate((sw) => sw.classList.contains('ack')), true);
 });
 
-test('Open calls in shows VideoDB while keeping the browser preference', async t => {
+test('Open finished calls in shows VideoDB while keeping the browser preference', async t => {
   const p = await page(t, 'settings', settings({ routes: [], default: null }));
   await p.evaluate(() => window.showTab('general'));
   assert.deepEqual(await p.locator('#open-calls button').allTextContents(), ['VideoDB', 'Call.md app']);
@@ -1378,7 +1378,7 @@ test('shrink and peek leave a manual pop-out alone and respect disabled captions
   }
 });
 
-test('Minimise while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
+test('Shrink while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
   const base = { visible: true, signedIn: true, captions: true, transcript: true, options: {} };

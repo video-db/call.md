@@ -254,7 +254,7 @@ test('an assistant saved as added (2.0.8 to 2.0.9) or setup (2.0.7) is set up; o
   assert.deepEqual(S.loadSettings(file).assistants, { open_during: false, claude: 'setup', asked: { count: 0, last: 0 } });
 });
 
-test('Open calls in: the browser by default, people updating included; only browser or app is saved', () => {
+test('Open finished calls in: the browser by default, people updating included; only browser or app is saved', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');

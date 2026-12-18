@@ -108,7 +108,7 @@ Use a second device (a phone in the call, or a YouTube video playing) as "Them".
 | F5 | Turn off "Recording notice", then start a recording | No "Let people know you're recording" card. Turn it on again for the rest of the checklist |
 | F6 | Click each tab: General, Coach, Assistants, Recording, Account, About | Each shows its settings; switches are orange when on; Left and Right arrows move between tabs |
 | F7 | Recording: Video quality 1080p, record a minute of slides | The recording is 1080p. Back to 720p for the rest |
-| F8 | Recording: Screen, Audio only. Look at the screen button | It shows audio only; a recording has no picture. Back to Main display |
+| F8 | Recording: Capture, Audio only. Look at the screen button | It shows audio only; a recording has no picture. Back to Main display |
 | F9 | About: Export Diagnostics; then Help ▸ Export Diagnostics and Send feedback in the ⋮ list, during a recording | From About, a save sheet on the Call.md window; from Help ▸ and the ⋮ list, no dialog: the zip is in Downloads and the controls say so. Each time Finder shows the zip: README.txt, report.json, logs/. No API key, token, email or meeting name inside |
 | F10 | Open Settings › Assistants signed in and signed out. Try the faded logos and Summary | Your AI app shows Claude and ChatGPT or a sign-in prompt. Inside Call.md shows switches for Answers, Upcoming meetings and Summary. A missing or signed-out Codex turns the first two off and disables them. Hover and focus show the fix. The focus field grows as you type and hides when Summary is off |
 | F11 | Use a fresh profile and an isolated analytics receiver. Launch twice, switch off Settings › About › Share usage data and restart. Repeat with a fresh profile and `CALL_MD_ANALYTICS=0` | One install and two opens before opt-out. The queue and install ID are cleared on opt-out. The preference stays off after restart. No sends after opt-out or with the environment switch set |
@@ -154,13 +154,13 @@ Use a second device (a phone in the call, or a YouTube video playing) as "Them".
 
 ## J. Recording a window
 
-Recording the screen is on in 2.0 (`window_recording` in `recorder/lib/release.json`), with the pinned capture program, which records displays and windows. A recording records the main display unless a window or Audio Only is chosen (Settings, Recording, Screen).
+Recording the screen is on in 2.0 (`window_recording` in `recorder/lib/release.json`), with the pinned capture program, which records displays and windows. A recording records the main display unless a window or Audio Only is chosen (Settings, Recording, Capture).
 
 The capture program comes with the SDK and is checked by its checksum; nothing is copied in by hand.
 
 | # | Do | Expect |
 |---|---|---|
-| J1 | Look at the floating controls before recording, then open Settings, Recording | A screen button next to the microphone and speaker, showing Display 1. Settings has Screen (Main display or Audio only) and Video quality. Choose a window on the bar |
+| J1 | Look at the floating controls before recording, then open Settings, Recording | A screen button next to the microphone and speaker, showing Display 1. Settings has Capture (Main display or Audio only) and Video quality. Choose a window on the bar |
 | J2 | Open the call window, then click the screen button, and choose the Window tab | macOS may ask for Screen & System Audio Recording. The chooser opens at once on the display tab. A window lists call windows first, marked Call, then the others grouped by app; the Call.md controls are not listed. The meeting app keeps keyboard focus when the chooser opens. The screen button or × closes it. Click search, type, then press Esc to close. The bar stays visible throughout. Choose two displays in succession, reactivate the meeting app after each choice and check that the first click on the microphone works. Repeat with Audio only and on each display |
 | J3 | Click the call window's row (one click, no button), then click the round button | The icon turns on ("Records the <App> window when you start"); recording starts with no picker, and the tooltip says "Recording the <App> window" |
 | J4 | Cover the window with another one for 20 seconds. Then minimize it for 20 seconds and bring it back. Then hide its app with Cmd-H and bring it back | Covered: still recorded as it is. Minimized or hidden: the controls say the recording shows a gray card, and the icon dims. Back: "<App> is back.", and the icon is bright again |

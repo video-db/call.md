@@ -1036,7 +1036,7 @@ let lastStatus = 'idle';
 // check's older cases, and POST /qa-full-bar switches it for the minimise cases.
 let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_BAR === '1';
 let barSmall = !qaFullBar;
-let minimiseWas = null; // Minimise while recording, as last seen (settingsChanged)
+let minimiseWas = null; // Shrink while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
 const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
@@ -4293,7 +4293,7 @@ const settingsOpen = () => Boolean(appWindow?.settingsVisible() && settingsConte
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
   if (appWindow) appWindow.refresh();
-  // Minimise while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
+  // Shrink while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
   const minimise = minimiseOn();
   if (minimiseWas !== null && minimise !== minimiseWas && live(lastStatus) && barSmall !== minimise) {
     barSmall = minimise && !qaFullBar;

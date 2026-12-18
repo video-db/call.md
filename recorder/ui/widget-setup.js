@@ -8,14 +8,20 @@
 // and its explanation, a row per permission, and one row of buttons.
 
 const isSetup = (p) => Boolean(p && p.kind === 'setup');
-const ICONS = {
-  mic: '<rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/>',
-  screen: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
-  // The Welcome card's lines (Lucide: circle-dot, text, sparkles).
-  record: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/>',
-  transcript: '<path d="M4 6h16M4 12h10M4 18h13"/>',
-  assistant: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
+const setupGlyphs = {
+  mic: 'microphone',
+  screen: 'monitor',
+  record: 'record',
+  transcript: 'textAlignLeft',
+  assistant: 'sparkle',
 };
+
+function setupIcon(name) {
+  const svg = icon(setupGlyphs[name], 'auto');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  return svg;
+}
 
 
 // Use the existing marks as alpha masks so both follow the text colour, including Claude's coloured mark.
@@ -166,7 +172,7 @@ function fillSetup(p) {
     const list = el('div', 'su-feat');
     for (const f of p.features) {
       const row = el('div');
-      row.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${ICONS[f.icon] || ''}</svg>`;
+      if (setupGlyphs[f.icon]) row.append(setupIcon(f.icon));
       row.append(document.createTextNode(f.text));
       list.append(row);
     }
@@ -180,7 +186,7 @@ function fillSetup(p) {
     for (const r of p.rows) {
       const row = el('div', `su-perm${r.done ? ' ok' : ''}`);
       const ic = el('span', 'su-ic');
-      ic.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${ICONS[r.id] || ICONS.screen}</svg>`;
+      ic.append(setupIcon(r.id === 'mic' ? 'mic' : 'screen'));
       const t = el('span', 't', r.title);
       if (r.sub) t.append(el('small', '', r.sub));
       row.append(ic, t);
@@ -241,4 +247,8 @@ function fillSetup(p) {
 
   setupBox.classList.toggle('welcome', p.step === 'welcome');
   setupBox.replaceChildren(...nodes);
+  if (typeof alignSetupIcons === 'function') {
+    if (panel.classList.contains('show')) alignSetupIcons();
+    else requestAnimationFrame(() => alignSetupIcons());
+  }
 }

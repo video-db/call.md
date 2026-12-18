@@ -221,6 +221,30 @@ function alignIcons(b, origin = b.left, top = b.top) {
   }
 }
 
+function alignSetupIcons() {
+  if (panel.hidden || setupBox.hidden || !panel.classList.contains('show')) return;
+  if (panel.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === 'transform')) return;
+  const scale = devicePixelRatio;
+  const changes = [];
+  for (const icon of setupBox.querySelectorAll('.su-feat svg, .su-ic svg')) {
+    const r = icon.getBoundingClientRect();
+    if (!r.width) continue;
+    const old = iconOffsets.get(icon);
+    const x = layoutUnit(r.left - (old?.x || 0));
+    const y = layoutUnit(r.top - (old?.y || 0));
+    const dx = layoutUnit(pixel(x) - x);
+    const dy = layoutUnit(pixel(y) - y);
+    if (!old || dx !== old.x || dy !== old.y || scale !== old.scale) {
+      changes.push([icon, { x: dx, y: dy, scale }]);
+    }
+  }
+  for (const [icon, offset] of changes) {
+    iconOffsets.set(icon, offset);
+    setLength(icon, '--snap-x', offset.x);
+    setLength(icon, '--snap-y', offset.y);
+  }
+}
+
 // fitBar runs on device-pixel changes even when the DIP viewport stays fixed.
 // Keep each SVG and its control in place. Only redraw paths across the threshold.
 let iconScale;
@@ -228,10 +252,11 @@ let pausePixels;
 function fitBarIcons() {
   const scale = devicePixelRatio;
   if (scale === iconScale) return;
-  const bold = scale < 1.5;
-  if (!iconScale || bold !== (iconScale < 1.5)) {
+  refreshDisplayIcons();
+  const weight = displayIconWeight(scale);
+  if (!iconScale || weight !== displayIconWeight(iconScale)) {
     for (const svg of bar.querySelectorAll('svg[data-bar-icon]')) {
-      icon(svg.dataset.barIcon, bold ? 'bold' : 'regular', svg);
+      icon(svg.dataset.barIcon, weight, svg);
       // Keep the SVG offsets but re-snap new paths, even after a hidden round trip.
       const old = iconOffsets.get(svg);
       if (old) old.scale = null;
@@ -242,7 +267,7 @@ function fitBarIcons() {
   pausePixels = Math.max(1, Math.round(Number(stroke) * 18 * scale / 256));
   // The slashes need the new weight even if Pause is hidden. Preserve the
   // original regular idle slash until the first recording on this display.
-  if (bold) setLength(barFrame, '--pause-width', pausePixels / scale);
+  if (weight === 'bold') setLength(barFrame, '--pause-width', pausePixels / scale);
   else barFrame.style.removeProperty('--pause-width');
 }
 
@@ -384,6 +409,7 @@ function fitBar() {
   setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
   setLength(barFrame, '--slide', delta);
   fitStack(h, at, pixel(width), growth, left, right);
+  alignSetupIcons();
   if (live) updateReveal(width, start, stopWidth);
 
   // The clip and the full layout travel together. The reveal itself never
@@ -437,5 +463,9 @@ function placePopover() {
   const side = window.CallmdLayout.cardSide(place, width, innerWidth, MARGIN);
   const x = place.h === 'center' ? (innerWidth - width) / 2 : place.h === 'right' ? innerWidth - side - width : side;
   setLength(panel, '--popover-x', pixel(x));
+  alignSetupIcons();
 }
 new ResizeObserver(placePopover).observe(panel);
+panel.addEventListener('transitionend', (e) => {
+  if (e.target === panel && e.propertyName === 'transform') alignSetupIcons();
+});

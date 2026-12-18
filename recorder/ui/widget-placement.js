@@ -221,6 +221,31 @@ function alignIcons(b, origin = b.left, top = b.top) {
   }
 }
 
+// fitBar runs on device-pixel changes even when the DIP viewport stays fixed.
+// Keep each SVG and its control in place. Only redraw paths across the threshold.
+let iconScale;
+let pausePixels;
+function fitBarIcons() {
+  const scale = devicePixelRatio;
+  if (scale === iconScale) return;
+  const bold = scale < 1.5;
+  if (!iconScale || bold !== (iconScale < 1.5)) {
+    for (const svg of bar.querySelectorAll('svg[data-bar-icon]')) {
+      icon(svg.dataset.barIcon, bold ? 'bold' : 'regular', svg);
+      // Keep the SVG offsets but re-snap new paths, even after a hidden round trip.
+      const old = iconOffsets.get(svg);
+      if (old) old.scale = null;
+    }
+  }
+  iconScale = scale;
+  const stroke = bar.querySelector('.ico-pause path').getAttribute('stroke-width');
+  pausePixels = Math.max(1, Math.round(Number(stroke) * 18 * scale / 256));
+  // The slashes need the new weight even if Pause is hidden. Preserve the
+  // original regular idle slash until the first recording on this display.
+  if (bold) setLength(barFrame, '--pause-width', pausePixels / scale);
+  else barFrame.style.removeProperty('--pause-width');
+}
+
 // Snap the painted edges inside the viewport without changing the button or its slot.
 function alignFills(icon, left, top) {
   const scale = devicePixelRatio;
@@ -230,7 +255,7 @@ function alignFills(icon, left, top) {
     // The 256-unit drawing has stems at 96 and 160. Snap their outside edges
     // together so odd pixel strokes centre on half pixels, even ones on whole pixels.
     const unit = 18 * scale / 256;
-    const width = Math.max(1, Math.round(barIcons.pauseWidth * unit));
+    const width = pausePixels;
     const gap = Math.round(64 * unit);
     const start = Math.round(x + 9 * scale - (gap + width) / 2) - x;
     const sx = gap / (64 * unit);
@@ -255,6 +280,7 @@ let stopOffset = 0;
 
 // Centre and left docks add digits to the right. The right dock grows left.
 function fitBar() {
+  fitBarIcons();
   setLength(barFrame, '--pixel', 1 / devicePixelRatio);
   const left = place.workLeft || 0;
   const right = Math.min(innerWidth, place.workRight || innerWidth);

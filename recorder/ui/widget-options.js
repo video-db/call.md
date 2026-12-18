@@ -39,10 +39,16 @@ function menuHelp(row, id, text) {
   row.dataset.tip = text;
 }
 
+// The menu keeps its own weight even when a control moves off a low-density bar.
+function menuGlyph(source) {
+  const name = source.dataset.barIcon;
+  return name ? icon(name, 'regular', source.cloneNode(false)) : source.cloneNode(true);
+}
+
 // Reuse the bar artwork when an action moves into the during-call group.
 function barMenuItem(label, icon, { control, ...options }) {
   const row = moreItem(label, options);
-  const glyph = icon.cloneNode(true);
+  const glyph = menuGlyph(icon);
   glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
   glyph.classList.add('bar-icon');
   row.ariaLabel = label;
@@ -173,7 +179,7 @@ function moreSources() {
     p.setAttribute('aria-pressed', 'false');
     const label = document.createElement('span');
     label.textContent = 'Screen off';
-    p.append(chScreen.querySelector('.ico-win').cloneNode(true), label);
+    p.append(menuGlyph(chScreen.querySelector('.ico-win')), label);
     p.insertAdjacentHTML('beforeend', svg(SVG_CHEV, 'chev'));
     setTitle(p, PICK.iconText(scr).title);
     p.addEventListener('click', (e) => {

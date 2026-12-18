@@ -65,9 +65,9 @@
   }
 
   function bulb() {
-    const svg = document.createElementNS(SVG, 'svg');
+    const svg = icon('lightbulb');
     svg.setAttribute('aria-hidden', 'true');
-    return barIcons.draw(svg, 'lightbulb');
+    return svg;
   }
 
   /** The check before "Nice" on a tip that was acted on. */

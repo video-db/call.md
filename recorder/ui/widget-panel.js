@@ -75,7 +75,7 @@ function fillMessage(m, { isPill }) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {
       const glyph = { screen: 'monitor', mic: 'microphone' }[look.icon];
-      if (glyph) msgTile.replaceChildren(barIcons.draw(document.createElementNS('http://www.w3.org/2000/svg', 'svg'), glyph));
+      if (glyph) msgTile.replaceChildren(icon(glyph));
       else msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
       msgTile.dataset.icon = look.icon;
     }

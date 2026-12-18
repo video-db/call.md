@@ -2,8 +2,7 @@
 
 // Phosphor 2.1.1, MIT (@phosphor-icons/core, see Phosphor-LICENSE.txt).
 // Upstream paths in their original 256-unit viewBox. Pause is drawn here.
-const barIcons = (() => {
-  const weight = 'regular';
+const icon = (() => {
   const paths = {
     regular: {
       x: 'M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z',
@@ -24,31 +23,32 @@ const barIcons = (() => {
       play: 'M234.49,111.07,90.41,22.94A20,20,0,0,0,60,39.87V216.13a20,20,0,0,0,30.41,16.93l144.08-88.13a19.82,19.82,0,0,0,0-33.86ZM84,208.85V47.15L216.16,128Z',
     },
   };
-  const glyphs = {
-    ...paths[weight],
+  // Stop is always filled and More always uses the bold dots.
+  const fixed = {
     stop: 'M216,56V200a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40H200A16,16,0,0,1,216,56Z',
     more: 'M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z',
   };
-  const pauseWidth = weight === 'bold' ? 24 : 16;
 
-  function draw(svg, name) {
+  return function icon(name, weight = 'regular', svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')) {
     svg.setAttribute('viewBox', '0 0 256 256');
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     if (name === 'pause') {
       path.setAttribute('d', 'M96 56V200M160 56V200');
-      path.setAttribute('stroke-width', pauseWidth);
+      path.setAttribute('stroke-width', weight === 'bold' ? 24 : 16);
       path.setAttribute('stroke-linecap', 'round');
       path.setAttribute('stroke', 'currentColor');
       path.setAttribute('fill', 'none');
     } else {
-      path.setAttribute('d', glyphs[name]);
+      path.setAttribute('d', fixed[name] || paths[weight][name]);
       path.setAttribute('fill', 'currentColor');
       path.setAttribute('stroke', 'none');
     }
     svg.replaceChildren(path);
     return svg;
-  }
-
-  for (const svg of document.querySelectorAll('svg[data-bar-icon]')) draw(svg, svg.dataset.barIcon);
-  return { draw, pauseWidth };
+  };
 })();
+
+// The bar sets its own weight as it moves between displays.
+for (const svg of document.querySelectorAll('svg[data-bar-icon]')) {
+  if (!svg.closest('#bar')) icon(svg.dataset.barIcon, 'regular', svg);
+}

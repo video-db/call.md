@@ -9,6 +9,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Copying a call page link checks the page again.** Two copies at once can no longer make two replacement pages. If the page or account changes while you copy, Call.md leaves your clipboard alone.
 - **Ubuntu.** Installing or reinstalling the package repairs the folder permissions that could keep Call.md from starting after an update.
 - **ChatGPT** opens Check and recent call lists as drafts on supported desktops. Review the prompt before sending it. If Call.md copies it instead, paste it in ChatGPT.
+- **Recording controls.** Bar icons have bolder outlines on displays below 150% scale. Moving the bar between displays updates the icons without changing the size of the controls.
 
 ## 2.1.0
 

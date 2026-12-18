@@ -63,7 +63,7 @@ test('quiet stop defaults to Never and migrates an unmarked two once, preserving
 test('Settings explains both quiet stop conditions on hover and keyboard focus', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/settings.html'), 'utf8');
   const tip = "Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks.";
-  assert.ok(html.includes('<label for="quiet-stop">Silence before stopping</label>'));
+  assert.ok(html.includes('<label for="quiet-stop">Stop after silence</label>'));
   const info = html.match(/<button [^>]*id="quiet-stop-info"[^>]*>/)[0];
   assert.ok(info.includes('class="info"'));
   assert.ok(info.includes(`data-tip="${tip}"`));
@@ -254,7 +254,7 @@ test('an assistant saved as added (2.0.8 to 2.0.9) or setup (2.0.7) is set up; o
   assert.deepEqual(S.loadSettings(file).assistants, { open_during: false, claude: 'setup', asked: { count: 0, last: 0 } });
 });
 
-test('Open calls in: the browser by default, people updating included; only browser or app is saved', () => {
+test('Open finished calls in: the browser by default, people updating included; only browser or app is saved', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');

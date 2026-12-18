@@ -879,7 +879,7 @@ try {
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
-  check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
+  check('UI-MN14', 'Shrink while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
   check('UI-S24', 'Recording has no separate window row', !(await setC.$('#window-row, #window-hint')));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
@@ -1988,7 +1988,7 @@ try {
     await w.mouse.move(1, 1);
     const timing2 = await again;
     check('UI-MN11', 'after Expand in one recording, the next recording still becomes the pill', !timing2.early && timing2.delay >= 1800 && timing2.delay <= 3000, JSON.stringify(timing2));
-    // Settings › General › Minimise while recording, off during a recording: the full bar at once, and the next
+    // Settings › General › Shrink while recording, off during a recording: the full bar at once, and the next
     // recording stays full.
     await request(epC, 'POST', '/settings', {});
     const stMin = await pageC('settings.html');
@@ -2002,7 +2002,7 @@ try {
     await recording();
     await wait(3500);
     const later = await size();
-    check('UI-MN12', 'Minimise while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+    check('UI-MN12', 'Shrink while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
 
     // A window opened by hand remains the same window across both ways of revealing the controls.
     await w.click('#tx-pop', { force: true });

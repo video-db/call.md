@@ -932,7 +932,7 @@ try {
   await shot('credit-low-light');
   await settingsTheme('dark');
   await shot('credit-low-dark');
-  // Settings: Open calls in (General) saves at once, and the Meetings row is drawn for settings-ask.js to fill.
+  // Settings: Open finished calls in (General) saves at once, and the Meetings row is drawn for settings-ask.js to fill.
   {
     await page.locator('#settings').click();
     const s2 = await settingsPage(); await loadedSettings(s2);
@@ -940,7 +940,7 @@ try {
     assert.equal(await s2.locator('#open-calls button[aria-pressed="true"]').getAttribute('data-v'), 'browser', 'calls open in the browser by default');
     await s2.locator('#open-calls button[data-v="app"]').click();
     await s2.waitForFunction(() => document.querySelector('#open-calls button[data-v="app"]').getAttribute('aria-pressed') === 'true');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls, 'app', 'Open calls in saves');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls, 'app', 'Open finished calls in saves');
     await s2.locator('#open-calls button[data-v="browser"]').click();
     await s2.evaluate(() => window.showTab('assistants'));
     assert.equal(await s2.locator('#meetings-sync').count(), 1, 'the Meetings switch is drawn');
@@ -1013,7 +1013,7 @@ try {
     const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   }
-  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
+  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open finished calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
 } finally {
   if (browser) await browser.close().catch(() => {});
   api.close();

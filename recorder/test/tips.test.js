@@ -207,7 +207,7 @@ test('the call tips: the transcript showing and never popped out; a transcript t
   assert.deepEqual(dueIds({ ...call, screenOn: false }), ['pin', 'pop-out']);
 });
 
-test('the window tips: Codex and its switches, Open calls in, the summary prompt, and three calls', () => {
+test('the window tips: Codex and its switches, Open finished calls in, the summary prompt, and three calls', () => {
   assert.deepEqual(dueIds({ ...window, answerReady: false }), ['connect', 'meetings', 'summary-focus']);
   assert.deepEqual(dueIds({ ...window, answerHere: true }), ['connect', 'meetings', 'summary-focus']);
   assert.deepEqual(dueIds({ ...window, codex: false }), ['answer-here', 'connect', 'summary-focus']);

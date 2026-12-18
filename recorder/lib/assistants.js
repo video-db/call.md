@@ -208,7 +208,7 @@ function askQuestion({ live = false, call = null, connectUrl = null, ask = '' } 
 }
 
 /**
- * Where Ask opens a route: the desktop app when installed, else the web. The
+ * Single-call Ask and Claude use these routes. ChatGPT history uses chatgpt-draft.js. The
  * Claude app takes the question in its link (claude://claude.ai/new?q=, as
  * Claude documents). The ChatGPT app is opened with codex:// (its link since
  * July 2026), with the question on the clipboard (copy). paste false (During each call, which never touches the

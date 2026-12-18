@@ -350,30 +350,132 @@ test('desktop discovery checks the final candidate on each platform', (t) => {
   }
 });
 
-test('Check, onboarding Try it and idle Ask open identical prompts, while a pending Ask keeps its call', () => {
+function loadAskRoutes(env) {
   const { readFileSync } = require('node:fs');
   const { runInNewContext } = require('node:vm');
   const main = readFileSync(require.resolve('../main.js'), 'utf8');
-  const fn = name => main.slice(main.indexOf('function ' + name + '(')).split('\n}')[0] + '\n}';
+  const fn = name => main.slice(main.lastIndexOf('\n', main.indexOf('function ' + name + '(')) + 1).split('\n}')[0] + '\n}';
+  runInNewContext(['askTopic', 'openChatGPTDraft', 'askIn', 'askOrConnect', 'connectCardAction', 'signOut'].map(fn).join('\n'), env);
+}
+
+test('Check, onboarding Try it and idle Ask open identical prompts, while a pending Ask keeps its call', async () => {
   for (const id of ['claude', 'chatgpt']) {
     const opened = [];
     const noop = () => {};
     const setup = { card: { id, done: true } };
     const env = {
       ...require('../lib/assistants'), setup, recorder: {}, SERVERS: SERVER_SETS.production,
+      ChatGPTDraft: require('../lib/chatgpt-draft'), clipboard: {}, chatGPTDraftHint: noop, askGeneration: 0,
       auth: { status: () => ({ signedIn: true, email: 'private@example.test' }) },
       assistantRoutes: () => [{ id, opens: 'web' }], lastCallEndedAt: () => null,
       QA_NO_BROWSER: false, shell: { openExternal: async url => opened.push(new URL(url).searchParams.get('q')) },
       log: noop, track: noop, flash: noop, refreshSetup: noop, showConnectCard: noop, connectCard: null,
     };
-    runInNewContext(['askTopic', 'askIn', 'connectCardAction'].map(fn).join('\n'), env);
-    env.askIn(id);
+    loadAskRoutes(env);
+    await env.askIn(id);
     env.lastCallEndedAt = () => Date.now();
-    env.askIn(id, { check: true, from: 'settings' });
-    env.askIn(id, { check: true, from: 'app' });
+    await env.askIn(id, { check: true, from: 'settings' });
+    await env.askIn(id, { check: true, from: 'app' });
     env.connectCardAction('try', null, setup.card);
     assert.deepEqual(opened, Array(4).fill(env.callsQuestion({ connectUrl: env.SERVERS[id] })));
     env.connectCardAction('try', null, { id, done: true, ask: 'What changed?', call: { sessionId: 'cap-demo' } });
     assert.match(opened[4], /cap-demo[\s\S]*What changed/);
+    if (id === 'chatgpt') {
+      env.assistantRoutes = () => [{ id, opens: 'app' }];
+      env.app = { getApplicationNameForProtocol: () => 'ChatGPT' };
+      env.shell.openExternal = async url => opened.push(url);
+      // Stub the platform so this test never queries desktop settings on Linux.
+      const draft = env.ChatGPTDraft;
+      env.ChatGPTDraft = { openDraft: options => draft.openDraft({ ...options, platform: 'darwin' }) };
+      await env.askIn(id, { check: true });
+      assert.equal(opened[5], 'codex://new?prompt=' + encodeURIComponent(opened[0]));
+      env.recorder.m = { live: true };
+      env.askCall = () => ({ sessionId: 'cap-demo' });
+      env.tipDone = env.duringAsked = noop;
+      env.IS_MAC = true;
+      env.askIn(id, { quiet: true, background: true, paste: false });
+      assert.match(opened[6], /^https:\/\/chatgpt\.com\/\?q=.*cap-demo/);
+    }
   }
+});
+
+function delayedCheck(platform) {
+  const gate = Promise.withResolvers();
+  const launches = [];
+  const writes = [];
+  const hints = [];
+  const noop = () => {};
+  const file = '/fixture/ChatGPT.app';
+  const draft = require('../lib/chatgpt-draft');
+  let signedIn = true;
+  const env = {
+    ...require('../lib/assistants'), askGeneration: 0, SERVERS: SERVER_SETS.production,
+    recorder: { status: 'idle', forgetCredits: noop, coolStart: noop, publish: noop },
+    QA_NO_BROWSER: false, IS_LINUX: platform === 'linux', IS_MAC: platform === 'darwin',
+    assistantRoutes: () => [{ id: 'chatgpt', app: true, opens: 'app', name: 'ChatGPT' }],
+    lastCallEndedAt: () => null, app: { getApplicationNameForProtocol: () => '' },
+    auth: { status: () => ({ signedIn }), signOut: () => { signedIn = false; return { ok: true }; } },
+    recordingNotReady: () => false, dropHeldCall: noop, setPill: noop, analytics: { identify: noop },
+    refreshTray: noop, settingsChanged: noop, setup: {}, showControls: noop, showSetup: noop,
+    log: noop, track: noop, flash: m => hints.push(m.text), chatGPTDraftHint: outcome => hints.push(outcome),
+    assistantAppPath: () => file, openWeb: () => launches.push('fallback'),
+    shell: {
+      openPath: () => { launches.push('manual'); return launches.length === 1 ? gate.promise : Promise.resolve(''); },
+      openExternal: async url => launches.push(url.split(':')[0]),
+    },
+    clipboard: { readText: () => writes.at(-1), writeText: q => writes.push(q) },
+    ChatGPTDraft: { openDraft: opts => draft.openDraft({ ...opts, platform, lookupLinux: () => gate.promise, findApp: () => file,
+      start: () => { launches.push('program'); throw new Error('unavailable'); } }) },
+  };
+  loadAskRoutes(env);
+  const pending = env.askIn('chatgpt', { check: true, from: 'settings' });
+  return { env, gate, pending, launches, writes, hints };
+}
+
+test('a newer selected Ask keeps its clipboard question when an older Check finishes opening the Mac app', async () => {
+  const { env, gate, pending, launches, writes, hints } = delayedCheck('darwin');
+  env.askIn('chatgpt', { call: { sessionId: 'cap-demo' }, ask: 'Which task?', from: 'call_page' });
+  assert.deepEqual(launches, ['manual', 'manual']);
+  gate.resolve('');
+  await pending;
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /Which task/);
+  assert.equal(hints.length, 1);
+});
+
+for (const [platform, result, label] of [
+  ['darwin', '', 'clipboard write after manual launch'],
+  ['linux', true, 'desktop link after handler lookup'],
+  ['linux', false, 'program or browser fallback after handler lookup'],
+]) {
+  test(`sign-out during Check cancels the delayed ${label}`, async () => {
+    const { env, gate, pending, launches, writes, hints } = delayedCheck(platform);
+    assert.equal(env.signOut().ok, true);
+    gate.resolve(result);
+    await pending;
+    assert.deepEqual(launches, platform === 'darwin' ? ['manual'] : []);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(hints, []);
+  });
+}
+
+test('a rejected old launch cannot open a browser after another Check', async () => {
+  const { env, gate, pending, launches, writes, hints } = delayedCheck('darwin');
+  env.assistantRoutes = () => [{ id: 'chatgpt', opens: 'web' }];
+  await env.askIn('chatgpt', { check: true });
+  gate.reject(new Error('late launch failure'));
+  await pending;
+  assert.deepEqual(launches, ['manual', 'https']);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(hints, ['web']);
+});
+
+test('an Ask waiting for setup cancels a pending Check before Linux dispatch', async () => {
+  const { env, gate, pending, launches, writes, hints } = delayedCheck('linux');
+  env.isSetUp = () => false;
+  env.openConnectCard = () => {};
+  env.askOrConnect('chatgpt');
+  gate.resolve(true);
+  await pending;
+  assert.deepEqual([launches, writes, hints], [[], [], []]);
 });

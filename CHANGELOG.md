@@ -7,6 +7,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Check** in Settings › Assistants and **Try it** during setup now ask for recent processed calls without sharing your email or listing raw captures a second time.
 - **Copying a call page link checks the page again.** Two copies at once can no longer make two replacement pages. If the page or account changes while you copy, Call.md leaves your clipboard alone.
 - **Ubuntu.** Installing or reinstalling the package repairs the folder permissions that could keep Call.md from starting after an update.
+- **ChatGPT** opens Check and recent call lists as drafts on supported desktops. Review the prompt before sending it. If Call.md copies it instead, paste it in ChatGPT.
 
 ## 2.1.0
 

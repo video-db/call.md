@@ -1,7 +1,8 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import paths from '../../recorder/lib/paths.js';
 
+const FRAGMENTS_DIR = 'changelog.d';
 const manifests = ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json',
   'recorder/package.json', 'recorder/package-lock.json'];
 
@@ -19,7 +20,59 @@ export function changelogTop(text) {
   return text.match(/^## (.+)$/m)?.[1].trim() || '';
 }
 
-export function versionProblems({ plugin, marketplace, changelog, recorder, lock, readme }) {
+export function readFragments(root) {
+  const dir = join(root, FRAGMENTS_DIR);
+  if (!existsSync(dir)) return [];
+  const names = readdirSync(dir, { withFileTypes: true })
+    .filter(entry => !entry.isDirectory() && entry.name.endsWith('.md') && entry.name !== 'README.md' && !entry.name.startsWith('.'))
+    .map(entry => entry.name)
+    .sort();
+  return names.map(name => {
+    const file = join(dir, name);
+    const text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').trim();
+    if (!text) throw Error('Empty changelog fragment: ' + name);
+    if (/^#/m.test(text)) throw Error('Remove headings from changelog fragment: ' + name);
+    if (!/^- \S/.test(text)) throw Error('Changelog fragment must start with a "- " bullet: ' + name);
+    return { name, path: file, text };
+  });
+}
+
+export function mergeFragments(changelog, fragments = []) {
+  if (!fragments.length) return changelog;
+  const eol = changelog.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = changelog.replaceAll('\r\n', '\n');
+  const block = fragments.map(f => f.text.trimEnd()).join('\n');
+  const sections = normalized.split(/^## /m);
+  const unreleasedSections = sections.slice(1).filter(s => /^Unreleased(?:\n|$)/.test(s));
+  if (unreleasedSections.length > 1) throw Error('Expected a single Unreleased section in CHANGELOG.md');
+  let merged;
+  if (unreleasedSections.length === 1) {
+    if (!/^Unreleased(?:\n|$)/.test(sections[1] || '')) throw Error('Expected Unreleased before the first released version in CHANGELOG.md');
+    const existing = sections[1].slice('Unreleased'.length).trim();
+    const combined = existing ? existing + '\n' + block : block;
+    const rest = sections.slice(2).map(s => '## ' + s).join('');
+    merged = sections[0] + '## Unreleased\n\n' + combined + (rest ? '\n\n' + rest : '\n');
+  } else {
+    const firstHeading = normalized.match(/^## /m);
+    if (!firstHeading) throw Error('Expected a version heading in CHANGELOG.md');
+    const idx = firstHeading.index;
+    merged = normalized.slice(0, idx) + '## Unreleased\n\n' + block + '\n\n' + normalized.slice(idx);
+  }
+  return eol === '\r\n' ? merged.replaceAll('\n', '\r\n') : merged;
+}
+
+export function assembleChangelog(root, { check = false } = {}) {
+  const fragments = readFragments(root);
+  const changelogPath = join(root, 'CHANGELOG.md');
+  const changelog = readFileSync(changelogPath, 'utf8');
+  const merged = mergeFragments(changelog, fragments);
+  if (check || !fragments.length) return { updated: false, fragments, changelog: merged };
+  writeFileSync(paths.userPath(changelogPath), merged);
+  for (const fragment of fragments) unlinkSync(paths.userPath(fragment.path));
+  return { updated: true, fragments, changelog: merged };
+}
+
+export function versionProblems({ plugin, marketplace, changelog, recorder, lock, readme, fragments = [] }) {
   const problems = [];
   const version = plugin.version;
   const listed = (marketplace.plugins || []).map(p => p.version);
@@ -33,19 +86,21 @@ export function versionProblems({ plugin, marketplace, changelog, recorder, lock
     }
     if (!readme.includes('./call.md-' + version + '-linux-x64.deb')) problems.push('Check README install command');
   }
+  if (fragments?.length) problems.push('Unmerged changelog fragments in changelog.d: ' + fragments.map(f => f.name).join(', '));
   return problems;
 }
 
 export function readRelease(root) {
   const read = name => readFileSync(join(root, name), 'utf8');
   const [plugin, marketplace, recorder, lock] = manifests.map(name => JSON.parse(read(name)));
-  return { plugin, marketplace, recorder, lock, readme: read('README.md'), changelog: read('CHANGELOG.md') };
+  return { plugin, marketplace, recorder, lock, readme: read('README.md'), changelog: read('CHANGELOG.md'), fragments: readFragments(root) };
 }
 
 export function bump(root, { base, next }) {
   if (!next) throw Error('No product changes to release');
   const files = readRelease(root);
-  const { plugin, marketplace, recorder, lock, changelog } = files;
+  const { plugin, marketplace, recorder, lock, fragments } = files;
+  const changelog = mergeFragments(files.changelog, fragments);
   const headings = changelog.replaceAll('\r\n', '\n').split(/^## /m);
   if (plugin.version !== base || changelogTop(changelog) !== 'Unreleased' ||
       headings.filter(h => h.startsWith('Unreleased\n')).length !== 1 ||
@@ -53,17 +108,17 @@ export function bump(root, { base, next }) {
     throw Error('Expected the tagged version and a nonempty Unreleased section above ' + base);
   }
   // Validate every input before writing. Only root package versions move, never dependencies.
-  const errors = versionProblems({ ...files, changelog: '## ' + headings[2] });
+  const errors = versionProblems({ ...files, changelog: '## ' + headings[2], fragments: [] });
   if (errors.length) throw Error(errors.join('\n'));
   const oldLinks = downloads(base);
   for (const [platform, url] of Object.entries(downloads(next))) {
     files.readme = files.readme.replaceAll(oldLinks[platform], url);
   }
   files.readme = files.readme.replaceAll('./call.md-' + base + '-linux-x64.deb', './call.md-' + next + '-linux-x64.deb');
-  files.changelog = changelog.replace(/^## Unreleased$/m, '## ' + next);
+  files.changelog = changelog.replace(/^## Unreleased(?=\r?$)/m, '## ' + next);
   plugin.version = recorder.version = lock.version = lock.packages[''].version = next;
   for (const item of marketplace.plugins) item.version = next;
-  const after = versionProblems(files);
+  const after = versionProblems({ ...files, fragments: [] });
   if (after.length) throw Error(after.join('\n'));
   const json = obj => JSON.stringify(obj, null, 2) + '\n';
   // Keep the marketplace's compact arrays intact.
@@ -72,6 +127,7 @@ export function bump(root, { base, next }) {
   if (json(JSON.parse(market)) !== json(marketplace)) throw Error('Unexpected marketplace formatting');
   const output = [json(plugin), market, json(recorder), json(lock), files.readme, files.changelog];
   [...manifests, 'README.md', 'CHANGELOG.md'].forEach((name, i) => writeFileSync(paths.userPath(join(root, name)), output[i]));
+  for (const fragment of fragments) unlinkSync(paths.userPath(fragment.path));
 }
 
 export function releaseNotes(changelog, version) {

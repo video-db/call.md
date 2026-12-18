@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { decision, nextVersion, mergedPulls } from '../scripts/next-version.mjs';
-import { bump, downloads, readRelease, releaseNotes } from '../scripts/lib/release-version.mjs';
+import { assembleChangelog, bump, downloads, readRelease, releaseNotes } from '../scripts/lib/release-version.mjs';
 import { versionProblems } from '../scripts/release-preflight.mjs';
 
 const plan = (...labels) => decision('2.0.10', labels.map((type, number) => ({ number, labels: [type] })));
@@ -103,4 +104,71 @@ test('invalid versions, empty notes and stale downloads fail before any writes',
   put('README.md', 'missing');
   assert.throws(() => bump(root, plan('fix')), /README/);
   assert.equal(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8'), before);
+});
+
+test('assembleChangelog validates fragments, ignores docs/dotfiles, and handles Unreleased present or absent', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  put('changelog.d/README.md', '# Ignore me\n');
+  put('changelog.d/.gitkeep', '');
+  put('changelog.d/a-first.md', '- First entry.\n');
+  put('changelog.d/b-second.md', '- Second entry.\n');
+
+  const checkResult = assembleChangelog(root, { check: true });
+  assert.equal(checkResult.updated, false);
+  assert.equal(checkResult.fragments.length, 2);
+  assert.equal(existsSync(join(root, 'changelog.d/a-first.md')), true);
+  assert.doesNotMatch(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /First entry/);
+
+  const applied = assembleChangelog(root);
+  assert.equal(applied.updated, true);
+  assert.equal(existsSync(join(root, 'changelog.d/a-first.md')), false);
+  assert.equal(existsSync(join(root, 'changelog.d/b-second.md')), false);
+  assert.equal(existsSync(join(root, 'changelog.d/README.md')), true);
+  assert.equal(existsSync(join(root, 'changelog.d/.gitkeep')), true);
+  const updated = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+  assert.match(updated, /## Unreleased\n\n- \[See notes\]\(docs\/guide\.md\)\n- First entry\.\n- Second entry\.\n\n## 2\.0\.10/);
+
+  put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
+  put('changelog.d/fresh.md', '- Added above base.\n');
+  assembleChangelog(root);
+  assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /^# Changelog\n\n## Unreleased\n\n- Added above base\.\n\n## 2\.0\.10/);
+
+  put('changelog.d/bad.md', '## Heading not allowed\n- Item\n');
+  assert.throws(() => assembleChangelog(root, { check: true }), /Remove headings/);
+  put('changelog.d/bad.md', 'Missing bullet prefix.\n');
+  assert.throws(() => assembleChangelog(root, { check: true }), /"- " bullet/);
+  put('changelog.d/bad.md', '   \n');
+  assert.throws(() => assembleChangelog(root, { check: true }), /Empty changelog fragment/);
+});
+
+test('bump consumes changelog.d fragments atomically and versionProblems flags unmerged ones', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
+  put('changelog.d/fix-reminder.md', '- Reminders stay open after transient errors.\n');
+  assert.ok(versionProblems(readRelease(root)).some(p => p.includes('Unmerged changelog fragments') && p.includes('fix-reminder.md')));
+
+  put('README.md', 'missing');
+  const beforePlugin = readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8');
+  assert.throws(() => bump(root, plan('fix')), /README/);
+  assert.equal(existsSync(join(root, 'changelog.d/fix-reminder.md')), true);
+  assert.equal(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8'), beforePlugin);
+
+  const goodReadme = Object.values(downloads('2.0.10')).map(link => '[Get](' + link + ')').join('\n') +
+    '\nsudo apt install ./call.md-2.0.10-linux-x64.deb';
+  put('README.md', goodReadme);
+  bump(root, plan('fix'));
+  const files = readRelease(root);
+  assert.equal(files.plugin.version, '2.0.11');
+  assert.equal(files.fragments.length, 0);
+  assert.equal(existsSync(join(root, 'changelog.d/fix-reminder.md')), false);
+  assert.match(files.changelog, /^# Changelog\n\n## 2\.0\.11\n\n- Reminders stay open after transient errors\.\n\n## 2\.0\.10/);
+  assert.deepEqual(versionProblems(files), []);
+
+  const out = execFileSync(process.execPath, ['scripts/assemble-changelog.mjs', '--check'], {
+    cwd: new URL('../', import.meta.url),
+    encoding: 'utf8',
+  });
+  assert.match(out, /No pending changelog fragments|Checked/);
 });

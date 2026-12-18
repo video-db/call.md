@@ -2,7 +2,7 @@
 
 Ask a maintainer to apply exactly one type label from `feature`, `fix`, `improvement`, `breaking`, `docs` or `chore`
 
-CHANGELOG line under Unreleased (or explain why no user-facing line is needed)
+Changelog fragment under `changelog.d/` (or explain why no user-facing line is needed; do not edit `CHANGELOG.md`)
 
 ## Journeys
 

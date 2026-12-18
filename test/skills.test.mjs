@@ -205,7 +205,7 @@ test('the README privacy section says what reaches Claude, the AI coach and Vide
     /\*\*The calendar check\.\*\*.*already connected.*turn off Meeting reminders in Settings/,
     /New pages are private by default/,
     /VideoDB transcribes the audio with its AssemblyAI engine/,
-    /\*\*Speaker names and call names\.\*\*.*turn off Speaker names in Settings, Coach/,
+    /\*\*Speaker names and call names\.\*\*.*turn off Speaker names in Settings, Transcript & coaching/,
     /\*\*Noticing calls\.\*\*.*nothing about the app or the call is sent anywhere/,
     /to a basic model, for one tip/,
     /to a pro model, for the review/,

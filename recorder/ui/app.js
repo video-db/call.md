@@ -1143,25 +1143,51 @@
     const page = settingsPage;
     const panel = page.getElementById('tab-' + requestedTab) || page.getElementById('tab-general');
     const tabs = el('nav');
-    for (const button of page.querySelectorAll('.tabs button')) {
+    const navButtons = [...page.querySelectorAll('.tabs button')];
+    const navItem = (button) => {
       const label = el(button.getAttribute('aria-controls') === panel.id ? 'strong' : 'span');
       label.append(button.querySelector('svg').cloneNode(true), el('span', '', button.textContent));
-      tabs.append(label);
-    }
-    shell.append(tabs);
+      return label;
+    };
+    for (const button of navButtons.slice(0, -1)) tabs.append(navItem(button));
+    tabs.append(el('div', 'nav-spacer'));
+    const foot = el('div', 'nav-foot');
+    if (navButtons.length) foot.append(navItem(navButtons.at(-1)));
+    tabs.append(foot);
+    const main = el('div', 'settings-main');
+    const panelWrap = el('div', 'settings-panel');
     const linux = root.callmd.platform === 'linux';
+    const rows = settingsRows || {};
     const visible = {
-      'login-row': settingsRows.login, 'update-quit-row': settingsRows.updates, 'credits-row': settingsRows.credits,
-      'muted-row': settingsRows.muted && !linux, 'call-row': !linux, 'stop-row': !linux,
-      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !settingsRows.credits, 'ask-default': settingsRows.credits,
+      'login-row': rows.login, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
+      'muted-row': rows.muted && !linux, 'calls-head': !linux, 'calls-card': !linux, 'call-row': !linux, 'stop-row': !linux,
+      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits, 'ai-advanced': rows.credits,
     };
     for (const group of panel.children) {
       if (!(visible[group.id] ?? !group.hidden)) continue;
-      if (group.previousElementSibling?.id === 'ask-signed-out' && !settingsRows.credits) continue;
+      if (group.classList.contains('page-title')) {
+        const heading = el('h1', '', (group.querySelector('h1') || group).textContent);
+        if (group.querySelector('.info')) heading.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        panelWrap.append(heading);
+        continue;
+      }
+      if (group.classList.contains('adv-wrap')) {
+        const adv = el('div', 'adv-wrap');
+        const btn = group.querySelector('.adv-btn');
+        const head = el('div', 'adv-btn');
+        head.append(
+          btn.querySelector('svg').cloneNode(true),
+          el('span', '', group.querySelector('[id$="-advanced-head"]').textContent),
+          el('span', 'adv-hint', btn.querySelector('.adv-hint').textContent)
+        );
+        adv.append(head);
+        panelWrap.append(adv);
+        continue;
+      }
       if (group.matches('.seg-head, .lede')) {
         const heading = el(group.matches('.lede') ? 'p' : 'h2', '', group.textContent);
         if (group.querySelector('.info')) heading.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
-        shell.append(heading);
+        panelWrap.append(heading);
         continue;
       }
       const card = el('section', group.id);
@@ -1176,15 +1202,17 @@
         const label = source.querySelector('label') || source.firstElementChild;
         const row = el('div', source.classList.contains('stack') ? 'stack' : '', label.firstChild?.textContent || '');
         if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
-        if (source.querySelector('#auth') || (source.querySelector('#update-check') && settingsRows.updates)) row.classList.add('with-hint');
+        if (source.querySelector('#auth') || (source.querySelector('#update-check') && rows.updates)) row.classList.add('with-hint');
         if (source.id === 'during-row') row.textContent = label.textContent;
-        if (source.querySelector('#summary-info') && settingsRows.summaryChoice) {
+        if (source.querySelector('#summary-info') && rows.summaryChoice) {
           const name = el('span', 'summary-name', row.textContent);
-          name.append(source.querySelector('#summary-info svg').cloneNode(true));
+          const info = el('i');
+          info.append(source.querySelector('#summary-info svg').cloneNode(true));
+          name.append(info);
           row.replaceChildren(name);
-          if (settingsRows.summaryWidth) {
+          if (rows.summaryWidth) {
             const engines = el('i', 'sk summary-engines');
-            engines.style.width = settingsRows.summaryWidth + 'px';
+            engines.style.width = rows.summaryWidth + 'px';
             row.append(engines);
           }
         } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
@@ -1195,29 +1223,29 @@
         }
         card.append(row);
       }
-      if (group.id === 'summary-card' && settingsRows.summary) {
+      if (group.id === 'summary-card' && rows.summary) {
         const prompt = el('i', 'sk prompt');
-        prompt.style.height = settingsRows.promptHeight + 'px';
+        prompt.style.height = rows.promptHeight + 'px';
         card.append(prompt);
       }
       if (group.id === 'meetings-card') {
         const status = el('div', 'meeting-status');
-        status.style.minHeight = (settingsRows.updated ? 65 : settingsRows.configured ? 51 : 45) + 'px';
+        status.style.minHeight = (rows.updated ? 56 : rows.configured ? 47 : 39) + 'px';
         status.append(el('i', 'sk'));
         card.append(status);
       }
-      if (card.childElementCount) shell.append(card);
+      if (card.childElementCount) panelWrap.append(card);
     }
-    shell.append(el('footer', '', page.getElementById('msg').textContent));
+    main.append(panelWrap, el('footer', '', page.getElementById('msg').textContent));
+    shell.append(tabs, main);
     $('content').replaceChildren(shell);
-    tabs.classList.toggle('compact', tabs.lastElementChild.getBoundingClientRect().right > tabs.getBoundingClientRect().right);
   }
   function settingsBounds() {
     const r = $('content').getBoundingClientRect();
     send({ type: 'settings-bounds', rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
   }
   function showSettings(tab, rows) {
-    requestedTab = tab === 'ask' ? 'assistants' : tab;
+    requestedTab = { ask: 'ai', assistants: 'ai', coach: 'transcript', about: 'account' }[tab] || tab;
     settingsRows = rows;
     go('settings'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; quoteHide(); header();
     $('content').className = 'content settings-content'; $('content').setAttribute('aria-busy', 'false');

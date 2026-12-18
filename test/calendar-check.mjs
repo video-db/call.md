@@ -337,7 +337,7 @@ test('meetings setup: Continue is faded and inert until an app is chosen, then g
   }, data);
   await p.goto(new URL('../recorder/ui/settings.html', import.meta.url).href);
   await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'load'));
-  await p.evaluate(() => window.showTab('assistants'));
+  await p.evaluate(() => window.showTab('calendar'));
   await p.locator('#meetings-sync').evaluate(sw => sw.click());
   const sheet = p.locator('#meetings-sheet[open]');
   const next = sheet.getByRole('button', { name: 'Continue' });

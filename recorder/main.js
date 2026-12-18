@@ -66,6 +66,7 @@ const { keyText, keyLabel, defaultHotkeys, SUGGESTED_RECORD_KEYS, sameShortcut, 
 const { Auth, isWebUrl, looksLikeApiKey, MESSAGES: AUTH_MESSAGES } = require('./lib/auth');
 const { savedSignIns } = require('./lib/credentials');
 const Card = require('./lib/connect-card');
+const ChatGPTDraft = require('./lib/chatgpt-draft');
 const CodexConfig = require('./lib/codex-config');
 const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
@@ -1775,6 +1776,27 @@ function lastCallEndedAt() {
   const newest = (recorder.recentCalls(1) || [])[0];
   return newest ? newest.ended_at : null;
 }
+function chatGPTDraftHint(outcome) {
+  const text = outcome === 'copied' ? 'Question copied. Paste it in ChatGPT'
+    : outcome === 'failed' ? "Couldn't copy the prompt" : 'Asking ChatGPT';
+  flash({ kind: 'hint', tag: 'ChatGPT', text, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 8000 });
+}
+
+function copyChatGPTDraft() {
+  if (auth?.status().signedIn) chatGPTDraftHint(ChatGPTDraft.copyDraft(clipboard, SERVERS.chatgpt));
+}
+
+async function openChatGPTDraft(route, topic, from) {
+  const desktop = route.opens === 'app';
+  const outcome = QA_NO_BROWSER ? (desktop ? 'app' : 'web') : await ChatGPTDraft.openDraft({
+    desktop, connectUrl: SERVERS.chatgpt, shell, clipboard, protocolApp: url => app.getApplicationNameForProtocol(url),
+  });
+  const opens = outcome === 'copied' ? 'clipboard' : outcome;
+  log('info', 'ask', { assistant: 'chatgpt', app: route.app, opens, topic });
+  if (outcome !== 'failed') track('callmd_ask_opened', { assistant: 'chatgpt', opens, topic, from, own_question: false, live: Boolean(recorder.m?.live) });
+  if (auth?.status().signedIn) chatGPTDraftHint(outcome);
+}
+
 /** What Ask opens now, from anywhere but the app window's call page (lib/assistants.js askAbout). */
 function askTopic({ check = false, selected = false } = {}) {
   return askAbout({ check, selected, live: Boolean(recorder.m && (recorder.m.live || recorder.m.dir)), endedAt: lastCallEndedAt() });
@@ -1792,6 +1814,9 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
   // Asking (or checking) never changes the assistant's state: only the person's I've done it sets it up.
   const asked = check ? '' : cleanQuestion(ask);
   const topic = asked ? 'call' : askTopic({ check, selected: Boolean(selectedCall) });
+  if (id === 'chatgpt' && topic !== 'call' && !quiet && paste) {
+    return openChatGPTDraft(route, topic, from);
+  }
   // The call's ids, so the chat can prove it sees the account Call.md records into; and where to connect if it can't.
   const call = topic === 'call' ? selectedCall || askCall() : null;
   // A transcript question can wait in the chooser while the recording ends.

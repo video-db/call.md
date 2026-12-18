@@ -350,30 +350,47 @@ test('desktop discovery checks the final candidate on each platform', (t) => {
   }
 });
 
-test('Check, onboarding Try it and idle Ask open identical prompts, while a pending Ask keeps its call', () => {
+test('Check, onboarding Try it and idle Ask open identical prompts, while a pending Ask keeps its call', async () => {
   const { readFileSync } = require('node:fs');
   const { runInNewContext } = require('node:vm');
   const main = readFileSync(require.resolve('../main.js'), 'utf8');
-  const fn = name => main.slice(main.indexOf('function ' + name + '(')).split('\n}')[0] + '\n}';
+  const fn = name => main.slice(main.lastIndexOf('\n', main.indexOf('function ' + name + '(')) + 1).split('\n}')[0] + '\n}';
   for (const id of ['claude', 'chatgpt']) {
     const opened = [];
     const noop = () => {};
     const setup = { card: { id, done: true } };
     const env = {
       ...require('../lib/assistants'), setup, recorder: {}, SERVERS: SERVER_SETS.production,
+      ChatGPTDraft: require('../lib/chatgpt-draft'), clipboard: {}, chatGPTDraftHint: noop,
       auth: { status: () => ({ signedIn: true, email: 'private@example.test' }) },
       assistantRoutes: () => [{ id, opens: 'web' }], lastCallEndedAt: () => null,
       QA_NO_BROWSER: false, shell: { openExternal: async url => opened.push(new URL(url).searchParams.get('q')) },
       log: noop, track: noop, flash: noop, refreshSetup: noop, showConnectCard: noop, connectCard: null,
     };
-    runInNewContext(['askTopic', 'askIn', 'connectCardAction'].map(fn).join('\n'), env);
-    env.askIn(id);
+    runInNewContext(['askTopic', 'openChatGPTDraft', 'askIn', 'connectCardAction'].map(fn).join('\n'), env);
+    await env.askIn(id);
     env.lastCallEndedAt = () => Date.now();
-    env.askIn(id, { check: true, from: 'settings' });
-    env.askIn(id, { check: true, from: 'app' });
+    await env.askIn(id, { check: true, from: 'settings' });
+    await env.askIn(id, { check: true, from: 'app' });
     env.connectCardAction('try', null, setup.card);
     assert.deepEqual(opened, Array(4).fill(env.callsQuestion({ connectUrl: env.SERVERS[id] })));
     env.connectCardAction('try', null, { id, done: true, ask: 'What changed?', call: { sessionId: 'cap-demo' } });
     assert.match(opened[4], /cap-demo[\s\S]*What changed/);
+    if (id === 'chatgpt') {
+      env.assistantRoutes = () => [{ id, opens: 'app' }];
+      env.app = { getApplicationNameForProtocol: () => 'ChatGPT' };
+      env.shell.openExternal = async url => opened.push(url);
+      // Stub the platform so this test never queries desktop settings on Linux.
+      const draft = env.ChatGPTDraft;
+      env.ChatGPTDraft = { openDraft: options => draft.openDraft({ ...options, platform: 'darwin' }) };
+      await env.askIn(id, { check: true });
+      assert.equal(opened[5], 'codex://new?prompt=' + encodeURIComponent(opened[0]));
+      env.recorder.m = { live: true };
+      env.askCall = () => ({ sessionId: 'cap-demo' });
+      env.tipDone = env.duringAsked = noop;
+      env.IS_MAC = true;
+      env.askIn(id, { quiet: true, background: true, paste: false });
+      assert.match(opened[6], /^https:\/\/chatgpt\.com\/\?q=.*cap-demo/);
+    }
   }
 });

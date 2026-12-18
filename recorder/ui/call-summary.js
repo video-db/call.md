@@ -44,10 +44,6 @@
       : state.kind === 'markdown' ? wordCount(state.markdown) : 0;
     return Math.max(1, Math.ceil(words / 200));
   }
-  /** The jump chips: each section with items, in page order, with its count. */
-  function jumpCounts(data) {
-    return SECTIONS.map(([key, label]) => ({ key, label, count: rowsOf(data && data[key]).length })).filter((s) => s.count);
-  }
   /**
    * An action item's owner, only when its words name one as "Owner: Dan" (at the end, or in brackets): { text, owner },
    * the text without the owner. Otherwise the text as it is and no owner: an owner is never guessed from the words.
@@ -94,25 +90,11 @@
     line.append(mark, words);
     return line;
   }
-  /** A jump chip scrolls the column to its section, whose heading takes the focus for the keyboard. */
-  function jump(ctx, key) {
-    const { doc, RM } = ctx, body = doc.getElementById('call-body'), heading = doc.getElementById(`summary-${key}`);
-    if (!body || !heading) return;
-    const top = body.scrollTop + heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
-    body.scrollTo({ top: Math.max(0, top), behavior: RM.matches ? 'auto' : 'smooth' });
-    heading.focus({ preventScroll: true });
-  }
   function structured(ctx, pane, data) {
-    const { el, button } = ctx;
+    const { el } = ctx;
     for (const row of rowsOf(data.overview)) {
       const p = el('p', 'outcome', row.text), c = ctx.chip(row.at, text(row.quote)); if (c) p.append(c);
       pane.append(p);
-    }
-    const counts = jumpCounts(data);
-    if (counts.length) {
-      const chips = el('div', 'jump'); chips.setAttribute('aria-label', 'Go to');
-      for (const s of counts) { const b = button(s.label, '', () => jump(ctx, s.key)); b.dataset.jump = s.key; b.append(el('b', '', s.count)); chips.append(b); }
-      pane.append(chips);
     }
     for (const [key, label] of SECTIONS) {
       const rows = rowsOf(data[key]);
@@ -149,7 +131,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, jumpCounts, ownerOf, notesStatus, render };
+  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -263,10 +263,22 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (!win || win.isDestroyed()) return open();
     revealExisting(x11 && process.hrtime.bigint());
   }
-  /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
+  const SETTINGS_TAB_ALIASES = { coach: 'transcript', assistants: 'ai', ask: 'ai', about: 'account' };
+  const SETTINGS_FIELD_TABS = {
+    apikey: 'account',
+    'detect-calls': 'recording',
+    'minimise-bar': 'appearance',
+    'key-record': 'shortcuts',
+    'open-calls': 'general',
+    'answer-here': 'ai',
+    'summary-prompt': 'ai',
+    'meetings-sync': 'calendar',
+    'meetings-setup': 'calendar',
+  };
+  /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {
     openingRows = settings.rows?.();
-    openingTab = tab || (focus === 'apikey' ? 'account' : null);
+    openingTab = SETTINGS_FIELD_TABS[focus] || SETTINGS_TAB_ALIASES[tab] || tab || null;
     open(null, { view: 'settings' });
     if (!pane) createSettings();
     if (!paneOpen) {

@@ -175,11 +175,11 @@ test('a newer Settings choice cancels delayed shortcut focus and meeting setup',
   const p = await page(t, 'settings', settings({ routes: routes() }));
   for (const [tab, field] of [['general', 'key-record'], ['assistants', 'meetings-setup']]) {
     await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
-    await p.click('#tabbtn-about');
+    await p.click('#tabbtn-account');
     await fillSettings(p);
-    assert.equal(await p.locator('#tab-about').isVisible(), true);
+    assert.equal(await p.locator('#tab-account').isVisible(), true);
     assert.equal(await p.locator('dialog[open]').count(), 0);
-    assert.equal(await p.evaluate(() => document.activeElement.id), 'tabbtn-about');
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'tabbtn-account');
     await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
     await p.evaluate(() => qa.emit({ type: 'focus', tab: 'recording' }));
     await fillSettings(p);
@@ -199,9 +199,9 @@ test('reopening Settings before the sheet close event keeps the new tab free of 
     qa.emit({ type: 'show' });
     qa.emit({ type: 'focus', tab: 'about' });
     await closed;
-    return { stale: sheet.open, about: !document.getElementById('tab-about').hidden };
+    return { stale: sheet.open, account: !document.getElementById('tab-account').hidden };
   });
-  assert.deepEqual(result, { stale: false, about: true });
+  assert.deepEqual(result, { stale: false, account: true });
 });
 
 test('Settings selects its platform before the first load and keeps the Windows card edge fixed', async t => {
@@ -216,11 +216,11 @@ test('Settings selects its platform before the first load and keeps the Windows 
     await app.setViewportSize({ width: 896, height: 604 });
     await pane.setViewportSize({ width: 684, height: 552 });
     const rows = { credits: true, summary: true, promptHeight: 94 };
-    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
-    await delayedSettings(pane, rows, 'assistants');
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'ai', rows }), rows);
+    await delayedSettings(pane, rows, 'ai');
     const geometry = (page, selector) => page.locator(selector).first().evaluate(card => {
       const slot = document.getElementById('content');
-      const scroller = slot || document.scrollingElement;
+      const scroller = document.querySelector('.settings-main') || slot || document.scrollingElement;
       return {
         gutter: getComputedStyle(scroller).scrollbarGutter,
         scrollbar: getComputedStyle(scroller, '::-webkit-scrollbar').width,
@@ -228,19 +228,19 @@ test('Settings selects its platform before the first load and keeps the Windows 
       };
     });
     const shell = await geometry(app, '.settings-loading section');
-    const pending = await geometry(pane, '#tab-assistants .card');
+    const pending = await geometry(pane, '#tab-ai .card');
     await fillSettings(pane);
     assert.equal(shell.gutter, 'stable');
     if (platform === 'win32') assert.equal(shell.scrollbar, '8px');
     assert.deepEqual(pending, shell);
-    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+    assert.deepEqual(await geometry(pane, '#tab-ai .card'), shell);
     // A short page must keep the same edge even when no thumb is needed.
     await pane.setViewportSize({ width: 684, height: 1050 });
-    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+    assert.deepEqual(await geometry(pane, '#tab-ai .card'), shell);
   }
 });
 
-test('Settings tabs stay in place across both narrow spacing breakpoints', async t => {
+test('Settings sidebar items stay in place across normal and narrow pane breakpoints', async t => {
   const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
   t.after(() => engine.close());
   const data = { ...settings({ routes: routes() }), platform: 'win32' };
@@ -250,31 +250,34 @@ test('Settings tabs stay in place across both narrow spacing breakpoints', async
   const positions = (page, selector) => page.locator(selector).evaluateAll(async tabs => {
     await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const left = document.getElementById('content')?.getBoundingClientRect().left || 0;
-    return tabs.map(tab => Math.round(tab.getBoundingClientRect().left - left));
+    const box = document.getElementById('content')?.getBoundingClientRect() || { left: 0, top: 0 };
+    return tabs.map(tab => {
+      const r = tab.getBoundingClientRect();
+      return [Math.round(r.left - box.left), Math.round(r.top - box.top), Math.round(r.height)];
+    });
   });
-  for (const width of [764, 765, 768, 820, 821, 824]) {
+  for (const width of [680, 720, 760, 768, 824, 896]) {
     await app.setViewportSize({ width, height: 1102 });
-    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'about', rows }), rows);
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'account', rows }), rows);
     const rect = await app.locator('#content').boundingBox();
     await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
-    await delayedSettings(pane, rows, 'about');
-    const shell = await positions(app, '.settings-loading nav > *');
-    assert.equal(shell.length, 6);
+    await delayedSettings(pane, rows, 'account');
+    const shell = await positions(app, '.settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > *');
+    assert.equal(shell.length, 8);
     assert.deepEqual(await positions(pane, '.tabs button'), shell);
     await fillSettings(pane);
     assert.deepEqual(await positions(pane, '.tabs button'), shell);
   }
 });
 
-test('Assistants reserves the measured Summary choices on cold and reused visits', async t => {
+test('AI & summaries reserves the measured Summary choices on cold and reused visits', async t => {
   const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
   t.after(() => engine.close());
   const opts = { deviceScaleFactor: 1.5, engine };
   const geometry = (page, shell = false) => page.evaluate(shell => {
     const row = document.querySelector(shell ? '.summary-card > div:nth-child(2)' : '[data-feature="summary"] .row');
-    const meetings = document.querySelector(shell ? '.meetings-card' : '#meetings-card');
-    return [row.offsetHeight, Math.round(meetings.getBoundingClientRect().top - (document.getElementById('content')?.getBoundingClientRect().top || 0))];
+    const card = document.querySelector(shell ? '.summary-card' : '#summary-card');
+    return [row.offsetHeight, Math.round(card.getBoundingClientRect().bottom - (document.getElementById('content')?.getBoundingClientRect().top || 0))];
   }, shell);
   for (const signedIn of [true, false]) {
     const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'win32' };
@@ -283,30 +286,36 @@ test('Assistants reserves the measured Summary choices on cold and reused visits
     // On the very first visit there is no measurement. A later cold document gets only the width.
     const first = await page(t, 'settings', data, { ...opts, pane: true });
     await first.setViewportSize({ width: 588, height: 820 });
-    await delayedSettings(first, rows, 'assistants');
+    await delayedSettings(first, rows, 'ai');
     assert.equal(await first.locator('.summary-engines').isVisible(), false);
     await fillSettings(first);
     await first.waitForFunction(() => qa.sent.some(m => m.type === 'summary-width'));
     rows.summaryChoice = true;
     rows.summaryWidth = await first.evaluate(() => qa.sent.filter(m => m.type === 'summary-width').at(-1).width);
+    const promptFor = async (paneWidth) => {
+      await first.setViewportSize({ width: paneWidth, height: 820 });
+      return first.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.getElementById('summary-prompt').offsetHeight)))));
+    };
     const pane = await page(t, 'settings', data, { ...opts, pane: true });
     // Repeat the narrow open in the same document before widening the pane.
-    for (const width of [768, 768, 824, 896]) {
+    for (const width of [824, 824, 1060, 1090]) {
       await app.setViewportSize({ width, height: 872 });
-      await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
       const rect = await app.locator('#content').boundingBox();
+      rows.promptHeight = await promptFor(Math.round(rect.width));
+      await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'ai', rows }), rows);
       await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
-      await delayedSettings(pane, rows, 'assistants');
+      await delayedSettings(pane, rows, 'ai');
       const shell = await geometry(app, true);
       assert.deepEqual(await geometry(pane), shell, 'pending at ' + width);
       await fillSettings(pane);
       assert.deepEqual(await geometry(pane), shell, 'filled at ' + width);
-      assert.equal(shell[0] > 54, width === 768);
+      assert.equal(shell[0] > 54, width === 824);
+      await app.evaluate(() => qa.emit({ type: 'open', view: 'calls' }));
     }
   }
 });
 
-for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
+for (const signedIn of [false, true]) test('AI & summaries and Calendar & reminders keep their layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
   const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
   const app = await page(t, 'app', data);
   const p = await page(t, 'settings', data, { pane: true });
@@ -318,16 +327,34 @@ for (const signedIn of [false, true]) test('Assistants keeps its layout on cold 
   });
   for (const summary of [true, false]) {
     const rows = { credits: signedIn, summary, summaryChoice: true, promptHeight: 94, configured: !summary };
-    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'ai', rows }), rows);
     await p.evaluate(on => { qa.data.features.summary.on = on; qa.data.settings.summary = on; qa.data.features.meetings.configured = !on; }, summary);
-    await delayedSettings(p, rows, 'assistants');
+    await delayedSettings(p, rows, 'ai');
     const shell = await bounds(app, '.settings-loading section');
-    const pending = await bounds(p, '#tab-assistants .card');
+    const pending = await bounds(p, '#tab-ai .card');
     await fillSettings(p);
-    const filled = await bounds(p, '#tab-assistants .card');
-    assert.equal(filled.length, signedIn ? 3 : 2);
+    const filled = await bounds(p, '#tab-ai .card');
+    assert.equal(filled.length, signedIn ? 2 : 1);
     assert.deepEqual(shell, filled);
     assert.deepEqual(pending, filled);
+    await app.evaluate(() => qa.emit({ type: 'open', view: 'calls' }));
+  }
+  for (const configured of [false, true]) {
+    const calRows = { credits: signedIn, summary: true, summaryChoice: true, promptHeight: 94, configured, updated: configured };
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'calendar', rows }), calRows);
+    await p.evaluate((configured) => {
+      qa.data.features.meetings.on = configured;
+      qa.data.features.meetings.configured = configured;
+      qa.data.features.meetings.run = configured ? { engine: 'codex', result: 'ok', updatedAt: Date.now(), count: 3, calendar_account: 'Workspace' } : null;
+    }, configured);
+    await delayedSettings(p, calRows, 'calendar');
+    const calShell = await bounds(app, '.settings-loading section');
+    const calPending = await bounds(p, '#tab-calendar .card');
+    await fillSettings(p);
+    const calFilled = await bounds(p, '#tab-calendar .card');
+    assert.equal(calFilled.length, 3);
+    assert.deepEqual(calShell, calFilled);
+    assert.deepEqual(calPending, calFilled);
     await app.evaluate(() => qa.emit({ type: 'open', view: 'calls' }));
   }
 });
@@ -451,7 +478,7 @@ test('signed-out controls on each platform', async (t) => {
       assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);
-      assert.doesNotMatch(await s.locator('#tab-assistants').innerText(), /;|undefined|null/);
+      assert.doesNotMatch(await s.locator('#tab-ai').innerText(), /;|undefined|null/);
       if (signedIn) assert.equal(await s.locator('.opens [data-v=app]:disabled').count(), 2);
     }
   }
@@ -755,9 +782,11 @@ async function shot(s, name, locator = setupSheet(s)) {
 }
 
 async function setup(t, over = {}) {
-  return page(t, 'settings', card(settings({ routes: routes() }), { meetings: {
+  const s = await page(t, 'settings', card(settings({ routes: routes() }), { meetings: {
     selected: CLAUDE, engines: [EA(CLAUDE)], missing: [MISSING[0]], ...over,
   } }));
+  await s.evaluate(() => window.showTab('calendar'));
+  return s;
 }
 
 test('Calls opens the Meeting integration sheet without enabling it', async t => {
@@ -1172,80 +1201,66 @@ test('A failed read can be retried, and calendar title markup stays text', async
   assert.equal(await setupSheet(s).getByText(title, { exact: true }).count(), 1);
 });
 
-test('very narrow Settings keeps only the active tab label and restores all names when they fit', async (t) => {
+test('very narrow Settings collapses the sidebar to icons and restores all eight section names when wide enough', async (t) => {
   const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
   await p.evaluate(() => document.fonts.ready);
   const tabs = p.getByRole('tab');
-  const names = ['General', 'Coach', 'Assistants', 'Recording', 'Account', 'About'];
-  for (const width of [486, 446, 406, 486]) {
+  const names = ['General', 'Appearance', 'Recording', 'Transcript & coaching', 'AI & summaries', 'Calendar & reminders', 'Shortcuts', 'Account & about'];
+  for (const width of [580, 486, 446, 406, 580]) {
     await p.setViewportSize({ width, height: 460 });
-    // Always require compact at 406 and full at 486. At other widths a scrollbar
-    // can change the fit. Measure all six labels, icons and gaps off the live row.
-    const compact = width === 406 ? true : width === 486 ? false : await p.locator('.tabs').evaluate(row => {
-      const full = row.cloneNode(true);
-      full.classList.remove('compact');
-      full.style.cssText = 'position: fixed; visibility: hidden; width: max-content; max-width: none';
-      row.after(full);
-      const needed = full.getBoundingClientRect().width;
-      full.remove();
-      return needed > row.getBoundingClientRect().width;
-    });
-    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 1 : 6, { timeout: 2000 });
+    const compact = width <= 560;
+    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 0 : 8, { timeout: 2000 });
     for (const name of names) {
       const tab = p.getByRole('tab', { name, exact: true });
       await tab.click();
       assert.equal(await tab.getAttribute('aria-selected'), 'true');
       const labels = await p.locator('.tabs button span:visible').allTextContents();
-      assert.deepEqual(labels, compact ? [name] : names);
+      assert.deepEqual(labels, compact ? [] : names);
       if (!compact) continue;
       for (const button of await tabs.all()) {
         assert.ok(await button.evaluate(el => {
           const r = el.getBoundingClientRect();
+          const midY = (r.top + r.bottom) / 2;
           return r.width >= 36 && r.height >= 36 && r.right <= document.body.clientWidth - 12 &&
-            [r.left + 2, r.right - 2].every(x => [r.top + 2, r.bottom - 2].every(y => el.contains(document.elementFromPoint(x, y))));
+            el.contains(document.elementFromPoint(r.left + 1, midY)) &&
+            el.contains(document.elementFromPoint(r.right - 1, midY)) &&
+            [r.left + 4, r.right - 4].every(x => [r.top + 4, r.bottom - 4].every(y => el.contains(document.elementFromPoint(x, y))));
         }));
       }
     }
     if (compact) {
-      await p.keyboard.press('ArrowRight');
+      await p.keyboard.press('ArrowDown');
       assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
-      const about = tabs.last();
-      await about.hover();
-      assert.equal(await about.evaluate(el => getComputedStyle(el, '::after').content), '"About"');
-      assert.equal(await p.locator('.tabs').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+      const account = tabs.last();
+      await account.hover();
+      assert.equal(await account.evaluate(el => getComputedStyle(el, '::after').content), '"Account & about"');
     }
   }
-  for (const width of [620, 621, 630, 640, 641, 640, 630, 621, 620]) {
+  for (const width of [580, 620, 640, 780]) {
     await p.setViewportSize({ width, height: 460 });
     await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(await p.locator('.tabs button span:visible').allTextContents(), names, `full labels at ${width}`);
   }
-  await p.emulateMedia({ reducedMotion: 'no-preference' });
-  await p.setViewportSize({ width: 406, height: 460 });
-  const durations = await p.locator('.tabs.compact').evaluate(row => {
-    window.showTab('coach');
-    return row.getAnimations({ subtree: true })
-      .filter(a => a.effect.target.tagName === 'BUTTON' && a.effect.getKeyframes().some(k => k.width))
-      .map(a => a.effect.getTiming().duration);
-  });
-  assert.deepEqual(durations, [160, 160]);
 });
 
-test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t) => {
+test('Settings keeps every sidebar section clear of the scrollbar in wider and narrow panes', async (t) => {
   const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
   await p.evaluate(() => document.fonts.ready);
   const tabs = p.getByRole('tab');
-  assert.equal(await tabs.count(), 6);
-  for (const width of [480, 486, 500, 514, 540, 580, 621, 780]) {
+  assert.equal(await tabs.count(), 8);
+  for (const width of [486, 540, 561, 580, 621, 780]) {
     await p.setViewportSize({ width, height: 460 });
-    await p.waitForFunction(() => !document.querySelector('.tabs.compact'));
-    assert.equal(await p.locator('.tabs button span:visible').count(), 6, `labels at ${width}`);
+    const expected = width <= 560 ? 0 : 8;
+    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, expected);
     for (const tab of await tabs.all()) {
       const clear = await tab.evaluate(button => {
         const { left, right, top, bottom } = button.getBoundingClientRect();
-        return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y => button.contains(document.elementFromPoint(x, y))));
+        const midY = (top + bottom) / 2;
+        return button.contains(document.elementFromPoint(left + 1, midY)) &&
+          button.contains(document.elementFromPoint(right - 1, midY)) &&
+          [left + 4, right - 4].every(x => [top + 4, bottom - 4].every(y => button.contains(document.elementFromPoint(x, y))));
       });
-      assert.ok(clear, `${await tab.innerText()} at ${width}`);
+      assert.ok(clear, `${await tab.getAttribute('aria-label')} at ${width}`);
       await tab.click();
       assert.equal(await tab.getAttribute('aria-selected'), 'true');
     }
@@ -2297,10 +2312,10 @@ test('Settings separates short names from explanations and live values', async t
   assert.match(await s.locator('#dnd option:checked').textContent(), /^Until /);
   const labels = await s.locator('.row label').evaluateAll(nodes => nodes.map(n => n.innerText.trim()));
   assert.deepEqual(labels.filter(name => name.endsWith('…') || name.split(/\s+/).length > 4), []);
-  await s.locator('#tabbtn-assistants').click();
+  await s.locator('#tabbtn-ai').click();
   assert.ok(await s.locator('label[for="summary"] + #summary-info').isVisible());
   assert.equal(await s.getByRole('switch', { name: 'Summary after each call', exact: true }).count(), 1);
-  await s.locator('#tabbtn-general').click();
+  await s.locator('#tabbtn-shortcuts').click();
   for (const role of ['heading', 'group']) {
     assert.equal(await s.getByRole(role, { name: 'Shortcuts', exact: true }).count(), 1, role);
   }

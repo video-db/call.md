@@ -44,7 +44,7 @@ The standalone app updates itself from 2.0.5 onwards. If you have an earlier ver
 
 - **Records with one click.** Floating controls at the bottom of your screen, or a keyboard shortcut. It records your microphone and your computer's audio, so it works with Zoom, Google Meet, Microsoft Teams or any other call app.
 - **Record your screen on Mac and Windows.** Both record the main display by default. Click the screen icon during a call to pause the picture while audio continues. Before recording, click the screen button to choose a display or Audio only. On Mac you can also choose a window. Linux records audio only.
-- **Minimise the controls.** The bar shrinks to ■ time a moment into each recording. It stays full while you use the controls, read the transcript or have a menu, picker or card open. Turn off **Shrink while recording** in Settings › General to keep it full. You can still double-click a gap to minimise it. Hover over the pill to see the controls or click the time to stop.
+- **Minimise the controls.** The bar shrinks to ■ time a moment into each recording. It stays full while you use the controls, read the transcript or have a menu, picker or card open. Turn off **Shrink while recording** in Settings › Appearance to keep it full. You can still double-click a gap to minimise it. Hover over the pill to see the controls or click the time to stop.
 - **Live transcript.** The latest lines appear above the controls. The transcript stays visible when the bar shrinks, whether it shrinks automatically or you minimise it. Use the corner button to keep it in a separate window.
 - **Live coaching.** Short tips when you talk too much, run a long monologue or ask few questions, plus an AI coach you can steer in plain words.
 - **Review your calls.** At Stop, Call.md creates a private VideoDB page and opens it in your browser by default. Use **Share** in VideoDB to add viewers by email or enable access for anyone with the link. Viewers can see the title, date, length and current step, then play the recording and read the transcript and notes as they become ready. Choose **Recent Calls › Copy Last Call Link** to copy the newest call’s page link. Choosing **Settings › General › Open finished calls in › Call.md app** or turning off automatic opening still publishes the page.
@@ -78,19 +78,19 @@ Then ask, for example: "Find my pricing call from Tuesday and list what we agree
 
 Call.md has no plugin or connector of its own for this. It uses VideoDB's, and you are already signed in to VideoDB in Call.md. During setup, **Which AI app is your default?** offers Claude and ChatGPT. If you click **Skip**, the first Saved card has **Ask** beside Open. Ask keeps your question while you set a default. The first app you use becomes your default, even if both apps already have access to VideoDB, and the other stays one click away.
 
-Open **Settings › Assistants**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks the assistant to find your Call.md recordings and list recent processed calls. A new account may have no recordings yet.
+Open **Settings › AI & summaries**. Under **Default AI app**, click Claude or ChatGPT to make it the default, and set App or Web separately for each. A **Default** tag marks it. To connect an app, click its faded logo and follow the steps, then choose **I've done it** and **Try it**. **Check** asks the assistant to find your Call.md recordings and list recent processed calls. A new account may have no recordings yet.
 
 While signed in, use **Ask** on the full bar while recording or paused. It asks your assistant to show VideoDB’s live transcript in the chat. After Stop, use the Saved card, the ⋮ list, the menu bar or the call in the Call.md window. The browser page has no Ask. With Claude set up as your default, **Ask Claude** uses the last call for an hour.
 
-For answers inside Call.md, turn on **Settings › Assistants › Chat with the meeting** (preview). Choose Claude Code or Codex. In a saved call, choose **Or answer here with Claude Code** or **Or answer here with Codex**. Call.md asks once per assistant before sharing call text with Anthropic or OpenAI under your account.
+For answers inside Call.md, turn on **Settings › AI & summaries › Chat with the meeting** (preview). Choose Claude Code or Codex. In a saved call, choose **Or answer here with Claude Code** or **Or answer here with Codex**. Call.md asks once per assistant before sharing call text with Anthropic or OpenAI under your account.
 
-In **Settings › Assistants › Meeting integration**, turn on **Upcoming meetings** to read your calendar through Claude Code or Codex. Your next meetings then show under **Coming up** at the top of Calls, where you can join and record them. Under **Summary after each call**, choose VideoDB, Claude Code or Codex. VideoDB writes summaries by default and steps in if your chosen assistant can’t. It uses your VideoDB credits. See the [guide](docs/guide.md#use-it).
+In **Settings › Calendar & reminders**, turn on **Upcoming meetings** to read your calendar through Claude Code or Codex. Your next meetings then show under **Coming up** at the top of Calls, where you can join and record them. Under **Settings › AI & summaries › Summary after each call**, choose VideoDB, Claude Code or Codex. VideoDB writes summaries by default and steps in if your chosen assistant can’t. It uses your VideoDB credits. See the [guide](docs/guide.md#use-it).
 
 ## Privacy
 
 Recordings and transcripts go to your VideoDB account. At Stop, Call.md also creates a private page that you can share from the console. See [Privacy and data](docs/guide.md#privacy-and-data) for what each service receives and how to take down a page.
 
-**Usage data.** Call.md shares usage events with Amplitude from first launch by default. Turn sharing off in **Settings › About › Share usage data**. See [Usage data](docs/guide.md#usage-data) for what is sent and how to disable sharing before launch.
+**Usage data.** Call.md shares usage events with Amplitude from first launch by default. Turn sharing off in **Settings › Account & about › Share usage data**. See [Usage data](docs/guide.md#usage-data) for what is sent and how to disable sharing before launch.
 
 ## More
 

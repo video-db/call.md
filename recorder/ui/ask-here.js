@@ -110,17 +110,26 @@
     return page ? (root.callmdSelectedCall && root.callmdSelectedCall()) || null : null;
   };
 
+  const stateAgent = (s) => {
+    const raw = s?.features?.chat?.selected || s?.answerHere?.agent;
+    if (!raw) return null;
+    return raw === 'claude-code' || raw === 'claude' ? 'claude' : 'codex';
+  };
+  const activeAgent = () => $('ask-box')?.dataset.agent || 'codex';
+
   // The form belongs to one visit to one call. A delayed reply must never ask about another call.
   let waiting = null;
   function current(request) {
+    const agent = request.agent || request.expectedAgent;
     return waiting === request && request.id === currentCall() && request.form === $('ask-form') &&
-      isHereMode() && !$('ask-input')?.disabled;
+      isHereMode() && !$('ask-input')?.disabled && (!agent || agent === activeAgent());
   }
   function hideConsent() {
     const box = $('ask-here-consent');
     if (box) box.hidden = true;
     waiting = null;
   }
+  root.callmdHideAskConsent = hideConsent;
 
   async function askQuestion(question) {
     const q = String(question || '').trim();
@@ -128,13 +137,14 @@
     const form = $('ask-form');
     if (!q || !id || !form || !isHereMode() || $('ask-input')?.disabled) return;
     hideConsent();
-    const request = { id, form, question: q };
+    const request = { id, form, question: q, expectedAgent: activeAgent() };
     waiting = request;
     const r = await root.callmd.invoke('app', { type: 'ask-here', id, question: q });
     if (!current(request)) return;
     const box = $('ask-here-consent');
     if (!box || !r || !r.needsConsent || !r.agent) return hideConsent();
     request.agent = r.agent;
+    if (!current(request)) return hideConsent();
     const name = r.agent === 'codex' ? 'Codex' : 'Claude Code';
     const text = $('ask-here-consent-text');
     const where = r.agent === 'codex' ? 'OpenAI under your Codex account' : 'Anthropic under your Claude account';
@@ -217,7 +227,9 @@
     if (!m) return;
     if (m.type === 'state' && m.state) {
       recording = Boolean(m.state.recording?.active);
-      if (!m.state.answerHere?.on || recording) hideConsent();
+      const nextAgent = stateAgent(m.state) || activeAgent();
+      const staleAgent = Boolean(waiting && (waiting.agent || waiting.expectedAgent) && (waiting.agent || waiting.expectedAgent) !== nextAgent);
+      if (!m.state.answerHere?.on || recording || staleAgent) hideConsent();
       if (!m.state.answerHere?.on && answering()) setAnswering(false);
     }
     if (m.type !== 'ask-here' || m.id !== currentCall() || $('ask-box')?.dataset.hereOn !== 'true') return;

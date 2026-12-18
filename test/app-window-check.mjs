@@ -182,6 +182,16 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     await p.locator('#ask-here-consent-ok').click();
     await p.locator('#ask-here-consent').waitFor({ state: 'hidden' });
     assert.deepEqual(await asks(), ['ask-here', 'ask-here', 'answer-here-consent', 'ask-here'], 'Answer with Codex agrees once, then the question goes through');
+    await p.evaluate((text) => { window.qa.askReply = { ok: false, needsConsent: true, agent: 'codex', text }; }, CONSENT);
+    await p.locator('#ask-input').fill('Engine switch check');
+    await p.locator('#ask-input').press('Enter');
+    await p.locator('#ask-here-consent').waitFor();
+    await give({ answerHere: { ...on, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines: [{ id: 'codex', name: 'Codex', state: 'ready' }, { id: 'claude-code', name: 'Claude Code', state: 'ready' }] } } });
+    assert.equal(await p.locator('#ask-here-consent').isHidden(), true, 'engine change hides stale consent');
+    await p.evaluate(() => document.getElementById('ask-here-consent-ok').click());
+    assert.equal((await asks()).length, 5, 'stale consent cannot submit after engine change');
+    await give({ answerHere: on });
+    await p.evaluate(() => { window.qa.askReply = { ok: true, token: 't2' }; });
     assert.ok(p.url().endsWith('/app.html'), 'the form never leaves the page');
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-on-${scheme}`); }
     // The answer's states, as ui/ask-here.js sets them: its look comes from the class alone.
@@ -225,8 +235,14 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     assert.deepEqual(await look(), { switchVisible: true, mode: 'here', appChecked: 'false', hereChecked: 'true', appLabel: 'Claude', hereLabel: 'Codex', disabled: true, placeholder: 'Available after the call', suggestions: [true, true, true], hasFoot: false, hasOldToggle: false });
     assert.equal(await p.locator('#ask-go').isDisabled(), true);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-recording-${scheme}`); }
-    // Off again: single Ask field for Claude, and no answer left on the page.
+    // Off again: single Ask field for Claude, local draft cleared, and no answer left on the page.
+    await give({ answerHere: on });
+    await p.locator('#ask-input').fill('Local draft before disable');
     await give({});
+    assert.equal(await p.locator('#ask-input').inputValue(), '', 'turning off local chat clears a local draft');
+    assert.equal(await p.locator('#ask-go').isDisabled(), true);
+    await p.locator('#ask-input').press('Enter');
+    assert.equal(await p.evaluate(() => window.qa.asked.some((m) => m.type === 'ask' && m.question === 'Local draft before disable')), false, 'Enter cannot send cleared local draft to Claude');
     assert.deepEqual(await look(), { switchVisible: false, mode: 'ask', appChecked: 'true', hereChecked: 'false', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Claude about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });
     assert.equal(await p.locator('#ask-here-answer').isHidden(), true);
     // Who spoke with eight speakers: compact (one bar, the top three and "+5 more"); a click opens every row by share,

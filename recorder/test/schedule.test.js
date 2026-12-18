@@ -166,6 +166,14 @@ test('activeUpcoming drops ended meetings and mergeUpcoming distinguishes uncove
     assert.equal(S.dueReminders(merged, now).length <= 1, true);
   }
 
+  // A pre-existing recurring meeting sharing title and link (e.g. tomorrow's Standup) must not drop today's late reminder.
+  const standupToday = { id: 'standup-today', title: 'Standup', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z', link: 'https://meet.example.com/standup' };
+  const standupTomorrow = { id: 'standup-tomorrow', title: 'Standup', start: '2026-12-12T10:00:00Z', end: '2026-12-12T10:30:00Z', link: 'https://meet.example.com/standup' };
+  const recurringPrev = S.upcomingDoc([standupToday, standupTomorrow], { source: 'claude', now: start - 60_000 });
+  const recurringMerged = S.mergeUpcoming(recurringPrev, [standupTomorrow], { source: 'claude', now, readFrom: now });
+  assert.deepEqual(recurringMerged.map((e) => e.id), ['standup-today', 'standup-tomorrow']);
+  assert.deepEqual(S.dueReminders(recurringMerged, now).map((e) => e.id), ['standup-today']);
+
   // Once the 5-minute late window expires, an uncovered read that omits m1 drops it.
   const pastLate = start + S.LATE_REMINDER_MS + 1000;
   assert.deepEqual(S.mergeUpcoming(prev, [m2], { source: 'claude', now: pastLate }).map((e) => e.id), ['m2']);

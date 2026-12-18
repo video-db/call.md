@@ -350,7 +350,7 @@
   <section id="tab-general" role="tabpanel" aria-labelledby="tabbtn-general">
   <div class="card">
     <div class="row"><span>Theme</span><span class="seg" id="appearance" role="group" aria-label="Theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></span></div>
-    <div class="row"><label for="show">Show the controls</label><select id="show"><option value="always">Always</option><option value="recording">While recording</option></select></div>
+    <div class="row"><label for="show">Show floating bar</label><select id="show"><option value="always">Always</option><option value="recording">While recording</option></select></div>
   </div>
   <div class="card">
     <div class="row" id="login-row" hidden><label for="login">Open at login</label><input id="login" type="checkbox"></div>
@@ -359,12 +359,12 @@
   <div class="card">
     <div class="row"><label for="reminders">Meeting reminders</label><select id="reminders"><option value="0">Off</option><option value="1">1 minute before</option><option value="2">2 minutes before</option><option value="5">5 minutes before</option></select></div>
     <div class="row" id="call-row"><span class="explain"><label for="call-action">When a call starts</label><button class="info" type="button" data-tip="In Zoom, Meet, Teams or Slack huddles"></button></span><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
-    <div class="row" id="open-calls-row"><span class="explain"><label>Open calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
+    <div class="row" id="open-calls-row"><span class="explain"><label>Open finished calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
     <div class="row" id="stop-row"><label for="stop-on-end">Stop when calls end</label><input id="stop-on-end" type="checkbox"></div>
-    <div class="row" id="minimise-row"><label for="minimise-bar">Minimise while recording</label><input id="minimise-bar" type="checkbox"></div>
+    <div class="row" id="minimise-row"><label for="minimise-bar">Shrink while recording</label><input id="minimise-bar" type="checkbox"></div>
     <div class="row"><span class="explain"><label for="dnd">Pause cards and reminders</label><button class="info" type="button" data-tip="Do not disturb"></button></span><select id="dnd"><option value="off">Off</option><option value="hour">For 1 hour</option><option value="tomorrow">Until tomorrow</option></select></div>
     <div class="row"><span class="explain"><label for="show-tips">Show tips</label><button class="info" type="button" data-tip="Now and then, a short tip about something Call.md can do"></button></span><input id="show-tips" type="checkbox"></div>
-    <div class="row" id="muted-row" hidden><span class="explain"><label>Don't ask for</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
+    <div class="row" id="muted-row" hidden><span class="explain"><label>Ignored call apps</label><button class="info" type="button" data-tip="Calls in these apps are never asked about. Click one to ask again."></button></span><span class="chips" id="muted-apps"></span></div>
   </div>
   <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
@@ -379,7 +379,7 @@
     <div class="row"><label for="captions">Live transcript</label><input id="captions" type="checkbox"></div>
     <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
     <div class="row"><label for="names">Speaker names</label><input id="names" type="checkbox"></div>
-    <div class="row"><span class="explain"><label for="review">Review after each call</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
+    <div class="row"><span class="explain"><label for="review">Coach review after calls</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
   </div>
   <div class="card">
     <div class="row stack"><span class="explain"><label for="coach-prompt">Coach focus</label><button class="info" type="button" data-tip="Uses a little VideoDB credit"></button></span>
@@ -444,15 +444,15 @@
   </section>
   <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
   <div class="card">
-    <div class="row" id="screen-row"><label for="screen-default">Screen</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
-    <div class="row" id="screen-audio" hidden><span>Screen</span><span class="value">Audio only</span></div>
+    <div class="row" id="screen-row"><label for="screen-default">Capture</label><select id="screen-default"><option value="display">Main display</option><option value="off">Audio only</option></select></div>
+    <div class="row" id="screen-audio" hidden><span>Capture</span><span class="value">Audio only</span></div>
     <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
     <div class="row"><label for="share">Show in screen shares</label><input id="share" type="checkbox"></div>
   </div>
   <div class="card">
     <div class="row"><label for="language">Language</label><select id="language"></select></div>
     <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
-    <div class="row"><span><label for="quiet-stop">Silence before stopping</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
+    <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
   </div>
   <div class="card">
     <div class="row"><span class="explain"><label for="notice">Recording notice</label><button class="info" type="button" data-tip="A reminder to tell people, with Copy"></button></span><input id="notice" type="checkbox"></div>

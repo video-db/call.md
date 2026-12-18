@@ -879,7 +879,7 @@ try {
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
   await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
-  check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
+  check('UI-MN14', 'Shrink while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
   check('UI-S24', 'Recording has no separate window row', !(await setC.$('#window-row, #window-hint')));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {

@@ -266,6 +266,11 @@
     const e = chat && (chat.engines || []).find((x) => x.id === chat.selected);
     return e ? e.name : 'Codex';
   }
+  /** The local chat agent id ('codex' or 'claude') for state and consent matching. */
+  function hereAgent(state) {
+    const raw = (state && state.features && state.features.chat && state.features.chat.selected) || (state && state.answerHere && state.answerHere.agent);
+    return raw === 'claude-code' || raw === 'claude' || chatEngine(state) === 'Claude Code' ? 'claude' : 'codex';
+  }
   /**
    * The answer from Codex, under the field: the question, the answer as it comes, and a quiet line saying who answered
    * and where it went, with a fix when it couldn't (How to sign in, update or install), Copy and Open in Claude (Ask,
@@ -286,12 +291,22 @@
   function updateAsk(ctx) {
     const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
     if (!box || !input || !switcher) return;
-    if (!answerHere(S.state).here) S.askTarget = 'ask';
+    const wasHere = box.dataset.mode === 'here', prevAgent = box.dataset.agent || '';
+    if (!answerHere(S.state).here) {
+      S.askTarget = 'ask';
+      if (wasHere) {
+        input.value = '';
+        if (doc.activeElement === input && typeof input.blur === 'function') input.blur();
+      }
+    }
     const t = askTargetState(S.state, S.askTarget), stop = $('ask-here-stop'), go = $('ask-go');
+    if (t.mode === 'here') S.askTarget = 'here';
+    const agent = hereAgent(S.state);
     const busy = Boolean(stop && !stop.hidden);
     box.hidden = !t.visible;
     box.dataset.hereOn = String(t.here);
     box.dataset.mode = t.mode;
+    box.dataset.agent = agent;
     switcher.hidden = !t.showSwitch;
     const appBtn = $('ask-target-app'), hereBtn = $('ask-target-here');
     if (appBtn) {
@@ -313,7 +328,11 @@
       }
       const lbl = hereBtn.querySelector('span:last-child'); if (lbl) lbl.textContent = t.hereLabel;
     }
-    if (!t.here) { $('ask-here-answer').hidden = true; $('ask-here-consent').hidden = true; }
+    if (!t.here || (prevAgent && prevAgent !== agent)) {
+      if (!t.here) $('ask-here-answer').hidden = true;
+      $('ask-here-consent').hidden = true;
+      if (doc.defaultView && typeof doc.defaultView.callmdHideAskConsent === 'function') doc.defaultView.callmdHideAskConsent();
+    }
     input.disabled = t.mode === 'here' && (t.later || busy);
     input.placeholder = t.placeholder;
     input.setAttribute('aria-label', t.placeholder);

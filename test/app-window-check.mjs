@@ -301,7 +301,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
     const nothing = (routes) => (routes || []).map((r) => ({ ...r, app: false, opens: 'web', where: `Opens on ${r.id === 'claude' ? 'claude.ai' : 'chatgpt.com'}` }));
     // Visible words with no undefined, null or NaN, and no button without words.
     const broken = (root) => p.evaluate((root) => {
-      const box = document.querySelector(root), seen = (n) => n.getClientRects().length > 0;
+      const box = document.querySelector(root), seen = (n) => n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
       const blank = [...box.querySelectorAll('button, label')].filter((n) => seen(n) && !n.innerText.trim() && !n.getAttribute('aria-label') && !n.querySelector('svg, input')).map((n) => n.id || n.className);
       return { bad: /\bundefined\b|\bnull\b|\bNaN\b|\[object /.test(box.innerText), blank, text: box.innerText };
     }, root);
@@ -335,7 +335,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       await p.evaluate(() => window.showTab('ai'));
       const tab = p.locator('#tab-ai');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
-      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude Default'); // the default's name with its Default tag
+      assert.equal(await tab.locator('.nm[aria-pressed=true]').innerText(), 'Claude'); // the default row (marked by the ring on its logo)
       assert.equal(await tab.locator('#open-during-name').innerText(), state === 'normal' ? 'Open Claude' : 'Open');
       assert.equal(await tab.locator('#open-during').isDisabled(), state !== 'normal');
       for (const id of ['meetings-sync', 'answer-here']) {
@@ -733,7 +733,7 @@ try {
   await settings.waitForFunction(() => !document.getAnimations().length);
   const tabLook = await settings.evaluate(() => {
     const row = getComputedStyle(document.querySelector('.tabs')), on = document.getElementById('tabbtn-general'), off = document.getElementById('tabbtn-appearance');
-    return { chip: document.querySelectorAll('.tabs .chip').length, hairline: row.borderRightWidth, on: getComputedStyle(on).color, off: getComputedStyle(off).color, icon: getComputedStyle(on.querySelector('svg')).color, accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })() };
+    return { chip: document.querySelectorAll('.tabs .chip').length, hairline: row.borderRightWidth, on: getComputedStyle(on).color, off: getComputedStyle(off).color, icon: getComputedStyle(on.querySelector('svg')).color, accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent-ink)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })() };
   });
   assert.equal(tabLook.chip, 0, 'no segmented chip left');
   assert.equal(tabLook.hairline, '1px', 'a hairline beside the sidebar');
@@ -764,12 +764,13 @@ try {
   await settings.evaluate(() => window.showTab('ask')); // the old name still finds the tab
   assert.equal(await shown, 'ai', 'showing the tab tells settings-ask.js');
   const tab = settings.locator('#tab-ai');
-  assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app']);
+  assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'In Call.md']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
   assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
   const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
   assert.equal(loaded.assistants.chatgpt.found, 'codex');
+  await tab.locator('#ai-advanced-btn').click();
   assert.equal(await tab.locator('#ask-copy').textContent(), loaded.ask.address.replace(/^https?:\/\//, ''));
   await tab.locator('#ask-copy').click();
   await settings.locator('#msg', { hasText: 'MCP address copied.' }).waitFor();
@@ -960,7 +961,7 @@ try {
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
     await s2.evaluate(() => window.showTab('ai'));
     assert.equal(await s2.locator('#summary-card .logo').count(), 0, 'no faded-logo controls in this card');
-    assert.deepEqual(await s2.locator('#tab-ai .seg-head').allInnerTexts(), ['DEFAULT AI APP']);
+    assert.deepEqual(await s2.locator('#tab-ai .seg-head').allInnerTexts(), ['DEFAULT AI APP', 'IN CALL.MD']);
     assert.equal(await s2.locator('#tab-ai .card').count(), 2, 'Default AI app, chat and summary');
     await shot('settings-open-calls-meetings');
     const closed = hiddenSettings(s2); await page.locator('#nav-calls').click(); await closed;

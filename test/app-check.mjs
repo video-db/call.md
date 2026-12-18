@@ -45,8 +45,11 @@ function tabbed(p) {
       if (!SETTINGS_ACTIONS.has(prop)) return v.bind(target);
       return async (sel, ...rest) => {
         await target.evaluate((s) => {
-          const panel = document.querySelector(s) && document.querySelector(s).closest('[role="tabpanel"]');
+          const el = document.querySelector(s);
+          const panel = el && el.closest('[role="tabpanel"]');
           if (panel && window.showTab) window.showTab(panel.id.replace(/^tab-/, ''));
+          const adv = el && el.closest('.adv-wrap:not(.open)');
+          if (adv) adv.querySelector('.adv-btn')?.click();
         }, sel).catch(() => {});
         return v.call(target, sel, ...rest);
       };
@@ -3931,7 +3934,7 @@ try {
   check('UI-AS08', 'Settings shows Default AI app, Claude set up, ChatGPT available to connect, both on the web and a Codex install action',
     Boolean(inSettings) && !inSettings.line && webOnly(inSettings.claude) && webOnly(inSettings.chatgpt) &&
     inSettings.claude.action === 'Claude' && inSettings.claude.buttons.join('|') === 'Check|Connect again|Get the app' &&
-    inSettings.chatgpt.action === 'Connect ChatGPT' && inSettings.heads.join('|') === 'Default AI app' &&
+    inSettings.chatgpt.action === 'Connect ChatGPT' && inSettings.heads.join('|') === 'Default AI app|In Call.md' &&
     inSettings.need === 'off, nothing installed' && !inLook.bad && !inLook.blank.length, JSON.stringify({ inSettings, inLook }));
   // The Call.md window's Connect page, signed in and then signed out, with nothing installed.
   await appW.locator('#nav-connect').click();

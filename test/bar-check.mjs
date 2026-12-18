@@ -3049,13 +3049,14 @@ test('only the current native popup releases the transcript peek', async t => {
   assert.ok(await page.evaluate(() => !nativeMenuOpen && compactActive()));
 });
 
-test('icon catalogue includes all setup and app-window glyphs in Regular and Bold', async t => {
+test('icon catalogue includes all setup, app-window, pop-out and settings-tab glyphs in Regular and Bold', async t => {
   const page = await fixture(t, 'light', 1, 'MacIntel');
   const names = [
     'x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'speaker', 'play',
-    'arrowClockwise', 'arrowUp', 'calendarBlank', 'caretLeft', 'copy', 'dotsThree',
-    'folderSimple', 'gearSix', 'info', 'link', 'listBullets', 'magnifyingGlass',
-    'pushPin', 'record', 'sparkle', 'textAlignLeft', 'transcript', 'videoCamera', 'waveform',
+    'arrowClockwise', 'arrowDown', 'arrowSquareIn', 'arrowUp', 'calendarBlank', 'caretDown',
+    'caretLeft', 'caretUp', 'chatCircle', 'clock', 'copy', 'dotsThree', 'folderSimple',
+    'gearSix', 'info', 'link', 'listBullets', 'magnifyingGlass', 'pushPin', 'record',
+    'sparkle', 'textAlignLeft', 'transcript', 'userCircle', 'videoCamera', 'waveform',
   ];
   const session = await page.context().newCDPSession(page);
   for (const dpr of [1, 1.25, 1.49, 1.5, 2]) {

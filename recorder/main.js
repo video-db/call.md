@@ -3972,7 +3972,7 @@ async function appAction(msg) {
       if (!expectedPage || (!msg.create && !recorder.pages.held(msg.id, expectedPage)) || typeof msg.pageOffer !== 'string') return failure;
       try {
         const result = await recorder.copyCallPage(msg.id, msg.pageOffer);
-        if (result.status === 'conflict') return { ok: true };
+        if (result.status === 'conflict') return { ok: false, message: result.message };
         if (!result.ok) return { ok: false, message: result.message };
         if (!recorder.pages.commitCopy(msg.id, result, url => clipboard.writeText(url))) return failure;
         return { ok: true, message: 'Call page link copied' };

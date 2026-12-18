@@ -1,4 +1,7 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const UI = require('../ui/app');
@@ -208,4 +211,36 @@ test('call header actions keep Share and Open in VideoDB disabled until ready an
     assert.equal(unavailable.openVdb.disabled, true);
     assert.equal(unavailable.openVdb.tip, 'No recording to share');
   }
+});
+
+test('appAction copy-call-page returns the conflict message with ok: false instead of swallowing it', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const match = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m);
+  assert.ok(match, 'appAction exists in main.js');
+  const copied = [];
+  const conflictMessage = 'Call.md will check this page again next time it opens.';
+  const recorder = {
+    pages: {
+      held: () => true,
+      commitCopy: () => { throw new Error('must not commit on conflict'); },
+    },
+    async copyCallPage() {
+      return { ok: false, status: 'conflict', message: conflictMessage };
+    },
+  };
+  const appAction = vm.runInNewContext(`${match[0]}\nappAction`, {
+    DATA: '/tmp/unused',
+    appData: { callInfo: () => ({ info: { meeting_id: 'call-1' } }) },
+    recorder,
+    clipboard: { writeText: (value) => copied.push(value) },
+    ui: () => {},
+  });
+
+  for (const msg of [
+    { type: 'copy-call-page', id: 'call-1', pageOffer: 'offer-1', create: true },
+    { type: 'copy-call-page', id: 'call-1', pageOffer: 'offer-1' },
+  ]) {
+    assert.deepEqual({ ...await appAction(msg) }, { ok: false, message: conflictMessage });
+  }
+  assert.deepEqual(copied, []);
 });

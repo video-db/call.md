@@ -1,6 +1,6 @@
 @font-face { font-family: Figtree; src: url('fonts/FigtreeVariable.woff2') format('woff2'); font-weight: 360 900; font-display: swap; }
 /* The window's own palette (theme.css --win-*), with the theme's accents. Type: three sizes (14 reading, 12.5 hints and
- * meta, 11 caps labels) and three weights (450, 500, 600); only the call's title (26) and the summary's outcome (17) are larger. */
+ * meta, 11 caps labels) and three weights (450, 500, 600); only the call's title (21) and the summary's outcome (17) are larger. */
 :root { color-scheme: light dark; --font: Figtree, "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --bg: var(--win-bg); --side: var(--win-side); --text: var(--win-text); --muted: var(--win-muted); --faint: var(--win-faint); --edge: var(--win-edge); --hair: var(--win-hair); --fill: var(--win-fill); --hover: var(--win-hover); --selected: var(--win-pick);
   /* Motion, as the approved prototype: micro for presses and hovers, comp for controls, view for pages. */
   --ease-out: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.34, 1.32, .64, 1); --ease: var(--ease-out); --t-micro: 160ms; --t-comp: 240ms; --t-view: 380ms; }

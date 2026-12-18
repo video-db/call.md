@@ -106,11 +106,10 @@ test('invalid versions, empty notes and stale downloads fail before any writes',
   assert.equal(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8'), before);
 });
 
-test('assembleChangelog validates fragments, ignores docs/dotfiles, and handles Unreleased present or absent', t => {
+test('assembleChangelog validates fragments, ignores README.md, and handles Unreleased present or absent', t => {
   const { root, put } = fixture(t);
   mkdirSync(join(root, 'changelog.d'));
   put('changelog.d/README.md', '# Ignore me\n');
-  put('changelog.d/.gitkeep', '');
   put('changelog.d/a-first.md', '- First entry.\n');
   put('changelog.d/b-second.md', '- Second entry.\n');
 
@@ -125,7 +124,6 @@ test('assembleChangelog validates fragments, ignores docs/dotfiles, and handles 
   assert.equal(existsSync(join(root, 'changelog.d/a-first.md')), false);
   assert.equal(existsSync(join(root, 'changelog.d/b-second.md')), false);
   assert.equal(existsSync(join(root, 'changelog.d/README.md')), true);
-  assert.equal(existsSync(join(root, 'changelog.d/.gitkeep')), true);
   const updated = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   assert.match(updated, /## Unreleased\n\n- \[See notes\]\(docs\/guide\.md\)\n- First entry\.\n- Second entry\.\n\n## 2\.0\.10/);
 
@@ -134,12 +132,29 @@ test('assembleChangelog validates fragments, ignores docs/dotfiles, and handles 
   assembleChangelog(root);
   assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /^# Changelog\n\n## Unreleased\n\n- Added above base\.\n\n## 2\.0\.10/);
 
-  put('changelog.d/bad.md', '## Heading not allowed\n- Item\n');
-  assert.throws(() => assembleChangelog(root, { check: true }), /Remove headings/);
-  put('changelog.d/bad.md', 'Missing bullet prefix.\n');
-  assert.throws(() => assembleChangelog(root, { check: true }), /"- " bullet/);
-  put('changelog.d/bad.md', '   \n');
-  assert.throws(() => assembleChangelog(root, { check: true }), /Empty changelog fragment/);
+  for (const [content, expected] of [
+    ['## Heading not allowed\n- Item\n', /Remove headings/],
+    ['Missing bullet prefix.\n', /"- " bullet/],
+    ['* Star bullet.\n', /"- " bullet/],
+    ['- Valid first.\n* Star bullet on second line.\n', /"- " bullet/],
+    ['- Valid first.\nBare prose second line.\n', /"- " bullet/],
+    ['- Valid first.\n  Indented continuation.\n', /"- " bullet/],
+    ['   \n', /Empty changelog fragment/],
+  ]) {
+    put('changelog.d/bad.md', content);
+    assert.throws(() => assembleChangelog(root, { check: true }), expected);
+  }
+  rmSync(join(root, 'changelog.d/bad.md'));
+
+  for (const badFile of ['changelog.d/notes.txt', 'changelog.d/.gitkeep']) {
+    put(badFile, '- Something\n');
+    assert.throws(() => assembleChangelog(root, { check: true }), /Unexpected file in changelog\.d/);
+    rmSync(join(root, badFile));
+  }
+
+  mkdirSync(join(root, 'changelog.d/nested'));
+  assert.throws(() => assembleChangelog(root, { check: true }), /Unexpected non-file entry/);
+  rmSync(join(root, 'changelog.d/nested'), { recursive: true, force: true });
 });
 
 test('bump consumes changelog.d fragments atomically and versionProblems flags unmerged ones', t => {

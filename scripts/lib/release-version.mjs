@@ -23,18 +23,29 @@ export function changelogTop(text) {
 export function readFragments(root) {
   const dir = join(root, FRAGMENTS_DIR);
   if (!existsSync(dir)) return [];
-  const names = readdirSync(dir, { withFileTypes: true })
-    .filter(entry => !entry.isDirectory() && entry.name.endsWith('.md') && entry.name !== 'README.md' && !entry.name.startsWith('.'))
-    .map(entry => entry.name)
-    .sort();
-  return names.map(name => {
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const out = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) throw Error('Unexpected non-file entry in changelog.d: ' + entry.name);
+    if (entry.name === 'README.md') continue;
+    if (!entry.name.endsWith('.md') || entry.name.startsWith('.')) {
+      throw Error('Unexpected file in changelog.d (only .md fragments and README.md are allowed): ' + entry.name);
+    }
+    const name = entry.name;
     const file = join(dir, name);
     const text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').trim();
     if (!text) throw Error('Empty changelog fragment: ' + name);
-    if (/^#/m.test(text)) throw Error('Remove headings from changelog fragment: ' + name);
-    if (!/^- \S/.test(text)) throw Error('Changelog fragment must start with a "- " bullet: ' + name);
-    return { name, path: file, text };
-  });
+    const lines = [];
+    for (const raw of text.split('\n')) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('#')) throw Error('Remove headings from changelog fragment: ' + name);
+      if (!/^- \S/.test(raw)) throw Error('Every changelog fragment line must start with a "- " bullet: ' + name);
+      lines.push(raw.trimEnd());
+    }
+    out.push({ name, path: file, text: lines.join('\n') });
+  }
+  return out;
 }
 
 export function mergeFragments(changelog, fragments = []) {

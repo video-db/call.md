@@ -309,7 +309,7 @@ test('the collection: found by its cached id or its name, made only when asked t
   assert.deepEqual(made, [V.COLLECTION_NAME]);
 });
 
-test('createCaptureSession names session, labelVideo preserves metadata via vhttp.patch on sdk.Video, startUpload forwards metadata, and closeEmptySession cleans up', async () => {
+test('createCaptureSession names session, labelVideo preserves metadata via vhttp.patch on sdk.Video, and startUpload forwards metadata', async () => {
   class SdkVideo {
     constructor(id) {
       this.id = id;
@@ -326,7 +326,6 @@ test('createCaptureSession names session, labelVideo preserves metadata via vhtt
   const patched = [];
   const posted = [];
   const created = [];
-  const fetches = [];
   const sdkVideo = new SdkVideo('m-sdk-1');
   const stubVideo = {
     async update(body) {
@@ -340,10 +339,6 @@ test('createCaptureSession names session, labelVideo preserves metadata via vhtt
   const vdb = new V.VideoDB({
     apiKey: 'secret-key',
     baseUrl: 'https://api.example/',
-    fetch: async (url, init) => {
-      fetches.push({ url, init: { ...init, body: JSON.parse(init.body) } });
-      return { ok: true };
-    },
     sdk: {
       Video: SdkVideo,
       CaptureSession: SdkCaptureSession,
@@ -389,14 +384,4 @@ test('createCaptureSession names session, labelVideo preserves metadata via vhtt
   await vdb.startUpload('c-1', { url: 'https://files.example/a.mp4', name: 'Weekly sync', description: 'desc', metadata: meta });
   assert.equal(posted[0].urlSeries.join('/'), 'collection/c-1/upload');
   assert.deepEqual(posted[0].body.metadata, meta);
-
-  let deleted = false;
-  assert.equal(await vdb.closeEmptySession('c-1', { id: 'cap-1', delete: async () => { deleted = true; } }), true);
-  assert.equal(deleted, true);
-  assert.equal(await vdb.closeEmptySession('c-1', { id: 'cap-2' }), true);
-  assert.deepEqual(fetches, [{
-    url: 'https://api.example/capture/session/cap-2/stop',
-    init: { method: 'POST', headers: { 'content-type': 'application/json', 'x-access-token': 'secret-key' }, body: { collection_id: 'c-1' } },
-  }]);
-  assert.equal(await vdb.closeEmptySession('c-1', null), false);
 });

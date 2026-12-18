@@ -984,7 +984,6 @@ class Recorder {
     this.m = m;
     run.meeting = m;
 
-    const abandonSessions = [];
     try {
       // Only one capture process may run: the one kept from the chooser ends, the idle call watch, and one kept to
       // send an earlier recording (the new one goes on sending). They end while the connections open.
@@ -1009,88 +1008,61 @@ class Recorder {
       // One capture session per start. noMic: the microphone could not start in the first (MicUnavailable), and a
       // session cannot be started twice, so a new one records without it.
       const startCapture = async (noMic) => {
-        let sessionCreation = null;
-        let sessionAbandoned = false;
-        const abandonSession = () => {
-          if (sessionAbandoned) return;
-          sessionAbandoned = true;
-          if (!sessionCreation) return;
-          sessionCreation
-            .then((s) => {
-              if (!s || !s.id) return;
-              if (this.sessions.get(s.id) || (m.live && m.captureSessionId === s.id)) return;
-              this.sessions.delete(s.id);
-              if (m.captureSessionId === s.id && !m.live) m.captureSessionId = null;
-              return m.vdb.closeEmptySession(collectionId, s);
-            })
-            .catch(() => {});
-        };
-        abandonSessions.push(abandonSession);
         const makeSession = async () => {
-          if (!sessionCreation) {
-            const raw = Promise.resolve().then(() =>
-              m.vdb.createCaptureSession(collectionId, {
-                wsConnectionId: m.sockets.session.connectionId,
-                name: title,
-                metadata: { app: 'call-md', title, name: title, recording_started_at: m.startedAtIso },
-              })
-            );
-            raw.catch(() => {});
-            sessionCreation = raw;
-          }
           const s = await pending.race(
-            lap(noMic ? 'session_again' : 'session', this.startRequest(sessionCreation, 'The capture session'))
+            lap(
+              noMic ? 'session_again' : 'session',
+              this.startRequest(
+                m.vdb.createCaptureSession(collectionId, {
+                  wsConnectionId: m.sockets.session.connectionId,
+                  name: title,
+                  metadata: { app: 'call-md', title, name: title, recording_started_at: m.startedAtIso },
+                }),
+                'The capture session'
+              )
+            )
           );
-          if (sessionAbandoned || pending.cancelled || m.closed || this.m !== m) {
-            abandonSession();
-            throw cancelledError();
-          }
           m.captureSessionId = s.id;
           this.sessions.set(s.id, null); // this meeting's own session: known before its folder exists
           return s.id;
         };
-        try {
-          const deferSession = Boolean(ask && chooseWindow);
-          const sessionAsked = deferSession ? null : makeSession();
-          if (sessionAsked) sessionAsked.catch(() => {});
-          // The session is asked for while the token and the clean-up finish, as before (except interactive window pick).
-          const token = await pending.race(tokenAsked);
-          await pending.race(cleared);
-          const sessionId = deferSession ? null : await sessionAsked;
-          m.capture = new AudioCapture({
-            CaptureClient: this.d.CaptureClient,
-            apiUrl: this.apiBase(),
-            log: this.d.log,
-            platform: this.d.platform,
-            onExit: (info) => this.onCaptureExit(m, info),
-            onWindow: (event, info) => this.onWindowEvent(m, event, info),
-            onNotice: (notice) => this.onCaptureNotice(m, notice),
-            onMeeting: (signal) => this.onMeetingSignal(m, signal),
-            onLive: (e) => this.onLiveReady(m, e),
-            commandTimeoutMs: this.t.captureCommandMs,
-            startTimeoutMs: this.t.captureStartMs,
-            delivery: this.delivery,
-            whoHolds: this.d.whoHolds,
-          });
-          return await pending.race(
-            lap(
-              noMic ? 'capture_again' : 'capture',
-              m.capture.start(token, sessionId, {
-                isCancelled: () => pending.cancelled,
-                appPermissions: () => this.appPermissions(),
-                chooseWindow,
-                windows: darwin,
-                windowWanted: Boolean(ask || wanted),
-                resolution: quality,
-                noMic,
-                ...(deferSession ? { createSession: makeSession } : {}),
-              })
-            )
-          );
-        } catch (error) {
-          abandonSession();
-          throw error;
-        }
+        const deferSession = Boolean(ask && chooseWindow);
+        const sessionAsked = deferSession ? null : makeSession();
+        if (sessionAsked) sessionAsked.catch(() => {});
+        // The session is asked for while the token and the clean-up finish, as before (except interactive window pick).
+        const token = await pending.race(tokenAsked);
+        await pending.race(cleared);
+        const sessionId = deferSession ? null : await sessionAsked;
+        m.capture = new AudioCapture({
+          CaptureClient: this.d.CaptureClient,
+          apiUrl: this.apiBase(),
+          log: this.d.log,
+          platform: this.d.platform,
+          onExit: (info) => this.onCaptureExit(m, info),
+          onWindow: (event, info) => this.onWindowEvent(m, event, info),
+          onNotice: (notice) => this.onCaptureNotice(m, notice),
+          onMeeting: (signal) => this.onMeetingSignal(m, signal),
+          onLive: (e) => this.onLiveReady(m, e),
+          commandTimeoutMs: this.t.captureCommandMs,
+          startTimeoutMs: this.t.captureStartMs,
+          delivery: this.delivery,
+          whoHolds: this.d.whoHolds,
+        });
+        return pending.race(
+          lap(
+            noMic ? 'capture_again' : 'capture',
+            m.capture.start(token, sessionId, {
+              isCancelled: () => pending.cancelled,
+              appPermissions: () => this.appPermissions(),
+              chooseWindow,
+              windows: darwin,
+              windowWanted: Boolean(ask || wanted),
+              resolution: quality,
+              noMic,
+              ...(deferSession ? { createSession: makeSession } : {}),
+            })
+          )
+        );
       };
       let outcome;
       try {
@@ -1114,7 +1086,6 @@ class Recorder {
       this.nextMuted = { me: false, them: false };
       for (const side of ['me', 'them']) if (pre[side] && !m.absent[side]) this.setMuted(side, true).catch((e) => this.log('warn', 'starting muted failed', { side, error: String(e) }));
     } catch (error) {
-      if (!m.live) for (const abandon of abandonSessions) abandon();
       // Whatever opened is closed again: connections, the capture, a half-written folder.
       await this.teardown(m);
       this.discardFolder(m);
@@ -4946,9 +4917,6 @@ class Recorder {
     if (!already) store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason });
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
-    if (!already && (reason === 'file_missing' || reason === 'file_failed') && info.collection_id && sessionId) {
-      this.client().then((c) => c && c.closeEmptySession(info.collection_id, { id: sessionId })).catch(() => {});
-    }
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
     this.publish();
     return info.export;
@@ -5242,9 +5210,6 @@ class Recorder {
     if (!already) this.track('callmd_recording_failed', { stage: 'export', error_code: reason });
     this.rerenderReview(meetingId);
     if (this.openWhenReady.delete(meetingId)) this.openReviewPage(meetingId);
-    if (!already && reason === 'no_audio' && info.collection_id && info.capture_session_id) {
-      this.client().then((c) => c && c.closeEmptySession(info.collection_id, { id: info.capture_session_id })).catch(() => {});
-    }
     this.log('warn', 'the recording could not be prepared', { meetingId, reason });
     return info.export;
   }

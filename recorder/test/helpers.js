@@ -129,7 +129,6 @@ function fakeSdk(overrides = {}) {
     timeline: null,
     sessionConfig: null,
     sessions: [],
-    closedSessions: [],
     generated: [],
     transcriptStops: [],
     transcriptQueries: [],
@@ -361,13 +360,7 @@ function fakeSdk(overrides = {}) {
         state.sessionCount = (state.sessionCount || 0) + 1;
         const id = `cap-${state.sessionCount}`;
         state.sessions.push({ id, ...cfg });
-        return {
-          id,
-          ...cfg,
-          delete: async () => {
-            if (!state.closedSessions.includes(id)) state.closedSessions.push(id);
-          },
-        };
+        return { id, ...cfg };
       },
       getVideo: async () => {
         if (state.getVideoError) throw state.getVideoError;
@@ -410,9 +403,6 @@ function fakeSdk(overrides = {}) {
     createEvent: async (prompt, label) => {
       state.events.push({ prompt, label });
       return `ev-${state.events.length}`;
-    },
-    closeCaptureSession: async (sessionId) => {
-      if (!state.closedSessions.includes(sessionId)) state.closedSessions.push(sessionId);
     },
   };
   return {

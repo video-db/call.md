@@ -375,33 +375,6 @@ class VideoDB {
     return coll.createCaptureSession({ endUserId: END_USER, wsConnectionId, ...(cleanName ? { name: cleanName } : {}), metadata: nextMeta });
   }
 
-  /** Best-effort closing of an unused or media-less capture session so orphaned empty sessions do not accumulate. */
-  async closeEmptySession(collectionId, session) {
-    const id = typeof session === 'string' ? session : session && session.id;
-    if (!id) return false;
-    try {
-      if (session && typeof session.delete === 'function') {
-        await session.delete();
-        return true;
-      }
-      if (this.conn && typeof this.conn.closeCaptureSession === 'function') {
-        await this.conn.closeCaptureSession(id, collectionId);
-        return true;
-      }
-      if (this.sdk && this.sdk.CaptureSession && typeof this.fetch === 'function') {
-        const res = await this.fetch(`${this.baseUrl}/capture/session/${encodeURIComponent(id)}/stop`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-access-token': this.apiKey },
-          body: JSON.stringify(collectionId ? { collection_id: collectionId } : {}),
-        });
-        return Boolean(res && res.ok);
-      }
-    } catch {
-      return false;
-    }
-    return false;
-  }
-
   clientToken(seconds = 6 * 60 * 60) {
     // For the same end user as the session: VideoDB refuses a recording into a file whose token
     // belongs to another end user ("Unauthorized access to session", capture 0.3.4).

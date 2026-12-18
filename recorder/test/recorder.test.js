@@ -4744,7 +4744,7 @@ test('a rejected pause or resume restores the limit warning for the actual captu
   assert.equal(lastPill(ctx).remainingMs, undefined);
 });
 
-test('capture sessions carry the call title at start, fall back cleanly on generic call-card starts, and never create or keep empty sessions', async (t) => {
+test('capture sessions carry the call title at start, fall back cleanly on generic call-card starts, and defer creation on pre-flight and cancelled window picks', async (t) => {
   // (a) Named at start
   const ctxA = setup();
   t.after(() => ctxA.rec.shutdown());
@@ -4764,7 +4764,7 @@ test('capture sessions carry the call title at start, fall back cleanly on gener
   assert.equal(ctxCard.state.sessionConfig.name, mCard.title);
   await ctxCard.rec.stop();
 
-  // (c) Cancelled interactive --window picker creates zero sessions.
+  // Cancelled interactive --window picker creates zero sessions.
   const ctxWin = setup({ platform: 'darwin' });
   ctxWin.rec.d.windowRecording = true;
   t.after(() => ctxWin.rec.shutdown());
@@ -4774,7 +4774,6 @@ test('capture sessions carry the call title at start, fall back cleanly on gener
   ctxWin.rec.answerWindow({ cancel: true });
   await ctxWin.rec.startPromise;
   assert.equal(ctxWin.state.sessionCount || 0, 0);
-  assert.deepEqual(ctxWin.state.closedSessions, []);
 
   // Refused OS permissions pre-flight create zero sessions.
   const ctxPerm = setup({ platform: 'darwin' });
@@ -4783,152 +4782,12 @@ test('capture sessions carry the call title at start, fall back cleanly on gener
   ctxPerm.rec.start({ title: 'No Permissions' });
   await ctxPerm.rec.startPromise;
   assert.equal(ctxPerm.state.sessionCount || 0, 0);
-
-  // MicUnavailable closes the first empty session before creating a second session without mic.
-  const ctxMic = setup({ platform: 'win32', arch: 'x64' });
-  t.after(() => ctxMic.rec.shutdown());
-  FakeCaptureClient.micFails = true;
-  const mMic = await started(ctxMic, { title: 'Mic Fallback' });
-  FakeCaptureClient.micFails = false;
-  assert.equal(ctxMic.state.sessionCount, 2);
-  assert.deepEqual(ctxMic.state.closedSessions, ['cap-1']);
-  assert.equal(mMic.captureSessionId, 'cap-2');
-  await ctxMic.rec.stop();
-
-  // exportFailed('no_audio') closes the empty capture session on VideoDB.
-  const ctxNoAudio = setup();
-  t.after(() => ctxNoAudio.rec.shutdown());
-  const mEmpty = await started(ctxNoAudio, { title: 'Silent Session' });
-  const sid = mEmpty.captureSessionId;
-  await ctxNoAudio.rec.stop();
-  ctxNoAudio.rec.exportFailed(mEmpty.id, 'no_audio');
-  await until(() => ctxNoAudio.state.closedSessions.includes(sid), 1000, 'no_audio session closed');
 });
 
-test('in-flight capture session promises are closed on cancel mid-create, token rejection mid-create, and retry attempt 2', async (t) => {
-  // 1. Cancel mid-create closes the late-resolving orphan and never keeps it.
-  {
-    const ctx = setup();
-    t.after(() => ctx.rec.shutdown());
-    let resolveCreate;
-    let entered = false;
-    const realGet = ctx.conn.getCollection;
-    ctx.conn.getCollection = async (id) => {
-      const coll = await realGet(id);
-      return {
-        ...coll,
-        createCaptureSession: () => {
-          entered = true;
-          return new Promise((resolve) => {
-            resolveCreate = () => resolve({
-              id: 'cap-inflight-cancel',
-              delete: async () => ctx.state.closedSessions.push('cap-inflight-cancel'),
-            });
-          });
-        },
-      };
-    };
-    ctx.rec.start({ title: 'Cancel Mid Create' });
-    const startP1 = ctx.rec.startPromise;
-    await until(() => entered, 1000, 'createCaptureSession entered');
-    await ctx.rec.stop();
-    await startP1?.catch(() => {});
-    resolveCreate();
-    await until(() => ctx.state.closedSessions.includes('cap-inflight-cancel'), 1000, 'cancelled in-flight session closed');
-    ctx.conn.getCollection = realGet;
-    const mMedia = await started(ctx, { title: 'Media After Cancel' });
-    say(mMedia, 'me', 'Recorded audio stays open', 1, 3);
-    await ctx.rec.stop();
-    await tick(50);
-    assert.deepEqual(ctx.state.closedSessions, ['cap-inflight-cancel']);
-  }
-
-  // 2. Token rejection mid-create closes the in-flight capture session when it settles.
-  {
-    const ctx = setup();
-    t.after(() => ctx.rec.shutdown());
-    let resolveCreate;
-    let entered = false;
-    const realGet = ctx.conn.getCollection;
-    const realToken = ctx.conn.generateClientToken;
-    ctx.conn.getCollection = async (id) => {
-      const coll = await realGet(id);
-      return {
-        ...coll,
-        createCaptureSession: () => {
-          entered = true;
-          return new Promise((resolve) => {
-            resolveCreate = () => resolve({
-              id: 'cap-token-reject',
-              delete: async () => ctx.state.closedSessions.push('cap-token-reject'),
-            });
-          });
-        },
-      };
-    };
-    ctx.conn.generateClientToken = async () => {
-      await until(() => entered, 1000, 'createCaptureSession in flight');
-      throw Object.assign(new Error('Token denied'), { response: { status: 403 } });
-    };
-    ctx.rec.start({ title: 'Token Reject Mid Create' });
-    const startP2 = ctx.rec.startPromise;
-    await startP2?.catch(() => {});
-    resolveCreate();
-    await until(() => ctx.state.closedSessions.includes('cap-token-reject'), 1000, 'orphan closed after token rejection');
-    ctx.conn.generateClientToken = realToken;
-    ctx.conn.getCollection = realGet;
-    const mMedia = await started(ctx, { title: 'Media After Token Reject' });
-    say(mMedia, 'me', 'Recorded audio stays open', 1, 3);
-    await ctx.rec.stop();
-    await tick(50);
-    assert.deepEqual(ctx.state.closedSessions, ['cap-token-reject']);
-  }
-
-  // 3. runStart retry attempt 2 closes attempt 1's late-resolving orphan and never closes attempt 2's live session.
-  {
-    const ctx = setup();
-    t.after(() => ctx.rec.shutdown());
-    let attempts = 0;
-    let resolveAttempt1;
-    const realGet = ctx.conn.getCollection;
-    ctx.conn.getCollection = async (id) => {
-      const coll = await realGet(id);
-      return {
-        ...coll,
-        createCaptureSession: (cfg) => {
-          attempts += 1;
-          if (attempts === 1) {
-            ctx.state.sessionCount = (ctx.state.sessionCount || 0) + 1;
-            const id1 = `cap-${ctx.state.sessionCount}`;
-            return new Promise((resolve) => {
-              resolveAttempt1 = () => resolve({
-                id: id1,
-                delete: async () => ctx.state.closedSessions.push(id1),
-              });
-            });
-          }
-          return coll.createCaptureSession(cfg);
-        },
-      };
-    };
-    const m = await started(ctx, { title: 'Retry Orphan' });
-    assert.equal(attempts, 2);
-    assert.equal(m.captureSessionId, 'cap-2');
-    assert.ok(ctx.rec.sessions.get('cap-2'), 'live session mapped to meeting folder');
-    resolveAttempt1();
-    await until(() => ctx.state.closedSessions.includes('cap-1'), 1000, 'attempt 1 orphan closed');
-    say(m, 'me', 'Recorded media on retry attempt 2', 1, 3);
-    await ctx.rec.stop();
-    await tick(50);
-    assert.deepEqual(ctx.state.closedSessions, ['cap-1']);
-  }
-});
-
-test('exportFailed with no_audio preserves an unplayable export record that already has video_id and never closes its session', async (t) => {
+test('exportFailed with no_audio preserves an unplayable export record that already has video_id', async (t) => {
   const ctx = setup();
   t.after(() => ctx.rec.shutdown());
   const m = await started(ctx, { title: 'Linking Video Preserved' });
-  const sid = m.captureSessionId;
   await ctx.rec.stop();
   // Keep video_id unplayable (linking / no player_url yet) even if pollExport ticks while testing.
   ctx.state.video.streamUrl = null;
@@ -4942,5 +4801,4 @@ test('exportFailed with no_audio preserves an unplayable export record that alre
   await tick(50);
   assert.deepEqual(out, linkingExport);
   assert.deepEqual(store.readJson(infoPath).export, linkingExport);
-  assert.equal(ctx.state.closedSessions.includes(sid), false);
 });

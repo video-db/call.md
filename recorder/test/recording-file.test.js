@@ -5403,14 +5403,3 @@ test('transient labelVideo and transcript-rename failures retry automatically wi
   await until(() => infoOf(m.dir).label?.named === true && /Roadmap Review/.test(infoOf(m.dir).label.name), 2000, 'relaunch completed rename');
   assert.deepEqual(ctx.state.indexed, ['auto']);
 });
-
-test('deliveryFailed with file_missing closes the empty capture session', async (t) => {
-  const ctx = setup();
-  t.after(() => ctx.rec.shutdown());
-  const { m, c } = await recordAndStop(ctx, 'Missing File Call');
-  const sid = m.captureSessionId;
-  await ctx.rec.deliveryFailed(sid, 'file_missing');
-  await until(() => ctx.state.closedSessions.includes(sid), 1000, 'empty file delivery closed session');
-  assert.equal(infoOf(m.dir).export.status, 'failed');
-  void c;
-});

@@ -27,7 +27,7 @@
 .ib:active { transform: scale(0.94); }
 .ib:disabled { opacity: 0.35; cursor: default; background: transparent; }
 .ib.sm { height: 26px; min-width: 26px; padding: 0 4px; }
-.ib svg, .ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ib svg, .ico { width: 15px; height: 15px; position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
 
 /* ----- Tabs: Transcript and Coach, with a 2 pt underline that slides; the row moves the window (sidepanel-tabs.js). */
 .tabs { position: relative; flex: none; display: flex; align-items: center; gap: 20px; height: 46px; padding: 8px 10px 0 18px; border-bottom: 1px solid var(--edge); cursor: grab; }
@@ -133,7 +133,7 @@
 .live-chip { position: absolute; right: 18px; bottom: 12px; z-index: 3; display: flex; align-items: center; gap: 5px; height: 32px; min-width: 32px; padding: 0 9px; border: 0; border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: var(--win-pop); font: 600 12.5px/1 var(--font); font-variant-numeric: tabular-nums; cursor: pointer; opacity: 0; transform: translateY(8px) scale(0.85); pointer-events: none; transition: opacity 0.16s ease, transform 0.26s var(--ease-out); }
 .side.behind .live-chip { opacity: 1; transform: none; pointer-events: auto; }
 .live-chip:hover, .live-chip.is-hover { background: color-mix(in srgb, var(--paper) 85%, var(--accent)); }
-.live-chip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.live-chip svg { width: 14px; height: 14px; position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
 .live-chip .n:empty { display: none; }
 
 /* ----- The Coach tab: every tip, newest first (sidepanel-tabs.js). */
@@ -170,7 +170,7 @@
 .ask input::placeholder { color: var(--faint); }
 .send { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-fill); cursor: pointer; transition: opacity 0.2s ease; }
 .send:disabled { opacity: 0.35; cursor: default; }
-.send svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.send svg { width: 14px; height: 14px; position: relative; left: var(--snap-x, 0px); top: var(--snap-y, 0px); }
 
 /* A short word in the window (Copy): above the bottom, for a moment. */
 .toast { position: absolute; left: 50%; bottom: 124px; z-index: 5; padding: 7px 12px; border-radius: 9px; background: var(--tip-bg); color: var(--on-fill); font: 500 12.5px/1.3 var(--font); white-space: nowrap; opacity: 0; transform: translate(-50%, 8px); pointer-events: none; transition: opacity 0.2s ease, transform 0.3s var(--ease-out); }

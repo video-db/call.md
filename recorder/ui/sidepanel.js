@@ -37,8 +37,67 @@ const view = window.CallmdTxView.create(box, {
   flashMs: 2400,
 });
 
-// The tools and notice can change height as the window resizes.
-window.addEventListener('resize', view.settle);
+const layoutUnit = (v) => Math.round(v * 64) / 64;
+const iconOffsets = new WeakMap();
+let iconScale = devicePixelRatio;
+
+/** True while the icon is hidden, transformed, or inside a transitioning ancestor. */
+function iconAnimating(svg) {
+  for (let el = svg; el && el !== box; el = el.parentElement) {
+    if (el.matches('.band.gone')) return true;
+    if (el === $('live-chip') && !box.classList.contains('behind')) return true;
+    if (getComputedStyle(el).transform !== 'none') return true;
+    if (el.getAnimations().some((a) => a.playState === 'running' && !a.effect?.pseudoElement && ['transform', 'grid-template-rows'].includes(a.transitionProperty))) return true;
+  }
+  return false;
+}
+
+/** Snap Phosphor icon viewports to device pixels without altering button or row layout. */
+function alignIcons() {
+  const scale = devicePixelRatio;
+  const snap = (v) => Math.round(v * scale) / scale;
+  const changes = [];
+  for (const svg of box.querySelectorAll('svg[data-display-icon]')) {
+    if (iconAnimating(svg)) continue;
+    const r = svg.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const old = iconOffsets.get(svg);
+    const x = layoutUnit(r.left - (old?.x || 0));
+    const y = layoutUnit(r.top - (old?.y || 0));
+    const dx = layoutUnit(snap(x) - x);
+    const dy = layoutUnit(snap(y) - y);
+    if (!old || dx !== old.x || dy !== old.y || scale !== old.scale) {
+      changes.push([svg, { x: dx, y: dy, scale }]);
+    }
+  }
+  for (const [svg, offset] of changes) {
+    iconOffsets.set(svg, offset);
+    svg.style.setProperty('--snap-x', `${offset.x}px`);
+    svg.style.setProperty('--snap-y', `${offset.y}px`);
+  }
+}
+
+const syncIcons = () => {
+  iconScale = devicePixelRatio;
+  refreshDisplayIcons();
+  alignIcons();
+};
+const scaleQuery = matchMedia(`(min-resolution: ${regularIconScale}dppx)`);
+new ResizeObserver(syncIcons).observe(document.documentElement, { box: 'device-pixel-content-box' });
+scaleQuery.addEventListener('change', syncIcons);
+window.addEventListener('resize', () => {
+  view.settle();
+  alignIcons();
+});
+document.fonts.ready.then(alignIcons);
+new MutationObserver(alignIcons).observe(box, { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(alignIcons).observe($('band'), { attributes: true, attributeFilter: ['class'] });
+new ResizeObserver(alignIcons).observe($('live-chip'));
+for (const event of ['transitionend', 'transitioncancel']) {
+  box.addEventListener(event, (e) => {
+    if (e.target.matches?.('.live-chip, .band, .ib')) alignIcons();
+  });
+}
 
 // Search and Ask have ordinary DOM focus, including keyboard navigation.
 for (const field of [$('q'), $('ask')]) {
@@ -54,14 +113,16 @@ function toast(text) {
   toastTimer = setTimeout(() => $('toast').classList.remove('on'), 1600);
 }
 
-const ctx = { $, store, send, view, caps, rules: R, groups: () => groups, seeTip };
+const ctx = { $, store, send, view, caps, rules: R, groups: () => groups, seeTip, alignIcons };
 const tabs = window.CallmdSideTabs.mount(ctx);
 const tools = window.CallmdSideTools.mount(ctx);
 const notice = window.CallmdSideNotice.mount(ctx);
 window.CallmdSideDock.mount(ctx);
+alignIcons();
 
 let drawnNote = null;
 function render() {
+  if (devicePixelRatio !== iconScale) syncIcons();
   const now = Date.now();
   const app = store.get().app;
   tools.tick(now);

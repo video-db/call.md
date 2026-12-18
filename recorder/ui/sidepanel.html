@@ -7,13 +7,11 @@
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="sidepanel.css">
 <style>
-  /* Call.md's one font, bundled so every system draws the same text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
+  /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
   @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: block; }
-  /* The popped-out transcript (sidepanel.js) fills its window but for the room round it for its shadow (ui/layout.js
-     SIDE.pad). Its look is sidepanel.css. */
-  :root { --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); }
+  :root { --font: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+  html, body { width: 100%; height: 100%; background: var(--win-bg); overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
   html.win { color-scheme: dark; }
 </style>
 </head>
@@ -21,7 +19,7 @@
   <div id="tx" class="side" role="region" aria-label="Live transcript">
     <div id="txh" class="tabs" role="tablist">
       <button id="tab-tx" class="tab on" type="button" role="tab" aria-selected="true" aria-controls="pane-tx" data-tab="tx"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>Transcript</button>
-      <button id="tab-coach" class="tab" type="button" role="tab" aria-selected="false" aria-controls="pane-coach" data-tab="coach"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6M10 22h4"/></svg>Coach<span id="tcount" class="tcount"></span></button>
+      <button id="tab-coach" class="tab" type="button" role="tab" aria-selected="false" aria-controls="pane-coach" data-tab="coach"><svg class="ico" aria-hidden="true" focusable="false" data-bar-icon="lightbulb"></svg>Coach<span id="tcount" class="tcount"></span></button>
       <span id="uline" class="uline" aria-hidden="true"></span><span class="gap"></span>
       <button id="dock" class="ib" type="button" title="Dock the transcript to the bar" aria-label="Dock the transcript to the bar"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14.5h18"/></svg></button>
     </div>
@@ -30,8 +28,10 @@
         <div id="tools" class="tools">
           <span id="tm" class="tm" title="Recording time"><svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span id="clock">0:00</span></span>
           <svg class="ico" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="q" type="text" placeholder="Search" aria-label="Search the transcript" autocomplete="off" spellcheck="false" maxlength="200">
-          <span id="count" class="cnt" aria-live="polite"></span>
+          <div class="search-field">
+            <input id="q" type="text" placeholder="Search" aria-label="Search the transcript" autocomplete="off" spellcheck="false" maxlength="200">
+            <span id="count" class="cnt" aria-live="polite"></span>
+          </div>
           <button id="prev" class="ib sm" type="button" title="Previous (Shift+Enter)" aria-label="Previous match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
           <button id="next" class="ib sm" type="button" title="Next (Enter)" aria-label="Next match" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
           <button id="clear" class="ib sm" type="button" title="Clear (Esc)" aria-label="Clear the search" hidden><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
@@ -59,6 +59,7 @@
   </div>
   <script src="captions.js"></script>
   <script src="marks.js"></script>
+  <script src="bar-icons.js"></script>
   <script src="txview.js"></script>
   <script src="sidepanel-rules.js"></script>
   <script src="sidepanel-state.js"></script>

@@ -1,6 +1,7 @@
 'use strict';
 // Windows-only styling in card.html (html.win).
-document.documentElement.classList.toggle('win', /Win/.test(navigator.platform));
+const isWindows = /Win/.test(navigator.platform);
+document.documentElement.classList.toggle('win', isWindows);
 
 /*
  * The call card window (main.js cardwin.js): draws the cards main sends, counts each one down (held while the
@@ -9,10 +10,10 @@ document.documentElement.classList.toggle('win', /Win/.test(navigator.platform))
 
 const stack = document.getElementById('stack');
 let cards = [];
+let revision;
 let icon = '';
-const left = new Map(); // card id -> ms left
+const left = new Map(); // Each card starts timing at insertion, even after a long gap between ticks.
 let hovered = false;
-let last = Date.now();
 
 function send(msg) {
   window.callmd.send('card', msg);
@@ -33,7 +34,7 @@ function iconOf(kind) {
   return el;
 }
 
-/** Only a calendar card's "in 3 min": no "now" or "2 min ago". */
+/** A card's short note beside its title, if it has one. The calendar card has none: its time range says when. */
 function whenOf(c) {
   return c.when || '';
 }
@@ -76,7 +77,7 @@ function cardElement(c) {
     send({ type: 'close', card: c.id });
   });
   el.append(x, iconOf(c.action.logo === 'stop' ? 'stop' : 'callmd'), text, act);
-  // The rest (Don't ask for this app, Keep going, Notification settings…), on a right-click as on macOS.
+  // The rest (Ignore this app, Keep going, Notification settings), on a right-click as on macOS.
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     send({ type: 'menu', card: c.id, x: Math.round(e.clientX), y: Math.round(e.clientY) });
@@ -89,7 +90,10 @@ function render() {
   for (const el of [...stack.children]) {
     if (!keep.has(el.dataset.id) && !el.classList.contains('out')) {
       el.classList.add('out');
-      setTimeout(() => el.remove(), 200);
+      setTimeout(() => {
+        el.remove();
+        reportStack(); // The fading card occupied space until now.
+      }, 200);
     }
   }
   for (const c of cards) {
@@ -101,48 +105,107 @@ function render() {
     if (was) {
       el.style.animation = 'none';
       was.replaceWith(el);
-    } else stack.appendChild(el);
-    if (c.ttlMs && !left.has(c.id)) left.set(c.id, c.ttlMs);
+    } else {
+      stack.appendChild(el);
+      // A hidden window may get no frames until Show. Measure the first nonzero
+      // instant of the slide synchronously and let it continue when visible.
+      if (isWindows && document.hidden) {
+        const slide = el.getAnimations().find(a => a.animationName === 'card-in');
+        if (slide) slide.currentTime = 1;
+      }
+    }
+    if (c.ttlMs && !left.has(c.id)) left.set(c.id, { ms: c.ttlMs, last: Date.now() });
   }
   for (const id of [...left.keys()]) if (!keep.has(id)) left.delete(id);
-  size();
+  reportStack();
 }
 
-function size() {
-  requestAnimationFrame(() => {
+// The native window clips both drawing and input. Follow the slide and the exposed close
+// button while they animate, then stop until a card, hover or window size changes.
+let shapeFrame = 0;
+function shape() {
+  if (!isWindows || shapeFrame) return;
+  shapeFrame = requestAnimationFrame(reportShape);
+}
+
+function reportShape() {
+  cancelAnimationFrame(shapeFrame);
+  shapeFrame = 0;
+  const parts = [];
+  let active = false;
+  for (const el of stack.querySelectorAll('.card, .x')) {
+    if (el.getAnimations().some(a => a.playState === 'running')) shape();
+    const style = getComputedStyle(el);
+    if (style.opacity === '0' || el.offsetWidth === 0) continue;
+    if (el.matches('.card:not(.out)')) active = true;
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const radius = el.classList.contains('x') ? width / 2 : parseFloat(style.borderTopLeftRadius);
+    parts.push({ x, y, width, height, radius });
+  }
+  // A departing card alone must never reveal a replacement stack.
+  send({ type: 'shape', parts: active ? parts : [], revision });
+}
+
+function reportStack() {
+  function report() {
     const r = stack.getBoundingClientRect();
-    send({ type: 'size', width: Math.ceil(r.width), height: Math.ceil(r.height) });
-  });
+    send({ type: 'size', width: Math.ceil(r.width), height: Math.ceil(r.height), revision });
+  }
+  if (!isWindows) return requestAnimationFrame(report);
+  report();
+  if (document.hidden) reportShape();
+  else shape();
 }
 
 // The countdown: held while the pointer is on the cards; a card that ran out is put away by main.
 setInterval(() => {
   const now = Date.now();
-  const dt = now - last;
-  last = now;
   for (const c of cards) {
-    if (!c.ttlMs || !left.has(c.id)) continue;
-    if (!hovered) left.set(c.id, left.get(c.id) - dt);
-    if (left.get(c.id) <= 0) {
+    const timer = left.get(c.id);
+    if (!c.ttlMs || !timer) continue;
+    if (!hovered) timer.ms -= Math.max(0, now - timer.last);
+    timer.last = now;
+    if (timer.ms <= 0) {
       left.delete(c.id);
       send({ type: 'expired', card: c.id });
     }
   }
 }, 100);
 
+// The stack includes padding and gaps. Motion and placement must agree on the live card under the pointer.
+function hoverAt(x, y) {
+  hovered = !document.hidden && Boolean(document.elementFromPoint(x, y)?.closest('.card:not(.out)'));
+}
 
-stack.addEventListener('mouseenter', () => {
-  hovered = true;
-  send({ type: 'hit', over: true }); // Windows: the window takes clicks while the pointer is on a card (cardwin.js)
-});
-stack.addEventListener('mouseleave', () => {
-  hovered = false;
-  send({ type: 'hit', over: false });
-});
+stack.addEventListener('mouseleave', () => { hovered = false; });
+if (isWindows) {
+  new ResizeObserver(shape).observe(stack);
+  window.addEventListener('resize', shape);
+  // With reduced motion the close button appears immediately, without transition events.
+  stack.addEventListener('pointerover', shape);
+  stack.addEventListener('pointerout', shape);
+  stack.addEventListener('transitionrun', shape);
+  stack.addEventListener('transitionend', shape);
+  stack.addEventListener('pointerover', e => hoverAt(e.clientX, e.clientY));
+  stack.addEventListener('pointermove', e => hoverAt(e.clientX, e.clientY));
+  stack.addEventListener('pointerleave', () => { hovered = false; });
+  window.addEventListener('blur', () => { hovered = false; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hovered = false;
+  });
+} else {
+  stack.addEventListener('mouseenter', () => { hovered = true; });
+}
 
 window.callmd.on('card', (msg) => {
+  if (msg?.type === 'pointer') {
+    hoverAt(msg.x, msg.y);
+    return;
+  }
   if (!msg || msg.type !== 'cards') return;
+  revision = msg.revision;
   cards = Array.isArray(msg.cards) ? msg.cards : [];
+  if (!cards.length) hovered = false;
   if (typeof msg.icon === 'string') icon = msg.icon;
   render();
 });

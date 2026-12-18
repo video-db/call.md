@@ -24,7 +24,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID } from './lib/common.mjs';
+import { checkReleaseSource } from './release-preflight.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, paths } from './lib/common.mjs';
 import { archiveName, diskImageName, sha256Of, LIPO_ARCH } from './build-standalone.mjs';
 import { SIGNING_HOME, SIGNING_NAME, isDeveloperIdRequirement } from './lib/signing.mjs';
 import { PUBLISH_BASE, PUBLISH_PROJECT } from './lib/publish-target.mjs';
@@ -40,13 +41,13 @@ const plist = (app, key) => execFileSync('/usr/bin/plutil', ['-extract', key, 'r
 /** As the host keeps them: "<sha256>  <name>" on one line, beside the file. */
 function checksum(file) {
   const sha = sha256Of(file);
-  fs.writeFileSync(`${file}.sha256`, `${sha}  ${path.basename(file)}\n`);
+  fs.writeFileSync(paths.userPath(`${file}.sha256`), `${sha}  ${path.basename(file)}\n`);
   return sha;
 }
 
 /** The app in an update zip must be the one the updater will accept. */
 function checkApp(zip, arch, version) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-publish-'));
+  const dir = fs.mkdtempSync(paths.userPath(path.join(os.tmpdir(), 'callmd-publish-')));
   try {
     execFileSync('/usr/bin/ditto', ['-x', '-k', zip, dir]);
     const entries = fs.readdirSync(dir);
@@ -66,7 +67,14 @@ function checkApp(zip, arch, version) {
     const archs = execFileSync('/usr/bin/lipo', ['-archs', path.join(app, 'Contents', 'MacOS', 'Electron')]).toString().trim().split(/\s+/);
     if (!archs.includes(LIPO_ARCH[arch])) throw new Error(`The ${arch} build's Electron is built for ${archs.join(', ')}`);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    let safe = false;
+    try {
+      paths.userPath(dir);
+      safe = true;
+    } catch {
+      // A changed directory must not replace the verification error.
+    }
+    if (safe) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -92,8 +100,8 @@ export function projectOf(base) {
 export function publish({ from = path.join(PLUGIN_ROOT, 'dist'), version = PLUGIN_VERSION, archs = ['arm64', 'x64'], keyFile = UPDATE_KEY, base = PUBLISH_BASE, now = new Date() } = {}) {
   const out = path.join(from, 'release');
   const folder = path.join(out, `v${version}`);
-  fs.rmSync(out, { recursive: true, force: true });
-  fs.mkdirSync(folder, { recursive: true });
+  fs.rmSync(paths.userPath(out), { recursive: true, force: true });
+  fs.mkdirSync(paths.userPath(folder), { recursive: true });
   const files = {};
   for (const arch of archs) {
     const zip = path.join(from, archiveName(version, arch));
@@ -102,8 +110,8 @@ export function publish({ from = path.join(PLUGIN_ROOT, 'dist'), version = PLUGI
     checkApp(zip, arch, version);
     const shippedDmg = path.join(folder, publishedName(base, version, arch, 'dmg'));
     const shipped = path.join(folder, publishedName(base, version, arch, 'zip'));
-    fs.copyFileSync(dmg, shippedDmg);
-    fs.copyFileSync(zip, shipped);
+    fs.copyFileSync(dmg, paths.userPath(shippedDmg));
+    fs.copyFileSync(zip, paths.userPath(shipped));
     checksum(shippedDmg);
     files[arch] = { url: `${base}/v${version}/${path.basename(shipped)}`, sha256: checksum(shipped), size: fs.statSync(shipped).size };
   }
@@ -112,10 +120,10 @@ export function publish({ from = path.join(PLUGIN_ROOT, 'dist'), version = PLUGI
   const feed = { payload, signature: crypto.sign(null, Buffer.from(payload, 'utf8'), key).toString('base64') };
   // The app must accept what was just signed, with the public key it ships with.
   if (!verifiedPayload(feed)) throw new Error('The feed does not verify with recorder/lib/update-key.js.');
-  fs.writeFileSync(path.join(out, 'latest-mac.json'), `${JSON.stringify(feed, null, 2)}\n`);
+  fs.writeFileSync(paths.userPath(path.join(out, 'latest-mac.json')), `${JSON.stringify(feed, null, 2)}\n`);
   const windows = publishWindows({ from, folder, out, version, key, base, now });
   const linux = publishLinux({ from, folder, out, version, key, base, now });
-  fs.writeFileSync(path.join(out, 'latest-version.txt'), `${version}\n`);
+  fs.writeFileSync(paths.userPath(path.join(out, 'latest-version.txt')), `${version}\n`);
   return { out, folder, files, windows, linux };
 }
 
@@ -125,18 +133,26 @@ export function publishWindows({ from, folder, out, version, key, base = PUBLISH
   const exe = path.join(from, name);
   if (!fs.existsSync(exe)) return null;
   const shippedExe = path.join(folder, name);
-  fs.copyFileSync(exe, shippedExe);
+  fs.copyFileSync(exe, paths.userPath(shippedExe));
   checksum(shippedExe);
   // The zip holds the installer alone, at its top, as the updater expects.
   const zip = path.join(folder, name.replace(/\.exe$/, '.zip'));
-  fs.rmSync(zip, { force: true });
+  fs.rmSync(paths.userPath(zip), { force: true });
   execFileSync('/usr/bin/zip', ['-j', '-X', '-q', zip, shippedExe]);
   const files = { x64: { url: `${base}/v${version}/${path.basename(zip)}`, sha256: checksum(zip), size: fs.statSync(zip).size } };
   const payload = JSON.stringify({ version, platform: 'win32', releasedAt: now.toISOString(), files, ...withSteps('win32', version) });
   const feed = { payload, signature: crypto.sign(null, Buffer.from(payload, 'utf8'), key).toString('base64') };
   if (!verifiedPayload(feed, publicKey)) throw new Error('The Windows feed does not verify with recorder/lib/update-key.js.');
-  fs.writeFileSync(path.join(out, 'latest-win.json'), `${JSON.stringify(feed, null, 2)}\n`);
+  fs.writeFileSync(paths.userPath(path.join(out, 'latest-win.json')), `${JSON.stringify(feed, null, 2)}\n`);
   return { exe: shippedExe, zip, files };
+}
+
+export function checkLinuxZip(zip, name) {
+  const listing = execFileSync('/usr/bin/zipinfo', ['-l', zip], { encoding: 'utf8' });
+  const names = execFileSync('/usr/bin/zipinfo', ['-1', zip], { encoding: 'utf8' });
+  if (names !== name + '\n' || !/^-rw-r--r--\s/m.test(listing)) {
+    throw new Error(`Expected a single readable 0644 entry for ${name} in ${zip}`);
+  }
 }
 
 /** The Linux package and its update zip, and latest-linux.json, when dist/ has this version's package; else null. */
@@ -154,22 +170,26 @@ export function publishLinux({ from, folder, out, version, key, base = PUBLISH_B
   }
   if (head.toString('latin1') !== '!<arch>\ndebian-binary') throw new Error(`${name} is not a Debian package`);
   const shippedDeb = path.join(folder, name);
-  fs.copyFileSync(deb, shippedDeb);
+  fs.copyFileSync(deb, paths.userPath(shippedDeb));
+  fs.chmodSync(paths.userPath(shippedDeb), 0o644);
   checksum(shippedDeb);
   // The zip holds the package alone, at its top, as the updater expects.
   const zip = path.join(folder, name.replace(/\.deb$/, '.zip'));
-  fs.rmSync(zip, { force: true });
+  fs.rmSync(paths.userPath(zip), { force: true });
   execFileSync('/usr/bin/zip', ['-j', '-X', '-q', zip, shippedDeb]);
+  fs.chmodSync(paths.userPath(zip), 0o644);
+  checkLinuxZip(zip, name);
   const files = { x64: { url: `${base}/v${version}/${path.basename(zip)}`, sha256: checksum(zip), size: fs.statSync(zip).size } };
   const payload = JSON.stringify({ version, platform: 'linux', releasedAt: now.toISOString(), files, ...withSteps('linux', version) });
   const feed = { payload, signature: crypto.sign(null, Buffer.from(payload, 'utf8'), key).toString('base64') };
   if (!verifiedPayload(feed, publicKey)) throw new Error('The Linux feed does not verify with recorder/lib/update-key.js.');
-  fs.writeFileSync(path.join(out, 'latest-linux.json'), `${JSON.stringify(feed, null, 2)}\n`);
+  fs.writeFileSync(paths.userPath(path.join(out, 'latest-linux.json')), `${JSON.stringify(feed, null, 2)}\n`);
   return { deb: shippedDeb, zip, files };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    checkReleaseSource(PLUGIN_VERSION);
     const i = process.argv.indexOf('--from');
     const archs = process.env.CALL_MD_RELEASE_ARCHS ? process.env.CALL_MD_RELEASE_ARCHS.split(',') : undefined;
     const r = publish({ ...(i > 0 ? { from: path.resolve(process.argv[i + 1]) } : {}), ...(archs ? { archs } : {}) });

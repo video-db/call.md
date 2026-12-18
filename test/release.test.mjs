@@ -118,7 +118,7 @@ test('the installer gets the pinned program only on the computers the pin lists,
 
   // The installer step really goes through it.
   assert.match(read('scripts/install-runtime.mjs'), /new Installer\(config\)/);
-  assert.match(read('scripts/install-runtime.mjs'), /const config = release\.captureConfig\(JSON\.parse\(fs\.readFileSync\(path\.join\(dir, 'package\.json'\), 'utf8'\)\)\.binaryConfig\);/);
+  assert.match(read('scripts/install-runtime.mjs'), /const config = release\.captureConfig\(JSON\.parse\(fs\.readFileSync\(paths\.userPath\(path\.join\(dir, 'package\.json'\)\), 'utf8'\)\)\.binaryConfig\);/);
 });
 
 test('the capture version a computer gets is the pin\'s, or the package\'s own [REL-04]', () => {
@@ -302,9 +302,9 @@ test('the README says how to find meetings in Claude and ChatGPT through VideoDB
   assert.match(section, /find your meeting recordings in Claude or ChatGPT and continue your work there/);
   for (const link of ['https://claude.ai/directory/videodb', 'https://chatgpt.com/plugins/videodb', 'https://mcp.videodb.io/mcp']) assert.ok(section.includes(link), link);
   assert.match(section, /the same VideoDB account you use in Call\.md/);
-  for (const item of ['**Connect Claude…**', '**Connect ChatGPT…**', '**Assistants ▸ Other Apps · Copy the MCP Address**', '**Ask Claude About the Last Call**']) assert.ok(section.includes(item), `the menu item, by its name: ${item}`);
+  for (const item of ['**Connect Claude**', '**Connect ChatGPT**', '**Assistants ▸ Copy MCP Address**', '**Ask Claude**']) assert.ok(section.includes(item), `the menu item, by its name: ${item}`);
   // The MCP server's address is one click in the menu, and the README names the same page for each app.
-  assert.match(section, /\*\*Other Apps’ Setup…\*\* opens \[VideoDB's guide for each app\]/);
+  assert.match(section, /\*\*Set Up Other Apps\*\* opens \[VideoDB's guide for each app\]/);
   assert.ok(section.includes(release.SERVER_SETS.production.mcpDocs), 'the page with the steps for each app');
   // VideoDB is the common place: the app writes each call there, and the assistant reads the same account.
   assert.match(section, /VideoDB is the common place between the two\. Call\.md writes each call into your VideoDB account\. Claude and ChatGPT read that same account through VideoDB's connector\./);
@@ -325,8 +325,8 @@ test('the README says how to find meetings in Claude and ChatGPT through VideoDB
   const { trayMenu, ICONS } = require('../recorder/lib/menus');
   const menu = trayMenu({ signedIn: true, status: 'idle' });
   assert.deepEqual(menu.filter((item) => item.action?.startsWith('connect-')), [
-    { label: 'Connect Claude…', icon: ICONS.claude, action: 'connect-claude' },
-    { label: 'Connect ChatGPT…', icon: ICONS.chatgpt, action: 'connect-chatgpt' },
+    { label: 'Connect Claude', icon: ICONS.claude, action: 'connect-claude' },
+    { label: 'Connect ChatGPT', icon: ICONS.chatgpt, action: 'connect-chatgpt' },
   ]);
   assert.ok(menu.some((item) => item.label === 'Assistants' && item.icon === ICONS.aiApps && item.submenu));
   // What Call.md does for this is open a web page: the privacy section says so.

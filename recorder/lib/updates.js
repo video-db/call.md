@@ -36,6 +36,7 @@ const { execFile, spawn } = require('node:child_process');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { PUBLIC_KEY } = require('./update-key');
+const { userPath } = require('./paths');
 const { BUNDLE_ID } = require('./after-update');
 
 // The one place the address is kept. One feed for both Mac processors, laid out as 1.1.0's:
@@ -54,7 +55,8 @@ const linuxPackageName = (version, project = PROJECT) => `${project}-${version}-
 const LINUX_HELPER = path.join('resources', 'install-update'); // inside /opt/Call.md, installed by the package as root's
 const LINUX_PACKAGE = 'call-md';
 const APP_NAME = 'Call.md.app';
-const MAX_FAILURES = 2; // a version that fails to go in this often is left for a newer one
+const MAX_FAILURES = 2; // leave ordinary releases for a newer one after this many failed installs
+const STEP_RETRY_MS = 4 * 60 * 60 * 1000; // one background check interval
 const MAX_SIZE = 800 * 1024 * 1024;
 
 // Swaps the new app in once Call.md has exited, keeping the old one until that has worked
@@ -268,7 +270,7 @@ function createUpdater({
   const failuresFile = path.join(updatesDir, 'failures.json');
   const failures = () => {
     try {
-      return JSON.parse(fs.readFileSync(failuresFile, 'utf8')) || {};
+      return JSON.parse(fs.readFileSync(userPath(failuresFile), 'utf8')) || {};
     } catch {
       return {};
     }
@@ -279,8 +281,8 @@ function createUpdater({
     // Windows: the folder the installer put Call.md in (appPath), with its uninstaller beside it.
     if (WIN) {
       try {
-        if (!appPath || !fs.existsSync(path.join(appPath, WIN_UNINSTALLER))) return false;
-        fs.mkdirSync(updatesDir, { recursive: true, mode: 0o700 });
+        if (!appPath || !fs.existsSync(userPath(path.join(appPath, WIN_UNINSTALLER)))) return false;
+        fs.mkdirSync(userPath(updatesDir), { recursive: true, mode: 0o700 });
         return true;
       } catch {
         return false;
@@ -289,10 +291,10 @@ function createUpdater({
     // Linux: the folder the package put Call.md in (/opt/Call.md), with the root-owned helper in it.
     if (LINUX) {
       try {
-        const helper = fs.lstatSync(path.join(appPath, LINUX_HELPER));
+        const helper = fs.lstatSync(userPath(path.join(appPath, LINUX_HELPER)));
         if (!helper.isFile() || helper.uid !== rootUid || (helper.mode & 0o022) !== 0) return false;
-        if (!fs.existsSync(pkexecPath)) return false;
-        fs.mkdirSync(updatesDir, { recursive: true, mode: 0o700 });
+        if (!fs.existsSync(userPath(pkexecPath))) return false;
+        fs.mkdirSync(userPath(updatesDir), { recursive: true, mode: 0o700 });
         return true;
       } catch {
         return false;
@@ -302,13 +304,13 @@ function createUpdater({
       return false;
     if (appPath.startsWith('/Volumes/')) return false;
     try {
-      fs.accessSync(path.dirname(appPath), fs.constants.W_OK);
-      fs.accessSync(appPath, fs.constants.W_OK);
-      fs.mkdirSync(updatesDir, { recursive: true, mode: 0o700 });
+      fs.accessSync(userPath(path.dirname(appPath)), fs.constants.W_OK);
+      fs.accessSync(userPath(appPath), fs.constants.W_OK);
+      fs.mkdirSync(userPath(updatesDir), { recursive: true, mode: 0o700 });
       // Both moves in the swap must be renames on one volume: a copy across volumes can
       // stop half way and leave no app at all.
       return (
-        fs.statSync(updatesDir).dev === fs.statSync(path.dirname(appPath)).dev
+        fs.statSync(userPath(updatesDir)).dev === fs.statSync(userPath(path.dirname(appPath))).dev
       );
     } catch {
       return false;
@@ -317,36 +319,43 @@ function createUpdater({
 
   // At launch: what an earlier install did, and what is no longer needed.
   function tidy() {
-    if (!fs.existsSync(updatesDir)) return;
+    if (!fs.existsSync(userPath(updatesDir))) return;
     const counts = failures();
-    for (const name of fs.readdirSync(updatesDir)) {
+    for (const name of fs.readdirSync(userPath(updatesDir))) {
       const dir = path.join(updatesDir, name);
       if (!/^\d+\.\d+\.\d+$/.test(name)) continue;
       let result = '';
       try {
-        result = fs.readFileSync(path.join(dir, 'result'), 'utf8').trim();
+        result = fs.readFileSync(userPath(path.join(dir, 'result')), 'utf8').trim();
       } catch {
         /* not tried yet */
       }
       // Windows' installer writes no result: tried, and this is still the older version, is a failure.
-      if (!result && fs.existsSync(path.join(dir, 'tried'))) {
+      if (!result && fs.existsSync(userPath(path.join(dir, 'tried')))) {
         result = newer(name, version) ? 'not-installed' : 'installed';
-        fs.rmSync(path.join(dir, 'tried'), { force: true });
+        fs.rmSync(userPath(path.join(dir, 'tried')), { force: true });
       }
       if (result && result !== 'installed') {
-        if (result !== 'timeout') counts[name] = (counts[name] || 0) + 1;
+        if (result !== 'timeout') {
+          counts[name] = (counts[name] || 0) + 1;
+          // Only the next signed feed can tell us whether this version is required.
+          if (counts[name] >= MAX_FAILURES) {
+            counts.lastFailedAt ??= {};
+            counts.lastFailedAt[name] = Date.now();
+          }
+        }
         log(`update ${name} did not go in: ${result}`);
-        fs.rmSync(path.join(dir, 'result'), { force: true });
+        fs.rmSync(userPath(path.join(dir, 'result')), { force: true });
       }
-      // Installed, older, or given up on: the folder (with the previous app) goes.
+      // Discard a repeatedly failed install, but keep a fresh retry staged across restarts.
       if (
         !newer(name, version) ||
-        (counts[name] || 0) >= MAX_FAILURES ||
+        (result && counts[name] >= MAX_FAILURES) ||
         result === 'installed'
       )
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(userPath(dir), { recursive: true, force: true });
     }
-    fs.writeFileSync(failuresFile, JSON.stringify(counts));
+    fs.writeFileSync(userPath(failuresFile), JSON.stringify(counts));
   }
 
   async function download(file, to) {
@@ -364,7 +373,7 @@ function createUpdater({
         hash.update(chunk);
         done(null, chunk);
       },
-    }), fs.createWriteStream(to, { mode: 0o600 }));
+    }), fs.createWriteStream(userPath(to), { mode: 0o600 }));
     if (size !== file.size || hash.digest('hex') !== file.sha256)
       throw new Error('download does not match the feed');
   }
@@ -372,7 +381,7 @@ function createUpdater({
   const sha256Of = (file) =>
     new Promise((resolve, reject) => {
       const hash = createHash('sha256');
-      fs.createReadStream(file)
+      fs.createReadStream(userPath(file))
         .on('error', reject)
         .on('data', (chunk) => hash.update(chunk))
         .on('end', () => resolve(hash.digest('hex')));
@@ -384,31 +393,31 @@ function createUpdater({
   async function unpack(dir, payload, file) {
     const zip = path.join(dir, 'update.zip');
     if (
-      !fs.existsSync(zip) ||
-      fs.statSync(zip).size !== file.size ||
+      !fs.existsSync(userPath(zip)) ||
+      fs.statSync(userPath(zip)).size !== file.size ||
       (await sha256Of(zip)) !== file.sha256
     )
       throw new Error('the downloaded update does not match the feed');
     const unpacked = path.join(dir, 'unpacked');
-    fs.rmSync(unpacked, { recursive: true, force: true });
+    fs.rmSync(userPath(unpacked), { recursive: true, force: true });
     if (WIN) {
-      fs.mkdirSync(unpacked, { recursive: true });
+      fs.mkdirSync(userPath(unpacked), { recursive: true });
       await run(tarPath, ['-xf', zip, '-C', unpacked]);
       const name = winInstallerName(payload.version);
-      const entries = fs.readdirSync(unpacked);
+      const entries = fs.readdirSync(userPath(unpacked));
       const exe = path.join(unpacked, name);
       // Exactly this version's installer, a real file.
-      if (entries.length !== 1 || entries[0] !== name || !fs.lstatSync(exe).isFile())
+      if (entries.length !== 1 || entries[0] !== name || !fs.lstatSync(userPath(exe)).isFile())
         throw new Error(`the update holds no single ${name}`);
       return exe;
     }
     if (LINUX) {
       const name = linuxPackageName(payload.version);
-      fs.mkdirSync(unpacked, { recursive: true });
+      fs.mkdirSync(userPath(unpacked), { recursive: true });
       // Exactly this version's package, alone, at the zip's top: anything else is refused before a byte is written.
       await run(pythonPath, ['-I', '-c', 'import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nif z.namelist() != [sys.argv[3]]: sys.exit("unexpected entries")\nz.extract(sys.argv[3], sys.argv[2])', zip, unpacked, name]);
       const deb = path.join(unpacked, name);
-      if (fs.readdirSync(unpacked).length !== 1 || !fs.lstatSync(deb).isFile()) throw new Error(`the update holds no single ${name}`);
+      if (fs.readdirSync(userPath(unpacked)).length !== 1 || !fs.lstatSync(userPath(deb)).isFile()) throw new Error(`the update holds no single ${name}`);
       const [pkg, ver, archName] = String(await debFields(deb)).split('\n').map((l) => l.replace(/^[^:]*:\s*/, '').trim());
       if (pkg !== LINUX_PACKAGE) throw new Error('the update is not Call.md');
       if (ver !== payload.version) throw new Error('the update is not the version the feed says');
@@ -417,16 +426,16 @@ function createUpdater({
     }
     await run('/usr/bin/ditto', ['-x', '-k', zip, unpacked]);
     const app = path.join(unpacked, APP_NAME);
-    const entries = fs.readdirSync(unpacked);
+    const entries = fs.readdirSync(userPath(unpacked));
     // Exactly Call.md.app, a real folder, not a link to somewhere else.
     if (
       entries.length !== 1 ||
       entries[0] !== APP_NAME ||
-      !fs.lstatSync(app).isDirectory()
+      !fs.lstatSync(userPath(app)).isDirectory()
     )
       throw new Error('the update holds no single Call.md.app');
     const plist = path.join(app, 'Contents', 'Info.plist');
-    if (!fs.lstatSync(plist).isFile())
+    if (!fs.lstatSync(userPath(plist)).isFile())
       throw new Error('the update has no Info.plist');
     const read = (key) =>
       run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist]);
@@ -454,12 +463,17 @@ function createUpdater({
   // `ready` set when it may go in.
   async function stage(payload, file) {
     const dir = path.join(updatesDir, payload.version);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(userPath(dir), { recursive: true, mode: 0o700 });
     const zip = path.join(dir, 'update.zip');
     let app;
     try {
       app = await unpack(dir, payload, file);
-    } catch {
+    } catch (error) {
+      try {
+        userPath(zip);
+      } catch {
+        throw error;
+      }
       fs.rmSync(zip, { force: true });
       await download(file, zip);
       app = await unpack(dir, payload, file);
@@ -494,16 +508,21 @@ function createUpdater({
       let payload = verifiedPayload(await response.json(), publicKey);
       if (!payload || payload.platform !== (WIN ? 'win32' : LINUX ? 'linux' : 'darwin')) throw new Error('the feed is not signed by Call.md');
       const current = { state: 'current', checkedAt: Date.now() };
-      // A copy that missed a stepping stone gets the lowest one it is below, else the newest. A stepping stone that
-      // failed to go in MAX_FAILURES times is passed over, so the copy is not left where it is for ever.
-      const counts = failures();
-      const givenUp = (v) => (counts[v] || 0) >= MAX_FAILURES;
+      // Pick the lowest required step before considering failures. A later release may
+      // need a signing certificate or update key that only this step can introduce.
       const step = (payload.steps || [])
-        .filter((st) => newer(st.below, version) && newer(st.version, version) && !newer(st.version, payload.version) && !givenUp(st.version))
+        .filter((st) => newer(st.below, version) && newer(st.version, version) && !newer(st.version, payload.version))
         .sort((a, b) => (newer(a.version, b.version) ? 1 : -1))[0];
       if (step) payload = { ...payload, version: step.version, files: step.files };
       if (!newer(payload.version, version)) return current;
-      if (givenUp(payload.version)) return current;
+      const counts = failures();
+      if (counts[payload.version] >= MAX_FAILURES) {
+        if (!step) return current;
+        // Count-only records from earlier versions can retry immediately. A clock
+        // correction must not strand a copy with a failure timestamp in the future.
+        const elapsed = current.checkedAt - counts.lastFailedAt?.[payload.version];
+        if (elapsed >= 0 && elapsed < STEP_RETRY_MS) return { state: 'failed' };
+      }
       const file = payload.files[arch];
       if (!file) return current;
       show({ state: 'downloading', version: payload.version });
@@ -525,7 +544,7 @@ function createUpdater({
       const app = await unpack(ready.dir, ready.payload, ready.file);
       if (WIN) {
         // The installer waits for Call.md to close and runs silently; --force-run opens Call.md after it.
-        fs.writeFileSync(path.join(ready.dir, 'tried'), String(Date.now()));
+        fs.writeFileSync(userPath(path.join(ready.dir, 'tried')), String(Date.now()));
         const child = spawnImpl(app, ['--updated', '/S', ...(relaunch ? ['--force-run'] : [])], { detached: true, stdio: 'ignore', windowsHide: true });
         child.on('error', (error) => log(`installer: ${error.message}`));
         child.unref();
@@ -533,8 +552,8 @@ function createUpdater({
         return true;
       }
       const script = path.join(ready.dir, 'install.sh');
-      fs.writeFileSync(script, LINUX ? LINUX_INSTALL_SCRIPT : INSTALL_SCRIPT, { mode: 0o700 });
-      fs.rmSync(path.join(ready.dir, 'result'), { force: true });
+      fs.writeFileSync(userPath(script), LINUX ? LINUX_INSTALL_SCRIPT : INSTALL_SCRIPT, { mode: 0o700 });
+      fs.rmSync(userPath(path.join(ready.dir, 'result')), { force: true });
       if (LINUX) {
         // The feed's checksum is the zip's; the helper checks the package itself, unpacked from that zip just now.
         const debSha = await sha256Of(app);

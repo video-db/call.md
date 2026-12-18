@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * "During each call · Open Claude" (Settings, Assistants; the ⋮ list): a few minutes into a recording, once there is
+ * "Open Claude during calls" (Settings, Assistants; the ⋮ list): a few minutes into a recording, once there is
  * enough of the call to read, Ask opens the assistant on the live call, once. The timers and the cards are main.js's;
  * this is only the decision.
  */

@@ -1,123 +1,220 @@
 'use strict';
 
-/*
- * The live transcript's side panel: the transcript popped out of the floating controls into a small window of its
- * own, about 400 wide and as tall as the screen allows, against the left or right edge of the screen the controls
- * are on. Dragged by its header it follows the pointer, and on release it snaps to the nearer edge of the screen it
- * was dropped on (ui/layout.js sidePanel). It keeps clear of the controls' bar and the room their cards and lists open
- * in (avoid; ui/layout.js sidePanelPlace): shorter or lower on its edge, or on the other edge when too little is left,
- * and it is put again whenever the bar moves or settles (replace). Its dock button, or the window closing, puts the
- * transcript back on the controls.
- *
- * As the controls: it never takes the keyboard from the call, floats over other windows on every desktop and over
- * full-screen apps, and is left out of screen shares unless Settings says otherwise. Its page (ui/sidepanel.html)
- * draws what main.js sends: the transcript so far, then each line, pin and state as they come.
- *
- * Its search and Ask fields take the keyboard only once one is clicked ('typing'), and give it back when left
- * ('typing-done'), as the controls' fields do. Copy, Stop and Ask are done in main.js (onCopy, onStop, onAsk): Copy
- * from main.js's own copy of the transcript, Ask with the question checked and cut to length there.
- */
-
 const path = require('path');
 const { BrowserWindow, screen, ipcMain } = require('electron');
 const windows = require('./windows');
-const Layout = require('./ui/layout');
 
-const QUESTION_LIMIT = 4000; // longer than this is not a question typed in the side panel (main.js cuts it to 500)
+const QUESTION_LIMIT = 4000;
 
-const LEAVE_MS = 140; // the side panel's fade out when the full bar takes the transcript back (ui/sidepanel.css)
+function minimum(a) {
+  return { minWidth: Math.min(400, a.width), minHeight: Math.min(440, a.height) };
+}
 
-function createSidePanel({ log = () => {}, contentProtected = () => true, platform = process.platform, area = () => screen.getPrimaryDisplay().workArea, avoid = () => ({}), snapshot = () => null, onDock = () => {}, onEdge = () => {}, onPin = () => {}, onUnpin = () => {}, onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {} }) {
+function fits(b, a) {
+  return b.x >= a.x && b.y >= a.y && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
+}
+
+// Preserve a saved origin unless growing the old window would cross an edge.
+function fit(b, a, compositor) {
+  const { minWidth, minHeight } = minimum(a);
+  const width = Math.min(a.width, Math.max(minWidth, b.width));
+  const height = Math.min(a.height, Math.max(minHeight, b.height));
+  if (compositor) return { width, height };
+  const x = Math.max(a.x, Math.min(b.x, a.x + a.width - width));
+  const y = Math.max(a.y, Math.min(b.y, a.y + a.height - height));
+  return { x, y, width, height };
+}
+
+function createSidePanel({
+  contentProtected = () => true, background = () => '#18191b', platform = process.platform,
+  area = () => screen.getPrimaryDisplay().workArea, frame = null, onPlace = () => {},
+  snapshot = () => null, onDock = () => {}, onPin = () => {}, onUnpin = () => {},
+  onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {},
+}) {
+  const compositor = windows.placedByCompositor(platform);
   let win = null;
+  let last = null;
   let ready = false;
-  let over = false; // Windows: the pointer is on the panel, so the window takes clicks
-  let edge = 'right';
-  let drag = null; // { offsetX, offsetY } while its header is dragged
-  let docking = false; // the window closes because the transcript docks (or Call.md quits), not by itself
-  let last = null; // the state the page last got
-  let displayId = null; // the display it was last put on
-  let typing = false; // a field on it has the keyboard
-  let openings = 0; // how often it opened in this run: its notice line shows a different tip each time
+  let openings = 0;
+  let saveTimer;
+  let lastContent;
+  let placement;
+  let limits;
 
-  /** Takes the keyboard for a field that was clicked, or gives it back to the app in front. */
-  function allowTyping(on) {
-    if (!win || win.isDestroyed() || on === typing) return;
-    typing = on;
-    try {
-      win.setFocusable(on);
-      if (on) win.focus();
-      else if (win.isFocused()) win.blur();
-    } catch (error) {
-      log('warn', 'could not change whether the transcript side panel takes the keyboard', { error: String(error) });
+  function normalFrame(own) {
+    const bounds = own.getNormalBounds();
+    if (platform !== 'win32') return bounds;
+    // Keep the normal origin. Windows can inset the content origin by a DIP.
+    if (!own.isMinimized() && !own.isMaximized() && !own.isFullScreen()) {
+      const { width, height } = own.getContentBounds();
+      lastContent = { width, height };
+    }
+    return { ...bounds, ...lastContent };
+  }
+
+  function placeWindowsPanel(own, bounds, work, saved) {
+    lastContent = { width: bounds.width, height: bounds.height };
+    own.setBounds(bounds);
+    // Windows rounds even the client size in either direction at fractional
+    // scales. Check the adjacent DIP request before showing a restored frame.
+    if (saved) {
+      const measured = normalFrame(own);
+      const adjacent = (key, min, max) => {
+        const value = bounds[key] + Math.sign(bounds[key] - measured[key]);
+        return value >= min && value <= max ? value : bounds[key];
+      };
+      const width = adjacent('width', limits.minWidth, work.x + work.width - bounds.x);
+      const height = adjacent('height', limits.minHeight, work.y + work.height - bounds.y);
+      if (width !== bounds.width || height !== bounds.height) {
+        own.setBounds({ ...bounds, width, height });
+        const actual = normalFrame(own);
+        // Some sizes fall between two possible client sizes. Keep the original
+        // request on each axis where the adjustment didn't improve the fit.
+        const closer = key => Math.abs(actual[key] - bounds[key]) < Math.abs(measured[key] - bounds[key]);
+        const bestWidth = closer('width') ? width : bounds.width;
+        const bestHeight = closer('height') ? height : bounds.height;
+        if (bestWidth !== width || bestHeight !== height) own.setBounds({ ...bounds, width: bestWidth, height: bestHeight });
+      }
+    }
+    placement = { requested: bounds, actual: normalFrame(own), frame };
+  }
+
+  function restore() {
+    // Check the old frame against its own display before applying the new minimum.
+    if (frame && !compositor) {
+      const work = screen.getAllDisplays().find(d => d.id === frame.id)?.workArea;
+      if (work && fits(frame, work)) return { bounds: fit(frame, work, false), work, saved: true };
+    }
+    const work = area();
+    const width = Math.min(460, work.width);
+    const initial = { x: work.x + work.width - width, y: work.y, width, height: work.height };
+    return { bounds: fit(compositor && frame ? frame : initial, work, compositor), work };
+  }
+
+  function updateMinimum(own, work) {
+    const { minWidth, minHeight } = minimum(work);
+    if (minWidth !== limits.minWidth || minHeight !== limits.minHeight) {
+      limits = { minWidth, minHeight };
+      own.setMinimumSize(minWidth, minHeight);
     }
   }
 
-  /** Its window on a work area: at its edge, clear of the controls (or at the other edge when it has to be). */
-  const where = (a) => Layout.sidePanelPlace({ area: a, edge, ...avoid() }).bounds;
+  function remember(own) {
+    if (own !== win || own.isDestroyed()) return;
+    const bounds = normalFrame(own);
+    // A move must not turn an unrepresentable size into a new preference.
+    // Compare exactly, so even a one-DIP manual resize still counts.
+    if (placement) {
+      const keys = ['x', 'y', 'width', 'height'];
+      if (frame === placement.frame && keys.every(k => bounds[k] === placement.actual[k])) return;
+      for (const k of keys) {
+        if (bounds[k] === placement.actual[k]) bounds[k] = placement.requested[k];
+      }
+    }
+    const { width, height } = bounds;
+    const display = compositor ? null : screen.getDisplayMatching(bounds);
+    const work = display ? display.workArea : area();
+    if (display && !fits(bounds, work)) return;
+    const { minWidth, minHeight } = minimum(work);
+    if (width < minWidth || height < minHeight) return;
+    const next = display ? { ...bounds, id: display.id } : { width, height };
+    // Wayland writes only size. A previous X11 position may still be present on disk.
+    const matches = saved => saved && Object.keys(next).every(k => saved[k] === next[k]);
+    if (matches(frame)) return;
+    // A failed settings write returns the previous settings. Keep the flush retryable.
+    if (matches(onPlace(next)?.transcript?.frame)) frame = next;
+  }
 
-  function make() {
+  function make(popOutAt) {
+    ready = false;
     openings += 1;
+    const { bounds, work, saved } = restore();
+    limits = minimum(work);
+    // Only an explicit X11 pop-out needs the one-time restack. Without
+    // the system helper, retain the ordinary inactive window from the start.
+    const reveal = platform === 'linux' && !compositor && popOutAt !== undefined
+      && require('node:fs').existsSync('/usr/bin/python3');
     const own = (win = new BrowserWindow({
-      ...where(area()),
-      frame: false,
-      transparent: true,
-      hasShadow: false,
-      resizable: false,
-      movable: false, // moved by its header (the page sends the drag), the same on every system
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      focusable: false, // a click pins or scrolls without taking the keyboard from the call
-      show: false,
-      backgroundColor: '#00000000',
-      ...(platform === 'darwin' ? { type: 'panel' } : {}),
-      webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+      ...(reveal && { type: 'utility' }),
+      ...bounds, ...limits, resizable: true, frame: false, show: false,
+      title: 'Call.md transcript', backgroundColor: background(), acceptFirstMouse: true,
+      webPreferences: windows.webPreferences({ spellcheck: false }),
     }));
-    displayId = screen.getDisplayMatching(win.getBounds()).id;
-    windows.floatOnTop(win, platform);
-    win.setContentProtection(contentProtected());
-    // Windows: as the controls and the call card, it lets clicks through and takes them while the pointer is on it
-    // (sidepanel.js 'hit'): a window that just takes clicks stopped taking them after a Remote Desktop reconnect.
-    if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
-    windows.lockNavigation(win);
-    win.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
-    win.webContents.on('render-process-gone', () => {
-      ready = false;
-      setTimeout(() => win && !win.isDestroyed() && win.webContents.reload(), 500);
+    own.setMenuBarVisibility(false);
+    own.setContentProtection(contentProtected());
+    windows.lockNavigation(own);
+    if (platform === 'win32') placeWindowsPanel(own, bounds, work, saved);
+    function scheduleSave() {
+      if (own !== win || (!own.isVisible() && !own.isMinimized())) return;
+      // A minimise can beat the debounce. Capture the normal content size now.
+      if (platform === 'win32') normalFrame(own);
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => remember(own), 200);
+    }
+    own.on('move', () => {
+      if (own === win && !compositor && !own.isDestroyed()) {
+        updateMinimum(own, screen.getDisplayMatching(own.getNormalBounds()).workArea);
+      }
+      scheduleSave();
     });
-    win.webContents.on('did-start-loading', () => {
+    own.on('resize', scheduleSave);
+    own.on('close', () => remember(own));
+    own.webContents.on('did-start-loading', () => { if (win === own) ready = false; });
+    own.webContents.on('render-process-gone', () => {
+      if (win !== own) return;
       ready = false;
+      setTimeout(() => win === own && !own.isDestroyed() && own.webContents.reload(), 500);
     });
-    // Clicked away from: the keyboard is back with the app in front, and the side panel no longer takes it.
-    win.on('blur', () => allowTyping(false));
-    win.on('closed', () => {
-      if (win !== own) return; // a window that faded out after docking: the panel may have a new one already
-      const byItself = !docking;
+    own.on('closed', () => {
+      if (win !== own) return; // A late close must not clear its replacement.
+      clearTimeout(saveTimer);
       win = null;
       ready = false;
-      over = false;
-      typing = false;
-      drag = null;
-      docking = false;
-      // Closed some other way than its dock button: the transcript goes back on the controls all the same.
-      if (byItself) onDock('closed');
+      onDock('closed');
     });
+    if (reveal) {
+      const cancel = () => { popOutAt = null; };
+      const events = ['hide', 'minimize', 'focus', 'blur'];
+      for (const event of events) own.once(event, cancel);
+      // Electron cannot change a utility back to a normal window. If
+      // first paint or the optional helper fails, replace only this opening.
+      const fallback = () => {
+        if (win !== own || own.isDestroyed()) return;
+        const visible = own.isVisible();
+        const minimized = own.isMinimized();
+        const bounds = own.getNormalBounds();
+        retire();
+        if (!visible && !minimized) return;
+        make();
+        win.setBounds(bounds);
+        if (minimized) win.minimize();
+        else win.showInactive();
+      };
+      const firstPaint = setTimeout(fallback, 5000);
+      own.once('closed', () => clearTimeout(firstPaint));
+      own.once('ready-to-show', () => {
+        clearTimeout(firstPaint);
+        for (const event of events) own.removeListener(event, cancel);
+        if (win !== own || own.isDestroyed()) return;
+        // Even a cancelled request needs its ordinary window type back.
+        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback);
+      });
+    }
+    own.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+  }
+
+  function retire() {
+    if (!win || win.isDestroyed()) return;
+    const own = win;
+    remember(own);
+    clearTimeout(saveTimer);
+    win = null;
+    ready = false;
+    own.destroy();
   }
 
   function send(msg) {
     if (win && !win.isDestroyed() && ready) win.webContents.send('transcript', msg);
-  }
-
-  /** At its edge of the screen the controls are on (or the one it was dropped on), clear of the controls. */
-  function place(a = area()) {
-    if (!win || win.isDestroyed()) return;
-    const next = where(a);
-    const now = win.getBounds();
-    displayId = screen.getDisplayMatching(next).id;
-    if (['x', 'y', 'width', 'height'].every((k) => next[k] === now[k])) return;
-    win.setBounds(next, platform === 'darwin');
   }
 
   ipcMain.on('transcript', (event, msg) => {
@@ -127,10 +224,6 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
         ready = true;
         send({ type: 'snapshot', snapshot: snapshot(), opening: openings });
         if (last) send({ type: 'state', state: last });
-        break;
-      case 'hit':
-        over = msg.over === true;
-        if (platform === 'win32') win.setIgnoreMouseEvents(!over, { forward: true });
         break;
       case 'pin':
         if (Number.isInteger(msg.uid)) onPin(msg.uid);
@@ -144,14 +237,6 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       case 'dock':
         onDock('button');
         break;
-      case 'typing':
-        // Its search or Ask field was clicked: the side panel takes the keyboard, then the field gets it.
-        allowTyping(true);
-        send({ type: 'typing-ready' });
-        break;
-      case 'typing-done':
-        allowTyping(false);
-        break;
       case 'copy':
         send({ type: 'copied', ok: onCopy() === true });
         break;
@@ -164,81 +249,46 @@ function createSidePanel({ log = () => {}, contentProtected = () => true, platfo
       case 'menu':
         onMenu(win);
         break;
-      case 'drag': {
-        const x = Number(msg.screenX);
-        const y = Number(msg.screenY);
-        if (msg.phase === 'start') drag = { offsetX: Number(msg.offsetX) || 0, offsetY: Number(msg.offsetY) || 0 };
-        else if (msg.phase === 'move' && drag && Number.isFinite(x) && Number.isFinite(y)) {
-          win.setPosition(Math.round(x - drag.offsetX), Math.round(y - drag.offsetY));
-        } else if (msg.phase === 'end' && drag) {
-          drag = null;
-          // Snaps to the nearer edge of the screen it was dropped on.
-          const b = win.getBounds();
-          const a = screen.getDisplayMatching(b).workArea;
-          edge = Layout.nearestEdge(b, a);
-          place(a);
-          onEdge(edge);
-          log('info', 'transcript side panel moved', { edge });
-        }
-        break;
-      }
-      default:
-        break;
     }
   });
 
   return {
-    /** Shows it at its edge (the one saved), with the transcript so far. */
-    show(at) {
-      const moved = (at === 'left' || at === 'right') && at !== edge;
-      if (moved) edge = at;
-      if (!win || win.isDestroyed()) make();
-      else if (!win.isVisible()) place(); // coming back: beside the controls again
-      else if (moved) place(screen.getDisplayMatching(win.getBounds()).workArea);
-      if (!win.isVisible()) win.showInactive();
+    show(popOutAt) {
+      if (!win || win.isDestroyed()) make(popOutAt);
+      // State updates must never restore a minimised window or raise it over the call.
+      if (win.isVisible() || win.isMinimized()) return;
+      if (compositor) win.show(); // Wayland decides focus. showInactive is unsupported.
+      else win.showInactive();
     },
-    /** Out of sight for now (no recording, or the controls hidden); it keeps the transcript. */
     hide() {
-      allowTyping(false);
-      if (win && !win.isDestroyed() && win.isVisible()) win.hide();
-    },
-    /** Closed: the transcript is back on the controls. */
-    destroy({ fade = false } = {}) {
       if (!win || win.isDestroyed()) return;
-      docking = true;
-      if (!fade || !ready || !win.isVisible()) return win.destroy();
-      // Fades as the transcript comes back above the bar (the bar's FADE_MS), then goes; a new pop makes a new window.
-      const old = win;
-      win = null;
-      ready = over = typing = false;
-      drag = null;
-      docking = false;
-      old.webContents.send('transcript', { type: 'leave' });
-      setTimeout(() => !old.isDestroyed() && old.destroy(), LEAVE_MS);
+      if (win.isMinimized()) return this.destroy();
+      remember(win);
+      win.hide();
     },
-    /**
-     * The bar moved or settled, or a display was added, removed or changed: put it again, on the display it is on
-     * (its work area as it is now), or on the controls' display when its own is gone; clear of the controls.
-     */
-    replace() {
-      if (!win || win.isDestroyed() || !win.isVisible() || drag) return;
-      const own = displayId === null ? null : screen.getAllDisplays().find((d) => d.id === displayId);
-      place(own ? own.workArea : area());
+    destroy: retire,
+    displayChanged() {
+      if (!win || win.isDestroyed()) return;
+      const bounds = normalFrame(win);
+      const work = compositor ? area() : screen.getDisplayMatching(bounds).workArea;
+      const next = fit(bounds, work, compositor);
+      updateMinimum(win, work);
+      if (Object.keys(next).every(k => bounds[k] === next[k])) return;
+      if (compositor) win.setSize(next.width, next.height);
+      else if (platform === 'win32') placeWindowsPanel(win, next, work, false);
+      else win.setBounds(next);
     },
-    visible: () => Boolean(win && !win.isDestroyed() && win.isVisible()),
     send,
     state(next) {
       last = next;
       send({ type: 'state', state: next });
     },
+    setBackground() {
+      if (win && !win.isDestroyed()) win.setBackgroundColor(background());
+    },
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
-    /** Windows: its window while it forwards the pointer (main.js rearmClickThrough re-arms it with the controls), else null. */
-    forwardingWindow() {
-      return platform === 'win32' && win && !win.isDestroyed() && !over ? win : null;
-    },
-    bounds: () => (win && !win.isDestroyed() ? win.getBounds() : null),
   };
 }
 

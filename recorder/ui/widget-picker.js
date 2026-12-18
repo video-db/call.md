@@ -5,6 +5,23 @@
 // ----------------------------------------------------------- the picker
 
 const isPicker = (p) => Boolean(p && p.kind === 'window');
+let choiceTimer;
+
+function clearPickerTasks() {
+  clearTimeout(choiceTimer);
+  choiceTimer = null;
+  clearTimeout(screenListTimer);
+}
+
+function sendPicker(message) {
+  if (!isPicker(pill) || pill.pickerId !== pick.id || panelMode !== 'picker') return;
+  if (message.cancel) {
+    clearPickerTasks();
+    pick.sent = true;
+  }
+  if (pick.id !== undefined) message.pickerId = pick.id;
+  send(message);
+}
 
 /**
  * A new list (the picker opened, or Refresh): the search and the selection
@@ -15,12 +32,17 @@ function fillPicker(p) {
   const windows = PICK.listed(PICK.cleanWindows(p.windows), typeof p.current === 'string' ? p.current : null);
   // The same chooser again (its lists arrived, or Refresh): the tab, search and selection stay,
   // also when it opened with no windows yet, so a tab chosen while the lists load does not snap back.
-  const same = Boolean(filledWith && isPicker(filledWith) && filledWith.mode === p.mode);
+  const same = isPicker(filledWith) && filledWith.mode === p.mode && filledWith.pickerId === p.pickerId;
+  // A refresh must not reset the highlighted choice while it is waiting to be sent.
+  if (same && choiceTimer) return;
+  if (!same) clearPickerTasks();
   const kept = same && windows.some((w) => w.token === pick.selected) ? pick.selected : null;
   const current = typeof p.current === 'string' && windows.some((w) => w.token === p.current) ? p.current : null;
   pick = {
+    id: p.pickerId,
     windows,
     mode: p.mode || 'start',
+    displaysOnly: p.displaysOnly === true,
     current,
     currentLabel: typeof p.currentLabel === 'string' ? p.currentLabel : null,
     lastApp: typeof p.lastApp === 'string' ? p.lastApp : null,
@@ -43,10 +65,13 @@ function fillPicker(p) {
   pickAudio.classList.toggle('quiet', pick.mode === 'call');
   const noScreen = pick.missing === 'screen-capture';
   // The tabs show from the first moment (the lists may still be coming), so the chooser does not jump when they arrive.
-  pick.tabs = pick.mode === 'next' && (pick.displays.length > 0 || Boolean(p.loading) || noScreen);
+  pick.tabs = pick.mode === 'next' && (pick.displaysOnly || pick.displays.length > 0 || Boolean(p.loading) || noScreen);
   pick.loading = Boolean(p.loading);
   // The tab of what is chosen now: a display, a window, or audio only when nothing is.
-  pick.tab = noScreen ? 'audio' : same && filledWith && pick.tabs && pickTab ? pickTab : pick.currentDisplay || p.tab === 'display' ? 'display' : pick.on ? 'window' : 'audio';
+  if (noScreen) pick.tab = 'audio';
+  else if (same && pick.tabs && pickTab) pick.tab = pickTab;
+  else if (pick.currentDisplay || p.tab === 'display') pick.tab = 'display';
+  else pick.tab = pick.on && !pick.displaysOnly ? 'window' : 'audio';
   pick.display = pick.currentDisplay;
   const T = PICK.TEXT;
   panel.dataset.kind = 'picker';
@@ -72,6 +97,7 @@ function fillPicker(p) {
   renderPickList({ reveal: true });
   // A chooser opening again starts with its chip under the tab, without sliding there.
   if (!same) {
+    if (displayPickerOpen()) scheduleScreenListClose();
     pickTabs.classList.add('still');
     void pickTabs.offsetWidth;
     pickTabs.classList.remove('still');
@@ -118,6 +144,14 @@ function pickRow(w, title, detail, { disabled = false } = {}) {
   return b;
 }
 
+// Preview images and refreshed lists replace buttons. Restore the same source, even if its position changed.
+function replacePickerItems(list, items, key) {
+  const active = document.activeElement;
+  const focused = filledWith?.pickerId === pick.id && active?.parentElement === list && active.dataset[key];
+  list.replaceChildren(...items);
+  if (focused) items.find(item => item.dataset[key] === focused)?.focus({ preventScroll: true });
+}
+
 /**
  * During a call, the list the screen icon opens (ui/picker.js callList): "Windows", the window recorded now on top
  * marked Recording or Paused, the other open windows, and a quiet line at the foot that pauses the window or
@@ -130,7 +164,7 @@ function renderCallList() {
   head.textContent = list.heading;
   head.setAttribute('role', 'presentation');
   const rows = list.rows.map((r) => pickRow(r.window, PICK.rowText(r.window).title, r.status, { disabled: r.disabled }));
-  pickList.replaceChildren(head, ...rows);
+  replacePickerItems(pickList, [head, ...rows], 'token');
   pickList.hidden = false;
   pickEmpty.hidden = rows.length > 0;
   pickEmpty.textContent = pick.loading ? PICK.TEXT.looking : PICK.TEXT.empty;
@@ -162,7 +196,7 @@ function renderPickList({ reveal = false } = {}) {
       rows.push(b);
     }
   }
-  pickList.replaceChildren(...rows);
+  replacePickerItems(pickList, rows, 'token');
   const shown = PICK.visible(groups);
   pickEmpty.hidden = shown.length > 0;
   pickEmpty.textContent = pick.windows.length ? PICK.TEXT.noMatch : pick.loading ? PICK.TEXT.looking : PICK.TEXT.empty;
@@ -187,8 +221,10 @@ function renderTabs() {
   const tab = pick.tabs ? pick.tab : 'window';
   pickTab = tab;
   if (pick.tabs) {
+    pickTabs.classList.toggle('displays-only', pick.displaysOnly);
     pickTabs.dataset.tab = tab; // places the sliding chip (widget.html)
     for (const b of pickTabs.querySelectorAll('button')) {
+      b.hidden = pick.displaysOnly && b.dataset.tab === 'window';
       b.querySelector('span').textContent = { audio: T.tabAudio, display: T.tabDisplay, window: T.tabWindow }[b.dataset.tab];
       b.setAttribute('aria-selected', String(b.dataset.tab === tab));
       // Without Screen & System Audio Recording, nothing on screen can be recorded: Display and Window are greyed.
@@ -219,17 +255,19 @@ function renderTabs() {
     wait.textContent = pick.loading ? PICK.TEXT.lookingDisplays : PICK.TEXT.noDisplays;
     pickTiles.replaceChildren(wait);
   } else if (tab === 'display') {
-    pickTiles.replaceChildren(
-      ...pick.displays.map((d) => {
+    replacePickerItems(
+      pickTiles,
+      pick.displays.map((d) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'pick-tile';
+        b.dataset.display = d.id;
         b.setAttribute('role', 'option');
         b.setAttribute('aria-selected', String(d.id === pick.display));
         const desk = document.createElement('span');
         desk.className = 'desk';
         // Its picture when there is one (main's lib/previews.js), with the number in a corner; else the number.
-        const pic = pics.displays[d.id];
+        const pic = !pick.displaysOnly && pics.displays[d.id];
         if (pic && pic.image) {
           const img = document.createElement('img');
           img.src = pic.image;
@@ -248,7 +286,8 @@ function renderTabs() {
           recordPicked();
         });
         return b;
-      })
+      }),
+      'display'
     );
   }
 }
@@ -281,7 +320,7 @@ function recordPicked() {
   const unchanged = () => {
     if (pick.mode === 'start') return;
     pick.sent = true;
-    send({ type: 'window-pick', cancel: true });
+    sendPicker({ type: 'window-pick', cancel: true });
   };
   if (pick.tabs && pick.tab === 'display') {
     if (!pick.display) return;
@@ -294,7 +333,7 @@ function recordPicked() {
   if (pick.tabs && pick.tab === 'audio') {
     pick.sent = true;
     // Something was chosen: it goes. Nothing was: the chooser just closes.
-    send(pick.on ? { type: 'window-pick', audioOnly: true } : { type: 'window-pick', cancel: true });
+    sendPicker(pick.on ? { type: 'window-pick', audioOnly: true } : { type: 'window-pick', cancel: true });
     return;
   }
   if (pick.mode === 'call') {
@@ -303,7 +342,7 @@ function recordPicked() {
     // The window recorded now changes nothing; the window paused, picked again, records again.
     if (pick.selected === pick.current && !pick.paused) return unchanged();
     pick.sent = true;
-    send({ type: 'window-pick', token: pick.selected });
+    sendPicker({ type: 'window-pick', token: pick.selected });
     return;
   }
   if (!PICK.visible(PICK.sections(pick.windows, { query: pick.query, lastApp: pick.lastApp })).some((w) => w.token === pick.selected)) return;
@@ -316,9 +355,13 @@ function recordPicked() {
 
 /** The choice lights for a moment (its tile or row in orange) before it goes and the chooser closes. */
 function chosenThen(msg) {
-  if (REDUCED.matches) return send(msg);
-  setTimeout(() => send(msg), 300);
-  return undefined;
+  if (REDUCED.matches) return sendPicker(msg);
+  const id = pick.id;
+  clearTimeout(choiceTimer);
+  choiceTimer = setTimeout(() => {
+    choiceTimer = null;
+    if (id === pick.id) sendPicker(msg);
+  }, 300);
 }
 
 pickSearch.addEventListener('input', () => {
@@ -335,35 +378,32 @@ pickSearch.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     recordPicked();
-  } else if (e.key === 'Escape' && !pickSearch.value && pick.mode !== 'start') {
-    e.preventDefault();
-    send({ type: 'window-pick', cancel: true });
-  } else if (e.key === 'Escape' && pickSearch.value) {
-    e.preventDefault();
-    pickSearch.value = '';
-    pick.query = '';
-    renderPickList({ reveal: true });
   }
 });
+// A refreshed source can disappear entirely, leaving focus on the document.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || panelMode !== 'picker' || pick.displaysOnly) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) sendPicker({ type: 'window-pick', cancel: true });
+}, true);
 pickAudio.addEventListener('click', (e) => {
   e.stopPropagation();
   if (pick.sent) return;
   pick.sent = true;
   renderPickList();
   // During a call, the list's foot: Pause recording the window, or Record this window again while it is paused.
-  send(pick.paused ? { type: 'window-pick', on: true } : { type: 'window-pick', audioOnly: true });
+  sendPicker(pick.paused ? { type: 'window-pick', on: true } : { type: 'window-pick', audioOnly: true });
 });
 pickCancel.addEventListener('click', (e) => {
   e.stopPropagation();
-  // While a recording starts, Cancel calls it off; before or during a call, it leaves everything as it was.
-  if (pick.mode === 'start') send({ type: 'pill-action', id: 'cancel', slot: pill ? pill.slot || null : null });
-  else send({ type: 'window-pick', cancel: true });
+  sendPicker({ type: 'window-pick', cancel: true });
 });
 pickClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'window-pick', cancel: true });
+  sendPicker({ type: 'window-pick', cancel: true });
 });
 pickRefresh.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'window-refresh' });
+  sendPicker({ type: 'window-refresh' });
 });

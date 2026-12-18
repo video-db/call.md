@@ -8,10 +8,8 @@ function wantedPanel() {
   return CAP.panelMode({ pill, flash });
 }
 
-// The banner's tile icons (Lucide's 24 px grid, as the bar's), and which card shows which, with its title.
+// The banner's tile icons (24 px grid, except the shared bar icons), and which card shows which, with its title.
 const TILE_ICONS = {
-  screen: '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>',
-  mic: '<rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/>',
   toggle: '<rect x="2" y="6" width="20" height="12" rx="6"/><circle cx="16" cy="12" r="2.6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
@@ -76,7 +74,9 @@ function fillMessage(m, { isPill }) {
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {
-      msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
+      const glyph = { screen: 'monitor', mic: 'microphone' }[look.icon];
+      if (glyph) msgTile.replaceChildren(barIcons.draw(document.createElementNS('http://www.w3.org/2000/svg', 'svg'), glyph));
+      else msgTile.innerHTML = `<svg viewBox="0 0 24 24">${TILE_ICONS[look.icon] || TILE_ICONS.info}</svg>`;
       msgTile.dataset.icon = look.icon;
     }
     // Something new to say: the tile turns and the words rise in (not on every render of the same question).
@@ -97,11 +97,9 @@ function fillMessage(m, { isPill }) {
   // "Opening Claude in 4…": the number counts down in place (opensIn), so the words don't rise in again each second.
   if (Number(m.opensAt) > 0) msgTag.append(el('span', 'countdown', opensIn(m.opensAt)));
   msgText.textContent = line;
-  // A question that stops the recording if nobody answers counts down to it (fillMessage runs on every render).
-  if (Number(m.stopsAt) > 0) {
-    const left = Math.max(0, Math.ceil((m.stopsAt - Date.now()) / 1000));
-    msgText.append(el('span', 'countdown', ` Stops in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.`));
-  }
+  // Fill the warning once. Only its clock changes while the question stays on screen.
+  const remainingMs = Number(m.stopsAt) > 0 ? m.stopsAt - Date.now() : m.remainingMs;
+  if (Number.isFinite(remainingMs)) msgText.append(el('span', 'countdown', stopsIn(remainingMs)));
   const actionChars = (m.actions || []).reduce((n, a) => n + String(a.label || '').length, 0);
   // Buttons get a row of their own below the words whenever the × is there too, so the × stays in the corner and
   // never sits beside a button; without the ×, a short question keeps its buttons on its line.
@@ -123,8 +121,8 @@ function fillMessage(m, { isPill }) {
       if (a.title) setTip(b, a.title);
       b.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (isPill) send({ type: 'pill-action', id: a.id, slot: m.slot || null });
-        else messageAction(m, a.id);
+        if (isPill) send({ type: 'pill-action', id: a.id, slot: m.slot || null, intent: m.intent });
+        else messageAction(m, a.id, e);
       });
       return b;
     })
@@ -135,9 +133,21 @@ function fillMessage(m, { isPill }) {
 function opensIn(at, now = Date.now()) {
   return ` ${Math.max(1, Math.ceil((at - now) / 1000))}…`;
 }
+function stopsIn(remainingMs) {
+  const left = Math.max(0, Math.ceil(remainingMs / 1000));
+  return ` Stops in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.`;
+}
 setInterval(() => {
-  const n = msgTag.querySelector('.countdown');
-  if (n && pill && Number(pill.opensAt) > 0) n.textContent = opensIn(pill.opensAt);
+  if (!pill || filledWith !== pill || panelMode !== 'msg') return;
+  if (Number(pill.opensAt) > 0) {
+    const n = msgTag.querySelector('.countdown');
+    if (n) n.textContent = opensIn(pill.opensAt);
+  }
+  if (Number(pill.stopsAt) > 0) {
+    const n = msgText.querySelector('.countdown');
+    const text = stopsIn(pill.stopsAt - Date.now());
+    if (n && n.textContent !== text) n.textContent = text;
+  }
 }, 250);
 
 /**
@@ -145,10 +155,10 @@ setInterval(() => {
  * process puts the line on the clipboard, then the card says "Copied" for a
  * moment and goes.
  */
-function messageAction(m, id) {
+function messageAction(m, id, event) {
   // A tip's button: main.js runs it (useTip), and the tip has done its job.
   if (m.kind === 'tip') {
-    if (m.id) send({ type: 'tip-action', id: m.id, act: id });
+    if (m.id) send({ type: 'tip-action', id: m.id, act: id, ...popOutIntent(id, event) });
     CAP.dismissMessage(messages);
     render();
     return;
@@ -234,7 +244,7 @@ function seeTip(id) {
 let txNoteShown = null;
 
 const txGrip = $('tx-grip');
-let txResize = null; // the handle being dragged: { y0, h0, h }
+let txResize = null; // pointer, dimensions and any manual shrink requested while dragging
 let txAsked = null; // the height the handle set, until the state brings it back from settings
 let txWant = 0; // the height wanted, before the room on this side of the bar limits it (widget-start.js reportSize)
 
@@ -253,7 +263,7 @@ function txHeightNow() {
 // Drag the handle on the transcript's far edge (its top above the bar, its bottom below it): one line to 45% of the
 // screen. The height is remembered for the next call (main.js 'tx-height').
 txGrip.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || txResize || !txOn || txBox.hidden) return;
   e.preventDefault();
   e.stopPropagation();
   try {
@@ -262,20 +272,20 @@ txGrip.addEventListener('pointerdown', (e) => {
     // no such pointer (a synthetic press): the drag still follows it
   }
   const h = txBox.offsetHeight;
-  txResize = { y0: e.screenY, h0: h, h };
+  txResize = { id: e.pointerId, y0: e.screenY, h0: h, h, minimise: false };
   txBox.classList.add('resizing');
   tipHide(true);
 });
 txGrip.addEventListener('pointermove', (e) => {
-  if (!txResize) return;
+  if (txResize?.id !== e.pointerId) return;
   const dy = e.screenY - txResize.y0;
   txResize.h = CAP.txHeight(txResize.h0 + (place.v === 'below' ? dy : -dy), window.screen.height);
   render();
 });
 function endTxResize(e) {
-  if (!txResize) return;
-  const h = txBox.offsetHeight;
-  const moved = h !== txResize.h0;
+  if (txResize?.id !== e.pointerId) return;
+  const { h0, minimise } = txResize;
+  const h = txOn && !txBox.hidden ? txBox.offsetHeight : null;
   txResize = null;
   try {
     txGrip.releasePointerCapture(e.pointerId);
@@ -283,27 +293,41 @@ function endTxResize(e) {
     // already released
   }
   txBox.classList.remove('resizing');
-  if (moved) {
+  if (h > 0 && h !== h0) {
     txAsked = h;
     send({ type: 'tx-height', height: h });
   }
+  settleTxResize(e, minimise);
   render();
 }
 txGrip.addEventListener('pointerup', endTxResize);
 txGrip.addEventListener('pointercancel', endTxResize);
+txGrip.addEventListener('lostpointercapture', e => {
+  if (txResize?.id !== e.pointerId) return;
+  pressedPointers.delete(e.pointerId);
+  endTxResize(e);
+});
+
+// Preserve the input instant across renderer work, IPC and settings reads.
+function popOutIntent(action, event) {
+  if (action !== 'pop-out' || !event?.isTrusted || !(event.timeStamp > 0)) return {};
+  const { timeOrigin } = performance;
+  const now = performance.now();
+  if (event.timeStamp > now || Math.abs(timeOrigin + now - Date.now()) > 2) return {};
+  return { clickAt: timeOrigin + event.timeStamp };
+}
 
 // The corner button: the transcript pops out into its own side panel (sidepanel.js); its dock button brings it back.
 $('tx-pop').addEventListener('click', (e) => {
   e.stopPropagation();
   tipHide(true);
-  send({ type: 'tx-pop' });
+  send({ type: 'tx-pop', ...popOutIntent('pop-out', e) });
 });
 
 /** The transcript's panel: shows while a recording runs or is paused, unless it is popped out; drawn again when its words change. */
 function renderTx(now) {
-  // Whenever the full bar shows (a peek and Expand too), so does the transcript; only the pill hides it. The peek
-  // counts the transcript as part of the bar (widget-minimise.js trackPeek), so leaving both still shrinks it.
-  const on = sizeMode !== 'small' && CAP.txShown(state, caps) && !state.txPopped;
+  // peekRect includes the inline transcript so moving up to read it keeps the peek open.
+  const on = CAP.txShown(state, caps) && !state.txPopped;
   const h = `${txHeightNow()}px`;
   if (txBox.style.height !== h) {
     txBox.style.height = h;
@@ -311,17 +335,18 @@ function renderTx(now) {
   }
   if (on !== txOn) {
     txOn = on;
+    txBox.inert = !on;
     clearTimeout(txBox.hideTimer);
     if (on) {
       txBox.hidden = false;
       caps.dirty = true;
       txView.reset();
-      requestAnimationFrame(() => txBox.classList.add('show'));
+      if (REDUCED.matches) txBox.classList.add('show');
+      else requestAnimationFrame(() => { if (txOn) txBox.classList.add('show'); });
     } else {
       txBox.classList.remove('show');
-      txBox.hideTimer = setTimeout(() => {
-        if (!txOn) txBox.hidden = true;
-      }, 170);
+      if (REDUCED.matches) txBox.hidden = true;
+      else txBox.hideTimer = setTimeout(() => { txBox.hidden = true; }, 170);
     }
     placeStack();
   }

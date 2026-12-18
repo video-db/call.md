@@ -1,6 +1,6 @@
 {
   "name": "call-md-recorder",
-  "version": "2.0.10",
+  "version": "2.1.0",
   "private": true,
   "description": "Call.md recorder: floating controls that record a meeting's audio and screen through VideoDB.",
   "main": "main.js",
@@ -22,5 +22,9 @@
     "test": "node ../test/temp-check.mjs --test test/*.test.js",
     "capture": "node -e \"require('fs').rmSync('node_modules/videodb/bin',{recursive:true,force:true})\" && node ../scripts/install-runtime.mjs --capture .",
     "postinstall": "npm run capture"
+  },
+  "overrides": {
+    "tar": "^8.1.8",
+    "ws": "^8.23.2"
   }
 }

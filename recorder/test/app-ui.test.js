@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const UI = require('../ui/app');
 const Summary = require('../ui/call-summary');
 const Rail = require('../ui/call-rail');
+const { buildReview } = require('../lib/review');
 
 test('calls sort by real start time and search title, people and app without mutating input', () => {
   const calls = [{ id: 'b', title: 'Older', startedAt: 1000, people: ['Ana'] }, { id: 'c', title: 'Newest', startedAt: 3000, app: 'Zoom' }, { id: 'a', title: 'Middle', startedAt: 2000, people: [{ label: 'Bo' }] }];
@@ -63,6 +64,47 @@ test('player embeds require an allowed HTTPS host, embed path and a video id', (
   const model = { embedHosts: ['player.videodb.io'], embed: 'https://player.videodb.io/embed?v=abcd_123' };
   assert.equal(UI.safeEmbed(model), model.embed);
   for (const embed of ['javascript:alert(1)', 'http://player.videodb.io/embed?v=abcd', 'https://evil.example/embed?v=abcd', 'https://player.videodb.io.evil.example/embed?v=abcd', 'https://player.videodb.io/watch?v=abcd', 'https://user:pass@player.videodb.io/embed?v=abcd', 'https://player.videodb.io/embed?v=../secret']) assert.equal(UI.safeEmbed({ ...model, embed }), null, embed);
+});
+
+const early = 'The recording ended early. The end of this call may be missing.';
+const dropout = 'The video stopped partway. The audio runs to the end.';
+
+function playerNotes(model, platform) {
+  const children = [];
+  const slot = { replaceChildren() { children.length = 0; }, append(child) { children.push(child); } };
+  Rail.renderPlayer({
+    doc: { getElementById: () => slot }, S: { model, state: { platform } }, safeEmbed: UI.safeEmbed,
+    el: (tag, className, text) => ({ tag, className, text, setAttribute() {} }),
+  });
+  assert.equal(children[0].tag, 'iframe');
+  return children.slice(1).map(child => child.text);
+}
+
+for (const [reason, recorded, source, expected] of [
+  ['video_dropout', true, 'file', dropout],
+  ['video_dropout', false, 'file', early],
+  ['video_dropout', true, 'mix', early],
+  ['writer_failed', true, 'file', early],
+  ['stopped_early', true, 'file', early],
+  ['unknown', true, 'file', early],
+]) {
+  test(`partial recording warning for ${reason} with ${recorded ? 'screen' : 'audio only'} (${source}) is the same on every viewer`, () => {
+    const model = buildReview({ info: {
+      screen: { recorded },
+      export: { status: 'ready', source, player_url: 'https://player.videodb.io/watch?v=example', partial: reason },
+    } }, { claudeApp: false });
+    assert.equal(model.recording.partial, true);
+    assert.equal(model.recording.partialReason, reason);
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      assert.deepEqual(playerNotes(model, platform), [expected], platform);
+    }
+  });
+}
+
+test('partial recording warning without a reason stays generic, complete recordings have none', () => {
+  const model = { video: true, embed: 'https://player.videodb.io/embed?v=example', embedHosts: ['player.videodb.io'] };
+  assert.deepEqual(playerNotes({ ...model, recording: { partial: true } }, 'darwin'), [early]);
+  assert.deepEqual(playerNotes({ ...model, recording: {} }, 'win32'), []);
 });
 
 test('summary status preserves authored markdown, while pending and failed remain honest', () => {

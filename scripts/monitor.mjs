@@ -121,7 +121,7 @@ function otherSessionsOpen() {
       if (!(here.claudePid && info.claude_pid === here.claudePid)) count += 1;
     } else if (!alive) {
       try {
-        fs.unlinkSync(file);
+        fs.unlinkSync(paths.userPath(file));
       } catch {
         // already gone
       }
@@ -132,7 +132,7 @@ function otherSessionsOpen() {
 
 function removeBeat() {
   try {
-    fs.unlinkSync(beatFile);
+    fs.unlinkSync(paths.userPath(beatFile));
   } catch {
     // already gone
   }
@@ -228,7 +228,7 @@ function flush() {
 const STOPPED_BECAUSE = {
   interrupted: ' Call.md closed during the meeting; everything up to then is saved.',
   limit: ' It stopped at the longest recording length set in Call.md Settings; everything up to then is saved.',
-  ended: ' It stopped by itself because nobody was heard for a while and nobody answered "Meeting over?".',
+  ended: ' The selected timer expired while the recording was still quiet and the call had ended.',
   idle: ' It stopped by itself because it stayed paused, or with both sides muted, and nobody answered "Still need this recording?".',
   slept: ' It stopped because the computer was asleep for a long time; everything before that is saved.',
   failed: ' It stopped because of a problem; everything up to then is saved.',
@@ -348,7 +348,7 @@ function handle(e) {
 function readNew() {
   let size;
   try {
-    size = fs.statSync(tail.file).size;
+    size = fs.statSync(paths.userPath(tail.file)).size;
   } catch {
     return;
   }
@@ -357,7 +357,7 @@ function readNew() {
     tail.rest = Buffer.alloc(0);
   }
   if (size <= tail.offset) return;
-  const fd = fs.openSync(tail.file, 'r');
+  const fd = fs.openSync(paths.userPath(tail.file), 'r');
   let data;
   try {
     const buf = Buffer.alloc(size - tail.offset);
@@ -395,7 +395,7 @@ function begin(current, how) {
   let lines = 0;
   if (!fromStart) {
     try {
-      const buf = fs.readFileSync(file);
+      const buf = fs.readFileSync(paths.userPath(file));
       offset = buf.lastIndexOf(0x0a) + 1;
       lines = buf
         .subarray(0, offset)

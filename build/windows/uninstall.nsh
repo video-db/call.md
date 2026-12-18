@@ -9,3 +9,5 @@
     Pop $0
   ${endIf}
 !macroend
+
+!include "${__FILEDIR__}/setup.nsh"

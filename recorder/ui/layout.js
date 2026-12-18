@@ -20,10 +20,17 @@
 })(typeof self !== 'undefined' ? self : this, () => {
   'use strict';
 
+  const BAR_HEIGHT = 40;
   const MARGIN = 16; // transparent edge around the controls, for their shadow
   const GAP = 8; // between the panel and the bar
 
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+
+  // The name opens inside the reserved frame. Its width matters to the
+  // painted rectangle, never to the centre or inset of the native window.
+  function foldedWidth(bar) {
+    return Math.max(1, (Number(bar?.width) || 1) - (Number(bar?.nameWidth) || 0));
+  }
 
   /**
    * anchor: { x, bottom }  where the bar is: its centre, and its bottom edge plus MARGIN (screen points)
@@ -45,8 +52,8 @@
    * }
    */
   function place({ anchor, area, bar, panel, content = null, hold = null, keepFrame = false, previous = null, margin = MARGIN, gap = GAP }) {
-    const bw = Math.max(1, Number(bar && bar.width) || 1);
-    const bh = Math.max(1, Number(bar && bar.height) || 1);
+    const bw = foldedWidth(bar);
+    const bh = Math.max(1, Number(bar && bar.height) || BAR_HEIGHT);
     const pw = panel ? Math.max(1, Number(panel.width) || 1) : 0;
     const want = panel ? Math.max(1, Number(panel.height) || 1) : 0;
 
@@ -84,19 +91,19 @@
     const preferred = firstRoom >= shown || secondRoom < shown ? first : second;
     const v = !panel ? 'above' : side || (inBand && previous) || preferred;
     const ph = frozen > 0 ? frozen : panel ? Math.max(1, Math.min(want, v === 'above' ? roomAbove : roomBelow)) : 0;
-    // Even, so the centre of the window is a whole point and a centred bar sits exactly on its anchor.
-    const width = Math.ceil((Math.max(bw, pw) + 2 * margin) / 2) * 2;
     // At the very edge even the gap can run out while the side is held.
     const available = v === 'above' ? barBottom - bh - margin - area.y : area.y + area.height - barBottom - margin;
     const height = Math.ceil(bh + 2 * margin + (panel ? Math.min(ph + gap, Math.max(0, available)) : 0));
 
-    // Sideways: centred on the bar, or against the screen edge it would cross.
+    // Keep the same window origin even when the reserved frame is wider
+    // than the work area. The renderer pins the bar to the requested dock.
+    const width = Math.ceil((Math.max(Number(bar?.width) || 1, pw) + 2 * margin) / 2) * 2;
     let x = Math.round(cx - width / 2);
     let h = 'center';
-    if (x < area.x) {
+    if (anchor.dock?.h === 'left' || (anchor.dock?.h !== 'right' && (width > area.width || x < area.x))) {
       x = area.x;
       h = 'left';
-    } else if (x + width > area.x + area.width) {
+    } else if (anchor.dock?.h === 'right' || x + width > area.x + area.width) {
       x = area.x + area.width - width;
       h = 'right';
     }
@@ -157,7 +164,7 @@
   /** Where the bar is on screen, in points: its left, top, width and height. For tests and checks. */
   function barRect(layout, bar, margin = MARGIN) {
     const { bounds, h, v, barSide } = layout;
-    const left = h === 'left' ? bounds.x + barSide : h === 'right' ? bounds.x + bounds.width - barSide - bar.width : bounds.x + (bounds.width - bar.width) / 2;
+    const left = h === 'left' ? bounds.x + barSide : h === 'right' ? bounds.x + bounds.width - barSide - bar.width : bounds.x + (bounds.width - foldedWidth(bar)) / 2;
     const top = bounds.y + (layout.barTop ?? (v === 'below' ? margin : bounds.height - margin - bar.height));
     return { left: Math.round(left), top: Math.round(top), width: bar.width, height: bar.height };
   }
@@ -174,14 +181,36 @@
   const DOCK_H = ['center', 'left', 'right']; // the centre first: it wins a tie
   const isDock = (d) => Boolean(d) && DOCK_H.includes(d.h) && (d.v === 'top' || d.v === 'bottom');
 
+  function containsBar(rect, x, y) {
+    const radius = rect.height / 2;
+    const cx = clamp(x, rect.left + radius, rect.right - radius);
+    return Math.hypot(x - cx, y - rect.top - radius) <= radius;
+  }
+
+  function snapPixel(value, dpr) {
+    return Math.round(value * dpr) / dpr;
+  }
+
+  // The full layout stays still. Only the window around Stop changes.
+  function revealInsets(bar, stop, dpr = 1) {
+    const z = bar.width / bar.layoutWidth || 1;
+    return { left: snapPixel((stop.left - bar.left) / z - 31, dpr), right: snapPixel((bar.right - stop.right) / z - 4, dpr) };
+  }
+
+  function screenAnchor(anchor, area, bar) {
+    const { dock } = anchor;
+    return dock ? { ...dockAnchor({ dock, area, bar }), dock } : anchor;
+  }
+
   /** The anchor that puts the bar at a dock ({ h: 'left' | 'center' | 'right', v: 'top' | 'bottom' }) on a work area. */
   function dockAnchor({ dock, area, bar, margin = MARGIN, edge = EDGE }) {
-    const bw = Math.max(1, Number(bar && bar.width) || 1);
-    const bh = Math.max(1, Number(bar && bar.height) || 1);
+    const bw = foldedWidth(bar);
+    const bh = Math.max(1, Number(bar && bar.height) || BAR_HEIGHT);
     const inset = margin + edge; // from the bar's side to the screen's
     const x = dock.h === 'left' ? area.x + inset + bw / 2 : dock.h === 'right' ? area.x + area.width - inset - bw / 2 : area.x + area.width / 2;
     const bottom = dock.v === 'top' ? area.y + inset + bh + margin : area.y + area.height - edge;
-    return { x: Math.round(x), bottom: Math.round(bottom) };
+    // place rounds the side inset upwards at half points. Round odd widths towards the dock.
+    return { x: dock.h === 'left' ? Math.floor(x) : Math.round(x), bottom: Math.round(bottom) };
   }
 
   /**
@@ -209,79 +238,5 @@
     return { x: Math.round(from.x + (to.x - from.x) * k), bottom: Math.round(from.bottom + (to.bottom - from.bottom) * k) };
   }
 
-  /*
-   * The transcript's side panel (sidepanel.js): a tall panel about 400 wide against the left or right edge of a
-   * screen, from just under its top to above the bar's row at the bottom. Its window has a little transparent room
-   * round the panel for its shadow.
-   */
-  const SIDE = Object.freeze({ width: 400, edge: 12, top: 12, bottom: 80, pad: 10, min: 240, clear: 8 });
-
-  /** The side panel's window on a display's work area, against its left or right edge. */
-  function sidePanel({ area, edge }) {
-    const width = SIDE.width + 2 * SIDE.pad;
-    const left = edge === 'left';
-    const x = left ? area.x + SIDE.edge - SIDE.pad : area.x + area.width - SIDE.edge - SIDE.width - SIDE.pad;
-    const y = area.y + SIDE.top - SIDE.pad;
-    const height = Math.max(SIDE.width, area.height - SIDE.top - SIDE.bottom + 2 * SIDE.pad);
-    return { x: Math.round(x), y: Math.round(y), width, height: Math.round(Math.min(height, area.height)) };
-  }
-
-  /**
-   * The tallest stretch of a window's column (its x and width, from y to y + height) that keeps `clear` away from
-   * each of the rects beside it: { y, height }. Rects that do not reach into the column are no matter.
-   */
-  function clearStretch(column, rects, clear = SIDE.clear) {
-    const blocked = rects
-      .filter((r) => r && r.x < column.x + column.width && r.x + r.width > column.x)
-      .map((r) => [r.y - clear, r.y + r.height + clear])
-      .sort((a, b) => a[0] - b[0]);
-    let best = { y: column.y, height: 0 };
-    let from = column.y;
-    const end = column.y + column.height;
-    for (const [top, bottom] of [...blocked, [end, end]]) {
-      const to = Math.min(top, end);
-      if (to - from > best.height) best = { y: from, height: to - from };
-      from = Math.max(from, bottom);
-    }
-    return best;
-  }
-
-  /**
-   * Where the side panel goes when it keeps clear of the floating controls on the same screen: { bounds, edge }.
-   * room: where the controls' cards and lists open, besides the bar (the controls' window less its margin); bar: the
-   * bar itself (barRect). On its own edge the panel is shortened, or starts lower, to keep clear of the room; when
-   * too little is left (SIDE.min) it goes to the other edge. Only when neither edge keeps clear of the whole room does
-   * it settle for clear of the bar alone, and only on a screen too small even for that does it stay as it was.
-   */
-  function sidePanelPlace({ area, edge, room = null, bar = null }) {
-    const own = edge === 'left' ? 'left' : 'right';
-    const other = own === 'left' ? 'right' : 'left';
-    const min = SIDE.min + 2 * SIDE.pad;
-    for (const rects of [[room, bar], [bar]]) {
-      if (!rects.some(Boolean)) continue;
-      for (const e of [own, other]) {
-        const column = sidePanel({ area, edge: e });
-        const { y, height } = clearStretch(column, rects.filter(Boolean));
-        if (height >= Math.min(min, column.height)) return { bounds: { ...column, y: Math.round(y), height: Math.round(height) }, edge: e };
-      }
-    }
-    return { bounds: sidePanel({ area, edge: own }), edge: own };
-  }
-
-  /** What the side panel keeps clear of, from the controls' layout: the room their cards and lists open in, and the bar. */
-  function controlsRects(layout, bar, margin = MARGIN) {
-    const b = layout.cardBounds;
-    const r = barRect(layout, bar, margin);
-    return {
-      room: { x: b.x + margin, y: b.y + margin, width: b.width - 2 * margin, height: b.height - 2 * margin },
-      bar: { x: r.left, y: r.top, width: r.width, height: r.height },
-    };
-  }
-
-  /** Where a side panel dropped after a drag snaps to: the edge of its screen nearer its middle. */
-  function nearestEdge(bounds, area) {
-    return bounds.x + bounds.width / 2 < area.x + area.width / 2 ? 'left' : 'right';
-  }
-
-  return { MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide, SIDE, sidePanel, clearStretch, sidePanelPlace, controlsRects, nearestEdge };
+  return { containsBar, snapPixel, revealInsets, screenAnchor, BAR_HEIGHT, MARGIN, GAP, EDGE, SETTLE_MS, SNAP_RANGE, place, PAGE_KEYS, forPage, cardSide, barRect, isDock, dockAnchor, snap, glide };
 });

@@ -44,12 +44,12 @@ function applyLayout(l) {
     }
   }
   place = { ...place, ...l };
-  // Crossing between centred and pinned to an edge changes how the panel is positioned (left/right and its
-  // translateX): that must not animate, or the cards slide sideways after the bar has stopped.
+  // Crossing between centred and pinned must not animate after the drag stops.
   const flip = lastH !== null && lastH !== place.h;
+  if (flip) resetStopGrowth();
   lastH = place.h;
   if (flip) for (const el of [panel, txBox]) el.classList.add('no-slide');
-  const barH = Math.ceil(bar.getBoundingClientRect().height) || 46;
+  const barH = Math.ceil(bar.getBoundingClientRect().height) || window.CallmdLayout.BAR_HEIGHT;
   const below = place.v === 'below';
   // The old stack follows the same grip until it fades. A stationary copy would
   // cover the bar as soon as the pointer moved another gap towards the edge.
@@ -60,15 +60,18 @@ function applyLayout(l) {
     } else copy.style.translate = '0 ' + (place.barTop - top) + 'px';
   }
   const cardOffset = stackOffset(barH, GAP);
-  for (const [el, side, offset] of [
-    [bar, place.barSide, `${MARGIN}px`],
-    [txBox, panelSideFor(txBox), cardOffset],
-    [panel, panelSideFor(panel), cardOffset],
-  ]) {
-    el.dataset.h = place.h;
-    el.style.left = place.h === 'center' ? '50%' : place.h === 'left' ? `${side}px` : 'auto';
-    el.style.right = place.h === 'right' ? `${side}px` : 'auto';
-    if (el === bar && place.barTop != null) {
+  // A display narrower than the reserved panel pins the native window to one
+  // side even at the opposite dock. Pin the bar itself to the requested dock.
+  const narrowDock = place.dock && place.workRight - place.workLeft < innerWidth && !place.held;
+  const h = narrowDock ? place.dock : place.h;
+  const inset = MARGIN + window.CallmdLayout.EDGE;
+  const center = narrowDock ? (place.workLeft + place.workRight) / 2 + 'px' : '50%';
+  barFrame.dataset.h = h;
+  barFrame.style.left = h === 'center' ? center : h === 'left' ? (narrowDock ? place.workLeft + inset : place.barSide) + 'px' : 'auto';
+  barFrame.style.right = h === 'right' ? (narrowDock ? innerWidth - place.workRight + inset : place.barSide) + 'px' : 'auto';
+  for (const el of [barFrame, txBox, panel]) {
+    const offset = el === barFrame ? `${MARGIN}px` : cardOffset;
+    if (el === barFrame && place.barTop != null) {
       el.style.top = String(place.barTop) + 'px';
       el.style.bottom = 'auto';
       continue;
@@ -76,33 +79,337 @@ function applyLayout(l) {
     el.style.top = below ? offset : 'auto';
     el.style.bottom = below ? 'auto' : offset;
   }
+  // A drag can skip render(), and a dock change may leave the row the same size.
+  fitBar();
+  placePopover();
   panel.classList.toggle('below', below);
   txBox.classList.toggle('below', below);
   if (flip) requestAnimationFrame(() => requestAnimationFrame(() => { for (const el of [panel, txBox]) el.classList.remove('no-slide'); }));
   // The room on this side of the bar (layout.js), less the transcript's: a taller panel, such as the ⋮ list near
   // the middle of a small screen, scrolls inside it. The panel sits beyond the transcript while it shows.
   if (typeof placeStack === 'function') placeStack();
-  // The ⋮ list keeps its place at the bar's right end through any new layout.
-  if (panel.classList.contains('more-open')) alignMoreRight();
 }
 
-/**
- * Near a screen edge the window is pinned to that edge and the room kept for the panel is the transcript card's
- * width. A narrower panel (setup, a message) centres on the bar instead, sliding only as far as the window's edge needs.
- */
-function panelSideFor(el) {
-  return window.CallmdLayout.cardSide(place, el.offsetWidth, window.innerWidth, MARGIN);
+// The full bar is the only layout. Its clip changes during the reveal, never
+// its position. Keep a control under the pointer even when content changes.
+let heldStop = null;
+let settleBar = null;
+let releasingStop = null;
+const SETTLE = { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' };
+let lastTarget = null; // updated at every small layout, discarded before opening
+let fitArea = '';
+const fallback = ['icon-screen', 'icon-ask', 'menu-people', 'menu-hide', 'menu-ask', 'menu-screen', 'dot'];
+
+function pointerOnBar() {
+  return pointer && window.CallmdLayout.containsBar(visibleBarRect(), pointer.clientX, pointer.clientY);
 }
-applyLayout(place);
-// Its width changes with what it shows: keep it centred on the bar near an edge (the ⋮ list keeps its own place).
-const sideways = new ResizeObserver(() => {
-  if (place.h === 'center') return;
-  for (const el of [panel, txBox]) {
-    if (el === panel && panel.classList.contains('more-open')) continue;
-    const side = `${panelSideFor(el)}px`;
-    if (place.h === 'left') el.style.left = side;
-    else el.style.right = side;
+
+function cancelStopRelease() {
+  releasingStop?.motion.cancel();
+  releasingStop = null;
+  stopBtn.style.width = '';
+}
+
+function releaseStopWidth() {
+  const from = stopBtn.getBoundingClientRect();
+  stopBtn.style.width = '';
+  const width = stopBtn.getBoundingClientRect().width;
+  adjustStopGrowth(width - from.width);
+  lastTarget = null;
+  if (REDUCED.matches || from.width <= width) return;
+  // Measure the resting position once. Release the padding and the margin
+  // adjustment on the same clock, even when the bar is centred.
+  fitBar();
+  const to = stopBtn.getBoundingClientRect();
+  const motion = stopBtn.animate([{ width: layoutUnit(from.width) + 'px' }, { width: layoutUnit(to.width) + 'px' }], SETTLE);
+  releasingStop = { from, to, motion };
+  motion.onfinish = () => {
+    if (releasingStop?.motion !== motion) return;
+    releasingStop = null;
+    fitBar();
+  };
+}
+
+function holdStopPosition(on) {
+  if (on === Boolean(heldStop) && (on || !stopBtn.style.width)) return;
+  heldStop = on ? stopBtn.getBoundingClientRect() : null;
+  if (on && releasingStop) {
+    adjustStopGrowth(heldStop.width - releasingStop.to.width);
+    cancelStopRelease();
+    stopBtn.style.width = layoutUnit(heldStop.width) + 'px';
   }
-});
-sideways.observe(panel);
-sideways.observe(txBox);
+  settleBar?.cancel();
+  settleBar = null;
+  if (!on && stopBtn.style.width) releaseStopWidth();
+  fitBar();
+}
+
+// At the limit of compaction the clock still needs an hour digit, a
+// colon and the warning dot. Measure the tabular figures in the active font.
+function clockRoom() {
+  let room = leftEl.hidden ? parseFloat(getComputedStyle(stopBtn).columnGap) + 6 : 0;
+  const colon = timeEl.textContent.indexOf(':');
+  if (colon > 0 && timeEl.textContent.length === 5) {
+    const range = document.createRange();
+    range.setStart(timeEl.firstChild, colon - 1);
+    range.setEnd(timeEl.firstChild, colon + 1);
+    room += range.getBoundingClientRect().width;
+  }
+  return room;
+}
+
+function widthTransitions() {
+  return bar.getAnimations({ subtree: true }).filter(a =>
+    a instanceof CSSTransition && /^(width|max-width|margin-|padding-)/.test(a.transitionProperty));
+}
+
+// Round intermediate measurements to Chromium's 1/64 DIP layout units.
+// Otherwise subtracting a transform can accumulate floating point error.
+function layoutUnit(value) {
+  return Math.round(value * 64) / 64;
+}
+
+function layoutWidth(el) {
+  return layoutUnit(parseFloat(getComputedStyle(el).width) || 0);
+}
+
+function screenGrowth() {
+  return chScreen.classList.contains('live') ? Math.max(0, layoutWidth(chScreen) - 30) : 0;
+}
+
+function pixel(value) {
+  return window.CallmdLayout.snapPixel(value, devicePixelRatio);
+}
+
+function setLength(el, key, value) {
+  const css = value + 'px';
+  if (el.style.getPropertyValue(key) !== css) el.style.setProperty(key, css);
+}
+
+// Text and gaps can put a glyph between pixels even inside a snapped frame.
+// Measure relative to the row so a slide or reveal never gets counted twice.
+const iconOffsets = new WeakMap();
+function alignIcons(b, origin = b.left, top = b.top) {
+  const changes = [];
+  const scale = devicePixelRatio;
+  // At half scales an even CSS pixel is also a whole device pixel.
+  const grid = !Number.isInteger(scale) && Number.isInteger(2 * scale) ? 2 : 1;
+  for (const icon of bar.querySelectorAll('svg, .levels, .dot')) {
+    const r = icon.getBoundingClientRect();
+    if (!r.width) continue;
+    const old = iconOffsets.get(icon);
+    const x = layoutUnit(r.left - b.left - (old?.x || 0));
+    const y = layoutUnit(r.top - b.top - (old?.y || 0));
+    // Chromium rounds the SVG viewport to CSS pixels before painting. Place
+    // the viewport there, then compensate for its device-pixel phase inside.
+    const fill = icon.matches('.ico-pause, .ico-sq');
+    const snap = (n, start) => fill ? Math.round((start + n) / grid) * grid - start : pixel(n);
+    const dx = layoutUnit(snap(x, origin) - x);
+    const dy = layoutUnit(snap(y, top) - y);
+    const left = fill ? Math.round(origin + x + dx) : null;
+    const y0 = fill ? Math.round(top + y + dy) : null;
+    if (!old || dx !== old.x || dy !== old.y || left !== old.left || y0 !== old.top || scale !== old.scale) {
+      changes.push([icon, { x: dx, y: dy, left, top: y0, scale }]);
+    }
+  }
+  for (const [icon, offset] of changes) {
+    const { x, y, left, top } = offset;
+    if (left !== null) alignFills(icon, left, top);
+    iconOffsets.set(icon, offset);
+    setLength(icon, '--snap-x', x);
+    setLength(icon, '--snap-y', y);
+  }
+}
+
+// Snap the painted edges inside the viewport without changing the button or its slot.
+function alignFills(icon, left, top) {
+  const scale = devicePixelRatio;
+  const x = Math.fround(left * scale), y = Math.fround(top * scale);
+  const path = icon.firstElementChild;
+  if (icon.classList.contains('ico-pause')) {
+    // The 256-unit drawing has stems at 96 and 160. Snap their outside edges
+    // together so odd pixel strokes centre on half pixels, even ones on whole pixels.
+    const unit = 18 * scale / 256;
+    const width = Math.max(1, Math.round(barIcons.pauseWidth * unit));
+    const gap = Math.round(64 * unit);
+    const start = Math.round(x + 9 * scale - (gap + width) / 2) - x;
+    const sx = gap / (64 * unit);
+    path.setAttribute('transform', `translate(${(start + width / 2) / unit - 96 * sx} 0) scale(${sx} 1)`);
+    path.style.strokeWidth = String(width / (unit * sx));
+    // The recording dot finishes its morph on those same stems.
+    setLength(barFrame, '--pause-width', width / scale);
+    setLength(mainBtn, '--pause-gap', gap / scale);
+    setLength(mainBtn, '--pause-x', start / scale - 2.5);
+    setLength(mainBtn, '--pause-y', (13 - 10.125 - width / scale) / 2);
+  } else {
+    // Phosphor Stop occupies 40..216 of the 256-unit viewBox, or 11 DIP at 16.
+    const unit = 16 * scale / 256;
+    const side = Math.round(176 * unit);
+    const size = side / (176 * unit);
+    const offset = start => (Math.round(start + 8 * scale - side / 2) - start) / unit - 40 * size;
+    path.setAttribute('transform', `translate(${offset(x)} ${offset(y)}) scale(${size})`);
+  }
+}
+
+let stopOffset = 0;
+
+// Centre and left docks add digits to the right. The right dock grows left.
+function fitBar() {
+  setLength(barFrame, '--pixel', 1 / devicePixelRatio);
+  const left = place.workLeft || 0;
+  const right = Math.min(innerWidth, place.workRight || innerWidth);
+  const h = barFrame.dataset.h;
+  const area = [left, right, h, place.dock, place.dock ? '' : place.barSide].join('/');
+  const live = inRecording(state);
+  const moved = fitArea !== area && sizeMode !== 'peek';
+  if (!live || moved) {
+    for (const step of fallback) bar.removeAttribute('data-' + step);
+    fitArea = area;
+    heldStop = lastTarget = null;
+    cancelStopRelease();
+    settleBar?.cancel();
+    settleBar = null;
+  }
+  const edge = window.CallmdLayout.EDGE;
+  const room = right - left - 2 * edge;
+  const style = getComputedStyle(barFrame);
+  const origin = h === 'right' ? innerWidth - parseFloat(style.right) : parseFloat(style.left);
+  const small = compactActive() && !changing && live;
+  const previous = small && !releasingStop ? lastTarget : null;
+  // A narrower layout persists until a move or a change of display.
+  // Intersect the on-screen positions with those that keep Stop under
+  // the pointer. If they do not overlap, try the next optional control.
+  let b, width, growth, stopWidth, start, x, at, min, max, reserve, natural;
+  const steps = fallback.values();
+  for (;;) {
+    b = bar.getBoundingClientRect();
+    const stop = stopBtn.getBoundingClientRect();
+    // DOMRect includes the previous transform. Don't feed its float error
+    // back into a pinned edge or a half-pixel tie at the reveal boundary.
+    width = layoutUnit(b.width);
+    stopWidth = layoutUnit(stop.width);
+    // Removing a control can move Stop by half a device pixel at 150%.
+    // Align its origin before fitting the rest of the row around a held hit.
+    natural = layoutUnit(stop.left - b.left - stopOffset);
+    start = pixel(natural);
+    // Keep centring on the folded width even after the name has opened.
+    // Moving the window and undoing an offset cannot paint atomically.
+    growth = screenGrowth();
+    // Measure the natural row before its trailing inset absorbs rounding.
+    const anchorWidth = layoutUnit(moreBtn.getBoundingClientRect().right - b.left) + 5 - growth;
+    x = h === 'right' ? pixel(origin) - pixel(width) : h === 'center' ? pixel(origin + (stopGrowth - anchorWidth) / 2) : pixel(origin);
+    const inset = Math.max(0, Math.min(edge, (right - left - width) / 2));
+    min = left + inset;
+    max = right - inset - width;
+    let lo = min, hi = max;
+    if (heldStop) {
+      lo = hi = (h === 'right' ? heldStop.right - stopWidth : heldStop.left) - start;
+    } else if (previous && stopWidth >= previous.width) {
+      lo = Math.max(lo, previous.right - stopWidth - start);
+      hi = Math.min(hi, previous.left - start);
+    }
+    // When there is nothing left to fold on the growing side, leave
+    // enough space now to avoid moving a hovered Stop at rollover.
+    if (live && !heldStop && !releasingStop && room >= width) {
+      if (h === 'right' && !hideBtn.offsetWidth && !chScreen.offsetWidth) lo = Math.max(lo, min + (reserve ??= clockRoom()));
+      if (h !== 'right' && !askBtn.offsetWidth && !peopleBtn.offsetWidth) hi = Math.min(hi, max - (reserve ??= clockRoom()));
+    }
+    // Reserve room on the opening side before hover, even when a
+    // centred bar would otherwise run out of margin partway through.
+    const opened = pixel(anchorWidth + layoutWidth(screenName) + 8);
+    const extra = live && chScreen.classList.contains('live') ? Math.max(0, opened - width) : 0;
+    const name = bar.hasAttribute('data-icon-screen') ? 0 : extra;
+    // Do not move Stop to reserve space for a future hover. Once the
+    // clock needs that space, the screen stays an icon at this dock.
+    const clock = h === 'center' ? stopGrowth : 0;
+    const reserveName = width + extra - clock <= room ? extra : 0;
+    const resting = h === 'right' ? Math.max(x, min + reserveName) : Math.min(x, max - reserveName + clock);
+    // Undo only the travel due to a temporary warning when it clears.
+    const preferred = previous && previous.width > stopWidth ?
+      previous.left + Math.min(previous.grewLeft, previous.width - stopWidth) - start : resting;
+    at = Math.max(min, Math.min(max, Math.max(lo, Math.min(hi, preferred))));
+    if (!live) break;
+    const fits = clock <= 0 || !name || resting + name <= max + .02;
+    if (fits && width + name <= room && at >= lo - .02 && at <= hi + .02) break;
+    let step;
+    do { step = steps.next().value; } while (step && bar.hasAttribute('data-' + step));
+    if (!step) break;
+    bar.toggleAttribute('data-' + step, true);
+  }
+  if (releasingStop) {
+    const { from, to } = releasingStop;
+    const remaining = Math.max(0, Math.min(1, (stopWidth - to.width) / (from.width - to.width)));
+    at = to.left + (from.left - to.left) * remaining - start;
+  }
+  // A compaction can move the pad without resizing the bar. Publish the
+  // clip with the layout so even a press before ResizeObserver hits Stop.
+  const base = h === 'right' ? origin - width : origin;
+  const top = parseFloat(style.top);
+  at = pixel(at);
+  const delta = at - x;
+  // Round the absolute target once so separate margins cannot accumulate a layout unit.
+  const offset = layoutUnit(at + start) - layoutUnit(at) - natural;
+  if (stopWidth && stopOffset !== offset) {
+    stopOffset = offset;
+    stopBtn.style.left = stopOffset + 'px';
+  }
+  alignIcons(b, at, pixel(top));
+  setLength(barFrame, '--origin-x', x - base);
+  setLength(barFrame, '--origin-y', layoutUnit(pixel(top) - top));
+  setLength(barFrame, '--slide', delta);
+  fitStack(h, at, pixel(width), growth, left, right);
+  if (live) updateReveal(width, start, stopWidth);
+
+  // The clip and the full layout travel together. The reveal itself never
+  // interpolates between a previous clock position and a new one.
+  lastTarget = null;
+  if (!small) return;
+  const next = { left: at + start, right: at + start + stopWidth, width: stopWidth };
+  next.grewLeft = previous ? Math.max(0, previous.grewLeft + previous.left - next.left) : 0;
+  lastTarget = next;
+  if (!previous || heldStop || REDUCED.matches) return;
+  const side = h === 'right' ? 'right' : 'left';
+  if (Math.abs(previous[side] - next[side]) < .1) return;
+  const travel = Math.max(min - at, Math.min(max - at, previous[side] - next[side]));
+  settleBar?.cancel();
+  settleBar = null;
+  if (Math.abs(travel) < .1) return;
+  settleBar = barFrame.animate([{ '--slide': pixel(delta + travel) + 'px' }, { '--slide': delta + 'px' }], SETTLE);
+  settleBar.onfinish = e => { if (e.target === settleBar) settleBar = null; };
+}
+
+// CSS can round a half-pixel tie differently from JS. Keep the measured
+// full frame width while the screen name opens and closes.
+let foldedWidth = 0;
+function fitStack(h, at, width, growth, left, right) {
+  // Wrap text once when a control finishes entering or leaving. The
+  // display name's width is already excluded from the reference.
+  const nameOnly = a => a.effect.target === chScreen && chScreen.classList.contains('live') && a.transitionProperty === 'width';
+  // Only the reference width waits for the controls to settle. A display
+  // change must still move and cap the stack, even during a frozen fold.
+  const settling = releasingStop || widthTransitions().some(a => !nameOnly(a));
+  if (!growth && !settling) foldedWidth = width;
+  if (!foldedWidth) foldedWidth = pixel(width - growth);
+  const span = Math.min(Math.max(360, foldedWidth), right - left);
+  const start = h === 'right' ? at + width - foldedWidth : at;
+  // A free placement near an edge can pin the host without docking the bar.
+  const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
+  const origin = start + (foldedWidth - span) * align;
+  const x = pixel(Math.max(left, Math.min(origin, right - span)));
+  for (const el of [panel, txBox]) {
+    setLength(el, '--stack-x', x);
+    setLength(el, '--stack-width', span);
+  }
+}
+
+// Toasts, Welcome and the in-call picker keep their own widths and
+// centre on the bar as far as the edge of the window allows.
+function placePopover() {
+  if (panel.hidden) return;
+  if (panel.classList.contains('more-open')) return alignMoreRight();
+  const width = panel.offsetWidth;
+  const side = window.CallmdLayout.cardSide(place, width, innerWidth, MARGIN);
+  const x = place.h === 'center' ? (innerWidth - width) / 2 : place.h === 'right' ? innerWidth - side - width : side;
+  setLength(panel, '--popover-x', pixel(x));
+}
+new ResizeObserver(placePopover).observe(panel);

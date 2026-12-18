@@ -214,7 +214,7 @@ test('review --refresh queues the update, without starting a recorder the user q
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-pricing-call', title: 'Pricing call', startedAt: '2026-10-30T05:00:00Z', lines: ['Ten seats.', 'Deal.'] });
   const file = path.join(dir, 'info.json');
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner-a', shared_page: { id: 'example' } }));
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner-a', media_owner: 'owner-a', shared_page: { id: 'example' } }));
   fs.writeFileSync(path.join(data, 'quit.json'), JSON.stringify({ at: new Date().toISOString() }));
   fs.writeFileSync(path.join(dir, 'summary.md'), '# Pricing call\n\n## Overview\n\nThey agreed on ten seats at the team price.\n');
   for (const mac of onMac ? [false] : [false, true]) {
@@ -231,6 +231,43 @@ test('review --refresh queues the update, without starting a recorder the user q
   const skipped = cli(['review', '--refresh'], { data: other });
   assert.equal(skipped.code, 0);
   assert.match(skipped.out, /That meeting has no review page, so there was nothing to update\./);
+});
+
+test('offline review and show verify the page receipt before reporting a link', () => {
+  const data = tmp();
+  const { id, dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });
+  const file = path.join(dir, 'info.json');
+  const target = createHash('sha256').update(JSON.stringify([id, 'owner', 'one', 'page'])).digest('hex');
+  const creation = { attempt: 'first', page: 'one', target };
+  const saved = { ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner', media_owner: 'owner',
+    shared_page: { id: 'another', url: 'https://console.videodb.io/artifact/another' }, page_creation: creation };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({ method: 'POST', status: 'accepted', page_id: 'one', attempt: 'first', creation }));
+  const show = () => JSON.parse(cli(['show', '--json'], { data }).out);
+  const shown = show();
+  assert.equal(shown.info.shared_page?.url, undefined);
+  assert.equal(shown.message, 'Call.md will check this page again next time it opens.');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), saved);
+  const result = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(result.code, 1);
+  assert.equal(JSON.parse(result.out).status, 'conflict');
+  assert.doesNotMatch(result.out, /artifact\//);
+  assert.ok(JSON.parse(fs.readFileSync(file)).page_pending.conflict);
+  saved.shared_page.id = 'one';
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.match(show().info.shared_page.url, /\/one$/);
+  assert.match(JSON.parse(cli(['review', '--refresh', '--json'], { data }).out).url, /\/one$/);
+  // A later edit of the same page cannot make a deleted link usable again.
+  const newer = { ...saved, page_pending: { patch_id: 'next' } };
+  fs.writeFileSync(file, JSON.stringify(newer));
+  fs.writeFileSync(path.join(dir, 'page-ack.json'), JSON.stringify({
+    method: 'DELETE', status: 'removed', page_id: 'one', creationAttempt: 'first', target, binding: 'earlier',
+  }));
+  assert.equal(show().info.shared_page?.url, undefined);
+  const conflict = cli(['review', '--refresh', '--json'], { data });
+  assert.equal(JSON.parse(conflict.out).status, 'conflict');
+  assert.doesNotMatch(conflict.out, /artifact\//);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), newer);
 });
 
 test('review --refresh preserves an uncertain page without returning a stale link or scheduling a create', () => {
@@ -748,4 +785,20 @@ test('invite-note reads "Note in calendar invites" and the calendar event being 
   fs.writeFileSync(path.join(m.dir, 'info.json'), JSON.stringify({ meeting_id: m.id, title: 'Design review', status: 'recording', calendar_event: null }));
   assert.match(cli(['invite-note'], { data }).out, /The meeting being recorded, "Design review", is not from the calendar, so there is no invite to add the line to\./);
   assert.match(parseArgs(['invite-note', '--meeting', 'x']).error, /invite-note has no option --meeting/);
+});
+
+test('clip warns about a possible duplicate and sends only an explicit confirmation code', { skip: process.platform === 'win32' }, async () => {
+  const data = threeMeetings();
+  const message = 'The clip may already exist. Making it again could use more credits. Make it again?';
+  const rec = await fakeRecorder(data, { 'POST /clip': { ok: false, status: 'confirmation_required', confirmation: 'one-time', message } });
+  try {
+    const args = ['clip', '--meeting', 'pricing', '--start', '00:01', '--end', '00:10'];
+    const first = cli(args, { data, mac: true });
+    assert.equal(first.out.trim(), message + '\nTo confirm, add --make-again one-time to the same command.');
+    cli([...args, '--make-again', 'one-time'], { data, mac: true });
+    const requests = rec.calls().filter(c => c.key === 'POST /clip');
+    assert.deepEqual(requests.map(c => c.body.makeAgain), [undefined, 'one-time']);
+  } finally {
+    rec.child.kill();
+  }
 });

@@ -7,16 +7,39 @@
  * neutral, the current one in the accent's tint. Enter and Shift+Enter step, Esc clears.
  */
 window.CallmdSideTools = {
-  mount({ $, store, send, view, caps, rules: R, groups, keys }) {
+  mount({ $, store, send, view, caps, rules: R, groups }) {
     const CAP = window.CallmdCaptions;
     const q = $('q');
     let hits = [];
+    const row = $('tools');
+    const pinsBtn = $('pins');
+    // Measure the space left for the query, including when a digit is added to the counter.
+    function fitSearch() {
+      if (!row.clientWidth) return;
+      row.classList.remove('tight', 'inline-count', 'icon-pins');
+      $('tm').hidden = false;
+      const short = () => q.getBoundingClientRect().width < 96;
+      if (short()) row.classList.add('tight');
+      if (short() && (q.value || q === document.activeElement)) $('tm').hidden = true;
+      if (short()) row.classList.add('inline-count');
+      if (short()) row.classList.add('icon-pins');
+      const n = $('pins-n').textContent;
+      const label = n && row.classList.contains('icon-pins') ? 'Pinned moments (' + n + ')' : 'Pinned moments';
+      pinsBtn.title = label;
+      pinsBtn.setAttribute('aria-label', label);
+    }
+    new ResizeObserver(fitSearch).observe(row);
+    q.addEventListener('focus', fitSearch);
+    q.addEventListener('blur', fitSearch);
 
     // ----- The time, still and in amber while paused.
     function tick(now) {
       const { app, sentAt } = store.get();
       const text = CAP.atText((Number(app.elapsedMs) || 0) + (app.running ? now - sentAt : 0));
-      if ($('clock').textContent !== text) $('clock').textContent = text;
+      if ($('clock').textContent !== text) {
+        $('clock').textContent = text;
+        fitSearch();
+      }
       $('tm').classList.toggle('paused', app.status === 'paused');
     }
 
@@ -67,6 +90,7 @@ window.CallmdSideTools = {
       if ($('count').textContent !== count) $('count').textContent = count;
       for (const id of ['prev', 'next', 'clear']) $(id).hidden = !query;
       $('prev').disabled = $('next').disabled = hits.length < 2;
+      fitSearch();
       paint(next.at);
       if (scroll && next.at >= 0) view.reveal(lineOf(hits[next.at].uid));
     }
@@ -85,10 +109,8 @@ window.CallmdSideTools = {
       if (had) view.toNow();
     }
 
-    q.addEventListener('pointerdown', () => keys.want(q));
-    $('tools').addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button, .tm')) return;
-      keys.want(q);
+    $('tools').addEventListener('click', e => {
+      if (!e.target.closest('button, input, .tm')) q.focus();
     });
     q.addEventListener('input', () => {
       store.set({ query: R.words(q.value), match: { at: 0, key: null } });
@@ -104,7 +126,6 @@ window.CallmdSideTools = {
         else q.blur();
       }
     });
-    q.addEventListener('blur', keys.done);
     // Previous, next and × keep the keyboard in the field.
     for (const id of ['prev', 'next', 'clear']) $(id).addEventListener('pointerdown', (e) => e.preventDefault());
     $('prev').addEventListener('click', () => step(-1));
@@ -116,7 +137,10 @@ window.CallmdSideTools = {
       const rows = R.pinRows(caps);
       $('pins').hidden = !rows.length;
       const n = rows.length ? String(rows.length) : '';
-      if ($('pins-n').textContent !== n) $('pins-n').textContent = n;
+      if ($('pins-n').textContent !== n) {
+        $('pins-n').textContent = n;
+        fitSearch();
+      }
       if (!rows.length && store.get().pinsOpen) store.set({ pinsOpen: false });
       return rows;
     }

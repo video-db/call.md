@@ -64,17 +64,10 @@
     return svg;
   }
 
-  /** The coach's lightbulb (Lucide's, as on the bar's coach button). */
   function bulb() {
     const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
-    for (const d of ['M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5', 'M9 18h6', 'M10 22h4']) {
-      const path = document.createElementNS(SVG, 'path');
-      path.setAttribute('d', d);
-      svg.append(path);
-    }
-    return svg;
+    return barIcons.draw(svg, 'lightbulb');
   }
 
   /** The check before "Nice" on a tip that was acted on. */

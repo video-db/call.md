@@ -318,7 +318,7 @@
       const tip = paused ? (canPick ? TEXT.windowPaused : TEXT.windowPausedFixed) : canPick ? TEXT.chooseWindow : TEXT.pauseWindow;
       return { kind: 'window', paused, label: app, tip, opens: !paused, click: 'list' };
     }
-    return { kind: 'audio', paused: false, label: TEXT.audioOnly, tip: TEXT.nothingRecorded, opens: true, click: null };
+    return { kind: 'audio', paused: false, label: TEXT.audioOnly, tip: s.displaysOnly ? 'Screen off' : TEXT.nothingRecorded, opens: true, click: null };
   }
 
   /**
@@ -375,7 +375,7 @@
       case 'no_screen':
         return { title: s.micOnly ? 'Only your microphone records. Click to allow screen permission.' : 'Call.md needs screen permission to record. Click to allow.', on: false, away: false };
       default:
-        return { title: s.live && !s.canPick ? 'Screen off' : 'Screen off. Click to record a window.', on: false, away: false };
+        return { title: s.displaysOnly || (s.live && !s.canPick) ? 'Screen off' : 'Screen off. Click to record a window.', on: false, away: false };
     }
   }
 

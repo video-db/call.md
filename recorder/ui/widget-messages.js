@@ -33,10 +33,9 @@ function chime(from, to) {
   }
 }
 
-// A coach tip arrives: the bar's top edge pulses once in teal. With Reduce Motion the number on the coach button says it.
+// A coach tip arrives: the bar pulses inside its outline.
 let glowTimer = null;
 function glowBar() {
-  if (REDUCED.matches) return;
   delete bar.dataset.glow;
   void bar.offsetWidth; // a second tip pulses again
   bar.dataset.glow = '1';
@@ -46,7 +45,22 @@ function glowBar() {
 
 window.callmd.on('widget', (msg) => {
   if (!msg) return;
-  if (msg.type === 'state') {
+  if (msg.type === 'shape') return msg.refresh ? refreshShape?.() : watchShape();
+  if (msg.type === 'native-menu') {
+    if (msg.open) nativeMenuGeneration = msg.generation;
+    else if (!nativeMenuOpen || msg.generation !== nativeMenuGeneration) return;
+    nativeMenuOpen = msg.open;
+    if (!msg.open) {
+      if (msg.cursor) {
+        const { clientX, clientY } = msg.cursor;
+        hitTest({ clientX, clientY, target: document.elementFromPoint(clientX, clientY) });
+      }
+      if (sizeMode === 'peek') {
+        if (overRecordingControls()) trackPeek(pointer);
+        else peek.leave();
+      }
+    }
+  } else if (msg.type === 'state') {
     const before = state;
     state = { ...state, ...msg.state, sentAt: Date.now() };
     compactState(before);

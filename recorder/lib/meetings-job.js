@@ -15,6 +15,7 @@
  */
 
 const S = require('./schedule');
+const { userPath } = require('./paths');
 const { findProgram, searchFolders } = require('./agent-programs');
 
 const EVERY_MS = 4 * 60 * 60 * 1000; // how often, while on
@@ -187,7 +188,7 @@ function prompt(now = Date.now(), { jsonOnly = false, claude = false } = {}) {
     `2. Read my events from ${new Date(now).toISOString()} to ${new Date(now + AHEAD_MS).toISOString()}.`,
     '3. Keep only meetings worth recording: events with a video or call link, or with at least one other attendee. Leave out all-day events, events I declined, and focus or out-of-office blocks.',
     '4. calendar_account: whose calendar you read, the primary calendar\'s owner address (with Google Calendar, the summary of the primary calendar\'s event list when its accessRole is owner), or null when you can\'t tell.',
-    '5. Answer with {"calendar": true, "calendar_account": ..., "events": [...]}: for each, the calendar\'s own event id, the title, start and end as ISO 8601 with a timezone, the call link or null, and the attendees\' names.',
+    '5. Answer with {"calendar": true, "calendar_account": ..., "events": [...]}: for each, the calendar\'s own event id, the title, start and end as ISO 8601 with a timezone, the call link or null, and the other attendees\' names (leave me out; a name rather than an email address where the calendar has one).',
     ...(jsonOnly ? ['Reply with only that JSON object: no other words and no code fence.'] : []),
   ].join('\n');
 }
@@ -245,7 +246,8 @@ function usesAcp(platform = process.platform) {
  */
 function acpReason(reason) {
   if (reason === 'busy' || reason === 'recording' || reason === 'cancelled') return null;
-  return { timeout: 'took too long', 'signed out': 'signed out', 'not found': 'not found' }[reason] || 'failed';
+  // A limit and an outage keep their own category, so the sync pauses or backs off as for Claude (lib/meetings-sync.js).
+  return { timeout: 'took too long', 'signed out': 'signed out', 'not found': 'not found', limit: 'limit', offline: 'offline' }[reason] || 'failed';
 }
 
 // Manual refresh and scheduled runs share the same gate, even with an older saved choice.
@@ -370,7 +372,7 @@ function sweepFolders({ tmp, keep = null, now = Date.now(), fs = require('fs'), 
         if (now - st.mtimeMs < SWEEP_AFTER_MS) continue;
         if (!fs.readdirSync(dir).every((f) => f === 'answer-schema.json' || f === 'answer.json')) continue;
       }
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+      fs.rmSync(userPath(dir), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
       swept += 1;
     } catch {
       // held or gone: the next launch

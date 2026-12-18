@@ -87,6 +87,7 @@ const CC = require('./lib/callcard');
 const { frontApp } = require('./lib/frontapp');
 const { createCardWindow } = require('./cardwin');
 const { createSidePanel } = require('./sidepanel');
+const Calendar = require('./ui/coming-up-rules');
 const SideRules = require('./ui/sidepanel-rules');
 const { createAppWindow } = require('./appwin');
 const appData = require('./lib/app-data');
@@ -103,9 +104,14 @@ const Tips = require('./lib/tips');
 const agentSkills = require('./lib/agent-skills');
 const summaryEngines = require('./lib/summary-engines');
 const features = require('./lib/features');
+const meetingsSync = require('./lib/meetings-sync');
+const SP = require('./lib/speakers');
+const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
+const Taskbar = require('./lib/taskbar');
+const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
 const CAP = require('./ui/captions'); // the live transcript's rules, shared with the controls
@@ -176,7 +182,7 @@ if (refused) {
  */
 const KEYCHAIN_NAME = 'call-md';
 app.setName(KEYCHAIN_NAME);
-app.setPath('userData', path.join(DATA, 'electron'));
+app.setPath('userData', P.userPath(path.join(DATA, 'electron')));
 
 /** The system's certificates join Node's, for company networks that inspect TLS (see lib/startup.js). */
 function trustSystemCertificates() {
@@ -335,6 +341,19 @@ const SIGNED_OUT_TEXT = 'Sign in again. Call.md could not read the sign-in it sa
 let tray = null;
 let widget = null;
 let appWindow = null;
+let taskbar = null;
+const pendingTasks = [];
+let tasksReady = false;
+
+function runTask(action) {
+  if (!tasksReady) return pendingTasks.push(action);
+  if (quitting || exiting || !Taskbar.eligible(action, recorder.status)) return;
+  if (action === 'quit') return requestQuit({ fromMenu: true }).catch(report);
+  callOffQuit('reopened');
+  if (action === 'start') return recordAction('taskbar');
+  if (action === 'stop') return stopAction();
+  if (action === 'settings') return openSettings();
+}
 let auth = null;
 let recorder = null;
 // The chooser's pictures of each display and window (lib/previews.js): taken while it is open, sent to the controls only.
@@ -344,10 +363,12 @@ const previews = createPreviews({
   allowed: () => IS_MAC && systemPreferences.getMediaAccessStatus('screen') === 'granted',
 });
 function previewsFor(pill) {
-  if (!pill || pill.kind !== 'window') return previews.clear();
+  if (!pill || pill.kind !== 'window' || pill.displaysOnly) return previews.clear();
   previews
     .capture(Array.isArray(pill.displays) ? pill.displays : [], Array.isArray(pill.windows) ? pill.windows : [])
-    .then((pics) => sendWidget({ type: 'previews', previews: pics }))
+    .then((pics) => {
+      if (recorder?.pickerOpen(pill.pickerId)) sendWidget({ type: 'previews', previews: pics });
+    })
     .catch(() => {});
 }
 let trayKey = '';
@@ -390,22 +411,21 @@ function nativeIcon(pngs, template = false) {
 }
 
 /**
- * A system notification, titled Call.md; the body says what happened. A
- * click on the notification itself only brings up the floating controls
- * (with the question it is about); it never starts or stops a recording.
- * Only its buttons act.
+ * A notification click can show the controls or open a call. It never starts or stops a recording.
  */
-function notify({ body, onClick, actions, onAction }) {
+function notify({ body, onClick, actions, onAction, row, silent = false, openControls = !row }) {
   try {
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: NAME,
       body,
+      ...PageNotice.options(process.platform, row, NAME, body),
+      silent,
       ...(actions && IS_MAC ? { actions: actions.map((text) => ({ type: 'button', text })) } : {}),
       ...(!IS_MAC && trayImages ? { icon: nativeImage.createFromBuffer(trayImages.app.x1) } : {}),
     });
     n.on('click', () => {
-      showControls();
+      if (openControls) showControls({ byPerson: true });
       if (onClick) onClick();
     });
     if (onAction) n.on('action', (_e, index) => onAction(index));
@@ -441,16 +461,17 @@ function accelText(accel) {
 
 const BOTTOM_GAP = 8; // between the window and the dock or taskbar
 let anchor = null; // where the bar is: { x: centre, bottom: lower edge plus the margin } in screen points
-let parts = { bar: { width: 240, height: 50 }, panel: null };
+let parts = { bar: { width: 240, height: Layout.BAR_HEIGHT }, panel: null };
 let layout = null;
 let dragging = false;
 let dragPanel = null;
 let panelBeforeList = null;
 let sideTimer = null;
 const SIDE_FADE_MS = 160;
-let dragGrip = null; // during a drag: where the pointer holds the bar, from the bar's top left
-let widgetTakesClicks = false; // whether the controls window takes clicks now (the pointer is over the bar or a panel)
+let dragGrip = null; // where the pointer holds the bar relative to its anchor
 let widgetReady = false;
+let widgetShapeId; // A reload reuses the same WebContents but replaces the document.
+let widgetGate = null;
 let widgetQueue = []; // short messages sent before the page could take them
 let contentProtected = true;
 
@@ -489,8 +510,7 @@ function savedAnchor() {
 
 /** Where the bar goes now: a bar snapped to a place keeps that corner of its screen as it grows or narrows. */
 function placedAnchor() {
-  if (!anchor || !anchor.dock) return anchor;
-  return Layout.dockAnchor({ dock: anchor.dock, area: workAreaFor(anchor), bar: parts.bar });
+  return anchor && Layout.screenAnchor(anchor, workAreaFor(anchor), parts.bar);
 }
 
 function workAreaFor(a) {
@@ -498,13 +518,11 @@ function workAreaFor(a) {
 }
 
 // The window keeps room for the largest panel from the start (the ⋮ list, about 505 high, and up to 150 more
-// during a call with its People group of four; 520
-// wide also holds the widest bar), and for anything larger once shown, so the window never resizes while
+// during a call with its People group of four), and for anything larger once shown, so the window never resizes while
 // the controls change: on macOS a resize draws the old frame at the new position for one frame, and the
 // panel's and the bar's transitions would resize it on every frame. The room left empty lets clicks
-// through to the app behind (setIgnoreMouseEvents, widget.js 'hit').
-// 720 wide: the ⋮ list with Recent calls (560) hangs from the bar's right end, which takes 2 × 560 − the bar's width
-// (widget.js reportSize; at most 720, see 'size').
+// through to the app behind (windows.widgetHit).
+// The renderer fits the menu and Recent calls together within this fixed width.
 const PANEL_ROOM = { width: 720, height: 700 };
 let reservedPanel = { ...PANEL_ROOM };
 
@@ -564,14 +582,22 @@ function settleWidget(from, still) {
 }
 
 function sendLayout() {
-  if (layout) sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null } });
+  widgetGate?.retryLayout();
+  if (!layout) return;
+  // The transparent window reserves room for cards and can be wider than the display.
+  const area = workAreaFor(layout.anchor);
+  // The display edges in widget coordinates can lie outside the reserved window.
+  const areaLeft = area.x - layout.bounds.x;
+  const areaRight = areaLeft + area.width;
+  const workLeft = Math.max(0, areaLeft);
+  const workRight = Math.min(layout.bounds.width, areaRight);
+  sendWidget({ type: 'layout', layout: { ...Layout.forPage(layout), dock: anchor?.dock?.h || null, workLeft, workRight, areaLeft, areaRight } });
 }
 
 function placeWidget() {
   if (!widget || widget.isDestroyed() || dragging) return;
   const before = widget.getBounds();
   layout = computeLayout();
-  if (sidePanel) sidePanel.replace(); // the transcript's side panel keeps clear of where the bar is now
   const b = layout.bounds;
   if (b.x === before.x && b.y === before.y && b.width === before.width && b.height === before.height) {
     sendLayout(); // the bar moved inside the window (a transition), the window did not
@@ -590,33 +616,246 @@ function applyContentProtection() {
   if (widget && !widget.isDestroyed()) widget.setContentProtection(contentProtected);
   if (cardWin) cardWin.applyContentProtection();
   if (sidePanel) sidePanel.applyContentProtection(); // the transcript's side panel follows the controls
+  syncCalendarCard(); // a reminder card showing is sent again, with or without its invitees
+}
+/** The person's own names and addresses, to leave out of invitee lists: their VideoDB account and calendar owner. */
+function selfNames(s = getSettings()) {
+  const a = auth ? auth.status() : {};
+  const owner = s.meetings_job_status?.lastSuccess?.calendar_account || s.meetings_job_status?.calendarAccount || null;
+  // The calendar can be another Google account than VideoDB's: its address gives a name the same way.
+  return [a.email, a.name, owner, ...SP.myNamesFrom(a.email), ...SP.myNamesFrom(owner)].filter((v) => typeof v === 'string' && v.trim());
 }
 
-/**
- * Windows: the controls let clicks through and hear the pointer through Electron's low-level mouse
- * hook (setIgnoreMouseEvents with forward). Windows drops such a hook without a word, as after a
- * Remote Desktop reconnect (seen on a test machine), and the controls then never take a click
- * again. Putting it back is harmless: the window lets clicks through all the while.
- */
-const CLICK_HOOK_REARM_MS = 30_000;
-function rearmClickThrough(why = 'timer') {
+function refreshCardInput(why) {
   if (!IS_WIN) return;
-  // Electron keeps one hook for the whole app and removes it only when no window forwards the pointer,
-  // so every forwarding window (the controls, the call card) goes off together, then on together.
-  const windows = [];
-  if (widget && !widget.isDestroyed()) windows.push(widget);
-  const card = cardWin && cardWin.forwardingWindow();
-  if (card) windows.push(card);
-  const side = sidePanel && sidePanel.forwardingWindow();
-  if (side) windows.push(side);
-  if (!windows.length) return;
-  for (const w of windows) w.setIgnoreMouseEvents(true); // forwarding off: the hook goes once none forwards
-  for (const w of windows) w.setIgnoreMouseEvents(true, { forward: true }); // forwarding on: a new hook
-  if (widget && !widget.isDestroyed() && widgetTakesClicks) widget.setIgnoreMouseEvents(false, { forward: true }); // the pointer is on the controls
-  if (why !== 'timer') log('info', 'click hook re-armed', { why, windows: windows.length, displays: screen.getAllDisplays().map((d) => d.scaleFactor) });
+  if (why === 'display') cardWin?.reapplyShape();
+  cardWin?.refreshHover();
+}
+
+function windowsWidgetGate(win, createdAt, autoShow) {
+  const deadline = 5000;
+  const questionDelays = [1000, 2000, 4000];
+  let clipped = null;
+  let awaitingReady = false;
+  const region = windows.regionGate(win);
+  region.pending = autoShow;
+  let shownAt = null;
+  let timer = null;
+  let retried = false;
+  let failed = false;
+  let crashed = false;
+  let normalStart = autoShow;
+
+  function cancelRetry() {
+    region.cancelRetry();
+    clipped = null;
+  }
+
+  function cancel() {
+    clearTimeout(timer);
+    timer = null;
+    cancelRetry();
+  }
+
+  function hide() {
+    // A region reply, or even a brief Show, can precede another crash. Only
+    // continuous visible use earns a fresh retry. No timer runs to measure it.
+    if (shownAt !== null && Date.now() - shownAt >= deadline) retried = false;
+    shownAt = null;
+    win.hide();
+  }
+
+  function recover(reason) {
+    cancel();
+    if (failed || win.isDestroyed()) return;
+    if (retried) {
+      failed = true;
+      log('error', 'controls still unavailable on Windows, keeping them hidden', { reason });
+      refreshTray(true); // Leave Show unchecked so one click can retry.
+      return;
+    }
+    retried = true;
+    log(reason === 'user' ? 'info' : 'warn', 'reloading Windows controls before show', { reason });
+    widgetReady = false;
+    region.reset();
+    crashed = false;
+    watch();
+    win.webContents.reload();
+  }
+
+  function watch() {
+    if (timer || region.canShow || failed || !region.pending) return;
+    // Keep one deadline through both events, even if the region changes.
+    timer = crashed ? setTimeout(() => recover('crash'), 500) : setTimeout(() => recover('timeout'), deadline);
+  }
+
+  function reset(gone) {
+    widgetReady = false;
+    region.reset();
+    awaitingReady = !gone;
+    cancelRetry();
+    if (win.isVisible()) {
+      region.pending = true;
+      hide();
+    }
+    crashed = gone;
+    if (gone) cancel();
+    watch();
+  }
+
+  function keepBar() {
+    // setShape clips paint too. Keep the complete live bar, including the
+    // compact Stop, even if the larger region with panels was rejected.
+    const rects = windows.widgetRects([region.desired.surface], win.getContentBounds());
+    if (!region.install({ rects })) {
+      log('warn', 'keeping the last Windows controls region');
+      return;
+    }
+    const question = questions.current(['reminder']);
+    if (question?.actions?.length || question?.skip) {
+      clipped ??= { question, retries: 0 };
+      clipped.confirmed = true;
+    }
+    log('warn', 'Windows region limited to the floating bar', {
+      questionClipped: Boolean(clipped), quitClipped: clipped?.question.slot === 'quit',
+    });
+  }
+
+  function showIfReady() {
+    if (!region.canShow) {
+      watch();
+      return false;
+    }
+    failed = false;
+    cancel();
+    if (!region.showIfReady()) return false;
+    shownAt = Date.now();
+    return true;
+  }
+
+  function apply(attempt = 0) {
+    region.cancelRetry();
+    if (region.install(region.desired)) {
+      if (showIfReady()) {
+        pushState();
+        refreshTray(true);
+      }
+      return;
+    }
+
+    // Reports are deduplicated. Retry the newest layout even without another
+    // renderer message. Only a settled second rejection can interrupt idle use.
+    if (!attempt) log('warn', 'could not apply Windows controls region');
+    if (attempt === 1 && !region.desired.moving && win.isVisible()) {
+      if (live(recorder?.status)) keepBar();
+      else {
+        region.pending = true;
+        hide();
+        refreshTray(true);
+      }
+    }
+    const retrying = !failed && region.retry(attempt, apply);
+    if (!retrying && clipped && win.isVisible() && live(recorder?.status)) {
+      // A stationary question may never produce another layout. Spend a finite
+      // budget per question, without touching the recorder's answer deadline.
+      if (clipped.retries < questionDelays.length) {
+        region.schedule(() => {
+          if (!win.isVisible() || !live(recorder?.status)) return;
+          clipped.retries++;
+          apply(3);
+        }, questionDelays[clipped.retries]);
+      } else if (attempt === 3) {
+        log('warn', 'Windows controls question still clipped', { quitClipped: clipped.question.slot === 'quit' });
+      }
+    }
+    watch();
+  }
+
+  win.once('show', () => {
+    if (!region.current) return;
+    const now = Date.now();
+    const readyMs = normalStart && region.paintAt !== null ? now - region.paintAt : null;
+    log(readyMs > 100 ? 'warn' : 'info', 'first native controls show', {
+      createdToShowMs: now - createdAt, readyToShowMs: readyMs, normalStart,
+    });
+  });
+  win.once('closed', cancel);
+  watch();
+  return {
+    get pending() { return region.pending; },
+    get failed() { return failed || Boolean(region.desired && !region.current && !win.isVisible()); },
+    reset,
+    ready(frame, id) {
+      // One ready per main-frame load. A late ready from the old page must
+      // neither claim this load nor replace the accepted document's token.
+      if (!awaitingReady || frame === null || frame?.detached || frame?.frameToken !== win.webContents.mainFrame?.frameToken) return false;
+      if (id && id === widgetShapeId) return false;
+      awaitingReady = false;
+      return true;
+    },
+    questionChanged(pill) {
+      if (!clipped || clipped.question === pill) return false;
+      const previous = clipped.question;
+      cancelRetry();
+      // Rewording an existing card need not change a single pixel. Allow a
+      // fresh layout to win first, then retry its settled bounds independently.
+      if (pill && pill.slot === previous.slot && pill.kind === previous.kind &&
+          (pill.actions?.length || pill.skip) && !region.desired.moving) {
+        clipped = { question: pill, retries: 0, confirmed: false };
+        region.schedule(() => apply(), 100);
+      } else {
+        // Never restore a different or departed panel using the old bounds.
+        region.keepInstalled();
+      }
+      return true;
+    },
+    autoStop(reason) {
+      const q = clipped?.question;
+      if (!clipped?.confirmed || q.slot !== 'recorder' || q !== questions.current(['reminder']) || !win.isVisible()) return;
+      if ((reason === 'limit' && q.kind === 'limit') ||
+          (q.kind === 'end' && ((reason === 'idle' && q.ask === 'idle') || (reason === 'ended' && q.ask === 'quiet')))) {
+        // Match before the recorder clears the question, but keep log I/O off the stop path.
+        setImmediate(() => log('warn', 'automatic stop while Windows controls question clipped', { reason }));
+      }
+    },
+    painted() {
+      region.paintAt = Date.now();
+      if (showIfReady()) refreshTray(true);
+    },
+    visible(on, byPerson = false) {
+      region.pending = on && !win.isVisible();
+      if (!on) {
+        normalStart = false;
+        cancel();
+        hide();
+      } else if (failed && byPerson) {
+        // The person asked to try once more. Spend that retry immediately.
+        failed = false;
+        retried = false;
+        recover('user');
+      } else if (region.desired && !region.current && !failed) apply();
+      else showIfReady();
+    },
+    apply(rects, msg) {
+      // Exhausting retries stops reloads. A late reply can still restore input.
+      if (!widgetReady || crashed || !rects.length) return;
+      region.desired = { rects, surface: msg.parts.find(p => p?.surface), moving: msg.moving };
+      apply();
+    },
+    retryLayout() {
+      if (region.desired && !region.current && widgetReady) apply();
+    },
+    reapply() {
+      if (!region.desired || !widgetReady) return;
+      // Even identical DIPs represent a different native region at the new DPI.
+      region.desired = { ...region.desired };
+      apply();
+    },
+  };
 }
 
 function createWidget() {
+  const createdAt = Date.now();
   anchor = savedAnchor() || defaultAnchor();
   layout = computeLayout();
   widgetReady = false;
@@ -644,32 +883,43 @@ function createWidget() {
     enableLargerThanScreen: true,
     show: false,
     backgroundColor: '#00000000',
-    webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+    webPreferences: windows.floatingPreferences(),
   });
   applyContentProtection();
-  // Clicks pass through the window's empty room to the app behind; the controls take them (see 'hit').
-  widget.setIgnoreMouseEvents(true, { forward: true });
+  windows.widgetHit(widget, false);
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
   windows.floatOnTop(widget);
   windows.lockNavigation(widget);
-  widget.webContents.on('did-start-loading', () => {
+  const win = widget;
+  const autoShow = () => getSettings().widget.visible !== false && getSettings().widget.show !== 'recording';
+  const gate = IS_WIN && windows.shapeWidget() ? windowsWidgetGate(win, createdAt, autoShow()) : null;
+  widgetGate = gate;
+  win.webContents.on('did-start-loading', () => {
+    if (widget !== win) return;
     widgetReady = false;
+    gate?.reset(false);
   });
-  widget.webContents.on('render-process-gone', (_e, details) => {
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (widget !== win) return;
     widgetReady = false;
-    log('warn', 'the controls page stopped, reloading it', { reason: details && details.reason });
-    setTimeout(() => widget && !widget.isDestroyed() && widget.webContents.reload(), 500);
+    log('warn', 'the controls page stopped', { reason: details && details.reason });
+    if (gate) gate.reset(true);
+    else setTimeout(() => widget === win && !win.isDestroyed() && win.webContents.reload(), 500);
   });
-  widget.loadFile(path.join(__dirname, 'ui', 'widget.html'));
-  widget.once('ready-to-show', () => {
+  win.once('ready-to-show', () => {
+    if (widget !== win || win.isDestroyed()) return;
     // "While recording" shows them only for a recording or a question (setup brings them up by itself).
-    if (getSettings().widget.visible !== false && getSettings().widget.show !== 'recording') widget.showInactive();
+    if (gate) gate.painted();
+    else if (autoShow()) win.showInactive();
     pushState();
   });
+  win.loadFile(path.join(__dirname, 'ui', 'widget.html'));
   // Windows: the session is ending (shut down, restart, sign out).
   widget.on('query-session-end', (e) => onSessionEnd(e, 'query'));
   widget.on('session-end', (e) => onSessionEnd(e, 'end'));
-  widget.on('closed', () => {
+  win.on('closed', () => {
+    if (widget !== win) return;
+    widgetGate = null;
     widget = null;
     widgetReady = false;
   });
@@ -689,6 +939,7 @@ let lastPillKind = null; // for the log: what the panel above the bar shows, whe
 function renderPill(fresh) {
   // The calendar reminder shows in the call card at the top right, not here.
   const pill = questions.current(['reminder']);
+  const refreshShape = widgetGate?.questionChanged(pill);
   syncCalendarCard();
   // A card that closes and comes straight back is otherwise invisible in the log.
   const kind = pill ? `${pill.kind || 'question'}${pill.slot ? `:${pill.slot}` : ''}` : null;
@@ -697,19 +948,18 @@ function renderPill(fresh) {
     lastPillKind = kind;
   }
   sendWidget({ type: 'pill', pill });
+  if (refreshShape) sendWidget({ type: 'shape', refresh: true });
   previewsFor(pill);
   if (!pill) hideWhenIdle();
   // A question with buttons needs the controls on screen.
-  if (fresh && pill && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
-  // The keyboard is taken only once a text field is clicked (widget 'typing'), and let go when no card needs it:
-  // switching it on macOS redraws the window, and doing it on every open and close flickered.
-  if (!(pill && pill.kind === 'window')) allowTyping(false);
+  if (fresh && pill && (!quitPending || pill.slot === 'quit-now') && widget && !widget.isDestroyed() && !widget.isVisible()) setWidgetVisible(true);
+  // Keep the panel passive until a text field is clicked. Taking focus on open
+  // can stop macOS forwarding pointer movement when the other app reactivates.
+  if (pill?.kind !== 'window') allowTyping(false);
 }
 
 /**
- * The controls never take the keyboard, so typing stays in the meeting app.
- * The window picker has a search box: while it shows, a click there can take
- * the keyboard; once it closes, the controls let go of it again.
+ * Only explicit text input (window search or a name in People) needs the keyboard.
  */
 let typing = false;
 function allowTyping(on) {
@@ -717,9 +967,21 @@ function allowTyping(on) {
   typing = on;
   try {
     widget.setFocusable(on);
-    if (!on && widget.isFocused()) widget.blur();
+    // On Windows, Electron's setFocusable also turns the taskbar button back on: keep it off while typing.
+    if (IS_WIN) widget.setSkipTaskbar(true);
+    // On macOS blur() briefly takes the entire visible panel off screen.
+    if (!IS_MAC && !on && widget.isFocused()) widget.blur();
   } catch (error) {
     log('warn', 'could not change whether the controls take the keyboard', { error: String(error) });
+  }
+}
+
+function focusWidget() {
+  allowTyping(true);
+  try {
+    widget.focus();
+  } catch {
+    // The widget closed or could not take focus.
   }
 }
 
@@ -729,7 +991,7 @@ function setPill(slot, pill) {
   renderPill(Boolean(pill));
 }
 
-/** Rewords an open question in place (a reminder once the recording before it stops). */
+/** Refreshes an open question in place without moving it to the front. */
 function updatePill(slot, pill) {
   if (questions.update(slot, pill)) renderPill(false);
 }
@@ -745,12 +1007,20 @@ function onRecorderPill(p) {
     if (!auth || !auth.pending) setPill('signin', null);
     return;
   }
-  setPill('recorder', Q.decoratePill(p));
+  const pill = Q.decoratePill(p);
+  const previous = questions.get('recorder');
+  // A running or frozen limit countdown is the same question. Leave newer cards above it.
+  if (pill.kind === 'limit' && previous?.kind === 'limit' && previous.text === pill.text &&
+      (previous.stopsAt !== pill.stopsAt || previous.remainingMs !== pill.remainingMs)) {
+    updatePill('recorder', pill);
+    return;
+  }
+  setPill('recorder', pill);
 }
 
 /** The controls on screen, with whatever question is open. */
-function showControls() {
-  if (widget && !widget.isDestroyed()) setWidgetVisible(true);
+function showControls({ byPerson = false } = {}) {
+  if (widget && !widget.isDestroyed()) setWidgetVisible(true, { byPerson });
   renderPill(false);
 }
 
@@ -765,9 +1035,9 @@ let lastStatus = 'idle';
 // check's older cases, and POST /qa-full-bar switches it for the minimise cases.
 let qaFullBar = process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_QA_FULL_BAR === '1';
 let barSmall = !qaFullBar;
-let minimiseWas = null; // Minimise the bar while recording, as last seen (settingsChanged)
+let minimiseWas = null; // Minimise while recording, as last seen (settingsChanged)
 const EXPAND_NUDGES = 2;
-const minimiseOn = () => getSettings().minimise_bar === true; // off unless turned on in Settings › General
+const minimiseOn = () => getSettings().minimise_bar === true; // on unless turned off in Settings › General
 let lastAccount = null;
 let lastSignedIn = null;
 let idleWaiters = [];
@@ -815,98 +1085,12 @@ function syncCalendarCard() {
     return;
   }
   const status = recorder ? recorder.status : 'idle';
-  const card = CC.calendarCard(r.event, Date.now(), { busy: live(status) || status === 'stopping' });
+  // No invitee names on the card: it doesn't show them, and hiding a window from screen shares isn't reliable on Linux
+  // or with the Mac's newer sharing (ScreenCaptureKit), so names never go to a window others might see.
+  const card = CC.calendarCard(r.event, Date.now(), { busy: live(status) || status === 'stopping', people: false });
   const was = callCards.find((c) => c.id === card.id);
   if (!was || JSON.stringify(was) !== JSON.stringify(card)) putCard(card);
   dropCard((c) => c.kind === 'calendar' && c.id !== card.id);
-}
-
-/*
- * Call ended, for a recording of a call app's call (CC.meetingStep's countdown): no card; the bar's time slot counts
- * down "Stopping in 9…" with Keep recording beside it, and at zero the recording stops. Keep recording ends the
- * countdown and that end never starts it again; the call coming back (detected again) ends it too.
- */
-let callEnding = null; // { meeting, until, timer } while the bar counts down
-let endKept = null; // the recording whose call end Keep recording answered
-let endPending = null; // { meeting, since, timer } while the end waits for their side to go quiet
-let endContext = null; // { meeting, ms, signal, info, since } of the call end being handled, so speech can send it back to waiting
-let themHeardAt = 0; // the last words from their side, interim ones too (caption)
-// The stop comes this long after the bar shows zero, where Keep recording goes from the bar: a Keep clicked just before
-// then reaches here before the stop, and none can be clicked after it.
-const END_GRACE_MS = 500;
-/** When their side was last heard: final lines (recorder) or words still being spoken (the live transcript). */
-const lastThemHeard = (m) => Math.max(Number(m && m.lastThemAt) || 0, themHeardAt);
-
-/*
- * The call app letting go of the microphone is not enough on its own: switching headsets mid-call does it too.
- * The countdown starts only once their side has also been quiet a while; if they keep talking, the call card asks
- * instead (CC.endReadiness).
- */
-function awaitQuietEnd(ms, signal, info) {
-  const m = recorder.m;
-  if (!m || !live(recorder.status) || callEnding || endPending || endKept === m.id) return;
-  const meeting = m.id;
-  // Back to waiting after their speech interrupted a countdown: the same end, so the 2-minute ask still counts from it.
-  const since = endContext && endContext.meeting === meeting ? endContext.since : Date.now();
-  endContext = { meeting, ms, signal, info, since };
-  const check = () => {
-    const cur = recorder.m;
-    if (!endPending || !cur || cur.id !== meeting || !live(recorder.status)) return cancelQuietEnd();
-    const next = CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(cur) });
-    if (next === 'countdown') {
-      cancelQuietEnd();
-      return startCallEnding(ms);
-    }
-    if (next === 'ask') {
-      cancelQuietEnd();
-      log('info', 'the call app let go but they are still talking: asking instead of counting down');
-      return putCard(CC.endedCard(signal, { ...(info || {}), recording: true, now: Date.now() }));
-    }
-    endPending.timer = setTimeout(check, 1000);
-  };
-  endPending = { meeting, since, timer: null };
-  log('info', 'the call app let go: waiting for their side to go quiet before counting down');
-  check();
-}
-
-function cancelQuietEnd() {
-  if (!endPending) return;
-  clearTimeout(endPending.timer);
-  endPending = null;
-}
-
-function startCallEnding(ms) {
-  const m = recorder.m;
-  if (!m || !live(recorder.status) || callEnding || endKept === m.id) return;
-  const meeting = m.id;
-  const since = Date.now();
-  callEnding = {
-    meeting,
-    until: Date.now() + ms,
-    timer: setTimeout(() => {
-      callEnding = null;
-      pushState();
-      const current = recorder.m;
-      // Recheck the second signal at zero: speech can return while the countdown is visible.
-      if (current && current.id === meeting && live(recorder.status) && !current.interim?.them &&
-          CC.endReadiness({ now: Date.now(), since, lastThemAt: lastThemHeard(current) }) === 'countdown') {
-        log('info', 'stopping: the call ended');
-        recorder.stop('call_ended').catch(report);
-      }
-    }, ms + END_GRACE_MS),
-  };
-  log('info', 'the call ended: counting down to stop', { ms });
-  showControls(); // the countdown is on the bar: a hidden bar would stop the recording unseen
-  pushState();
-}
-
-/** The countdown ends without stopping. kept: Keep recording, so this call's end does not count down again. */
-function endCallEnding({ kept = false } = {}) {
-  if (!callEnding) return;
-  clearTimeout(callEnding.timer);
-  if (kept) endKept = callEnding.meeting;
-  callEnding = null;
-  pushState();
 }
 
 /** A meeting signal from the capture program (recorder.js onMeetingSignal). */
@@ -919,7 +1103,7 @@ function onMeeting(signal, info) {
       .then((guess) => onMeeting({ ...signal, guess, guessed: true }, info));
     return;
   }
-  // Not a known call app (dictation, a recorder…): the card waits until it has held the microphone a while.
+  // Not a known call app (a recorder, a voice assistant…): the card waits until it has held the microphone a while.
   const hold = signal.held ? 0 : CC.holdMs(signal);
   if (hold) {
     clearTimeout(heldCall);
@@ -951,14 +1135,8 @@ function onMeeting(signal, info) {
     events: signal.kind === 'detected' ? upcomingMeetings() : [],
     now,
   });
-  if (step.drop === 'ended') {
-    // The call is back: the card or the countdown about its end goes, and a later end may count down again.
-    dropCard('ended');
-    cancelQuietEnd();
-    endCallEnding();
-    endContext = null;
-    endKept = null;
-  } else if (step.drop === 'detected') dropCard((c) => c.kind === 'detected');
+  if (step.drop === 'ended') dropCard('ended');
+  else if (step.drop === 'detected') dropCard((c) => c.kind === 'detected');
   for (const key of step.forget || []) notNow.delete(key);
   if (step.act === 'record') {
     log('info', 'recording a detected call automatically', { app: signal.app || null });
@@ -966,10 +1144,9 @@ function onMeeting(signal, info) {
   } else if (step.act === 'stop') {
     log('info', 'stopping: the call ended');
     recorder.stop('call_ended').catch(report);
-  } else if (step.act === 'countdown') {
-    awaitQuietEnd(step.ms, signal, info);
   } else if (step.act === 'card') {
     putCard(step.card);
+    return true;
   }
 }
 
@@ -990,9 +1167,19 @@ function cardAction(card, id) {
 function cardMenu(card, id) {
   if (id === 'settings') return openSettings({ tab: 'general', focus: 'detect-calls' });
   if (card.kind === 'calendar' && id === 'skip') return answerReminder(card.eventId, 'skip');
+  if (id === 'mute' && card.app) {
+    const saved = saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
+    // Keep the card available for retry if Settings rejects or caps the list.
+    if (!saved.ok || !getSettings().muted_apps.includes(card.app)) return;
+    dropCard(card.id);
+    const text = `Call.md won't ask about ${CC.appInfo(card.app).name} again.`;
+    if (widgetShown()) flash({ kind: 'hint', text });
+    else notify({ body: text, silent: true, openControls: false, onClick: () => appWindow?.open() });
+    return;
+  }
   dropCard(card.id);
+  if (card.kind === 'ended' && id === 'keep') recorder.keepGoing();
   if (id === 'not-now') notNow.set(card.app || 'unknown', Date.now() + CC.DISMISS_MS);
-  else if (id === 'mute' && card.app) saveFromSettings({ muted_apps: [...new Set([...(getSettings().muted_apps || []), card.app])] });
 }
 
 function cardExpired(card) {
@@ -1015,13 +1202,8 @@ function onRecorderState(snap) {
     if (!live(status)) endDuring('stopped');
     else if (!duringTicker) duringTicker = setInterval(duringStep, DURING_TICK_MS);
     if (prev === 'idle' && status !== 'idle') stopAgentRuns('recording');
-    if (!live(status)) {
-      cancelQuietEnd();
-      endCallEnding(); // stopped another way: nothing left to count down to
-      endContext = null;
-      themHeardAt = 0;
-      if (confirmingQuit()) setPill('quit', null); // nor a recording to stop and quit: the quit card goes
-    }
+    if (status !== 'recording') dropCard('ended');
+    if (!live(status) && confirmingQuit()) setPill('quit', null);
     if (status === 'recording' && !live(prev) && widget && !widget.isVisible()) setWidgetVisible(true);
     if (live(status) !== live(prev)) {
       tipCallTimes(live(status)); // a minute into the call, then every few minutes
@@ -1057,6 +1239,7 @@ function onRecorderState(snap) {
     if (reminder && live(prev) !== live(status) && reminder.event) updatePill('reminder', { ...Q.reminderPill(reminder.event, Date.now(), { busy: live(status) }), event: reminder.event });
     // "While recording": the controls go a few seconds after the recording is saved.
     if (status === 'idle' && prev !== 'idle') {
+      setImmediate(() => meetingsJobTick('after-recording')); // the end of a recording, wired directly (not polled)
       hideWhenIdle();
       guideSignIn();
       tipSoon(15_000); // after the Saved card
@@ -1139,15 +1322,6 @@ let txState = null; // the state txModel last followed (pushState)
 function caption(c) {
   if (!c || !c.text) return;
   const m = recorder && recorder.m;
-  if (m && c.src === 'them' && String(c.text).trim()) {
-    // Interim words count too; waiting for the final transcript could stop a person mid-sentence. A countdown on
-    // screen goes back to waiting for their side to be quiet (a chime or a video after the call only delays it).
-    themHeardAt = Date.now();
-    if (callEnding && endContext && endContext.meeting === m.id) {
-      endCallEnding();
-      awaitQuietEnd(endContext.ms, endContext.signal, endContext.info);
-    }
-  }
   const line = CAP.addCaption(txModel, c, Date.now(), m && m.clock ? m.clock.elapsedMs(Date.now()) : 0);
   const msg = { type: 'caption', caption: line ? { ...c, uid: line.uid, at: line.at } : c };
   sendWidget(msg);
@@ -1168,47 +1342,38 @@ function coachTip(msg) {
   return { ...card, tip: tip.id };
 }
 
-/*
- * The transcript's side panel (sidepanel.js): the transcript popped out of the controls into a tall panel of its
- * own at the left or right edge of the screen. It shows while the transcript would show on the controls (and the
- * controls show); popped out or not, and the edge, are remembered in settings.
- */
+// The transcript window follows the live session independently of the bar's visibility.
 let sidePanel = null;
 
-function syncSidePanel(state) {
+function syncSidePanel(state, popOutAt) {
   if (!sidePanel) return;
   const t = getSettings().transcript || {};
-  if (t.popped === true && CAP.txShown(state, txModel) && widgetShown()) sidePanel.show(t.edge);
+  if (!live(state.status) || !state.captions) sidePanel.destroy();
+  else if (t.popped === true && CAP.txShown(state, txModel)) sidePanel.show(popOutAt);
   else sidePanel.hide();
 }
 
-/**
- * The pill: with the live transcript on, it moves to its side panel, and back to the bar when the bar is full again.
- * Only a pop the pill made is undone, and only while the person hasn't moved the panel to the other edge; a panel
- * they popped out or moved themselves stays.
- */
-let txPoppedForPill = false;
-function pillTranscript(small) {
-  const popped = (getSettings().transcript || {}).popped === true;
-  const next = SideRules.pillPop({ small, popped, captions: getSettings().captions, live: live(recorder.status), forPill: txPoppedForPill });
-  if (next.pop !== null) setTranscriptPopped(next.pop, 'pill');
-  txPoppedForPill = next.forPill;
-}
-
 /** The corner button pops the transcript out; the side panel's dock button, or its window closing, docks it back. */
-function setTranscriptPopped(on, why = 'button') {
+function setTranscriptPopped(on, why = 'button', clickAt) {
   if (quitting || exiting) return;
-  if (why !== 'pill') txPoppedForPill = false; // the person chose: the bar going full leaves it as they set it
+  let popOutAt;
+  if (on && process.platform === 'linux' && Number.isFinite(clickAt)) {
+    // Translate the renderer's event into CLOCK_MONOTONIC. Never substitute
+    // delivery time for missing, delayed or uncertain input.
+    const mono = process.hrtime.bigint();
+    const now = performance.timeOrigin + performance.now();
+    const age = now - clickAt;
+    if (age >= 0 && age < 2000 && Math.abs(now - Date.now()) <= 2) {
+      popOutAt = mono - BigInt(Math.ceil(age * 1e6));
+    }
+  }
   if (Boolean((getSettings().transcript || {}).popped) === on) return;
   setSettings({ transcript: { popped: on } });
-  if (why !== 'pill') {
-    // The person's own pop out or dock; the pill's are not theirs to count.
-    ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
-    if (on) tipDone('pop-out');
-  }
-  if (!on && sidePanel) sidePanel.destroy({ fade: why === 'pill' });
+  ui(on ? 'controls' : 'transcript', on ? 'transcript_pop_out' : 'transcript_dock');
+  if (on) tipDone('pop-out');
+  else if (sidePanel) sidePanel.destroy();
   log('info', on ? 'transcript popped out' : 'transcript docked', { why });
-  pushState();
+  pushState(popOutAt);
 }
 
 /** A click on a line of the live transcript: its moment is pinned with the call, the line shows a pin, and a toast says when. */
@@ -1276,11 +1441,12 @@ function niceCoachTip(id) {
   if (sidePanel) sidePanel.send({ type: 'tip-nice', id });
 }
 
-function setWidgetVisible(visible) {
+function setWidgetVisible(visible, { byPerson = false } = {}) {
   setSettings({ widget: { visible } });
   if (!widget || widget.isDestroyed()) return;
   if (visible && recorder && recorder.status === 'idle') tipSoon(3000);
-  if (visible) widget.showInactive();
+  if (widgetGate) widgetGate.visible(visible, byPerson);
+  else if (visible) widget.showInactive();
   else widget.hide();
   pushState();
   refreshTray(true);
@@ -1313,6 +1479,7 @@ function setOption(key, value) {
     if (was !== show) track('callmd_settings_changed', { setting: 'controls_show', value: show });
     log('info', 'controls show', { show });
     if (show === 'recording') hideWhenIdle({ delayMs: 1500 });
+    else if (widgetGate?.failed) setWidgetVisible(true, { byPerson: true });
   } else if (key === 'captions') setCaptions(Boolean(value));
   else if (key === 'coaching' || key === 'share') saveFromSettings(key === 'coaching' ? { coaching: Boolean(value) } : { controls_in_screen_share: Boolean(value) });
   else if (key === 'names') saveFromSettings({ speaker_names: Boolean(value) });
@@ -1335,7 +1502,7 @@ function optionAction(id) {
   if (action) ui('controls', action);
   if (id === 'recent') {
     const items = recentCallsMenuItems(menuState());
-    buildMenu(items, 'widget').popup({ window: widget });
+    popupWidgetMenu(buildMenu(items, 'widget'));
   } else if (id === 'settings') openSettings();
   else if (id === 'feedback') exportDiagnostics({ from: 'controls' });
   else if (id === 'coach') openSettings({ tab: 'coach' });
@@ -1377,8 +1544,9 @@ function hideWhenIdle({ delayMs = 5000 } = {}) {
   hideWhenIdleTimer = setTimeout(() => {
     if (getSettings().widget.show !== 'recording') return;
     if (!recorder || recorder.status !== 'idle' || questions.current()) return;
-    if (widget && !widget.isDestroyed() && widget.isVisible()) {
-      widget.hide();
+    if (widgetShown() || widgetGate?.pending) {
+      if (widgetGate) widgetGate.visible(false);
+      else widget.hide();
       pushState();
       refreshTray(true);
     }
@@ -1392,7 +1560,7 @@ function setCaptions(on) {
   refreshTray(true);
 }
 
-function pushState() {
+function pushState(popOutAt) {
   if (!recorder || !auth) return;
   const m = recorder.m;
   const state = {
@@ -1410,7 +1578,7 @@ function pushState() {
     title: m ? m.title : null,
     askUntil: askableUntil(),
     askLive: Boolean(m && m.dir),
-    following: followingNow(), // the assistant opened on this call by "Open Claude during each call": a dot on Ask
+    following: followingNow(), // the assistant opened on this call by "Open Claude during calls": a dot on Ask
     assistants: assistantRoutes(), // Ask's two routes: Claude and ChatGPT, each with its state
     askDefault: (getSettings().assistants || {}).default || null, // chosen once: Ask opens it directly
     muted: m && m.muted ? { ...m.muted } : { me: false, them: false },
@@ -1418,8 +1586,6 @@ function pushState() {
     micSilent: Boolean(m && m.notices && m.notices.MIC_SILENT && !m.muted.me),
     options: optionsState(), // the ⋯ list on the controls // the recorder hears silence from the microphone: a dot on its button
     storageLeftMs: m ? recorder.storageLeftMs(m) : null, // the disk nearly full: the bar says the minutes left
-    // The call ended: how long until the recording stops, counted down on the bar with Keep recording beside it.
-    endingLeftMs: callEnding && m && callEnding.meeting === m.id ? Math.max(0, callEnding.until - Date.now()) : null,
     // The screen icon: whether it shows, on or off, the app's name and the window's state, never a title.
     screen: recorder.screenView(),
     transcript: Boolean(m && m.transcriptLive),
@@ -1438,7 +1604,7 @@ function pushState() {
   sendWidget({ type: 'state', state });
   if (sidePanel) {
     sidePanel.state(state);
-    syncSidePanel(state);
+    syncSidePanel(state, popOutAt);
   }
 }
 
@@ -1454,7 +1620,7 @@ function installedNow() {
   if (Date.now() - installedCache.at > 60_000) {
     // On Linux only the files are looked at: the link lookup there runs xdg-mime on the main thread.
     const protocolApp = IS_LINUX ? null : (url) => app.getApplicationNameForProtocol(url);
-    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: os.homedir(), protocolApp, packages: windowsPackages, env: process.env }) };
+    installedCache = { at: Date.now(), ids: installedAssistants({ platform: process.platform, home: P.userHome(), protocolApp, packages: windowsPackages, env: process.env }) };
   }
   return installedCache.ids;
 }
@@ -1669,7 +1835,7 @@ function askIn(id, { check = false, call: selectedCall = null, ask = '', quiet =
 }
 
 /*
- * "During each call · Open Claude" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
+ * "Open Claude during calls" (Settings, Assistants; the ⋮ list), off by default: a few minutes into a recording,
  * a card on the controls counts down (DC.COUNT_MS) with Don't open, then Ask opens the assistant on the live call,
  * once. Where screen sharing can't be told (Windows, Linux) the card asks instead. lib/during-call.js decides; this
  * keeps the call's state, the card and the timers.
@@ -1949,7 +2115,10 @@ let mainChain = Promise.resolve();
 const CHAIN_WAIT_MS = 15_000; // a press that hangs never blocks the next one for longer than this
 function recordAction(source, extra = {}) {
   const previous = Promise.race([mainChain, new Promise((resolve) => setTimeout(resolve, CHAIN_WAIT_MS).unref())]);
-  const run = previous.then(() => recordActionNow(source, extra)).catch((error) => {
+  const run = previous.then(() => {
+    if (source === 'taskbar' && recorder.status !== 'idle') return null;
+    return recordActionNow(source === 'taskbar' ? 'menu' : source, extra);
+  }).catch((error) => {
     report(error);
     return null;
   });
@@ -2103,24 +2272,62 @@ async function openPrivacySettings(kind) {
 }
 
 /** A reminder answered from its question or its notification: record it, or skip it. */
-function answerReminder(eventId, choice) {
+function answerReminder(eventId, choice, source = 'reminder') {
   const pill = questions.get('reminder');
   const open = pill && pill.eventId === eventId ? pill : null;
   if (open) setPill('reminder', null);
-  if (choice === 'skip') return;
+  if (choice === 'skip') {
+    markHandled(eventId, true);
+    appWindow?.refresh();
+    return;
+  }
   // A notification answered after its meeting's late window: just show the controls.
   if (!open || !Q.reminderLive(open, Date.now())) {
-    showControls();
+    showControls({ byPerson: true });
+    return;
+  }
+  recordMeeting(eventId, source);
+}
+
+function recordMeeting(eventId, source = 'reminder') {
+  if (!auth.status().signedIn) {
+    startSignIn({ from: 'record_button' });
     return;
   }
   if (recorder.m || recorder.startPromise) {
-    act(recorder.stop('user'), 'stop the recording').then(() => startWhenIdle({ eventId, source: 'reminder' }));
+    act(recorder.stop('user'), 'stop the recording').then(() => startWhenIdle({ eventId, source }));
     return;
   }
-  startWhenIdle({ eventId, source: 'reminder' });
+  startWhenIdle({ eventId, source });
 }
 
-function onPillAction(id, slot) {
+/** Resolve the id again here. The window supplies neither the link nor the recording title. */
+function meetingAction(msg) {
+  const event = upcomingMeetings().find(e => e.id === msg.id);
+  const now = Date.now();
+  if (!event || Date.parse(event.end) <= now) return { ok: false };
+  if (msg.type === 'meeting-skip') {
+    answerReminder(event.id, 'skip');
+    return { ok: true };
+  }
+  if (msg.record === false) return event.link ? openWeb(event.link).then(ok => ({ ok })) : { ok: false };
+  if (msg.record !== true || !Calendar.joinable(event, now, getSettings().reminders) || recorder.m?.event?.id === event.id) return { ok: false };
+  // A start or a stop under way: a second click neither cancels it nor opens the link again.
+  if (recorder.startPromise || recorder.pending || ['starting', 'stopping', 'signin'].includes(recorder.status)) return { ok: false, busy: true };
+  // Stop and record (another recording runs) records only, as the reminder's switch does; Join and record opens it.
+  if (event.link && !recorder.m) openWeb(event.link);
+  const reminder = questions.get('reminder');
+  // Counted as the surface clicked: Coming up, even with that meeting's reminder showing.
+  if (reminder?.eventId === event.id && Q.reminderLive(reminder, now)) answerReminder(event.id, 'go', 'coming_up');
+  else {
+    if (reminder?.eventId === event.id) setPill('reminder', null);
+    markHandled(event.id);
+    recordMeeting(event.id, 'coming_up'); // from the Calls window's Coming up, not a reminder
+  }
+  return { ok: true };
+}
+
+function onPillAction(id, slot, intent) {
   const pill = (slot && questions.get(slot)) || questions.current();
   if (!pill) return;
   if (pill.slot === 'quit') {
@@ -2128,7 +2335,7 @@ function onPillAction(id, slot) {
   } else if (pill.slot === 'during') {
     answerDuring(id);
   } else if (pill.slot === 'quit-now') {
-    answerQuitNow(id);
+    answerQuitNow(id, intent);
   } else if (id === 'dismiss' && pill.slot === 'setup') {
     // Welcome and Connect stay until the person signs in.
     if (auth.status().signedIn) closeSetup();
@@ -2147,7 +2354,7 @@ function onPillAction(id, slot) {
   } else if (id === 'skip') {
     answerReminder(pill.eventId, 'skip');
   } else if (id === 'stop') {
-    act(recorder.stop('ended'), 'stop the recording');
+    act(recorder.stop('user'), 'stop the recording');
   } else if (id === 'keep') {
     ui('controls', 'keep_going');
     recorder.keepGoing();
@@ -2205,7 +2412,7 @@ function menuState() {
     signingIn: Boolean(auth.pending),
     email: account.email || null,
     outOfCredits: Boolean(snap.account),
-    widgetVisible: settings.widget.visible !== false,
+    widgetVisible: !widgetGate?.failed && settings.widget.visible !== false,
     captions: settings.captions !== false,
     hasFinishedMeeting: Boolean(recorder.latestFinishedMeetingId()),
     recentCalls: recorder.recentCalls(5), // Recent Calls ▸ (the menus say Today or a weekday against the time they are built)
@@ -2213,7 +2420,7 @@ function menuState() {
     creditsUrl: (snap.account && snap.account.console_url) || BILLING_URL,
     sending: snap.sending || null, // a recording file on its way to VideoDB
     mcp: { url: SERVERS.connector, docs: SERVERS.mcpDocs || null }, // the menu's "VideoDB MCP server" section
-    updates: Boolean(updater), // Help ▸ Check for Updates…
+    updates: Boolean(updater), // Help ▸ Check for Updates
   };
 }
 
@@ -2467,6 +2674,8 @@ function connectAfterSignIn() {
   tidyLibrary();
 }
 
+const restoreComputerAudio = () => act(recorder.setMuted('them', false), "turn the computer's audio on");
+
 const menuAction = (source) => ({
   'open-app': () => appWindow && appWindow.reveal(),
   start: () => recordAction(source),
@@ -2475,10 +2684,10 @@ const menuAction = (source) => ({
   // Checked means on, as the bar's switches: unchecking mutes (or leaves it out of the next recording).
   microphone: (item) => act(recorder.setMuted('me', !item.checked), 'switch the microphone'),
   // Only "Turn Computer Audio On" now: there is no switch to turn it off.
-  'computer-audio': () => act(recorder.setMuted('them', false), "turn the computer's audio on"),
-  'show-widget': () => setWidgetVisible(true),
+  'computer-audio': restoreComputerAudio,
+  'show-widget': () => setWidgetVisible(true, { byPerson: true }),
   'hide-widget': () => setWidgetVisible(false),
-  'toggle-widget': (item) => setWidgetVisible(item.checked),
+  'toggle-widget': (item) => setWidgetVisible(item.checked, { byPerson: true }),
   'toggle-captions': (item) => setCaptions(item.checked),
   review: () => reviewLastCall(),
   'copy-page': (item, it) => copyCallPage(it.id),
@@ -2490,7 +2699,6 @@ const menuAction = (source) => ({
   'connect-chatgpt': () => optionAction('connect-chatgpt'),
   'mcp-copy': () => copyMcpAddress({ from: source }),
   'mcp-steps': () => openMcpSteps({ from: source }),
-  'open-folder': () => openMeetingsFolder(),
   'all-calls': () => appWindow && appWindow.open(),
   'view-connect': () => appWindow && appWindow.open(null, { view: 'connect' }),
   settings: () => openSettings(),
@@ -2504,7 +2712,7 @@ const menuAction = (source) => ({
   'report-issue': () => openWeb(HELP_LINKS.issues),
   setup: () => {
     setup.step = 0;
-    showControls();
+    showControls({ byPerson: true });
     showSetup();
   },
   restart: () => restartApp(),
@@ -2555,6 +2763,26 @@ function buildMenu(items, source) {
   return Menu.buildFromTemplate(template(items));
 }
 
+// Native menus take the pointer outside the renderer until they close.
+function popupWidgetMenu(menu) {
+  const win = widget;
+  const previous = win.controlsPopup;
+  const generation = (previous?.generation || 0) + 1;
+  // Invalidate the previous callback first. Closing a native popup may run it synchronously.
+  const current = { menu, generation };
+  win.controlsPopup = current;
+  previous?.menu?.closePopup?.(win);
+  sendWidget({ type: 'native-menu', generation, open: true });
+  menu.popup({ window: win, callback: () => {
+    if (win !== widget || win.isDestroyed() || win.controlsPopup !== current || !current.menu) return;
+    current.menu = null;
+    // Native menus capture pointer input. Both measurements are in screen DIP.
+    const point = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    sendWidget({ type: 'native-menu', generation, open: false, cursor: { clientX: point.x - bounds.x, clientY: point.y - bounds.y } });
+  } });
+}
+
 /** The right-click menu on the floating controls. */
 function contextMenu() {
   return buildMenu(controlsMenu(menuState()), 'widget');
@@ -2568,7 +2796,6 @@ function trackControlNow(msg) {
   const side = msg.side === 'me' || msg.side === 'them' ? msg.side : null;
   const action = {
     stop: 'stop',
-    'keep-recording': 'keep_recording',
     menu: 'menu_open',
     screen: 'screen_open',
     'screen-pause': msg.paused === true ? 'screen_pause' : 'screen_resume',
@@ -2580,10 +2807,15 @@ function trackControlNow(msg) {
 
 ipcMain.on('widget', (event, msg) => {
   if (!widget || event.sender !== widget.webContents || !msg) return;
+  // A delayed highlight or close belongs only to the picker that sent it.
+  if ((msg.type === 'window-pick' || msg.type === 'window-refresh') && !recorder?.pickerOpen(msg.pickerId)) return;
   trackControl(msg);
   switch (msg.type) {
     case 'ready':
+      if (widgetGate && !widgetGate.ready(event.senderFrame, msg.shapeId)) return;
       widgetReady = true;
+      widgetShapeId = msg.shapeId;
+      if (windows.shapeWidget()) sendWidget({ type: 'shape' });
       tipSoon(8000); // the controls are up: a tip a little later, once setup or a question has had its say
       // The transcript so far first (a page that reloaded during a recording), then the state it follows.
       sendWidget({ type: 'transcript', snapshot: CAP.snapshot(txModel) });
@@ -2595,6 +2827,7 @@ ipcMain.on('widget', (event, msg) => {
       break;
     case 'size': {
       const bar = { width: clampInt(msg.bar && msg.bar.width, 40, 720), height: clampInt(msg.bar && msg.bar.height, 20, 120) };
+      if (msg.bar?.nameWidth) bar.nameWidth = clampInt(msg.bar.nameWidth, 0, Math.min(180, bar.width));
       // The live transcript (up to 45% of the screen, resized on the controls) and the panel beyond it (the ⋮ list
       // with its People group is about 640): up to 2400 px high, for the tallest screens. layout.js keeps the window
       // on the screen, uses the real height to choose the side the panel opens on, and a taller panel scrolls.
@@ -2611,9 +2844,6 @@ ipcMain.on('widget', (event, msg) => {
     }
     case 'stop':
       stopAction();
-      break;
-    case 'keep-recording':
-      endCallEnding({ kept: true });
       break;
     case 'pin':
       pinMoment(msg.uid);
@@ -2637,16 +2867,13 @@ ipcMain.on('widget', (event, msg) => {
       if (barTip && barTip.id === msg.id) barTip = null;
       break;
     case 'tip-action':
-      useTip(String(msg.id || ''), String(msg.act || ''), 'bar');
+      useTip(String(msg.id || ''), String(msg.act || ''), 'bar', msg.clickAt);
       break;
     case 'tip-close':
       closeTip(String(msg.id || ''));
       break;
     case 'tx-pop':
-      setTranscriptPopped(true);
-      break;
-    case 'pill-tx':
-      pillTranscript(msg.small === true);
+      setTranscriptPopped(true, 'button', msg.clickAt);
       break;
     case 'tx-height': {
       // The live transcript was resized by its handle: remembered for the next call (lib/settings.js cleans it).
@@ -2658,7 +2885,8 @@ ipcMain.on('widget', (event, msg) => {
       break;
     }
     case 'mute':
-      if (msg.side === 'me' || msg.side === 'them') act(recorder.toggleMute(msg.side), msg.side === 'me' ? 'mute your microphone' : "mute the computer's audio");
+      if (msg.side === 'me') act(recorder.toggleMute('me'), 'mute your microphone');
+      else if (msg.side === 'them' && msg.muted === false && recorder.m?.muted?.them) restoreComputerAudio();
       break;
     case 'option':
       setOption(String(msg.key || ''), msg.value);
@@ -2672,7 +2900,7 @@ ipcMain.on('widget', (event, msg) => {
       optionAction(String(msg.id || ''));
       break;
     case 'menu':
-      contextMenu().popup({ window: widget });
+      popupWidgetMenu(contextMenu());
       break;
     case 'list-open':
       if (msg.open && !listOpen) panelBeforeList = parts.panel;
@@ -2682,7 +2910,7 @@ ipcMain.on('widget', (event, msg) => {
       if (during) showDuring(during);
       break;
     case 'pill-action':
-      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null);
+      onPillAction(String(msg.id || ''), typeof msg.slot === 'string' ? msg.slot : null, msg.intent);
       break;
     case 'expanded': {
       // Expand opens the bar only for now. The first times, one line says how to keep it full.
@@ -2699,17 +2927,18 @@ ipcMain.on('widget', (event, msg) => {
         pushState();
       }
       break;
-    case 'hit': {
-      // The pointer is over the bar or an open panel: the window takes clicks; elsewhere they pass through.
-      // Applied every time, never skipped as unchanged: after a Remote Desktop reconnect Windows put the window back
-      // to letting clicks through while this still said it took them, and the controls never took a click again.
-      const over = msg.over === true;
-      if (widget && !widget.isDestroyed()) {
-        widgetTakesClicks = over;
-        widget.setIgnoreMouseEvents(!over, { forward: true });
+    case 'shape':
+      if (windows.shapeWidget() && !widget.isDestroyed()) {
+        const rects = windows.widgetRects(msg.parts, widget.getContentBounds());
+        // An empty Electron shape restores the entire rectangular window.
+        if (widgetGate) {
+          if (msg.shapeId === widgetShapeId) widgetGate.apply(rects, msg);
+        } else if (rects.length) widget.setShape(rects);
       }
       break;
-    }
+    case 'hit':
+      if (!widget.isDestroyed()) windows.widgetHit(widget, msg.over === true);
+      break;
     case 'typing-done':
       // A name typed in the ⋮ list's People group is done: the keyboard goes back, unless a card still needs it.
       {
@@ -2724,21 +2953,8 @@ ipcMain.on('widget', (event, msg) => {
     case 'typing': {
       // A text field on the card was clicked: the controls take the keyboard, then the field gets it.
       const card = questions.current();
-      if (msg.for === 'people' && recorder && recorder.m && recorder.m.dir) {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
-        sendWidget({ type: 'typing-ready' });
-      } else if (card && card.kind === 'window') {
-        allowTyping(true);
-        try {
-          widget.focus();
-        } catch {
-          // not focusable after all
-        }
+      if ((msg.for === 'people' && recorder?.m?.dir) || (card?.kind === 'window' && !card.displaysOnly)) {
+        focusWidget();
         sendWidget({ type: 'typing-ready' });
       }
       break;
@@ -2748,7 +2964,7 @@ ipcMain.on('widget', (event, msg) => {
       if (recorder) recorder.warmScreen().catch(() => {});
       break;
     case 'screen':
-      // The screen icon: the window picker, before or during a call (Windows: Settings, Recording).
+      // The screen chooser before a call, or the window list during a call on macOS.
       screenPick();
       break;
     case 'screen-pause':
@@ -2780,14 +2996,12 @@ ipcMain.on('widget', (event, msg) => {
         dragGrip = null;
       } else if (msg.phase === 'move' && Number.isFinite(msg.screenX) && Number.isFinite(msg.offsetX) && layout) {
         if (!dragGrip) {
-          // Where the pointer holds the bar, from where it pressed in the window before anything moved.
-          const r = Layout.barRect(layout, parts.bar);
+          // A transient label can close during a drag. Keep the initial
+          // offset from the anchor independent of the painted width.
           const w = widget.getBounds();
-          dragGrip = { x: msg.offsetX - (r.left - w.x), y: msg.offsetY - (r.top - w.y) };
+          dragGrip = { x: msg.offsetX + w.x - layout.anchor.x, y: msg.offsetY + w.y - layout.anchor.bottom };
         }
-        const left = msg.screenX - dragGrip.x;
-        const top = msg.screenY - dragGrip.y;
-        anchor = { x: Math.round(left + parts.bar.width / 2), bottom: Math.round(top + parts.bar.height + Layout.MARGIN) };
+        anchor = { x: Math.round(msg.screenX - dragGrip.x), bottom: Math.round(msg.screenY - dragGrip.y) };
         moveWidgetTo(anchor);
       } else if (msg.phase === 'end') {
         dragGrip = null;
@@ -2867,6 +3081,10 @@ function trayImageFor(status) {
 function refreshTray(force = false) {
   if (!tray || !recorder || !auth) return;
   const state = menuState();
+  // Retry a rejected jump list even when the tray itself is unchanged.
+  if (taskbar) {
+    try { taskbar.update(state.status); } catch (error) { report(error); }
+  }
   const key = JSON.stringify(state);
   if (!force && key === trayKey) return;
   trayKey = key;
@@ -2901,15 +3119,15 @@ function setAppMenu(state = recorder && auth ? menuState() : { status: 'idle' })
 }
 
 /**
- * Export Diagnostics… (Help ▸, Send feedback… in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
+ * Export Diagnostics (Help ▸, Send feedback in the ⋮ list, and Settings, About): writes the zip (lib/diagnostics.js)
  * and shows it in Finder or Explorer. Nothing is sent anywhere. From Settings it asks where to save, on the Call.md
  * window (parent), which holds up that window only. From a menu or the ⋮ list it asks nothing: a save panel with no
  * window of its own is modal to the whole app and can open out of sight, and during a recording the controls would
  * stop taking clicks. The zip goes to Downloads under a name no file there has, and the controls say so.
  */
 async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
-  const downloads = app.getPath('downloads');
-  const named = (id) => path.join(downloads, `Call.md Diagnostics ${id}.zip`);
+  const downloads = P.isTestRun() ? path.join(P.userHome(), 'Downloads') : app.getPath('downloads');
+  const named = (id) => P.userPath(path.join(downloads, `Call.md Diagnostics ${id}.zip`));
   let reportId = Diagnostics.newReportId();
   let filePath = null;
   if (parent) {
@@ -2924,11 +3142,11 @@ async function exportDiagnostics({ parent = null, from = 'other' } = {}) {
   try {
     const files = Diagnostics.collectReport(reportId, { facts: diagnosticFacts(), logDir: L.logs, extraLogs: [path.join(L.logs, 'boot.log'), path.join(L.logs, 'install.log'), path.join(L.logs, 'install.log.1')] });
     const data = Diagnostics.zip(files);
-    if (filePath) fs.writeFileSync(filePath, data, { mode: 0o600 });
+    if (filePath) fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600 });
     else {
       filePath = named(reportId);
-      fs.mkdirSync(downloads, { recursive: true });
-      fs.writeFileSync(filePath, data, { mode: 0o600, flag: 'wx' }); // never over another file
+      fs.mkdirSync(P.userPath(downloads), { recursive: true });
+      fs.writeFileSync(P.userPath(filePath), data, { mode: 0o600, flag: 'wx' }); // never over another file
     }
     log('info', 'diagnostics saved', { reportId, bytes: data.length });
     track('callmd_diagnostics_exported', { from });
@@ -2995,10 +3213,11 @@ function reviewLastCall() {
 async function copyCallPage(id) {
   if (!P.isMeetingId(id)) return;
   try {
-    const result = await recorder.share({ meeting: id, what: 'page', retryUncertain: true });
+    const result = await recorder.copyCallPage(id);
+    if (result.status === 'conflict') return; // The queue reports it once.
     if (!result.ok) return flash({ kind: 'hint', text: result.message, ms: 7000 });
     clipboard.writeText(result.page.url);
-    flash({ kind: 'hint', text: result.page.restored ? 'Link copied. The page is back up.' : 'Link copied' });
+    flash({ kind: 'hint', text: result.page.restored ? 'Page link copied. The page is back up.' : 'Page link copied' });
   } catch {
     flash({ kind: 'hint', text: 'Could not copy the link. Try again later.' });
   }
@@ -3013,7 +3232,7 @@ function confirmTakeDown(id) {
 async function unshareCallPage(id) {
   try {
     const result = await recorder.unsharePage({ meeting: id });
-    flash({ kind: 'hint', text: result.message, ms: 7000 });
+    flash({ kind: 'hint', text: result.message, ms: result.ok ? 7000 : 10000 });
   } catch {
     flash({ kind: 'hint', text: 'Could not take down the page. Try again later.' });
   }
@@ -3302,11 +3521,13 @@ let meetingsNextVerification = 0;
 let meetingsSetup = null;
 function cancelMeetingsSetup() {
   if (meetingsSetup?.stop) meetingsSetup.stop.abort('setup closed');
+  const had = Boolean(meetingsSetup);
   meetingsSetup = null;
+  if (had) armMeetingsTimer(); // a Check now queued meanwhile goes now
 }
 
 const meetingsAccount = (agent) => (agent === 'claude' ? localChecks.claude.account : chatgptCheck.email) || null;
-function verifyMeetings(agent = meetingsAgent(), setup = null, fetch = true) {
+function verifyMeetings(agent = meetingsAgent(), setup = null, fetch = true, trigger = null) {
   if (meetingsVerifying) return Promise.resolve(false);
   if (!localFile(agent)) return Promise.resolve(setup && fetch ? 'engine-not-ready' : false);
   meetingsVerifying = agent;
@@ -3331,7 +3552,7 @@ function verifyMeetings(agent = meetingsAgent(), setup = null, fetch = true) {
         trySettings({ meetings_job: { ...job, needsSetup: true } });
         return null;
       }
-      if ((!job.account || account === job.account) && meetingsReady(agent)) return runMeetingsJob(agent);
+      if ((!job.account || account === job.account) && meetingsReady(agent)) return runMeetingsJob(agent, null, trigger);
       return null;
     })
     .catch(() => null)
@@ -3340,6 +3561,7 @@ function verifyMeetings(agent = meetingsAgent(), setup = null, fetch = true) {
       meetingsVerification = null;
       settingsChanged();
       if (appWindow) appWindow.refresh();
+      armMeetingsTimer(); // settled: what waited for it (a queued Check now, a due read) is looked at
       return result;
     });
   return meetingsVerification;
@@ -3384,6 +3606,8 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
         return { ...settingsData(), refused: true, refusedReason: "Call.md couldn't save that. Try again." };
       }
       meetingsSetup = null;
+      noteMeetingsOutcome(status, 'setup'); // counts once it succeeds: that agent's holds clear, no other's
+      armMeetingsTimer();
       tipDone('meetings');
       if (!s.meetings_job?.on) log('info', 'meetings from the assistant: on', { via: agent });
       return settingsData();
@@ -3405,7 +3629,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
 function codexSummaryText(prompt, log) {
   let folder;
   try {
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-summary-'));
+    folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), 'callmd-summary-')));
   } catch {
     return Promise.resolve({ ok: false, reason: 'failed' });
   }
@@ -3413,7 +3637,7 @@ function codexSummaryText(prompt, log) {
     .catch(() => ({ ok: false, reason: 'failed' }))
     .finally(() => {
       try {
-        fs.rmSync(folder, { recursive: true, force: true });
+        fs.rmSync(P.userPath(folder), { recursive: true, force: true });
       } catch {
         // a leftover empty folder in the temporary folder
       }
@@ -3435,7 +3659,7 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
   const calendarDoc = forSettings && !meetingsSetup && !s.meetings_job?.needsSetup && job?.ok && job.calendar === true && job.via === selected ? store.readJson(L.upcoming) : null;
   const events = calendarDoc?.source === selected ? S.normalizeUpcoming(calendarDoc) : undefined;
   const meetingsLast = job && job.via ? { [features.engineId(job.via)]: { ok: job.ok !== false, at: job.at || null, reason: job.reason || null } } : {};
-  return features.build({
+  const built = features.build({
     settings: s,
     agents: { codex: agent('codex'), 'claude-code': agent('claude') },
     calendar: { codex: calendarOf('codex'), 'claude-code': calendarOf('claude') },
@@ -3443,12 +3667,20 @@ function featuresState(s = getSettings(), { forSettings = false } = {}) {
     meetingsAgent: selected,
     flags: claudeDirect.claudeFlags(),
     verifying: meetingsVerifying ? features.engineId(meetingsVerifying) : null,
-    run: features.lastRun(s.meetings_job_status, { listed: listed[s.meetings_job_status?.via] ?? null, on: s.meetings_job?.on === true && !s.meetings_job.needsSetup, since: meetingsJobSince, everyMs: meetingsJob.EVERY_MS, firstMs: meetingsJob.FIRST_MS, selected: features.engineId(selected), events, now: events ? Date.now() : undefined }),
+    run: features.lastRun(s.meetings_job_status, { listed: listed[s.meetings_job_status?.via] ?? null, running: Boolean(meetingsJobRun && !meetingsSetup), sync: { ...meetingsSync.hold(meetingsSyncState(s), selected), resetTime: meetingsResetTime[selected] || null }, trigger: meetingsRunTrigger, plannedAt: meetingsSync.nextRun(meetingsInputs(s)).nextAt, on: s.meetings_job?.on === true && !s.meetings_job.needsSetup, since: meetingsJobSince, everyMs: meetingsJob.EVERY_MS, firstMs: meetingsJob.FIRST_MS, selected: features.engineId(selected), events, now: events ? Date.now() : undefined }),
     urls: {
       update: { codex: localAgents.fixUrl('update', 'codex'), 'claude-code': localAgents.fixUrl('update', 'claude') },
       calendar: { codex: meetingsJob.CALENDAR_PAGES.codex, 'claude-code': meetingsJob.CALENDAR_PAGES.claude },
     },
   });
+  // The meetings ahead, for the Calls window's Coming up: through upcomingMeetings (another engine's or a paused
+  // calendar never shows), the app window's state only, never the floating controls or a card. Titles and names are data.
+  if (!forSettings) {
+    const self = selfNames(s);
+    built.meetings.upcoming = upcomingMeetings(s).map(({ id, title, start, end, link, attendees }) =>
+      ({ id, title, start, end, link: link || null, ...invitees(attendees, self) }));
+  }
+  return built;
 }
 
 function assistantsState() {
@@ -3504,9 +3736,8 @@ function setMeetingsJob(want, a) {
   if (!trySettings({ meetings_job: { ...features.withMeetingsAssistant(job, a.id), on }, ...(on && !job.configured && claudeDirect.claudeHere() ? { local_agent: a.id } : {}) })) return;
   if (on) {
     meetingsJobSince = Date.now(); // the first run a minute after turning it on, as Settings says
-    clearTimeout(meetingsFirstTimer);
-    meetingsFirstTimer = setTimeout(meetingsJobTick, meetingsJob.FIRST_MS + 1000);
-    meetingsFirstTimer.unref();
+    writeSync(meetingsSync.unblock(meetingsSyncState(), Date.now(), a.id)); // its stops lift, not its usage limit
+    armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000);
     tipDone('meetings');
   }
   log('info', on ? 'meetings from the assistant: on' : 'meetings from the assistant: off', { via: a.id });
@@ -3596,13 +3827,16 @@ function askHere(msg) {
 }
 
 async function appState() {
-  const calls = await appData.listCalls(DATA);
+  const calls = await appData.listCalls(DATA, recorder?.pages);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
+  const reminders = getSettings().reminders;
   return {
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
-    recording: { active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
+    reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
+    recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
@@ -3632,9 +3866,18 @@ async function appAction(msg) {
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
+    case 'meetings-refresh': {
+      const { refresh } = refreshMeetings();
+      return { refresh };
+    }
+    case 'meeting-join':
+    case 'meeting-skip': return meetingAction(msg);
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
-    case 'settings': openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null }); break; // Change under a call's Ask opens Assistants
+    case 'settings':
+      if (msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: 'meetings-setup' });
+      else openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null });
+      break;
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
     case 'tip-action': return { ok: useTip(String(msg.id || ''), String(msg.act || ''), 'window') };
     case 'tip-close': closeTip(String(msg.id || '')); break;
@@ -3672,13 +3915,27 @@ async function appAction(msg) {
       const error = await shell.openPath(dir);
       return { ok: !error, ...(error ? { message: 'Could not open the call folder.' } : {}) };
     }
+    case 'copy-call-page': {
+      // A stale row must never restore a page that has since been taken down.
+      const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
+      const expectedPage = appData.callInfo(DATA, msg.id)?.info;
+      if (!recorder.pages.held(msg.id, expectedPage)) return failure;
+      try {
+        const result = await recorder.copyCallPage(msg.id, expectedPage);
+        if (!result.ok) return { ok: false, message: result.message };
+        clipboard.writeText(result.page.url);
+        return { ok: true, message: 'Call page link copied' };
+      } catch {
+        return failure;
+      }
+    }
     case 'copy-link': {
       // Copy link on a call's page: the recording's own player link, checked as Open recording checks it.
       const model = appCall(msg.id);
       const link = appData.playerLink(model.recording && model.recording.playerUrl, SERVERS);
       if (!link) return { ok: false, message: 'The recording has no link yet.' };
       clipboard.writeText(link);
-      return { ok: true, message: 'Link copied.' };
+      return { ok: true, message: 'Recording link copied' };
     }
     case 'tick': {
       // An action item's tick box on a call's page, kept in the call's folder (lib/app-data.js setTick).
@@ -3905,19 +4162,19 @@ function tipsOff() {
 }
 
 /** A tip's button: it is done, and it opens what Call.md already has. where: 'bar' or 'window'. */
-function useTip(id, act, where) {
+function useTip(id, act, where, clickAt) {
   const tip = Tips.tipById(id);
   if (!tip || !tip.actions.some((a) => a.id === act)) return false;
   setSettings({ tips: { seen: Tips.markTip((getSettings().tips || {}).seen, id, 'used', Date.now()) } });
   tipEvent(id, 'used');
   tipGone(id);
   if (act === 'ask') {
-    // Ask now: Ask once, on this call. Every call: "During each call · Open Claude" on, as the ⋮ list's switch does.
+    // Ask now: Ask once, on this call. Every call: "Open Claude during calls" on, as the ⋮ list's switch does.
     const { use } = connectedAssistant();
     if (use) askIn(use, { from: 'tip' });
   } else if (act === 'every') setOption('during', true);
   else if (act === 'shortcut') openSettings({ tab: 'general', focus: 'key-record' });
-  else if (act === 'pop-out') setTranscriptPopped(true, 'tip');
+  else if (act === 'pop-out') setTranscriptPopped(true, 'tip', clickAt);
   else if (act === 'transcript') {
     if (getSettings().captions === false) setCaptions(true);
   } else if (act === 'answer-here') openSettings({ tab: 'assistants', focus: 'answer-here' });
@@ -3948,15 +4205,31 @@ function tipDone(id) {
 
 let settingsPushTimer = null;
 let settingsContents = null; // the Settings page, kept past its closing so its last message (save-now) still counts
-const settingsOpen = () => Boolean(settingsContents && !settingsContents.isDestroyed());
+// Only layout flags pass to the window. Account and preference values stay in the Settings pane.
+let loginAvailable = INSTALLED;
+let summaryChoice = false, summaryWidth = 0, promptHeight = null;
+function settingsRows() {
+  const s = getSettings();
+  const job = s.meetings_job, status = s.meetings_job_status;
+  // Four lines of placeholder text when empty. The pane measures wrapped text after a visit.
+  const lines = s.summary_prompt ? String(s.summary_prompt).split('\n').length : 4;
+  return {
+    login: loginAvailable, credits: Boolean(auth.status().signedIn), updates: Boolean(updater), muted: Boolean(s.muted_apps?.length),
+    summary: s.summary !== false, summaryChoice, summaryWidth: s.summary !== false && summaryChoice ? summaryWidth : 0,
+    promptHeight: promptHeight ?? Math.min(220, Math.max(76, lines * 19 + 18)),
+    configured: Boolean(job?.configured || job?.on || status?.ok), updated: Boolean(job?.needsSetup || status?.ok || status?.lastSuccess),
+  };
+}
+const settingsPrograms = require('./lib/agent-programs').programCache();
+const settingsOpen = () => Boolean(appWindow?.settingsVisible() && settingsContents && !settingsContents.isDestroyed());
 
 /** Settings shows what changed elsewhere (the menu, a tip's x, sign-in) while it is open. */
 function settingsChanged() {
   if (appWindow) appWindow.refresh();
-  // Minimise the bar while recording, switched off during one: the full bar at once. Switched on: from the next.
+  // Minimise while recording, changed during one: on shrinks the bar to the pill now, off brings it back full.
   const minimise = minimiseOn();
-  if (minimiseWas === true && !minimise && barSmall && live(lastStatus)) {
-    barSmall = false;
+  if (minimiseWas !== null && minimise !== minimiseWas && live(lastStatus) && barSmall !== minimise) {
+    barSmall = minimise && !qaFullBar;
     pushState();
   }
   minimiseWas = minimise;
@@ -3969,14 +4242,13 @@ function settingsChanged() {
   }, 150);
 }
 
-/** The screen button and Choose a Window…: the chooser, or on Windows Settings, Recording, where Screen by default is. */
+/** Display pause and resume use screen-pause. Only macOS can open a window list during a call. */
 function screenPick() {
-  if (IS_WIN) return openSettings({ tab: 'recording' });
-  return act(recorder.screenClick(), 'choose a window');
+  return act(recorder.screenClick(), 'choose a screen source');
 }
 
 /**
- * Settings, in the app window's main area (appwin.js): every Settings… entry, a card that opens a tab or a field,
+ * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
 function openSettings({ focus = null, tab = null } = {}) {
@@ -4021,7 +4293,7 @@ function settingsData() {
     summaryEngine: summaryEngines.engineChoice(s), // who writes the summary and whose credits it uses (ui/settings-ask.js)
     features: featuresState(s, { forSettings: true }), // Inside Call.md: Chat, Upcoming meetings, Summary and their engines (lib/features.js)
     languages: LANGUAGES,
-    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // the call card's "Don't ask for
+    mutedApps: (s.muted_apps || []).map((id) => ({ id, name: CC.appInfo(id).name })), // Ignore this app on the call card
     account: {
       signedIn: Boolean(account.signedIn),
       email: account.email || null,
@@ -4041,7 +4313,6 @@ function settingsData() {
     coach_prompt_max: MAX_COACH_PROMPT,
     recording: accountLocked(),
     limits: S.RECORDING_LIMITS_MIN,
-    meetings_dir: W.shownPath(L.meetings, { home: os.homedir(), platform: process.platform }),
     options: optionsState(), // Open at login and Show the controls, shared with the ⋮ list
     version: PLUGIN.version || null, // About
     updates: updater ? { ...updater.shown(), on_quit: s.update_on_quit !== false } : null, // About: the standalone app's updates
@@ -4049,18 +4320,6 @@ function settingsData() {
     // Which servers this build uses, and whether this is a team test build (VideoDB's test servers).
     servers: { test: SERVERS.name !== 'production', console_host: CONSOLE_HOST, sign_in: auth.mode(), build: `Call.md ${PLUGIN.version || '?'}${RUNTIME_KEY ? `, ${RUNTIME_KEY}` : ''}` },
   };
-}
-
-/** Opens the meetings folder (~/Call.md) in Finder or File Explorer. */
-function openMeetingsFolder() {
-  try {
-    store.ensureDir(L.meetings);
-  } catch (error) {
-    report(error);
-  }
-  return shell.openPath(L.meetings).then((problem) => {
-    if (problem) flash({ kind: 'hint', tag: NAME, text: `Could not open ${W.shownPath(L.meetings, { home: os.homedir(), platform: process.platform })}: ${problem}`, ms: 8000 });
-  });
 }
 
 /**
@@ -4101,6 +4360,7 @@ function applyAppearance() {
   const a = getSettings().appearance;
   nativeTheme.themeSource = a === 'light' || a === 'dark' ? a : 'system';
   if (appWindow) appWindow.setBackground();
+  sidePanel?.setBackground();
 }
 
 /** Whether call cards and reminders are paused (Settings, Pause cards and reminders). */
@@ -4133,7 +4393,7 @@ function saveFromSettings(patch) {
   if (rest.video_quality && rest.video_quality !== before.video_quality && recorder.m) note = 'Saved. It applies from your next recording.';
   // The screen by default shows on the screen icon at once.
   if (rest.screen_default && rest.screen_default !== before.screen_default) recorder.publish();
-  if (rest.widget) setWidgetVisible(rest.widget.visible);
+  if (rest.widget) setWidgetVisible(rest.widget.visible, { byPerson: true });
   pushState();
   refreshTray(true);
   log('info', 'settings saved', { fields: Object.keys(patch || {}), warning: Boolean(warning) });
@@ -4142,9 +4402,36 @@ function saveFromSettings(patch) {
 }
 
 ipcMain.handle('settings:invoke', (event, msg) => settingsInvoke(event, msg));
+function refreshMeetings() {
+  // Check now (↻): its own cap (one a minute, ten an hour) and the pause, at dispatch; queued during a recording.
+  const s = getSettings();
+  const job = s.meetings_job || {};
+  const agent = meetingsAgent(s);
+  if (!meetingsJob.allowed(agent)) return {};
+  if (!meetingsConsented(agent)) return { needsConsent: { agent, text: meetingsJob.consentText(agent) } };
+  if (!job.on || meetingsSetup || (job.configured ? job.needsSetup : !meetingsReady(agent))) return {};
+  const i = meetingsInputs(s);
+  const refresh = meetingsSync.manual(i);
+  if (refresh === 'queued-recording') {
+    meetingsQueuedManual = true;
+    armMeetingsTimer();
+  } else if (refresh === 'started') {
+    // The person asked: a stop (a reason that may have changed) is lifted; the read itself is reserved at dispatch.
+    writeSync(meetingsSync.unblock(i.sync, Date.now(), agent, { stopsOnly: true }));
+    startMeetingsRun(agent, 'manual');
+  }
+  return { refresh };
+}
+
 async function settingsInvoke(event, msg) {
   if (!settingsSender(event) || !msg) return { ok: false };
-  if (msg.type === 'load') return settingsData();
+  if (msg.type === 'load') {
+    settingsPrograms.refresh(settingsChanged);
+    const data = settingsPrograms.use(settingsData);
+    loginAvailable = data.options.loginAvailable;
+    summaryChoice = data.features.summary.engines.some(e => e.id !== 'videodb' && e.state !== 'off-by-terms');
+    return data;
+  }
   if (String(msg.type).startsWith('feature-') || String(msg.type).startsWith('engine') || msg.type === 'meetings-set-up-again' || msg.type === 'meetings-engine-confirm' || msg.type === 'install-copy' || msg.type === 'install-open') return featureMessage(event, msg);
   // Settings, Assistants: which assistant, each one's app or web, Connect, and the connection check.
   if (msg.type === 'ask-set') {
@@ -4170,7 +4457,7 @@ async function settingsInvoke(event, msg) {
     openMcpSteps({ from: 'settings' });
     return settingsData();
   }
-  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Other apps · Copy the MCP address
+  if (msg.type === 'ask-copy') return { ...settingsData(), copied: copyMcpAddress({ from: 'settings' }) }; // Copy MCP Address
   // ui/settings-ask.js: the apps looked up again as Settings shows Ask; Get the app; the summary's engine.
   if (msg.type === 'ask-recheck') {
     // The Assistants tab is showing: the packages too, at once, recording or not; and Codex's sign-in, in the background.
@@ -4205,17 +4492,10 @@ async function settingsInvoke(event, msg) {
     setMeetingsJob(msg.on === true, a);
     return settingsData();
   }
-  if (msg.type === 'meetings-job-now') {
-    const job = getSettings().meetings_job || {};
-    const agent = meetingsAgent();
-    if (!meetingsJob.allowed(agent)) return settingsData();
-    if (!meetingsConsented(agent)) return { ...settingsData(), needsConsent: { agent, text: meetingsJob.consentText(agent) } };
-    if (job.on && !meetingsSetup && !(recorder && (recorder.m || recorder.startPromise))) {
-      if (job.configured) {
-        if (!job.needsSetup) verifyMeetings(agent);
-      } else runMeetingsJob(agent);
-    }
-    return settingsData();
+  if (msg.type === 'meetings-refresh' || msg.type === 'meetings-job-now') {
+    const { refresh, needsConsent } = refreshMeetings();
+    if (needsConsent) return { ...settingsData(), needsConsent };
+    return { ...settingsData(), refresh };
   }
   if (msg.type === 'local-agent' || msg.type === 'answer-here-agent') {
     // Which agent keeps the meetings (and answers, with CLAUDE_ANSWERS) (#local-agent): one that can; kept for when
@@ -4264,6 +4544,7 @@ async function settingsInvoke(event, msg) {
   }
   if (msg.type === 'keys-capture') {
     // While a new shortcut is typed in Settings, the current ones must not fire.
+    if (msg.on && !settingsOpen()) return { ok: false };
     capturingKeys = Boolean(msg.on);
     if (capturingKeys) globalShortcut.unregisterAll();
     else registerHotkeys();
@@ -4280,10 +4561,6 @@ async function settingsInvoke(event, msg) {
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
     openWeb(menuState().creditsUrl, BILLING_URL);
-    return { ok: true };
-  }
-  if (msg.type === 'open-folder') {
-    await openMeetingsFolder();
     return { ok: true };
   }
   if (msg.type === 'option' && typeof msg.key === 'string' && ['show', 'login', 'names'].includes(msg.key)) {
@@ -4414,7 +4691,10 @@ async function featureMessage(event, msg) {
       const signIn = agentSignIn.start(agent, localFile(agent), { kill: meetingsJob.killTree }).then(async (r) => {
         if (r.reason === 'replaced') return false; // a newer sign-in took its place and reports for both
         log(r.ok ? 'info' : 'warn', 'agent sign-in ended', { agent, ok: r.ok, reason: r.reason || null });
-        if (r.ok) signedOutByRun[agent] = false;
+        if (r.ok) {
+          signedOutByRun[agent] = false;
+          liftMeetingsHolds(agent); // its stop for 'signed out' no longer holds; no other agent's changes
+        }
         await checkLocal(agent, { now: true });
         settingsChanged();
         if (appWindow) appWindow.refresh();
@@ -4438,6 +4718,14 @@ async function featureMessage(event, msg) {
 // The window is closing: the last edits arrive without waiting for an answer.
 ipcMain.on('settings', (event, msg) => {
   if (!settingsSender(event) || !msg) return;
+  if (msg.type === 'summary-width' && Number.isFinite(msg.width) && msg.width > 0 && msg.width <= 640) {
+    summaryWidth = msg.width;
+    return;
+  }
+  if (msg.type === 'prompt-height' && Number.isInteger(msg.height) && msg.height >= 76 && msg.height <= 220) {
+    promptHeight = msg.height;
+    return;
+  }
   // A tab shown (ui/settings.js showTab): only its name from the fixed list, for analytics.
   if (msg.type === 'tab' && typeof msg.tab === 'string') return void track('callmd_page_viewed', { section: 'settings', page_name: `settings_${msg.tab}` });
   if (msg.type !== 'save-now' || !msg.patch) return;
@@ -4937,12 +5225,12 @@ function registerHotkeys({ fallback = true } = {}) {
  */
 function dropGoogleCalendar() {
   try {
-    fs.rmSync(L.calendar, { force: true });
+    fs.rmSync(P.userPath(L.calendar), { force: true });
     const doc = store.readJson(L.upcoming, null);
     if (!doc || doc.source !== 'google') return;
     const kept = (Array.isArray(doc.events) ? doc.events : []).filter((e) => e && e.from !== 'google');
     if (kept.length) store.writeJson(L.upcoming, { ...S.upcomingDoc(kept), generated_at: doc.claude_at || doc.generated_at });
-    else fs.rmSync(L.upcoming, { force: true });
+    else fs.rmSync(P.userPath(L.upcoming), { force: true });
     log('info', 'removed the Google Calendar list from an earlier build', { kept: kept.length });
   } catch (error) {
     log('warn', 'could not remove the Google Calendar connection from an earlier build', { error: String((error && error.message) || error).slice(0, 200) });
@@ -4952,8 +5240,9 @@ function dropGoogleCalendar() {
 // ------------------------------------------------- meetings from the assistant
 
 /** Saves checked meetings as upcoming.json, which the reminders and call names read. source: 'codex', 'claude', 'skill'. */
-function saveMeetings(events, source) {
-  store.writeJson(L.upcoming, S.upcomingDoc(events, { source }));
+/** The meetings list, from a good read; calendar: false (no calendar now) empties it until a good read replaces it. */
+function saveMeetings(events, source, { calendar = true } = {}) {
+  store.writeJson(L.upcoming, calendar ? S.upcomingDoc(events, { source }) : { ...S.upcomingDoc([], { source }), calendar: false });
   setTimeout(checkReminders, 300);
 }
 
@@ -4969,21 +5258,21 @@ function takeMeetingsInbox() {
   const taking = `${inbox}.taking`;
   let text;
   try {
-    const st = fs.lstatSync(inbox);
-    if (!st.isFile()) return void fs.rmSync(inbox, { force: true, recursive: true });
+    const st = fs.lstatSync(P.userPath(inbox));
+    if (!st.isFile()) return void fs.rmSync(P.userPath(inbox), { force: true, recursive: true });
     const age = Date.now() - st.mtimeMs;
     if (age < INBOX_STILL_MS) {
       clearTimeout(inboxRetry);
       inboxRetry = setTimeout(takeMeetingsInbox, INBOX_STILL_MS - age + 100);
       return;
     }
-    fs.renameSync(inbox, taking);
-    text = fs.readFileSync(taking, 'utf8');
+    fs.renameSync(P.userPath(inbox), P.userPath(taking));
+    text = fs.readFileSync(P.userPath(taking), 'utf8');
   } catch {
     return; // nothing there, or held: the next look takes it
   } finally {
     try {
-      fs.rmSync(taking, { force: true });
+      fs.rmSync(P.userPath(taking), { force: true });
     } catch {
       // held: removed with the next one
     }
@@ -5018,17 +5307,124 @@ function meetingsCalendar(job) {
 }
 let meetingsJobRun = null;
 /** Every few minutes: whether a run is due (lib/meetings-job.js due); never during a recording. */
-function meetingsJobTick() {
-  if (meetingsSetup) return;
-  const s = getSettings();
+// The sync's own state (lib/meetings-sync.js): backoff, pause, budget and the last manual check. Kept in settings so a
+// limit or a budget survives a restart; it holds times and a reason only, never a title or an account.
+let meetingsTimer = null;
+let meetingsRunTrigger = null; // what started the run under way (logged and shown), or null
+let meetingsQueuedManual = false; // Check now during a recording: it is tried when the recording ends
+let meetingsWasOnline = true;
+let meetingsResetTime = {}; // each agent's usage limit reset clock (patch 6), shown while paused; memory only
+// This process's paid reads by a monotonic clock, so moving the wall clock forward can't age the budget out.
+const meetingsMono = { auto: [], manual: [] };
+const AUTO_TRIGGERS = new Set(['launch', 'cadence', 'baseline', 'pre-meeting', 'window', 'wake', 'network', 'after-recording']);
+const meetingsSyncState = (s = getSettings()) => meetingsSync.full(s.meetings_sync || {});
+/** The sync's state, written whole (settings deep-merge objects: a field left out would keep an old hold forever). */
+const writeSync = (sync) => trySettings({ meetings_sync: meetingsSync.full(sync) });
+function meetingsInputs(s = getSettings(), event = null) {
   const job = s.meetings_job || {};
   const agent = meetingsAgent(s);
-  const last = s.meetings_job_status?.via === agent ? Date.parse(s.meetings_job_status.at) : NaN;
-  if (!meetingsConsented(agent, s)) return; // Claude Code only after the person agreed (meetings-consent)
-  if (!meetingsJob.due({ on: job.on === true, assistant: agent, recording: Boolean(recorder && (recorder.m || recorder.startPromise)), running: Boolean(meetingsJobRun), lastTry: Number.isFinite(last) ? last : 0, since: meetingsJobSince })) return;
-  if (job.configured) {
-    if (!job.needsSetup && Date.now() >= meetingsNextVerification) verifyMeetings(agent);
-  } else if (meetingsReady(agent)) runMeetingsJob(agent);
+  const st = s.meetings_job_status?.via === agent ? s.meetings_job_status : null;
+  const at = st ? Date.parse(st.at) : NaN;
+  const success = st?.lastSuccess?.at ? Date.parse(st.lastSuccess.at) : NaN;
+  const sync = meetingsSyncState(s);
+  return {
+    agent,
+    on: job.on === true && meetingsConsented(agent, s) && (job.configured ? !job.needsSetup : true),
+    recording: Boolean(recorder && (recorder.m || recorder.startPromise)),
+    running: Boolean(meetingsJobRun || meetingsVerifying), // a verification leads to a read: busy too
+    setup: Boolean(meetingsSetup),
+    since: meetingsJobSince,
+    // The last try: a finished run, or a reserved read (a configured job may skip its read after checking).
+    lastTry: Math.max(Number.isFinite(at) ? at : 0, sync.lastTry || 0, sync.lastAttempt || 0),
+    lastSuccessAt: Number.isFinite(success) ? success : 0,
+    events: upcomingMeetings(s),
+    sync,
+    event,
+  };
+}
+/**
+ * Every paid read is reserved here, when it is sent (timer, events, Check now, setup, turning meetings on): the sync's
+ * gates and budget, and nothing goes unless the reservation was saved first (fail closed). kind: 'auto' for the
+ * timer's and events' triggers, else 'manual' (its own cap: one a minute, ten an hour).
+ */
+function reserveMeetingsRead(kind, agent) {
+  const r = meetingsSync.reserve(meetingsSyncState(), kind, Date.now(), { mono: meetingsMono, monoNow: performance.now(), agent });
+  if (!r.ok) return r;
+  if (!writeSync(r.sync)) return { ok: false, why: 'unsaved' };
+  meetingsMono[kind].push(performance.now());
+  return r;
+}
+/** A finished read, a setup's too: the sync's holds from its reason (lib/meetings-sync.js afterRun), the state whole. */
+function noteMeetingsOutcome(st, trigger) {
+  const reset = st.reason === 'limit' ? meetingsResetTime[st.via] : null;
+  if (st.reason !== 'limit') delete meetingsResetTime[st.via];
+  writeSync(meetingsSync.afterRun(meetingsSyncState(), { ok: st.ok !== false, calendar: st.calendar, reason: st.reason, resetAt: meetingsSync.resetAt(reset), via: st.via }));
+  log('info', 'meetings sync', { trigger, outcome: st.ok === false ? st.reason || 'failed' : st.calendar === false ? 'no-calendar' : 'ok', count: st.ok !== false && st.calendar ? st.count : null });
+}
+/** An agent's stops lift when what caused them may have changed: its sign-in, turning it on. A usage limit stays. */
+function liftMeetingsHolds(agent) {
+  writeSync(meetingsSync.unblock(meetingsSyncState(), Date.now(), agent));
+  armMeetingsTimer();
+}
+/**
+ * Starts a run for a trigger; a configured job is verified first, as before. The trigger goes with it to dispatch,
+ * where the read is reserved (automatic or asked-for budget); anything that calls the job directly is asked-for.
+ */
+function startMeetingsRun(agent, trigger) {
+  const s = getSettings();
+  // An automatic check begun counts for the cooldown even when it ends before reading (an account still unknown).
+  if (AUTO_TRIGGERS.has(trigger) && !writeSync({ ...meetingsSyncState(s), lastAttempt: Date.now() })) return;
+  meetingsRunTrigger = trigger; // shown while it runs
+  const job = s.meetings_job || {};
+  const run = job.configured ? verifyMeetings(agent, null, true, trigger) : meetingsReady(agent) ? runMeetingsJob(agent, null, trigger) : Promise.resolve(false);
+  Promise.resolve(run).catch(() => {}).finally(() => {
+    if (meetingsRunTrigger === trigger && !meetingsJobRun && !meetingsVerifying) meetingsRunTrigger = null;
+    armMeetingsTimer();
+  });
+  settingsChanged();
+}
+/**
+ * The sync's one timer: re-armed whenever any run settles (runMeetingsJob), on window open, wake, network change, the
+ * end of a recording and a change of holds. Due but held (a recording, a setup, a run under way): looked at again in
+ * a minute, never spun.
+ */
+function armMeetingsTimer(delay = null) {
+  clearTimeout(meetingsTimer);
+  let ms = delay;
+  if (ms === null) {
+    const plan = meetingsSync.nextRun(meetingsInputs());
+    const at = plan.nextAt ? Date.parse(plan.nextAt) - Date.now() : 5 * 60 * 1000;
+    ms = at > 1000 ? Math.min(at, 5 * 60 * 1000) : meetingsSync.SYNC.BLOCKED_RETRY_MS;
+    const i = meetingsQueuedManual ? meetingsInputs() : null;
+    if (i && !i.recording && !i.running && !i.setup) ms = 1000; // a queued Check now goes once what held it settles
+  }
+  meetingsTimer = setTimeout(() => meetingsJobTick(), ms);
+  meetingsTimer.unref?.();
+}
+/** The timer, or an event ('window' | 'wake' | 'network' | 'after-recording'): runs what is due, then re-arms. */
+function meetingsJobTick(event = null) {
+  try {
+    const i = meetingsInputs(getSettings(), event);
+    // A check queued by Check now is tried once nothing holds it (reserve decides): before what else is due.
+    if (meetingsQueuedManual && !i.recording && !i.running && !i.setup) {
+      meetingsQueuedManual = false;
+      if (i.on) return startMeetingsRun(i.agent, 'manual');
+    }
+    if (!meetingsJob.allowed(i.agent) || !meetingsReadyOrConfigured(i.agent)) return;
+    const plan = meetingsSync.nextRun(i);
+    if (plan.due) return startMeetingsRun(i.agent, plan.trigger);
+  } finally {
+    armMeetingsTimer();
+  }
+}
+const meetingsReadyOrConfigured = (agent, s = getSettings()) => ((s.meetings_job || {}).configured ? true : meetingsReady(agent));
+/** Network back: a cheap look at net.online every 15 s (no read), so an outage between checks is seen. */
+function watchMeetingsNetwork() {
+  setInterval(() => {
+    const online = net.online !== false;
+    if (online && !meetingsWasOnline) meetingsJobTick('network');
+    meetingsWasOnline = online;
+  }, 15 * 1000).unref();
 }
 
 /**
@@ -5044,22 +5440,43 @@ function sweepMeetingsFolders() {
 }
 
 let meetingsJobStop = null; // stops the run under way (stopAgentRuns)
-function runMeetingsJob(assistant, setup = null) {
+const PROVIDER_LIMITS = new Set(['limit', 'rate limit']);
+function runMeetingsJob(assistant, setup = null, trigger = null) {
   if (!meetingsJob.allowed(assistant)) return Promise.resolve(false);
   // A setup fetch needs its own result. The caller waits for the previous job before verifying.
   if (meetingsJobRun) return setup ? Promise.resolve('busy') : meetingsJobRun;
   const status = (fields) => {
     const next = { at: new Date().toISOString(), via: assistant, reason: null, calendar: null, count: null, calendarAccount: null, lastSuccess: null, ...fields };
     if (setup) {
+      // Saved whole if it succeeds (checkMeetingsSetup): a good read, so no calendar is no longer missing, written out
+      // (settings deep-merge: a field left out would keep the last status's), and it is the last success.
+      next.calendarMissing = next.ok ? next.calendar === false : false;
+      if (next.ok && next.calendar) next.lastSuccess = { at: next.at, count: next.count, calendar_account: next.calendarAccount || null };
       setup.status = next;
+      // A usage or rate limit is the provider's fact: it holds that agent, a re-setup of the working one included.
+      // Anything else a setup finds counts only once it succeeds, so a trial never changes the working calendar.
+      if (PROVIDER_LIMITS.has(next.reason)) noteMeetingsOutcome(next, 'setup');
       return;
     }
     const prev = getSettings().meetings_job_status;
-    if (!next.calendar && prev?.via === assistant) next.lastSuccess = prev.lastSuccess || (prev.calendar ? { updatedAt: prev.at, count: prev.count, calendar_account: prev.calendarAccount || null } : null);
+    // The last good read, always kept (Updated {time} is its age): this one when it read a calendar, else the one before.
+    // No calendar stays known through later failures (an offline retry) until a good read: calendarMissing.
+    next.calendarMissing = next.ok ? next.calendar === false : prev?.via === assistant && prev.calendarMissing === true;
+    if (next.ok && next.calendar) next.lastSuccess = { at: next.at, count: next.count, calendar_account: next.calendarAccount || null };
+    else if (prev?.via === assistant) next.lastSuccess = prev.lastSuccess ? { at: prev.lastSuccess.at || prev.lastSuccess.updatedAt, count: prev.lastSuccess.count ?? null, calendar_account: prev.lastSuccess.calendar_account || null } : prev.ok && prev.calendar ? { at: prev.at, count: prev.count, calendar_account: prev.calendarAccount || null } : null;
     setSettings({ meetings_job_status: next });
+    noteMeetingsOutcome(next, trigger || 'manual');
   };
   if (!meetingsJob.findProgram(assistant)) {
     status({ ok: false, reason: 'not found' });
+    return Promise.resolve(false);
+  }
+  // The paid read: reserved first, whoever asked (fail closed when it can't be saved).
+  const kind = !setup && AUTO_TRIGGERS.has(trigger) ? 'auto' : 'manual';
+  const held = reserveMeetingsRead(kind, assistant);
+  if (!held.ok) {
+    log('info', 'meetings read held', { trigger: setup ? 'setup' : trigger || 'manual', why: held.why });
+    if (setup) setup.status = { at: new Date().toISOString(), via: assistant, ok: false, reason: held.why === 'paused' ? 'limit' : 'busy' };
     return Promise.resolve(false);
   }
   const stop = new AbortController();
@@ -5068,12 +5485,16 @@ function runMeetingsJob(assistant, setup = null) {
   let folder = null;
   // Removed once nothing works in it (ask resolves after Codex has exited), with retries for a Windows that still
   // holds it a moment; what is left (a quit during a run, too) is swept at the next launch (sweepMeetingsFolders).
-  const tidy = () => {
+  const tidy = async () => {
     if (!folder) return;
     const gone = folder;
     folder = null;
     if (meetingsJobFolder === gone) meetingsJobFolder = null;
-    fs.promises.rm(gone, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) }));
+    try {
+      await fs.promises.rm(P.userPath(gone), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      log('warn', 'the meetings run folder could not be removed', { error: String(error && error.code) });
+    }
   };
   meetingsJobRun = new Promise((resolve) => {
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
@@ -5092,6 +5513,7 @@ function runMeetingsJob(assistant, setup = null) {
     const useAnswer = (r) => {
       if (setup && r.resetTime) setup.resetTime = r.resetTime;
       if (!r.ok) {
+        meetingsResetTime[assistant] = r.resetTime || null; // for the paused tooltip only: in memory, never saved or logged
         status({ ok: false, reason: r.reason });
         log('warn', 'the meetings run gave an answer that could not be used', { via: assistant, reason: r.reason });
         return resolve(false);
@@ -5105,13 +5527,20 @@ function runMeetingsJob(assistant, setup = null) {
             return failed('failed');
           }
         }
+      } else if (!setup) {
+        // No calendar now: the list kept goes, and stays gone through later failures, until a good read.
+        try {
+          saveMeetings([], assistant, { calendar: false });
+        } catch {
+          log('warn', 'the meetings list could not be cleared'); // upcomingMeetings' status check still hides it
+        }
       }
       status({ ok: true, calendar: r.calendar, count: r.events.length, calendarAccount: r.calendarAccount || null });
       log('info', 'meetings from the assistant', { via: assistant, calendar: r.calendar, count: r.events.length });
       resolve(true);
     };
     try {
-      folder = fs.mkdtempSync(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX));
+      folder = fs.mkdtempSync(P.userPath(path.join(os.tmpdir(), MEETINGS_FOLDER_PREFIX)));
       meetingsJobFolder = folder;
       // Codex over ACP (lib/acp.js), as Answer in Call.md: read-only mode in an empty folder, every permission it asks
       // for refused, its own connectors kept (the calendar is read through one), stopped by a recording or a quit.
@@ -5145,7 +5574,7 @@ function runMeetingsJob(assistant, setup = null) {
       if (!file) return failed('not found');
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
-      fs.writeFileSync(schemaFile, JSON.stringify(meetingsJob.ANSWER_SCHEMA));
+      fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
       const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
       let ended = false;
       let limit;
@@ -5159,7 +5588,7 @@ function runMeetingsJob(assistant, setup = null) {
         }
         let answer = '';
         try {
-          answer = fs.readFileSync(outFile, 'utf8');
+          answer = fs.readFileSync(P.userPath(outFile), 'utf8');
         } catch {
           answer = '';
         }
@@ -5186,6 +5615,7 @@ function runMeetingsJob(assistant, setup = null) {
     if (meetingsJobStop === stop) meetingsJobStop = null;
     meetingsJobRun = null;
     settingsChanged();
+    armMeetingsTimer(); // every run, whoever started it (setup, Check now, turning on), re-arms the one timer
   });
   return meetingsJobRun;
 }
@@ -5199,23 +5629,33 @@ function stopAgentRuns(why) {
   if (meetingsJobStop) meetingsJobStop.abort(why);
 }
 
-function loadHandled() {
+// A reminder is handled as soon as it appears. Only an explicit skip hides the row action.
+function loadReminders() {
   const raw = store.readJson(path.join(DATA, 'reminders.json'), {}) || {};
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  return Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
+  const handled = Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
+  const skipped = Array.isArray(raw.skipped) ? raw.skipped.filter(id => Object.hasOwn(handled, id)) : [];
+  return { handled, skipped };
 }
 
-function markHandled(id) {
-  const handled = loadHandled();
-  handled[id] = Date.now();
-  store.writeJson(path.join(DATA, 'reminders.json'), { handled });
+function markHandled(id, skip = false) {
+  const { handled, skipped } = loadReminders();
+  if (skip && !skipped.includes(id)) skipped.push(id);
+  store.writeJson(path.join(DATA, 'reminders.json'), { handled: { ...handled, [id]: Date.now() }, skipped });
 }
 
+/**
+ * The meetings list everything uses: reminder cards, call naming, the recorder, the Calls window. An engine's list only
+ * while it is the one on. Once that engine reports no calendar the list is gone (saveMeetings writes it empty, marked
+ * calendar: false) until a good read replaces it, whatever fails in between; the status check covers an older list.
+ */
 function upcomingMeetings(settings = getSettings()) {
   const doc = store.readJson(L.upcoming, {});
   if (['codex', 'claude'].includes(doc?.source)) {
     const job = settings.meetings_job;
     if (!job?.on || job.needsSetup || doc.source !== meetingsAgent(settings)) return [];
+    const st = settings.meetings_job_status;
+    if (doc.calendar === false || (st && st.via === doc.source && (st.calendarMissing === true || (st.ok !== false && st.calendar === false)))) return [];
   }
   return S.normalizeUpcoming(doc);
 }
@@ -5231,9 +5671,12 @@ function checkReminders() {
   const open = questions.get('reminder');
   if (open && !Q.reminderLive(open, now)) setPill('reminder', null);
   const settings = getSettings();
+  const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
+  // and takes back one showing for a meeting no longer in it
+  const still = questions.get('reminder');
+  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) setPill('reminder', null);
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
-  const events = upcomingMeetings(settings);
-  const handled = new Set(Object.keys(loadHandled()));
+  const handled = new Set(Object.keys(loadReminders().handled));
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;
   const m = recorder.m;
@@ -5269,6 +5712,7 @@ function routes() {
     ...(process.env.CALL_MD_DEV === '1' ? { 'POST /qa-full-bar': (b) => ({ ok: true, on: (qaFullBar = b.on === true) }) } : {}),
     'GET /status': () => ({
       ...recorder.publish(),
+      atomic_idle_quit: true, // Older versions could quit even if a recording started after the reply.
       widget_visible: widgetShown(),
       widget_bounds: widget && !widget.isDestroyed() ? widget.getBounds() : null,
       content_protected: contentProtected,
@@ -5295,14 +5739,14 @@ function routes() {
     'POST /unwatch': (b) => recorder.unwatch({ id: b.id }),
     'POST /share': (b) => recorder.share({ meeting: b.meeting, what: b.what }),
     'POST /unshare': (b) => recorder.unsharePage({ meeting: b.meeting }),
-    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title }),
+    'POST /clip': (b) => recorder.clip({ meeting: b.meeting, start: b.start, end: b.end, title: b.title, makeAgain: b.makeAgain }),
     'POST /review': (b) => recorder.review(b.meeting || null, { open: b.open !== false && !b.refresh, refreshOnly: Boolean(b.refresh) }),
     'POST /upcoming': () => {
       checkReminders();
       return { ok: true };
     },
     'POST /show': () => {
-      showControls();
+      showControls({ byPerson: true });
       return { ok: true };
     },
     'POST /settings': (b) => {
@@ -5316,14 +5760,23 @@ function routes() {
       // { when_idle: true } (an update): only when nothing would be cut short.
       if (b && b.when_idle) {
         const busy = busyWith();
-        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${busy.map((k) => BUSY_WORDS[k] || k).join(', ')}, so it keeps running for now.` };
+        if (busy.length) return { ok: false, busy: true, busy_with: busy, message: `Call.md is ${[...new Set(busy.map((k) => BUSY_WORDS[k] || k))].join(', ')}, so it keeps running for now.` };
+        // Leave time for the HTTP reply. A recording can start in that gap.
+        // Recheck and close the start gate in one turn, without going through app.quit().
+        setTimeout(() => {
+          if (!busyWith().length) beginQuit(b.installer ? 'installer' : 'quit');
+        }, 100);
+        return { ok: true };
       }
-      // A recording still processing: Call.md closes once it is ready, as Quit in the menu does.
-      if (!recorder.m && recordingNotReady()) {
-        quitAfterProcessing();
-        return { ok: true, waiting: true, message: `${NAME} closes once the recording is ready.` };
+      // A plain control request may stop the current call, never one started during the reply gap.
+      if (quitPending || recordingNotReady({ forQuit: true }) || recorder.m || recorder.pending) {
+        requestQuit().catch(report);
+        return { ok: true, waiting: true, message: quitNotice() };
       }
-      setTimeout(() => quitApp(), 100);
+      const generation = quitGeneration;
+      setTimeout(() => {
+        if (generation === quitGeneration && !recorder.m && !recorder.pending) requestQuit().catch(report);
+      }, 100);
       return { ok: true };
     },
   };
@@ -5334,8 +5787,8 @@ const BUSY_WORDS = {
   starting: 'starting a recording',
   saving: 'saving a recording',
   coach_review: 'writing a call review',
-  export: 'fetching a recording link',
-  delivery: 'sending a recording to VideoDB',
+  export: 'processing a recording',
+  delivery: 'processing a recording',
   signing_in: 'waiting for a sign-in',
 };
 
@@ -5379,7 +5832,7 @@ function removeRecorderJson() {
   const current = store.readJson(L.recorderJson);
   if (current && current.pid === process.pid) {
     try {
-      fs.unlinkSync(L.recorderJson);
+      fs.unlinkSync(P.userPath(L.recorderJson));
     } catch {
       // already gone
     }
@@ -5405,12 +5858,12 @@ function windowsIdentity() {
   // The installed app: its installer made the Start Menu shortcut, with this ID, and removes it on uninstall.
   if (standaloneAppPath()) return;
   try {
-    const icon = path.join(DATA, 'electron', 'call-md.ico');
+    const icon = P.userPath(path.join(DATA, 'electron', 'call-md.ico'));
     if (!fs.existsSync(icon)) store.writeFileAtomic(icon, appIco());
-    const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk');
+    const link = P.userPath(path.join(P.isTestRun() ? P.userHome() : app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Call.md.lnk'));
     const args = process.argv
       .slice(1)
-      .filter((a) => !/^--(remote-debugging|inspect)/.test(a))
+      .filter((a) => !/^--(remote-debugging|inspect)/.test(a) && !a.startsWith(Taskbar.prefix))
       .map(quoteArg)
       .join(' ');
     const want = { target: process.execPath, args, appUserModelId: APP_ID, description: 'Call.md by VideoDB: meeting recorder for Claude', icon, iconIndex: 0 };
@@ -5443,104 +5896,151 @@ function quitApp() {
   app.quit();
 }
 
-/**
- * Quit from the menu. During a recording it asks first, on a card on the controls (answerQuit); the recording carries
- * on meanwhile, and is saved before Call.md closes.
- */
+const QUIT_AFTER_PROCESSING_MS = 30 * 60_000;
+const recordingNotReady = options => recorder.notReady(options).length > 0 || Boolean(recorder.stopPromise);
+let quitPending = null;
+let quitGeneration = 0;
+let quitOnBoot = false;
+
+function quitNotice() {
+  return recorder.notReady().length > 1 ? 'Call.md closes once your recordings are ready.' : 'Call.md closes once your recording is ready.';
+}
+
+// The menu, bar, Dock and keyboard all arrive here. Repeated control requests never override a wait.
 async function requestQuit({ fromMenu = false } = {}) {
+  if (quitting) return;
+  if (quitPending) {
+    if (fromMenu) {
+      const card = questions.get('quit-now');
+      if (card) setPill('quit-now', card);
+      else await ask('quit-now', { card: { ...Q.quitNowPill(), intent: quitPending.id } });
+    }
+    return;
+  }
   if (fromMenu && Q.quitNeedsConfirm(recorder.status)) {
-    // Asked again: the card already open comes back to the front, on screen.
     if (confirmingQuit()) setPill('quit', questions.get('quit'));
     else {
       log('info', 'quit asks first: a recording is running');
-      ask('quit', { card: Q.quitPill() }).catch(report);
+      await ask('quit', { card: Q.quitPill() });
     }
     return;
-  } else if (fromMenu && recordingNotReady()) {
-    // A recording still being saved or processing: no question. The controls go at once, and Call.md quits by itself once it is
-    // ready (at most QUIT_AFTER_PROCESSING_MS; what is left goes on at the next start).
-    quitAfterProcessing();
-    return;
   }
-  // Stay quit: new sessions do not relaunch it until the user records again.
-  if (fromMenu) store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  if (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true })) return quitAfterProcessing();
+  commitQuit('quit', fromMenu);
 }
 
-/** The quit card's answer. Cancel and its ×: nothing happens, and the recording goes on. */
 async function answerQuit(id) {
   setPill('quit', null);
-  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status)) return;
+  if (id !== 'quit-stop' || !Q.quitNeedsConfirm(recorder.status) || quitPending) return;
   log('info', 'stop and quit');
-  // Stop and quit: stopped and saved here, then processed before Call.md closes, as a recording already stopped is.
-  // (Quitting at once would leave the processing to the next start.)
-  setWidgetVisible(false);
-  await recorder.stop('quit').catch(report);
-  // A Quit while it was saving has already set Call.md waiting: no question about that.
-  if (!quitPending) quitAfterProcessing();
+  quitAfterProcessing();
 }
 
-const QUIT_AFTER_PROCESSING_MS = 30 * 60_000; // a long call can take this long to process
-/** A stopped recording still being saved, or processing: quitting waits for it rather than asking. */
-const recordingNotReady = () => recorder.busyWith().some((b) => b === 'saving' || b === 'delivery');
-let quitPending = null;
 function quitAfterProcessing() {
-  // A second Quit while waiting (the tray icon, the Dock, ⌘Q) asks on the controls before it cuts the processing short.
-  if (quitPending) {
-    ask('quit-now', { card: Q.quitNowPill() }).catch(report);
-    return;
-  }
   log('info', 'quit waits for a recording still processing');
   quitWaited = true;
+  const wait = { id: ++quitGeneration, pageNotices: new Set(), deadline: Date.now() + QUIT_AFTER_PROCESSING_MS, stopping: true };
+  quitPending = wait;
+  wait.timer = setInterval(checkQuit, 2000);
   setWidgetVisible(false);
-  notify({ body: `${NAME} closes once your recording is ready.` });
-  const startedAt = Date.now();
-  let quiet = 0; // two quiet checks in a row: no gap between saving and processing ends it early
-  quitPending = setInterval(() => {
-    // A recording started while waiting (the shortcut, a call card) calls the quit off.
-    if (Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
-    quiet = recordingNotReady() ? 0 : quiet + 1;
-    if (quiet < 2 && Date.now() - startedAt < QUIT_AFTER_PROCESSING_MS) return;
-    clearInterval(quitPending);
-    quitPending = null;
-    store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-    quitApp();
-  }, 2000);
+  // Register intent before Stop. Stop registers its recording before the first await.
+  const stop = recorder.m || recorder.pending ? recorder.stop('quit') : recorder.startPromise;
+  if (recordingNotReady()) notify({ body: quitNotice() });
+  Promise.resolve(stop).then(() => {
+    if (quitPending !== wait) return;
+    wait.stopping = false;
+    checkQuit();
+  }, (error) => {
+    if (quitPending === wait) callOffQuit('stop failed');
+    report(error);
+  });
 }
 
-/** Call.md stays open after all: the wait to close (quitAfterProcessing) and its card go. why: for the log. */
+function recordingChanged(failedId, pageIssue) {
+  if (!quitPending || quitting) return;
+  if (pageIssue && !quitPending.pageNotices.has(pageIssue.id)) {
+    const { id, status } = pageIssue;
+    quitPending.pageNotices.add(id);
+    const checkAgain = 'Your recording is ready. Call.md will check its call page again next time it opens.';
+    const body = {
+      uncertain: 'Your recording is ready. Choose Copy page link in Calls to finish its call page.',
+      signed_out: 'Your recording is ready. Sign in to Call.md to finish its call page.',
+      missing: checkAgain,
+      conflict: checkAgain,
+      deferred: 'Your recording is ready. Its call page will finish when you next open Call.md.',
+    }[status];
+    notify({ body, row: id, onClick: () => appWindow?.open(null, { row: id }) });
+  }
+  if (!failedId) {
+    // Let the writer finish publishing the result before teardown.
+    queueMicrotask(checkQuit);
+    return;
+  }
+  callOffQuit('processing failed');
+  notify({
+    body: recorder.notReady().length
+      ? "One of your recordings couldn't be processed. Call.md is staying open."
+      : "Your recording couldn't be processed. Call.md is staying open.",
+    onClick: () => appWindow?.open(null, { row: failedId }),
+  });
+}
+
+function checkQuit() {
+  if (!quitPending || quitting) return;
+  if (Date.now() >= quitPending.deadline) return commitQuit('quit-timeout');
+  if (quitPending.stopping) return;
+  recorder.checkRecordingPages();
+  if (recorder.pending || recorder.startPromise || Q.quitNeedsConfirm(recorder.status)) return callOffQuit('a recording started');
+  if (!recordingNotReady() && !recorder.m) commitQuit('quit');
+}
+
+function commitQuit(why, mark = true) {
+  if (quitting) return;
+  if (why === 'quit' && (recorder.m || recorder.pending || recorder.startPromise || recordingNotReady({ forQuit: true }))) return;
+  recorder.quitting = true;
+  quitDirect = true;
+  if (quitPending) clearInterval(quitPending.timer);
+  quitPending = null;
+  if (mark) {
+    try {
+      store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
+    } catch (error) {
+      report(error);
+    }
+  }
+  beginQuit(why);
+}
+
 function callOffQuit(why) {
+  quitGeneration++;
+  quitOnBoot = false;
   if (!quitPending) return;
-  clearInterval(quitPending);
+  clearInterval(quitPending.timer);
   quitPending = null;
   setPill('quit-now', null);
   log('info', `quit called off: ${why}`);
 }
 
-/** The processing card's answer. Keep processing and its ×: the controls go again, and Call.md still closes once it is ready. */
-function answerQuitNow(id) {
+function answerQuitNow(id, intent) {
+  if (!quitPending || quitPending.id !== intent) return;
   setPill('quit-now', null);
-  if (!quitPending) return;
   if (id !== 'quit-now') {
     setWidgetVisible(false);
     return;
   }
-  clearInterval(quitPending);
-  quitPending = null;
-  log('info', 'quit now, with a recording still processing');
-  store.writeJson(path.join(DATA, 'quit.json'), { at: new Date().toISOString() });
-  quitApp();
+  commitQuit('quit-now');
 }
 
 /** Stops and saves a recording (waiting up to QUIT_WAIT_MS), then exits. */
 let quitWaited = false; // Quit waited for a recording to finish processing (quitAfterProcessing)
 async function shutdownAndExit(why) {
   log('info', 'quitting', { why, recording: Boolean(recorder && recorder.m) });
-  const via = why === 'quit' || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
+  const via = why.startsWith('quit') || why === 'signal' ? (quitDirect ? 'menu' : 'other') : why === 'update' ? 'update' : why === 'system-shutdown' ? 'system' : /^session-/.test(why) ? 'session_end' : 'other';
   track('callmd_app_quit', { via, recording: Boolean(recorder && recorder.m), waited_for_processing: quitWaited });
   // Decided before the recorder stops: an update never goes in over a recording or one still processing.
   const busyAtQuit = updatesBusy();
   const rotation = auth?.shutdown().catch(report);
+  const deadline = performance.now() + QUIT_WAIT_MS;
   const timer = setTimeout(async () => {
     log('warn', 'quitting: the recording took too long to save; the next launch finishes it', { why });
     // Bounded too (auth.shutdown), and never a reason not to exit.
@@ -5548,7 +6048,7 @@ async function shutdownAndExit(why) {
     exitNow();
   }, QUIT_WAIT_MS);
   try {
-    if (recorder) await recorder.shutdown();
+    if (recorder) await recorder.shutdown({ deadline });
   } catch (error) {
     report(error);
   }
@@ -5563,6 +6063,7 @@ async function shutdownAndExit(why) {
 function exitNow() {
   if (exiting) return;
   exiting = true;
+  sidePanel?.destroy(); // app.exit bypasses close, so save the last normal frame here.
   stopAgentRuns('quit');
   try {
     globalShortcut.unregisterAll();
@@ -5576,6 +6077,7 @@ function exitNow() {
 function beginQuit(why) {
   if (quitting) return;
   quitting = true;
+  if (recorder) recorder.quitting = true; // Recorder.start refuses even a reentrant start during shutdown.
   stopAgentRuns('quit');
   dropHeldCall();
   shutdownAndExit(why);
@@ -5692,7 +6194,7 @@ function updateCheckMessage(state) {
 }
 
 /**
- * Help ▸ Check for Updates… (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
+ * Help ▸ Check for Updates (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
  * update that is ready offers a restart, unless a recording is being made or processed: it then goes in later.
  */
 async function checkForUpdates() {
@@ -5791,7 +6293,10 @@ async function boot() {
     }
   }
   applyAppearance(); // Settings and the call card: System, Light or Dark
-  nativeTheme.on('updated', () => { if (appWindow) appWindow.setBackground(); });
+  nativeTheme.on('updated', () => {
+    if (appWindow) appWindow.setBackground();
+    sidePanel?.setBackground();
+  });
   // Call.md is in the Dock. A source run shows Electron's icon there unless given Call.md's.
   if (IS_MAC && app.dock && !INSTALLED) {
     const icon = path.join(__dirname, '..', 'build', 'icon.icns');
@@ -5804,7 +6309,7 @@ async function boot() {
   store.writeJson(L.current, {});
   // Running again: the user's Quit from the menu no longer applies (scripts/lib/common.mjs quitByUser).
   try {
-    fs.unlinkSync(path.join(DATA, 'quit.json'));
+    fs.unlinkSync(P.userPath(path.join(DATA, 'quit.json')));
   } catch {
     // not quit by the user
   }
@@ -5890,6 +6395,14 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    recordingChanged,
+    quitWaiting: () => Boolean(quitPending),
+    recordingStarted: () => callOffQuit('a recording started'),
+    saveInterrupted: () => callOffQuit('saving failed'),
+    // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
+    // the person's own names, so a call never copies stale or self entries and the call's page never names them.
+    upcomingEvents: () => upcomingMeetings(),
+    selfNames: () => selfNames(),
     codexText: codexSummaryText, // Summary › Codex (lib/recorder.js summarizeMeeting)
     // How many displays are connected: a remembered display beyond them is unplugged.
     displayCount: () => {
@@ -5922,6 +6435,7 @@ async function boot() {
         refreshTray();
       },
       pill: onRecorderPill,
+      autoStop: reason => widgetGate?.autoStop(reason),
       flash,
       caption,
       tipNice: niceCoachTip,
@@ -5935,6 +6449,7 @@ async function boot() {
     pageChanged: () => refreshTray(true),
     fetch: (url, init) => net.fetch(url, init),
     platform: RECORD_PLATFORM,
+    macMajor: IS_MAC ? Number(process.getSystemVersion().split('.')[0]) : null,
     arch: RECORD_ARCH,
     runtimeKey: RUNTIME_KEY,
     windowRecording: WINDOW_ON,
@@ -5957,8 +6472,18 @@ async function boot() {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
-  }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => considerTip('window').catch(report), action: appAction, background: windowBackground, log,
-    settings: { onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
+  }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
+    considerTip('window').catch(report);
+    meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
+  }, action: appAction, background: windowBackground, log,
+    taskbar: IS_WIN ? { icon: nativeIcon(trayImages.app), quitting: () => quitting || exiting } : null,
+    settings: { rows: settingsRows, onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
+  if (IS_WIN) {
+    appWindow.open(null, { minimised: true });
+    // Packaged Windows builds start at their own entry point. Electron needs the script and profile.
+    const args = standaloneAppPath() ? [] : [__filename, '--data-dir=' + DATA, '--runtime=' + RUNTIME].map(quoteArg);
+    taskbar = Taskbar.createTaskbar({ app, win: appWindow.window(), program: process.execPath, args, log });
+  }
   tray = new Tray(trayImageFor('idle'));
   if (!IS_MAC) tray.on('click', () => appWindow.reveal());
   // The controls show every time call-md starts, whatever was hidden last time.
@@ -5966,17 +6491,14 @@ async function boot() {
   createWidget();
   cardWin = createCardWindow({ log, onAction: cardAction, onMenu: cardMenu, onExpired: cardExpired, contentProtected: () => contentProtected, platform: process.platform });
   sidePanel = createSidePanel({
-    log,
+    background: windowBackground,
     contentProtected: () => contentProtected,
     platform: process.platform,
     area: () => workAreaFor(anchor || savedAnchor() || defaultAnchor()), // the screen the controls are on
-    avoid: () => (layout ? Layout.controlsRects(layout, parts.bar) : {}), // the bar, and the room its cards and lists open in
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
-    onEdge: (edge) => {
-      txPoppedForPill = false; // moved by the person: it stays popped out when the bar is full again
-      setSettings({ transcript: { edge } });
-    },
+    frame: getSettings().transcript.frame,
+    onPlace: frame => setSettings({ transcript: { frame } }),
     onPin: pinMoment,
     onUnpin: unpinMoment,
     onTipSeen: seeCoachTip,
@@ -5994,9 +6516,10 @@ async function boot() {
   const replaceWidget = () => {
     anchor = savedAnchor() || defaultAnchor();
     placeWidget();
-    // The transcript's side panel too, on its display as it is now, or beside the controls when its display is gone.
-    if (sidePanel) sidePanel.replace();
-    rearmClickThrough('display'); // a Remote Desktop reconnect changes the display too
+    sidePanel?.displayChanged();
+    // A scale change can leave the DIP layout unchanged, without a renderer resize.
+    widgetGate?.reapply();
+    refreshCardInput('display'); // a Remote Desktop reconnect changes the display too
   };
   screen.on('display-added', replaceWidget); // back to the saved place when its display returns
   screen.on('display-removed', replaceWidget);
@@ -6005,16 +6528,19 @@ async function boot() {
   screen.on('display-removed', () => pushState());
   screen.on('display-metrics-changed', replaceWidget);
   if (IS_WIN) {
-    // A lock, a sleep or a Remote Desktop reconnect can drop the controls' mouse hook (rearmClickThrough).
-    for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => rearmClickThrough(event), 1000));
-    setInterval(() => rearmClickThrough('timer'), CLICK_HOOK_REARM_MS).unref();
+    for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => refreshCardInput(event), 1000));
   }
 
+  recorder.resumeExportPolls();
+  if (quitOnBoot) {
+    quitOnBoot = false;
+    await requestQuit({ fromMenu: true });
+    if (quitting) return;
+  }
   const { port, token } = await startControlServer(routes(), { log });
   endpoint = { port, token };
   writeRecorderJson(port, token);
   recorder.publish();
-  recorder.resumeExportPolls();
   tidyLibrary();
 
   setInterval(checkReminders, 15_000).unref();
@@ -6027,9 +6553,8 @@ async function boot() {
   takeMeetingsInbox();
   acp.onPathChecked(() => settingsChanged()); // Windows: the short path of a Codex path with a space, once known
   meetingsJobSince = Date.now();
-  setInterval(meetingsJobTick, 5 * 60 * 1000).unref();
-  meetingsFirstTimer = setTimeout(meetingsJobTick, meetingsJob.FIRST_MS + 1000);
-  meetingsFirstTimer.unref();
+  armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000); // the sync's one timer (meetingsJobTick re-arms it)
+  watchMeetingsNetwork();
   setTimeout(sweepMeetingsFolders, 30 * 1000).unref(); // after launch has settled
 
   // Sleep stops the clock; on waking the recorder reopens connections that rarely survive a sleep,
@@ -6040,9 +6565,11 @@ async function boot() {
       .catch(report);
   });
   powerMonitor.on('resume', () => {
+    checkQuit();
     Promise.resolve()
       .then(() => recorder.onWake())
       .catch(report);
+    setTimeout(() => meetingsJobTick('wake'), 10 * 1000).unref(); // after the network is back, usually
   });
   // macOS and Linux: the system is shutting down. Save first (Electron asks the system to wait).
   powerMonitor.on('shutdown', (e) => {
@@ -6074,6 +6601,8 @@ async function boot() {
   require('./lib/tidy').tidyLater({ installed: INSTALLED, version: PLUGIN.version, exe: app.getPath('exe'), dataDir: DATA, trash: (p) => shell.trashItem(p), busy: () => quitting || updatesBusy(), doneVersion: () => getSettings().tidied_version, markDone: (v) => setSettings({ tidied_version: v }), log });
   log('info', 'recorder ready', { version: PLUGIN.version, port, platform: `${process.platform}-${process.arch}`, servers: SERVERS.name });
   launchEvents();
+  tasksReady = true;
+  for (const task of pendingTasks.splice(0)) runTask(task);
 }
 
 /**
@@ -6205,19 +6734,27 @@ function olderCopyAlert(bundle) {
   });
 }
 
-if (!app.requestSingleInstanceLock()) {
+const taskbarAction = IS_WIN && Taskbar.command(process.argv);
+if (taskbarAction) {
+  // Tasks only address a running instance. A stale task must not boot another recorder.
+  app.requestSingleInstanceLock({ taskbarAction });
+  app.exit(0);
+} else if (!app.requestSingleInstanceLock()) {
   askToQuitOlderCopy()
     .catch(() => {})
     .finally(() => app.exit(0));
 } else {
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', (_event, argv, _cwd, data) => {
+    const action = IS_WIN && (data?.taskbarAction || Taskbar.command(argv));
+    if (action) return runTask(action);
     // Opened again from Finder, Spotlight, the Start Menu or a relaunch: show the controls. Opened again while it waits
     // to close for a recording still processing, by a person or by the plugin asking for it, Call.md stays open.
     callOffQuit('reopened');
-    if (widget) showControls();
+    const byPerson = Startup.openedByPerson(argv);
+    if (widget) showControls({ byPerson });
     // A person opening it (on Windows and Linux, a pinned taskbar icon too) also gets the window back; the plugin
     // starting the recorder in the background does not.
-    if (appWindow && Startup.openedByPerson(argv)) appWindow.reveal();
+    if (appWindow && byPerson) appWindow.reveal();
     // Something started a second copy because it could not find this one: make sure it can.
     try {
       ensureRecorderJson();
@@ -6233,7 +6770,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     // Quit from the Dock tile or ⌘Q asks what Quit in the menu asks (a recording, one still processing).
     if (quitBySignal) beginQuit('signal');
-    else if (quitDirect || quitting || !recorder) beginQuit('quit');
+    else if (quitDirect || quitting) beginQuit('quit');
+    else if (!recorder) quitOnBoot = true;
     else {
       log('info', 'quit asked from outside Call.md (the Dock, ⌘Q or the system)');
       requestQuit({ fromMenu: true }).catch(report);
@@ -6245,7 +6783,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', () => {
     // The Dock icon: the controls, and the window as it was left; Call.md no longer closes once a recording is ready.
     callOffQuit('reopened');
-    if (widget) showControls();
+    if (widget) showControls({ byPerson: true });
     if (appWindow) appWindow.reveal();
   });
   // A signal (a Linux logout, an older copy's "Quit it") saves a recording and quits, as a menu Quit does, but never
@@ -6258,7 +6796,12 @@ if (!app.requestSingleInstanceLock()) {
   process.on('SIGINT', onSignal);
   process.on('uncaughtException', (error) => log('error', 'uncaught', { error: String(error && error.stack) }));
   process.on('unhandledRejection', (error) => log('error', 'unhandled rejection', { error: String((error && error.stack) || error) }));
-  app.whenReady().then(boot).catch((error) => {
+  const restorePageNotices = PageNotice.listen({
+    app, Notification, platform: process.platform, report,
+    list: () => P.listMeetingIds(DATA),
+    open: row => appWindow?.open(null, { row }),
+  });
+  app.whenReady().then(boot).then(restorePageNotices).catch((error) => {
     log('error', 'boot failed', { error: String(error && error.stack) });
     app.exit(1);
   });

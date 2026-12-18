@@ -2,7 +2,7 @@
 
 /**
  * Whether the person is sharing their screen in a call, on a Mac, from the windows on screen: each call app puts up a
- * window of its own while it shares. Used by "During each call · Open Claude" (lib/during-call.js), so a chat never
+ * window of its own while it shares. Used by "Open Claude during calls" (lib/during-call.js), so a chat never
  * opens on top of what everyone sees. Only the app and the title on this computer decide; titles are never logged.
  *
  * The windows come from macOS's window list (LIST_SCRIPT, run by osascript), not from the capture program's list

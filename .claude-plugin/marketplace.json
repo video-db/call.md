@@ -12,7 +12,7 @@
       "displayName": "Call.md",
       "source": "./",
       "description": "Records your meetings from a tiny floating button and gives Claude the live transcript, so it can coach you during the call, then recap, clip and share it after.",
-      "version": "2.0.10",
+      "version": "2.1.0",
       "category": "productivity",
       "tags": ["meetings", "meeting recorder", "transcript", "coaching", "notetaker", "no bot"],
       "relevance": {

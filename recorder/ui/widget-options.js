@@ -28,6 +28,32 @@ function closeMore() {
   render();
 }
 
+// Keep the explanation available before the shared hover tooltip opens.
+function menuHelp(row, id, text) {
+  const help = el('span', '', text);
+  help.id = 'more-help-' + id;
+  help.hidden = true;
+  row.append(help);
+  row.classList.add('bar-help');
+  row.setAttribute('aria-describedby', help.id);
+  row.dataset.tip = text;
+}
+
+// Reuse the bar artwork when an action moves into the during-call group.
+function barMenuItem(label, icon, { control, ...options }) {
+  const row = moreItem(label, options);
+  const glyph = icon.cloneNode(true);
+  glyph.style.removeProperty('display'); // Ask may show the selected assistant on the bar.
+  glyph.classList.add('bar-icon');
+  row.ariaLabel = label;
+  row.prepend(glyph);
+  if (control) {
+    menuHelp(row, control.id, control.dataset.tip);
+    if (control.dataset.tipSettle) row.dataset.tipSettle = control.dataset.tipSettle;
+  }
+  return row;
+}
+
 function moreItem(label, { cls = '', key = '', disabled = false, title = '', mark = '', onClick } = {}) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -89,27 +115,43 @@ function moreChoice(label, value, choices, key) {
 /** The list opens at the right end of the bar, under the ⋮; other panels keep their place. */
 function placeMore(open) {
   if (!open) {
-    panel.style.removeProperty('--tx');
+    panel.style.left = panel.style.right = '';
     applyLayout(place);
     return;
   }
   alignMoreRight();
 }
 
-/** Its right edge on the bar's: measured from the window's right, so the list's own width never matters. */
+// Choose a side on the display, then slide only as far as the current
+// animated width needs to fit inside the fixed transparent window.
 function alignMoreRight() {
-  const b = bar.getBoundingClientRect();
-  panel.style.setProperty('--tx', '0px');
-  panel.style.left = 'auto';
-  // Against a screen edge the window cannot grow to the bar's left: the list moves right as far as it must.
-  // While its width eases, the width it is going to (measured mid-way, the list would slide as it widens).
-  const eased = panel.classList.contains('morphing') && parseFloat(panel.style.width);
-  const room = Math.max(0, window.innerWidth - (eased || panel.offsetWidth));
-  panel.style.right = `${Math.min(room, Math.max(0, Math.round(window.innerWidth - b.right)))}px`;
+  const left = place.workLeft || 0;
+  const right = Math.min(innerWidth, place.workRight || innerWidth);
+  const width = panel.classList.contains('people-view') ? 346 : 300;
+  const end = Math.min(right, Math.max(left + width, pixel(bar.getBoundingClientRect().right)));
+  const start = end - width;
+  const before = start - (place.areaLeft ?? left);
+  const after = (place.areaRight ?? right) - end;
+  const overlay = right - left < width + 260;
+  const attachRight = !overlay && before < 260 && after > before;
+  const chevron = moreBox.querySelector('.recent-item .k');
+  const arrow = attachRight ? '›' : '‹';
+  if (chevron && chevron.textContent !== arrow) chevron.textContent = arrow;
+  // Clamp the painted frame first. A split and an overlay have different
+  // natural widths, so discard the old inline target before measuring again.
+  setLength(panel, '--more-limit', right - left);
+  const retarget = panel.classList.contains('with-recent') && panel.classList.contains('morphing')
+    && panel.classList.contains('recent-overlay') !== overlay;
+  const from = retarget && panel.getBoundingClientRect();
+  if (retarget) clearPanelSize();
+  panel.classList.toggle('recent-right', attachRight);
+  panel.classList.toggle('recent-overlay', overlay);
+  if (retarget) easePanelSize(from);
+  const span = parseFloat(getComputedStyle(panel).width);
+  panel.style.left = attachRight ? Math.min(start, right - span) + 'px' : 'auto';
+  panel.style.right = attachRight ? 'auto' : innerWidth - Math.max(end, left + span) + 'px';
 }
 
-const SVG_SPK = '<path d="M3.5 9h4l5-4.5v15l-5-4.5h-4z"/><path d="M16.5 8a5.5 5.5 0 0 1 0 8"/>';
-const SVG_SCREEN = '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/>';
 const SVG_CHEV = '<path d="M6 9.5l6 6 6-6"/>';
 const svg = (paths, cls = '') => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${paths}</svg>`;
 
@@ -131,8 +173,7 @@ function moreSources() {
     p.setAttribute('aria-pressed', 'false');
     const label = document.createElement('span');
     label.textContent = 'Screen off';
-    p.innerHTML = svg(SVG_SCREEN);
-    p.appendChild(label);
+    p.append(chScreen.querySelector('.ico-win').cloneNode(true), label);
     p.insertAdjacentHTML('beforeend', svg(SVG_CHEV, 'chev'));
     setTitle(p, PICK.iconText(scr).title);
     p.addEventListener('click', (e) => {
@@ -303,15 +344,57 @@ function morePeople(now = Date.now()) {
   return box;
 }
 
+// Keep Back outside the scroll at every height. Spend spare space on a heading and
+// extra fade padding only after two calls fit. Give the last complete row priority over actions.
+let recentSizer;
+function fitRecent(pane, back, heading, scroll, actions, all) {
+  const fade = () => {
+    scroll.classList.toggle('more-above', scroll.scrollTop > 1);
+    scroll.classList.toggle('more-below', scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1);
+  };
+  scroll.addEventListener('scroll', fade);
+  const fit = () => {
+    heading.hidden = false;
+    const room = pane.clientHeight - back.offsetHeight;
+    const row = Math.ceil(parseFloat(getComputedStyle(scroll.firstElementChild).height));
+    const withAll = room - (all?.offsetHeight || 0);
+    const list = withAll - actions.reduce((sum, el) => sum + el.offsetHeight, 0);
+    const spare = list - 2 * row - heading.offsetHeight;
+    heading.hidden = spare < 0;
+    scroll.classList.toggle('faded', spare >= 32);
+    const parent = list < row ? scroll : pane;
+    for (const action of actions) {
+      if (action.parentNode !== parent) parent.insertBefore(action, all?.parentNode === parent ? all : null);
+    }
+    if (all) {
+      // In the smallest overlay even a button is taller than the viewport.
+      // Centre the last label in the visible part of the button at scroll end.
+      all.style.paddingTop = withAll < 0 ? -withAll + 'px' : '';
+      const end = withAll < row ? scroll : pane;
+      if (all.parentNode !== end) end.append(all);
+    }
+    fade();
+  };
+  recentSizer = new ResizeObserver(fit);
+  recentSizer.observe(pane);
+  recentSizer.observe(back);
+  fit();
+}
+
 function fillMore() {
   const o = state.options || {};
   const isLive = view() === 'recording' || view() === 'paused';
   // The People panel draws again as people speak, but not while a name is being typed (the field would go).
   const peopleKey = moreView !== 'people' ? null : renaming ? ['renaming', renaming.key] : [state.people, Math.round(Number(state.talkMe) || 0), speakingNow(), Math.round((Number(state.elapsedMs) || 0) / 60_000)];
   const tipsKey = moreView === 'tips' ? caps.tips : null;
-  const key = JSON.stringify([canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
+  const peopleInMenu = bar.hasAttribute('data-menu-people') && !peopleBtn.hidden ? peopleCount.textContent : '';
+  const askInMenu = bar.hasAttribute('data-menu-ask') && bar.classList.contains('can-ask') && askBtn.dataset.tip;
+  const screenInMenu = bar.hasAttribute('data-menu-screen') && screenSaid?.click && chScreen.dataset.tip;
+  const key = JSON.stringify([askInMenu, screenInMenu, peopleInMenu, canMinimise(), state.keys?.minimise, moreView, recentOpen ? recentList : null, o, view(), state.assistants, state.askDefault, state.following, state.signedIn, state.muted, state.nextMuted, Boolean(state.micSilent), state.screen, peopleKey, tipsKey]);
   if (key === moreKey) return;
   moreKey = key;
+  recentSizer?.disconnect();
+  recentSizer = null;
   panel.classList.toggle('people-view', moreView === 'people');
   // Only the ⋮ list widens for Recent calls; the AI list keeps its own width.
   panel.classList.toggle('with-recent', recentOpen && moreView === 'menu');
@@ -356,34 +439,56 @@ function fillMore() {
       moreSwitch('Coaching tips', o.coaching !== false, 'coaching'),
       moreSwitch('Live transcript', o.captions !== false, 'captions'),
       sep(),
-      moreItem('Coaching style…', { onClick: act('coach') })
+      moreItem('Coaching style', { onClick: act('coach') })
     );
     return;
   }
   const sources = moreSources();
   const top = [...aiRow(act), ...(sources ? [sources] : []), ...duringCallRow(o)];
+  if (peopleInMenu) top.push(barMenuItem('People on this call', peopleBtn.querySelector('svg'), { key: peopleInMenu, onClick: togglePeople }));
+  if (askInMenu) {
+    const row = barMenuItem('Ask', askBot, { control: askBtn, cls: 'ask', onClick: () => { closeMore(); askNow(); } });
+    top.push(row);
+  }
+  if (screenInMenu) {
+    const { kind, paused } = screenSaid;
+    const icon = chScreen.querySelector(kind === 'window' ? '.ico-win' : '.ico-disp');
+    const label = kind === 'window'
+      ? (state.screen.canPick ? 'Choose window' : 'Window controls')
+      : (paused ? 'Resume display' : 'Pause display');
+    const row = barMenuItem(label, icon, { control: chScreen, onClick: () => { closeMore(); screenAction(); } });
+    if (paused) row.querySelector('.bar-icon').classList.add('slashed');
+    top.push(row);
+  }
   const main = [
     ...(top.length ? [...top, sep()] : []),
     moreChoice('Show controls', o.show === 'recording' ? 'recording' : 'always', [['always', 'Always'], ['recording', 'Recording']], 'show'),
     moreSwitch('Show in screen shares', o.share === true, 'share'),
     sep(),
     moreItem('Recent calls', { cls: `recent-item${recentOpen ? ' on' : ''}`, key: '‹', onClick: () => (recentOpen ? closeRecent() : openRecent()) }),
-    moreItem('Settings…', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
-    moreItem('Send feedback…', { onClick: act('feedback') }),
+    moreItem('Settings', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
+    moreItem('Send feedback', { onClick: act('feedback') }),
     ...(canMinimise() ? [moreItem('Minimise controls', { key: state.keys?.minimise || '', onClick: () => { closeMore(); chooseCompact(true); } })] : []),
     moreItem('Hide controls', { onClick: act('hide') }),
     moreItem('Quit Call.md', { cls: 'quit', key: ON_MAC ? '⌘Q' : '', onClick: act('quit') }),
   ];
-  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls….
+  // Recent calls: a pane beside the list, which stays open; each call to its page, then All calls.
   if (!recentOpen) return moreBox.replaceChildren(...main);
   const run = (r) => () => {
     window.callmd.invoke('widget', { type: 'recent-run', action: r.action, id: r.id }).catch(() => {});
     panel.classList.add('chosen'); // a call's page opens: the list goes at once, without shrinking towards ⋮
     closeMore();
   };
-  // Each call a small card: its name, and under it when and how long (or Processing). All calls… stays a row.
-  const items = recentList.map((r) => {
-    if (r.action !== 'review-meeting') return moreItem(CAP.recentRow(r.label), { disabled: !r.enabled || !r.action, onClick: run(r) });
+  const footer = [];
+  let all;
+  const calls = [];
+  for (const r of recentList) {
+    if (r.action !== 'review-meeting') {
+      const row = moreItem(CAP.recentRow(r.label), { disabled: !r.enabled || !r.action, onClick: run(r) });
+      if (r.action === 'all-calls') all = row;
+      else (r.action ? footer : calls).push(row);
+      continue;
+    }
     const { title, meta } = CAP.recentCard(r.label);
     const card = Object.assign(document.createElement('button'), { type: 'button', className: 'recent-card', title: r.label });
     card.append(Object.assign(document.createElement('b'), { textContent: title }), Object.assign(document.createElement('small'), { textContent: meta }));
@@ -391,16 +496,22 @@ function fillMore() {
       e.stopPropagation();
       run(r)();
     });
-    return card;
-  });
-  if (items.length > 1 && recentList[recentList.length - 1].action === 'all-calls') items.splice(items.length - 1, 0, sep());
+    calls.push(card);
+  }
   const pane = Object.assign(document.createElement('div'), { className: 'more-recent' });
-  pane.append(moreHeading('Recent calls'), ...(items.length ? items : [moreItem('Looking for calls…', { disabled: true })]));
+  const scroll = Object.assign(document.createElement('div'), { className: 'recent-scroll' });
+  scroll.append(...(calls.length ? calls : [moreItem('Looking for calls…', { disabled: true })]));
+  const back = moreItem('Back', { cls: 'recent-back back', onClick: closeRecent });
+  const heading = moreHeading('Recent calls');
+  if (footer.length || all) footer.unshift(sep());
+  pane.append(back, heading, scroll, ...footer);
+  if (all) pane.append(all);
   const list = Object.assign(document.createElement('div'), { className: 'more-main' });
   list.append(...main);
   const cols = Object.assign(document.createElement('div'), { className: 'more-cols' });
   cols.append(pane, list);
-  return moreBox.replaceChildren(cols);
+  moreBox.replaceChildren(cols);
+  fitRecent(pane, back, heading, scroll, footer, all);
 }
 
 // ---------------------------------------------------------- the coach's list
@@ -449,22 +560,21 @@ function goToTip(id) {
 
 /**
  * The ⋮ list's top: Claude and ChatGPT side by side until one is picked (the first click picks it, and asks or
- * connects), then "Ask Claude about the last call". Nothing is picked for the person.
+ * connects), then "Ask Claude". Nothing is picked for the person.
  */
 function aiRow(act) {
   const routes = state.assistants || [];
   if (!state.signedIn || !routes.length) return [];
-  const about = state.askLive ? 'this call' : 'the last call';
   const using = routes.find((r) => r.id === state.askDefault);
   if (using) {
     // The default leads; the other app stays one click away, as its logo (Ask, or Connect until it is set up).
     const row = el('div', 'lead-row');
-    row.append(moreItem(`Ask ${using.name} about ${about}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
+    row.append(moreItem(`Ask ${using.name}`, { cls: 'lead', mark: using.id, onClick: act(`ask-${using.id}`) }));
     const other = routes.find((r) => r.id !== using.id);
     if (other) {
       const ready = ['setup', 'connected'].includes(other.state);
       const b = moreItem('', { cls: 'lead-other', mark: other.id, onClick: act(`${ready ? 'ask' : 'connect'}-${other.id}`) });
-      b.setAttribute('aria-label', ready ? `Ask ${other.name} about ${about}` : `Connect ${other.name}`);
+      b.setAttribute('aria-label', ready ? `Ask ${other.name}` : `Connect ${other.name}`);
       setTip(b, b.getAttribute('aria-label'));
       row.append(b);
     }
@@ -472,20 +582,22 @@ function aiRow(act) {
   }
   return [connectPair(routes.map((r) => {
     const ready = ['setup', 'connected'].includes(r.state);
-    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name} about ${about}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
+    return { mark: r.id, title: r.name, tip: ready ? `Ask ${r.name}` : `Connect ${r.name}`, onClick: act(`${ready ? 'ask' : 'connect'}-${r.id}`) };
   }), true)];
 }
 
 /**
- * Open Claude during each call (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
+ * Open Claude during calls (the assistant Ask opens, Settings, Assistants), off by default. On, a few minutes
  * into each call the assistant opens on it (main.js duringStep). Signed out there is no call to ask about.
  */
 function duringCallRow(o) {
   if (!state.signedIn) return [];
   const using = (state.assistants || []).find((r) => r.id === state.askDefault);
   if (!using || !['setup', 'connected'].includes(using.state)) return [];
-  const b = moreSwitch(`Open ${using.name} during each call`, o.duringCall === true, 'during');
-  b.title = 'A chat that follows the call, a few minutes in';
+  const label = `Open ${using.name} during calls`;
+  const b = moreSwitch(label, o.duringCall === true, 'during');
+  b.setAttribute('aria-label', label);
+  menuHelp(b, 'during', 'A chat follows the call, a few minutes in');
   // While it follows this call: a second line says so, with Show on a Mac (elsewhere the chat came in front).
   if (state.following) {
     b.classList.add('two');

@@ -573,9 +573,8 @@
   // The native menus use Title Case; the pane on the controls reads in sentence case, as the rest of the list.
   const RECENT_ROWS = {
     'No Calls Yet': 'No calls yet',
-    'All Calls…': 'All calls…',
-    "Copy Last Call's Link": "Copy last call's link",
-    "Take Down Last Call's Page…": "Take down last call's page…",
+    'All Calls': 'All calls',
+    "Copy Last Call Link": "Copy last call link",
   };
 
   /** A row in the Recent calls pane that is not a call: its words in sentence case. */

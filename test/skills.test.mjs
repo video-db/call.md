@@ -203,13 +203,14 @@ test('the README privacy section says what reaches Claude, the AI coach and Vide
     /\*\*The meeting title\.\*\*/,
     /\*\*The recap\.\*\*.*If you say yes, Claude reads the transcript/,
     /\*\*The calendar check\.\*\*.*already connected.*turn off Meeting reminders in Settings/,
+    /New pages are private by default/,
     /VideoDB transcribes the audio with its AssemblyAI engine/,
     /\*\*Speaker names and call names\.\*\*.*turn off Speaker names in Settings, Coach/,
     /\*\*Noticing calls\.\*\*.*nothing about the app or the call is sent anywhere/,
     /to a basic model, for one tip/,
     /to a pro model, for the review/,
-    /turn off Coaching tips \(the tips\) or Call review after each call \(the review\)/,
-    /\*\*Deleting a recording:\*\* delete the meeting's folder.*console\.videodb\.io/,
+    /turn off Coaching tips \(the tips\) or Review after each call \(the review\)/,
+    /\*\*Deleting a recording\.\*\* First take down the call's page.*delete the meeting's folder.*console\.videodb\.io/,
     /`claude plugin uninstall call-md` removes the plugin and its data folder.*Add `--keep-data` to keep the data folder\. Your meetings are not in it, so they stay either way\./,
     /\*\*Your meetings:\*\* the Call\.md folder in your home folder/,
     /`\/Applications\/Call\.md\.app` from the disk image, or `~\/Applications\/Call\.md\.app` from the plugin\. Quit Call\.md from the menu bar, then move the app to the Trash/,
@@ -260,6 +261,23 @@ test('the QA docs exist and point at each other [INST-125]', (t) => {
   assert.ok(fs.existsSync(path.join(ROOT, 'docs', 'qa', 'README.md')));
 });
 
+test('the shipped record skill and Mac check describe Never as the ask-only default', () => {
+  const record = skill('record').body;
+  assert.match(record, /uses capture signals alone.*delayed or missing transcript has no effect/);
+  assert.match(record, /five minutes without sound .*AUDIO_IDLE.*default is Never, so an unanswered question leaves the recording running/);
+  assert.doesNotMatch(record, /stops (two|2) minutes later|before anyone has spoken|then 5 more/i);
+  assert.match(read('docs/qa/mac-checklist.md'), /\| D1 \|.*Never \(default\).*only asks.*No timer or stop/);
+});
+
+test('the shipped record skill and Mac check require both capture signals for opt-in timers', () => {
+  const record = skill('record').body;
+  assert.match(record, /Only if the user selects a timer in Settings › Recording \(1, 2, 5 or 10 minutes\)/);
+  assert.match(record, /requires both active `AUDIO_IDLE` and a trusted `meeting-ended` event for this recording\. Both must still hold when the timer expires/);
+  assert.match(record, /Both automatic stops require a recognized call app or browser to have held the microphone for that call/);
+  assert.match(record, /Microphone-only recordings and camera-only detection never trigger an automatic meeting-end stop/);
+  assert.match(read('docs/qa/mac-checklist.md'), /\| D1b \|.*AUDIO_IDLE.*meeting-ended.*both still hold at zero/);
+});
+
 test('the README says where meetings and the app live, and when a recording stops by itself', () => {
   const readme = (read('README.md') + read('docs/guide.md'));
   const files = readme.slice(readme.indexOf('## Where files live'), readme.indexOf('## Privacy and data'));
@@ -270,9 +288,13 @@ test('the README says where meetings and the app live, and when a recording stop
   assert.match(files, /Times in `transcript\.md` count from the start of the meeting\. Times on the call's page, in summary references and in `coach-review\.md` are positions in the recording/);
   const limits = readme.slice(readme.indexOf('## When a recording stops by itself'), readme.indexOf('## Where files live'));
   for (const rule of [
-    /Nobody heard for 5 minutes:\*\* it asks "Meeting over\?", with a countdown on the card\. Without an answer, and still quiet 2 minutes later, it stops \(Settings, Recording: 1, 2, 5 or 10 minutes, or Never, where it only asks\)\. Keep recording means no new question for 10 minutes\. Before anyone has spoken, it waits 15 minutes to ask, and stops 5 minutes later without an answer/,
-    /The other side silent for 15 minutes while you talk:\*\* it asks once, and never stops for this/,
-    /A calendar meeting's end time has passed:\*\* it asks "Meeting over\?" once the other side has been quiet for 2 minutes, and once more 30 minutes after the end/,
+    /Five minutes without sound\.\*\* “Meeting over\?” only asks by default/,
+    /choose Never \(the default\) or a timer of 1, 2, 5 or 10 minutes/,
+    /timer starts only when Call\.md has also detected the call ending during this recording/,
+    /Keep recording prevents another question for 10 minutes/,
+    /Upgrading changes that value to Never\. Select 2 minutes again to restore it/,
+    /There is no automatic countdown/,
+    /30 minutes past the scheduled end/,
     /Paused, or both sides muted, for 20 minutes:\*\* it asks "Still need this recording\?"\. Without an answer, it stops 10 minutes later/,
     /The computer asleep for 15 minutes or more:\*\* it stops when the computer wakes up/,
     /1 hour, 90 minutes \(the default\), 2 hours or 3 hours\. Paused time does not count\. Five minutes before, Keep going adds 30 minutes/,
@@ -293,8 +315,7 @@ test('the skills name the meetings folder and the times the review uses, and tel
   assert.match(coachSkill, /\*\*Pace\*\*: the words the user spoke per minute of their own speaking time/);
   assert.match(coachSkill, /leave out muted and paused time/);
   assert.match(coachSkill, /at 20 and again at 30 minutes when there is no scheduled end/);
-  assert.match(skill('record').body, /stops at the longest length set in Settings \(90 minutes unless the user changed it; five minutes before, a Keep going button adds 30 minutes, and so does the `extend` command in the `pause` skill\)/);
-  assert.match(skill('record').body, /before anyone has spoken, it waits 15 minutes to ask, then 5 more/);
+  assert.match(skill('record').body, /stops at the longest length set in Settings \(90 minutes unless the user changed it\)\. Five minutes before, a Keep going button adds 30 minutes, and so does the `extend` command in the `pause` skill/);
   assert.match(skill('pause').body, /run `extend`, which does the same: 30 more minutes, as often as needed/);
   assert.match(skill('record').body, /for Call\.md \(the app in their Applications folder\)/);
   for (const name of SKILLS) assert.doesNotMatch(skill(name).text, /two-hour limit|at two hours/, name);
@@ -346,7 +367,7 @@ test('the record skill and the call-md skill tell the user about the Copy button
   assert.match(skill('record').body, /The controls show a Copy button for a line they can paste in the meeting chat\./);
   const main = skill('call-md').body;
   assert.ok(main.includes(`"${consent.NOTICE_PROMPT}" with a Copy button, which copies \`${consent.RECORDING_NOTICE}\` for the meeting chat`));
-  assert.match(main, /"Remind me to tell people I'm recording" in Call\.md Settings turns that card off\./);
+  assert.match(main, /"Recording notice" in Call\.md Settings turns that card off\./);
 });
 
 // ------------------------------------------------------------ the tools

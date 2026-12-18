@@ -8,7 +8,7 @@
 
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,6 @@ const require = createRequire(import.meta.url);
 const S = require('../recorder/boot/standalone.js');
 const P = require('../recorder/lib/paths.js');
 const CLI = path.join(ROOT, 'scripts', 'callmd.mjs');
-const BUILD = path.join(ROOT, 'scripts', 'build-standalone.mjs');
 const skipOnWindows = { skip: process.platform === 'win32' };
 
 after(removeAll);
@@ -82,14 +81,23 @@ async function stopRecorder(dataDir) {
 // ------------------------------------------------------- the data folder
 
 test('the standalone app has one data folder per user, and only a test or a developer can move it [SA-01]', () => {
-  assert.equal(P.standaloneDataDir({}, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
-  assert.equal(P.standaloneDataDir({ LOCALAPPDATA: 'C:\\Users\\ada\\AppData\\Local' }, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
-  assert.equal(P.standaloneDataDir({}, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
-  assert.equal(P.standaloneDataDir({}, { platform: 'linux', home: '/home/ada' }), '/home/ada/.local/share/Call.md');
-  // A project's settings can set a variable for the commands a session runs: it must not move the folder.
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere' }, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', CALL_MD_DEV: '1' }, { platform: 'darwin', home: '/Users/ada' }), '/tmp/elsewhere');
-  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', NODE_TEST_CONTEXT: 'child' }), '/tmp/elsewhere');
+  // Exercise installed defaults outside the runner, which always enforces isolation.
+  const env = { ...process.env, HOME: tmpDir(), USERPROFILE: tmpDir() };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['-'], { env, encoding: 'utf8', input: String.raw`
+    const assert = require('node:assert/strict');
+    const P = require(${JSON.stringify(require.resolve('../recorder/lib/paths.js'))});
+    assert.equal(P.standaloneDataDir({}, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
+    assert.equal(P.standaloneDataDir({ LOCALAPPDATA: 'C:\\Users\\ada\\AppData\\Local' }, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
+    assert.equal(P.standaloneDataDir({}, { platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Local\\Call.md');
+    assert.equal(P.standaloneDataDir({}, { platform: 'linux', home: '/home/ada' }), '/home/ada/.local/share/Call.md');
+    // A project's settings can set a variable for the commands a session runs: it must not move the folder.
+    assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere' }, { platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/Call.md');
+    assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: '/tmp/elsewhere', CALL_MD_DEV: '1' }, { platform: 'darwin', home: '/Users/ada' }), '/tmp/elsewhere');
+  ` });
+  assert.equal(result.status, 0, result.stderr);
+  const folder = tmpDir();
+  assert.equal(P.standaloneDataDir({ CALL_MD_STANDALONE_DATA: folder, NODE_TEST_CONTEXT: 'child' }), folder);
   // A test run that set nothing never gets the real folder.
   const inTest = P.standaloneDataDir({ NODE_TEST_CONTEXT: 'child' }, { platform: 'darwin', home: '/Users/ada' });
   assert.ok(inTest.startsWith(os.tmpdir()), inTest);
@@ -357,10 +365,51 @@ test('an app the user quit stays quit until they ask for something; an app that 
 
 // -------------------------------------------- build, install, open, use
 
+// Simulated builds use a real local release ref without contacting the project's remote.
+function releaseFixture() {
+  const cwd = tmpDir('callmd-source-');
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' });
+  for (const file of files.split('\0').filter(Boolean)) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(cwd, file));
+  }
+  const git = (...args) => execFileSync('git', args, { cwd });
+  git('init', '-q', '-b', 'release/' + PLUGIN_VERSION);
+  git('remote', 'add', 'origin', cwd);
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture');
+  return cwd;
+}
+
+test('assembly excludes ignored files from a clean release checkout', () => {
+  const pluginRoot = releaseFixture();
+  fs.writeFileSync(path.join(pluginRoot, 'recorder', 'local.log'), 'fixture');
+  fs.mkdirSync(path.join(pluginRoot, 'recorder', '.prod-data'));
+  fs.writeFileSync(path.join(pluginRoot, 'recorder', '.prod-data', 'local.json'), '{}');
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: pluginRoot, encoding: 'utf8' }), '');
+  const appDir = tmpDir('callmd-app-');
+  assemble({ pluginRoot, appDir, runtime: fakeRuntime() });
+  const recorder = path.join(appDir, 'plugin', 'recorder');
+  assert.ok(fs.existsSync(path.join(recorder, 'main.js')));
+  assert.ok(!fs.existsSync(path.join(recorder, 'local.log')));
+  assert.ok(!fs.existsSync(path.join(recorder, '.prod-data')));
+});
+
+test('all package and publish commands reject a dirty release before creating output', () => {
+  const cwd = releaseFixture();
+  fs.appendFileSync(path.join(cwd, 'README.md'), 'local edit');
+  for (const script of ['build-standalone', 'build-windows', 'build-linux', 'publish-update']) {
+    const result = spawnSync(process.execPath, ['scripts/' + script + '.mjs'], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 1, script);
+    assert.match(result.stderr, /uncommitted changes:[\s\S]*README.md/, script);
+    assert.ok(!fs.existsSync(path.join(cwd, 'dist')));
+  }
+});
+
 /** The whole build on the simulated Mac: the plugin's installer, then the app, signed and zipped. Returns the release folder. */
 function buildRelease(env) {
   const out = tmpDir('callmd-release-');
-  const r = spawnSync(process.execPath, [BUILD, '--out', out], { encoding: 'utf8', env: { ...env, SIM_PLUTIL: 'json' }, timeout: 180_000 });
+  const r = spawnSync(process.execPath, [path.join(releaseFixture(), 'scripts', 'build-standalone.mjs'), '--out', out], { encoding: 'utf8', env: { ...env, SIM_PLUTIL: 'json' }, timeout: 180_000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return { out, said: r.stdout };
 }
@@ -441,4 +490,23 @@ test('the standalone app in place of the app a plugin built: the plugin moves to
     await stopRecorder(data);
     await stopRecorder(pluginData);
   }
+});
+
+test('the assembled Windows starter passes only a single supported jump list action to its own recorder', () => {
+  const env = mac();
+  const { appDir } = standaloneIn(env);
+  const boot = require(path.join(appDir, 'boot.js'));
+  const program = 'C:\\Program Files\\Call.md\\Call.md.exe';
+  const plan = (...args) => boot.planStart([program, ...args], appDir, { env, platform: 'win32' });
+  const normal = plan();
+  assert.ok(normal.main);
+  for (const action of ['start', 'stop', 'settings', 'quit']) {
+    const flag = '--taskbar-action=' + action;
+    assert.deepEqual(plan(flag).argv, [...normal.argv, flag]);
+    assert.equal(plan(flag, flag).refused, true);
+    assert.equal(plan(flag, '--unexpected').refused, true);
+    assert.equal(boot.planStart([program, flag], appDir, { env, platform: 'darwin' }).refused, true);
+  }
+  assert.equal(plan('--taskbar-action=other').refused, true);
+  assert.equal(plan('--taskbar-action=settings', '--taskbar-action=quit').refused, true);
 });

@@ -1,0 +1,9 @@
+{
+  "name": "call-md-release-checks",
+  "private": true,
+  "devDependencies": {
+    "acorn": "8.17.0",
+    "marked": "15.0.12",
+    "parse5": "7.3.0"
+  }
+}

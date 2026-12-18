@@ -1,5 +1,6 @@
 'use strict';
 
+
 /**
  * The call review: after a meeting, the coach's take on the whole call as
  * coach-review.md, and a console page with that take, charts, the
@@ -18,8 +19,8 @@
  * hidden, or the screen off) and where the recording moved to another
  * window. Only app names are known here.
  *
- * A shared page (renderSharedHtml) is the same page published for anyone
- * with the link: it plays the stream itself, since the published page may
+ * A shared page (renderSharedHtml) is the same page on VideoDB. The owner
+ * controls access in the console: it plays the stream itself, since the published page may
  * not embed the player, and leaves out what only works on this computer
  * (the Ask links and local files).
  *
@@ -32,7 +33,8 @@ const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
-const { SERVERS, SERVER_SETS } = require('./release');
+const { SERVERS } = require('./release');
+const { safeUrl, playerHosts, playerLink, pageStream } = require('./player');
 const { appPath } = require('./assistants');
 
 const COACH_MD = 'coach-review.md';
@@ -55,10 +57,10 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 
 // ----------------------------------------------------------------- data
 
-function loadMeeting(dir) {
+function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null)) {
   return {
     dir,
-    info: store.readJson(path.join(dir, 'info.json'), null) || {},
+    info: info || {},
     events: store.readJsonLines(path.join(dir, 'events.jsonl')),
     summary: store.readText(path.join(dir, 'summary.md')) || '',
     summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
@@ -99,10 +101,6 @@ function bucketize(segments, spanSec) {
   }
   for (const b of buckets) b.wpm = b.me >= 15 ? Math.round(b.meWords / (b.me / 60)) : null;
   return { size, buckets };
-}
-
-function safeUrl(u) {
-  return typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null;
 }
 
 /**
@@ -199,16 +197,22 @@ function askLinks(model, { isAbsolute = path.isAbsolute } = {}) {
   return links;
 }
 
-/** The written summary from summary.md (Overview onward), or null while it is the placeholder. */
-function summaryBody(text) {
-  if (!text || text.includes(SUMMARY_PLACEHOLDER)) return null;
-  const at = text.search(/^## /m);
-  if (at < 0) return null;
-  let body = text.slice(at);
-  const foot = body.search(/^---\s*$/m);
-  if (foot >= 0) body = body.slice(0, foot);
-  body = body.trim();
-  return body.length > 20 ? body : null;
+// summary.md for a page. Call.md writes a metadata block at its top (lib/export-md.js renderSummaryMarkdown), whose
+// Attendees line lists the calendar's invitees. Fail closed: the summary is the body from its first section (## ...) to
+// the footer, however short; with no section, the text as written. Either way no Attendees line is ever kept, whatever
+// else is or isn't around it, so an edited, re-saved or partial block can't bring invitees onto a page.
+const ATTENDEES_LINE = (line) => /^attendees\s*:/i.test(line.replace(/[*_]/g, '').trim());
+function summaryText(text) {
+  if (!text) return null;
+  let body = SUMMARY.normalizeSummaryText(text);
+  if (SUMMARY.hasSummaryPlaceholder(body)) return null; // a placeholder saved with CRLF or a byte-order mark is one too
+  const at = body.search(/^## /m);
+  if (at >= 0) {
+    body = body.slice(at);
+    const foot = body.search(/^---\s*$/m);
+    if (foot >= 0) body = body.slice(0, foot);
+  }
+  return body.split('\n').filter((line) => !ATTENDEES_LINE(line)).join('\n').trim() || null;
 }
 
 const NEXT_STEPS = /\b(next steps?|follow[- ]?up|action items?|by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|next week|end of (?:the )?(?:day|week))|i'?ll send|we'?ll send|i will send|send (?:you|it|that|over)|set up (?:a |another )?(?:call|meeting|time)|schedule (?:a|another|the)|circle back|owner|deadline)\b/i;
@@ -408,8 +412,10 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     const endsAt = typeof d.ends_at === 'string' ? Date.parse(d.ends_at) : NaN;
     recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(Number.isFinite(endsAt) ? { endsAt } : {}) };
   }
-  // It stopped early (the capture ended by itself): the end of the call may be missing.
-  if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) recording.partial = true;
+  if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
+    recording.partial = true;
+    recording.partialReason = exp.partial;
+  }
   // The link opens a video of the window only in VideoDB's own export; Call.md's mixed recording (mix.js) is the audio over a card, so it is Listen.
   const video = windowRecorded && !(exp && exp.source === 'mix');
 
@@ -418,8 +424,8 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   const ai = coachStatus === 'ready' && coachFile.review && typeof coachFile.review === 'object' ? coachFile.review : null;
 
   const summaryFile = raw.summaryData && typeof raw.summaryData === 'object' ? raw.summaryData : null;
-  const summaryText = summaryBody(raw.summary) || (raw.summary && !SUMMARY.hasSummaryPlaceholder(raw.summary) ? raw.summary.trim() : null);
-  const summaryStatus = summaryText ? 'ready' : summaryFile?.status || 'none';
+  const summary = summaryText(raw.summary); // never summary.md's metadata block, which lists the invitees
+  const summaryStatus = summary ? 'ready' : summaryFile?.status || 'none';
   const model = {
     title: clip(info.title, 200) || 'Meeting',
     meetingId: info.meeting_id || null,
@@ -455,7 +461,7 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
     windowApp: firstApp,
     windowAway: windowAwaySpans,
     windowChanges: windowMoves,
-    summary: summaryText,
+    summary,
     summaryStatus,
     summaryDetails: summaryFile?.status === 'ready' && summaryFile.markdown_hash === SUMMARY.summaryBodyHash(raw.summary) ? summaryFile.summary : null,
     summaryFailure: summaryStatus === 'failed' ? { reason: summaryFile.reason || 'error' } : null,
@@ -506,40 +512,6 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   // A page with the player never reloads by itself: that would stop the recording mid-play.
   model.refresh = !live && !model.embed && (model.pending.recording || model.pending.coach || model.pending.summary || model.pending.video);
   return model;
-}
-
-/**
- * The sites a call's page may embed a player from: VideoDB's own player, and the player of the
- * servers this copy runs against when those are another set (a development run). The page's
- * content policy lists the same hosts and no other, so a page written on the real servers can
- * frame nothing but VideoDB's player.
- */
-function playerHosts(servers = SERVERS) {
-  const hosts = [];
-  for (const set of [SERVER_SETS.production, servers]) {
-    try {
-      const u = new URL(set && set.player);
-      if (u.protocol === 'https:' && !hosts.includes(u.host)) hosts.push(u.host);
-    } catch {
-      // a set without a player adds nothing
-    }
-  }
-  return hosts;
-}
-
-/**
- * The recording's own link as Copy link gives it out (here, on the browser call page, and in the app window), or null:
- * https on VideoDB's player or console, or the servers this copy runs against, with no user name or password.
- */
-function playerLink(url, servers = SERVERS) {
-  try {
-    const u = new URL(url);
-    const hosts = new Set([...playerHosts(servers), 'console.videodb.io']);
-    if (servers?.console) hosts.add(new URL(servers.console).host);
-    return u.protocol === 'https:' && !u.username && !u.password && hosts.has(u.host) ? u.href : null;
-  } catch {
-    return null;
-  }
 }
 
 // Coaching needs a conversation you took part in: enough speech in all, and some of it yours.
@@ -798,8 +770,8 @@ function momentsFor(model) {
 const page = () => require('./review-page');
 
 /** Writes coach-review.md for one meeting folder. */
-function writeReview(dir, { now = Date.now(), claudeApp } = {}) {
-  const model = buildReview(loadMeeting(dir), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
+function writeReview(dir, { now = Date.now(), claudeApp, info } = {}) {
+  const model = buildReview(loadMeeting(dir, info), { now, ...(claudeApp === undefined ? {} : { claudeApp }) });
   const md = path.join(dir, COACH_MD);
   store.writeFileAtomic(md, renderCoachMarkdown(model));
   return { md, model };
@@ -826,7 +798,10 @@ module.exports = {
   windowChanges,
   ruleCoach,
   renderCoachMarkdown,
-  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml(model, safeUrl(streamUrl)),
+  // The page never names the calendar's invitees: its owner can share it with anyone. They stay on this computer
+  // (the Call.md window's own view). Speaker names come from the transcript (Speaker names in Settings) and stay.
+  // The page plays a stream only when lib/pages.js would count it as played (pageStream); else the player link shows.
+  renderSharedHtml: (model, { streamUrl } = {}) => page().renderSharedHtml({ ...model, attendees: [] }, pageStream(streamUrl)),
   askLinks,
   askPrompt,
   miniMarkdown: (text) => page().miniMarkdown(text),

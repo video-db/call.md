@@ -7,7 +7,7 @@
  * and cuts it to length. Suggestions that do not fit scroll sideways, and the row fades where there are more.
  */
 window.CallmdSideDock = {
-  mount({ $, store, send, rules: R, keys }) {
+  mount({ $, store, send, rules: R }) {
     const input = $('ask');
     const chips = $('chips');
     let markOf;
@@ -50,7 +50,8 @@ window.CallmdSideDock = {
       chips.scrollLeft += e.deltaY;
       e.preventDefault();
     }, { passive: false });
-    window.addEventListener('resize', chipEdges);
+    // Sign-in can reveal the strip after both startup layout and font loading.
+    new ResizeObserver(chipEdges).observe(chips);
     document.fonts.ready.then(chipEdges);
 
     $('stop').addEventListener('click', (e) => {
@@ -68,9 +69,8 @@ window.CallmdSideDock = {
       ask(input.value);
       done();
     };
-    input.addEventListener('pointerdown', () => keys.want(input));
-    $('ask-box').addEventListener('pointerdown', (e) => {
-      if (!e.target.closest('button')) keys.want(input);
+    $('ask-box').addEventListener('click', e => {
+      if (!e.target.closest('button, input, .tm')) input.focus();
     });
     input.addEventListener('input', () => {
       $('send').disabled = !input.value.trim();
@@ -84,7 +84,6 @@ window.CallmdSideDock = {
         done();
       }
     });
-    input.addEventListener('blur', keys.done);
     $('send').addEventListener('pointerdown', (e) => e.preventDefault()); // the keyboard stays in the field
     $('send').addEventListener('click', (e) => {
       e.preventDefault();

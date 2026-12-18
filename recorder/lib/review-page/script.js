@@ -56,14 +56,25 @@ function copier() {
   };
 }
 
-/** Copy link: the recording's player link, written into the button by the page. */
+/** Copy recording link: the recording's player link, written into the button by the page. */
 function copyLink() {
   var button = document.querySelector('.top-open[data-copy]');
   if (!button) return;
   var status = document.getElementById('link-copy-status');
+  // The tip lines up with the button's end; when the header wraps and the button sits at the start, with its start.
+  var tip = document.getElementById('copy-tip');
+  var wrap = button.parentElement;
+  function placeTip() {
+    if (!tip) return;
+    tip.classList.remove('tip-start');
+    if (tip.getBoundingClientRect().left < 8) tip.classList.add('tip-start');
+  }
+  if (wrap) { wrap.addEventListener('mouseenter', placeTip); wrap.addEventListener('focusin', placeTip); }
+  // Shown while the window changes size (kept open by focus or the pointer): placed again.
+  window.addEventListener('resize', function () { if (tip && getComputedStyle(tip).display !== 'none') placeTip(); });
   button.addEventListener('click', function () {
     window.callmdCopy(button.dataset.copy).then(
-      function () { window.callmdCopied(button, status, 'done', 'Link copied'); },
+      function () { window.callmdCopied(button, status, 'done', 'Recording link copied'); },
       function () { window.callmdCopied(button, status, 'fail', 'Couldn’t copy the link'); }
     );
   });
@@ -155,17 +166,35 @@ function tabSpy() {
   var targets = links.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); });
   var current = -1;
   var pinned = -1;
+  var FADE = 24;
   var queued = false;
-  function raise(i) {
-    if (i === current) return;
-    current = i;
-    links.forEach(function (a, k) {
-      if (k === i) a.setAttribute('aria-current', 'true');
-      else a.removeAttribute('aria-current');
-    });
+  // Marks the tab being read. The row scrolls to it when the tab changes, or when asked to (a click on it, even the
+  // same one); otherwise a sideways swipe of the row is left where the person put it.
+  function raise(i, reveal) {
+    var changed = i !== current;
+    if (changed) {
+      current = i;
+      links.forEach(function (a, k) {
+        if (k === i) a.setAttribute('aria-current', 'true');
+        else a.removeAttribute('aria-current');
+      });
+    }
+    if (changed || reveal) clear();
+  }
+  // The tab being read stays clear of the row's edges and their fade (FADE px), never half hidden under it.
+  function clear() {
+    if (current < 0) return fade();
     var lr = list.getBoundingClientRect();
-    var ar = links[i].getBoundingClientRect();
-    if (ar.left < lr.left || ar.right > lr.right) list.scrollLeft += ar.left - lr.left - 16;
+    var ar = links[current].getBoundingClientRect();
+    if (ar.left < lr.left + FADE) list.scrollLeft += ar.left - lr.left - FADE - 4;
+    else if (ar.right > lr.right - FADE) list.scrollLeft += ar.right - lr.right + FADE + 4;
+    fade();
+  }
+  // The row scrolls sideways when its tabs don't fit: a fade on the side that has more, none when they all show.
+  function fade() {
+    var max = list.scrollWidth - list.clientWidth;
+    list.classList.toggle('fade-start', max > 1 && list.scrollLeft > 1);
+    list.classList.toggle('fade-end', max > 1 && list.scrollLeft < max - 1);
   }
   function spy() {
     queued = false;
@@ -185,7 +214,7 @@ function tabSpy() {
   function soon() {
     if (!queued) { queued = true; requestAnimationFrame(spy); }
   }
-  links.forEach(function (a, k) { a.addEventListener('click', function () { pinned = k; raise(k); }); });
+  links.forEach(function (a, k) { a.addEventListener('click', function () { pinned = k; raise(k, true); }); });
   function unpin() {
     if (pinned >= 0) { pinned = -1; soon(); }
   }
@@ -193,7 +222,12 @@ function tabSpy() {
   document.addEventListener('keydown', function (e) { if (/^(Arrow|Page|Home|End)/.test(e.key) || e.key === ' ') unpin(); });
   window.addEventListener('scroll', soon, { passive: true });
   window.addEventListener('resize', soon);
+  list.addEventListener('scroll', fade, { passive: true });
+  // A narrower window can push the tab being read under the fade or out of view: brought back clear.
+  window.addEventListener('resize', clear, { passive: true });
+  window.addEventListener('load', fade);
   spy();
+  fade();
 }
 
 /** Copy transcript: every line on the page as "[time] who: words", whether the transcript is open or not. */
@@ -227,30 +261,126 @@ function sharedPlayer() {
 
 // The last refresh can land on a completed page, which has no more reload timer.
 function restoreReadingPosition() {
-  const place = history.state?.callReadingPosition;
-  if (!place) return;
-  const state = { ...history.state };
-  delete state.callReadingPosition;
-  history.replaceState(state, '');
+  let place;
+  if (window.parent !== window) {
+    // Best effort: a host may deny the frame's name, which only costs the reader's place.
+    let name = '';
+    try { name = String(window.name || ''); } catch { return; }
+    if (!name.startsWith('call-position:')) return;
+    try { place = JSON.parse(name.slice('call-position:'.length)); } catch { return; }
+    try { window.name = ''; } catch {}
+  } else {
+    try {
+      place = history.state?.callReadingPosition;
+      if (!place) return;
+      const state = { ...history.state };
+      delete state.callReadingPosition;
+      history.replaceState(state, '');
+    } catch {
+      return; // A page that denies history has no place to restore.
+    }
+  }
+  if (!place || !Number.isFinite(place.y)) return;
   const details = document.querySelector('#transcript details');
   if (details && place.open) details.open = true;
   const restore = () => {
-    const anchor = place.id && document.getElementById(place.id);
+    const anchor = place.id && Number.isFinite(place.top) && document.getElementById(place.id);
     const top = anchor ? scrollY + anchor.getBoundingClientRect().top - place.top : place.y;
     window.scrollTo({ top, behavior: 'instant' });
   };
   restore();
   window.addEventListener('pageshow', () => {
     restore();
-    requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
+    if (window.parent === window && place.mode) requestAnimationFrame(() => { history.scrollRestoration = place.mode; });
   }, { once: true });
+}
+
+/**
+ * Links within the page (the logo, Skip to the call, the section tabs, Back to top). In VideoDB the page is a srcdoc
+ * frame, whose base address is the console's: left alone, "#top" would load the console's own page inside the frame.
+ * So each one scrolls to its target here, and moves focus there for keyboard and screen-reader users. It listens first
+ * (capture, on the window), so a host's own fragment handler, which only scrolls, leaves the link to it.
+ */
+function localLinks() {
+  window.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#"]');
+    if (!a || e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    var id = a.getAttribute('href').slice(1);
+    try { id = decodeURIComponent(id); } catch (error) { return; }
+    var target = id && document.getElementById(id);
+    if (!target) return;
+    if (id === 'top') window.scrollTo(0, 0);
+    else target.scrollIntoView({ block: 'start' });
+    if (!target.matches('a[href], button, input, select, textarea, summary, [tabindex]')) target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+  }, true);
+}
+
+/**
+ * A ready recording with no stream here but a VideoDB player link: shown with the script, opened in a new tab. A frame
+ * that allows no new tab (VideoDB shows the page in one today) makes window.open return null: then the link is shown in
+ * place, selected, to copy into a new tab, and copied for the person where the frame allows it.
+ */
+function sharedPlayerLink() {
+  var link = document.querySelector('a[data-player]');
+  if (!link) return;
+  var note = document.querySelector('[data-player-note]');
+  var box = document.getElementById('play-copy');
+  var url = link.getAttribute('href');
+  var verb = link.getAttribute('data-player') === 'listen' ? 'listen' : 'watch';
+  link.hidden = false;
+  if (note) note.hidden = false;
+  var early = document.querySelector('[data-player-early]');
+  if (early) early.hidden = false;
+  var hint = box.querySelector('.play-hint');
+  var text = box.querySelector('.play-url');
+  var revealed = false;
+  var attempt = 0;
+  // Selects the shown link and tries the clipboard: on the first blocked click, and on every click after it.
+  function offer() {
+    var mine = ++attempt;
+    // Each attempt starts from the instruction; only its own answer may say the link was copied.
+    hint.textContent = 'Copy this link into a new tab to ' + verb + '.';
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(text);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* selecting is a help, not a must */ }
+    try {
+      navigator.clipboard.writeText(url).then(function () {
+        if (mine === attempt) hint.textContent = 'Link copied. Paste it into a new tab to ' + verb + '.';
+      }, function () {});
+    } catch (e) { /* no clipboard here: the selected link is enough */ }
+  }
+  function reveal() {
+    revealed = true;
+    text.textContent = url;
+    if (note) note.hidden = true; // it no longer opens in the player from here
+    box.hidden = false;
+    offer();
+  }
+  link.addEventListener('click', function (e) {
+    if (e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (revealed) return offer(); // blocked once: no new tab will open, so the link is offered again
+    var w = null;
+    try { w = window.open(url, '_blank'); } catch (err) { w = null; }
+    if (w) {
+      try { w.opener = null; } catch (err) { /* opened elsewhere already */ }
+      return;
+    }
+    reveal();
+  });
 }
 
 const PARTS = [theme, copier, copyLink, offlinePlayer, askFallback, connectMenu, tabSpy, copyTranscript];
 const scriptOf = (parts) => parts.map((part) => `(${part.toString()})();`).join('\n');
 const SCRIPT = scriptOf(PARTS);
-const STATUS_SCRIPT = scriptOf([theme, restoreReadingPosition]);
-const SHARED_SCRIPT = scriptOf([sharedPlayer, theme, copier, tabSpy, copyTranscript, restoreReadingPosition]);
+const STATUS_SCRIPT = scriptOf([theme, localLinks, restoreReadingPosition]);
+const SHARED_SCRIPT = scriptOf([sharedPlayer, sharedPlayerLink, theme, copier, localLinks, tabSpy, copyTranscript, restoreReadingPosition]);
 /** The script's hash for the page's content policy: 'sha256-…'. */
 const SCRIPT_HASH = `'sha256-${crypto.createHash('sha256').update(SCRIPT, 'utf8').digest('base64')}'`;
 

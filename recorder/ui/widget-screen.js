@@ -5,7 +5,7 @@
  * button on the bar.
  *
  * Before a call it names what the next recording records (a display, or a window's app) and a click opens the
- * chooser. During a call it is one compact 36 pt icon, the bar's own display or window icon, and ui/picker.js
+ * chooser. During a call it is one compact 30 pt icon, the bar's own display or window icon, and ui/picker.js
  * screenIcon says which state it shows. Pointing at it opens it to the right with only the name, its width easing
  * and the name fading in just after (widenSmoothly); the tooltip then says what a click does. A click pauses or
  * resumes a display, opens the list of windows for a window, and does nothing with audio only. Paused, it is
@@ -15,12 +15,13 @@
  * rebuilt, so a click never makes it snap shut and open again.
  */
 
-const SCREEN_OPEN_MS = 340; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.32 s)
+const SCREEN_OPEN_MS = 440; // a little over the icon's width transition in widget.html (.ch.screen.live, 0.42 s)
 const SCREEN_TIP_MS = 600; // the tooltip waits until the icon has opened under the pointer
 const SCREEN_LIST_LEAVE_MS = 1500; // the list of windows goes this long after the pointer leaves it, as the ⋮ list does
 let screenPointed = false; // the pointer is on the screen button (widget-input.js hoverTo)
 let screenSaid = null; // what the icon shows during a call (PICK.screenIcon), or null before one
 let screenListTimer = null;
+let screenLeftAt = null; // The pointer can leave before the first chooser card arrives.
 
 /** The screen button before a call, or the screen icon during one; nothing while a recording starts or is saved. */
 function renderScreen(v) {
@@ -53,7 +54,7 @@ function renderScreenButton(screen) {
   // screen permission is off: then "Audio only", since nothing on screen can be recorded.
   const label = (said.on || screen.state === 'no_screen') && screen.label ? String(screen.label) : '';
   if (screenName.textContent !== label) widenSmoothly(chScreen, () => (screenName.textContent = label));
-  chScreen.classList.toggle('is-display', Boolean(screen.display));
+  chScreen.classList.toggle('is-display', !said.on || !screen.app || Boolean(screen.display));
   chScreen.classList.toggle('no-screen', screen.state === 'no_screen');
 }
 
@@ -72,7 +73,7 @@ function renderScreenIcon(screen) {
   const name = `${said.paused ? `${said.label}, paused` : said.label}. ${said.tip}`;
   if (chScreen.getAttribute('aria-label') !== name) chScreen.setAttribute('aria-label', name);
   chScreen.dataset.tipSettle = String(SCREEN_TIP_MS);
-  const open = screenPointed && said.opens;
+  const open = screenPointed && said.opens && !bar.hasAttribute('data-icon-screen');
   const change = () => {
     chScreen.classList.toggle('shows-name', open);
     if (screenName.textContent !== said.label) screenName.textContent = said.label;
@@ -88,7 +89,7 @@ function screenPointer(on) {
   if (on === screenPointed) return;
   screenPointed = on;
   if (on && !screenSaid) send({ type: 'screen-warm' }); // before a call the lists are fetched ahead of the click (recorder.js warmScreen)
-  if (screenSaid) renderScreen(view());
+  if (screenSaid && !frozenWidths) renderScreen(view());
 }
 
 /** The list of windows the icon opened during a call (the chooser in its compact mode) is showing. */
@@ -96,21 +97,43 @@ function screenListOpen() {
   return panelMode === 'picker' && pick.mode === 'call';
 }
 
+function displayPickerOpen() {
+  return panelMode === 'picker' && pick.mode === 'next' && pick.displaysOnly;
+}
+
+// The Windows host never takes focus. A bar click dismisses the picker before the control acts.
+bar.addEventListener('click', e => {
+  if (!displayPickerOpen()) return;
+  sendPicker({ type: 'window-pick', cancel: true });
+  if (chScreen.contains(e.target)) e.stopPropagation(); // don't reopen it on the same click
+}, true);
+
 /** The pointer left the list and the bar: the list goes a moment later, as a click outside it would close it. */
 function screenListLeft() {
-  if (!screenListOpen()) return;
+  screenLeftAt = performance.now();
+  scheduleScreenListClose();
+}
+
+function scheduleScreenListClose() {
+  if (screenLeftAt === null || (!screenListOpen() && !displayPickerOpen())) return;
   clearTimeout(screenListTimer);
+  const id = pick.id;
   screenListTimer = setTimeout(() => {
-    if (!hovered && !overControls && screenListOpen()) send({ type: 'window-pick', cancel: true });
-  }, SCREEN_LIST_LEAVE_MS);
+    if (id !== pick.id || pick.sent || hovered || overControls) return;
+    if (screenListOpen() || displayPickerOpen()) sendPicker({ type: 'window-pick', cancel: true });
+  }, Math.max(0, SCREEN_LIST_LEAVE_MS - (performance.now() - screenLeftAt)));
 }
 
 function screenListBack() {
+  screenLeftAt = null;
   clearTimeout(screenListTimer);
 }
 
 chScreen.addEventListener('click', (e) => {
   e.stopPropagation();
+  screenAction();
+});
+function screenAction() {
   const said = screenSaid;
   // Before a call, and a window during one: the chooser, or the list of windows (a second click closes it).
   if (!said || said.click === 'list') return send({ type: 'screen' });
@@ -119,4 +142,4 @@ chScreen.addEventListener('click', (e) => {
   // the bar's notice says what the click did, and the tooltip would cover it.
   send({ type: 'screen-pause', paused: said.click === 'pause' });
   return undefined;
-});
+}

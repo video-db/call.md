@@ -1,22 +1,21 @@
 'use strict';
 
+const { inviteeNames } = require('./invitees');
+const { range } = require('../ui/coming-up-rules');
+
 /*
  * The call card at the top right: what
  * it says for a call the capture program noticed, a calendar meeting, and a
- * call that ended while recording (a call app's call counts down on the bar
- * instead). Pure: main.js shows the cards (cardwin.js).
+ * call that ended while recording. Pure: main.js shows the cards (cardwin.js).
  *
  * A card: { id, kind: 'detected' | 'calendar' | 'ended', line: 'dashed' |
  * 'solid', title, sub, action: { id, label, note?, logo: 'callmd' | app },
- * menu: [{ id, label }], ttlMs, app?, eventId? }.
+ * menu: [{ id, label, toolTip? }], ttlMs, app?, eventId? }.
  */
 
 const CARD_MS = 30_000; // how long a card stays (held while the pointer is on it)
 const MATCH_MS = 15 * 60_000; // a call this close to an event's start is that meeting
 const DISMISS_MS = 3 * 60 * 60_000; // "Not now" lasts until the call ends, or this long at most
-const ENDING_MS = 10_000; // a recorded call app's call ended: the bar counts down this long, then the recording stops
-const END_QUIET_MS = 20_000; // the countdown waits for their side to be quiet this long (a headset switch also lets go of the mic)
-const END_WAIT_MS = 2 * 60_000; // still talking this long after the app let go: ask with the card instead
 
 // The apps whose calls people make, by the id the capture program gives (macOS bundle ids; Windows package
 // family or file names). kind: what Granola-style titles call it.
@@ -36,6 +35,19 @@ const APPS = [
   [['com.microsoft.edgemac', 'msedge.exe'], { name: 'Microsoft Edge', kind: 'meeting', color: '#0c59a4', browser: true }],
   [['com.brave.browser', 'brave.exe'], { name: 'Brave', kind: 'meeting', color: '#fb542b', browser: true }],
 ];
+// macOS bundle identifiers and Windows executable names, as reported by capture.
+const DICTATION = new Set([
+  'com.electron.wispr-flow',
+  'wispr flow.exe',
+  'com.superduper.superwhisper',
+  'com.goodsnooze.macwhisper',
+  'com.apple.inputmethod.ironwood', // DictationIM
+]);
+
+function dictationApp(appId) {
+  return typeof appId === 'string' && DICTATION.has(appId.toLowerCase());
+}
+
 const BY_ID = new Map(APPS.flatMap(([ids, info]) => ids.map((id) => [id, info])));
 
 /**
@@ -68,11 +80,6 @@ function detectedTitle(appId) {
   return kind === 'huddle' ? 'Huddle detected' : kind === 'call' ? 'Call detected' : 'Meeting detected';
 }
 
-const clock = (ms) => {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-};
-
 /** The calendar event a call that starts now belongs to: the closest whose start is within 15 minutes. */
 function matchEvent(events, now) {
   let best = null;
@@ -100,7 +107,7 @@ function linkApp(link) {
   }
 }
 
-const SETTINGS_ITEM = { id: 'settings', label: 'Notification settings…' };
+const SETTINGS_ITEM = { id: 'settings', label: 'Notification settings' };
 
 /**
  * The card for a call the capture program noticed, or null when none should show: something records, calls
@@ -114,6 +121,7 @@ function detectedCard(signal, ctx) {
   const app = baseApp(signal.app);
   const guess = app ? null : baseApp(signal.guess);
   const named = app || guess;
+  if (dictationApp(named)) return null;
   const key = named || 'unknown';
   if (named && (ctx.muted || []).some((id) => baseApp(id) === named)) return null;
   const until = ctx.dismissed && ctx.dismissed.get(key);
@@ -123,10 +131,10 @@ function detectedCard(signal, ctx) {
   const device = app ? (signal.microphone ? 'microphone' : 'camera') : signal.camera ? 'camera' : 'microphone';
   const what = info ? `${info.name} is using your ${device}` : signal.camera ? 'Your camera is on' : 'Your microphone is in use';
   const event = matchEvent(ctx.events, ctx.now);
-  const menu = [{ id: 'not-now', label: 'Not now' }, ...(app ? [{ id: 'mute', label: `Don't ask for ${info.name}` }] : []), SETTINGS_ITEM];
+  const menu = [{ id: 'not-now', label: 'Not now' }, ...(app ? [{ id: 'mute', label: 'Ignore this app', toolTip: `Never ask about calls in ${info.name}` }] : []), SETTINGS_ITEM];
   const base = { id: `detected:${key}`, kind: 'detected', app: named, ttlMs: CARD_MS, at: ctx.now, close: 'not-now', action: { id: 'record', label: 'Record', logo: 'callmd' }, menu };
   if (event) {
-    return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${clock(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };
+    return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${range(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };
   }
   return { ...base, line: 'dashed', title: detectedTitle(named), sub: what, recordTitle: !info || info.browser || !BY_ID.has(String(named).toLowerCase()) ? 'Meeting' : `${info.name} call` };
 }
@@ -135,7 +143,11 @@ function detectedCard(signal, ctx) {
  * The card for a calendar meeting at its reminder time. busy: another
  * recording runs, so the card offers to stop it and record this one.
  */
-function calendarCard(event, now, { busy = false } = {}) {
+/**
+ * The card for a calendar meeting at its reminder time. people: whether its window is hidden from screen shares; only
+ * then are the invitees named (main decides, so the names never reach a window others can see).
+ */
+function calendarCard(event, now, { busy = false, people = false, self = [] } = {}) {
   const start = Date.parse(event.start);
   const end = Date.parse(event.end);
   const link = typeof event.link === 'string' ? event.link : null;
@@ -150,12 +162,13 @@ function calendarCard(event, now, { busy = false } = {}) {
     kind: 'calendar',
     line: 'solid',
     title: event.title,
-    sub: [Number.isFinite(end) ? `${clock(start)} – ${clock(end)}` : clock(start), via].filter(Boolean).join(' · '),
-    when: start > now ? `in ${Math.max(1, Math.round((start - now) / 60_000))} min` : '', // no "now"
+    sub: [range(start, end), via].filter(Boolean).join(' · '),
+    when: '', // the card shows only near the start, so its time range says when; no countdown
     close: 'skip',
     action,
     menu: [{ id: 'skip', label: start > now ? 'Not this one' : 'Skip' }, SETTINGS_ITEM],
     eventId: event.id,
+    ...(people ? { attendees: inviteeNames(event.attendees, self) } : {}),
     ttlMs: null, // stays until the reminder's own time is up (main.js)
   };
 }
@@ -190,13 +203,12 @@ function knownCallApp(appId) {
   return Boolean(base) && BY_ID.has(base);
 }
 
-// Another app on the microphone may be dictation (Wispr Flow), a recorder or a voice assistant: its card waits this
-// long, so a burst of dictation never brings one up, and an unanswered card keeps it quiet for DISMISS_MS.
+// Other unknown apps must hold the microphone this long before the card appears.
 const HOLD_MS = 30_000;
 
 /** How long a detected call waits before its card: none for a known call app or the camera, else HOLD_MS. */
 function holdMs(signal) {
-  if (!signal || signal.kind !== 'detected' || signal.camera || knownCallApp(signal.app)) return 0;
+  if (!signal || signal.kind !== 'detected' || signal.camera || dictationApp(signal.app) || knownCallApp(signal.app)) return 0;
   return HOLD_MS;
 }
 
@@ -211,8 +223,8 @@ function quietsApp(card) {
 /**
  * What a meeting signal leads to, for main.js onMeeting to carry out: the decision only, nothing is done here.
  *   ctx: { settings, cards (those showing), dismissed: Map(app -> until), dnd, status (the recorder's), info (from
- *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app }), events, now }
- *   -> { act: 'none' | 'record' | 'card' | 'stop' | 'countdown', card?, ms? (the countdown's length), drop?: 'ended' | 'detected',
+ *   recorder.js onMeetingSignal: { busy, recording, title, startedAt, app, micApp, askOnly }), events, now }
+ *   -> { act: 'none' | 'record' | 'card' | 'stop', card?, drop?: 'ended' | 'detected',
  *        forget?: [keys of dismissed] }
  */
 function meetingStep(signal, ctx) {
@@ -221,7 +233,7 @@ function meetingStep(signal, ctx) {
   const now = ctx.now;
   if (!signal) return { act: 'none' };
   if (signal.kind === 'detected') {
-    // Paused: no card, no recording; but the call being back still ends a countdown about its end (a headset switch).
+    // Paused: no card, no recording; but the call being back still clears its end card (a headset switch).
     if (ctx.dnd) return { act: 'none', drop: 'ended' };
     const card = detectedCard(signal, {
       recording: Boolean(info.busy),
@@ -244,28 +256,13 @@ function meetingStep(signal, ctx) {
     // "Not now" was for that call; for an app that is not a call app it holds its full time.
     // So does one for a card that named no app ('unknown': the camera alone), which is about that call only.
     for (const [app, until] of ctx.dismissed || []) if (app === 'unknown' || knownCallApp(app) || until <= now) step.forget.push(app);
-    // Stop when the call ends (Settings): the recording stops at once instead of the card asking. Only a recording
-    // of a call app's call: the signal names no app, so for any other recording (started by hand, then a voice note
-    // or dictation came and went) it may not be this recording's call that ended, and the card asks.
-    if (info.recording && settings.stop_on_call_end === true && knownCallApp(info.app)) return { ...step, act: 'stop' };
-    // A call app's call ended: no card; the bar counts down "Stopping in 9…" with Keep recording beside it (main.js).
-    // "Meeting over?" set to Never (quiet_stop_minutes 0): never stopped by itself; the card asks instead.
-    if (info.recording && settings.detect_calls !== false && knownCallApp(info.app) && Number(settings.quiet_stop_minutes) !== 0) return { ...step, act: 'countdown', ms: ENDING_MS };
-    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, now }) };
+    // An earlier call can still name the recording. Never attribute a later release to it.
+    const app = knownCallApp(info.micApp) ? info.micApp : null;
+    if (info.recording && info.askOnly !== true && settings.stop_on_call_end === true && app) return { ...step, act: 'stop' };
+    if (info.recording && settings.detect_calls !== false) return { ...step, act: 'card', card: endedCard(signal, { ...info, app, now }) };
     return { ...step, act: 'none' };
   }
   return { act: 'none' };
 }
 
-/**
- * After a call app let go of the microphone (meetingStep's countdown), what to do now: 'countdown' once their side has
- * been quiet END_QUIET_MS (at once if they were never heard), 'ask' if they kept talking for END_WAIT_MS, else 'wait'.
- */
-function endReadiness({ now, since, lastThemAt }) {
-  const lastThem = Number(lastThemAt) || 0;
-  if (now - Math.max(lastThem, since - END_QUIET_MS) >= END_QUIET_MS) return 'countdown';
-  if (now - since >= END_WAIT_MS) return 'ask';
-  return 'wait';
-}
-
-module.exports = { endReadiness, END_QUIET_MS, END_WAIT_MS, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, ENDING_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };
+module.exports = { dictationApp, meetingStep, baseApp, knownCallApp, holdMs, quietsApp, HOLD_MS, CARD_MS, MATCH_MS, DISMISS_MS, APPS, appInfo, detectedTitle, matchEvent, linkApp, detectedCard, calendarCard, endedCard };

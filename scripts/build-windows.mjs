@@ -8,7 +8,7 @@
 //      runtime/ and callmd.json.
 //   3. electron-builder packs Electron for Windows (checked against Electron's SHASUMS256.txt) with
 //      the Call.md icon and version, puts the app folder in resources/app, and makes a one-click
-//      installer into %LOCALAPPDATA%\Programs\Call.md that needs no administrator.
+//      installer into %LOCALAPPDATA%\Programs\call-md that needs no administrator.
 //
 // The installer is not code-signed (no Windows certificate yet), so SmartScreen warns the first time.
 //
@@ -23,14 +23,15 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { assemble, sha256Of, APP_ICON } from './build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine } from './lib/analytics-key.mjs';
-import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME } from './lib/common.mjs';
+import { checkReleaseSource } from './release-preflight.mjs';
+import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, paths } from './lib/common.mjs';
 import { PUBLISH_PROJECT } from './lib/publish-target.mjs';
 
 const require = createRequire(import.meta.url);
 const SELF = fileURLToPath(import.meta.url);
 const BUILDER_TOOLS = path.join(PLUGIN_ROOT, 'build', 'dmg'); // the electron-builder the disk image uses
 const RECORDER_DIR = path.join(PLUGIN_ROOT, 'recorder');
-const CACHE = path.join(os.homedir(), 'Library', 'Caches', 'call-md-release');
+const CACHE = path.join(paths.userHome(), 'Library', 'Caches', 'call-md-release');
 const { winInstallerName } = require('../recorder/lib/updates.js');
 const ARCH = 'x64';
 export const UNINSTALL_NSH = path.join(PLUGIN_ROOT, 'build', 'windows', 'uninstall.nsh');
@@ -62,7 +63,7 @@ function get(url, to) {
         res.resume();
         return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
       }
-      const out = fs.createWriteStream(to);
+      const out = fs.createWriteStream(paths.userPath(to));
       res.pipe(out);
       out.on('finish', () => out.close(() => resolve(to)));
       out.on('error', reject);
@@ -76,7 +77,7 @@ function get(url, to) {
 async function electronZip(version, log) {
   const name = `electron-v${version}-win32-${ARCH}.zip`;
   const base = `https://github.com/electron/electron/releases/download/v${version}`;
-  fs.mkdirSync(CACHE, { recursive: true });
+  fs.mkdirSync(paths.userPath(CACHE), { recursive: true });
   const sums = path.join(CACHE, `electron-v${version}-SHASUMS256.txt`);
   if (!fs.existsSync(sums)) await get(`${base}/SHASUMS256.txt`, sums);
   const line = fs.readFileSync(sums, 'utf8').split('\n').find((l) => l.trim().endsWith(`*${name}`));
@@ -88,7 +89,7 @@ async function electronZip(version, log) {
     const part = `${zip}.part`;
     await get(`${base}/${name}`, part);
     if (sha256Of(part) !== want) throw new Error(`${name} arrived damaged (SHA-256 does not match Electron's)`);
-    fs.renameSync(part, zip);
+    fs.renameSync(paths.userPath(part), paths.userPath(zip));
   }
   return CACHE;
 }
@@ -96,10 +97,10 @@ async function electronZip(version, log) {
 /** Step 1: the recorder's packages for Windows, and the SDK's Windows capture program in node_modules/videodb/bin. */
 async function windowsRuntime(work, run, log) {
   const runtime = path.join(work, 'runtime');
-  fs.mkdirSync(runtime, { recursive: true });
-  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), path.join(runtime, file));
+  fs.mkdirSync(paths.userPath(runtime), { recursive: true });
+  for (const file of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, file), paths.userPath(path.join(runtime, file)));
   // A package the lockfile takes from recorder/vendor (the SDK before its release) goes along, as install-runtime.mjs does.
-  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), path.join(runtime, 'vendor'), { recursive: true });
+  if (fs.existsSync(path.join(RECORDER_DIR, 'vendor'))) fs.cpSync(path.join(RECORDER_DIR, 'vendor'), paths.userPath(path.join(runtime, 'vendor')), { recursive: true });
   const env = { ...process.env, npm_config_platform: 'win32', npm_config_arch: ARCH, npm_config_os: 'win32', npm_config_cpu: ARCH };
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: runtime, env, timeoutMs: 30 * 60_000 });
   const sdkDir = path.join(runtime, 'node_modules', 'videodb');
@@ -134,6 +135,12 @@ export function installerConfig({ version, electron, electronDist, icon, appSour
     win: { target: [{ target: 'nsis', arch: [ARCH] }], icon, executableName: MAC_APP_NAME, artifactName: installerName(version) },
     nsis: {
       oneClick: true,
+      installerIcon: icon,
+      installerHeaderIcon: icon,
+      uninstallerIcon: icon,
+      uninstallDisplayName: MAC_APP_NAME,
+      uninstallUrlHelp: `https://github.com/video-db/call.md/blob/release/${version}/docs/guide.md`,
+      uninstallUrlInfoAbout: `https://github.com/video-db/call.md/tree/release/${version}#readme`,
       perMachine: false,
       allowElevation: false,
       runAfterFinish: true,
@@ -148,6 +155,7 @@ export function installerConfig({ version, electron, electronDist, icon, appSour
 }
 
 async function main(args) {
+  checkReleaseSource(PLUGIN_VERSION);
   const flag = (name) => {
     const i = args.indexOf(name);
     return i >= 0 ? args[i + 1] : undefined;
@@ -159,7 +167,7 @@ async function main(args) {
     return;
   }
   const out = path.resolve(flag('--out') || 'dist');
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-windows-')));
+  const work = fs.realpathSync(fs.mkdtempSync(paths.userPath(path.join(os.tmpdir(), 'callmd-windows-'))));
   const run = runner(say);
   try {
     const lock = JSON.parse(fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'), 'utf8'));
@@ -176,21 +184,22 @@ async function main(args) {
     say('3. Electron for Windows and the installer');
     const electronDist = await electronZip(electron, say);
     const project = path.join(work, 'installer');
-    fs.mkdirSync(path.join(project, 'placeholder'), { recursive: true });
-    fs.writeFileSync(path.join(project, 'placeholder', 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB', main: 'boot.js' }, null, 2)}\n`);
-    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB' }, null, 2)}\n`);
-    // The Call.md icon (the Mac app's), at 256 px: electron-builder makes the .ico from it.
-    const icon = path.join(project, 'icon.png');
-    run('sips', ['-s', 'format', 'png', '-Z', '256', APP_ICON, '--out', icon]);
-    // afterPack: resources/app becomes the app folder built in step 2.
-    fs.writeFileSync(
-      path.join(project, 'after-pack.cjs'),
-      `const fs = require('fs');\nconst path = require('path');\nexports.default = async (context) => {\n  const dest = path.join(context.appOutDir, 'resources', 'app');\n  fs.rmSync(dest, { recursive: true, force: true });\n  fs.cpSync(${JSON.stringify(appDir)}, dest, { recursive: true });\n};\n`,
-    );
-    const configFile = path.join(project, 'builder.json');
-    fs.writeFileSync(configFile, `${JSON.stringify(installerConfig({ version: PLUGIN_VERSION, electron, electronDist, icon, appSource: configFile }), null, 2)}\n`);
+    fs.mkdirSync(paths.userPath(path.join(project, 'placeholder')), { recursive: true });
+    fs.writeFileSync(paths.userPath(path.join(project, 'placeholder', 'package.json')), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB', main: 'boot.js' }, null, 2)}\n`);
+    fs.writeFileSync(paths.userPath(path.join(project, 'package.json')), `${JSON.stringify({ name: 'call-md', productName: MAC_APP_NAME, version: PLUGIN_VERSION, private: true, description: 'Call.md', author: 'VideoDB' }, null, 2)}\n`);
     const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
     if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
+    // NSIS needs an actual multi-resolution ICO for the progress window. Reuse the pinned builder's converter.
+    const { runIconsTool } = require(path.join(BUILDER_TOOLS, 'node_modules/app-builder-lib/out/toolsets/icons.js'));
+    await runIconsTool({ inputFile: APP_ICON, outputFormat: 'ico', outDir: project });
+    const icon = path.join(project, 'icon.ico');
+    // afterPack: resources/app becomes the app folder built in step 2.
+    fs.writeFileSync(
+      paths.userPath(path.join(project, 'after-pack.cjs')),
+      `const fs = require('fs');\nconst path = require('path');\nconst paths = require(${JSON.stringify(path.join(RECORDER_DIR, 'lib', 'paths.js'))});\nexports.default = async (context) => {\n  const dest = path.join(context.appOutDir, 'resources', 'app');\n  fs.rmSync(paths.userPath(dest), { recursive: true, force: true });\n  fs.cpSync(${JSON.stringify(appDir)}, paths.userPath(dest), { recursive: true });\n};\n`,
+    );
+    const configFile = path.join(project, 'builder.json');
+    fs.writeFileSync(paths.userPath(configFile), `${JSON.stringify(installerConfig({ version: PLUGIN_VERSION, electron, electronDist, icon, appSource: configFile }), null, 2)}\n`);
     run(process.execPath, [builder, '--win', 'nsis', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });
     const built = path.join(project, 'out', installerName(PLUGIN_VERSION));
     if (!fs.existsSync(built)) throw new Error(`electron-builder made no ${installerName(PLUGIN_VERSION)}`);
@@ -199,14 +208,14 @@ async function main(args) {
     for (const part of [`${MAC_APP_NAME}.exe`, 'resources/app/boot.js', 'resources/app/callmd.json', 'resources/app/plugin/recorder/main.js', 'resources/app/runtime/node_modules/videodb/bin/capture.exe']) {
       if (!fs.existsSync(path.join(unpacked, part))) throw new Error(`the Windows app has no ${part}`);
     }
-    fs.mkdirSync(out, { recursive: true });
+    fs.mkdirSync(paths.userPath(out), { recursive: true });
     const exe = path.join(out, installerName(PLUGIN_VERSION));
-    fs.rmSync(exe, { force: true });
-    fs.renameSync(built, exe);
+    fs.rmSync(paths.userPath(exe), { force: true });
+    fs.renameSync(paths.userPath(built), paths.userPath(exe));
     say(`\nBuilt ${exe}`);
     say(`  size    ${(fs.statSync(exe).size / (1024 * 1024)).toFixed(1)} MB`);
     say(`  sha256  ${sha256Of(exe)}`);
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(paths.userPath(work), { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
     process.stderr.write(`\nThe build failed: ${error.message}\nThe work folder is kept: ${work}\n`);
     process.exitCode = 1;

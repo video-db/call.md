@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { test, before, after } from 'node:test';
 
@@ -28,16 +29,17 @@ after(async () => {
   assert.deepEqual(errors, []);
 });
 
-async function page(t, surface, data) {
-  const p = await browser.newPage({ offline: true, reducedMotion: 'reduce', serviceWorkers: 'block' });
+async function page(t, surface, data, { deviceScaleFactor = 1, reducedMotion = 'reduce', pane = false, engine = browser } = {}) {
+  const p = await engine.newPage({ offline: true, deviceScaleFactor, reducedMotion, serviceWorkers: 'block' });
   t.after(() => p.close());
   p.setDefaultTimeout(3000);
   p.on('pageerror', (e) => errors.push(e.message));
   await p.route(/^https?:/, (route) => { errors.push('unexpected network request'); return route.abort(); });
-  await p.addInitScript((data) => {
+  await p.addInitScript(({ data, template, pane }) => {
     const handlers = [];
     const qa = window.qa = { data, sent: [], emit: (m) => handlers.forEach((fn) => fn(m)) };
     window.callmd = {
+      platform: data.platform, settingsPane: pane,
       on: (_, fn) => handlers.push(fn),
       send: (_, m) => qa.sent.push(m),
       async invoke(channel, m) {
@@ -46,6 +48,7 @@ async function page(t, surface, data) {
           const result = qa.reply(m);
           if (result) return result;
         }
+        if (m.type === 'settings-template') return template;
         if (channel === 'settings' || m.type === 'state') return qa.data;
         if (m.type === 'call') return { id: m.id, title: 'Example', durationSec: 60 };
         if (m.type === 'ask-here') return qa.agreed ? { ok: true, token: 'one' } : { needsConsent: true, agent: 'codex' };
@@ -53,9 +56,9 @@ async function page(t, surface, data) {
         return { ok: true };
       },
     };
-  }, data);
+  }, { data, pane, template: surface === 'app' ? fs.readFileSync(new URL('../recorder/ui/settings.html', import.meta.url), 'utf8') : null });
   await p.goto(new URL('../recorder/ui/' + surface + '.html', import.meta.url).href);
-  if (surface === 'settings') await p.evaluate(() => window.showTab('assistants'));
+  if (surface === 'settings' && !pane) await p.evaluate(() => window.showTab('assistants'));
   return p;
 }
 
@@ -152,6 +155,183 @@ test('an answer cannot follow the person to another call', async (t) => {
   assert.equal((await asks(p)).at(-1).id, 'second');
 });
 
+// Hold only the data reply. Tabs and the shell must work before that reply arrives.
+async function delayedSettings(p, rows, tab, field) {
+  await p.evaluate(({ rows, tab, field }) => {
+    if (!document.body.dataset.hidden) qa.emit({ type: 'hide' });
+    qa.reply = m => m.type === 'load' && new Promise(resolve => { qa.fill = () => resolve(qa.data); });
+    qa.emit({ type: 'show', rows });
+    qa.emit({ type: 'focus', tab });
+    if (field) qa.emit({ type: 'focus', field });
+  }, { rows, tab, field });
+  await p.waitForFunction(() => typeof qa.fill === 'function');
+}
+async function fillSettings(p) {
+  await p.evaluate(() => { qa.fill(); delete qa.fill; });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+}
+
+test('a newer Settings choice cancels delayed shortcut focus and meeting setup', async t => {
+  const p = await page(t, 'settings', settings({ routes: routes() }));
+  for (const [tab, field] of [['general', 'key-record'], ['assistants', 'meetings-setup']]) {
+    await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
+    await p.click('#tabbtn-about');
+    await fillSettings(p);
+    assert.equal(await p.locator('#tab-about').isVisible(), true);
+    assert.equal(await p.locator('dialog[open]').count(), 0);
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'tabbtn-about');
+    await delayedSettings(p, { credits: true, summary: true, promptHeight: 94 }, tab, field);
+    await p.evaluate(() => qa.emit({ type: 'focus', tab: 'recording' }));
+    await fillSettings(p);
+    assert.equal(await p.locator('#tab-recording').isVisible(), true);
+    assert.equal(await p.locator('dialog[open]').count(), 0);
+  }
+});
+
+test('reopening Settings before the sheet close event keeps the new tab free of the previous setup', async t => {
+  const p = await page(t, 'settings', settings({ routes: routes() }));
+  const result = await p.evaluate(async () => {
+    const sheet = document.getElementById('meetings-sheet');
+    qa.emit({ type: 'focus', field: 'meetings-setup' });
+    if (!sheet.open) throw new Error('Expected the setup sheet to open');
+    const closed = new Promise(resolve => sheet.addEventListener('close', resolve, { once: true }));
+    qa.emit({ type: 'hide' });
+    qa.emit({ type: 'show' });
+    qa.emit({ type: 'focus', tab: 'about' });
+    await closed;
+    return { stale: sheet.open, about: !document.getElementById('tab-about').hidden };
+  });
+  assert.deepEqual(result, { stale: false, about: true });
+});
+
+test('Settings selects its platform before the first load and keeps the Windows card edge fixed', async t => {
+  // Headless Chromium normally hides the viewport scrollbar, but not the shell's nested scrollbar.
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  for (const [platform, name] of [['win32', 'win'], ['darwin', 'mac'], ['linux', 'linux']]) {
+    const data = { ...settings({ routes: routes() }), platform };
+    const pane = await page(t, 'settings', data, { pane: true, deviceScaleFactor: 1.5, engine });
+    assert.equal(await pane.evaluate(() => document.documentElement.className), name);
+    const app = await page(t, 'app', data, { deviceScaleFactor: 1.5, engine });
+    await app.setViewportSize({ width: 896, height: 604 });
+    await pane.setViewportSize({ width: 684, height: 552 });
+    const rows = { credits: true, summary: true, promptHeight: 94 };
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+    await delayedSettings(pane, rows, 'assistants');
+    const geometry = (page, selector) => page.locator(selector).first().evaluate(card => {
+      const slot = document.getElementById('content');
+      const scroller = slot || document.scrollingElement;
+      return {
+        gutter: getComputedStyle(scroller).scrollbarGutter,
+        scrollbar: getComputedStyle(scroller, '::-webkit-scrollbar').width,
+        right: card.getBoundingClientRect().right - (slot?.getBoundingClientRect().left || 0),
+      };
+    });
+    const shell = await geometry(app, '.settings-loading section');
+    const pending = await geometry(pane, '#tab-assistants .card');
+    await fillSettings(pane);
+    assert.equal(shell.gutter, 'stable');
+    if (platform === 'win32') assert.equal(shell.scrollbar, '8px');
+    assert.deepEqual(pending, shell);
+    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+    // A short page must keep the same edge even when no thumb is needed.
+    await pane.setViewportSize({ width: 684, height: 1050 });
+    assert.deepEqual(await geometry(pane, '#tab-assistants .card'), shell);
+  }
+});
+
+test('Settings tabs stay in place across both narrow spacing breakpoints', async t => {
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  const data = { ...settings({ routes: routes() }), platform: 'win32' };
+  const app = await page(t, 'app', data, { deviceScaleFactor: 1.5, engine });
+  const pane = await page(t, 'settings', data, { deviceScaleFactor: 1.5, engine, pane: true });
+  const rows = { credits: true, summary: true, promptHeight: 94 };
+  const positions = (page, selector) => page.locator(selector).evaluateAll(async tabs => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const left = document.getElementById('content')?.getBoundingClientRect().left || 0;
+    return tabs.map(tab => Math.round(tab.getBoundingClientRect().left - left));
+  });
+  for (const width of [764, 765, 768, 820, 821, 824]) {
+    await app.setViewportSize({ width, height: 1102 });
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'about', rows }), rows);
+    const rect = await app.locator('#content').boundingBox();
+    await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    await delayedSettings(pane, rows, 'about');
+    const shell = await positions(app, '.settings-loading nav > *');
+    assert.equal(shell.length, 6);
+    assert.deepEqual(await positions(pane, '.tabs button'), shell);
+    await fillSettings(pane);
+    assert.deepEqual(await positions(pane, '.tabs button'), shell);
+  }
+});
+
+test('Assistants reserves the measured Summary choices on cold and reused visits', async t => {
+  const engine = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => engine.close());
+  const opts = { deviceScaleFactor: 1.5, engine };
+  const geometry = (page, shell = false) => page.evaluate(shell => {
+    const row = document.querySelector(shell ? '.summary-card > div:nth-child(2)' : '[data-feature="summary"] .row');
+    const meetings = document.querySelector(shell ? '.meetings-card' : '#meetings-card');
+    return [row.offsetHeight, Math.round(meetings.getBoundingClientRect().top - (document.getElementById('content')?.getBoundingClientRect().top || 0))];
+  }, shell);
+  for (const signedIn of [true, false]) {
+    const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'win32' };
+    const app = await page(t, 'app', data, opts);
+    const rows = { credits: signedIn, summary: true, summaryChoice: false, promptHeight: 94 };
+    // On the very first visit there is no measurement. A later cold document gets only the width.
+    const first = await page(t, 'settings', data, { ...opts, pane: true });
+    await first.setViewportSize({ width: 588, height: 820 });
+    await delayedSettings(first, rows, 'assistants');
+    assert.equal(await first.locator('.summary-engines').isVisible(), false);
+    await fillSettings(first);
+    await first.waitForFunction(() => qa.sent.some(m => m.type === 'summary-width'));
+    rows.summaryChoice = true;
+    rows.summaryWidth = await first.evaluate(() => qa.sent.filter(m => m.type === 'summary-width').at(-1).width);
+    const pane = await page(t, 'settings', data, { ...opts, pane: true });
+    // Repeat the narrow open in the same document before widening the pane.
+    for (const width of [768, 768, 824, 896]) {
+      await app.setViewportSize({ width, height: 872 });
+      await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+      const rect = await app.locator('#content').boundingBox();
+      await pane.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+      await delayedSettings(pane, rows, 'assistants');
+      const shell = await geometry(app, true);
+      assert.deepEqual(await geometry(pane), shell, 'pending at ' + width);
+      await fillSettings(pane);
+      assert.deepEqual(await geometry(pane), shell, 'filled at ' + width);
+      assert.equal(shell[0] > 54, width === 768);
+    }
+  }
+});
+
+for (const signedIn of [false, true]) test('Assistants keeps its layout on cold and reused opens, signed ' + (signedIn ? 'in' : 'out'), async t => {
+  const data = { ...settings({ routes: routes() }), account: { signedIn }, platform: 'darwin', routes: routes() };
+  const app = await page(t, 'app', data);
+  const p = await page(t, 'settings', data, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const bounds = (page, selector) => page.locator(selector).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  for (const summary of [true, false]) {
+    const rows = { credits: signedIn, summary, summaryChoice: true, promptHeight: 94, configured: !summary };
+    await app.evaluate(rows => qa.emit({ type: 'open', view: 'settings', tab: 'assistants', rows }), rows);
+    await p.evaluate(on => { qa.data.features.summary.on = on; qa.data.settings.summary = on; qa.data.features.meetings.configured = !on; }, summary);
+    await delayedSettings(p, rows, 'assistants');
+    const shell = await bounds(app, '.settings-loading section');
+    const pending = await bounds(p, '#tab-assistants .card');
+    await fillSettings(p);
+    const filled = await bounds(p, '#tab-assistants .card');
+    assert.equal(filled.length, signedIn ? 3 : 2);
+    assert.deepEqual(shell, filled);
+    assert.deepEqual(pending, filled);
+    await app.evaluate(() => qa.emit({ type: 'open', view: 'calls' }));
+  }
+});
+
 test('Settings, Connect and Ask distinguish a config entry from a set-up account', async (t) => {
   const list = routes({ found: { chatgpt: 'codex' } });
   const s = await page(t, 'settings', settings({ routes: list, default: 'chatgpt' }));
@@ -210,6 +390,21 @@ test('Connect: the logo carries the state, and only a confirmed connection says 
   assert.equal(await marks.first().getAttribute('data-tip'), 'Connected', 'no tick in the words');
 });
 
+test('Connect ⋯ reopens after Escape, a second click, an outside click or an action', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes({ saved: { claude: 'setup' } }) });
+  await p.locator('#nav-connect').click();
+  const more = p.getByRole('button', { name: 'More for Claude' });
+  const again = p.getByRole('menuitem', { name: 'Connect again' });
+  for (const close of [() => p.keyboard.press('Escape'), () => more.click(), () => p.locator('.connect .lede').click(), () => again.click()]) {
+    await more.click();
+    assert.ok(await again.isVisible(), 'the menu opens on the first click');
+    await close();
+    assert.equal(await again.count(), 0);
+  }
+  await more.click();
+  assert.ok(await again.isVisible());
+});
+
 test('Connect explanations are accessible without expanding the rows', async (t) => {
   const connectCard = cardView({ card: { id: 'chatgpt', topic: 'call' } });
   const p = await page(t, 'app', { account: { ...account, email: 'qa@example.com' }, routes: routes(), agents: [codex], connectCard });
@@ -238,23 +433,22 @@ test('the summary focus grows, hides with the switch and keeps its text', async 
 
 test('signed-out controls on each platform', async (t) => {
   const data = settings({ routes: routes() });
-  const s = await page(t, 'settings', data);
   const cases = [
     ['darwin', 'signed-out', 'signin', 'Sign in to'],
     ['linux', 'needs-update', 'update', 'Update'],
     ['win32', 'not-found', 'install', 'Install'],
   ];
   for (const [platform, state, fix, words] of cases) {
+    const s = await page(t, 'settings', { ...data, platform });
     for (const signedIn of [false, true]) {
-      await s.evaluate(({ platform, state, fix, signedIn }) => {
+      await s.evaluate(({ state, fix, signedIn }) => {
         const qa = window.qa;
-        qa.data.platform = platform;
         qa.data.account.signedIn = signedIn;
         qa.data.assistants.codex = { state, fix };
         qa.data.answerHere.ready = false;
         qa.emit({ type: 'changed' });
-      }, { platform, state, fix, signedIn });
-      assert.equal(await s.locator('#tab-assistants .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+      }, { state, fix, signedIn });
+      assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);
       assert.doesNotMatch(await s.locator('#tab-assistants').innerText(), /;|undefined|null/);
@@ -316,7 +510,7 @@ test('a current answer streams, Stop cancels it, and a recording still locks the
   assert.equal(await p.locator('#ask-here').isDisabled(), false);
 });
 
-test('Open during each call requires a chosen, set-up assistant and names it', async (t) => {
+test('Open during calls requires a chosen, set-up assistant and names it', async (t) => {
   for (const [id, state, name] of [[null, 'none', ''], ['claude', 'none', ''], ['claude', 'setup', 'Claude'], ['chatgpt', 'setup', 'ChatGPT']]) {
     const list = routes({ saved: id ? { [id]: state } : {} });
     const s = await page(t, 'settings', settings({ routes: list, default: id }));
@@ -333,7 +527,7 @@ test('Open during each call requires a chosen, set-up assistant and names it', a
       assert.equal(await row.evaluate((el) => getComputedStyle(el, '::after').content), JSON.stringify(hint));
     } else assert.equal(await row.getAttribute('tabindex'), null);
     assert.equal(await s.locator('#open-during-name').textContent(), name ? `Open ${name}` : 'Open');
-    assert.equal(await s.locator('#tab-assistants .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+    assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
   }
 });
 
@@ -345,7 +539,8 @@ test('the connect pair keeps short labels, accessible names, masks and the recom
   }, assistants);
   await p.locator('#more-btn').click();
   const buttons = p.locator('#more .su-choice');
-  assert.deepEqual(await buttons.allTextContents(), ['Claude', 'ChatGPT']);
+  assert.deepEqual(await buttons.allInnerTexts(), ['Claude', 'ChatGPT']);
+  assert.equal(await p.locator('#more .su-info').count(), 0);
   for (const colorScheme of ['light', 'dark']) {
     await p.emulateMedia({ colorScheme });
     const pair = await buttons.evaluateAll((items) => items.map((b) => {
@@ -356,11 +551,14 @@ test('the connect pair keeps short labels, accessible names, masks and the recom
     assert.equal(pair[1].x - pair[0].x - pair[0].w, 6);
     assert.ok(pair.every((b) => b.h === 30 && b.border === '0px' && b.mask && b.mono && b.size === '14px'));
   }
-  for (const label of ['Ask Claude about the last call', 'Connect ChatGPT', 'Claude is recommended']) {
+  for (const label of ['Ask Claude', 'Connect ChatGPT']) {
     const b = p.getByRole('menuitem', { name: label, exact: true });
-    assert.equal(await b.getAttribute('data-tip'), label);
+    const tip = label === 'Ask Claude' ? 'Ask Claude · Claude is recommended' : label;
+    if (label === 'Ask Claude') {
+      assert.equal(await p.locator('#' + await b.getAttribute('aria-describedby')).textContent(), 'Claude is recommended');
+    }
     await b.hover();
-    await p.waitForFunction((label) => document.querySelector('#tip.show #tip-text')?.textContent === label, label);
+    await p.waitForFunction(text => document.querySelector('#tip.show #tip-text')?.textContent === text, tip);
   }
   await buttons.last().click();
   assert.ok(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'option-action' && m.id === 'connect-chatgpt')));
@@ -561,6 +759,14 @@ async function setup(t, over = {}) {
     selected: CLAUDE, engines: [EA(CLAUDE)], missing: [MISSING[0]], ...over,
   } }));
 }
+
+test('Calls opens the Meeting integration sheet without enabling it', async t => {
+  const s = await setup(t);
+  await s.evaluate(() => window.qa.emit({ type: 'focus', field: 'meetings-setup' }));
+  await setupSheet(s).waitFor();
+  assert.equal(await meetingSwitch(s).isChecked(), false);
+  assert.deepEqual(await messages(s, 'feature-on'), []);
+});
 
 async function deferFetch(s) {
   await s.evaluate(() => {
@@ -966,6 +1172,86 @@ test('A failed read can be retried, and calendar title markup stays text', async
   assert.equal(await setupSheet(s).getByText(title, { exact: true }).count(), 1);
 });
 
+test('very narrow Settings keeps only the active tab label and restores all names when they fit', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  const names = ['General', 'Coach', 'Assistants', 'Recording', 'Account', 'About'];
+  for (const width of [486, 446, 406, 486]) {
+    await p.setViewportSize({ width, height: 460 });
+    // Always require compact at 406 and full at 486. At other widths a scrollbar
+    // can change the fit. Measure all six labels, icons and gaps off the live row.
+    const compact = width === 406 ? true : width === 486 ? false : await p.locator('.tabs').evaluate(row => {
+      const full = row.cloneNode(true);
+      full.classList.remove('compact');
+      full.style.cssText = 'position: fixed; visibility: hidden; width: max-content; max-width: none';
+      row.after(full);
+      const needed = full.getBoundingClientRect().width;
+      full.remove();
+      return needed > row.getBoundingClientRect().width;
+    });
+    await p.waitForFunction(n => [...document.querySelectorAll('.tabs button span')].filter(el => el.offsetWidth).length === n, compact ? 1 : 6, { timeout: 2000 });
+    for (const name of names) {
+      const tab = p.getByRole('tab', { name, exact: true });
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+      const labels = await p.locator('.tabs button span:visible').allTextContents();
+      assert.deepEqual(labels, compact ? [name] : names);
+      if (!compact) continue;
+      for (const button of await tabs.all()) {
+        assert.ok(await button.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 36 && r.height >= 36 && r.right <= document.body.clientWidth - 12 &&
+            [r.left + 2, r.right - 2].every(x => [r.top + 2, r.bottom - 2].every(y => el.contains(document.elementFromPoint(x, y))));
+        }));
+      }
+    }
+    if (compact) {
+      await p.keyboard.press('ArrowRight');
+      assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
+      const about = tabs.last();
+      await about.hover();
+      assert.equal(await about.evaluate(el => getComputedStyle(el, '::after').content), '"About"');
+      assert.equal(await p.locator('.tabs').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    }
+  }
+  for (const width of [620, 621, 630, 640, 641, 640, 630, 621, 620]) {
+    await p.setViewportSize({ width, height: 460 });
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await p.locator('.tabs button span:visible').allTextContents(), names, `full labels at ${width}`);
+  }
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.setViewportSize({ width: 406, height: 460 });
+  const durations = await p.locator('.tabs.compact').evaluate(row => {
+    window.showTab('coach');
+    return row.getAnimations({ subtree: true })
+      .filter(a => a.effect.target.tagName === 'BUTTON' && a.effect.getKeyframes().some(k => k.width))
+      .map(a => a.effect.getTiming().duration);
+  });
+  assert.deepEqual(durations, [160, 160]);
+});
+
+test('Settings keeps every tab clear of the scrollbar in narrow panes', async (t) => {
+  const p = await page(t, 'settings', { ...settings({ routes: routes() }), platform: 'win32' });
+  await p.evaluate(() => document.fonts.ready);
+  const tabs = p.getByRole('tab');
+  assert.equal(await tabs.count(), 6);
+  for (const width of [480, 486, 500, 514, 540, 580, 621, 780]) {
+    await p.setViewportSize({ width, height: 460 });
+    await p.waitForFunction(() => !document.querySelector('.tabs.compact'));
+    assert.equal(await p.locator('.tabs button span:visible').count(), 6, `labels at ${width}`);
+    for (const tab of await tabs.all()) {
+      const clear = await tab.evaluate(button => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y => button.contains(document.elementFromPoint(x, y))));
+      });
+      assert.ok(clear, `${await tab.innerText()} at ${width}`);
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'), 'true');
+    }
+  }
+});
+
 test('a choice slides at once and stays smooth through main\'s reply and the redraw after it, with an acknowledgement', async (t) => {
   const data = card(settings({ routes: routes() }), { summary: { on: true, engines: [E('videodb'), E('codex'), E('claude-code')] } });
   const s = await page(t, 'settings', data);
@@ -1029,7 +1315,25 @@ test('Saved, Watch and page actions keep the selected call id, and Cancel leaves
   }
 });
 
-test('the live transcript comes back with the full bar after the pill: Expand, the shortcut, and again', async (t) => {
+test('Screen has the right accessible hint before a call and stays hidden without screen capture', async (t) => {
+  const p = await page(t, 'widget', {});
+  const button = p.locator('#ch-screen');
+  const show = screen => p.evaluate(screen => window.qa.emit({ type: 'state', state: { status: 'idle', visible: true, signedIn: true, screen } }), screen);
+  await show({ available: false });
+  assert.equal(await button.isVisible(), false);
+  for (const [screen, title] of [
+    [{ displaysOnly: true, state: 'off' }, 'Screen off'],
+    [{ displaysOnly: true, state: 'next', display: 2 }, 'Records display 2 when you start'],
+    [{ canPick: true, state: 'off' }, 'Screen off. Click to record a window.'],
+  ]) {
+    await show({ available: true, ...screen });
+    await button.waitFor({ state: 'visible' });
+    assert.equal(await button.getAttribute('data-tip'), title);
+    assert.equal(await button.getAttribute('aria-label'), title);
+  }
+});
+
+test('the live transcript stays with the pill and the full bar: Expand, the shortcut, and again', async (t) => {
   const p = await page(t, 'widget', {});
   const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
   await p.evaluate(() => {
@@ -1038,7 +1342,7 @@ test('the live transcript comes back with the full bar after the pill: Expand, t
     window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 0, running: true } });
   });
   await size('small');
-  await p.locator('#tx').waitFor({ state: 'hidden' }); // the pill hides it, after its short fade
+  await p.locator('#tx').waitFor({ state: 'visible' });
   await p.locator('#expand').click();
   await size('peek');
   await p.locator('#tx').waitFor({ state: 'visible' });
@@ -1047,30 +1351,817 @@ test('the live transcript comes back with the full bar after the pill: Expand, t
   await p.locator('#tx').waitFor({ state: 'visible' }); // full again, without the coach button
   await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
   await size('small');
-  await p.locator('#tx').waitFor({ state: 'hidden' });
+  await p.locator('#tx').waitFor({ state: 'visible' });
   await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
   await size('full');
   await p.locator('#tx').waitFor({ state: 'visible' });
 });
 
-test('the pill moves the live transcript to its own window, and back with the full bar; with it off, nothing pops', async (t) => {
-  for (const captions of [true, false]) {
+test('shrink and peek leave a manual pop-out alone and respect disabled captions', async (t) => {
+  for (const [captions, txPopped] of [[true, true], [false, false]]) {
     const p = await page(t, 'widget', {});
-    const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
-    const pops = () => p.evaluate(() => window.qa.sent.filter((m) => m.type === 'pill-tx').map((m) => m.small));
-    await p.evaluate((captions) => {
-      const base = { visible: true, signedIn: true, captions, transcript: true, options: {} };
-      window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } });
-      window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 0, running: true } });
-    }, captions);
-    await size('small');
-    assert.deepEqual(await pops(), [true], 'the pill asks for the popped window (main.js pops it only with the transcript on)');
-    await p.locator('#expand').click();
-    await size('peek');
-    assert.deepEqual(await pops(), [true], 'a peek leaves the popped window alone');
-    await p.evaluate(() => window.qa.emit({ type: 'toggle-minimise' }));
-    await size('full');
-    assert.deepEqual(await pops(), [true, false], 'the full bar takes it back');
+    const emit = (minimised) => p.evaluate((state) => window.qa.emit({ type: 'state', state }), {
+      status: 'recording', running: true, visible: true, signedIn: true, transcript: true, options: {},
+      minimised, txPopped, captions,
+    });
+    await emit(false);
+    await emit(true);
+    await p.locator('#bar[data-size="small"]').waitFor();
+    await p.locator('#stop').hover();
+    await p.locator('#bar[data-size="peek"]').waitFor();
+    assert.equal(await p.locator('#tx').isVisible(), false);
+    await emit(false);
+    await p.locator('#bar[data-size="full"]').waitFor();
+    assert.equal(await p.locator('#tx').isVisible(), false);
+    assert.deepEqual(await p.evaluate(() => window.qa.sent.filter(m => ['tx-pop', 'pill-tx'].includes(m.type))), []);
     await p.close();
   }
+});
+
+test('Minimise while recording, switched on during a recording, shrinks the bar now; off brings it back', async (t) => {
+  const p = await page(t, 'widget', {});
+  const size = (s) => p.locator(`#bar[data-size="${s}"]`).waitFor({ timeout: 6000 });
+  const base = { visible: true, signedIn: true, captions: true, transcript: true, options: {} };
+  await p.evaluate((base) => {
+    window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } });
+    window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 0, running: true } });
+  }, base);
+  await p.waitForTimeout(2500); // past the start's own delay: nothing shrinks while the setting is off
+  assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: true, elapsedMs: 3000, running: true } }), base);
+  await size('small');
+  assert.equal(await p.locator('#tx').isVisible(), true);
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', minimised: false, elapsedMs: 6000, running: true } }), base);
+  await size('full');
+  assert.equal(await p.locator('#tx').isVisible(), true);
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter(m => ['tx-pop', 'pill-tx'].includes(m.type))), []);
+});
+
+// Held full: the ⋮ list or the window picker keeps the bar full while it shows. Minimise turned on and then off in that
+// time must leave no shrink pending: once it goes, the bar stays full.
+for (const hold of ['list', 'picker']) {
+  test(`Minimise on then off while the bar is held full (${hold}): it stays full once the hold ends`, async (t) => {
+    const p = await page(t, 'widget', {});
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (extra) => p.evaluate(({ base, extra }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, ...extra } }), { base, extra });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec({ minimised: false });
+    await p.waitForTimeout(2300);
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'window', mode: 'live', windows: [], text: 'Choose a window to record' } }));
+    await rec({ minimised: true });
+    await p.waitForTimeout(300);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'held full while on');
+    await rec({ minimised: false });
+    // The hold ends.
+    if (hold === 'list') await p.locator('#more-btn').click();
+    if (hold === 'picker') await p.evaluate(() => window.qa.emit({ type: 'pill', pill: null }));
+    await p.waitForTimeout(1500);
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'no shrink once the hold ends, with Minimise off');
+  });
+}
+
+test('Minimise switched off during the shrink fade ends on the full bar', async (t) => {
+  const p = await page(t, 'widget', {});
+  const base = { visible: true, signedIn: true, options: {} };
+  const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+  await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+  await rec(false);
+  await p.waitForTimeout(2300);
+  await rec(true);
+  await p.waitForTimeout(40); // mid-fade, before the bar is small
+  await rec(false);
+  await p.waitForTimeout(1500);
+  assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small');
+});
+
+// A Stop clicked during the shrink fade must still stop once, even when Minimise turns off before the fade ends (its
+// size change waits behind the click, never in its place). Real mouse input, both motion settings.
+for (const motion of ['reduce', 'no-preference']) {
+  test(`Stop clicked during the shrink fade stops once, with Minimise turned off mid-fade (${motion})`, async (t) => {
+    const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+    t.after(() => p.close());
+    await p.addInitScript(() => {
+      const h = [];
+      window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+      window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+    });
+    await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+    const base = { visible: true, signedIn: true, options: {} };
+    const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+    await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+    await rec(false);
+    await p.waitForTimeout(2300);
+    const box = await p.locator('#stop').boundingBox();
+    await rec(true); // the shrink's fade begins
+    await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // Stop, during the fade
+    await rec(false); // Minimise off before the fade ends
+    await p.waitForTimeout(1500);
+    const stops = await p.evaluate(() => window.qa.sent.filter((m) => m && m.type === 'stop').length);
+    assert.equal(stops, 1, 'exactly one stop');
+    assert.notEqual(await p.locator('#bar').getAttribute('data-size'), 'small', 'ends on the full bar');
+  });
+}
+
+// Rapid changes of Minimise while the bar is changing size: the bar ends at the size the latest setting asks for.
+for (const motion of ['reduce', 'no-preference']) {
+  for (const [label, seq, want] of [['on, off, on', [true, false, true], 'small'], ['off, on, off', [false, true, false], 'full']]) {
+    test(`Minimise ${label} in quick succession ends ${want} (${motion})`, async (t) => {
+      const p = await browser.newPage({ offline: true, reducedMotion: motion, serviceWorkers: 'block' });
+      t.after(() => p.close());
+      await p.addInitScript(() => {
+        const h = [];
+        window.qa = { sent: [], emit: (m) => h.forEach((fn) => fn(m)) };
+        window.callmd = { on: (_, fn) => h.push(fn), send: (_, m) => window.qa.sent.push(m), invoke: async () => ({}) };
+      });
+      await p.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+      const base = { visible: true, signedIn: true, options: {} };
+      const rec = (minimised) => p.evaluate(({ base, minimised }) => window.qa.emit({ type: 'state', state: { ...base, status: 'recording', elapsedMs: 3000, running: true, minimised } }), { base, minimised });
+      await p.evaluate((base) => window.qa.emit({ type: 'state', state: { ...base, status: 'idle' } }), base);
+      const start = !seq[0];
+      await rec(start);
+      await p.waitForTimeout(2600); // a recording that starts with Minimise on becomes the pill about 2 s in
+      await rec(seq[0]); await p.waitForTimeout(60);
+      await rec(seq[1]); await p.waitForTimeout(100);
+      await rec(seq[2]);
+      await p.waitForTimeout(1300);
+      const size = await p.locator('#bar').getAttribute('data-size');
+      if (want === 'small') assert.equal(size, 'small');
+      else assert.notEqual(size, 'small');
+    });
+  }
+}
+
+test('a new reminder gets its full timeout after a gap in timer ticks', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => {
+    const card = id => ({ id, title: 'Meeting', action: { id: 'record', label: 'Record' }, ttlMs: 30000 });
+    const show = ids => window.qa.emit({ type: 'cards', cards: ids.map(card) });
+    show(['old']);
+    const clock = Date.now;
+    Date.now = () => clock() + 35000;
+    show(['old', 'new']);
+  });
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(29800);
+  assert.deepEqual(await expired(), ['old']);
+  await p.clock.runFor(100);
+  assert.deepEqual(await expired(), ['old', 'new']);
+});
+
+test('a hidden Windows card reports its current size and input region before another frame', async t => {
+  const p = await page(t, 'card', {}, { reducedMotion: 'no-preference' });
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 120 });
+  await p.reload();
+  const { messages, sliding } = await p.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true });
+    const cards = [{ id: 'first', title: 'Planning', action: { id: 'record', label: 'Record' } }];
+    window.qa.emit({ type: 'cards', cards, revision: 7 });
+    const sliding = document.getAnimations().some(a => a.animationName === 'card-in' && a.playState === 'running');
+    return { messages: window.qa.sent.filter(m => m.revision === 7), sliding };
+  });
+  assert.ok(sliding);
+  assert.deepEqual(messages.map(m => m.type), ['size', 'shape']);
+  assert.equal(messages[1].parts.length, 1);
+  assert.ok(messages[1].parts[0].x > 24);
+  assert.equal(messages[1].parts[0].width, 344);
+  await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+  await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.parts[0]?.x === 24);
+});
+
+test('Windows reminders resume expiry after leaving, moving or replacing the card', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  const show = id => p.evaluate(id => {
+    const cards = id ? [{ id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000 }] : [];
+    window.qa.emit({ type: 'cards', cards });
+  }, id);
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await show('first');
+  const box = await p.locator('.act').boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await p.mouse.move(point.x, point.y);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), []);
+  await p.mouse.move(2, 300);
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first']);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+
+  await show(null);
+  await p.clock.runFor(250);
+  await show('second');
+  const move = pos => p.evaluate(pos => window.qa.emit({ type: 'pointer', ...pos }), pos);
+  await move(point);
+  await p.clock.runFor(1300);
+  assert.deepEqual(await expired(), ['first'], 'a stationary pointer holds a newly placed card');
+  await move({ x: -30, y: -10 });
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second']);
+  await move(point);
+  await show(null);
+  await show('third');
+  await p.clock.runFor(1100);
+  assert.deepEqual(await expired(), ['first', 'second', 'third'], 'no stale hold after the stack empties');
+});
+
+for (const deviceScaleFactor of [1, 1.5]) for (const reducedMotion of ['reduce', 'no-preference']) {
+  test(`Windows card snapshots ignore a hidden close button and hold an exposed one (${deviceScaleFactor}x, ${reducedMotion})`, async t => {
+    const p = await page(t, 'card', {}, { deviceScaleFactor, reducedMotion });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.setViewportSize({ width: 380, height: 180 });
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    const show = async ids => {
+      await p.evaluate(ids => window.qa.emit({ type: 'cards', cards: ids.map(id => ({
+        id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+      })) }), ids);
+      await p.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+      await p.clock.runFor(50);
+    };
+    const snapshot = y => p.evaluate(y => window.qa.emit({ type: 'pointer', x: 21, y }), y);
+    const sent = type => p.evaluate(type => window.qa.sent.filter(m => m.type === type).map(m => m.card), type);
+
+    await show(['one', 'two']);
+    // This point is over the protruding button but outside the card. No mouseleave will follow.
+    await snapshot(12);
+    await p.clock.runFor(1200);
+    assert.deepEqual(await sent('expired'), ['one', 'two']);
+
+    await show(['upper', 'lower']);
+    await p.clock.runFor(250);
+    for (const card of await p.locator('.card').all()) {
+      const box = await card.boundingBox();
+      await p.mouse.move(150, box.y + 24);
+      const y = box.y + 2;
+      await p.mouse.move(21, y);
+      await snapshot(y);
+      await p.clock.runFor(1200);
+      assert.deepEqual(await sent('expired'), ['one', 'two']);
+      await p.mouse.click(21, y);
+    }
+    assert.deepEqual(await sent('close'), ['upper', 'lower']);
+  });
+}
+
+test('Windows shapes the exposed close button on entry, switching cards and exit with reduced motion', async t => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['first', 'second'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' },
+  })) }));
+  const cards = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const buttons = await p.locator('.x').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const { widgetRects } = require('../recorder/windows');
+  for (const index of [-1, 0, 1, -1]) {
+    if (index === -1) await p.mouse.move(3, 3);
+    else await p.mouse.move(150, cards[index].top + 20);
+    await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape'));
+    const parts = await p.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return window.qa.sent.findLast(m => m.type === 'shape').parts;
+    });
+    const region = widgetRects(parts, p.viewportSize(), 'win32');
+    const hit = (x, y) => region.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    for (const [i, b] of buttons.entries()) assert.equal(hit(b.x + 4, b.y + 9), i === index);
+    assert.equal(hit(150, (cards[0].bottom + cards[1].top) / 2), false);
+  }
+});
+
+test('Windows reminders count down in the gap between cards and pause on re-entry', async (t) => {
+  const p = await page(t, 'card', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.setViewportSize({ width: 380, height: 180 });
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload();
+  await p.evaluate(() => window.qa.emit({ type: 'cards', cards: ['one', 'two'].map(id => ({
+    id, title: 'Planning', action: { id: 'join', label: 'Join and record' }, ttlMs: 1000,
+  })) }));
+  const [first, second] = await p.locator('.card').evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+  const gap = (first.bottom + second.top) / 2;
+  const expired = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'expired').map(m => m.card));
+  await p.mouse.move(150, first.y + 24);
+  await p.clock.runFor(1200);
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(600);
+  await p.evaluate(y => window.qa.emit({ type: 'pointer', x: 150, y }), gap);
+  await p.mouse.move(150, second.y + 24);
+  await p.clock.runFor(1200);
+  assert.deepEqual(await expired(), [], 're-entering a card after a gap snapshot pauses both');
+  await p.mouse.move(150, gap);
+  await p.clock.runFor(500);
+  assert.deepEqual(await expired(), ['one', 'two'], 'both stays in the gap counted towards expiry');
+});
+
+for (const anchored of [false, true]) {
+  test(`removing the upper reminder rechecks a stationary pointer (bottom anchored: ${anchored})`, async t => {
+    const p = await page(t, 'card', {});
+    await p.setViewportSize({ width: 380, height: 146 });
+    await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+    await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await p.reload();
+    await p.evaluate(() => {
+      const item = { title: 'Planning', action: { id: 'join', label: 'Join and record' } };
+      window.lower = { ...item, id: 'lower', ttlMs: 1200 };
+      window.qa.emit({ type: 'cards', cards: [{ ...item, id: 'upper' }, lower] });
+    });
+    await p.clock.runFor(300);
+    // Only screen-relative snapshots model a stationary cursor while the native window moves.
+    await p.evaluate(() => window.qa.emit({ type: 'pointer', x: 150, y: 78 }));
+    await p.evaluate(() => {
+      window.qa.emit({ type: 'cards', cards: [lower] });
+      window.qa.emit({ type: 'pointer', x: 150, y: 78 });
+    });
+    await p.clock.runFor(250);
+    const [before, after] = await p.evaluate(() => {
+      const heights = window.qa.sent.filter(m => m.type === 'size').map(m => m.height);
+      return [heights[0], heights.at(-1)];
+    });
+    assert.ok(after < before, 'report final height after the outgoing card leaves layout');
+    const y = 78 - (anchored ? before - after : 0);
+    const target = await p.evaluate(y => {
+      window.qa.emit({ type: 'pointer', x: 150, y });
+      return document.elementFromPoint(150, y)?.closest('.card')?.dataset.id;
+    }, y);
+    assert.equal(target, anchored ? 'lower' : undefined);
+    await p.clock.runFor(1900);
+    assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'expired')), !anchored);
+  });
+}
+
+for (const theme of ['light', 'dark']) {
+  test('pop-out Search keeps room for the query and controls at the minimum width, ' + theme, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 460, height: 420 });
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (let uid = 1; uid <= 120; uid++) {
+        emit({ type: 'caption', caption: { uid, src: 'me', text: 'Project status', final: true, at: uid * 30000 } });
+      }
+      emit({ type: 'pinned', uid: 1 });
+    });
+    await p.locator('#q').fill('Project');
+    await p.keyboard.press('Shift+Enter');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '120/120');
+    for (const width of [460, 400, 360, 460]) {
+      await p.setViewportSize({ width, height: 420 });
+      await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const state = await p.evaluate(() => {
+        const el = id => document.getElementById(id);
+        const hit = ['q', 'prev', 'next', 'clear', 'pins', 'copy'].every(id => {
+          const b = el(id).getBoundingClientRect();
+          return el(id).contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        });
+        return { hit, query: el('q').value, width: el('q').getBoundingClientRect().width,
+          clock: el('clock').textContent, time: !el('tm').hidden, pins: el('pins-n').checkVisibility(),
+          label: el('pins').ariaLabel, title: el('pins').title, count: el('count').textContent };
+      });
+      assert.ok(state.hit && state.width >= 96, JSON.stringify(state));
+      assert.equal(state.query, 'Project');
+      assert.equal(state.count, '120/120');
+      assert.equal(state.clock, '1:02:03');
+      assert.equal(state.time, width === 460);
+      if (width === 460) assert.ok(state.pins);
+      if (!state.pins) assert.ok(state.label.includes('1') && state.title === state.label);
+    }
+    await p.setViewportSize({ width: 360, height: 320 });
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('#q').inputValue(), '');
+    assert.ok(await p.locator('#tm').isVisible());
+  });
+}
+
+for (const theme of ['light', 'dark']) {
+  test('the 400×440 transcript keeps three lines, suggestions and controls usable in ' + theme, async t => {
+    const p = await page(t, 'sidepanel', {}, { deviceScaleFactor: 1.5 });
+    await p.emulateMedia({ colorScheme: theme });
+    await p.setViewportSize({ width: 400, height: 440 });
+    // The snapshot may arrive after the initially hidden chips have finished layout.
+    await p.evaluate(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))));
+    await p.evaluate(() => {
+      const { emit } = window.qa;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 3723000 } });
+      for (const [i, text] of ['Can we share the notes?', 'Yes, after the meeting.', 'Thanks for checking.'].entries()) {
+        emit({ type: 'caption', caption: { uid: i + 1, src: i === 1 ? 'them' : 'me', text, final: true, at: 6000 * i } });
+      }
+    });
+    await p.waitForSelector('.ut');
+    await p.evaluate(() => document.fonts.ready.then(() => true));
+    const visible = await p.evaluate(() => {
+      const mid = document.querySelector('.mid').getBoundingClientRect();
+      return [...document.querySelectorAll('.ut')].filter(row => {
+        const r = row.getBoundingClientRect();
+        return r.top >= mid.top && r.bottom <= mid.bottom &&
+          row.contains(document.elementFromPoint(r.left + 5, r.top + 5));
+      }).length;
+    });
+    assert.equal(visible, 3);
+    assert.equal(await p.locator('#clock').innerText(), '1:02:03');
+    assert.match(await p.locator('#band-t').innerText(), /^Tip/);
+    for (const id of ['tab-tx', 'tab-coach', 'dock', 'q', 'copy', 'band-x', 'stop', 'ask']) {
+      await p.locator('#' + id).click({ trial: true });
+    }
+    const chips = p.locator('#chips');
+    assert.ok(await chips.locator('.chip').count() > 1);
+    await p.waitForFunction(() => document.querySelector('#chips.more-end:not(.more-start)'));
+    await chips.hover();
+    await p.mouse.wheel(0, 300);
+    await p.waitForFunction(() => document.querySelector('#chips.more-start:not(.more-end)'));
+    assert.notEqual(await chips.evaluate(el => getComputedStyle(el).maskImage), 'none');
+    const last = chips.locator('.chip').last();
+    const end = await last.boundingBox();
+    const strip = await chips.boundingBox();
+    assert.ok(end.x >= strip.x && end.x + end.width <= strip.x + strip.width + 0.5);
+    await last.click({ trial: true });
+    await p.locator('#q').fill('notes');
+    await p.waitForFunction(() => document.getElementById('count').textContent === '1/1');
+    assert.ok((await p.locator('#q').boundingBox()).width >= 96);
+  });
+}
+
+test('the transcript header drags the window and its buttons and fields keep their own input', async t => {
+  const p = await page(t, 'sidepanel', {});
+  const region = selector => p.locator(selector).first().evaluate(e => getComputedStyle(e).webkitAppRegion);
+  assert.equal(await region('#txh'), 'drag');
+  for (const selector of ['#tab-tx', '#tab-coach', '#dock', '#q', '#ask']) assert.equal(await region(selector), 'no-drag');
+  await p.locator('#q').click();
+  await p.keyboard.type('meeting');
+  assert.equal(await p.locator('#q').inputValue(), 'meeting');
+  await p.locator('#dock').click();
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.map(m => m.type)), ['ready', 'dock']);
+});
+
+for (const [width, height] of [[360, 320], [400, 440], [460, 632], [540, 420], [460, 800]]) {
+  test(`pop-out Stop and Ask receive centre clicks with a live transcript at ${width}×${height}`, async t => {
+    const panel = { width, height };
+    const p = await page(t, 'sidepanel', {});
+    await p.setViewportSize({ width: panel.width, height: panel.height });
+    await p.evaluate(() => {
+      const emit = window.qa.emit;
+      emit({ type: 'snapshot', opening: 1, snapshot: null });
+      emit({ type: 'state', state: { status: 'recording', signedIn: true, transcript: true, captions: true, elapsedMs: 12000 } });
+      emit({ type: 'caption', caption: { uid: 1, src: 'me', text: 'When can we share the notes?', final: true, at: 4000 } });
+      emit({ type: 'caption', caption: { uid: 2, src: 'them', text: 'I can send them this afternoon.', final: true, at: 6000 } });
+    });
+    await p.waitForSelector('.ut');
+    assert.equal(await p.locator('.ut').count(), 2);
+    const tip = await p.locator('#band-t').textContent();
+    assert.match(tip, /^Tip/);
+    assert.equal(await p.locator('#band').isVisible(), panel.height >= 272);
+    assert.equal(await p.locator('.chips').isVisible(), panel.height >= 350);
+    const clickCentre = async id => {
+      const r = await p.locator('#' + id).boundingBox();
+      await p.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    };
+    await clickCentre('stop');
+    assert.equal(await p.evaluate(() => window.qa.sent.filter(m => m.type === 'stop').length), 1);
+    await clickCentre('ask');
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'ask');
+    await p.keyboard.type('What changed?');
+    await clickCentre('send');
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'ask' && m.question === 'What changed?')));
+    assert.ok((await p.locator('.mid').boundingBox()).height >= 60);
+    if (panel.height === 320) {
+      const mid = await p.locator('.mid').boundingBox();
+      for (const row of await p.locator('.ut').all()) {
+        const line = await row.boundingBox();
+        assert.ok(line.y >= mid.y && line.y + line.height <= mid.y + mid.height);
+      }
+      await p.setViewportSize({ width: panel.width, height: 400 });
+      assert.ok(await p.locator('.chips').isVisible());
+      assert.ok(await p.locator('#band').isVisible());
+      assert.equal(await p.locator('#band-t').textContent(), tip, 'the notice was not dismissed');
+    }
+  });
+}
+
+for (const kind of ['limit', 'window-gone']) {
+  test(`X11 includes the whole ${kind} Skip chip alongside a tooltip and transcript until pointer exit`, async (t) => {
+    const { Recorder } = require('../recorder/lib/recorder');
+    const { widgetRects } = require('../recorder/windows');
+    const pill = kind === 'limit'
+      ? Recorder.prototype.limitPill.call({ limitMs: () => 3600000 }, { limit: {} })
+      : Recorder.prototype.windowPromptPill({ windowPrompt: { app: 'Editor', kind: 'closed' } });
+    const p = await page(t, 'widget', {});
+    await p.setViewportSize({ width: 764, height: 720 });
+    await p.evaluate((pill) => {
+      window.qa.emit({ type: 'shape' });
+      window.qa.emit({ type: 'state', state: { status: 'recording', signedIn: true, visible: true, running: true, transcript: true, captions: true, options: {} } });
+      window.qa.emit({ type: 'pill', pill });
+    }, pill);
+    const shape = async () => widgetRects(await p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape').parts), p.viewportSize());
+    const hits = (rects, x, y) => rects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    await p.locator('#tx.show').waitFor();
+    await p.locator('#panel.show').hover();
+    await p.locator('#msg-close').hover();
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('#tip')).opacity === '1');
+    const { x, y, width, height } = await p.locator('#msg-close').boundingBox();
+    assert.deepEqual([width, height], [20, 20]);
+    const rects = await shape();
+    const tip = await p.locator('#tip').boundingBox();
+    const arrow = [x + 10, tip.y + tip.height + 2];
+    assert.ok(hits(rects, ...arrow));
+    assert.equal(hits(rects, tip.x, arrow[1]), false);
+    assert.equal(await p.locator('#tip').evaluate(el => getComputedStyle(el, '::after').pointerEvents), 'none');
+    let marked = 0, covered = 0;
+    for (let i = 0; i < width; i++) for (let j = 0; j < height; j++) {
+      if (Math.hypot(i + 0.5 - 10, j + 0.5 - 10) > 10) continue;
+      marked++;
+      if (hits(rects, x + i, y + j)) covered++;
+    }
+    assert.equal(covered, marked);
+    assert.equal(hits(rects, x, y), false);
+    await p.mouse.click(x + 2, y + 10);
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'pill-action' && m.id === 'dismiss')));
+    await p.mouse.move(-1, -1);
+    await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape').parts.length === 3);
+    const left = await shape();
+    assert.equal(hits(left, x + 2, y + 10), false);
+    assert.equal(hits(left, ...arrow), false);
+  });
+}
+
+test('the visible stop warning counts down in place and leaves the next message alone', async (t) => {
+  const p = await page(t, 'widget', {});
+  await p.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await p.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  await p.reload(); // register the page's intervals on the test clock
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { status: 'recording', running: true, visible: true } }));
+  const countdown = p.locator('#msg-text .countdown');
+  for (const kind of ['limit', 'end']) {
+    await p.evaluate((kind) => {
+      const limit = kind === 'limit';
+      window.qa.emit({ type: 'pill', pill: {
+        kind, text: limit ? 'This recording stops at the 1-hour limit.' : 'Meeting over?',
+        stopsAt: Date.now() + 61000, actions: [{ id: limit ? 'extend' : 'keep', label: limit ? 'Keep going' : 'Keep recording' }],
+      } });
+      window.qa.button = document.querySelector('#msg-actions button');
+    }, kind);
+    assert.equal(await countdown.textContent(), ' Stops in 1:01.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 1:00.');
+    await p.clock.runFor(1000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:59.');
+    await p.clock.fastForward(61000);
+    assert.equal(await countdown.textContent(), ' Stops in 0:00.');
+    assert.ok(await p.evaluate(() => window.qa.button?.isConnected), 'the action was not rebuilt');
+  }
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'flash', flash: { kind: 'pin', text: 'Pinned a moment' } });
+    window.qa.emit({ type: 'pill', pill: null });
+  });
+  await p.clock.runFor(1250);
+  assert.equal(await p.locator('#msg-text').textContent(), 'Pinned a moment');
+  await p.evaluate(() => window.qa.emit({ type: 'pill', pill: { kind: 'end', text: 'Meeting over?' } }));
+  await p.clock.runFor(1250);
+  assert.equal(await countdown.count(), 0, 'no automatic stop without a deadline');
+});
+
+for (const interruption of ['pause', 'sleep']) {
+  test(`the limit warning excludes a three-minute ${interruption} from recording time`, async (t) => {
+    const { Recorder } = require('../recorder/lib/recorder');
+    const { RecordingClock } = require('../recorder/lib/schedule');
+    const Q = require('../recorder/lib/prompts');
+    const p = await page(t, 'widget', {});
+    const start = Date.UTC(2026, 0, 1);
+    const at = minute => start + minute * 60_000;
+    let now = at(85);
+    t.mock.method(Date, 'now', () => now);
+    await p.clock.install({ time: new Date(now - 1000) });
+    await p.clock.pauseAt(new Date(now));
+    await p.reload();
+
+    // Use main's card routing with its real question stack, without opening Electron.
+    const pills = [];
+    const questions = new Q.Questions();
+    const main = fs.readFileSync(new URL('../recorder/main.js', import.meta.url), 'utf8');
+    const routing = vm.createContext({ Q, questions, Date, lastRecorderPillAt: 0, renderPill: () => pills.push(questions.current()) });
+    for (const fn of ['setPill', 'updatePill', 'onRecorderPill']) {
+      vm.runInContext(main.match(new RegExp('function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], routing);
+    }
+
+    // Drive the real clock, pause and wake paths without opening capture devices or writing a meeting.
+    const m = {
+      live: true, clock: new RecordingClock(), limit: { warnedAt: 85 * 60_000, asking: true },
+      muted: {}, ends: {}, notices: {}, sockets: {}, wakers: [], captureQueue: Promise.resolve(),
+    };
+    m.clock.start(start);
+    const rec = Object.assign(Object.create(Recorder.prototype), {
+      m, status: 'recording', d: { getSettings: () => ({}), ui: { pill: routing.onRecorderPill } },
+      publish() {}, append() {}, syncTranscript() {}, log() {},
+    });
+    routing.recorder = rec;
+    const countdown = p.locator('#msg-text .countdown');
+    const flush = async () => {
+      await p.evaluate(state => window.qa.emit({ type: 'state', state }), {
+        status: rec.status, running: !m.paused && !m.sleptAt, elapsedMs: m.clock.elapsedMs(), visible: true,
+      });
+      for (const pill of pills.splice(0)) await p.evaluate(pill => window.qa.emit({ type: 'pill', pill }), pill);
+    };
+    const check = async (text) => {
+      await flush();
+      assert.equal((await countdown.allTextContents()).join(''), text);
+    };
+    rec.renderAsk(m);
+    await check(' Stops in 5:00.');
+    const card = p.locator('#panel');
+    const cardHeight = async () => {
+      await p.clock.runFor(32); // let the card enter before measuring its rendered bounds
+      await p.evaluate(() => document.fonts.ready);
+      return (await card.boundingBox()).height;
+    };
+    const runningHeight = await cardHeight();
+    now = at(86);
+    await p.clock.fastForward(60_000);
+    if (interruption === 'pause') {
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.pause();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+      await check(' Stops in 4:00.');
+      assert.equal(await cardHeight(), runningHeight);
+    } else {
+      rec.onSleep();
+      await check('');
+    }
+    now = at(89);
+    await p.clock.fastForward(3 * 60_000);
+    if (interruption === 'pause') {
+      await check(' Stops in 4:00.');
+      routing.setPill('quit', Q.quitPill());
+      await flush();
+      await rec.resume();
+      await flush();
+      assert.equal(await p.locator('#msg-tag').textContent(), Q.quitPill().tag);
+      routing.setPill('quit', null);
+    } else {
+      await rec.onWake();
+    }
+    await check(' Stops in 4:00.');
+    assert.equal(await cardHeight(), runningHeight);
+    await p.clock.fastForward(60_000);
+    assert.equal(await countdown.textContent(), ' Stops in 3:00.');
+  });
+}
+
+test('Windows reports the painted bar for fallback through reveal, compact Stop and reload', async t => {
+  const { widgetRects } = require('../recorder/windows');
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+  await p.reload();
+  const documentId = () => p.evaluate(() => window.qa.sent.find(m => m.type === 'ready').shapeId);
+  const id = await documentId();
+  assert.ok(id);
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: {
+      signedIn: true, status: 'recording', visible: true, captions: false,
+      screen: { available: true, display: 1, state: 'recording', label: 'Display 1' },
+    } });
+    window.qa.emit({ type: 'shape' });
+  });
+  async function checkBar(selectors) {
+    await p.waitForFunction(() => window.qa.sent.findLast(m => m.type === 'shape')?.moving === false);
+    const shape = await p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+    assert.equal(shape.shapeId, id);
+    const surfaces = shape.parts.filter(part => part.surface);
+    assert.equal(surfaces.length, 1);
+    const rects = widgetRects(surfaces, p.viewportSize(), 'win32');
+    for (const selector of selectors) {
+      const button = await p.locator(selector).boundingBox();
+      const x = button.x + button.width / 2;
+      const y = button.y + button.height / 2;
+      assert.ok(rects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height), selector);
+    }
+  }
+  await checkBar(['#stop', '#more-btn']);
+  await p.evaluate(() => { window.qa.sent.length = 0; });
+  await p.locator('#ch-screen').hover();
+  await p.waitForFunction(() => window.qa.sent.some(m => m.type === 'shape' && m.moving));
+  await checkBar(['#stop', '#more-btn']);
+  await p.mouse.move(0, 0);
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { minimised: true } }));
+  await p.locator('#bar[data-size="small"]').waitFor();
+  await checkBar(['#quick-stop:visible, #stop:visible', '#expand']);
+  await p.reload();
+  assert.notEqual(await documentId(), id);
+});
+
+test('Windows registers the bar shape even when hit testing already starts in native mode', async t => {
+  const p = await page(t, 'widget', {});
+  await p.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await p.reload();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'state', state: { signedIn: true, status: 'recording', visible: true } });
+    window.qa.emit({ type: 'shape' });
+    window.qa.emit({ type: 'shape' });
+  });
+  await p.waitForFunction(() => document.documentElement.classList.contains('shaped') &&
+    window.qa.sent.some(m => m.type === 'shape' && m.parts[0]?.width > 0));
+  const count = () => p.evaluate(() => window.qa.sent.filter(m => m.type === 'shape').length);
+  // A replacement question can have exactly the same geometry as its predecessor.
+  const latest = () => p.evaluate(() => window.qa.sent.findLast(m => m.type === 'shape'));
+  const previous = await latest();
+  const initial = await count();
+  await p.evaluate(() => window.qa.emit({ type: 'shape', refresh: true }));
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, initial);
+  assert.deepEqual(await latest(), previous);
+  const before = await count();
+  await p.evaluate(() => {
+    window.qa.emit({ type: 'shape' });
+    window.dispatchEvent(new Event('resize'));
+  });
+  await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, before);
+  assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+});
+
+test('Settings separates short names from explanations and live values', async t => {
+  const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
+  for (const id of ['account', 'version', 'name-record', 'name-stop', 'name-minimise']) {
+    assert.equal(await s.locator('#' + id).evaluate(node => node.parentNode.matches('.value') && !node.closest('label')), true, id);
+  }
+  for (const [id, text] of Object.entries({
+    dnd: 'Do not disturb', 'call-action': 'In Zoom, Meet, Teams or Slack huddles',
+    review: 'Opens in Call.md', 'coach-prompt': 'Uses a little VideoDB credit',
+    notice: 'A reminder to tell people, with Copy', 'open-during': 'A chat follows the call, a few minutes in',
+  })) {
+    const info = s.locator('label[for="' + id + '"] + .info');
+    assert.equal(await info.getAttribute('aria-label'), text);
+    assert.equal(await info.getAttribute('data-tip'), text);
+  }
+  for (const info of await s.locator('button.info').all()) {
+    assert.equal(await info.evaluate(b => b.closest('label, h2, [role="switch"]') === null), true);
+    assert.equal(await info.getAttribute('aria-label'), await info.getAttribute('data-tip'));
+    const label = info.locator('..').locator('label[for]');
+    if (await label.count()) {
+      const control = s.locator('#' + await label.getAttribute('for'));
+      assert.equal(await s.getByLabel(await label.textContent(), { exact: true }).and(control).count(), 1);
+    }
+  }
+  assert.equal(await s.locator('#keys-note').isHidden(), true);
+  await s.evaluate(() => { window.qa.data.settings.dnd_until = Date.now() + 3600000; window.qa.emit({ type: 'changed' }); });
+  await s.waitForFunction(() => document.querySelector('#dnd').value === 'hour');
+  assert.match(await s.locator('#dnd option:checked').textContent(), /^Until /);
+  const labels = await s.locator('.row label').evaluateAll(nodes => nodes.map(n => n.innerText.trim()));
+  assert.deepEqual(labels.filter(name => name.endsWith('…') || name.split(/\s+/).length > 4), []);
+  await s.locator('#tabbtn-assistants').click();
+  assert.ok(await s.locator('label[for="summary"] + #summary-info').isVisible());
+  assert.equal(await s.getByRole('switch', { name: 'Summary after each call', exact: true }).count(), 1);
+  await s.locator('#tabbtn-general').click();
+  for (const role of ['heading', 'group']) {
+    assert.equal(await s.getByRole(role, { name: 'Shortcuts', exact: true }).count(), 1, role);
+  }
+  assert.equal(await s.locator('#shortcuts-head + .info').getAttribute('aria-label'), 'They work from any app.');
+});
+
+test('mixed-script summary and transcript keep their line height and use the bundled Devanagari weights offline', async t => {
+  const p = await page(t, 'app', { account, routes: routes() });
+  const samples = await p.evaluate(async () => {
+    const results = [];
+    const summary = document.createElement('section');
+    summary.className = 'tab-content';
+    document.body.append(summary);
+    for (const weight of [400, 500, 700]) {
+      for (const cls of ['outcome', 'bub']) {
+        const row = document.createElement('p');
+        row.className = cls;
+        row.style.fontWeight = weight;
+        row.style.width = 'max-content';
+        row.textContent = 'English';
+        summary.append(row);
+        const css = getComputedStyle(row);
+        const font = weight + ' ' + css.fontSize + ' ' + css.fontFamily;
+        await document.fonts.load(font, row.textContent);
+        const height = row.offsetHeight;
+        row.textContent = 'UI समीक्षा कि की कु कृ क् ड्राफ़्ट शुक्रवार ₹45,000';
+        const faces = await document.fonts.load(font, row.textContent);
+        results.push({ same: height === row.offsetHeight, line: css.lineHeight,
+          devanagari: faces.some(f => f.family.includes('Call.md Devanagari') && f.status === 'loaded' && f.weight === '400 700') });
+      }
+    }
+    return results;
+  });
+  assert.deepEqual(samples.map(r => r.line), ['26px', '20px', '26px', '20px', '26px', '20px']);
+  for (const sample of samples) assert.ok(sample.same && sample.devanagari, JSON.stringify(sample));
 });

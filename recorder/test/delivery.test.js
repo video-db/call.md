@@ -23,10 +23,12 @@ function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing } = 
   const known = new Set(ours);
   const d = new Delivery({
     log: (level, msg, extra) => seen.logs.push({ level, msg, ...(extra || {}) }),
+    canSend: () => true,
     token: async () => {
       seen.tokens += 1;
       const t = await token(seen.tokens);
-      return t === 'tok' ? `tok-${seen.tokens}` : t;
+      const value = t === 'tok' ? `tok-${seen.tokens}` : t;
+      return () => value;
     },
     knows: (sessionId) => known.has(sessionId),
     onState: (sessionId, job) => seen.states.push([sessionId, job.state, job.percent]),

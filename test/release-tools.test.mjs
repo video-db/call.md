@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareVersions, changelogTop, versionProblems, releaseConfigProblems } from '../scripts/release-preflight.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkReleaseSource, compareVersions, changelogTop, versionProblems, releaseConfigProblems } from '../scripts/release-preflight.mjs';
 import { decideWorktree, decideBranch } from '../scripts/release-cleanup.mjs';
 
 const plugin = { version: '2.0.4' };
@@ -46,4 +50,32 @@ test('clean-up fast-forwards the main checkout and keeps the default branch [RT-
   assert.equal(decideBranch({ name: 'main', notInMain: 0 }).action, 'keep');
   assert.equal(decideBranch({ name: 'release-build', notInMain: 0, openPr: false }).action, 'remove');
   assert.equal(decideBranch({ name: 'x', notInMain: 2, pushed: true }).action, 'keep');
+});
+
+test('preflight requires the exact version branch tip, including on a detached checkout', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'release-source-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const commit = () => git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'fixture');
+  git('init', '-q', '-b', 'release/1.2.3');
+  git('remote', 'add', 'origin', cwd);
+  commit();
+  const old = git('rev-parse', 'HEAD');
+  assert.equal(checkReleaseSource('1.2.3', { cwd }), 'at origin/release/1.2.3 ' + old);
+  commit();
+  const tip = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '--detach', old);
+  git('update-ref', 'refs/remotes/origin/main', old);
+  assert.throws(() => checkReleaseSource('1.2.3', { cwd }), /must match origin\/release\/1\.2\.3/);
+  git('checkout', '-q', '--detach', tip);
+  assert.equal(checkReleaseSource('1.2.3', { cwd }), 'at origin/release/1.2.3 ' + tip);
+  assert.throws(() => checkReleaseSource('1.2.4', { cwd }), /fetch/);
+});
+
+test('release preflight rejects trial and offline arguments before running checks', () => {
+  for (const flag of ['--trial', '--no-fetch']) {
+    assert.throws(() => execFileSync(process.execPath, ['scripts/release-preflight.mjs', flag],
+      { cwd: new URL('../', import.meta.url), stdio: 'pipe' }), /Usage: node scripts\/release-preflight/);
+  }
 });

@@ -7,6 +7,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 const CHANNELS = new Set(['widget', 'settings', 'card', 'transcript', 'app']);
 
 contextBridge.exposeInMainWorld('callmd', {
+  settingsPane: process.argv.includes('--settings-pane'),
+  platform: process.platform,
   send(channel, message) {
     if (CHANNELS.has(channel)) ipcRenderer.send(channel, message);
   },

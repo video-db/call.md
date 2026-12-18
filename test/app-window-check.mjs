@@ -277,6 +277,7 @@ async function platformCheck(settingsData, appState) {
 const fs = require('fs');
 const read = () => JSON.parse(fs.readFileSync(${JSON.stringify(dataFile)}, 'utf8'));
 window.callmd = {
+  get platform() { return read().settings.platform; },
   send() {},
   on() {},
   invoke(channel, message) {
@@ -330,7 +331,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
       };
       fs.writeFileSync(dataFile, JSON.stringify({ settings }));
       await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
-      await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0);
+      await p.waitForFunction(() => document.getElementById('language').options.length > 0);
       await p.evaluate(() => window.showTab('assistants'));
       const tab = p.locator('#tab-assistants');
       assert.equal(await tab.locator('.asst .logo.off').count(), none ? 2 : 1);
@@ -363,7 +364,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1000, height: 900, webPref
         fs.writeFileSync(dataFile, JSON.stringify({ settings, app }));
         const label = `${platform}, ${signedIn ? 'signed in' : 'signed out'}`;
         await p.goto(`file://${path.join(ROOT, 'recorder', 'ui', 'settings.html')}`);
-        await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('meetings-dir').textContent.length > 0);
+        await p.waitForFunction(() => typeof window.showTab === 'function' && document.getElementById('language').options.length > 0);
         await p.evaluate(() => window.showTab('assistants'));
         await sleep(300);
         const look = await broken('#tab-assistants');
@@ -425,12 +426,13 @@ try {
   await shot('calls-dark');
   const settingsPage = async () => { for (let i = 0; i < 60; i++) { const p = context.pages().find(p => !p.isClosed() && p.url().endsWith('/settings.html')); if (p) return p; await sleep(100); } return null; };
   const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
-  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.getElementById('meetings-dir').textContent.length > 0); };
+  const hiddenSettings = p => p.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
+  const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false'); };
   const account = async (message) => {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);
     const reply = await s.evaluate((m) => window.callmd.invoke('settings', m), message);
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     return reply;
   };
   // Signed out, Claude and ChatGPT need the account: the Connect page, a call's page and Settings › Assistants offer
@@ -462,7 +464,7 @@ try {
       await page.waitForFunction((m) => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
       await shot(`settings-assistants-signed-out-${mode}`);
     }
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
   }
   // Signed in from here on (the credit checks at the end sign out and in again).
   assert.equal((await account({ type: 'apikey', key: KEY })).ok, true, 'signed in to the stand-in');
@@ -547,11 +549,12 @@ try {
   await chooser.waitFor();
   assert.equal(await chooser.getByRole('button', { name: 'Make default' }).count(), 2);
   assert.equal(ownAsks().length, 0);
-  await chooser.locator('.connect-row').filter({ hasText: 'Claude' }).getByRole('button', { name: 'Make default' }).click();
+  const chosenAssistant = 'Claude';
+  await chooser.locator('.connect-row').filter({ hasText: chosenAssistant }).getByRole('button', { name: 'Make default' }).click();
   await chooser.waitFor({ state: 'detached' });
   await page.locator('#nav-calls').click();
   await page.locator('.call-row').first().click();
-  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask Claude about this call');
+  assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), `Ask ${chosenAssistant} about this call`);
   assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude · change in Settings › Assistants');
   for (let i = 0; i < 50 && ownAsks().length < 1; i++) await sleep(100);
   assert.equal(ownAsks().length, 1, 'the suggestion asked its question about this call');
@@ -677,9 +680,11 @@ try {
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
-  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy link once the recording has a link');
+  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy recording link once the recording has a link');
+  assert.equal(await page.locator('#copy-link').getAttribute('aria-label'), 'Copy recording link');
+  assert.equal(await page.locator('#copy-link').getAttribute('data-tip'), 'Anyone with this link can play the recording');
   await page.locator('#copy-link').click();
-  await page.locator('#notice', { hasText: 'Link copied.' }).waitFor();
+  await page.locator('#notice', { hasText: 'Recording link copied' }).waitFor();
   if (clipboard) { assert.equal(clipboard.read(), 'https://player.videodb.io/watch?v=fixture123'); clipboard.write(clipBefore); }
   assert.equal(await frame.evaluate(() => typeof window.callmd), 'undefined', 'remote iframe has no preload bridge');
   await shot('call-dark');
@@ -698,8 +703,13 @@ try {
     return Math.abs(inner.width - slot.width) <= 2 && Math.abs(inner.height - slot.height) <= 2;
   };
   assert.ok(await fits(), 'Settings fills the main area below the toolbar');
+  // The app's loading layer stays behind the pane. Check its geometry against the real controls.
+  const shellRows = await page.locator('.settings-loading section').first().locator('div').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
+  const filledRows = await settings.locator('#tab-general .card').first().locator('.row').evaluateAll(rows => rows.map(r => [r.offsetTop, r.offsetHeight]));
+  assert.equal(shellRows.length, 2);
+  assert.deepEqual(shellRows.map(([y, h]) => [y - shellRows[0][0], h]), filledRows.map(([y, h]) => [y - filledRows[0][0], h]));
   await shot('settings-dark');
-  // A menu entry for a tab (the AI list's Coaching style…) shows that tab in the same page.
+  // A menu entry for a tab (the AI list's Coaching style) shows that tab in the same page.
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
   await settings.waitForFunction(() => !document.getElementById('tab-coach').hidden);
   assert.equal(settingsPages(), 1, 'one Settings page');
@@ -737,7 +747,7 @@ try {
   assert.deepEqual(await settings.evaluate(() => {
     const box = document.getElementById('share-usage');
     const row = box.closest('.row');
-    return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.hint').textContent, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
+    return { on: box.checked, label: row.querySelector('label').firstChild.textContent.trim(), hint: row.querySelector('.info').dataset.tip, after: row.previousElementSibling.querySelector('#diagnostics') !== null };
   }), { on: true, label: 'Share usage data', hint: 'Which features are used, never what is said', after: true });
   await shot('settings-about');
   await settings.evaluate(() => window.showTab('general'));
@@ -749,7 +759,7 @@ try {
   const tab = settings.locator('#tab-assistants');
   assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'Meeting integration']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
-  assert.equal(await tab.locator('.info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
+  assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
   const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
   assert.equal(loaded.assistants.chatgpt.found, 'codex');
@@ -781,7 +791,7 @@ try {
   // On: VideoDB writes it; with Codex or Claude Code here, a labelled switcher names the one in use.
   const summaryEngines = await tab.locator('.feat[data-feature="summary"] .engine').allInnerTexts();
   assert.ok(!summaryEngines.length || summaryEngines[0] === 'VideoDB', `summary engines: ${summaryEngines}`);
-  assert.equal(await settings.locator('label[for="open-during"]').innerText(), 'Open Claude during each call');
+  assert.equal(await settings.locator('label[for="open-during"]').innerText(), 'Open Claude during calls');
   assert.equal(await settings.locator('#open-during').isChecked(), false, 'off by default');
   await settings.locator('#open-during').check();
   for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.open_during !== true; i++) await sleep(100);
@@ -789,8 +799,9 @@ try {
   await shot('settings-assistants');
   await settings.locator('#summary-prompt').fill('Focus on decisions and owners.');
   await settings.locator('#summary').uncheck();
-  // Leaving Settings closes its page, as closing the Settings window did: the prompt typed a moment ago saves.
-  let settingsClosed = settings.waitForEvent('close');
+  // Leaving Settings flushes the prompt without destroying the page.
+  const firstSettings = settings;
+  let settingsClosed = hiddenSettings(settings);
   await page.locator('#nav-calls').click();
   await settingsClosed;
   for (let i = 0; i < 30; i++) {
@@ -824,8 +835,9 @@ try {
   // Change under a call's Ask (Answer in Call.md) opens Settings at Assistants.
   await page.evaluate(() => window.callmd.invoke('app', { type: 'settings', tab: 'assistants' }));
   settings = await settingsPage(); await loadedSettings(settings);
+  assert.equal(settings, firstSettings, 'returning to Settings reuses the page');
   await settings.waitForFunction(() => !document.getElementById('tab-assistants').hidden);
-  settingsClosed = settings.waitForEvent('close');
+  settingsClosed = hiddenSettings(settings);
   await page.locator('#nav-connect').click();
   await settingsClosed;
   // ⌘, (Ctrl+, elsewhere) in the window opens Settings; a page closing itself returns to Calls.
@@ -838,7 +850,7 @@ try {
   await settings.evaluate(() => window.close());
   await settingsClosed;
   await page.waitForFunction(() => document.getElementById('view-title').textContent === 'Calls');
-  // Closing the window closes Settings with it; Settings… opens the window again, on Settings.
+  // Closing the window closes Settings with it; Settings opens the window again, on Settings.
   await page.locator('#settings').click();
   settings = await settingsPage(); await loadedSettings(settings);
   settingsClosed = settings.waitForEvent('close');
@@ -847,7 +859,7 @@ try {
   await Promise.all([appClosed, settingsClosed]);
   await widget.evaluate(() => window.callmd.send('widget', { type: 'option-action', id: 'coach' }));
   for (let i = 0; i < 50 && !(page = context.pages().find(p => !p.isClosed() && p.url().endsWith('/app.html'))); i++) await sleep(100);
-  assert.ok(page, 'Settings… opens the window when it was closed');
+  assert.ok(page, 'Settings opens the window when it was closed');
   page.on('pageerror', error => errors.push(String(error)));
   await page.emulateMedia({ colorScheme: null });
   settings = await settingsPage(); await loadedSettings(settings);
@@ -941,7 +953,7 @@ try {
     assert.equal(await s2.locator('#tab-assistants .card').count(), 3, 'Default AI app, chat and summary, Meeting integration');
     assert.equal(await s2.locator('#meetings-card #meetings-sync').count(), 1, 'Upcoming meetings in its own section');
     await shot('settings-open-calls-meetings');
-    const closed = s2.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s2); await page.locator('#nav-calls').click(); await closed;
   }
   // Settings › General: Show tips, right after Pause cards and reminders, with its line; it saves at once.
   {
@@ -950,7 +962,7 @@ try {
     await s3.evaluate(() => window.showTab('general'));
     const row = await s3.evaluate(() => {
       const box = document.getElementById('show-tips'), r = box.closest('.row');
-      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.hint').textContent, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
+      return { label: r.querySelector('label').firstChild.textContent, hint: r.querySelector('.info').dataset.tip, after: Boolean(r.previousElementSibling.querySelector('#dnd')), checked: box.checked };
     });
     assert.deepEqual(row, { label: 'Show tips', hint: 'Now and then, a short tip about something Call.md can do', after: true, checked: false }, 'the Show tips row (off in this check until now)');
     await s3.locator('#show-tips').check();
@@ -958,7 +970,7 @@ try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).show_tips, true, 'Show tips saves');
     await s3.evaluate(() => document.getElementById('show-tips').closest('.row').scrollIntoView({ block: 'center' }));
     await shot('settings-show-tips');
-    const closed = s3.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s3); await page.locator('#nav-calls').click(); await closed;
   }
   // The window's tip (lib/tips.js): with no assistant set up to ask in, a few days after the Saved card offered it, the window opening shows "Ask about any call" at
   // the foot of the sidebar, above the credit; × closes it, and the × counts.
@@ -993,7 +1005,7 @@ try {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);
     const settingsData = await s.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
-    const closed = s.waitForEvent('close'); await page.locator('#nav-calls').click(); await closed;
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   }
   console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');

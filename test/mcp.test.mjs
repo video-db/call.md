@@ -634,3 +634,12 @@ test('where the host names the session folder, a recording started through the t
     rec.child.kill();
   }
 });
+
+test('clip confirmation requires the code only after the person agrees', () => {
+  const clip = tool('clip_meeting');
+  const range = { start: '00:01', end: '00:10' };
+  assert.match(clip.description, /explicit yes/);
+  assert.equal(parseArgs(clip.argv(range)).opts['make-again'], undefined);
+  assert.equal(parseArgs(clip.argv({ ...range, make_again: 'one-time' })).opts['make-again'], 'one-time');
+  assert.match(argumentProblem(clip, { ...range, make_again: true }), /must be text/);
+});

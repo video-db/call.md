@@ -130,6 +130,8 @@ const freePort = () =>
     });
   });
 const PORT = await freePort();
+// Fixtures that exercise full controls throughout a recording opt out just as Settings does.
+const fullBarSettings = { minimise_bar: false, minimise_bar_chosen: true };
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-'));
 // Meetings go to a throwaway folder: the app check never touches the real ~/Call.md.
 const MEETINGS = path.join(data, 'Call.md');
@@ -161,7 +163,7 @@ const CHECK_SERVERS = { name: 'dev', api: 'https://api.callmd-check.example', co
 const SERVERS_FILE = path.join(data, 'servers.json');
 fs.writeFileSync(SERVERS_FILE, JSON.stringify(CHECK_SERVERS));
 // CALL_MD_QA_PERMISSIONS: macOS's answers from a file (none here: both granted), so setup's steps do not depend on this computer.
-const env = { ...process.env, CALL_MD_QA_PERMISSIONS: path.join(data, 'qa-permissions.json'), CALL_MD_MEETINGS_DIR: MEETINGS, CALL_MD_APPS_DIR: path.join(data, 'Applications'), CALL_MD_DEV: '1', CALL_MD_QA_FULL_BAR: '1', CALL_MD_QA_NO_BROWSER: '1', CALL_MD_SIGN_IN: 'console', CALL_MD_SERVERS: 'dev', CALL_MD_SERVERS_FILE: SERVERS_FILE };
+const env = { ...process.env, CALL_MD_QA_PERMISSIONS: path.join(data, 'qa-permissions.json'), CALL_MD_MEETINGS_DIR: MEETINGS, CALL_MD_APPS_DIR: path.join(data, 'Applications'), CALL_MD_DEV: '1', CALL_MD_QA_FULL_BAR: '0', CALL_MD_QA_NO_BROWSER: '1', CALL_MD_SIGN_IN: 'console', CALL_MD_SERVERS: 'dev', CALL_MD_SERVERS_FILE: SERVERS_FILE };
 // The clipboard, as other apps see it: written and read by a small Electron program of its own on the same display.
 const CLIP = path.join(data, 'clip.js');
 fs.writeFileSync(
@@ -263,6 +265,8 @@ try {
   check('UI-W41', 'the first start shows the Welcome card first: one line, Sign in with VideoDB, no ×, a dot a step (Connect, Permissions on a Mac, AI app, Ready)', Boolean(welcomed) && welcomed.dots === (ON_MAC ? 4 : 3) && welcomed.lines === 0 && welcomeButtons.join('|') === 'Sign in with VideoDB', JSON.stringify({ welcomed, welcomeButtons }));
   await wait(400); // the card has risen in
   const atWelcome = await barOnScreen();
+  const welcomeWidth = await widget.evaluate(() => document.getElementById('panel').offsetWidth);
+  check('UI-W41b', 'Welcome keeps its own width over the short idle controls', welcomeWidth === 480, String(welcomeWidth));
   // The Welcome card near the top of the screen: centred under the bar, or, near a side edge, slid only as far as the
   // screen's edge needs. Parked in the top left corner it is against the edge; dragged 330 points from either side
   // (away from the six places, so it stays there) it is centred, never where a panel as wide as the window's room
@@ -338,7 +342,7 @@ try {
   const keysNote = await until(async () => { const t = await text(st, '#keys-note'); return /can't be used as a shortcut/.test(t) ? t : null; }, 4000);
   check('UI-W05c', 'Settings, under Shortcuts, says the saved shortcut could not be used', Boolean(keysNote), await text(st, '#keys-note'));
   // A request for the old API key field opens the Account tab; there is no key field, only Sign in with VideoDB.
-  await until(() => st.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => st.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   const atAccount = await until(() => st.evaluate(() => !document.getElementById('tab-account').hidden), 6000);
   check('UI-W11', 'a request for the API key field opens Settings at the Account tab', Boolean(atAccount));
   // Settings is in the app window: the window shows Settings and the Settings page fills its main area, below the toolbar.
@@ -424,7 +428,7 @@ try {
   await st.selectOption('#limit', '120');
   await wait(400);
   check('UI-S20', 'Longest recording saves at once', settings().max_recording_minutes === 120);
-  check('UI-S21', 'Settings says where meetings are saved', (await text(st, '#meetings-dir')) === MEETINGS, await text(st, '#meetings-dir'));
+  check('UI-S21', 'About has no meetings folder shortcut', !(await st.$('#meetings-dir, #open-folder')));
   await st.click('#key-record');
   await st.keyboard.down('Alt');
   await st.keyboard.down('Shift');
@@ -462,20 +466,20 @@ try {
   await wait(400);
   check('UI-S13', 'the screen share switch applies at once, both ways', shown && (await status()).content_protected === true && settings().controls_in_screen_share === false);
 
-  // ----- Recording the screen follows the release switch (recorder/lib/release.json) and the computer. Off: Settings has no row
-  // for it and no screen icon. On, on a Mac: a line on what the screen icon records, and the icon. On elsewhere: why there is no
-  // window here, and no icon. Never a switch.
-  const windowRow = await st.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').textContent }));
-  if (WINDOW_RECORDING && ON_MAC) {
-    check('UI-S22', 'on a Mac Settings has no switch, and one line says the screen button chooses a display or one window', !windowRow.box && windowRow.hidden === false && windowRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(windowRow));
-  } else if (WINDOW_RECORDING) {
-    check('UI-S22', 'not on a Mac: Settings has no switch, and one line says recording a window works on macOS only', !windowRow.box && windowRow.hidden === false && windowRow.hint === `Recording a window works on macOS only for now. ${process.platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.'}`, JSON.stringify(windowRow));
-  } else {
-    check('UI-S22', 'this release records audio only: Settings has no switch and no row about recording a window', !windowRow.box && windowRow.hidden === true && windowRow.hint === '', JSON.stringify(windowRow));
-  }
+  const screen = await st.evaluate(() => ({
+    picker: !document.getElementById('screen-row').hidden,
+    quality: !document.getElementById('quality-row').hidden,
+    audio: !document.getElementById('screen-audio').hidden,
+    value: document.querySelector('#screen-audio .value').textContent,
+    control: Boolean(document.querySelector('#screen-audio :is(input, select, button)')),
+    windowRow: Boolean(document.querySelector('#window-row, #record-window')),
+  }));
+  const linux = process.platform === 'linux';
+  const video = WINDOW_RECORDING && !linux;
+  check('UI-S22', 'Recording shows the supported screen choices or a plain Audio only value on Linux', !screen.windowRow && screen.picker === video && screen.quality === video && screen.audio === linux && screen.value === 'Audio only' && !screen.control, JSON.stringify(screen));
   const iconHidden = await widget.evaluate(() => document.getElementById('ch-screen').hidden);
-  if (WINDOW_RECORDING && ON_MAC) check('UI-W19', 'on a Mac the controls show the screen icon', !iconHidden);
-  else check('UI-W19', WINDOW_RECORDING ? 'not on a Mac: the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
+  if (WINDOW_RECORDING && (ON_MAC || process.platform === 'win32')) check('UI-W19', 'on Mac and Windows the controls show the screen icon', !iconHidden);
+  else check('UI-W19', WINDOW_RECORDING ? 'on Linux the controls have no screen icon' : 'this release records audio only: the controls have no screen icon', iconHidden);
 
   // ----- the shortcuts: their own segment at the bottom of General; no tips about them
   const seg = await st.evaluate(() => {
@@ -506,20 +510,20 @@ try {
   // ----- Pause cards and reminders, until tomorrow: Settings opened again still says so (not "For 1 hour").
   await request(ep, 'POST', '/settings', {});
   st = await page('settings.html');
-  await until(() => st.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => st.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   await st.selectOption('#dnd', 'tomorrow');
   await until(() => settings().dnd_until > Date.now(), 4000);
   await closePage(st);
   await request(ep, 'POST', '/settings', {});
   st = await page('settings.html');
   const pausedRow = await until(async () => {
-    const r = await st.evaluate(() => ({ value: document.getElementById('dnd').value, note: document.getElementById('dnd-note').textContent }));
+    const r = await st.evaluate(() => ({ value: document.getElementById('dnd').value, note: document.getElementById('dnd').selectedOptions[0].textContent }));
     return r.value !== 'off' ? r : null;
   }, 4000);
   await st.selectOption('#dnd', 'off');
   await until(() => !(settings().dnd_until > Date.now()), 4000);
   await closePage(st);
-  check('UI-S30', 'a pause until tomorrow still reads "Until tomorrow" when Settings is opened again', Boolean(pausedRow) && pausedRow.value === 'tomorrow' && /^Paused until /.test(pausedRow.note) && !(settings().dnd_until > Date.now()), JSON.stringify(pausedRow));
+  check('UI-S30', 'a pause until tomorrow still reads "Until tomorrow" when Settings is opened again', Boolean(pausedRow) && pausedRow.value === 'tomorrow' && pausedRow.note === 'Until tomorrow' && !(settings().dnd_until > Date.now()), JSON.stringify(pausedRow));
 
   // ----- signing out: Settings offers Sign in with VideoDB, still with no API key field
   await request(ep, 'POST', '/settings', {});
@@ -801,7 +805,7 @@ const pasted = () =>
       resolve(m ? JSON.parse(m[0]).text : null);
     });
   });
-fs.writeFileSync(path.join(dataC, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, minimise_bar: true, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(dataC, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const settingsC = () => JSON.parse(fs.readFileSync(path.join(dataC, 'settings.json'), 'utf8'));
 const PORTC = await freePort();
 const envC = { ...env, CALL_MD_MEETINGS_DIR: path.join(dataC, 'Call.md'), CALL_MD_APPS_DIR: path.join(dataC, 'Applications'), CALL_MD_QA_PLATFORM: 'darwin' };
@@ -810,7 +814,7 @@ const dataAI = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-setup-'));
 const portAI = await freePort();
 const fileAI = path.join(dataAI, 'settings.json');
 fs.writeFileSync(fileAI, JSON.stringify({ auth: settingsC().auth, assistants: { chatgpt: 'setup' } }));
-const envAI = { ...envC, CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: dataAI, CODEX_HOME: path.join(dataAI, '.codex') };
+const envAI = { ...envC, CALL_MD_MEETINGS_DIR: path.join(dataAI, 'Call.md'), CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: dataAI, CODEX_HOME: path.join(dataAI, '.codex') };
 const appAI = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${portAI}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataAI}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: envAI });
 let epAI;
 try {
@@ -835,6 +839,15 @@ try {
   const ready = await until(() => widget.locator('#setup .su-text').filter({ hasText: "You're ready" }).isVisible());
   const web = await until(() => fs.readFileSync(path.join(dataAI, 'logs', 'recorder.log'), 'utf8').split('\n').some((line) => line.includes('a chat would open here') && line.includes('"assistant":"claude"') && line.includes('"opens":"web"')));
   check('UI-W56', 'confirming Claude and trying it opens the web chat with no app installed and advances to Ready', ready && web && assistants().claude === 'setup' && assistants().asked.count === 1);
+  // First recording on this profile, with no saved bar choice or full-bar override.
+  await request(epAI, 'POST', '/start', { title: 'QA first recording' });
+  await widget.mouse.move(1, 1);
+  const small = await until(() => widget.evaluate(() => state.status === 'recording' && document.querySelector('#bar[data-size="small"]:not([data-changing])') !== null), 10_000);
+  check('UI-MN13', 'a fresh profile shrinks to the small bar on its first recording', small && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).minimise_bar_chosen);
+  const sideOpened = browserAI.contexts().some(c => c.pages().some(p => p.url().endsWith('sidepanel.html')));
+  check('UI-MN15', 'automatic shrink keeps the inline transcript without opening a window',
+    small && await widget.isVisible('#tx.show') && !sideOpened && !JSON.parse(fs.readFileSync(fileAI, 'utf8')).transcript.popped);
+  await request(epAI, 'POST', '/stop', {}, 30_000);
   await browserAI.close();
 } catch (error) {
   failed += 1;
@@ -843,7 +856,8 @@ try {
   await closeApp(appAI, epAI);
 }
 
-const appC = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORTC}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataC}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: envC });
+// Hold the full bar for the consent and tooltip checks until UI-MN01 exercises manual minimising.
+const appC = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORTC}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${dataC}`, `--runtime=${RUNTIMEC}`], { stdio: 'ignore', env: { ...envC, CALL_MD_QA_FULL_BAR: '1' } });
 let epC = null;
 try {
   for (let i = 0; i < 60 && !(epC = recorderEndpoint(dataC)); i += 1) await wait(500);
@@ -861,18 +875,16 @@ try {
     await closed;
   };
 
-  // This app records as if on a Mac, as the release ships. With recording a window switched off, nothing shows about it;
-  // with it on, Settings says what the screen icon does and the controls have the icon.
+  // This app records as if on a Mac, as the release ships.
   await request(epC, 'POST', '/settings', {});
   const setC = await pageC('settings.html');
-  await until(() => setC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
-  const macRow = await setC.evaluate(() => ({ hidden: document.getElementById('window-row').hidden, hint: document.getElementById('window-hint').textContent }));
+  await until(() => setC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
+  check('UI-MN14', 'Minimise while recording is checked by default in General', await setC.locator('#minimise-bar').isChecked());
+  check('UI-S24', 'Recording has no separate window row', !(await setC.$('#window-row, #window-hint')));
   const iconHidden = await w.evaluate(() => document.getElementById('ch-screen').hidden);
   if (WINDOW_RECORDING) {
-    check('UI-S24', 'on a Mac, as shipped: Settings says what the screen button does', macRow.hidden === false && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
     check('UI-W20', 'on a Mac, as shipped: the controls have the screen icon', iconHidden === false);
   } else {
-    check('UI-S24', 'on a Mac, as shipped: Settings has no row about recording a window', macRow.hidden === true && macRow.hint === '', JSON.stringify(macRow));
     check('UI-W20', 'on a Mac, as shipped: the controls have no screen icon', iconHidden);
   }
   // No test build tag anywhere, and no API key, even on servers other than production.
@@ -900,7 +912,7 @@ try {
   // Settings: the switch and the choice are there, with their defaults, and save at once.
   await request(epC, 'POST', '/settings', {});
   let stC = await pageC('settings.html');
-  await until(() => stC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => stC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   const rows = await stC.evaluate(() => ({
     notice: document.querySelector('label[for="notice"]').firstChild.textContent,
     noticeOn: document.getElementById('notice').checked,
@@ -910,8 +922,8 @@ try {
   }));
   check(
     'UI-C01',
-    'Settings has "Remind me to tell people I\'m recording", on, and "Note in calendar invites": Ask each time or Never, set to Ask each time',
-    rows.notice === "Remind me to tell people I'm recording" && rows.noticeOn && rows.invite === 'Note in calendar invites' && rows.inviteValue === 'ask' && rows.choices.join('|') === 'Ask each time|Never',
+    'Settings has "Recording notice", on, and "Note in calendar invites": Ask each time or Never, set to Ask each time',
+    rows.notice === "Recording notice" && rows.noticeOn && rows.invite === 'Note in calendar invites' && rows.inviteValue === 'ask' && rows.choices.join('|') === 'Ask each time|Never',
     JSON.stringify(rows)
   );
   await stC.selectOption('#invite-note', 'never');
@@ -1037,7 +1049,7 @@ try {
   check(
     'UI-T05',
     'while recording, Pause shows its shortcut, moving to Stop shows Stop with its own at once, and it goes when the pointer leaves',
-    pauseTip.shown && pauseTip.text === 'Pause' && pauseTip.keys === chipOf(keysC.record) && stopTip.shown && stopTip.text === 'Stop' && Boolean(keysC.stop) && stopTip.keys === chipOf(keysC.stop) && stopTip.keys === (ON_MAC ? '⌥⇧.' : 'Ctrl+Alt+Shift+Period') && stopTip.whole && stopTip.onButton && !leftTip.shown,
+    pauseTip.shown && pauseTip.text === 'Pause' && pauseTip.keys === chipOf(keysC.record) && stopTip.shown && stopTip.text === 'Stop' && Boolean(keysC.stop) && stopTip.keys === chipOf(keysC.stop).replace(/\+Period$/, '+.') && stopTip.keys === (ON_MAC ? '⌥⇧.' : 'Ctrl+Alt+Shift+.') && stopTip.whole && stopTip.onButton && !leftTip.shown,
     JSON.stringify({ pauseTip, stopTip, leftTip })
   );
 
@@ -1219,7 +1231,7 @@ try {
     JSON.stringify({ livePin, pins: (await tx()).pins, fed })
   );
 
-  // Pop out: the corner button opens the side panel with the whole transcript; it snaps to an edge; dock brings it back.
+  // Pop out: the corner button opens the side panel with the whole transcript; it opens at the right edge; dock brings it back.
   await w.click('#tx-pop', { force: true });
   const side = await pageC('sidepanel.html');
   const sideView = await until(async () => {
@@ -1265,36 +1277,14 @@ try {
   const dockedHidden = await until(async () => (!(await tx()).shown ? true : null), 3000);
   check(
     'UI-TX04',
-    'the corner button pops the transcript out into a side panel about 400 wide at the screen edge, with the whole transcript and its pins, and the bar no longer shows it',
-    Boolean(sideView) && Math.abs(sideView.width - 400) <= 2 && sideView.pins === 2 && Boolean(dockedHidden) && settingsC().transcript.popped === true,
+    'the corner button pops the transcript out into a resizable 460 DIP window at the screen edge, with the whole transcript and its pins, and the bar no longer shows it',
+    Boolean(sideView) && Math.abs(sideView.width - 460) <= 2 && sideView.pins === 2 && Boolean(dockedHidden) && settingsC().transcript.popped === true,
     JSON.stringify({ sideView, dockedHidden: Boolean(dockedHidden) })
   );
-  // Dragged by its header towards the other edge, it snaps to that edge.
-  const fromRight = sideView && sideView.x + sideView.w / 2 > sideView.screen.left + sideView.screen.width / 2;
-  await side.evaluate(async (toLeft) => {
-    const head = document.getElementById('txh');
-    const r = head.querySelector('.gap').getBoundingClientRect(); // the tab row's empty part: the tabs are buttons
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    // Where the pointer is on the screen, from where the window was when the press began (it moves as it is dragged).
-    const [x0, y0] = [window.screenX + x, window.screenY + y];
-    const dx = toLeft ? screen.availLeft + 150 - x0 : screen.availLeft + screen.availWidth - 150 - x0;
-    const ev = (type, k) => head.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y, screenX: x0 + k, screenY: y0 }));
-    ev('pointerdown', 0);
-    for (let i = 1; i <= 8; i += 1) {
-      ev('pointermove', (dx * i) / 8);
-      await new Promise((done) => setTimeout(done, 30));
-    }
-    ev('pointerup', dx);
-  }, fromRight);
-  const snapped = await until(async () => {
-    const e = settingsC().transcript.edge;
-    return e === (fromRight ? 'left' : 'right') ? e : null;
-  }, 3000);
-  await wait(500);
-  const at = await side.evaluate(() => ({ x: window.screenX, w: window.outerWidth, left: screen.availLeft, width: screen.availWidth }));
-  const atEdge = snapped === 'left' ? Math.abs(at.x - at.left) <= 4 : Math.abs(at.x + at.w - (at.left + at.width)) <= 4;
-  check('UI-TX05', 'dragged by its header to the other side, the side panel snaps to that edge of the screen, and the edge is remembered', Boolean(snapped) && atEdge, JSON.stringify({ snapped, at }));
+  const regions = await side.evaluate(() => ['#txh', '#tab-tx', '#tab-coach', '#dock'].map(selector =>
+    getComputedStyle(document.querySelector(selector)).webkitAppRegion));
+  check('UI-TX05', 'the system moves the transcript by its header and leaves the tabs and pop-in button clickable',
+    regions.join(',') === 'drag,no-drag,no-drag,no-drag', JSON.stringify(regions));
 
   const closedSide = side.waitForEvent('close', { timeout: 5000 }).catch(() => null);
   await side.click('#dock', { force: true });
@@ -1343,7 +1333,7 @@ try {
         card: !panel.hidden && panel.classList.contains('show') && panel.dataset.kind === 'nudge' && !panel.classList.contains('more-open') ? document.getElementById('msg-text').textContent : null,
         count: count.textContent,
         countShown: getComputedStyle(count).display !== 'none',
-        countTeal: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--coach)'),
+        countPrimary: getComputedStyle(count).backgroundColor === probe('backgroundColor', 'var(--m3-primary)') && getComputedStyle(count).color === probe('color', 'var(--m3-on-primary)'),
         ok: probe('color', 'var(--ok)'),
         list: !more.hidden && panel.classList.contains('more-open') ? [...more.querySelectorAll('.mh, .tli')].map((e) => e.textContent) : null,
         listUnseen: [...more.querySelectorAll('.tli.unseen')].length,
@@ -1374,9 +1364,9 @@ try {
   );
   check(
     'UI-TX08',
-    'the coach button shows 1 on a teal badge for the tip not seen yet, its row has the unseen dot, and the bar\'s top edge pulsed once',
-    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countTeal && row.unseen && tipped.glows === 1,
-    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, teal: tipped.countTeal, unseen: row && row.unseen, glows: tipped.glows })
+    'the coach button shows 1 on a primary badge for the tip not seen yet, its row has the unseen dot, and the bar\'s inner edge pulsed once',
+    Boolean(tipped) && tipped.count === '1' && tipped.countShown && tipped.countPrimary && row.unseen && tipped.glows === 1,
+    JSON.stringify(tipped && { count: tipped.count, shown: tipped.countShown, primary: tipped.countPrimary, unseen: row && row.unseen, glows: tipped.glows })
   );
   // Pointing at the coach button lists the tips; a click on one goes to its row and sees it; the button's click is as before.
   await pointAt('#ai-btn', 300);
@@ -1762,11 +1752,11 @@ try {
   // The switch off: the next recording shows no card.
   await request(epC, 'POST', '/settings', {});
   stC = await pageC('settings.html');
-  await until(() => stC.evaluate(() => document.getElementById('meetings-dir').textContent.length > 0), 4000);
+  await until(() => stC.evaluate(() => document.getElementById('language').options.length > 0), 4000);
   await stC.click('#notice');
   await wait(400);
   const offSaved = settingsC().recording_notice === false && (await stC.textContent('#msg')).includes('Saved');
-  check('UI-C06', '"Remind me to tell people I\'m recording" saves at once', offSaved);
+  check('UI-C06', '"Recording notice" saves at once', offSaved);
   await closePageC(stC);
   await request(epC, 'POST', '/start', { title: 'QA second call' });
   const live2 = await recording();
@@ -1779,9 +1769,7 @@ try {
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();
 
-  // ----- Record's count-in (UI-W45): each frame from the click until it records, the number and "Starting…" on one
-  // line (their middles together, the number standing on the words' baseline: centred on its own bigger size it sat
-  // half a pixel low), and Record as wide through 3, 2, 1 and "Starting…". First Record has opened out again after the stop.
+  // Count-in stays centred as each number pops in.
   const recordWidth = await until(() => w.evaluate(() => new Promise((done) => {
     const width = () => document.getElementById('main').getBoundingClientRect().width;
     const was = width();
@@ -1791,30 +1779,19 @@ try {
     const main = document.getElementById('main');
     const count = main.querySelector('.rec-count');
     const label = main.querySelector('.rec-label');
-    // A baseline: the foot of an empty inline box standing on it, there only while it is read.
-    const baseline = (el) => {
-      const probe = document.createElement('span');
-      probe.style.cssText = 'display:inline-block;width:0;height:0';
-      el.append(probe);
-      const y = probe.getBoundingClientRect().bottom;
-      probe.remove();
-      return y;
-    };
     const mid = (r) => r.top + r.height / 2;
     window.__countIn = [];
     const look = () => {
       const state = (document.getElementById('bar').className.match(/state-(\w+)/) || [])[1];
       const n = count.textContent;
-      // While it pops in, the number is scaled about its middle: the middle holds, the baseline not yet.
-      const settled = /^matrix\(1, 0, 0, 1,/.test(getComputedStyle(count).transform);
       window.__countIn.push({
         state,
         n,
         label: label.textContent,
-        time: document.querySelector('#status .tv')?.textContent || '',
+        time: document.querySelector('#time')?.textContent || '',
         width: main.getBoundingClientRect().width,
-        dMid: n ? mid(count.getBoundingClientRect()) - mid(label.getBoundingClientRect()) : null,
-        dBase: n && settled ? baseline(count) - baseline(label) : null,
+        dMid: n ? mid(count.getBoundingClientRect()) - mid(main.getBoundingClientRect()) : null,
+        labelVisible: Number(getComputedStyle(label).opacity) > 0,
       });
       if (state !== 'recording' && window.__countIn.length < 1500) requestAnimationFrame(look);
     };
@@ -1826,28 +1803,23 @@ try {
   const counting = frames.filter((f) => f.state === 'counting');
   const numbered = counting.filter((f) => f.n);
   const digits = numbered.map((f) => f.n).filter((n, i, all) => n !== all[i - 1]);
-  const settledOn = (n) => numbered.filter((f) => f.n === n && f.dBase !== null);
   const countIn = {
     digits: digits.join(','),
-    labels: [...new Set(counting.map((f) => f.label))],
-    // At zero the number goes and "Starting…" stays, while it counts or already starts (the stand-in starts at once).
-    starting: frames.some((f, i) => i > frames.indexOf(numbered[numbered.length - 1]) && /^(counting|starting)$/.test(f.state) && !f.n && f.label === 'Starting…'),
+    starting: frames.some(f => !f.n && /^(counting|starting)$/.test(f.state) && f.label === 'Starting…'),
     widths: [...new Set(counting.map((f) => f.width))],
     maxMid: Math.max(...numbered.map((f) => Math.abs(f.dMid))),
-    maxBase: Math.max(...numbered.filter((f) => f.dBase !== null).map((f) => Math.abs(f.dBase))),
-    settled: { 2: settledOn('2').length, 1: settledOn('1').length },
   };
   check(
     'UI-W45',
-    'Record counts in 3, 2, 1 on the same line as "Starting…" (middles within 1 px, the same baseline), then "Starting…" alone, and stays 108 px wide throughout',
-    Boolean(live3) && recordWidth === 108 && countIn.digits === '3,2,1' && countIn.labels.join() === 'Starting…' && countIn.starting && countIn.widths.join() === '108' &&
-      countIn.maxMid <= 1 && countIn.settled[2] > 0 && countIn.settled[1] > 0 && countIn.maxBase <= 0.25,
+    'Record counts in 3, 2, 1 at the centre, then shows Starting… without changing the count-in width',
+    Boolean(live3) && recordWidth === 88 && countIn.digits === '3,2,1' && countIn.starting &&
+      countIn.widths.join() === '88' && countIn.maxMid <= 1 && !numbered.at(-1).labelVisible,
     JSON.stringify({ recordWidth, ...countIn })
   );
   const firstLive = frames.find((f) => f.state === 'recording');
   check('UI-MN10', 'the time shows from the first frame of the recording, with no "Listening…" before it', Boolean(firstLive) && /^0?0:0\d$/.test(firstLive.time), JSON.stringify(firstLive));
-  // Recording, Stop is only as wide as its square and its word: narrower than Record, the same width frame after frame
-  // once it has grown, its word inside it and the bar inside its window.
+  // Recording, Stop is only as wide as its square and its time: narrower than Record, the same width frame after frame
+  // once it has grown, its time inside it and the bar inside its window.
   await wait(500);
   const stopView = await w.evaluate(
     () =>
@@ -1857,7 +1829,7 @@ try {
         const end = performance.now() + 600;
         const look = () => {
           const s = stop.getBoundingClientRect();
-          const l = stop.querySelector('.stop-label').getBoundingClientRect();
+          const l = stop.querySelector('#time').getBoundingClientRect();
           const b = document.getElementById('bar').getBoundingClientRect();
           seen.push({ width: s.width, inside: l.left >= s.left && l.right <= s.right && stop.scrollWidth <= stop.clientWidth, barIn: b.left >= 0 && b.right <= innerWidth });
           if (performance.now() < end) requestAnimationFrame(look);
@@ -1868,7 +1840,7 @@ try {
   );
   check(
     'UI-W46',
-    'while recording Stop is narrower than Record and keeps one width, with "Stop" inside it and the bar inside its window',
+    'while recording Stop is narrower than Record and keeps one width, with the time inside it and the bar inside its window',
     stopView.state === 'recording' && stopView.widths.length === 1 && stopView.widths[0] < recordWidth && stopView.inside && stopView.barIn,
     JSON.stringify({ recordWidth, ...stopView })
   );
@@ -1880,9 +1852,11 @@ try {
       return bar.hasAttribute('data-changing') ? 'moving' : bar.dataset.size;
     });
     const barSmall = () => w.evaluate(() => state.minimised);
+    const sideWindow = () => pagesC().find(p => p.url().endsWith('sidepanel.html'));
+    const inlineTranscript = async () => !sideWindow() && await w.isVisible('#tx.show');
     await request(epC, 'POST', '/qa-full-bar', { on: false }); // from here, recordings shrink as they do for people
     const move = (offset) => w.evaluate((dx) => {
-      const r = document.getElementById('bar').getBoundingClientRect();
+      const r = document.getElementById('bar-surface').getBoundingClientRect();
       const x = (r.left + r.right) / 2 + dx, y = (r.top + r.bottom) / 2;
       (document.elementFromPoint(x, y) || document.body).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
     }, offset);
@@ -1891,15 +1865,16 @@ try {
     await until(async () => (await size()) === 'small', 3000);
     await wait(350);
     await move(-45); await wait(100); await move(25); await move(110); await wait(750);
+    const smallInline = await inlineTranscript();
     const wave = await w.evaluate(() => {
-      const levels = document.querySelector('#compact .levels');
-      const stop = document.getElementById('quick-stop');
+      const levels = document.querySelector('#expand .levels');
+      const stop = document.getElementById('stop');
       return levels.children.length === 3 && levels.getBoundingClientRect().right < stop.getBoundingClientRect().left;
     });
     check('UI-MN09', 'the three microphone bars sit before the Stop and time button, outside its click target', wave);
     // CALL_MD_QA_SHOTS=<folder>: the pill, dark and light, to compare with its design (design/call-md-2-pill-proportions).
     if (process.env.CALL_MD_QA_SHOTS) {
-      const box = await w.evaluate(() => { const r = document.getElementById('bar').getBoundingClientRect(); return { x: r.x - 12, y: r.y - 12, width: r.width + 24, height: r.height + 24 }; });
+      const box = await w.evaluate(() => { const r = document.getElementById('bar-surface').getBoundingClientRect(); return { x: r.x - 12, y: r.y - 12, width: r.width + 24, height: r.height + 24 }; });
       for (const colorScheme of ['dark', 'light']) {
         await w.emulateMedia({ colorScheme });
         await wait(200);
@@ -1910,7 +1885,7 @@ try {
     check('UI-MN01', 'passing over the pill keeps it small', (await size()) === 'small' && await barSmall() === true);
     const shotBar = async (name) => {
       if (!process.env.CALL_MD_QA_SHOTS) return;
-      const box = await w.evaluate(() => { const r = document.getElementById('bar').getBoundingClientRect(), p = document.getElementById('panel'); const t = p.hidden ? r.top : Math.min(r.top, p.getBoundingClientRect().top); return { x: Math.max(0, r.x - 40), y: Math.max(0, t - 12), width: r.width + 80, height: r.bottom - t + 24 }; });
+      const box = await w.evaluate(() => { const r = document.getElementById('bar-surface').getBoundingClientRect(), p = document.getElementById('panel'); const t = p.hidden ? r.top : Math.min(r.top, p.getBoundingClientRect().top); return { x: Math.max(0, r.x - 40), y: Math.max(0, t - 12), width: r.width + 80, height: r.bottom - t + 24 }; });
       for (const colorScheme of ['dark', 'light']) { await w.emulateMedia({ colorScheme }); await wait(200); await w.screenshot({ path: path.join(process.env.CALL_MD_QA_SHOTS, `${name}-${colorScheme}.png`), clip: box }); }
       await w.emulateMedia({ colorScheme: null });
     };
@@ -1920,29 +1895,30 @@ try {
       const shown = (id) => { const el = document.getElementById(id); return Boolean(el) && el.checkVisibility(); };
       const kids = [...bar.children].filter((el) => el.checkVisibility());
       const last = kids[kids.length - 1].getBoundingClientRect(), first = kids[0].getBoundingClientRect(), r = bar.getBoundingClientRect();
-      return { stop: shown('stop'), status: shown('status'), compact: shown('compact'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
+      return { stop: shown('stop'), time: shown('time'), expand: shown('expand'), trail: Math.round(r.right - last.right), lead: Math.round(first.left - r.left) };
     });
     await move(-12);
-    await wait(350);
+    await wait(150);
     const early = await size();
     const open = await until(async () => (await size()) === 'peek', 2200);
     await until(async () => (await size()) === 'peek' ? true : null, 1000);
     const peeked = await fullBar();
+    check('UI-MN16', 'manual shrink and hover keep the transcript inline', smallInline && await inlineTranscript());
     await shotBar('peek');
     check('UI-MN02', 'resting on the pill opens the normal full bar: its own Stop and time, no pill control, no extra space at either end',
-      early === 'small' && open && peeked.stop && peeked.status && !peeked.compact && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
+      early === 'small' && open && peeked.stop && peeked.time && !peeked.expand && Math.abs(peeked.trail - peeked.lead) <= 2, JSON.stringify(peeked));
     // A recording notice or a Saved card from the previous call deliberately holds a peek open.
     // Start measuring the leave delay only once the card has finished and the pointer is on the bar.
     await until(() => w.evaluate(() => document.getElementById('panel').hidden), 20000);
     await move(-12);
     await move(325);
-    await wait(2100);
+    await wait(900);
     const held = await size();
     const closed = await until(async () => (await size()) === 'small', 2000);
     check('UI-MN03', 'leaving the peek waits before shrinking', held === 'peek' && closed);
     await move(-12);
-    await wait(820);
-    check('UI-MN04', 'a rest during the cool-down does not reopen the bar', (await size()) === 'small');
+    await wait(350);
+    check('UI-MN04', 'a rest does not reopen the bar before the cool-down ends', (await size()) === 'small');
     // Expand opens the full bar at once, says once how to keep it full, and becomes the pill again after the pointer leaves.
     const clickedAt = Date.now();
     await w.click('#expand', { force: true });
@@ -1960,18 +1936,18 @@ try {
     // Stop from the pill (the bar is the pill again after Expand).
     const doubleClickGap = () => w.evaluate(() => document.getElementById('bar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
     const small = await until(async () => (await size()) === 'small', 3000);
-    await w.click('#quick-stop', { force: true, timeout: 3000 });
+    await w.click('#stop', { force: true, timeout: 3000 });
     const stopped = await idle();
     const expanded = await until(async () => (await size()) === 'full', 3000);
     check('UI-MN06', 'Stop from the pill expands the bar',
-      small && stopped && expanded && await w.isVisible('#main') && !await w.isVisible('#compact'));
+      small && stopped && expanded && await w.isVisible('#main') && !await w.isVisible('#expand'));
 
-    await w.click('#more-btn', { force: true });
+    await w.locator('#bar.state-idle #more-btn').click({ timeout: 5000 });
     const menu = await until(() => w.evaluate(() => {
       const list = document.getElementById('more');
       return list.hidden ? null : list.textContent;
     }), 3000);
-    await w.click('#more-btn', { force: true });
+    await w.locator('#bar.state-idle #more-btn').click({ timeout: 5000 });
     await doubleClickGap();
     await wait(650);
     check('UI-MN07', 'idle has no Minimise item or global shortcut and a double-click leaves the full bar open',
@@ -2012,20 +1988,40 @@ try {
     await w.mouse.move(1, 1);
     const timing2 = await again;
     check('UI-MN11', 'after Expand in one recording, the next recording still becomes the pill', !timing2.early && timing2.delay >= 1800 && timing2.delay <= 3000, JSON.stringify(timing2));
-    // Settings › General › Minimise the bar while recording, off during a recording: the full bar at once, and the next
+    // Settings › General › Minimise while recording, off during a recording: the full bar at once, and the next
     // recording stays full.
     await request(epC, 'POST', '/settings', {});
     const stMin = await pageC('settings.html');
     await stMin.locator('#minimise-bar').uncheck();
     await closePageC(stMin);
     const fullNow = await until(async () => (await size()) === 'full' ? true : null, 4000);
+    check('UI-MN17', 'switching automatic minimise off keeps the live transcript inline', fullNow && await inlineTranscript());
     await request(epC, 'POST', '/stop', {}, 30_000);
     await idle();
     await w.click('#main', { force: true });
     await recording();
     await wait(3500);
     const later = await size();
-    check('UI-MN12', 'Minimise the bar while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+    check('UI-MN12', 'Minimise while recording, off: the bar goes full at once, and the next recording stays full', Boolean(fullNow) && later === 'full' && settingsC().minimise_bar === false && settingsC().minimise_bar_chosen === true, JSON.stringify({ fullNow, later, saved: settingsC().minimise_bar }));
+
+    // A window opened by hand remains the same window across both ways of revealing the controls.
+    await w.click('#tx-pop', { force: true });
+    const manual = await pageC('sidepanel.html');
+    const separate = async mode => await until(async () => (await size()) === mode, 4000) &&
+      manual && sideWindow() === manual && settingsC().transcript.popped && await w.isHidden('#tx');
+    await doubleClickGap();
+    await w.mouse.move(1, 1);
+    const keptSmall = await separate('small');
+    await move(-12);
+    const keptPeek = await separate('peek');
+    // Explicit size changes work even when a notification is holding the peek open.
+    await doubleClickGap();
+    const keptFull = await separate('full');
+    await doubleClickGap();
+    const foldedAgain = await separate('small');
+    await w.locator('#expand').click({ timeout: 4000 });
+    check('UI-MN18', 'a manual pop-out stays separate through shrink, hover and Expand',
+      keptSmall && keptPeek && keptFull && foldedAgain && await separate('peek'));
   }
   await request(epC, 'POST', '/stop', {}, 30_000);
   await idle();
@@ -2062,7 +2058,7 @@ const tipEventsT = () => {
 };
 fs.writeFileSync(
   path.join(dataT, 'settings.json'),
-  JSON.stringify({ signin_prompted: true, recording_notice: false, detect_calls: false, welcomed: true, setup: { done: true }, assistants: { asked: CONNECT_DUE() }, tips: { seen: onlyDue('connect'), idle_at: Date.now() }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
+  JSON.stringify({ ...fullBarSettings, signin_prompted: true, recording_notice: false, detect_calls: false, welcomed: true, setup: { done: true }, assistants: { asked: CONNECT_DUE() }, tips: { seen: onlyDue('connect'), idle_at: Date.now() }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
 );
 fs.writeFileSync(FEED, ''); // the consent app's words are done with: this app's transcript starts empty
 // The windows on screen, as macOS would list them (CALL_MD_QA_WINDOWS, development only): none sharing, until UI-TP11.
@@ -2225,7 +2221,7 @@ try {
   await until(async () => ((await statusT()).status === 'idle' ? true : null), 20_000);
 
   // "Ask Claude while the call happens": Claude connected, the during-call switch off, five minutes into a call. Its
-  // two actions; Every call turns "During each call · Open Claude" on, and the tip is done.
+  // two actions; Every call turns "Open Claude during calls" on, and the tip is done.
   patchT({ assistants: { ...(settingsT().assistants || {}), claude: 'added', default: 'claude' }, tips: { seen: onlyDue('live-ask'), idle_at: Date.now() } });
   await request(epT, 'POST', '/start', { title: 'QA live ask tip' });
   await until(async () => ((await statusT()).status === 'recording' ? true : null), 10_000);
@@ -2375,7 +2371,7 @@ if (savedSignIn) {
 }
 
 // ----- Quit during a recording (UI-Q*), in an app of its own: asked on a card on the controls, never with a system
-// alert, which can open out of sight and stop every Call.md window taking clicks; and Send feedback… saves without
+// alert, which can open out of sight and stop every Call.md window taking clicks; and Send feedback saves without
 // a save panel. The app starts from a small wrapper that writes down every system dialog Call.md opens and answers
 // it at once, as Cancel, so the check can tell none was asked. Its Downloads folder is a throwaway one, and a file
 // it shows in Finder or Explorer is written down instead. Recordings use the recorder tests' stand-ins, with a capture program that keeps the recording
@@ -2457,7 +2453,7 @@ setInterval(() => {
 require(${JSON.stringify(path.join(ROOT, 'recorder', 'main.js'))});
 `
 );
-fs.writeFileSync(path.join(dataQ, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, recording_notice: false, detect_calls: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(dataQ, 'settings.json'), JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, recording_notice: false, detect_calls: false, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const settingsQ = () => JSON.parse(fs.readFileSync(path.join(dataQ, 'settings.json'), 'utf8'));
 const dialogsQ = () => (fs.existsSync(DIALOGS) ? fs.readFileSync(DIALOGS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const logQ = () => { try { return fs.readFileSync(path.join(dataQ, 'logs', 'recorder.log'), 'utf8'); } catch { return ''; } };
@@ -2518,15 +2514,15 @@ try {
   if (ON_MAC) {
     const idleMenu = await until(() => { const m = lastMenu(); const file = menuNamed(m, 'File'); return file && menuLines(file).includes('New Recording') ? m : null; }, 8000);
     const want = {
-      'Call.md': ['About Call.md', '---', 'Settings…', '---', 'Services', '---', 'Hide Call.md', 'Hide Others', 'Show All', '---', 'Quit Call.md'],
+      'Call.md': ['About Call.md', '---', 'Settings', '---', 'Services', '---', 'Hide Call.md', 'Hide Others', 'Show All', '---', 'Quit Call.md'],
       File: ['Open Call.md Window', 'New Recording', '---', 'Close Window'],
       View: ['Calls', 'Connect', 'Settings', '---', 'Reload', 'Toggle Developer Tools'], // a run from the source: Reload and the developer tools
       Window: ['Minimize', 'Zoom', '---', 'Call.md', '---', 'Bring All to Front'],
-      Help: ['VideoDB Docs', 'Report an Issue', '---', 'Export Diagnostics…', '---', 'Restart Call.md'], // no updater in a source run: no Check for Updates…
+      Help: ['VideoDB Docs', 'Report an Issue', '---', 'Export Diagnostics', '---', 'Restart Call.md'], // no updater in a source run: no Check for Updates
     };
     const got = Object.fromEntries(Object.keys(want).map((k) => [k, menuLines(menuNamed(idleMenu, k))]));
     const tops = (idleMenu || []).map((i) => i.label);
-    const keysShown = { settings: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Settings…') || {}).accelerator, quit: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Quit Call.md') || {}).accelerator, close: ((menuNamed(idleMenu, 'File') || []).find((i) => i.label === 'Close Window') || {}).accelerator };
+    const keysShown = { settings: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Settings') || {}).accelerator, quit: ((menuNamed(idleMenu, 'Call.md') || []).find((i) => i.label === 'Quit Call.md') || {}).accelerator, close: ((menuNamed(idleMenu, 'File') || []).find((i) => i.label === 'Close Window') || {}).accelerator };
     check(
       'UI-Q11',
       'on a Mac the app menu reads Call.md, File, Edit, View, Window, Help, each in a Mac app\'s order, with ⌘, ⌘Q and ⌘W',
@@ -2551,9 +2547,11 @@ try {
     await pickMenu('View', 'Calls');
     routed.calls = Boolean(await viewIs('nav-calls'));
     await pickMenu('View', 'Settings');
-    routed.settings = Boolean(await pageQ('settings.html'));
+    const settingsPage = await pageQ('settings.html');
+    await settingsPage.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+    routed.settings = true;
     await pickMenu('View', 'Calls');
-    await until(() => (!pagesQ().some((p) => p.url().endsWith('settings.html')) ? true : null), 4000);
+    await settingsPage.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
     await pickMenu('Call.md', 'About Call.md');
     const aboutPage = await pageQ('settings.html');
     routed.about = Boolean(aboutPage) && Boolean(await until(() => aboutPage.evaluate(() => !document.getElementById('tab-about').hidden).catch(() => false).then((v) => v || null), 4000));
@@ -2617,21 +2615,21 @@ try {
   await wait(1000);
   check('UI-Q04', 'the × on the card is Cancel: the card goes and the recording goes on', Boolean(closedX) && (await statusQ()).status === 'recording');
 
-  // Send feedback… in the ⋮ list during the recording: no save panel; the zip is in Downloads, shown, and the controls say so.
+  // Send feedback in the ⋮ list during the recording: no save panel; the zip is in Downloads, shown, and the controls say so.
   if (await wq.evaluate(() => document.getElementById('more').hidden)) await wq.click('#more-btn', { force: true });
   await wq.click('#more .mi:has-text("Send feedback")', { force: true });
   const zipQ = await until(() => { try { return fs.readdirSync(path.join(dataQ, 'Downloads')).find((f) => /^Call\.md Diagnostics CM-\d{6}-[A-Z0-9]{4}\.zip$/.test(f)) || null; } catch { return null; } }, 8000);
   // (After any message already showing, as the start's "Audio only" hint.)
   const noticeQ = await until(async () => { const c = await cardQ(); return c.kind === 'hint' && /Downloads/.test(c.line) ? c : null; }, 15_000);
   const shownQ = dialogsQ().filter((l) => l.shown).map((l) => path.basename(l.shown));
-  check('UI-Q10', 'Send feedback… during a recording opens no save panel: the zip goes to Downloads, is shown in Finder or Explorer, and the controls say so', Boolean(zipQ) && shownQ.includes(zipQ) && Boolean(noticeQ) && noticeQ.line === `Saved in Downloads as ${zipQ}.` && (await statusQ()).status === 'recording', JSON.stringify({ zipQ, shownQ, notice: noticeQ && noticeQ.line }));
-  // Help ▸ Export Diagnostics… in the app menu does the same (UI-Q14): another zip in Downloads, said on the controls.
+  check('UI-Q10', 'Send feedback during a recording opens no save panel: the zip goes to Downloads, is shown in Finder or Explorer, and the controls say so', Boolean(zipQ) && shownQ.includes(zipQ) && Boolean(noticeQ) && noticeQ.line === `Saved in Downloads as ${zipQ}.` && (await statusQ()).status === 'recording', JSON.stringify({ zipQ, shownQ, notice: noticeQ && noticeQ.line }));
+  // Help ▸ Export Diagnostics in the app menu does the same (UI-Q14): another zip in Downloads, said on the controls.
   if (ON_MAC) {
     const zipsBefore = fs.readdirSync(path.join(dataQ, 'Downloads'));
-    await pickMenu('Help', 'Export Diagnostics…');
+    await pickMenu('Help', 'Export Diagnostics');
     const menuZip = await until(() => fs.readdirSync(path.join(dataQ, 'Downloads')).find((f) => /^Call\.md Diagnostics CM-\d{6}-[A-Z0-9]{4}\.zip$/.test(f) && !zipsBefore.includes(f)) || null, 8000);
     const menuNotice = await until(async () => { const c = await cardQ(); return c.kind === 'hint' && c.line === `Saved in Downloads as ${menuZip}.` ? c : null; }, 15_000);
-    check('UI-Q14', 'Help ▸ Export Diagnostics… in the app menu saves the zip to Downloads with no save panel, and the controls say so', Boolean(menuZip) && Boolean(menuNotice) && (await statusQ()).status === 'recording', JSON.stringify({ menuZip, notice: menuNotice && menuNotice.line }));
+    check('UI-Q14', 'Help ▸ Export Diagnostics in the app menu saves the zip to Downloads with no save panel, and the controls say so', Boolean(menuZip) && Boolean(menuNotice) && (await statusQ()).status === 'recording', JSON.stringify({ menuZip, notice: menuNotice && menuNotice.line }));
     if (menuNotice) await wq.evaluate(() => document.getElementById('msg-close').click());
   }
 
@@ -2823,7 +2821,7 @@ module.exports = { CaptureClient };
 fs.writeFileSync(
   path.join(data3, 'settings.json'),
   // Detected calls off for the window checks: their tokens count the capture processes started; on for the call card's checks.
-  JSON.stringify({ signin_prompted: true, show_tips: false, detect_calls: false, window_last_app: 'Google Chrome', auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
+  JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, detect_calls: false, window_last_app: 'Google Chrome', auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } })
 );
 const PORT3 = await freePort();
 const MEETINGS3 = path.join(data3, 'Call.md');
@@ -2831,7 +2829,25 @@ const MEETINGS3 = path.join(data3, 'Call.md');
 const QA_PERMS3 = path.join(data3, 'qa-permissions.json'); // macOS's answers for this app and its capture stand-in
 // Both assistants' apps stand as installed (development only), whatever this computer has.
 const env3 = { ...env, CALL_MD_ASSISTANT_APPS: 'claude,chatgpt', CALL_MD_QA_PERMISSIONS: QA_PERMS3, CALL_MD_MEETINGS_DIR: MEETINGS3, CALL_MD_APPS_DIR: path.join(data3, 'Applications'), CALL_MD_QA_PLATFORM: 'darwin', CALL_MD_WINDOW_RECORDING: '1', CALL_MD_QA_DURING_MS: '4000', CALL_MD_QA_WINDOWS: SCREEN3 };
-const app3 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT3}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${data3}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env3 });
+// Observe Electron itself. A renderer that keeps drawing cannot tell us that
+// macOS briefly ordered its whole panel out or stopped forwarding mouse moves.
+const focusLog3 = path.join(data3, 'widget-focus.log');
+const entry3 = path.join(data3, 'observe-widget.cjs');
+fs.writeFileSync(entry3, `
+  const { app } = require('electron');
+  const note = method => require('fs').appendFileSync(${JSON.stringify(focusLog3)}, method + '\\n');
+  app.on('browser-window-created', (_, win) => {
+    for (const method of ['focus', 'blur', 'setFocusable', 'hide']) {
+      const original = win[method].bind(win);
+      win[method] = (...args) => {
+        if (win.webContents.getURL().endsWith('/widget.html')) note(method);
+        return original(...args);
+      };
+    }
+  });
+  require(${JSON.stringify(path.join(ROOT, 'recorder', 'main.js'))});
+`);
+const app3 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT3}`, '--memory-credentials', entry3, `--data-dir=${data3}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env3 });
 let ep3 = null;
 try {
   for (let i = 0; i < 60 && !(ep3 = recorderEndpoint(data3)); i += 1) await wait(500);
@@ -2845,12 +2861,11 @@ try {
   const w3 = await page3('widget.html');
   const text3 = (sel) => w3.textContent(sel).catch(() => '');
 
-  // Settings on a Mac: a line on what the screen icon does, and no switch.
+  // The bar owns window selection even when the capture program supports it.
   await request(ep3, 'POST', '/settings', {});
   const set3 = await page3('settings.html');
-  await until(() => set3.evaluate(() => document.getElementById('window-hint').textContent.length > 0), 4000);
-  const macRow = await set3.evaluate(() => ({ box: Boolean(document.getElementById('record-window')), hint: document.getElementById('window-hint').textContent }));
-  check('UI-S23', 'on a Mac Settings has no switch and says the screen button chooses a display or one window', !macRow.box && macRow.hint === 'Choose a display or one window with the screen button.', JSON.stringify(macRow));
+  await set3.waitForFunction(() => document.getElementById('language').options.length > 0);
+  check('UI-S23', 'Settings has no window picker or explanation', !(await set3.$('#record-window, #window-row, #window-hint')));
   await set3.evaluate(() => window.close()).catch(() => {});
 
   // The screen button on the bar: before a call it names what the next recording records; during a call it is the
@@ -2947,7 +2962,7 @@ try {
   );
   const icon = await until(async () => {
     const i = await icon3();
-    return i.live && i.on && !i.display && i.name === 'zoom.us' && i.title === 'Choose a window or pause it' && Math.round(i.width) === 36 ? i : null;
+    return i.live && i.on && !i.display && i.name === 'zoom.us' && i.title === 'Choose a window or pause it' && Math.round(i.width) === 30 ? i : null;
   }, 4000);
   check('UI-P06', 'recording a window, the bar shows the compact window icon, named by its app, and its tooltip says a click chooses or pauses', Boolean(icon), JSON.stringify(icon));
 
@@ -3167,13 +3182,18 @@ try {
     const listDisplays = (count) => fs.writeFileSync(path.join(data3, 'qa-displays.json'), JSON.stringify(displays.slice(0, count)));
     listDisplays(2);
     await pickerGone();
+    fs.writeFileSync(focusLog3, '');
+    await clickScreen();
+    const openedPicker = await until(async () => (await st3()).choosing_window && (await pickView()).open);
+    await clickScreen();
+    check('UI-SI17', 'the screen button closes the same chooser', openedPicker && await pickerGone() && await until(async () => !(await pickView()).open));
     await clickScreen();
     const tabs = await until(async () => {
       const v = await w3.evaluate(() => ({ shown: !document.getElementById('pick-tabs').hidden && !document.getElementById('picker').hidden, tabs: [...document.querySelectorAll('#pick-tabs button')].map((b) => b.textContent.trim()) }));
       return v.shown && v.tabs.every(Boolean) ? v : null;
     }, 8000);
     check('UI-SI01', "before a call the chooser's tabs read Audio only, Window, Display", Boolean(tabs) && tabs.tabs.join('|') === 'Audio only|Window|Display', JSON.stringify(tabs));
-    await w3.click('#pick-tabs button[data-tab="window"]', { force: true });
+    await w3.locator('#pick-tabs button[data-tab="window"]').click();
     const winTab = await until(async () => {
       const v = await pickView();
       return v.rows.length ? { ...v, hint: await text3('#pick-hint') } : null;
@@ -3214,7 +3234,25 @@ try {
       await pickerGone();
       const closed = await until(async () => !(await pickView()).open && (await icon3()).on);
       const chosen = await st3();
+      // Two choices toggle the microphone twice, leaving it as it started.
+      const muted = () => w3.evaluate(() => state.nextMuted.me);
+      const before = await muted();
+      await w3.locator('#ch-me').click();
+      check(`UI-SI16-${count}`, 'the first microphone click after a display choice works', await until(async () => (await muted()) !== before));
       check(`UI-SI13-${count}`, `clicking display ${count} chooses it and closes the picker`, browsing && closed && !chosen.choosing_window && chosen.screen_next?.app === `Display ${count}`);
+    }
+
+    if (process.platform === 'darwin') {
+      const calls = fs.readFileSync(focusLog3, 'utf8');
+      check('UI-SI15', 'opening and closing the chooser and choosing displays or audio leave the Mac panel and keyboard alone', !calls, calls);
+      await clickScreen();
+      await w3.locator('#pick-tabs button[data-tab="window"]').click();
+      await w3.locator('#pick-search').click();
+      const typed = await until(() => fs.readFileSync(focusLog3, 'utf8').includes('focus\n'));
+      await w3.keyboard.press('Escape');
+      const closed = await pickerGone();
+      const afterSearch = fs.readFileSync(focusLog3, 'utf8');
+      check('UI-SI18', 'search takes focus on click and Escape closes without blurring or hiding the panel', typed && closed && !/blur|hide/.test(afterSearch), afterSearch);
     }
 
     // The selected display. The messages earlier checks left waiting go first, so the notices read here are
@@ -3230,9 +3268,9 @@ try {
     const displayCall = await until(async () => ((await st3()).status === 'recording' && fs.existsSync(path.join(data3, 'qa-capture.json')) ? JSON.parse(fs.readFileSync(path.join(data3, 'qa-capture.json'), 'utf8')) : null), 8000);
     const compact = await until(async () => {
       const i = await icon3();
-      return i.live && i.display && !i.audio && !i.paused && Math.round(i.width) === 36 ? i : null;
+      return i.live && i.display && !i.audio && !i.paused && Math.round(i.width) === 30 ? i : null;
     }, 6000);
-    check('UI-SI03', 'while a display records, the screen button shows again as one compact 36 pt display icon, with no dot', Boolean(displayCall) && displayCall.some((c) => c.channelId === 'display:1') && Boolean(compact) && compact.on && compact.title === 'Pause recording the display', JSON.stringify(compact));
+    check('UI-SI03', 'while a display records, the screen button shows again as one compact 30 pt display icon, with no dot', Boolean(displayCall) && displayCall.some((c) => c.channelId === 'display:1') && Boolean(compact) && compact.on && compact.title === 'Pause recording the display', JSON.stringify(compact));
     await w3.mouse.move(5, 5);
     const opening = sampleWidths(700);
     await w3.hover('#ch-screen', { force: true });
@@ -3241,7 +3279,7 @@ try {
     const opened = await opening;
     const open = await icon3();
     const tip = await until(async () => ((await tipText()) ? await tipText() : null), 2000, 50);
-    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Math.min(...opened) >= 35.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
+    check('UI-SI04', 'pointing at it opens it smoothly to the right with only the name (its width easing up, never back), then the tooltip says what a click does', open.width > 60 && open.name.length > 0 && !/Retina/.test(open.name) && Boolean(compact) && Math.min(...opened) >= compact.width - 0.5 && steady(opened, true) && opened[opened.length - 1] === Math.round(open.width * 10) / 10 && tipEarly === '' && tip === 'Pause recording the display', JSON.stringify({ opened, open, tipEarly, tip }));
 
     const pausing = sampleWidths(900);
     await w3.click('#ch-screen', { force: true });
@@ -3249,7 +3287,7 @@ try {
     const paused = await until(async () => {
       const r = await st3();
       const i = await icon3();
-      return r.meeting.screen.state === 'paused' && i.paused && Math.round(i.width) === 36 ? { r, i, track: lastTrack() } : null;
+      return r.meeting.screen.state === 'paused' && i.paused && Math.round(i.width) === 30 ? { r, i, track: lastTrack() } : null;
     }, 4000);
     await wait(600);
     const stillCompact = await icon3();
@@ -3262,7 +3300,7 @@ try {
     await w3.hover('#ch-screen', { force: true });
     const pausedTip = await until(async () => ((await tipText()) === 'Display paused · click to record it again' ? true : null), 2000, 50);
     const notice = await until(() => noticed('Display paused. Your microphone and their audio keep recording.'), 3000);
-    check('UI-SI05', 'a click pauses the display: only its track pauses, the icon folds back to 36 pt in amber with the slash, stays compact under the pointer, and the bar says so with no tooltip over it until the pointer comes back', Boolean(paused) && JSON.stringify(paused.track) === JSON.stringify({ pause: ['screen'] }) && steady(folded, false) && Math.round(stillCompact.width) === 36 && stillCompact.off && tipAfterClick === '' && Boolean(pausedTip) && notice === true, JSON.stringify({ folded, paused, stillCompact, tipAfterClick, notice, queue: await w3.evaluate(() => [messages.current, ...messages.waiting].map((m) => m && `${m.kind}: ${m.text}`)) }));
+    check('UI-SI05', 'a click pauses the display: only its track pauses, the icon folds back to 30 pt in amber with the slash, stays compact under the pointer, and the bar says so with no tooltip over it until the pointer comes back', Boolean(paused) && JSON.stringify(paused.track) === JSON.stringify({ pause: ['screen'] }) && steady(folded, false) && Math.round(stillCompact.width) === 30 && stillCompact.off && tipAfterClick === '' && Boolean(pausedTip) && notice === true, JSON.stringify({ folded, paused, stillCompact, tipAfterClick, notice, queue: await w3.evaluate(() => [messages.current, ...messages.waiting].map((m) => m && `${m.kind}: ${m.text}`)) }));
     const t1 = await st3();
     await wait(1500);
     const t2 = await st3();
@@ -3288,7 +3326,7 @@ try {
     await request(ep3, 'POST', '/start', { title: 'QA audio only', window: false });
     const audio = await until(async () => {
       const i = await icon3();
-      return (await st3()).status === 'recording' && i.live && i.audio && Math.round(i.width) === 36 ? i : null;
+      return (await st3()).status === 'recording' && i.live && i.audio && Math.round(i.width) === 30 ? i : null;
     }, 8000);
     await w3.hover('#ch-screen', { force: true });
     const audioOpen = await until(async () => {
@@ -3326,7 +3364,7 @@ try {
   // the card offers to stop.
   {
     const settings3 = path.join(data3, 'settings.json');
-    fs.writeFileSync(settings3, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings3, 'utf8')), detect_calls: true }));
+    fs.writeFileSync(settings3, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings3, 'utf8')), detect_calls: true, quiet_stop_minutes: 1 }));
     let n = 0;
     const meeting = (event, payload = {}) => fs.writeFileSync(path.join(data3, 'qa-meeting-event.json'), JSON.stringify({ n: ++n, event, payload }));
     let cardPage = null;
@@ -3345,48 +3383,22 @@ try {
     const rec = await until(async () => ((await st3()).status === 'recording' ? await st3() : null), 10000);
     const gone = await until(async () => ((await cardText()).length === 0 ? true : null), 3000);
     check('UI-K02', 'Record on the card records, named for the call, and the card goes', Boolean(rec) && Boolean(gone) && /Zoom call/.test(JSON.stringify(rec)), JSON.stringify(rec && { status: rec.status, title: rec.title || (rec.meeting && rec.meeting.title) }));
-    await wait(500);
-    // The call ends: no card; the bar's time slot counts down with Keep recording beside it.
-    const barEnding = () => w3.evaluate(() => {
-      const keep = document.getElementById('keep');
-      return { status: document.querySelector('#status .tv').textContent, keep: keep.hidden ? '' : keep.textContent.trim() };
-    }).catch(() => ({ status: '', keep: '' }));
-    meeting('meeting-ended', { lastActiveAt: new Date().toISOString() });
-    const ending = await until(async () => {
-      const b = await barEnding();
-      return /^Stopping in \d+…$/.test(b.status) ? b : null;
-    }, 6000);
-    const noCard = (await cardText()).length === 0;
-    check('UI-K03', 'when the call ends during the recording, the bar counts down "Stopping in 9…" with Keep recording, and no card shows', Boolean(ending) && ending.keep === 'Keep recording' && noCard, JSON.stringify({ ending, noCard }));
-    await w3.click('#keep', { force: true });
-    const kept = await until(async () => ((await barEnding()).keep === '' ? await st3() : null), 4000);
-    await wait(11_000);
-    check('UI-K03b', 'Keep recording ends the countdown and the recording carries on', Boolean(kept) && (await st3()).status === 'recording' && !/^Stopping/.test((await barEnding()).status));
-    // At the bar's zero Keep recording goes, right then: the bar is handed a countdown 300 ms from zero, as the app
-    // sends it (state.endingLeftMs), and looked at 400 ms later, unless the app sent its own state in between.
-    const atZero = await w3.evaluate(async () => {
-      const keep = document.getElementById('keep');
-      for (let i = 0; i < 5; i += 1) {
-        state = { ...state, endingLeftMs: 300, sentAt: Date.now() };
-        render();
-        const before = !keep.hidden;
-        await new Promise((done) => setTimeout(done, 400));
-        if (state.endingLeftMs === 300) return { before, atZero: !keep.hidden };
-      }
-      return null;
-    });
-    await w3.evaluate(() => {
-      state = { ...state, endingLeftMs: null, sentAt: Date.now() };
-      render();
-    });
-    check('UI-K03c', 'Keep recording shows while the bar counts down and is gone at zero, as the recording stops', Boolean(atZero) && atZero.before && !atZero.atZero, JSON.stringify(atZero));
-    // The call comes back and ends again: the countdown runs to zero and stops the recording.
+    // The idle watcher cannot supply the recording's microphone detection.
     meeting('meeting-detected', { camera: false, microphone: true, app: 'us.zoom.xos' });
-    await wait(700);
-    meeting('meeting-ended', { lastActiveAt: new Date().toISOString() });
-    const counting = await until(async () => (/^Stopping in/.test((await barEnding()).status) ? true : null), 6000);
+    await wait(500);
+    meeting('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
+    const ended = await until(async () => (await cardText()).some((t) => t.startsWith('The Zoom call ended|') && t.endsWith('|Stop')), 6000);
+    check('UI-K03', 'the call-ended card offers Stop', Boolean(ended));
+    await wait(11_000);
+    check('UI-K03b', 'a release alone leaves the recording running', (await st3()).status === 'recording');
+    meeting('meeting-detected', { camera: false, microphone: true, app: 'us.zoom.xos' });
+    const cleared = await until(async () => (await cardText()).length === 0, 4000);
+    check('UI-K03c', 'a returning call clears the end card', Boolean(cleared));
+    meeting('meeting-ended', { lastActiveAt: new Date(Date.now() - 15_000).toISOString() });
+    await until(async () => (await cardText()).some((t) => t.endsWith('|Stop')), 6000);
+    await cardPage.click('.card:not(.out) .act', { force: true });
     const stopped = await until(async () => ((await st3()).status === 'idle' ? true : null), 16000);
-    check('UI-K04', 'a call that ends again counts down again, and at zero the recording stops', Boolean(counting) && Boolean(stopped));
+    check('UI-K04', 'Stop on the card ends the recording', Boolean(stopped));
     // After the stop, the Saved card: a Banner with the green tile, the call, its length and who was heard, and Open.
     const savedCard = await until(async () => {
       const c = await w3.evaluate(() => ({ banner: document.getElementById('msg').classList.contains('banner'), tile: document.getElementById('msg-tile').className, tag: document.getElementById('msg-tag').textContent, text: document.getElementById('msg-text').textContent, actions: document.getElementById('msg-actions').textContent }));
@@ -3395,7 +3407,7 @@ try {
     check('UI-K05', 'after the stop the Saved card names the call, its length and who was heard, with Open (and Ask while no assistant is chosen)', Boolean(savedCard) && savedCard.banner && /tone-ok/.test(savedCard.tile) && /^Zoom call, \d+ s · (nothing heard|both sides heard|their side wasn't heard|your side wasn't heard|\d+ people heard)$/.test(savedCard.text) && savedCard.actions === 'AskOpen', JSON.stringify(savedCard));
   }
 
-  // ----- "During each call · Open Claude" (UI-DC): the ⋮ list's switch; a few minutes into a recording (3 minutes
+  // ----- "Open Claude during calls" (UI-DC): the ⋮ list's switch; a few minutes into a recording (3 minutes
   // with 12 final lines, or 5 with 4; 4 s and 6.7 s here, CALL_MD_QA_DURING_MS), a card counts down, then Ask opens the
   // assistant on the live call (CALL_MD_QA_NO_BROWSER: the log says so), once. The windows on screen come from
   // qa-screen.json (CALL_MD_QA_WINDOWS): a Zoom share toolbar there is a screen share; anything but a list is a list
@@ -3414,7 +3426,7 @@ try {
           if (x.classList.contains('su-choices')) {
             const pair = [...x.querySelectorAll('.su-choice')];
             const mark = pair.every((b) => getComputedStyle(b, '::before').maskImage !== 'none');
-            return { text: pair.map((b) => b.textContent).join(' / '), mark, info: x.querySelector('.su-info').dataset.tip };
+            return { text: pair.map((b) => b.innerText).join(' / '), mark, tip: pair[0].dataset.tip };
           }
           // The default's Ask is one row with the other app's logo beside it (.lead-row): its words and mark are on .lead.
           if (x.classList.contains('lead-row')) x = x.querySelector('.lead');
@@ -3423,7 +3435,7 @@ try {
         return { rows, words: rows.map((r) => (r === '---' ? r : r.text)), extra: box.querySelectorAll('.mh, .mfoot').length, height: Math.round(document.getElementById('panel').getBoundingClientRect().height), glass: getComputedStyle(document.getElementById('panel')).backgroundColor };
       });
     };
-    const ENDS = ['---', 'Recent calls', 'Settings…', 'Send feedback…', 'Hide controls', 'Quit Call.md'];
+    const ENDS = ['---', 'Recent calls', 'Settings', 'Send feedback', 'Hide controls', 'Quit Call.md'];
     const say3 = sayTo(FEED3);
     const log3 = () => fs.readFileSync(path.join(data3, 'logs', 'recorder.log'), 'utf8');
     const count = (re) => (log3().match(re) || []).length;
@@ -3467,8 +3479,8 @@ try {
     const notConnected = await listRows();
     await shoot('list-not-connected');
     await w3.click('#more-btn', { force: true });
-    const plain = (r) => r.rows.filter((x) => x !== '---' && !x.mark && x.text !== 'Show controls' && !/during each call/.test(x.text));
-    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings…, Send feedback…, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].info === 'Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
+    const plain = (r) => r.rows.filter((x) => x !== '---' && !x.mark && x.text !== 'Show controls' && !/during calls/.test(x.text));
+    check('UI-M01', 'before an assistant is connected, the ⋮ list has no headings or helper lines: Claude and ChatGPT in one row with their marks, no during-call switch, Show controls, Show in screen shares, then Recent calls, Settings, Send feedback, Hide controls and Quit Call.md, in 30 pt rows on solid glass', notConnected.words.join('|') === ['Claude / ChatGPT', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && notConnected.rows[0].mark && notConnected.rows[0].tip === 'Connect Claude · Claude is recommended' && notConnected.extra === 0 && plain(notConnected).every((r) => r.h === 30) && /^rgb\(/.test(notConnected.glass) && (notConnected.rows.find((r) => r.text === 'Quit Call.md') || {}).key === (ON_MAC ? '⌘Q' : ''), JSON.stringify(notConnected));
     // Claude set up as Ask's assistant; detected calls off again, so no call card covers the controls.
     const saved3 = JSON.parse(fs.readFileSync(settings3, 'utf8'));
     fs.writeFileSync(settings3, JSON.stringify({ ...saved3, detect_calls: false, assistants: { ...(saved3.assistants || {}), default: 'claude', claude: 'added' } }));
@@ -3495,7 +3507,7 @@ try {
       if (await w3.evaluate(() => document.getElementById('more').hidden)) await w3.click('#more-btn', { force: true });
       return until(() => w3.evaluate(() => {
         const b = [...document.querySelectorAll('#more .mi')].find((x) => /^Open Claude/.test(x.textContent));
-        return b ? { text: b.textContent, title: b.title, on: b.getAttribute('aria-checked') === 'true' } : null;
+        return b ? { text: b.innerText, title: b.dataset.tip, on: b.getAttribute('aria-checked') === 'true' } : null;
       }), 4000);
     };
     const before = await switchRow();
@@ -3504,9 +3516,9 @@ try {
     const turnedOn = await switchRow();
     await shoot('during-call-list');
     const connectedIdle = await listRows();
-    check('UI-M02', 'with Claude connected, the ⋮ list leads with one row, Ask Claude about the last call, with its mark, between calls', connectedIdle.words.join('|') === ['Ask Claude about the last call', 'Open Claude during each call', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && connectedIdle.rows[0].mark && connectedIdle.extra === 0, JSON.stringify(connectedIdle));
+    check('UI-M02', 'with Claude connected, the ⋮ list leads with one row, Ask Claude, with its mark, between calls', connectedIdle.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS].join('|') && connectedIdle.rows[0].mark && connectedIdle.extra === 0, JSON.stringify(connectedIdle));
     await w3.click('#more-btn', { force: true });
-    check('UI-DC01', 'the ⋮ list has Open Claude during each call, its old line as the tooltip, off by default; a click turns it on and saves it', Boolean(before) && before.text === 'Open Claude during each call' && before.title === 'A chat that follows the call, a few minutes in' && !before.on && Boolean(turnedOn) && turnedOn.on, JSON.stringify({ before, turnedOn }));
+    check('UI-DC01', 'the ⋮ list has Open Claude during calls, its old line as the tooltip, off by default; a click turns it on and saves it', Boolean(before) && before.text === 'Open Claude during calls' && before.title === 'A chat follows the call, a few minutes in' && !before.on && Boolean(turnedOn) && turnedOn.on, JSON.stringify({ before, turnedOn }));
 
     // Only their side speaks (you present, or speak late): 12 lines are enough at the 3-minute mark (4 s here, the
     // 5 minutes 6.7 s), so the countdown comes then; then the chat opens in the background, and a notice says so.
@@ -3522,14 +3534,14 @@ try {
     const askLine = log3().split('\n').filter((l) => /"msg":"ask"/.test(l)).pop() || '';
     check('UI-DC02', 'with the switch on and only their side speaking, nothing shows before the 3-minute mark; with 12 lines then, "Opening Claude in 4…" with Don\'t open on its × and a draining line, then the chat opens on the live call in the background and a one-line notice with a green dot says "Claude is following this call", with Show', dueAt >= 4 && dueAt <= 6 && Boolean(counting) && counting.text === 'It follows this call and tells you where it stands.' && counting.buttons.join('|') === '' && /tone-ask/.test(counting.tile) && counting.icon === 'bot' && counting.timed && Boolean(opened) && opened.toast && opened.oneLine && opened.tone === 'ok' && opened.text === 'Claude is following this call' && opened.buttons.join('|') === (ON_MAC ? 'Show*' : '') && opens() === opens1 + 1 && /"background":true/.test(openLine) && /"live":true/.test(askLine) && /"topic":"call"/.test(askLine) && decided('early') >= 1, JSON.stringify({ dueAt, counting, opened, openLine, askLine }));
     // The ⋮ list opened over the notice: it waits, and comes back when the list closes. During the call, the list
-    // leads with Ask Claude about this call, and the switch's row says "Following this call", with Show on a Mac.
+    // leads with Ask Claude, and the switch's row says "Following this call", with Show on a Mac.
     const during = await listRows();
     const following = await w3.evaluate(() => { const s = document.querySelector('#more small.following'); return s ? s.textContent : null; });
     await shoot('during-call-list-following');
     const hidden = !(await notice()).shown;
     await w3.click('#more-btn', { force: true });
     const back = await noticeUp(2000);
-    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude about this call, then Open Claude during each call with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude about this call', 'Open Claude during each call', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Minimise controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
+    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude, then Open Claude during calls with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Minimise controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
     await shoot('during-call-notice');
     if (ON_MAC) {
       const shows = count(/the chat would come in front here/g);
@@ -3674,7 +3686,7 @@ try {
       const opensG = opens();
       await record('QA during the call with ChatGPT');
       const chatRows = await listRows();
-      check('UI-M05g', 'the during-call switch names the connected ChatGPT default', chatRows.words.includes('Open ChatGPT during each call'), JSON.stringify(chatRows.words));
+      check('UI-M05g', 'the during-call switch names the connected ChatGPT default', chatRows.words.includes('Open ChatGPT during calls'), JSON.stringify(chatRows.words));
       await shoot('list-chatgpt');
       await w3.click('#more-btn', { force: true });
       talk(12, { sides: ['them'] });
@@ -3727,7 +3739,7 @@ try {
 const data4 = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-assistants-'));
 const HOME4 = path.join(data4, 'home');
 fs.mkdirSync(HOME4);
-fs.writeFileSync(path.join(data4, 'settings.json'), JSON.stringify({ signin_prompted: true, show_tips: false, detect_calls: false, setup: { done: true }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
+fs.writeFileSync(path.join(data4, 'settings.json'), JSON.stringify({ ...fullBarSettings, signin_prompted: true, show_tips: false, detect_calls: false, setup: { done: true }, auth: { issuer: `http://127.0.0.1:${hang.address().port}`, api_base: `http://127.0.0.1:${api.address().port}` } }));
 const PORT4 = await freePort();
 const env4 = { ...env3, CALL_MD_MEETINGS_DIR: path.join(data4, 'Call.md'), CALL_MD_APPS_DIR: path.join(data4, 'Applications'), CALL_MD_ASSISTANT_APPS: '', CALL_MD_AGENT_PROGRAMS: '', CALL_MD_AGENTS_HOME: HOME4, CODEX_HOME: path.join(HOME4, '.codex') };
 const app4 = spawn(ELECTRON, ['--no-sandbox', `--remote-debugging-port=${PORT4}`, '--memory-credentials', path.join(ROOT, 'recorder', 'main.js'), `--data-dir=${data4}`, `--runtime=${RUNTIME3}`], { stdio: 'ignore', env: env4 });
@@ -3890,9 +3902,9 @@ try {
     return !document.getElementById('panel').hidden && !m.hidden && document.getElementById('msg-text').textContent === 'Asking Claude' ? { text: document.getElementById('msg-text').textContent, actions: [...document.querySelectorAll('#msg-actions button')].map((b) => b.textContent) } : null;
   }), 8000);
   await shoot4(w4, 'ask-notice');
-  check('UI-AS05', 'with Claude set up and no app, the ⋮ list leads with Ask Claude about the last call, which opens the web, and the notice says "Asking Claude" with Change in Settings', rowsSetUp[0] === 'Ask Claude about the last call' && /"opens":"web"/.test(chats().at(-1) || '') && /"assistant":"claude"/.test(chats().at(-1) || '') && Boolean(notice) && notice.text === 'Asking Claude' && JSON.stringify(notice.actions) === '["Change in Settings"]', JSON.stringify({ rowsSetUp, notice, chat: chats().at(-1) }));
+  check('UI-AS05', 'with Claude set up and no app, the ⋮ list leads with Ask Claude, which opens the web, and the notice says "Asking Claude" with Change in Settings', rowsSetUp[0] === 'Ask Claude' && /"opens":"web"/.test(chats().at(-1) || '') && /"assistant":"claude"/.test(chats().at(-1) || '') && Boolean(notice) && notice.text === 'Asking Claude' && JSON.stringify(notice.actions) === '["Change in Settings"]', JSON.stringify({ rowsSetUp, notice, chat: chats().at(-1) }));
   await w4.click('#msg-actions button', { force: true });
-  set4 = await page4('settings.html'); // the window's Calls closed the Settings page opened earlier
+  set4 = await page4('settings.html'); // returning from Calls refreshes the same Settings page
   set4.on('pageerror', (e) => errors4.push(String(e)));
   const toAssistants = await until(() => set4.evaluate(() => !document.getElementById('tab-assistants').hidden || null), 4000);
   check('UI-AS06', "Change in Settings on Ask's notice opens Settings at Assistants", Boolean(toAssistants));

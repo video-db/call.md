@@ -21,7 +21,9 @@ const WIDTH = 344 + PAD.left + PAD.right;
 function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, contentProtected = () => true, platform = process.platform }) {
   let win = null;
   let ready = false;
-  let overCard = false; // Windows: the pointer is on a card, so the window takes clicks
+  let region = null;
+  let revision = 0;
+  let rejected = false;
   let cards = [];
   let height = 0;
   let icon = '';
@@ -55,27 +57,77 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       show: false,
       backgroundColor: '#00000000',
       ...(platform === 'darwin' ? { type: 'panel' } : {}),
-      webPreferences: windows.webPreferences({ spellcheck: false, backgroundThrottling: false }),
+      webPreferences: windows.floatingPreferences(platform),
     });
     // On top, on every desktop, and not among the windows in Mission Control, as the floating controls.
     windows.floatOnTop(win, platform);
     win.setContentProtection(contentProtected());
-    // Windows: as the floating controls, the card lets clicks through and takes them while the pointer is on it
-    // (card.js 'hit'). A window that just takes clicks stopped taking them after a Remote Desktop reconnect or a
-    // lock (seen on a test machine); the controls, which work this way, kept working.
-    if (platform === 'win32') win.setIgnoreMouseEvents(true, { forward: true });
+    // Keep Windows' native hit testing. Toggling mouse forwarding on entry can swallow the leave.
+    if (platform === 'win32') {
+      const own = win;
+      const gate = windows.regionGate(win);
+      region = gate;
+      win.once('ready-to-show', () => {
+        gate.paintAt = Date.now();
+        gate.showIfReady();
+      });
+      function resetPage() {
+        if (win !== own) return;
+        ready = false;
+        gate.reset();
+        rejected = false;
+        gate.pending = cards.length > 0;
+        if (win.isVisible()) win.hide();
+      }
+      win.webContents.on('did-start-loading', resetPage);
+      win.webContents.on('render-process-gone', resetPage);
+      for (const event of ['show', 'move', 'resize']) win.on(event, refreshHover);
+    }
     windows.lockNavigation(win); // as every Call.md window: no navigating away, no new windows
     win.loadFile(path.join(__dirname, 'ui', 'card.html'));
     win.on('closed', () => {
       win = null;
+      region = null;
       ready = false;
-      overCard = false;
     });
+  }
+
+  function applyShape(attempt = 0) {
+    if (!region || !cards.length || !win || win.isDestroyed()) return;
+    if (!region.desired && !attempt) return;
+    region.cancelRetry();
+    // Reclip at each attempt. The stack can resize while a retry is waiting,
+    // and a DPI change needs a fresh install even at identical DIP bounds.
+    const parts = region.desired?.parts;
+    const rects = windows.widgetRects(parts, win.getContentBounds(), platform);
+    region.desired = { parts, rects };
+    // An empty frame can invalidate a target, but cannot renew a failed budget.
+    if (!rects.length && !attempt) return;
+    rejected = !region.install(region.desired);
+    if (!rejected) {
+      region.showIfReady();
+      return;
+    }
+    if (!attempt) log('warn', 'could not apply Windows call card region');
+    if (attempt === 1 && win.isVisible()) {
+      region.pending = true;
+      win.hide();
+    }
+    region.retry(attempt, applyShape);
+  }
+
+  // A card can move under or away from a stationary pointer without a mouse event.
+  function refreshHover() {
+    if (platform !== 'win32' || !ready || !cards.length || !win || win.isDestroyed() || !win.isVisible()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    win.webContents.send('card', { type: 'pointer', x: cursor.x - bounds.x, y: cursor.y - bounds.y });
   }
 
   function push() {
     if (!win || win.isDestroyed() || !ready) return;
-    win.webContents.send('card', { type: 'cards', cards, icon });
+    win.webContents.send('card', { type: 'cards', cards, icon, revision: ++revision });
+    refreshHover();
   }
 
   ipcMain.on('card', (event, msg) => {
@@ -83,21 +135,31 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     const id = typeof msg.card === 'string' ? msg.card : null;
     const card = id ? cards.find((c) => c.id === id) : null;
     if (msg.type === 'ready') {
+      if (region && (ready || event.senderFrame === null || event.senderFrame?.detached ||
+          event.senderFrame?.frameToken !== win.webContents.mainFrame?.frameToken)) return;
       ready = true;
       push();
-    } else if (msg.type === 'hit') {
-      overCard = msg.over === true;
-      if (platform === 'win32') win.setIgnoreMouseEvents(!overCard, { forward: true });
+    } else if (region && (msg.type === 'size' || msg.type === 'shape') &&
+        (!ready || !cards.length || msg.revision !== revision)) {
+      return; // A previous stack or document can still have reports in flight.
     } else if (msg.type === 'size') {
       const h = Math.max(0, Math.min(600, Math.round(Number(msg.height) || 0)));
       if (h !== height) {
         height = h;
+        // The next shape describes the resized stack. Never show its previous layout.
+        if (region) region.desired = null;
         if (cards.length) win.setBounds(where(height));
       }
+      refreshHover(); // The cards under a still pointer can change even at the same height.
+    } else if (region && msg.type === 'shape') {
+      // During a failure the slide can still send a report every frame. Update
+      // the retry's target without delaying it or starting another retry budget.
+      region.desired = Array.isArray(msg.parts) && msg.parts.length ? { parts: msg.parts } : null;
+      if (region.desired && !rejected) applyShape();
     } else if (msg.type === 'action' && card && typeof msg.id === 'string' && card.action && card.action.id === msg.id) {
       onAction(card, msg.id);
     } else if (msg.type === 'menu' && card) {
-      const items = (card.menu || []).map((m) => ({ label: m.label, click: () => onMenu(card, m.id) }));
+      const items = (card.menu || []).map((m) => ({ label: m.label, toolTip: m.toolTip, click: () => onMenu(card, m.id) }));
       Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(Number(msg.x) || 0), y: Math.round(Number(msg.y) || 0) });
     } else if (msg.type === 'close' && card) {
       onMenu(card, card.close || 'not-now');
@@ -110,25 +172,29 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
     /** Shows these cards, newest last (an empty list hides the window). */
     show(next) {
       cards = Array.isArray(next) ? next.slice(-3) : [];
+      if (region) {
+        region.reset();
+        rejected = false;
+        region.pending = false;
+      }
       if (!cards.length) {
         push();
         if (win && !win.isDestroyed()) setTimeout(() => !cards.length && win && !win.isDestroyed() && win.hide(), 220);
         return;
       }
       if (!win || win.isDestroyed()) make();
+      if (region) region.pending = !win.isVisible();
       if (height) win.setBounds(where(height));
       push();
-      if (!win.isVisible()) win.showInactive();
+      if (!region && !win.isVisible()) win.showInactive();
       log('info', 'call card', { shows: cards.map((c) => c.kind) });
     },
     cards: () => cards,
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
-    /** Windows: the card's window while it forwards the pointer (main.js rearmClickThrough re-arms it with the controls), else null. */
-    forwardingWindow() {
-      return platform === 'win32' && win && !win.isDestroyed() && !overCard ? win : null;
-    },
+    refreshHover,
+    reapplyShape() { applyShape(); },
     destroy() {
       if (win && !win.isDestroyed()) win.destroy();
       win = null;

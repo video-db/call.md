@@ -205,99 +205,6 @@ test('a card above or below the bar centres on it when it fits, slides only as f
 });
 
 
-test('the transcript side panel: about 400 wide against the left or right edge, tall, above the bar row, and it snaps to the nearer edge', () => {
-  const right = L.sidePanel({ area, edge: 'right' });
-  const left = L.sidePanel({ area, edge: 'left' });
-  const pad = L.SIDE.pad;
-  assert.equal(right.width, 400 + 2 * pad);
-  assert.equal(left.x + pad, area.x + L.SIDE.edge, 'the panel 12 from the left edge');
-  assert.equal(right.x + right.width - pad, area.x + area.width - L.SIDE.edge, 'the panel 12 from the right edge');
-  assert.equal(right.y + pad, area.y + L.SIDE.top);
-  assert.equal(right.y + right.height - pad, area.y + area.height - L.SIDE.bottom, 'the bar row stays clear');
-  assert.equal(left.height, right.height);
-  // A second display to the left, with its own origin.
-  const other = { x: -1920, y: 0, width: 1920, height: 1050 };
-  assert.equal(L.sidePanel({ area: other, edge: 'left' }).x, -1920 + L.SIDE.edge - pad);
-  // Dropped after a drag: the nearer edge.
-  assert.equal(L.nearestEdge({ x: 300, width: 340 }, area), 'left');
-  assert.equal(L.nearestEdge({ x: 800, width: 340 }, area), 'right');
-  assert.equal(L.nearestEdge({ x: -900, width: 340 }, other), 'right');
-  // A very short screen still holds it.
-  const tiny = L.sidePanel({ area: { x: 0, y: 0, width: 800, height: 300 }, edge: 'left' });
-  assert.ok(tiny.height <= 300);
-});
-
-test('the side panel keeps clear of the bar and the room its cards and lists open in, and goes to the other edge when too little is left', () => {
-  const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-  // The controls as main.js keeps them: room for the largest list (PANEL_ROOM) above or below the bar.
-  const controls = (dock, room = { width: 720, height: 700 }, on = area) => {
-    const lay = L.place({ anchor: L.dockAnchor({ dock, area: on, bar }), area: on, bar, panel: room });
-    return L.controlsRects(lay, bar);
-  };
-  const clear = (placed, rects) => [rects.room, rects.bar].every((r) => !overlaps(placed.bounds, r));
-
-  // The rects: the room is the controls' window less its margin, and holds the bar.
-  const bottomCentre = controls({ h: 'center', v: 'bottom' });
-  const lay = L.place({ anchor: L.dockAnchor({ dock: { h: 'center', v: 'bottom' }, area, bar }), area, bar, panel: { width: 720, height: 700 } });
-  assert.deepEqual(bottomCentre.room, { x: lay.bounds.x + L.MARGIN, y: lay.bounds.y + L.MARGIN, width: lay.bounds.width - 2 * L.MARGIN, height: lay.bounds.height - 2 * L.MARGIN });
-  const r = L.barRect(lay, bar);
-  assert.deepEqual(bottomCentre.bar, { x: r.left, y: r.top, width: r.width, height: r.height });
-
-  // Bottom centre (the start): the panel is as it always was, on its own edge.
-  for (const edge of ['right', 'left']) assert.deepEqual(L.sidePanelPlace({ area, edge, ...bottomCentre }), { bounds: L.sidePanel({ area, edge }), edge });
-  // Nothing to keep clear of: as it always was.
-  assert.deepEqual(L.sidePanelPlace({ area, edge: 'right' }), { bounds: L.sidePanel({ area, edge: 'right' }), edge: 'right' });
-
-  // Bottom right and top right, with room for the tallest list: no room left on the right, so the left edge, full height.
-  for (const v of ['bottom', 'top']) {
-    const rects = controls({ h: 'right', v });
-    const placed = L.sidePanelPlace({ area, edge: 'right', ...rects });
-    assert.equal(placed.edge, 'left', v);
-    assert.deepEqual(placed.bounds, L.sidePanel({ area, edge: 'left' }), v);
-    assert.ok(clear(placed, rects), v);
-    // Saved on the left already: it stays there.
-    assert.deepEqual(L.sidePanelPlace({ area, edge: 'left', ...rects }), placed, v);
-  }
-
-  // Bottom right with a short room: the panel stays on the right, ending above the room.
-  const low = controls({ h: 'right', v: 'bottom' }, { width: 420, height: 200 });
-  const shorter = L.sidePanelPlace({ area, edge: 'right', ...low });
-  const full = L.sidePanel({ area, edge: 'right' });
-  assert.equal(shorter.edge, 'right');
-  assert.equal(shorter.bounds.y, full.y, 'it still starts at the top');
-  assert.equal(shorter.bounds.y + shorter.bounds.height, low.room.y - L.SIDE.clear, 'and ends just above the room');
-  assert.ok(clear(shorter, low));
-  // Top right with a short room: it starts below the room instead.
-  const high = controls({ h: 'right', v: 'top' }, { width: 420, height: 200 });
-  const lower = L.sidePanelPlace({ area, edge: 'right', ...high });
-  assert.equal(lower.edge, 'right');
-  assert.equal(lower.bounds.y, high.room.y + high.room.height + L.SIDE.clear, 'it starts just below the room');
-  assert.equal(lower.bounds.y + lower.bounds.height, full.y + full.height, 'and still ends where it did');
-  assert.ok(clear(lower, high));
-
-  // A narrow screen where the room reaches both columns: clear of the bar itself, on its own edge.
-  const narrow = { x: 0, y: 25, width: 1100, height: 850 };
-  const both = controls({ h: 'center', v: 'bottom' }, { width: 720, height: 700 }, narrow);
-  const settled = L.sidePanelPlace({ area: narrow, edge: 'right', ...both });
-  assert.equal(settled.edge, 'right');
-  assert.ok(!overlaps(settled.bounds, both.bar));
-  assert.ok(overlaps(settled.bounds, both.room), 'the room is too wide for either edge here');
-
-  // The controls on another screen are no matter.
-  const elsewhere = controls({ h: 'right', v: 'bottom' }, { width: 720, height: 700 }, { x: 1440, y: 0, width: 1920, height: 1080 });
-  assert.deepEqual(L.sidePanelPlace({ area, edge: 'right', ...elsewhere }).bounds, full);
-});
-
-test('a stretch of a column clear of rects: the tallest gap, keeping clear of each rect', () => {
-  const column = { x: 100, y: 0, width: 100, height: 1000 };
-  assert.deepEqual(L.clearStretch(column, []), { y: 0, height: 1000 });
-  assert.deepEqual(L.clearStretch(column, [{ x: 150, y: 600, width: 300, height: 100 }], 0), { y: 0, height: 600 });
-  assert.deepEqual(L.clearStretch(column, [{ x: 150, y: 100, width: 300, height: 100 }], 10), { y: 210, height: 790 });
-  assert.deepEqual(L.clearStretch(column, [{ x: 150, y: 300, width: 10, height: 100 }, { x: 0, y: 700, width: 120, height: 50 }], 0), { y: 0, height: 300 });
-  assert.deepEqual(L.clearStretch(column, [{ x: 300, y: 0, width: 100, height: 1000 }], 0), { y: 0, height: 1000 }, 'beside the column: no matter');
-  assert.deepEqual(L.clearStretch(column, [{ x: 0, y: -50, width: 400, height: 1100 }], 0).height, 0, 'covered whole');
-});
-
 test('a dropped bar stays where it is let go, and snaps only near one of the six places', () => {
   const inset = L.MARGIN + L.EDGE;
   const at = (x, bottom) => L.snap({ anchor: { x, bottom }, area, bar });
@@ -409,7 +316,8 @@ test('a card flip and release use one window and one bar origin in either direct
     assert.equal(drop.barTop, flip.barTop);
     assert.deepEqual(before.bounds, flip.bounds);
     assert.deepEqual(flip.bounds, drop.bounds);
-    assert.deepEqual(L.controlsRects(drop, bar), L.controlsRects(at(edge + dy), bar));
+    assert.deepEqual(drop.cardBounds, at(edge + dy).bounds);
+    assert.deepEqual(L.barRect(drop, bar), L.barRect(at(edge + dy), bar));
     const closed = at(edge + dy, { keepFrame: true, content: null });
     assert.equal(closed.bounds.y, drop.bounds.y);
     assert.equal(closed.barTop, drop.barTop);

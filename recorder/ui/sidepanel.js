@@ -9,7 +9,7 @@
  *   sidepanel-notice.js  the notice line
  *   sidepanel-dock.js    Stop, Ask and the suggested questions
  * They share one state (sidepanel-state.js) and the rules in sidepanel-rules.js. This file also gives its fields the
- * keyboard when one is clicked, holds the lines still while the pointer is on them, and moves the window by its tabs.
+ * keyboard when one is clicked, holds the lines still while the pointer is on them, and lets the system move the window by its tabs.
  */
 
 const CAP = window.CallmdCaptions;
@@ -37,24 +37,14 @@ const view = window.CallmdTxView.create(box, {
   flashMs: 2400,
 });
 
-// ----- The keyboard: taken when a field is clicked (main.js makes the window take it), given back when left.
-let typingInto = null;
-const keys = {
-  want(field) {
-    typingInto = field;
-    if (document.hasFocus() && document.activeElement === field) return;
-    send({ type: 'typing' });
-  },
-  done() {
-    // Left for something outside the fields: the keyboard goes back to the app in front.
-    setTimeout(() => {
-      if (document.activeElement && document.activeElement.matches('#q, #ask')) return;
-      typingInto = null;
-      store.set({ typing: false });
-      send({ type: 'typing-done' });
-    }, 0);
-  },
-};
+// The tools and notice can change height as the window resizes.
+window.addEventListener('resize', view.settle);
+
+// Search and Ask have ordinary DOM focus, including keyboard navigation.
+for (const field of [$('q'), $('ask')]) {
+  field.addEventListener('focus', () => store.set({ typing: true }));
+  field.addEventListener('blur', () => store.set({ typing: false }));
+}
 
 let toastTimer = null;
 function toast(text) {
@@ -64,7 +54,7 @@ function toast(text) {
   toastTimer = setTimeout(() => $('toast').classList.remove('on'), 1600);
 }
 
-const ctx = { $, store, send, view, caps, rules: R, groups: () => groups, keys, seeTip };
+const ctx = { $, store, send, view, caps, rules: R, groups: () => groups, seeTip };
 const tabs = window.CallmdSideTabs.mount(ctx);
 const tools = window.CallmdSideTools.mount(ctx);
 const notice = window.CallmdSideNotice.mount(ctx);
@@ -89,9 +79,7 @@ function render() {
 window.callmd.on('transcript', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   const now = Date.now();
-  if (msg.type === 'leave') {
-    document.querySelector('.side')?.classList.add('leaving');
-  } else if (msg.type === 'snapshot') {
+  if (msg.type === 'snapshot') {
     CAP.restore(caps, msg.snapshot);
     store.set({ notice: R.noticeStart(msg.opening) });
     view.reset();
@@ -121,12 +109,6 @@ window.callmd.on('transcript', (msg) => {
     view.goToTip(msg.id);
   } else if (msg.type === 'copied') {
     toast(msg.ok === true ? 'Transcript copied' : 'Nothing to copy yet');
-  } else if (msg.type === 'typing-ready') {
-    // The window has the keyboard now: the field that was clicked gets it.
-    if (typingInto && document.contains(typingInto)) {
-      typingInto.focus();
-      store.set({ typing: true });
-    }
   }
   render();
 });
@@ -138,57 +120,18 @@ $('dock').addEventListener('click', (e) => {
 });
 
 // Read back: the lines hold still while the pointer is on them; leaving goes back to now, unless a search or a field
-// is in use. Windows: the window takes clicks only while the pointer is on it (sidepanel.js).
+// is in use.
 box.addEventListener('pointerenter', () => {
   view.hover(true);
-  send({ type: 'hit', over: true });
 });
 box.addEventListener('pointerleave', () => {
   const s = store.get();
   view.hover(false, { keep: s.typing || Boolean(s.query) });
-  send({ type: 'hit', over: false });
 });
 box.addEventListener('contextmenu', (e) => {
   if (e.target.closest('input') || String(window.getSelection())) return; // a field's own menu, or the words selected
   e.preventDefault();
   send({ type: 'menu' });
 });
-
-// The tab row moves the window: main.js follows the pointer, and snaps it to the nearer edge when it is let go.
-const head = $('txh');
-let press = null;
-head.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.target.closest('button')) return;
-  try {
-    head.setPointerCapture(e.pointerId);
-  } catch {
-    // no such pointer (a synthetic press): the drag still follows it
-  }
-  press = { x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
-});
-head.addEventListener('pointermove', (e) => {
-  if (!press) return;
-  if (!press.moved && Math.hypot(e.screenX - press.x, e.screenY - press.y) < 4) return;
-  if (!press.moved) {
-    press.moved = true;
-    document.body.classList.add('moving');
-    send({ type: 'drag', phase: 'start', offsetX: press.offsetX, offsetY: press.offsetY });
-  }
-  send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY });
-});
-function endPress(e) {
-  if (!press) return;
-  const { moved } = press;
-  press = null;
-  try {
-    head.releasePointerCapture(e.pointerId);
-  } catch {
-    // already released
-  }
-  document.body.classList.remove('moving');
-  if (moved) send({ type: 'drag', phase: 'end' });
-}
-head.addEventListener('pointerup', endPress);
-head.addEventListener('pointercancel', endPress);
 
 send({ type: 'ready' });

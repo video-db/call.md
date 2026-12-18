@@ -12,6 +12,65 @@ const S = require('../lib/settings');
 
 const opts = { languages: [{ code: 'auto' }, { code: 'hi' }], maxPrompt: 2000, defaultPrompt: 'Default prompt.' };
 
+test('the bar shrinks on a fresh profile and after an unmarked full-bar setting', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.equal(S.loadSettings(file).minimise_bar, true);
+  assert.equal(S.loadSettings(file).minimise_bar_chosen, false);
+  for (const saved of [{ minimise_bar: false }, { minimise_bar: false, minimise_bar_chosen: false }]) {
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.equal(S.loadSettings(file).minimise_bar, true);
+    S.patchSettings(file, { coaching: false });
+    assert.equal(S.loadSettings(file).minimise_bar_chosen, false);
+  }
+});
+
+test('only the Settings switch marks the bar size preference and both choices survive later saves', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.deepEqual(S.sanitizePatch({ minimise_bar: 'false', minimise_bar_chosen: true }, opts), {});
+  for (const on of [false, true]) {
+    const patch = S.sanitizePatch({ minimise_bar: on }, opts);
+    assert.deepEqual(patch, { minimise_bar: on, minimise_bar_chosen: true });
+    S.patchSettings(file, patch);
+    S.patchSettings(file, { coaching: false });
+    const settings = S.loadSettings(file);
+    assert.equal(settings.minimise_bar, on);
+    assert.equal(settings.minimise_bar_chosen, true);
+  }
+});
+
+test('quiet stop defaults to Never and migrates an unmarked two once, preserving later choices', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  assert.equal(S.loadSettings(file).quiet_stop_minutes, 0);
+  for (const minutes of [0, 1, 5, 10, 2]) {
+    fs.writeFileSync(file, JSON.stringify({ quiet_stop_minutes: minutes, max_recording_minutes: 120 }));
+    assert.equal(S.loadSettings(file).quiet_stop_minutes, minutes === 2 ? 0 : minutes);
+  }
+  S.patchSettings(file, { coaching: false });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(saved.quiet_stop_minutes, 0);
+  assert.equal(saved.max_recording_minutes, 120);
+  S.patchSettings(file, S.sanitizePatch({ quiet_stop_minutes: 2 }, opts));
+  S.patchSettings(file, { coaching: true });
+  assert.equal(S.loadSettings(file).quiet_stop_minutes, 2);
+});
+
+test('Settings explains both quiet stop conditions on hover and keyboard focus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../ui/settings.html'), 'utf8');
+  const tip = "Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks.";
+  assert.ok(html.includes('<label for="quiet-stop">Silence before stopping</label>'));
+  const info = html.match(/<button [^>]*id="quiet-stop-info"[^>]*>/)[0];
+  assert.ok(info.includes('class="info"'));
+  assert.ok(info.includes(`data-tip="${tip}"`));
+  assert.ok(info.includes(`aria-label="${tip}"`));
+  assert.match(html, /<select id="quiet-stop" aria-describedby="quiet-stop-info">.*<option value="0" selected>Never<\/option>/);
+});
+
 test('the controls stay out of screen shares unless the user turns them on', () => {
   assert.equal(S.CONTROLS_IN_SCREEN_SHARE, false);
   assert.equal(S.DEFAULT_SETTINGS.controls_in_screen_share, false);
@@ -112,7 +171,7 @@ test('shortcuts saved but never chosen are the old default: 2.0.8 records with O
 });
 
 test('the live transcript height, as resized on the controls: whole px in range, null for about five lines, anything else ignored', () => {
-  assert.deepEqual(S.DEFAULT_SETTINGS.transcript, { height: null, popped: false, edge: 'right' });
+  assert.deepEqual(S.DEFAULT_SETTINGS.transcript, { height: null, popped: false, frame: null });
   assert.deepEqual(S.sanitizeTranscript({ height: 212.6 }), { height: 213 });
   assert.deepEqual(S.sanitizeTranscript({ height: null }), { height: null });
   assert.deepEqual(S.sanitizeTranscript({ height: 5 }), { height: S.TRANSCRIPT_HEIGHT_PX.min });
@@ -126,18 +185,24 @@ test('the live transcript height, as resized on the controls: whole px in range,
   const path = require('node:path');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-')), 'settings.json');
   fs.writeFileSync(file, JSON.stringify({ transcript: { height: 'tall' } }));
-  assert.deepEqual(S.loadSettings(file).transcript, { height: null, popped: false, edge: 'right' });
+  assert.deepEqual(S.loadSettings(file).transcript, { height: null, popped: false, frame: null });
   S.patchSettings(file, S.sanitizePatch({ transcript: { height: 260 } }));
-  assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, edge: 'right' });
+  assert.deepEqual(S.loadSettings(file).transcript, { height: 260, popped: false, frame: null });
 });
 
-test('the transcript side panel: popped out or docked, and the edge it snapped to, remembered; anything else ignored', () => {
-  assert.deepEqual(S.sanitizeTranscript({ popped: true, edge: 'left' }), { popped: true, edge: 'left' });
-  assert.deepEqual(S.sanitizeTranscript({ popped: 'yes', edge: 'top' }), {});
+test('the transcript remembers one normal frame and ignores legacy edge and per-display data', () => {
+  const frame = { id: 3, x: -980, y: 51, width: 460, height: 740 };
+  assert.deepEqual(S.sanitizeTranscript({ frame: { ...frame, extra: true }, popped: true }), { frame, popped: true });
+  const size = { width: 540, height: 420 };
+  assert.deepEqual(S.sanitizeTranscript({ frame: size }), { frame: size });
+  for (const invalid of [null, {}, { ...frame, width: 359 }, { ...frame, height: 319 }, { ...frame, x: Infinity }]) {
+    assert.deepEqual(S.sanitizeTranscript({ frame: invalid }), {});
+  }
+  assert.deepEqual(S.sanitizeTranscript({ edge: 'left', placements: [frame], popped: true }), { popped: true });
   assert.deepEqual(S.sanitizePatch({ transcript: { popped: false } }, opts), { transcript: { popped: false } });
 });
 
-test('"During each call · Open Claude" is off by default; Settings and the ⋮ list save only the switch', () => {
+test('"Open Claude during calls" is off by default; Settings and the ⋮ list save only the switch', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
@@ -291,11 +356,13 @@ test('a damaged settings.json is kept beside it, and settings start again with S
 });
 
 test('a rename the system refuses for a moment is tried again; a lasting refusal still fails', () => {
+  const from = path.join(os.tmpdir(), 'a');
+  const to = path.join(os.tmpdir(), 'b');
   let calls = 0;
-  store.renameRetrying('a', 'b', { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
+  store.renameRetrying(from, to, { rename: () => (++calls < 3 ? (() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })() : undefined) });
   assert.equal(calls, 3);
-  assert.throws(() => store.renameRetrying('a', 'b', { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
-  assert.throws(() => store.renameRetrying('a', 'b', { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
+  assert.throws(() => store.renameRetrying(from, to, { tries: 2, rename: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } }), /busy/);
+  assert.throws(() => store.renameRetrying(from, to, { rename: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /gone/, 'only a passing refusal is retried');
 });
 
 test('a save says whether it was saved: a failed read or write is ok: false with nothing written, and a recovered file says so', () => {
@@ -356,4 +423,30 @@ test('the Screen Recording reset marker is kept across a save and a reload, so t
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Settings shares program lookups, refreshes misses and leaves independent checks alone', () => {
+  const { programCache, findProgram } = require('../lib/agent-programs');
+  let installed = null, calls = 0, changes = 0;
+  const jobs = [];
+  const cache = programCache({
+    probe: id => { calls++; return id === 'codex' ? installed : null; },
+    defer: fn => jobs.push(fn),
+  });
+  const read = () => cache.use(() => [findProgram('codex'), findProgram('codex'), findProgram('claude')]);
+  assert.deepEqual(read(), [null, null, null]);
+  installed = '/example/codex';
+  cache.refresh(() => changes++);
+  cache.refresh(() => changes++);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(read(), [null, null, null]);
+  assert.equal(calls, 2);
+  jobs.shift()();
+  assert.equal(changes, 1);
+  assert.deepEqual(read(), [installed, installed, null]);
+  cache.refresh(() => changes++);
+  jobs.shift()();
+  assert.equal(changes, 1, 'no refresh loop when paths have not changed');
+  assert.throws(() => cache.use(() => { throw Error('interrupted'); }), /interrupted/);
+  assert.equal(findProgram('codex', { exists: () => false, readdir: () => [] }), null);
 });

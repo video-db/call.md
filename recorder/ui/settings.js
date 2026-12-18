@@ -1,8 +1,11 @@
 'use strict';
 
+// The pane becomes visible at DOM readiness, before the first Settings reply.
+const platform = window.callmd.platform || 'darwin';
+document.documentElement.classList.add({ win32: 'win', darwin: 'mac', linux: 'linux' }[platform]);
+
 const $ = (id) => document.getElementById(id);
 let signedIn = false;
-let platform = 'darwin';
 let keys = { record: '', stop: '' };
 let defaults = { record: '', stop: '' };
 let suggested = '';
@@ -17,6 +20,57 @@ let capturing = null; // the action whose shortcut is being set
 let coachDefault = '';
 let promptMax = 2000;
 let loaded = false;
+let activePane = !window.callmd.settingsPane;
+let visit = 0;
+// A newer route or user action supersedes a field or setup request waiting for the first model.
+let pendingFocus = null;
+function cancelPendingFocus() { pendingFocus = null; }
+document.addEventListener('pointerdown', cancelPendingFocus, true);
+document.addEventListener('keydown', cancelPendingFocus, true);
+document.addEventListener('focusin', cancelPendingFocus, true);
+const panels = document.querySelectorAll('[role="tabpanel"]');
+function pendingValues(pending) {
+  document.body.setAttribute('aria-busy', String(pending));
+  $('summary-prompt').classList.toggle('sk', pending);
+  for (const panel of panels) panel.inert = pending;
+}
+for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
+  const sk = document.createElement('i');
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
+  if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
+  sk.setAttribute('aria-hidden', 'true');
+  row.append(sk);
+}
+// Remember only the height of wrapped text, never the prompt itself, for the next shell.
+new ResizeObserver(() => {
+  const prompt = $('summary-prompt');
+  if (activePane && loaded && prompt.offsetHeight) window.callmd.send('settings', { type: 'prompt-height', height: prompt.offsetHeight });
+}).observe($('summary-prompt'));
+// Cache only the space the switcher occupied, including fractional widths at display scale.
+const summaryEngines = document.querySelector('[data-feature="summary"] .engines');
+const summaryPlaceholder = document.createElement('i');
+summaryPlaceholder.className = 'sk summary-engines';
+summaryPlaceholder.hidden = true;
+summaryPlaceholder.setAttribute('aria-hidden', 'true');
+summaryEngines.after(summaryPlaceholder);
+new ResizeObserver(([entry]) => {
+  const width = entry.borderBoxSize[0].inlineSize;
+  if (activePane && loaded && width) window.callmd.send('settings', { type: 'summary-width', width });
+}).observe(summaryEngines, { box: 'border-box' });
+pendingValues(true);
+if (platform === 'linux') {
+  for (const id of ['call-row', 'stop-row', 'screen-row', 'quality-row']) $(id).hidden = true;
+  $('screen-audio').hidden = false;
+}
+
+function explain(button, text) {
+  button.dataset.tip = text;
+  button.setAttribute('aria-label', text);
+}
+for (const button of document.querySelectorAll('.explain .info')) {
+  button.append($('quiet-stop-info').firstElementChild.cloneNode(true));
+  explain(button, button.dataset.tip);
+}
 
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
@@ -49,7 +103,8 @@ function showKeys() {
     $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
   }
   const problem = notes.record || notes.stop || notes.minimise;
-  $('keys-note').textContent = problem || 'They work from any app.';
+  $('keys-note').hidden = !problem;
+  $('keys-note').textContent = problem || '';
   $('use-suggested').textContent = `Use ${label(suggested)} to record`;
   $('use-defaults').textContent = 'Restore defaults';
 }
@@ -165,15 +220,6 @@ $('coach-default').addEventListener('click', () => {
   showPromptNote();
   savePrompt();
 });
-// Closing the window right after typing: the last words still save (without waiting for an answer).
-window.addEventListener('beforeunload', () => {
-  clearTimeout(promptTimer);
-  const value = promptValue();
-  if (loaded && value !== savedPrompt) {
-    savedPrompt = value;
-    window.callmd.send('settings', { type: 'save-now', patch: { coach_prompt: value } });
-  }
-});
 let summaryPromptTimer = null;
 let savedSummaryPrompt = '';
 function saveSummaryPrompt() {
@@ -190,11 +236,18 @@ $('summary-prompt').addEventListener('input', () => {
 $('summary-prompt').addEventListener('blur', saveSummaryPrompt);
 $('open-during').addEventListener('change', () => save({ assistants: { open_during: $('open-during').checked } }));
 function summaryFollows() { $('summary-prompt').hidden = !$('summary').checked; }
-window.addEventListener('beforeunload', () => {
+// Navigation keeps the page alive. Window teardown can still happen before the hide message.
+function flushPrompts() {
+  clearTimeout(promptTimer);
   clearTimeout(summaryPromptTimer);
-  const value = $('summary-prompt').value.trim();
-  if (loaded && value !== savedSummaryPrompt) window.callmd.send('settings', { type: 'save-now', patch: { summary_prompt: value } });
-});
+  if (!loaded) return;
+  const patch = {};
+  const coach = promptValue(), summary = $('summary-prompt').value.trim();
+  if (coach !== savedPrompt) patch.coach_prompt = savedPrompt = coach;
+  if (summary !== savedSummaryPrompt) patch.summary_prompt = savedSummaryPrompt = summary;
+  if (Object.keys(patch).length) window.callmd.send('settings', { type: 'save-now', patch });
+}
+window.addEventListener('beforeunload', flushPrompts);
 $('language').addEventListener('change', () => save({ language: $('language').value }));
 $('reminders').addEventListener('change', () => {
   const minutes = Number($('reminders').value);
@@ -226,7 +279,9 @@ function showDnd(until) {
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
   if (document.activeElement !== $('dnd')) $('dnd').value = !on ? 'off' : Number(until) === midnight ? 'tomorrow' : 'hour';
-  $('dnd-note').textContent = on ? `Paused until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Do not disturb';
+  $('dnd').querySelector('[value="hour"]').textContent = on && Number(until) !== midnight
+    ? `Until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : 'For 1 hour';
 }
 
 /** Open at login, Show the controls and Speaker names live with the ⋮ list's options (main.js setOption). */
@@ -240,7 +295,7 @@ async function option(key, value) {
   }
 }
 
-/** The apps whose calls are not asked about (the call card's "Don't ask for"); a click takes one off. */
+/** The apps whose calls are not asked about (the call card's "Ignore this app"); a click takes one off. */
 function showMuted(list) {
   const apps = Array.isArray(list) ? list : [];
   // Linux has no call detection, so neither the switch nor its muted apps show there.
@@ -263,19 +318,6 @@ $('share').addEventListener('change', () => save({ controls_in_screen_share: $('
 $('notice').addEventListener('change', () => save({ recording_notice: $('notice').checked }));
 $('invite-note').addEventListener('change', () => save({ invite_note: $('invite-note').value }));
 
-const WINDOW_HINT = 'Choose a display or one window with the screen button.';
-
-/**
- * Recording a window: a line on what the screen icon does, or why it can't work here. There is no switch: the icon decides,
- * one recording at a time. A release that records no window has no row for it.
- */
-function showWindowLine(win) {
-  const can = !win || win.available !== false;
-  $('window-row').hidden = Boolean(win && win.reason === 'not_shipped');
-  // Windows ('platform'): no window, but the main display unless Screen by default says Audio only.
-  const instead = win && win.reason === 'platform' && platform === 'win32' ? 'Call.md records the main display, or audio only if you choose that under Screen.' : 'Call.md records audio only.';
-  $('window-hint').textContent = can ? WINDOW_HINT : win.text ? `${win.text} ${instead}` : '';
-}
 $('limit').addEventListener('change', () => save({ max_recording_minutes: Number($('limit').value) }));
 $('quiet-stop').addEventListener('change', () => save({ quiet_stop_minutes: Number($('quiet-stop').value) }));
 $('screen-default').addEventListener('change', () => save({ screen_default: $('screen-default').value }));
@@ -418,7 +460,6 @@ $('diagnostics').addEventListener('click', async () => {
   if (r && r.ok) message(`Saved diagnostics ${r.reportId}. ${platform === 'darwin' ? 'Finder' : 'File Explorer'} shows the file.`, 'note');
   else if (r && r.message) message(r.message, 'error');
 });
-$('open-folder').addEventListener('click', () => window.callmd.invoke('settings', { type: 'open-folder' }));
 
 /** Shows the account: who is signed in, or the ways to sign in. */
 function showAccount(account) {
@@ -438,12 +479,10 @@ function showAccount(account) {
 
 /** Puts the saved values on screen. Leaves alone what the user is in the middle of: a prompt being typed, a shortcut being pressed. */
 function apply(data, { initial = false } = {}) {
-  if (!data || !data.settings) return;
+  if (!activePane || (!loaded && !initial) || !data?.settings) return;
   showAsk(data.ask, data.account);
   window.renderAgents?.(data);
   const s = data.settings;
-  platform = data.platform || platform;
-  document.documentElement.classList.toggle('win', platform === 'win32'); // Windows-only styling (settings.html, html.win)
   defaults = data.defaults || defaults;
   suggested = data.suggested || suggested;
   active = data.active || active;
@@ -489,16 +528,15 @@ function apply(data, { initial = false } = {}) {
   $('review').checked = s.review !== false;
   $('captions').checked = s.captions !== false;
   $('share').checked = s.controls_in_screen_share === true;
-  showWindowLine(data.window);
   $('notice').checked = s.recording_notice !== false;
   $('invite-note').value = s.invite_note === 'never' ? 'never' : 'ask';
   $('limit').value = String(s.max_recording_minutes || 90);
-  $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 2);
+  $('quiet-stop').value = String(Number.isFinite(s.quiet_stop_minutes) ? s.quiet_stop_minutes : 0);
   $('screen-default').value = s.screen_default === 'off' ? 'off' : 'display';
   $('quality').value = s.video_quality === '1080p' ? '1080p' : '720p';
-  // Both are about the screen: gone where Call.md records no screen (data.window says why in its own row).
-  // Windows ('platform') chooses no window but records a display, so it keeps both.
-  const screenOn = Boolean(data.window && (data.window.available || (data.window.reason === 'platform' && platform === 'win32')));
+  // Windows records displays without window capture. Linux can only record audio.
+  const screenOn = platform !== 'linux' && (data.window?.available || (platform === 'win32' && data.window?.reason === 'platform'));
+  $('screen-audio').hidden = platform !== 'linux';
   $('screen-row').hidden = !screenOn;
   $('quality-row').hidden = !screenOn;
   const line = updateLine(data.updates);
@@ -507,7 +545,6 @@ function apply(data, { initial = false } = {}) {
   $('update-quit-row').hidden = !data.updates;
   $('update-quit').checked = s.update_on_quit !== false;
   $('share-usage').checked = s.share_usage !== false;
-  if (data.meetings_dir) $('meetings-dir').textContent = data.meetings_dir;
   coachDefault = data.coach_prompt_default || coachDefault;
   promptMax = Number(data.coach_prompt_max) || promptMax;
   $('coach-prompt').maxLength = promptMax;
@@ -524,11 +561,28 @@ function apply(data, { initial = false } = {}) {
   }
   showPromptNote();
   showAccount(data.account || {});
-  loaded = true;
+  if (!loaded) {
+    loaded = true;
+    $('summary-prompt').style.removeProperty('height');
+    pendingValues(false);
+    if (currentTab === 'assistants') window.settingsAskRefresh?.();
+    pendingFocus?.();
+    pendingFocus = null;
+  }
 }
 
 async function load() {
-  apply(await window.callmd.invoke('settings', { type: 'load' }), { initial: !loaded });
+  const current = visit;
+  let data;
+  try {
+    data = await window.callmd.invoke('settings', { type: 'load' });
+  } catch (error) {
+    if (current === visit && activePane) throw error;
+    return;
+  }
+  if (current !== visit || !activePane) return;
+  if (!data?.settings) throw new Error(Wd.saveError(platform));
+  apply(data, { initial: !loaded });
 }
 
 /** Something changed elsewhere (the menu, a tip's x, sign-in finishing): show it. */
@@ -543,10 +597,10 @@ async function refresh() {
   try {
     do {
       refreshAgain = false;
-      apply(await window.callmd.invoke('settings', { type: 'load' }));
-    } while (refreshAgain);
-  } catch {
-    // the window is closing
+      await load();
+    } while (refreshAgain && activePane);
+  } catch (error) {
+    if (activePane) message(String(error), true);
   } finally {
     refreshing = false;
   }
@@ -559,8 +613,13 @@ let currentTab = 'general';
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
-  if (name !== currentTab) {
-    window.callmd.send('settings', { type: 'tab', tab: name }); // analytics: the tab's name only
+  cancelPendingFocus();
+  const animate = loaded && name !== currentTab && tabRow.classList.contains('compact') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Measure before switching labels, then place the underline at its destination before easing the two widths.
+  const widths = animate && tabButtons.map(b => b.getBoundingClientRect().width);
+  stopTabMotion();
+  if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
+  if (name !== currentTab && loaded) {
     const panel = $(`tab-${name}`);
     panel.classList.remove('enter');
     void panel.offsetWidth; // restart the fade
@@ -572,30 +631,52 @@ function showTab(name) {
     $(`tabbtn-${t}`).setAttribute('aria-selected', String(t === name));
     $(`tabbtn-${t}`).tabIndex = t === name ? 0 : -1;
   }
-  if (thumb) placeThumb();
+  if (loaded) placeThumb();
+  else requestAnimationFrame(placeThumb);
+  if (animate) {
+    const target = tabButtons.map(b => b.getBoundingClientRect().width);
+    tabButtons.forEach((b, i) => {
+      if (widths[i] !== target[i]) tabMotion.push(b.animate(
+        [{ width: `${widths[i]}px` }, { width: `${target[i]}px` }],
+        { duration: 160, easing: 'cubic-bezier(.22, 1, .36, 1)' }
+      ));
+    });
+  }
   // Assistants: settings-ask.js looks again for the assistants' apps each time the tab shows.
-  if (name === 'assistants') {
+  if (name === 'assistants' && loaded) {
     document.dispatchEvent(new CustomEvent('settings-shown', { detail: { tab: name } }));
   }
 }
-/** Puts the line under the selected tab; it eases only once it has been placed, so the window opens with it in place. */
-const thumb = document.querySelector('.tabs .tab-thumb');
+const tabRow = document.querySelector('.tabs');
+const tabButtons = TABS.map(t => $(`tabbtn-${t}`));
+const tabMotion = [];
+function stopTabMotion() {
+  for (const motion of tabMotion.splice(0)) motion.cancel();
+}
+for (const b of tabButtons) b.setAttribute('aria-label', b.textContent.trim());
+const thumb = tabRow.querySelector('.tab-thumb');
+/** The line eases only after its initial placement. */
 function placeThumb() {
   const b = $(`tabbtn-${currentTab}`);
   thumb.style.width = `${b.offsetWidth}px`;
   thumb.style.transform = `translateX(${b.offsetLeft}px)`;
 }
-placeThumb();
-// Settings is laid out before main gives it its place in the window: the line follows the page's width.
-window.addEventListener('resize', placeThumb);
-document.fonts.ready.then(() => {
+function fitTabs() {
+  stopTabMotion();
+  // Measure the full row inside the reserved scrollbar gutter, including when growing out of compact mode.
+  tabRow.classList.remove('compact');
+  tabRow.classList.toggle('compact', tabButtons.at(-1).getBoundingClientRect().right > tabRow.getBoundingClientRect().right);
   placeThumb();
+}
+window.addEventListener('resize', fitTabs);
+document.fonts.ready.then(() => {
+  requestAnimationFrame(fitTabs);
   requestAnimationFrame(() => thumb.classList.add('ease'));
 });
 window.showTab = showTab; // for the app check
 for (const t of TABS) $(`tabbtn-${t}`).addEventListener('click', () => showTab(t));
 // Left and right arrows move between the tabs, as macOS tab bars do.
-document.querySelector('.tabs').addEventListener('keydown', (e) => {
+tabRow.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   const at = TABS.findIndex((t) => $(`tabbtn-${t}`).getAttribute('aria-selected') === 'true');
   const next = TABS[(at + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
@@ -606,15 +687,64 @@ document.querySelector('.tabs').addEventListener('keydown', (e) => {
 
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
-  if (msg.type === 'changed') refresh();
-  if (msg.type === 'focus' && typeof msg.tab === 'string') showTab(msg.tab);
-  if (msg.type === 'focus' && msg.field === 'detect-calls') {
-    showTab('general');
-    $('call-action').focus();
+  if (msg.type === 'hide') {
+    flushPrompts();
+    endCapture();
+    closeOptions();
+    $('meetings-sheet').close();
+    document.activeElement?.blur();
+    activePane = loaded = false;
+    visit++;
+    pendingFocus = null;
+    pendingValues(true);
+    document.body.dataset.hidden = 'true';
+    window.scrollTo(0, 0);
+    return;
   }
-  // There is no API key field; a request for it opens the Account tab.
-  if (msg.type === 'focus' && msg.field === 'apikey') showTab('account');
-  if (msg.type === 'focus' && ROWS.has(msg.field)) focusRow(msg.field);
+  if (msg.type === 'show') {
+    activePane = true;
+    if (msg.rows) {
+      $('login-row').hidden = !msg.rows.login;
+      $('update-quit-row').hidden = !msg.rows.updates;
+      $('update-check').hidden = !msg.rows.updates;
+      $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
+      $('credits-row').hidden = !msg.rows.credits;
+      $('ask-default').hidden = !msg.rows.credits;
+      $('ask-signed-out').hidden = msg.rows.credits;
+      $('summary-prompt').hidden = !msg.rows.summary;
+      $('summary-info').hidden = !msg.rows.summaryChoice;
+      summaryPlaceholder.hidden = !msg.rows.summaryWidth;
+      summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
+      $('meetings-setup').hidden = !msg.rows.configured;
+      $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
+      $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
+    }
+    delete document.body.dataset.hidden;
+    message('');
+    currentTab = 'general';
+    showTab('general');
+    refresh();
+    return;
+  }
+  if (!activePane) return;
+  if (msg.type === 'changed') refresh();
+  if (msg.type !== 'focus') return;
+  cancelPendingFocus();
+  if (typeof msg.tab === 'string') showTab(msg.tab);
+  if (msg.field === 'apikey') showTab('account');
+  if (msg.field === 'detect-calls') {
+    showTab('general');
+    pendingFocus = () => $('call-action').focus();
+  } else if (msg.field === 'meetings-setup') {
+    showTab('assistants');
+    pendingFocus = () => window.openMeetingSetup();
+  } else if (ROWS.has(msg.field)) {
+    pendingFocus = () => focusRow(msg.field);
+  }
+  if (loaded) {
+    pendingFocus?.();
+    pendingFocus = null;
+  }
 });
 
 // The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
@@ -670,7 +800,8 @@ $('auth').addEventListener('click', async () => {
   if (result.settings) apply(result);
 });
 
-load().catch((e) => message(String(e), true));
+if (activePane) refresh();
+else document.body.dataset.hidden = 'true';
 
 // Segmented controls slide (settings.html .seg-thumb): every .seg and .engines group gets one thumb that moves to its
 // picked segment, wherever the group is drawn or redrawn (settings-ask.js replaces the engine chips on each change, so

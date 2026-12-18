@@ -13,15 +13,10 @@
   --faint: rgb(var(--fg) / 0.46);
   --on-fill: var(--on-coach); /* theme.css's white for words on a coloured fill: Stop, send, the tab's count */
   --focus-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
-  position: absolute; inset: 10px; display: flex; flex-direction: column; overflow: hidden;
-  border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: 0 0 0 0.5px var(--edge), var(--win-shadow);
+  display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden;
+  background: var(--paper); color: var(--ink);
   font: 450 14px/20px var(--font); -webkit-font-smoothing: auto;
-  animation: side-in 0.38s var(--ease-out) both;
 }
-@keyframes side-in { from { opacity: 0; transform: scale(0.98); } }
-/* Docked back by the full bar: it fades as the transcript fades in above the bar (sidepanel.js destroy). */
-.side.leaving { animation: side-out 0.12s ease both; }
-@keyframes side-out { to { opacity: 0; transform: scale(0.98); } }
 /* Buttons and fields take the panel's type and ink unless their own rule says otherwise (:where adds no weight). */
 :where(.side) button, :where(.side) input { font: inherit; color: inherit; outline: none; }
 .side [hidden] { display: none; }
@@ -36,7 +31,8 @@
 
 /* ----- Tabs: Transcript and Coach, with a 2 pt underline that slides; the row moves the window (sidepanel-tabs.js). */
 .tabs { position: relative; flex: none; display: flex; align-items: center; gap: 20px; height: 46px; padding: 8px 10px 0 18px; border-bottom: 1px solid var(--edge); cursor: grab; }
-.moving .tabs { cursor: grabbing; }
+.tabs { -webkit-app-region: drag; }
+.side button, .side input { -webkit-app-region: no-drag; }
 .tabs .gap { flex: 1; }
 .tab { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0; border: 0; background: transparent; color: var(--muted); font: 500 14px/1 var(--font); cursor: pointer; transition: color 0.2s ease; }
 .tab:hover, .tab.is-hover, .tab.on { color: var(--ink); }
@@ -55,6 +51,14 @@
 .tm.paused { color: var(--amber); }
 .tools > .ico { flex: none; margin-right: 6px; color: var(--faint); }
 .tools input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--ink); font: 450 14px/1 var(--font); user-select: text; -webkit-user-select: text; }
+.search-field { display: contents; }
+.tools.tight { gap: 0; }
+.tools.tight .tm { margin-right: 8px; }
+.tools.tight > .ico { margin-right: 4px; }
+.tools.inline-count .search-field { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; }
+.tools.inline-count .cnt { margin: 0 0 0 2px; font-size: 12px; }
+.tools.icon-pins .pins b { display: none; }
+.tools.icon-pins { padding-inline: 6px 4px; }
 .tools input::placeholder { color: var(--faint); }
 .cnt { margin-right: 4px; color: var(--muted); font: 450 13px/1 var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vsep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--edge); }
@@ -69,14 +73,14 @@
 .band.gone { grid-template-rows: 0fr; opacity: 0; }
 
 /* The pins list, under the pins button: a pinned line's time and words; a click goes to it. */
-.pinlist { position: absolute; right: 24px; top: 98px; z-index: 6; width: 260px; max-height: 50%; overflow-y: auto; padding: 6px; border-radius: 12px; background: var(--paper); box-shadow: var(--win-pop); animation: pop-in 0.2s var(--ease-out) both; }
+.pinlist { position: absolute; right: 24px; top: 98px; z-index: 6; width: 260px; max-height: min(50%, calc(100% - 192px)); overflow-y: auto; padding: 6px; border-radius: 12px; background: var(--paper); box-shadow: var(--win-pop); animation: pop-in 0.2s var(--ease-out) both; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 .pinlist button { display: flex; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: 450 13px/18px var(--font); text-align: left; cursor: pointer; }
 .pinlist button:hover, .pinlist button.is-hover { background: var(--fill); }
 .pinlist button span { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
 
 /* ----- The lines (txview.js), between the tool row and the bottom: they fade under both. */
-.mid { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.mid { overflow: clip; position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .txb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 20px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(var(--fg) / 0.18) transparent; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 22px), transparent 100%); }
 .txb::-webkit-scrollbar { width: 6px; }
 .txb::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(var(--fg) / 0.18); }
@@ -172,8 +176,38 @@
 .toast { position: absolute; left: 50%; bottom: 124px; z-index: 5; padding: 7px 12px; border-radius: 9px; background: var(--tip-bg); color: var(--on-fill); font: 500 12.5px/1.3 var(--font); white-space: nowrap; opacity: 0; transform: translate(-50%, 8px); pointer-events: none; transition: opacity 0.2s ease, transform 0.3s var(--ease-out); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 
+/* Leave room for three one-line turns, including their speaker labels and the edge fades. */
+@media (max-width: 459px) and (min-height: 350px) and (max-height: 495px) {
+  .grp { padding-top: 4px; }
+  .who { padding-block: 1px; }
+  .ut { padding-block: 5px; }
+}
+
+/* Keep the scroll area between the tools and footer. At the 196 px floor it has 60 px for two lines. */
+@media (max-height: 349px) {
+  .chips { display: none; }
+  .txb { padding-bottom: 0; mask-image: none; }
+  .txin { padding-top: 0; }
+  .grp { display: grid; grid-template-columns: 20% minmax(0, 1fr); align-items: start; padding-top: 2px; }
+  .who { padding: 0 6px; font-size: 12px; line-height: 26px; overflow: hidden; }
+  .ut { padding: 3px 8px; }
+  .live-chip { bottom: 4px; }
+  .toast { bottom: 64px; }
+  .pinlist { max-height: min(50%, calc(100% - 154px)); }
+}
+@media (max-height: 271px) {
+  .band { display: none; }
+}
+@media (max-height: 231px) {
+  .tabs { height: 32px; padding-top: 0; }
+  .tab { height: 32px; }
+  .box { margin-top: 4px; }
+  .tools { height: 32px; }
+  .foot { padding: 4px 16px 6px; }
+  .pinlist { top: 68px; max-height: calc(100% - 116px); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .side, .side.leaving, .grp.fresh, .ut .w.new, .who.named, .ut .pin.fresh, .coach-row.fresh, .coach-row .nice.fresh, .band .t.breathe, .pinlist { animation: none; }
+  .side, .grp.fresh, .ut .w.new, .who.named, .ut .pin.fresh, .coach-row.fresh, .coach-row .nice.fresh, .band .t.breathe, .pinlist { animation: none; }
   .ut.flash, .coach-row.flash { animation: none; background-color: var(--coach-bg); }
   .live-chip, .uline, .band, .toast, .who::after { transition: none; }
   .live-chip { transform: none; }

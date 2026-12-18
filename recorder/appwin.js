@@ -1,27 +1,105 @@
 'use strict';
 
 const path = require('path');
-const { BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electron');
 const windows = require('./windows');
+const { requestActivation } = require('./lib/x11-activation');
 
 const VIEWS = new Set(['calls', 'connect', 'settings']);
 
 /**
  * The app window: Calls, a call's page, Connect and Settings. Settings is its own page (ui/settings.html), loaded in a
  * WebContentsView over the window's main area, so it keeps its own isolated bridge and the `settings` channel's sender
- * check (main.js settingsSender) still names exactly one page. The view exists only while Settings shows: leaving it
- * closes the page as closing the Settings window used to, so its last edits save and a shortcut being typed is let go.
+ * check (main.js settingsSender) still names exactly one page. One view per window warms up at idle. Leaving Settings
+ * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {} }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
-  let paneClosing = null; // the Settings page being closed (beforeunload still running)
+  let paneOpen = false;
+  let openingTab = null, openingRows;
   let win = null;
   let selected = null;
+  let focusRow = null;
   let view = 'calls'; // what the window shows, for a page that is still loading
   let ready = false;
   let loaded = null;
   let refreshTimer = null;
+  const x11 = process.platform === 'linux' && windows.shapeWidget(process.platform, process.env);
+
+  let pendingShow = null;
+  let cancelActivation;
+
+  // Start watching at open, before the first paint. A denied window may
+  // never receive blur, so a newer choice in another window matters too.
+  function watchActivation(own, started) {
+    let child;
+    const events = ['focus', 'blur', 'minimize', 'hide', 'closed'];
+    // Non-focusable windows (for example a new call card) can take a
+    // click without ever generating browser-window-focus.
+    const pages = new Set();
+    function observe(_event, window) {
+      const page = window.webContents;
+      if (!page || pages.has(page)) return;
+      pages.add(page);
+      page.on('before-mouse-event', input);
+      page.on('before-input-event', input);
+    }
+    function input(_event, action) {
+      if (action.type === 'mouseDown' || action.type === 'keyDown') cancel();
+    }
+    function cleanup() {
+      if (cancelActivation !== cancel) return;
+      cancelActivation = null;
+      for (const event of events) own.removeListener(event, cancel);
+      app.removeListener('browser-window-focus', cancel);
+      app.removeListener('browser-window-created', observe);
+      for (const page of pages) {
+        page.removeListener('before-mouse-event', input);
+        page.removeListener('before-input-event', input);
+      }
+      pages.clear();
+    }
+    function cancel() {
+      cleanup();
+      if (child && child.exitCode === null && !child.killed) child.kill();
+    }
+    cancelActivation = cancel;
+    for (const event of events) own.on(event, cancel);
+    app.on('browser-window-focus', cancel);
+    app.on('browser-window-created', observe);
+    for (const window of BrowserWindow.getAllWindows()) observe(null, window);
+    return {
+      current: () => cancelActivation === cancel,
+      activateIfCurrent() {
+        if (cancelActivation !== cancel) return;
+        if (win !== own || own.isDestroyed() || own.isFocused() || !own.isVisible() || own.isMinimized()) return cleanup();
+        try {
+          child = requestActivation(own, started);
+        } catch {
+          log('warn', 'could not request desktop activation');
+        }
+        if (child) child.once('close', cleanup);
+        else cleanup();
+      },
+    };
+  }
+
+  function bringForward(own, intent) {
+    if (own.isMinimized()) own.restore();
+    own.show();
+    if (intent && !intent.current()) return;
+    own.focus();
+    if (intent) intent.activateIfCurrent();
+  }
+
+  function revealExisting(started) {
+    // Consume the first show even if this window is hidden again before paint.
+    pendingShow = null;
+    cancelActivation?.();
+    bringForward(win, x11 && watchActivation(win, started));
+  }
+
   // Settings in the main area
   let pane = null;
   let paneContents = null; // its page; a WebContentsView forgets its webContents once that is destroyed
@@ -42,7 +120,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     send({ type: 'open', view: 'calls', search: true });
   }
   function placeSettings() {
-    if (!pane) return;
+    if (!pane || !paneOpen) return;
     if (paneBounds) pane.setBounds(paneBounds);
     pane.setVisible(Boolean(paneReady && paneBounds));
   }
@@ -52,54 +130,78 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     else paneQueue.push(message);
   }
   function dropSettings(contents) {
-    if (paneClosing === contents) paneClosing = null;
     if (!pane || paneContents !== contents) return;
     const old = pane;
     pane = null; paneContents = null; paneReady = false; paneQueue = [];
     if (win && !win.isDestroyed()) { try { win.contentView.removeChildView(old); } catch {} }
-    send({ type: 'settings-closed' });
-    onClosed();
+    if (paneOpen) {
+      paneOpen = false;
+      send({ type: 'settings-closed' });
+      onClosed();
+    }
   }
   function createSettings() {
-    pane = new WebContentsView({ webPreferences: windows.webPreferences() });
+    pane = new WebContentsView({ webPreferences: windows.webPreferences({ additionalArguments: ['--settings-pane'] }) });
     pane.setBackgroundColor(background());
     pane.setVisible(false);
     const contents = paneContents = pane.webContents;
     windows.lockNavigation(pane);
     contents.on('will-attach-webview', event => event.preventDefault());
     contents.on('before-input-event', shortcut);
-    contents.on('did-finish-load', () => {
+    contents.on('dom-ready', () => {
       if (paneContents !== contents) return;
       paneReady = true;
       for (const message of paneQueue.splice(0)) contents.send('settings', message);
       placeSettings();
-      if (win && !win.isDestroyed() && win.isFocused()) contents.focus();
+      if (paneOpen && win && !win.isDestroyed() && win.isFocused()) contents.focus();
     });
-    // The page closed itself (window.close()) or was closed when Settings was left.
+    // A renderer crash or a page closing itself must not leave a dead view over Calls.
+    contents.once('render-process-gone', () => { if (!contents.isDestroyed()) contents.close(); });
     contents.once('destroyed', () => dropSettings(contents));
     win.contentView.addChildView(pane);
     onContents(contents);
     contents.loadFile(path.join(__dirname, 'ui', 'settings.html'));
   }
-  function closeSettings() {
-    if (!pane) return;
-    const contents = paneContents;
+  function hideSettings() {
+    if (!paneOpen) return;
+    paneOpen = false;
+    paneBounds = null;
+    paneQueue = [];
     pane.setVisible(false);
-    paneClosing = contents;
-    // Like closing the old Settings window: beforeunload runs, so a prompt typed a moment ago still saves.
-    if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: true });
-    else dropSettings(contents);
+    if (paneReady && paneAlive()) paneContents.send('settings', { type: 'hide' });
+    onClosed();
   }
-  function open(id = null, { background: behind = false, view: wanted = null } = {}) {
+  function closeSettings() {
+    hideSettings();
+    if (paneAlive()) paneContents.close({ waitForBeforeUnload: true });
+  }
+  function sendOpen() {
+    const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(openingRows && { rows: openingRows }) } : {};
+    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}) });
+    if (ready) focusRow = null;
+  }
+  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
+    const started = x11 && !behind && process.hrtime.bigint();
+    focusRow = row;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
-      send({ type: 'open', id, view });
-      if (!behind) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+      sendOpen();
+      if (row) refresh();
+      if (behind) cancelActivation?.();
+      else revealExisting(started);
       return;
     }
-    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-    win = new BrowserWindow({ width: Math.min(1120, area.width), height: Math.min(780, area.height), minWidth: 680, minHeight: 440,
+    // On the display the pointer is on, sized and centred on that same display. Under Wayland the compositor places
+    // it, so it is sized for the primary display and given no position. Roomier by default: 1344 x 880, but at most
+    // 85% of the screen's width and height, so a laptop (a 1280 x 672 work area at 150% on Windows) still sees the
+    // desktop around it; 90% left only ~34 px above and below and still read as full screen.
+    const compositor = windows.placedByCompositor(process.platform, process.env);
+    const area = compositor ? screen.getPrimaryDisplay().workArea : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    // The native minimum wins over the size we ask for, so on a screen smaller than 680 x 440 it is capped too.
+    const minWidth = Math.min(680, area.width), minHeight = Math.min(440, area.height);
+    win = new BrowserWindow({ ...windows.openBounds(area, 1344, 880, { position: !compositor, fill: 0.85, minWidth, minHeight }), minWidth, minHeight,
+      ...(taskbar ? { icon: taskbar.icon } : {}),
       title: 'Call.md', backgroundColor: windowColour(), show: false, acceptFirstMouse: true, webPreferences: windows.webPreferences(),
       // Mac: no separate title bar; the window's controls sit in the sidebar's top row, which drags the window (app.css).
       // The sidebar is the system's translucent sidebar material: the window is clear and the page paints only its
@@ -109,10 +211,40 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     windows.lockNavigation(win);
     win.webContents.on('will-attach-webview', event => event.preventDefault());
     win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) ready = false; });
-    win.webContents.on('did-finish-load', () => { ready = true; send({ type: 'open', id: selected, view }); refresh(); });
-    win.once('ready-to-show', () => { if (behind) win.showInactive(); else { win.show(); win.focus(); } onShown(); });
-    win.on('focus', () => { if (paneAlive() && paneReady && view === 'settings') paneContents.focus(); onShown(); });
-    win.on('close', closeSettings);
+    win.webContents.on('did-finish-load', () => { ready = true; sendOpen(); refresh(); });
+    const own = win;
+    const intent = x11 && !behind && watchActivation(own, started);
+    if (x11) {
+      pendingShow = own;
+      for (const event of ['hide', 'minimize', 'closed']) {
+        own.on(event, () => { if (pendingShow === own) pendingShow = null; });
+      }
+    }
+    // The initial taskbar window must never steal focus, even if restored before its page loads.
+    if (minimised) win.minimize();
+    else own.once('ready-to-show', () => {
+      if (win !== own || own.isDestroyed() || (x11 && pendingShow !== own)) return;
+      pendingShow = null;
+      // Paint can arrive long after the user switched apps. On X11 only
+      // the helper can check desktop input immediately before activating.
+      if (behind || x11) {
+        own.showInactive();
+        if (intent) intent.activateIfCurrent();
+      } else bringForward(own);
+      onShown();
+    });
+    win.on('focus', () => {
+      if (paneAlive() && paneReady && view === 'settings') paneContents.focus();
+      onShown();
+    });
+    win.on('close', event => {
+      if (taskbar && !taskbar.quitting()) {
+        event.preventDefault();
+        if (!win.isMinimized()) win.minimize();
+        return;
+      }
+      closeSettings();
+    });
     win.on('closed', () => {
       if (pane) dropSettings(paneContents); // still closing: a window opened next gets a Settings page of its own
       win = null; ready = false; selected = null; loaded = null; view = 'calls'; paneBounds = null;
@@ -129,25 +261,22 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
    */
   function reveal() {
     if (!win || win.isDestroyed()) return open();
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
+    revealExisting(x11 && process.hrtime.bigint());
   }
   /** Settings in the window's main area, at a tab or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
   function openSettings({ tab = null, focus = null } = {}) {
+    openingRows = settings.rows?.();
+    openingTab = tab || (focus === 'apikey' ? 'account' : null);
     open(null, { view: 'settings' });
-    if (pane && !paneAlive()) dropSettings(paneContents);
-    // Reopened while the last one is still closing: let it finish on its own, out of the window, and start a new one,
-    // so its end does not take the window back to Calls.
-    if (pane && paneClosing && paneClosing === paneContents) {
-      const old = pane;
-      pane = null; paneContents = null; paneReady = false; paneQueue = [];
-      if (win && !win.isDestroyed()) { try { win.contentView.removeChildView(old); } catch {} }
-      onClosed(); // the old page's shortcut recording, if any, ends with it
-    }
     if (!pane) createSettings();
+    if (!paneOpen) {
+      paneOpen = true;
+      settingsMessage({ type: 'show', ...(openingRows && { rows: openingRows }) });
+      placeSettings();
+    }
     if (tab) settingsMessage({ type: 'focus', tab });
     if (focus) settingsMessage({ type: 'focus', field: focus });
-    if (paneReady && paneAlive()) paneContents.focus();
+    if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
   }
   function bounds(rect) {
     const n = key => (rect && typeof rect[key] === 'number' && Number.isFinite(rect[key]) ? Math.max(0, Math.round(rect[key])) : null);
@@ -158,6 +287,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     if (!sender(event) || !msg || typeof msg !== 'object') return { ok: false };
     try {
       if (msg.type === 'state') return state();
+      // The app can draw the same labels and icons before the isolated Settings page is ready.
+      if (msg.type === 'settings-template') return await require('fs').promises.readFile(path.join(__dirname, 'ui', 'settings.html'), 'utf8');
       if (msg.type === 'call') {
         const model = detail(msg.id);
         if (model.ok !== false) {
@@ -186,19 +317,26 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   });
   ipcMain.on('app', (event, msg) => {
     if (!sender(event) || !msg || typeof msg !== 'object') return;
-    if (msg.type === 'ready') { send({ type: 'open', id: selected, view }); refresh(); return; }
+    if (msg.type === 'ready') { sendOpen(); refresh(); return; }
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
       onView(msg.view); // analytics: which page, from the fixed list above
-      if (view !== 'settings') closeSettings();
+      if (view !== 'settings') hideSettings();
       return;
     }
-    if (msg.type === 'settings-bounds') { paneBounds = bounds(msg.rect); placeSettings(); return; }
+    if (msg.type === 'warm-settings') {
+      if (!pane) createSettings();
+      return;
+    }
+    if (msg.type === 'settings-bounds') {
+      if (paneOpen) { paneBounds = bounds(msg.rect); placeSettings(); }
+      return;
+    }
     Promise.resolve(action(msg)).catch(error => log('warn', 'app window action failed', { error: String(error) }));
   });
   return {
-    open, reveal, refresh, openSettings,
+    open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
     /** A message for the page (the streamed answer of Answer in Call.md: lib/answer-here.js). */
     post: (message) => send(message),
     /** The window, for dialogs that belong to it (updates, diagnostics), or null. */

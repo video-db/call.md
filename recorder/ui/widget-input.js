@@ -57,17 +57,11 @@ mainBtn.addEventListener('click', (e) => {
 });
 stopBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  send({ type: 'stop' });
+  if (inRecording(state) || state.status === 'starting') send({ type: 'stop' });
 });
-keepBtn.addEventListener('click', (e) => {
+speakerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  keepBtn.hidden = true; // at once: the state that ends the countdown follows
-  send({ type: 'keep-recording' });
-});
-statusEl.addEventListener('click', (e) => {
-  if (!statusEl.classList.contains('flagged')) return;
-  e.stopPropagation();
-  send({ type: 'mute', side: 'them' }); // the computer's audio, turned off another way, back on
+  if (inRecording(state) && state.muted?.them) send({ type: 'mute', side: 'them', muted: false });
 });
 
 chMe.addEventListener('click', (e) => {
@@ -78,6 +72,9 @@ chMe.addEventListener('click', (e) => {
 
 peopleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  togglePeople();
+});
+function togglePeople() {
   recentOpen = false; // the Recent calls pane belongs to the ⋮ list
   const switching = moreOpen; // from one list to another: its size eases
   const showing = moreOpen && moreView === 'people';
@@ -88,7 +85,7 @@ peopleBtn.addEventListener('click', (e) => {
   moreKey = null;
   if (switching && moreOpen) resizeSmoothly(render);
   else render();
-});
+}
 
 aiBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -147,6 +144,13 @@ function openRecent() {
     }
   });
 }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !recentOpen || panelMode !== 'more') return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeRecent();
+});
+
 function closeRecent() {
   if (!recentOpen) return;
   recentOpen = false;
@@ -169,6 +173,9 @@ moreBtn.addEventListener('click', (e) => {
 });
 askBtn.addEventListener('click', (e) => {
   e.stopPropagation();
+  askNow();
+});
+function askNow() {
   // On a Mac the chat that follows the call opened behind it: Ask brings it forward rather than starting another.
   if (state.following && ON_MAC) {
     send({ type: 'during-show' });
@@ -178,12 +185,12 @@ askBtn.addEventListener('click', (e) => {
   // none chosen yet, the card offers both.
   const chosen = state.askDefault && (state.assistants || []).find((r) => r.id === state.askDefault);
   send({ type: 'option-action', id: chosen ? `ask-${chosen.id}` : 'ask' });
-});
+}
 // The x: on a question it hides it; on a message it goes (a tip about Call.md counts it: main.js closeTip).
 msgClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (panelMode === 'msg' && pill) {
-    send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null });
+    send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null, intent: pill.intent });
     return;
   }
   if (flash && flash.kind === 'tip' && flash.id) send({ type: 'tip-close', id: flash.id });
@@ -234,26 +241,49 @@ panel.addEventListener('click', (e) => {
 
 // Drag the bar or the panel with pointer capture; a press that barely moves is a click.
 let press = null;
+const cancelledPresses = new Map();
+function clearDragClick(id) {
+  clearTimeout(cancelledPresses.get(id));
+  cancelledPresses.delete(id);
+}
+document.addEventListener('pointerdown', e => clearDragClick(e.pointerId), true);
+document.addEventListener('pointercancel', e => clearDragClick(e.pointerId));
+// Capture can be lost long before the finger or mouse lifts. Only its own release starts the grace period.
+document.addEventListener('pointerup', ({ pointerId }) => {
+  if (cancelledPresses.has(pointerId)) cancelledPresses.set(pointerId, setTimeout(clearDragClick, 400, pointerId));
+});
+// Ignore only the click generated on release, before the morph can queue it for replay.
+document.addEventListener('click', e => {
+  if (!e.detail || !cancelledPresses.has(e.pointerId)) return;
+  clearDragClick(e.pointerId);
+  e.stopImmediatePropagation();
+}, true);
+
 function onDown(e) {
-  if (e.button !== 0 || (e.target.closest('button, input, .pick-list') && !e.target.closest('#quick-stop'))) return;
-  const grip = e.target.closest('#quick-stop') || e.currentTarget;
+  if (e.button !== 0 || press) return;
+  const control = e.target.closest('#stop, #speaker');
+  if (!control && e.target.closest('button, input, .pick-list')) return;
+  const grip = control || e.currentTarget;
+  const draggable = !control || (grip === stopBtn && compactActive());
   grip.setPointerCapture(e.pointerId);
   // Where the pointer is in the window, so the window follows it exactly.
-  press = { el: grip, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
+  press = { el: grip, id: e.pointerId, draggable, x: e.screenX, y: e.screenY, offsetX: e.clientX, offsetY: e.clientY, moved: false };
 }
 function onMove(e) {
-  if (!press) return;
+  if (!press || press.id !== e.pointerId) return;
   const dx = e.screenX - press.x;
   const dy = e.screenY - press.y;
   if (!press.moved && Math.hypot(dx, dy) < 4) return;
-  if (!press.moved) send({ type: 'drag', phase: 'start' });
+  if (press.draggable && !press.moved) send({ type: 'drag', phase: 'start' });
   press.moved = true;
+  if (!press.draggable) return;
   tipHide(true);
   send({ type: 'drag', phase: 'move', screenX: e.screenX, screenY: e.screenY, offsetX: press.offsetX, offsetY: press.offsetY });
 }
 function onUp(e) {
-  if (!press) return;
-  const { el, moved } = press;
+  if (!press || press.id !== e.pointerId) return;
+  if (e.type === 'pointerup' && !press.moved) onMove(e);
+  const { el, moved, draggable } = press;
   press = null;
   try {
     el.releasePointerCapture(e.pointerId);
@@ -261,8 +291,8 @@ function onUp(e) {
     // already released
   }
   // Let go, the bar settles into the nearest of its places (main.js), at once with Reduce Motion.
-  if (moved) {
-    suppressCompactClick = el === quickStop;
+  if ((moved || e.type === 'lostpointercapture') && el !== bar && el !== panel) cancelledPresses.set(e.pointerId, null);
+  if (moved && draggable) {
     send({ type: 'drag', phase: 'end', still: REDUCED.matches });
   }
 }
@@ -271,20 +301,40 @@ for (const el of [bar, panel]) {
   el.addEventListener('pointermove', onMove);
   el.addEventListener('pointerup', onUp);
   el.addEventListener('pointercancel', onUp);
+  // A lost capture can leave the release outside the window. Normal releases already cleared press.
+  el.addEventListener('lostpointercapture', e => {
+    if (press?.el !== e.target || press.id !== e.pointerId) return;
+    onUp(e);
+    pressedPointers.delete(e.pointerId);
+    holdPeek();
+  });
 }
 for (const el of [bar, panel, txBox]) {
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    if (compactActive()) chooseCompact(false);
-    afterMorph(() => send({ type: 'menu' }));
+    if (el !== txBox && compactActive()) chooseCompact(false);
+    afterMorph(() => {
+      // A transcript menu uses the visible edges even when hover already opened the bar.
+      if (el === txBox && sizeMode !== 'full') {
+        menuPeek = true;
+        if (compactActive()) {
+          peek.reset('peek');
+          changeSize('peek');
+        }
+        if (!overRecordingControls()) peek.leave();
+      }
+      send({ type: 'menu' });
+    });
   });
 }
 
 // The window keeps room for its largest panel; where nothing shows, clicks pass through to the app behind.
-// The main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+// Outside Windows and X11 the main process makes the window take clicks only while the pointer is over the bar, the transcript or an open panel.
+let nativeHit = document.documentElement.classList.contains('win');
 let overControls = null;
 let lastHitSent = 0;
 let hoverEl = null;
+let pointer = null;
 // Hover, drawn from the pointer itself: while the window lets clicks through, :hover does not follow reliably.
 function hoverTo(el) {
   if (el === hoverEl) return;
@@ -306,9 +356,13 @@ function hitTest(e) {
   // The coach button pointed at: its list of tips.
   coachHover(Boolean(t && t.closest && t.closest('#ai-btn')), onPanel);
   tipTo(t && t.closest && !txResize ? t.closest('#bar [data-tip], #panel [data-tip], #tx [data-tip]') : null);
-  const over = Boolean(t && t.closest && (t.closest('#bar') || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
-  // Said again every half second while the pointer stays on the controls: the window can be put back to letting
-  // clicks through behind our back (a Remote Desktop reconnect on Windows), and this puts it right.
+  if (e) pointer = { clientX: e.clientX, clientY: e.clientY };
+  reportHit(t);
+}
+function reportHit(t) {
+  if (nativeHit || !pointer) return;
+  const onBar = t?.closest('#bar') && window.CallmdLayout.containsBar(visibleBarRect(), pointer.clientX, pointer.clientY);
+  const over = Boolean(t && t.closest && (onBar || (!panel.hidden && t.closest('#panel')) || (txOn && t.closest('#tx'))));
   const now = Date.now();
   if (over === overControls && !(over && now - lastHitSent > 500)) return;
   overControls = over;
@@ -317,11 +371,31 @@ function hitTest(e) {
 }
 document.addEventListener('mousemove', hitTest, { passive: true });
 document.addEventListener('mouseleave', () => {
+  pointer = null;
   hoverTo(null);
   txView.hover(false);
   tipTo(null);
   coachHover(false, false);
-  if (overControls === false) return;
+  if (overControls === false || nativeHit) return;
   overControls = false;
   send({ type: 'hit', over: false });
 });
+
+// Keep the ink clipped to the button without clipping badges or focus outlines.
+for (const button of bar.querySelectorAll('button')) {
+  const layer = document.createElement('span');
+  layer.className = 'layer';
+  layer.ariaHidden = 'true';
+  button.append(layer);
+  button.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || REDUCED.matches) return;
+    const { left, top, width, height } = button.getBoundingClientRect();
+    const radius = Math.hypot(width, height);
+    const ink = document.createElement('span');
+    ink.className = 'ripple';
+    ink.style.cssText = `width:${2 * radius}px;height:${2 * radius}px;left:${e.clientX - left - radius}px;top:${e.clientY - top - radius}px`;
+    layer.append(ink);
+    ink.animate([{ transform: 'scale(0)', opacity: .2 }, { transform: 'scale(1)', opacity: 0 }],
+      { duration: 650, easing: 'ease-out' }).onfinish = () => ink.remove();
+  });
+}

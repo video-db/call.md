@@ -183,16 +183,5 @@
     return { id, name: id === 'chatgpt' ? 'ChatGPT' : id ? 'Claude' : null };
   }
 
-  /**
-   * The pill and the popped-out transcript: { pop: true | false | null (leave it), forPill }. small: the bar became the
-   * pill (true) or full again (false); popped: the transcript is in its side panel now; captions: Show Live Transcript;
-   * live: recording or paused; forPill: the pill popped it, and the person hasn't moved or docked it since.
-   */
-  function pillPop({ small, popped, captions, live, forPill }) {
-    if (small) return popped || captions === false || !live ? { pop: null, forPill } : { pop: true, forPill: true };
-    if (!forPill) return { pop: null, forPill: false };
-    return { pop: popped ? false : null, forPill: false };
-  }
-
-  return { pillPop, MAX_HITS, SUGGESTIONS, nest, words, findMatches, keepMatch, stepMatch, countText, copyText, pinRows, coachRows, noticeStart, noticeNote, noticeView, noticeDismiss, askWith };
+  return { MAX_HITS, SUGGESTIONS, nest, words, findMatches, keepMatch, stepMatch, countText, copyText, pinRows, coachRows, noticeStart, noticeNote, noticeView, noticeDismiss, askWith };
 });

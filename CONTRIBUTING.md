@@ -7,7 +7,7 @@ We welcome contributions! Here's how to get started:
 You need Node.js 22.12 or later.
 
 ```bash
-git clone https://github.com/video-db/call.md.git
+git clone --branch release/2.1.0 https://github.com/video-db/call.md.git
 cd call.md/recorder
 npm ci
 npm start
@@ -26,15 +26,18 @@ npm start
 ## Tests
 
 ```bash
-cd recorder && npm test          # the app
+npm ci --prefix tools/ui-states --ignore-scripts  # release checks, from the repository root
+npm --prefix recorder test       # the app
 node --test test/*.test.mjs      # the plugin, the CLI and the builds, from the repository root
 ```
 
-A few tests of the root suite depend on the computer they run on; compare with a run on `main` when one fails. More under [Development](docs/guide.md#development) in the guide.
+Run review fixtures with `node --test` and a temporary home. For stdin fixtures, use `node --test-name-pattern=… -` with the same temporary home and set `CALL_MD_DEV=1`. Use the shared test helpers and keep meetings and data under the fixture’s `os.tmpdir()`. The shared helpers refuse plain `node -` without a test context.
+
+A few tests of the root suite depend on the computer they run on; compare with a run on the active release branch when one fails. More under [Development](docs/guide.md#development) in the guide.
 
 ## Submitting Changes
 
-1. Fork the repo and branch from the active `release/X.Y.Z` branch for a product change, or from `main` for release tooling and maintenance
+1. Fork the repo and branch from the active `release/X.Y.Z` branch for all changes, including release tooling and maintenance
 2. Make your changes with clear commit messages
 3. Run both test suites, and update the docs that describe what you changed in the same PR
 4. Check that a change made on one system also works on the others: Call.md runs on macOS, Windows and Linux

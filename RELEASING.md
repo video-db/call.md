@@ -18,23 +18,61 @@ One feature PR owns the capability. Split unrelated features across releases. If
 
 ## Plan and merge
 
-1. Start from current public `main` with Node 22.12+, Git and authenticated GitHub CLI. Use a complete clone. Fetch the release tags and check that the latest stable tag matches the last published version.
-2. Plan the first change with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` from public main using the result. Here is the feature workflow after 2.0.10.
+Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.0`.
+
+1. Use Node 22.12+, Git and authenticated GitHub CLI with a complete clone. Fetch release branches and tags. Check that the latest stable tag matches the last published version.
+2. For an existing release, use its branch. To start a new release, plan the first change from the last published tag with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` at that tag using the computed version. For example, to work on the current release:
 
 ```sh
-git fetch origin main --tags
-git switch main
-git merge --ff-only origin/main
-node scripts/next-version.mjs --plan feature
-git switch -c release/2.1.0 origin/main
-git push -u origin release/2.1.0
+git fetch origin release/2.1.0 --tags
+git switch -c my-change origin/release/2.1.0
 ```
 
-3. Branch from that release branch for each feature, fix or improvement. Target it with the PR. Add one bullet under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), creating the section above the latest version when needed. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and PR numbers out of release notes.
-4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Route maintenance-only PRs directly to `main` when appropriate. Bring required maintenance from `main` into the release branch through a `chore` PR before the final comparison. Keep one `## Unreleased` heading with all product bullets when resolving changelog conflicts.
+3. Branch from that release branch for every change, including documentation, maintenance and tooling. Target the same release branch with the PR. For a user-visible change, add one bullet under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), creating the section above the latest version when needed. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and PR numbers out of release notes.
+4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Keep one `## Unreleased` heading with all product bullets when resolving changelog conflicts.
 5. Run `node scripts/next-version.mjs` on the updated release branch **without** a plan. It reads merged PRs with `gh`, matches merge SHAs in the reachable tag-to-HEAD range and explains each label. It rejects missing or conflicting types, multiple feature PRs and unmatched first-parent commits. Use PRs for all changes. Do not rebase-merge or cherry-pick away their merge history. If the result changes, agree on the new scope and move the release work to the correctly named branch before freezing. Never discard an existing branch or its PRs.
 
+Reviewers check the **Behaviour** note alongside **Journeys**. Block a missing note or one that disagrees with the diff. Update the affected rows and Platforms cells in [scenarios](docs/scenarios.md) in the same PR. Record each intentional platform difference and its reason. On merge, give the documentation owner the merge SHA. Update affected interface flows, state tables, differences and source links that day, then move the guide pin to the release head even for a merge that leaves flows unchanged.
+
+## Golden paths
+
+Every release candidate passes these on real machines before it is published, step by step against the previous release. Each PR names the paths it touches in its **Journeys** section and re-runs them on the platforms it changes. A change to native windows, input, display scaling or fonts stays on hold until its paths are re-run on a real machine.
+
+| # | Path | Passes when |
+| --- | --- | --- |
+| G1 | Test a fresh install and an update from the live version with Call.md open. On Ubuntu, if 2.0.10 won’t start, follow the [two-step recovery](README.md#download) instead. Remove the package before installing the new .deb. | The new version opens. Settings and calls survive the update or recovery. |
+| G2 | Sign out and sign in | Back to the signed-in window, on the right account |
+| G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work (audio only on Ubuntu) |
+| G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, automatic shrink and peek, Stop | Every first click works. The bar shrinks to ■ time by default and stays full with the switch off. Hovering the screen icon causes no shake. Stop stops once. Clicks around the controls reach the app behind |
+| G5 | Open Settings from the window and from ⋮. Try every tab. On Windows, run the [2.1.0 Settings checks](#windows-settings-checks-for-210) | Every tab and its controls respond. The window accepts clicks after Settings closes |
+| G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: the chooser (Audio only or a display). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
+| G7 | During a call, drag the pop-out transcript beside the bar. Resize, dock and reopen it. Search and type in Ask. Bring Calls, Settings and another app forward in turn. On Windows, close Calls with × and check its taskbar icon and jump list when idle, recording and paused. | Dragging keeps the size. Dock returns the transcript to the bar. Reopening restores the size within the work area. Search finds matches and Ask accepts typing. Each window can cover the transcript without it jumping back on top. Calls stays on the Windows taskbar with no red dot. Right-click shows **New Recording** when idle or **Stop Recording** while recording or paused. **Settings** and **Quit Call.md** remain available. |
+| G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
+| G9 | A calendar reminder before a meeting: Join and record | Join and record works on the first click before the reminder expires, five minutes after the start, even under the pointer |
+| G10 | Where call detection is supported, the card for a detected call: point at it past 30 seconds, then move away | It offers Record, not Join; it stays while pointed at, then goes away after its remaining time |
+| G11 | Quit idle and while recording, then relaunch | Idle quits; recording asks first; the controls and settings come back |
+| G12 | The window, controls, Settings, reminder and pop-out in light and dark, at 100% and 150% on Windows | Crisp, even type; nothing clipped; colours as before |
+
+Run them on a Mac, a Windows 11 PC at its everyday scaling and Ubuntu with X11 and Wayland. Screenshot each step beside the previous release's. A difference that the changelog doesn't explain blocks the release until it is fixed or accepted.
+
+When the previous release can't run a step, record that step as unavailable and compare with the last release where it worked, if it is comparable. On Ubuntu, 2.0.10 could not start for normal users, so its steps are unavailable there and the comparison uses the last working Ubuntu release. A path the previous release didn't have, such as Coming up in 2.1.0, is marked **new** and checked against its expected result instead of a baseline.
+
+### Windows Settings checks for 2.1.0
+
+**Both checks must pass on the release candidate before publishing 2.1.0.** Run them for G5 and G12 on a disposable Windows 11 desktop at 150% scaling. If either fails, fix it forward on the release branch, build a new candidate and rerun both checks before publishing.
+
+Use an isolated test profile in a local QA copy of the candidate. Keep real account data out of screenshots. Hold only the first Settings data reply each time Settings opens. Keep the app’s layout flags and exclude the held replies from timing results.
+
+1. **Native Assistants layout on first open and return.** Open Assistants directly before the Settings pane is ready. Navigate away and open it again. Test both visits in light and dark themes, signed out and signed in. For the signed-in case, label the fixture and use matching synthetic data for the layout flags and reply without signing in or sending account requests. Capture the app content layer, the pane with the reply held and the filled pane after releasing it. Tabs and labels must appear immediately with no blank pane. The app choices, chat, summary and meeting card edges must stay in place across all three captures.
+2. **Tab-click race.** Open Settings targeting the recording shortcut (`key-record`). Click About before releasing the reply. About must remain selected and focused after the reply arrives. Repeat from `meetings-setup`. About must remain selected and focused, and the setup sheet must stay closed. Repeat without clicking About and verify that the sheet opens. Leave Settings from the open sheet and immediately reopen About. The sheet must stay closed.
+
+Quit the isolated app and verify that its processes exit. Record the build ID, scale, labelled screenshots and results for both checks with the release attempt. Share the evidence with design and the release owner.
+
 ## Freeze and build
+
+- [ ] Before freeze, verify the scenarios against the app and review Platform differences against each system's golden paths. Check that the interface guide pins the exact release branch head. Repeat after the version bump and any later merge.
+
+The repository root is the installed plugin. Keep its top level free of npm manifests and lockfiles. From the root of each clean checkout, run `npm ci --prefix tools/ui-states --ignore-scripts` before the full root suite or release preflight. Only the guide checker needs these development dependencies. Set `CALL_MD_UI_STATES` to the local path of the current `ui-states.md` guide. Give it one full commit link of the form `https://github.com/video-db/call.md/tree/<40-character SHA>`. Put literal interface text in double quotes on one line. Quote only fixed fragments around dynamic values. Use curly quotes for interface text inside Mermaid diagrams. The checker compares each fragment with a single JavaScript string or template segment, HTML text node or interface attribute in the committed app and plugin. It cannot prove the text appears in the correct state. Run `node scripts/check-ui-states.mjs` after the version is set. Release preflight runs the same check and fails on a missing guide, stale pin or missing text. Keep the release branch available through preflight. For offline guide diagnostics only, `node scripts/check-ui-states.mjs --no-fetch` uses the cached ref. Release preflight always fetches the release branch.
 
 Prepare and check the release on a clean preparation branch created from the release branch.
 
@@ -48,15 +86,30 @@ node --test test/*.test.mjs
 
 The bump computes the actual version again. It updates the plugin and marketplace manifests, recorder package and lockfile, README downloads and Ubuntu command, then promotes Unreleased to the numbered heading. It refuses an empty release or inconsistent starting versions. Review the notes and the entire diff. Submit the bump as a `chore` PR into the release branch.
 
-Open one `chore` PR from the release branch into `main`. Check the included PRs, computed version and changelog again. **Merge with a merge commit** to keep the individual product PRs visible. After approval and merge, fetch main and tags again. Use a clean checkout of the merged `origin/main`, record its full SHA and run `node scripts/next-version.mjs` and `node scripts/release-preflight.mjs`. Stop if the version, scope, release label history or checkout differs. Only build from that main commit.
+After the bump PR merges, check the included PRs, computed version and changelog again. Build release files and test binaries only from a clean checkout of the matching release branch head. Set `VERSION` to the version without a leading v. In a clean worktree with the guide configured, run:
+
+```sh
+set -eu
+git fetch origin "refs/heads/release/$VERSION:refs/remotes/origin/release/$VERSION" --tags
+git switch --detach "origin/release/$VERSION"
+git rev-parse HEAD
+npm ci --prefix tools/ui-states --ignore-scripts
+node scripts/next-version.mjs
+node scripts/release-preflight.mjs
+```
+
+Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Each platform build command and `publish-update.mjs` repeat the clean checkout and remote head checks. Use a Git checkout with access to origin on every build machine. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
 
 ## Verify one attempt
 
-- Reserve a build record named `X.Y.Z-N.json` before building, starting at attempt 1 for each version. Record the public main SHA, UTC start, PRs, affected stories, documentation review and evidence. A rebuild or repackaging needs a new attempt, even for the same commit. Retain failed attempts and repeat checks on changed bytes.
+- Reserve a build record named `X.Y.Z-N.json` before building, starting at attempt 1 for each version. Record the release branch SHA, UTC start, PRs, affected stories, documentation review and evidence. A rebuild or repackaging needs a new attempt, even for the same commit. Retain failed attempts and repeat checks on changed bytes.
 - Build both Mac architectures, Windows x64 and Ubuntu x64 from the same SHA. Follow the instructions in [Mac](scripts/build-standalone.mjs), [Windows](scripts/build-windows.mjs) and [Linux](scripts/build-linux.mjs). Verify signing policy, package contents, analytics configuration, delivery and opt-out. Test fresh installs, a real upgrade from the live version and recording on every platform.
+- On a Windows 11 desktop, run `npm --prefix recorder test` with the release Electron version. The Windows input check verifies the native targets of a painted control and its transparent margin before and after hiding the window. On a dedicated interactive desktop, set `CALL_MD_TEST_NATIVE_CLICKS=1` for this run to also send real mouse clicks to the control and test editor. Leave this unset when using the desktop for anything else. Also hide and show the installed controls from the tray, then try the first click and a drag with another app in front. Verify the other app keeps the keyboard.
+- On Ubuntu, list the built DEB with `dpkg-deb --contents`. Check that everyone can read every path under `/opt/Call.md`, traverse directories and run the executables. Verify the update ZIP contains the same DEB with mode 0644 and launch both installs as a normal user.
 - Keep the [Mac stepping stone](scripts/lib/stepping-stones.mjs) and both published 2.0.9 ZIPs available. Macs on 2.0.5–2.0.8 must install 2.0.9 before the Developer ID build. Test the staged and direct paths on arm64 and x64. Document Rosetta coverage separately from native Intel. Copies older than 2.0.5 need a manual reinstall.
 - Run `node scripts/publish-update.mjs` on the built SHA. Verify all eight packages and SHA-256 sidecars, per-platform manifest digests and all three feeds with the shipped update key. Keep evidence and credentials outside the public repository.
-- Run the release owner's pre-publication check against the clean public checkout and the build record for this version and attempt. Only live verification may still be pending. A failed or missing check blocks publication. Keep main at the built SHA through live verification.
+- Run every [golden path](#golden-paths) on the built packages on real machines and record the results with the attempt.
+- Run the release owner's pre-publication check against the clean public checkout and the build record for this version and attempt. Only live verification may still be pending. A failed or missing check blocks publication. Keep the release branch at the built SHA through live verification.
 
 ## Publish, tag and announce
 
@@ -66,9 +119,9 @@ Open one `chore` PR from the release branch into `main`. Check the included PRs,
 
 ```sh
 set -eu
-git fetch origin main --tags
+git fetch origin "refs/heads/release/$VERSION:refs/remotes/origin/release/$VERSION" --tags
 test "$(git rev-parse HEAD)" = "$BUILT_SHA"
-test "$(git rev-parse origin/main)" = "$BUILT_SHA"
+test "$(git rev-parse "refs/remotes/origin/release/$VERSION")" = "$BUILT_SHA"
 test "$(node -p "require('./.claude-plugin/plugin.json').version")" = "$VERSION"
 git tag -a "v$VERSION" "$BUILT_SHA" -m "Call.md $VERSION"
 git push origin "refs/tags/v$VERSION"

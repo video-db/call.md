@@ -3,6 +3,7 @@
 /** settings.json with defaults. */
 
 const fs = require('fs');
+const { userPath } = require('./paths');
 const path = require('path');
 const { readJson, writeJson, sleepSync, TRANSIENT } = require('./store');
 const { defaultHotkeys } = require('./keys');
@@ -57,14 +58,13 @@ const DEFAULT_SETTINGS = Object.freeze({
   window_support: null, // { supported: false, key } when this runtime's recorder cannot record a window (an older binary)
   recording_notice: true, // "Let people know you're recording" with Copy, when a recording starts (consent.js)
   invite_note: DEFAULT_INVITE_NOTE, // a calendar meeting: Claude may offer a line for the invite, 'ask' each time or 'never'
-  quiet_stop_minutes: DEFAULT_QUIET_STOP_MIN, // an unanswered "Meeting over?" stops the recording this much later (schedule.js); 0: never
+  quiet_stop_minutes: DEFAULT_QUIET_STOP_MIN, // 0: ask only. A timer requires both capture silence and a call end.
   max_recording_minutes: DEFAULT_RECORDING_LIMIT_MIN, // a recording stops at this length (schedule.js), unless Keep going
   widget: { visible: true, anchor: null, show: 'always' }, // show: 'always', or 'recording' (the bar only while a recording runs)
-  // The live transcript: its height on the controls in px, as last resized (null: about five lines); popped: in its
-  // own side panel instead, against the screen's left or right edge.
-  transcript: { height: null, popped: false, edge: 'right' },
+  transcript: { height: null, popped: false, frame: null },
   show_tips: true, // Settings › General, Show tips: now and then a short tip (lib/tips.js); off, none anywhere
-  minimise_bar: false, // Settings › General, off by default: when on, each recording becomes the pill a moment in (ui/widget-minimise.js)
+  minimise_bar: true, // on unless turned off in Settings › General
+  minimise_bar_chosen: false,
   expand_nudges: 0, // times "Keep the bar full?" was said after Expand (main.js), at most twice
   // One-time notes already given ({ hidden_told }), and the tips' counts: seen { [id]: { shown, done, closed, last } },
   // idle_at when the last tip on the idle controls showed (lib/tips.js).
@@ -109,6 +109,7 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
   for (const field of ['coaching', 'summary', 'speaker_names', 'detect_calls', 'captions', 'review', 'controls_in_screen_share', 'recording_notice', 'update_on_quit', 'stop_on_call_end', 'sounds', 'show_tips', 'share_usage', 'minimise_bar']) {
     if (typeof patch[field] === 'boolean') out[field] = patch[field];
   }
+  if (typeof patch.minimise_bar === 'boolean') out.minimise_bar_chosen = true;
   if (typeof patch.sounds === 'boolean') out.sounds_chosen = true; // the person's own choice from now on
   if (out.hotkeys) out.hotkeys_chosen = true; // shortcuts set in Settings are the person's own from now on
   if (Array.isArray(patch.muted_apps)) out.muted_apps = [...new Set(patch.muted_apps.filter((a) => typeof a === 'string' && /^[\w.\- ]{1,120}$/.test(a)))].slice(0, 40);
@@ -146,8 +147,8 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
 const TRANSCRIPT_HEIGHT_PX = Object.freeze({ min: 40, max: 2400 });
 
 /**
- * The live transcript's settings, cleaned: { height } in whole px or null for the default, { popped } a switch,
- * { edge } 'left' or 'right'. Unknown fields go.
+ * The live transcript's settings, cleaned: { height } in whole px or null for the default, { popped } a switch.
+ * The last normal frame belongs to one display. Old edge and placement preferences are ignored.
  */
 function sanitizeTranscript(t) {
   const out = {};
@@ -155,7 +156,12 @@ function sanitizeTranscript(t) {
   if (t.height === null) out.height = null;
   else if (typeof t.height === 'number' && Number.isFinite(t.height)) out.height = Math.round(Math.min(Math.max(t.height, TRANSCRIPT_HEIGHT_PX.min), TRANSCRIPT_HEIGHT_PX.max));
   if (typeof t.popped === 'boolean') out.popped = t.popped;
-  if (t.edge === 'left' || t.edge === 'right') out.edge = t.edge;
+  const f = t.frame;
+  if (f && [f.width, f.height].every(Number.isSafeInteger) && f.width >= 360 && f.height >= 320) {
+    const { id, x, y, width, height } = f;
+    if ([id, x, y].every(Number.isSafeInteger)) out.frame = { id, x, y, width, height };
+    else if ([id, x, y].every(n => n === undefined)) out.frame = { width, height }; // Wayland
+  }
   return out;
 }
 
@@ -188,7 +194,7 @@ function loadSettings(file) {
  * error } when it could not be read (tried again a few times when the system refuses it for a moment) or is not a JSON
  * object. A change is never built on a read that failed: that would save the defaults over every choice made.
  */
-function readSaved(file, { read = (f) => fs.readFileSync(f, 'utf8'), tries = 3 } = {}) {
+function readSaved(file, { read = (f) => fs.readFileSync(userPath(f), 'utf8'), tries = 3 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       const saved = JSON.parse(read(file));
@@ -208,9 +214,17 @@ function readSaved(file, { read = (f) => fs.readFileSync(f, 'utf8'), tries = 3 }
 /** The settings from what was saved: the defaults under it, and earlier versions' values brought up to date. */
 function fromSaved(saved) {
   const merged = mergeDeep(DEFAULT_SETTINGS, saved);
+  // Before 2.1.0 every save wrote 2 even when the timer was never chosen.
+  // A deliberate 2 looked identical. Preserve all other valid delays and new choices.
+  const minutes = Number(saved.quiet_stop_minutes);
+  if (!QUIET_STOP_CHOICES_MIN.includes(minutes) || (minutes === 2 && saved.quiet_stop_chosen !== true)) {
+    merged.quiet_stop_minutes = DEFAULT_QUIET_STOP_MIN;
+  }
   // Every save writes the whole settings, so a sounds value saved before 2.0.5 is the old default, not a choice:
   // only a choice made in Settings (sounds_chosen) overrides the default.
   if (saved.sounds_chosen !== true) merged.sounds = DEFAULT_SETTINGS.sounds;
+  // Before 2.1.0 every save wrote the old default even if the switch had never been touched.
+  if (saved.minimise_bar_chosen !== true) merged.minimise_bar = DEFAULT_SETTINGS.minimise_bar;
   // The record shortcut was Option+Shift+R (Ctrl+Alt+Shift+R) before 2.0.8. Saved as that and never chosen in
   // Settings, it is the old default, and the new one applies; any other saved shortcut was someone's choice and stays.
   const OLD_RECORD = ['Alt+Shift+R', 'Control+Alt+Shift+R'];
@@ -247,7 +261,7 @@ function saveSettingsFile(file, patch, { read, write = writeJson } = {}) {
   let recovered = false;
   try {
     if (!r.ok && r.error.code === 'EBADSETTINGS') {
-      fs.copyFileSync(file, `${file}.damaged-${Date.now()}`);
+      fs.copyFileSync(userPath(file), userPath(`${file}.damaged-${Date.now()}`));
       saved = { share_usage: false };
       recovered = true;
     } else if (!r.ok) {
@@ -255,6 +269,7 @@ function saveSettingsFile(file, patch, { read, write = writeJson } = {}) {
       return { ok: false, settings: null, recovered: false, error };
     }
     const next = mergeDeep(fromSaved(saved), patch);
+    if (patch?.quiet_stop_minutes !== undefined) next.quiet_stop_chosen = true;
     write(file, next);
     return { ok: true, settings: next, recovered, error: null };
   } catch (error) {

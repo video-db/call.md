@@ -40,7 +40,7 @@ Every release candidate passes these on real machines before it is published, st
 
 | # | Path | Passes when |
 | --- | --- | --- |
-| G1 | Fresh install, and an update from the live version with Call.md open. On Ubuntu, where 2.0.10 could not start for normal users, reinstall the new DEB by hand over 2.0.10 instead | It opens on the new version; settings and calls survive (on Ubuntu, after the manual reinstall) |
+| G1 | Test a fresh install and an update from the live version with Call.md open. On Ubuntu, if 2.0.10 won’t start, follow the [two-step recovery](README.md#download) instead. Remove the package before installing the new .deb. | The new version opens. Settings and calls survive the update or recovery. |
 | G2 | Sign out and sign in | Back to the signed-in window, on the right account |
 | G3 | Record two minutes with both voices, then Stop | Processing turns to Ready; transcript, summary and playback work (audio only on Ubuntu) |
 | G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, automatic shrink and peek, Stop | Every first click works. The bar shrinks to ■ time by default and stays full with the switch off. Hovering the screen icon causes no shake. Stop stops once. Clicks around the controls reach the app behind |

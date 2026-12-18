@@ -33,7 +33,10 @@
 
 - **On Mac**, open the disk image and drag Call.md to Applications. VideoDB signs the app with its Apple Developer ID and Apple notarises it.
 - **Windows:** open the installer; Call.md installs for you alone and opens. The installer is not code-signed yet, so Windows may say "Windows protected your PC"; choose More info, then Run anyway.
-- **Linux:** `sudo apt install ./call.md-2.1.0-linux-x64.deb`.
+- **Linux (Ubuntu x64).** For a fresh install, go straight to step 2. If Call.md won’t open after installing or updating to 2.0.10, follow both steps, even if you already installed 2.1.0 over it.
+
+  1. Remove the installed package with `sudo apt remove call-md`. Your settings are kept.
+  2. [Download the latest Ubuntu package (.deb)](https://artifacts.videodb.io/call.md/v2.1.0/call.md-2.1.0-linux-x64.deb). In the folder containing the download, run `sudo apt install ./call.md-2.1.0-linux-x64.deb`.
 
 The standalone app updates itself from 2.0.5 onwards. If you have an earlier version, install the latest download by hand. See the [guide](docs/guide.md#install) for details and the Claude Code plugin.
 

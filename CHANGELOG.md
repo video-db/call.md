@@ -62,7 +62,10 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Meeting setup shows when Continue is ready.** In the Upcoming meetings setup, Continue stays faded until you choose Claude Code or Codex.
 - **Required updates try again.** If an intermediate version fails to install twice, Call.md waits four hours and tries it again on the next check. If your Mac is already stuck on 2.0.8 or earlier, install the latest [download](README.md#download) by hand.
 - **Safer dependencies.** Call.md now uses `tar` 8.1.8 and `ws` 8.23.2, which fix published security advisories in the versions it used before.
-- **Linux startup fixed.** Call.md 2.0.10 could not start for normal users on Linux. If you installed or updated to 2.0.10 on Linux, you must [download the latest Debian package](README.md#download) and reinstall it manually. The app cannot update itself while it cannot start.
+- **Linux startup fixed.** If Call.md won’t open on Ubuntu after installing or updating to 2.0.10, remove the package first. Installing 2.1.0 over it can leave the old folder permissions in place. Follow both steps even if you already tried that upgrade.
+
+  1. Remove the installed package with `sudo apt remove call-md`. Your settings are kept.
+  2. [Download the latest Ubuntu package (.deb)](https://artifacts.videodb.io/call.md/v2.1.0/call.md-2.1.0-linux-x64.deb). In the folder containing the download, run `sudo apt install ./call.md-2.1.0-linux-x64.deb`.
 
 ## 2.0.10
 

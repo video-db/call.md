@@ -544,6 +544,18 @@ try {
     return getComputedStyle(t).backgroundColor === expected;
   });
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.tabs svg')].map((s) => s.getAttribute('viewBox'))), ['0 0 256 256', '0 0 256 256', '0 0 256 256']);
+  const iconCheck = await page.evaluate(() => {
+    const gear = document.querySelector('#settings svg path');
+    const info = document.querySelector('#rail-rest .rail-head .info svg path');
+    const search = document.querySelector('#search-label svg path');
+    return {
+      gearStroke: gear && getComputedStyle(gear).stroke,
+      gearCounters: Boolean(gear && gear.getAttribute('d').includes('M128,76a52,52') && gear.getAttribute('d').includes('219.23,139.61Z')),
+      infoStroke: info && getComputedStyle(info).stroke,
+      searchStroke: search && getComputedStyle(search).stroke,
+    };
+  });
+  assert.deepEqual(iconCheck, { gearStroke: 'none', gearCounters: true, infoStroke: 'none', searchStroke: 'none' });
   for (let i = 0; i < 30 && !fs.existsSync(ticks); i++) await sleep(100);
   assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: ['Send the deck to finance (Owner: Taylor)'] }, 'and is kept in the call\'s folder');
   await page.waitForFunction(() => document.querySelector('[role=checkbox][aria-label="Done: Send the deck to finance"]')?.getAttribute('aria-checked') === 'true');

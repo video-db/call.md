@@ -949,7 +949,7 @@ for (const platform of ['MacIntel', 'Win32', 'Linux x86_64']) {
     assert.equal(regular.bar.appWindow, regular.tabs.appWindow);
     assert.deepEqual(regular.tabs, bold.tabs);
     assert.deepEqual(regular.widths, bold.widths);
-    for (const name of ['x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'play']) {
+    for (const name of ['x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'play', 'speakerSimpleHigh', 'users']) {
       assert.notEqual(regular.bar[name], bold.bar[name], name);
     }
     for (const name of ['stop', 'more', 'pause']) assert.equal(regular.bar[name], bold.bar[name], name);
@@ -1034,7 +1034,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         const path = el.querySelector('path');
         return [el.dataset.barIcon, el.getAttribute('viewBox'), style.width, style.height, path.getAttribute('d')];
       }));
-      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'appWindow', 'monitor', 'play', 'pause', 'stop', 'more']);
+      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'appWindow', 'monitor', 'play', 'pause', 'speakerSimpleHigh', 'stop', 'users', 'more']);
       for (const [name, box, width, height, path] of drawings) {
         const size = name === 'stop' ? '16px' : '18px';
         assert.deepEqual([box, width, height], ['0 0 256 256', size, size]);
@@ -3049,14 +3049,16 @@ test('only the current native popup releases the transcript peek', async t => {
   assert.ok(await page.evaluate(() => !nativeMenuOpen && compactActive()));
 });
 
-test('icon catalogue includes all setup, app-window, pop-out and settings-tab glyphs in Regular and Bold', async t => {
+test('icon catalogue includes all setup, app-window, pop-out, settings-tab, bar, banner and menu glyphs in Regular and Bold', async t => {
   const page = await fixture(t, 'light', 1, 'MacIntel');
   const names = [
     'x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'speaker', 'play',
-    'arrowClockwise', 'arrowDown', 'arrowSquareIn', 'arrowUp', 'calendarBlank', 'caretDown',
-    'caretLeft', 'caretUp', 'chatCircle', 'clock', 'copy', 'dotsThree', 'folderSimple',
-    'gearSix', 'info', 'link', 'listBullets', 'magnifyingGlass', 'pushPin', 'record',
-    'sparkle', 'textAlignLeft', 'transcript', 'userCircle', 'videoCamera', 'waveform',
+    'arrowClockwise', 'arrowDown', 'arrowSquareIn', 'arrowSquareOut', 'arrowUp', 'bell',
+    'calendarBlank', 'caretDown', 'caretLeft', 'caretUp', 'chatCircle', 'clock', 'copy',
+    'creditCard', 'dotsThree', 'folderSimple', 'gearSix', 'info', 'link', 'listBullets',
+    'magnifyingGlass', 'pencilSimple', 'playCircle', 'power', 'pushPin', 'record',
+    'sparkle', 'speakerSimpleHigh', 'textAlignLeft', 'toggleRight', 'transcript',
+    'user', 'userCircle', 'users', 'videoCamera', 'waveform',
   ];
   const session = await page.context().newCDPSession(page);
   for (const dpr of [1, 1.25, 1.49, 1.5, 2]) {
@@ -3345,5 +3347,337 @@ test('setup icons settle to stationary device-pixel offsets after card morphs an
     );
     const howtoIcons = await waitSettled('.su-ic svg');
     assertSnapped(howtoIcons, `permissions show-me (${dpr}x)`);
+  }
+});
+
+test('bar extras, banners, alerts and menu icons use Phosphor with 150% weight switch and pixel snapping', async t => {
+  const cases = [
+    ['light', [1, 1.25, 1.49, 1.5, 1.75, 2]],
+    ['dark', [1, 1.5, 2]],
+  ];
+  const waitPanelSettled = async (page, selector) => {
+    await page.waitForFunction(sel => {
+      if (panel.hidden || !panel.classList.contains('show')) return false;
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
+          (panel.classList.contains('morphing') || panel.classList.contains('fresh') ||
+           panel.classList.contains('pop-more') || panel.classList.contains('pop-back'))) return false;
+      const busy = panel.getAnimations({ subtree: true }).some(a =>
+        a.playState === 'running' && !a.effect?.pseudoElement &&
+        a.effect?.getTiming().iterations !== Infinity && !a.effect?.target?.closest?.('.howto')
+      );
+      if (busy) return false;
+      const els = [...document.querySelectorAll(sel)];
+      return els.length > 0 && els.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none';
+      });
+    }, selector);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  const readDisplayIcons = (page, selector) => page.locator(selector).evaluateAll(els => els.map(el => {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    const dpr = window.devicePixelRatio;
+    const errX = Math.abs(r.left * dpr - Math.round(r.left * dpr));
+    const errY = Math.abs(r.top * dpr - Math.round(r.top * dpr));
+    const name = el.dataset.displayIcon;
+    const reg = name ? icon(name, 'regular').querySelector('path')?.getAttribute('d') : null;
+    const bold = name ? icon(name, 'bold').querySelector('path')?.getAttribute('d') : null;
+    return {
+      name,
+      displayWeight: el.dataset.displayWeight,
+      viewBox: el.getAttribute('viewBox'),
+      width: st.width,
+      height: st.height,
+      color: st.color,
+      d: el.querySelector('path')?.getAttribute('d'),
+      reg,
+      bold,
+      errX,
+      errY,
+      snapX: st.getPropertyValue('--snap-x').trim(),
+      snapY: st.getPropertyValue('--snap-y').trim(),
+    };
+  }));
+  const assertIcons = (rows, expectedName, expectedSize, expectedWeight, label) => {
+    assert.ok(rows.length > 0, `${label}: expected icons`);
+    for (const row of rows) {
+      assert.equal(row.name, expectedName, `${label}: name`);
+      assert.equal(row.displayWeight, expectedWeight, `${label}: weight`);
+      assert.equal(row.viewBox, '0 0 256 256', `${label}: viewBox`);
+      assert.deepEqual([row.width, row.height], [expectedSize, expectedSize], `${label}: size`);
+      assert.notEqual(row.reg, row.bold, `${label}: regular/bold distinct`);
+      assert.equal(row.d, expectedWeight === 'bold' ? row.bold : row.reg, `${label}: path matches ${expectedWeight}`);
+      assert.ok(row.errX < 0.03 && row.errY < 0.03, `${label}: dev-px snap err (${row.errX}, ${row.errY})`);
+    }
+  };
+
+  for (const [theme, dprs] of cases) for (const dpr of dprs) {
+    const page = await fixture(t, theme, dpr, 'Win32');
+    await page.setViewportSize({ width: 752, height: 640 });
+    const expectedWeight = dpr < 1.5 ? 'bold' : 'regular';
+
+    // 1. Recording bar extras (#speaker, #people-btn) + inline transcript (#tx-pop).
+    await show(page, 'recording', {
+      muted: { them: true },
+      names: true,
+      people: [{ key: 'a', label: 'Speaker 1', sec: 12 }],
+      captions: true,
+      transcript: true,
+      running: true,
+      screen: { available: true, canPick: true, display: null, app: null, state: 'off' },
+    });
+    await page.waitForFunction(() => txBox.classList.contains('show') && !txBox.hidden && !speakerBtn.hidden && !peopleBtn.hidden);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const barExtras = await page.evaluate(() => {
+      const spSvg = document.querySelector('#speaker svg');
+      const spAfter = getComputedStyle(document.querySelector('#speaker'), '::after');
+      const ppSvg = document.querySelector('#people-btn svg');
+      const txPopSvg = document.querySelector('#tx-pop svg');
+      const txR = txPopSvg.getBoundingClientRect();
+      const dpr = window.devicePixelRatio;
+      const read = el => ({
+        name: el.dataset.barIcon || el.dataset.displayIcon,
+        weight: el.dataset.displayWeight || null,
+        viewBox: el.getAttribute('viewBox'),
+        w: getComputedStyle(el).width,
+        h: getComputedStyle(el).height,
+        d: el.querySelector('path')?.getAttribute('d'),
+      });
+      return {
+        speaker: read(spSvg),
+        speakerMask: getComputedStyle(spSvg).maskImage || getComputedStyle(spSvg).webkitMaskImage,
+        speakerSlashW: spAfter.width,
+        people: read(ppSvg),
+        txPop: {
+          ...read(txPopSvg),
+          errX: Math.abs(txR.left * dpr - Math.round(txR.left * dpr)),
+          errY: Math.abs(txR.top * dpr - Math.round(txR.top * dpr)),
+        },
+        ref: {
+          spkExpected: icon('speakerSimpleHigh', dpr < 1.5 ? 'bold' : 'regular').querySelector('path').getAttribute('d'),
+          pplExpected: icon('users', dpr < 1.5 ? 'bold' : 'regular').querySelector('path').getAttribute('d'),
+          txReg: icon('arrowSquareOut', 'regular').querySelector('path').getAttribute('d'),
+          txBold: icon('arrowSquareOut', 'bold').querySelector('path').getAttribute('d'),
+        },
+      };
+    });
+    assert.equal(barExtras.speaker.name, 'speakerSimpleHigh');
+    assert.deepEqual([barExtras.speaker.viewBox, barExtras.speaker.w, barExtras.speaker.h], ['0 0 256 256', '18px', '18px']);
+    assert.equal(barExtras.speaker.d, barExtras.ref.spkExpected);
+    assert.equal(barExtras.speakerSlashW, '22px');
+    assert.notEqual(barExtras.speakerMask, 'none');
+    assert.equal(barExtras.people.name, 'users');
+    assert.deepEqual([barExtras.people.viewBox, barExtras.people.w, barExtras.people.h], ['0 0 256 256', '18px', '18px']);
+    assert.equal(barExtras.people.d, barExtras.ref.pplExpected);
+    assert.equal(barExtras.txPop.name, 'arrowSquareOut');
+    assert.equal(barExtras.txPop.weight, expectedWeight);
+    assert.deepEqual([barExtras.txPop.viewBox, barExtras.txPop.w, barExtras.txPop.h], ['0 0 256 256', '13px', '13px']);
+    assert.notEqual(barExtras.ref.txReg, barExtras.ref.txBold);
+    assert.equal(barExtras.txPop.d, expectedWeight === 'bold' ? barExtras.ref.txBold : barExtras.ref.txReg);
+    assert.ok(barExtras.txPop.errX < 0.03 && barExtras.txPop.errY < 0.03, `txPop err (${barExtras.txPop.errX}, ${barExtras.txPop.errY})`);
+
+    // 2. Narrow-bar Options menu: People item stays Regular users + .mscr .chev uses caretDown with 150% switch + snap.
+    await page.evaluate(() => emit({ type: 'layout', layout: { h: 'center', v: 'above', dock: 'center', barSide: 24, workLeft: 0, workRight: 330 } }));
+    await page.waitForFunction(() => bar.hasAttribute('data-menu-people'));
+    await page.locator('#more-btn').click();
+    await waitPanelSettled(page, '#more .mscr .chev');
+    const menuInfo = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('#more .mi')];
+      const peopleRow = rows.find(r => r.textContent.includes('People'));
+      const peopleSvg = peopleRow?.querySelector('svg');
+      return {
+        peopleD: peopleSvg?.querySelector('path')?.getAttribute('d') || null,
+        peopleReg: icon('users', 'regular').querySelector('path').getAttribute('d'),
+      };
+    });
+    assert.equal(menuInfo.peopleD, menuInfo.peopleReg, `${theme} ${dpr}x: narrow People menu icon stays Regular`);
+    assertIcons(await readDisplayIcons(page, '#more .mscr .chev'), 'caretDown', '10px', expectedWeight, `mscr chev (${theme} ${dpr}x)`);
+    await page.evaluate(() => closeMore());
+    await page.evaluate(() => emit({ type: 'layout', layout: { h: 'center', v: 'above', dock: 'center', barSide: 24, workLeft: 0, workRight: 752 } }));
+    await page.waitForFunction(() => !bar.hasAttribute('data-menu-people'));
+
+    // 3. People panel (.pp-pen pencilSimple).
+    await page.locator('#people-btn').click();
+    await waitPanelSettled(page, '#more .pp-pen svg');
+    assertIcons(await readDisplayIcons(page, '#more .pp-pen svg'), 'pencilSimple', '13px', expectedWeight, `people pen (${theme} ${dpr}x)`);
+    await page.evaluate(() => closeMore());
+
+    // 4. Coach tip card (.coach-icon lightbulb + #msg-close x).
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'nudge', tag: 'Coach', text: 'Ask about Q4 targets', closable: true } }));
+    await waitPanelSettled(page, '.coach-icon');
+    assertIcons(await readDisplayIcons(page, '.coach-icon'), 'lightbulb', '18px', expectedWeight, `coach icon (${theme} ${dpr}x)`);
+    assertIcons(await readDisplayIcons(page, '#msg-close svg'), 'x', '9px', expectedWeight, `coach close (${theme} ${dpr}x)`);
+
+    // 5. Alert toast (.alert-icon bell in amber).
+    await page.evaluate(() => emit({ type: 'pill', pill: null }));
+    await page.evaluate(() => emit({ type: 'flash', flash: { kind: 'alert', slot: 'alert-test', tag: 'Alert', text: 'Low disk space', closable: true, ms: 5000 } }));
+    await waitPanelSettled(page, '.alert-icon');
+    const alertBell = await readDisplayIcons(page, '.alert-icon');
+    assertIcons(alertBell, 'bell', '18px', expectedWeight, `alert toast (${theme} ${dpr}x)`);
+    const { expectedAmber, neutralRgb } = await page.evaluate(() => {
+      const a = document.createElement('span');
+      a.style.color = 'var(--amber)';
+      const n = document.createElement('span');
+      n.style.color = 'rgb(var(--fg) / 0.7)';
+      document.body.append(a, n);
+      const res = { expectedAmber: getComputedStyle(a).color, neutralRgb: getComputedStyle(n).color };
+      a.remove();
+      n.remove();
+      return res;
+    });
+    assert.equal(alertBell[0].color, expectedAmber, `${theme} ${dpr}x: alert bell uses --amber`);
+    assert.notEqual(alertBell[0].color, neutralRgb, `${theme} ${dpr}x: alert bell differs from neutral rgb(var(--fg) / 0.7)`);
+    await page.evaluate(() => emit({ type: 'flash-clear', slot: 'alert-test' }));
+
+    // 6. All 11 Phosphor banner tiles + legacy during bot tile + hovered banner #msg-close.
+    const bannerCases = [
+      [{ kind: 'tip', tag: 'Tip', text: 'Review anytime', closable: true }, 'info'],
+      [{ kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true }, 'playCircle'],
+      [{ kind: 'permission', permission: 'screen', actions: [{ id: 'restart', label: 'Reopen', primary: true }], closable: true }, 'toggleRight'],
+      [{ kind: 'permission', permission: 'microphone', text: 'Allow mic access' }, 'microphone'],
+      [{ kind: 'permission', permission: 'screen', text: 'Allow screen access' }, 'monitor'],
+      [{ kind: 'limit', text: 'Limit reached' }, 'clock'],
+      [{ kind: 'signin', text: 'Sign in with VideoDB' }, 'user'],
+      [{ kind: 'credits', text: 'Add credits to continue' }, 'creditCard'],
+      [{ kind: 'reminder', text: 'Planning sync in 5 minutes' }, 'calendarBlank'],
+      [{ kind: 'quit', tag: 'Stop recording and quit?' }, 'power'],
+      [{ kind: 'window-hint', text: 'Choose a window' }, 'appWindow'],
+    ];
+    for (const [pill, expectedIcon] of bannerCases) {
+      await page.evaluate(p => emit({ type: 'pill', pill: p }), pill);
+      await waitPanelSettled(page, '#msg-tile svg');
+      assertIcons(await readDisplayIcons(page, '#msg-tile svg'), expectedIcon, '16px', expectedWeight, `banner ${expectedIcon} (${theme} ${dpr}x)`);
+      if (pill.closable) {
+        const box = await clientBox(page, '#panel');
+        await page.mouse.move(box.x + 12, box.y + 12);
+        await waitPanelSettled(page, '#msg-close svg');
+        assertIcons(await readDisplayIcons(page, '#msg-close svg'), 'x', '8px', expectedWeight, `banner close ${expectedIcon} (${theme} ${dpr}x)`);
+        await page.mouse.move(1, 1);
+      }
+    }
+
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'during', tag: 'Open assistant on this call?', text: 'Transcript stays private' } }));
+    await waitPanelSettled(page, '#msg-tile svg');
+    const botTile = await page.evaluate(() => {
+      const svg = document.querySelector('#msg-tile svg');
+      return {
+        hasDisplayIcon: svg.hasAttribute('data-display-icon'),
+        viewBox: svg.getAttribute('viewBox'),
+        hasRect: Boolean(svg.querySelector('rect')),
+      };
+    });
+    assert.deepEqual(botTile, { hasDisplayIcon: false, viewBox: '0 0 24 24', hasRect: true });
+
+    // 7. Setup .su-info + .su-head .close and Picker #pick-close.
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'setup', step: 0, text: 'Connect your account', info: 'Requires VideoDB', closable: true } }));
+    await waitPanelSettled(page, '.su-info svg');
+    assertIcons(await readDisplayIcons(page, '.su-info svg'), 'info', '15px', expectedWeight, `setup info (${theme} ${dpr}x)`);
+    assertIcons(await readDisplayIcons(page, '.su-head .close svg'), 'x', '9px', expectedWeight, `setup close (${theme} ${dpr}x)`);
+
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'window', mode: 'next', pickerId: 'c1', displaysOnly: true, windows: [], tab: 'display', offLabel: 'Audio only' } }));
+    await waitPanelSettled(page, '#pick-close svg');
+    assertIcons(await readDisplayIcons(page, '#pick-close svg'), 'x', '9px', expectedWeight, `picker close (${theme} ${dpr}x)`);
+  }
+});
+
+test('bar panel and transcript icons settle to stationary device-pixel offsets with motion enabled', async t => {
+  const waitIconsSettled = async (page, selector) => {
+    await page.waitForFunction(sel => {
+      const barBusy = bar.hasAttribute('data-changing') || widthTransitions().some(a => a.playState === 'running');
+      if (barBusy) return false;
+      const txBusy = (!txBox.hidden && !txBox.classList.contains('show')) ||
+        txBox.classList.contains('resizing') || txBox.getAnimations().some(a =>
+          a.playState === 'running' && a instanceof CSSTransition && a.transitionProperty === 'transform'
+        );
+      if (txBusy) return false;
+      if (!panel.hidden && (!panel.classList.contains('show') || panel.classList.contains('morphing') ||
+          panel.classList.contains('fresh') || panel.classList.contains('pop-more') ||
+          panel.classList.contains('pop-back'))) return false;
+      const pBusy = panel.getAnimations({ subtree: true }).some(a =>
+        a.playState === 'running' && !a.effect?.pseudoElement &&
+        a.effect?.getTiming().iterations !== Infinity && !a.effect?.target?.closest?.('.howto')
+      );
+      if (pBusy) return false;
+      const els = [...document.querySelectorAll(sel)];
+      return els.length > 0 && els.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none';
+      });
+    }, selector);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    return page.locator(selector).evaluateAll(els => els.map(el => {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      const dpr = window.devicePixelRatio;
+      return {
+        snapX: st.getPropertyValue('--snap-x').trim(),
+        snapY: st.getPropertyValue('--snap-y').trim(),
+        errX: Math.abs(r.left * dpr - Math.round(r.left * dpr)),
+        errY: Math.abs(r.top * dpr - Math.round(r.top * dpr)),
+      };
+    }));
+  };
+  const assertSame = (actual, expected, label) => {
+    assert.equal(actual.length, expected.length, `${label}: count`);
+    for (let i = 0; i < actual.length; i++) {
+      assert.ok(actual[i].errX < 0.03 && actual[i].errY < 0.03, `${label}[${i}]: dev-px err (${actual[i].errX}, ${actual[i].errY})`);
+      assert.deepEqual([actual[i].snapX, actual[i].snapY], [expected[i].snapX, expected[i].snapY], `${label}[${i}]: snap offset`);
+    }
+  };
+
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    // Capture stationary baseline offsets with reduced motion in clean idle and recording pages.
+    const refIdle = await fixture(t, 'light', dpr, 'Win32');
+    await refIdle.setViewportSize({ width: 752, height: 640 });
+    await show(refIdle, 'idle', { screen: null });
+    await refIdle.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
+    const savedTileRef = await waitIconsSettled(refIdle, '#msg-tile svg');
+    const savedBoxRef = await clientBox(refIdle, '#panel');
+    await refIdle.mouse.move(savedBoxRef.x + 12, savedBoxRef.y + 12);
+    const savedCloseRef = await waitIconsSettled(refIdle, '#msg-close svg');
+    await refIdle.mouse.move(1, 1);
+    await refIdle.evaluate(() => emit({ type: 'pill', pill: { kind: 'signin', text: 'Sign in with VideoDB' } }));
+    const signinTileRef = await waitIconsSettled(refIdle, '#msg-tile svg');
+
+    const refRec = await fixture(t, 'light', dpr, 'Win32');
+    await refRec.setViewportSize({ width: 752, height: 640 });
+    await show(refRec, 'recording', { names: true, people: [{ key: 'a', label: 'Speaker 1', sec: 12 }], captions: true, transcript: true, running: true });
+    const txRef = await waitIconsSettled(refRec, '#tx-pop svg');
+    await refRec.locator('#people-btn').click();
+    const peopleRef = await waitIconsSettled(refRec, '#more .pp-pen svg');
+
+    // Run live motion-enabled flows and verify offsets settle identically.
+    const page = await fixture(t, 'light', dpr, 'Win32');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: 752, height: 640 });
+
+    // Flow 1: Banner tile-in + hover #msg-close.
+    await show(page, 'idle', { screen: null });
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
+    assertSame(await waitIconsSettled(page, '#msg-tile svg'), savedTileRef, `banner tile-in (${dpr}x)`);
+    const savedBox = await clientBox(page, '#panel');
+    await page.mouse.move(savedBox.x + 12, savedBox.y + 12);
+    assertSame(await waitIconsSettled(page, '#msg-close svg'), savedCloseRef, `banner close hover (${dpr}x)`);
+    await page.mouse.move(1, 1);
+
+    // Flow 2: Toast -> Banner morph.
+    await page.evaluate(() => emit({ type: 'pill', pill: null }));
+    await page.evaluate(() => emit({ type: 'flash', flash: { kind: 'confirm', slot: 'test', text: 'Saved', ms: 4000 } }));
+    await page.locator('#panel.toast.show').waitFor();
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'signin', text: 'Sign in with VideoDB' } }));
+    assertSame(await waitIconsSettled(page, '#msg-tile svg'), signinTileRef, `toast -> banner (${dpr}x)`);
+    await page.evaluate(() => {
+      emit({ type: 'pill', pill: null });
+      emit({ type: 'flash-clear', slot: 'test' });
+    });
+    await page.waitForFunction(() => panel.hidden);
+
+    // Flow 3 + Flow 4: inline #tx reveal + People panel (.more-open / .pop-more).
+    await show(page, 'recording', { names: true, people: [{ key: 'a', label: 'Speaker 1', sec: 12 }], captions: true, transcript: true, running: true });
+    assertSame(await waitIconsSettled(page, '#tx-pop svg'), txRef, `inline tx reveal (${dpr}x)`);
+    await page.locator('#people-btn').click();
+    assertSame(await waitIconsSettled(page, '#more .pp-pen svg'), peopleRef, `people panel (${dpr}x)`);
   }
 });

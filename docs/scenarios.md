@@ -26,6 +26,7 @@ Tests: `recorder/test/*.test.js` (run with `cd recorder && npm test`) and the pl
 | Node older than 22.12 | One line for the user; nothing downloaded | `install.test.mjs` | Same |
 | macOS 12 or older, WSL, or an unsupported Linux architecture (anything other than x64) | Nothing downloaded; Claude is told why | `runtime.test.mjs` | macOS 13+ (Intel or Apple silicon) · Windows 10+ x64 · native Linux x64, no WSL |
 | Data folder cannot be written | "Call.md cannot save files in <folder>" | `install.test.mjs` | Same |
+| Install, upgrade or reinstall the Ubuntu package | The installer restores mode `0755` on `/opt/Call.md` and `/opt/Call.md/resources` so the desktop user can launch the app even if an earlier installation left them private. Saved settings and calls stay in place. | `test/release-build.test.mjs` | Linux DEB only. macOS and Windows installers are unchanged. |
 | Update with new recorder packages | They install beside the running recorder; it switches when they are ready and it is idle; the old ones are removed | `install.test.mjs` | Same |
 | The same, offline | The old recorder keeps working; the user hears the update waits | `install.test.mjs` | Same |
 | A meeting is recording or being saved during an update | Restart only once it is done | `install.test.mjs` | Same |

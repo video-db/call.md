@@ -113,6 +113,20 @@ export function checkLinuxPackage(deb, run = runner(() => {})) {
   if (required.size) throw new Error(`Linux package listing missing: ${[...required].join(', ')}`);
 }
 
+// dpkg keeps the modes of existing directories on upgrade. Keep the builder's
+// launcher, sandbox and AppArmor setup, and repair only the two package roots.
+export function linuxPostInstall(template) {
+  const firstLine = template.indexOf('\n');
+  if (!template.startsWith('#!') || firstLine < 0) throw new Error('Unexpected Linux after-install template');
+  const repair = `
+for dir in '/opt/Call.md' '/opt/Call.md/resources'; do
+  [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+  chmod 0755 "$dir" || exit 1
+done
+`;
+  return template.slice(0, firstLine + 1) + repair + template.slice(firstLine + 1);
+}
+
 export function packageConfig({ version, electron, appSource }) {
   return {
     appId: LINUX_APP_ID,
@@ -133,7 +147,11 @@ export function packageConfig({ version, electron, appSource }) {
       synopsis: 'Record and take notes on your meetings',
       artifactName: packageName(version),
     },
-    deb: { fpm: [`${path.join(path.dirname(appSource), path.basename(UPDATE_POLICY))}=/usr/share/polkit-1/actions/io.videodb.callmd.update.policy`], depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libpipewire-0.3-0', 'libpulse0'] },
+    deb: {
+      afterInstall: path.join(path.dirname(appSource), 'after-install.tpl'),
+      fpm: [`${path.join(path.dirname(appSource), path.basename(UPDATE_POLICY))}=/usr/share/polkit-1/actions/io.videodb.callmd.update.policy`],
+      depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libpipewire-0.3-0', 'libpulse0'],
+    },
   };
 }
 
@@ -182,9 +200,12 @@ async function main(args) {
 `,
     );
     const configFile = path.join(project, 'builder.json');
-    fs.writeFileSync(paths.userPath(configFile), `${JSON.stringify(packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile }), null, 2)}\n`);
+    const buildConfig = packageConfig({ version: PLUGIN_VERSION, electron, appSource: configFile });
+    fs.writeFileSync(paths.userPath(configFile), `${JSON.stringify(buildConfig, null, 2)}\n`);
     const builder = path.join(BUILDER_TOOLS, 'node_modules', 'electron-builder', 'cli.js');
     if (!fs.existsSync(builder)) run('npm', ['ci', '--prefix', BUILDER_TOOLS, '--ignore-scripts', '--no-audit', '--no-fund']);
+    const template = path.join(BUILDER_TOOLS, 'node_modules', 'app-builder-lib', 'templates', 'linux', 'after-install.tpl');
+    fs.writeFileSync(paths.userPath(buildConfig.deb.afterInstall), linuxPostInstall(fs.readFileSync(template, 'utf8')));
     // The packager also creates desktop files and parent directories outside appOutDir.
     // Limit the public umask to that child, leaving the private work tree and key alone.
     run('/bin/sh', ['-c', 'umask 022; exec "$@"', 'builder', process.execPath, builder, '--linux', 'deb', `--${ARCH}`, '--projectDir', project, '--config', configFile, '--publish', 'never'], { timeoutMs: 60 * 60_000 });

@@ -56,7 +56,7 @@ const FAST = {
 const SEND_FAST = { commandMs: 150, finishWaitMs: 400, lookEveryMs: 25, tokenEveryMs: 40, shutdownMs: 60, resumeMs: 5, restartMs: 20 };
 
 /** A recorder whose capture program writes the recording into a file (local), unless local is false. reuse: the data folder of an earlier run. */
-function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, keepCapture = false } = {}) {
+function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, keepCapture = false, timing } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-file-'));
   const meetingsDir = useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
@@ -83,7 +83,7 @@ function setup({ local = true, dataDir: reuse, signedIn = true, deliveryTiming, 
     platform: 'darwin',
     arch: 'arm64',
     windowRecording: false,
-    timing: FAST,
+    timing: { ...FAST, ...(timing || {}) },
     deliveryTiming: { ...SEND_FAST, ...(deliveryTiming || {}) },
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
@@ -179,7 +179,11 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   // The video carries the meeting's name and its words are indexed, once.
   await until(() => infoOf(m.dir).label, 1000, 'the label');
   const { videoName } = require('../lib/recorder');
-  assert.deepEqual(ctx.state.videoUpdates, [{ name: videoName(infoOf(m.dir)) }]);
+  const savedInfo = infoOf(m.dir);
+  assert.deepEqual(ctx.state.videoUpdates, [{
+    name: videoName(savedInfo),
+    metadata: { capture_session_id: savedInfo.capture_session_id, recording_started_at: savedInfo.started_at },
+  }]);
   assert.match(ctx.state.videoUpdates[0].name, /^Pricing call · \S/, 'the name carries the date');
   assert.deepEqual([infoOf(m.dir).label.name, infoOf(m.dir).label.v], [videoName(infoOf(m.dir)), 2], 'what Call.md named it, for a later rename');
   assert.deepEqual(ctx.state.indexed, ['auto']);
@@ -5323,3 +5327,85 @@ for (const [fault, damage] of [['truncated receipt', '{'], ['null receipt', 'nul
     assert.deepEqual(row.copied, []);
   });
 }
+
+test('transient labelVideo and transcript-rename failures retry automatically without re-indexing, while 400 stays non-retryable, and relaunch finishes incomplete labels', async (t) => {
+  const ctx = setup({ timing: { labelRetryMs: [15, 30, 60] } });
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx, '');
+
+  // Inject enough transcript words for nameMeeting to rename to "Roadmap Review".
+  const startedAt = Date.parse(infoOf(m.dir).started_at);
+  for (const entry of [
+    { t: 'transcript', src: 'me', ts: startedAt + 1000, text: 'Let us walk through all ten quarterly roadmap deliverables for engineering product design and security today cleanly.' },
+    { t: 'transcript', src: 'them', ts: startedAt + 3000, text: 'Sure the primary milestones are capture stability export reliability calendar sync and video naming across platforms.' },
+    { t: 'transcript', src: 'me', ts: startedAt + 5000, text: 'Great let us review each owner and confirm target dates for the twenty first release branch freeze window.' },
+    { t: 'transcript', src: 'them', ts: startedAt + 7000, text: 'Sounds good everything is aligned for the roadmap review session and follow up action items today.' },
+  ]) {
+    store.appendJsonLine(path.join(m.dir, 'events.jsonl'), entry);
+  }
+  ctx.state.generateReply = { title: 'Roadmap Review' };
+
+  // First labelVideo hits a transient 503 during video.update, then succeeds on scheduled retry cleanly.
+  let failOnce = true;
+  const v503 = Object.assign(new Error('Service Unavailable'), { response: { status: 503 } });
+  const realUpdate = ctx.state.video.update;
+  ctx.state.video.update = async (o) => {
+    if (failOnce) {
+      failOnce = false;
+      throw v503;
+    }
+    return realUpdate(o);
+  };
+
+  c.fileReady();
+  await until(() => relays(c).length === 1);
+  c.delivered({ videoId: 'm-file-retry' });
+  const { videoName } = require('../lib/recorder');
+  await until(() => infoOf(m.dir).label?.named === true && infoOf(m.dir).label.name === videoName(infoOf(m.dir)), 2000, 'retried initial label');
+  assert.deepEqual(ctx.state.indexed, ['auto'], 'spoken words indexed once');
+
+  // Post-transcript rename fails with 503 once, then retries without re-indexing to "Roadmap Review · ...".
+  let failTranscriptRename = true;
+  ctx.state.video.update = async (o) => {
+    if (failTranscriptRename) {
+      failTranscriptRename = false;
+      throw v503;
+    }
+    return realUpdate(o);
+  };
+  await ctx.rec.nameMeeting(m.id);
+  await until(() => infoOf(m.dir).title === 'Roadmap Review', 1000, 'local title updated');
+  await until(() => /Roadmap Review/.test(infoOf(m.dir).label?.name || ''), 2000, 'transcript video rename retried');
+  assert.deepEqual(ctx.state.indexed, ['auto'], 'never re-indexed on rename retry');
+
+  // A 400 rejection does NOT schedule a retry.
+  const infoPath = path.join(m.dir, 'info.json');
+  const before = infoOf(m.dir);
+  store.writeJson(infoPath, { ...before, label: { video_id: 'm-400', named: true, indexed: true, name: 'Stale Name' } });
+  let attempts400 = 0;
+  ctx.state.video.update = async () => {
+    attempts400 += 1;
+    throw Object.assign(new Error('Bad request'), { response: { status: 400 } });
+  };
+  await ctx.rec.labelVideo(m.id, 'm-400');
+  await tick(100);
+  assert.equal(attempts400, 1, '400 client error is not retried');
+
+  // Relaunch recovery picks up an incomplete label without re-indexing.
+  ctx.state.video.update = realUpdate;
+  store.writeJson(infoPath, { ...before, label: { video_id: 'm-file-retry', named: false, indexed: true } });
+  ctx.rec.resumeMeeting(m.id, 0, infoOf(m.dir));
+  await until(() => infoOf(m.dir).label?.named === true && /Roadmap Review/.test(infoOf(m.dir).label.name), 2000, 'relaunch completed rename');
+  assert.deepEqual(ctx.state.indexed, ['auto']);
+});
+
+test('deliveryFailed with file_missing closes the empty capture session', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx, 'Missing File Call');
+  const sid = m.captureSessionId;
+  await ctx.rec.deliveryFailed(sid, 'file_missing');
+  await until(() => ctx.state.closedSessions.includes(sid), 1000, 'empty file delivery closed session');
+  assert.equal(infoOf(m.dir).export.status, 'failed');
+  void c;
+});

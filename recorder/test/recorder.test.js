@@ -4743,3 +4743,64 @@ test('a rejected pause or resume restores the limit warning for the actual captu
   assert.equal(lastPill(ctx).stopsAt, later(m, 93));
   assert.equal(lastPill(ctx).remainingMs, undefined);
 });
+
+test('capture sessions carry the call title at start, fall back cleanly on generic call-card starts, and never create or keep empty sessions', async (t) => {
+  // (a) Named at start
+  const ctxA = setup();
+  t.after(() => ctxA.rec.shutdown());
+  const mA = await started(ctxA, { title: 'Quarterly Planning' });
+  assert.equal(ctxA.state.sessionConfig.name, 'Quarterly Planning');
+  assert.equal(ctxA.state.sessionConfig.metadata.title, 'Quarterly Planning');
+  assert.equal(ctxA.state.sessionConfig.metadata.name, 'Quarterly Planning');
+  assert.ok(ctxA.state.sessionConfig.metadata.recording_started_at);
+  await ctxA.rec.stop();
+
+  // Generic "Meeting" from call-card without calendar falls back to time-stamped title.
+  const ctxCard = setup();
+  t.after(() => ctxCard.rec.shutdown());
+  const mCard = await started(ctxCard, { title: 'Meeting', source: 'call-card' });
+  assert.match(mCard.title, /^Meeting at \d/);
+  assert.equal(mCard.titleSource, 'time');
+  assert.equal(ctxCard.state.sessionConfig.name, mCard.title);
+  await ctxCard.rec.stop();
+
+  // (c) Cancelled interactive --window picker creates zero sessions.
+  const ctxWin = setup({ platform: 'darwin' });
+  ctxWin.rec.d.windowRecording = true;
+  t.after(() => ctxWin.rec.shutdown());
+  ctxWin.rec.start({ title: 'Window Pick', window: true });
+  await until(() => ctxWin.rec.picker && ctxWin.rec.picker.mode === 'start', 2000, 'picker open');
+  assert.equal(ctxWin.state.sessionCount || 0, 0);
+  ctxWin.rec.answerWindow({ cancel: true });
+  await ctxWin.rec.startPromise;
+  assert.equal(ctxWin.state.sessionCount || 0, 0);
+  assert.deepEqual(ctxWin.state.closedSessions, []);
+
+  // Refused OS permissions pre-flight create zero sessions.
+  const ctxPerm = setup({ platform: 'darwin' });
+  ctxPerm.rec.d.permissions = () => ({ mic: 'denied', screen: 'denied' });
+  t.after(() => ctxPerm.rec.shutdown());
+  ctxPerm.rec.start({ title: 'No Permissions' });
+  await ctxPerm.rec.startPromise;
+  assert.equal(ctxPerm.state.sessionCount || 0, 0);
+
+  // MicUnavailable closes the first empty session before creating a second session without mic.
+  const ctxMic = setup({ platform: 'win32', arch: 'x64' });
+  t.after(() => ctxMic.rec.shutdown());
+  FakeCaptureClient.micFails = true;
+  const mMic = await started(ctxMic, { title: 'Mic Fallback' });
+  FakeCaptureClient.micFails = false;
+  assert.equal(ctxMic.state.sessionCount, 2);
+  assert.deepEqual(ctxMic.state.closedSessions, ['cap-1']);
+  assert.equal(mMic.captureSessionId, 'cap-2');
+  await ctxMic.rec.stop();
+
+  // exportFailed('no_audio') closes the empty capture session on VideoDB.
+  const ctxNoAudio = setup();
+  t.after(() => ctxNoAudio.rec.shutdown());
+  const mEmpty = await started(ctxNoAudio, { title: 'Silent Session' });
+  const sid = mEmpty.captureSessionId;
+  await ctxNoAudio.rec.stop();
+  ctxNoAudio.rec.exportFailed(mEmpty.id, 'no_audio');
+  await until(() => ctxNoAudio.state.closedSessions.includes(sid), 1000, 'no_audio session closed');
+});

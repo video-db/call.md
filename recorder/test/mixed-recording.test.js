@@ -527,8 +527,15 @@ test('a mixed recording is saved as a video in the account: a file of the render
 
   ctx.state.downloadResult = 'done';
   await until(() => saveOf(mt).status === 'done', 2000, 'the saved video');
+  const mixedInfo = infoOf(mt.dir);
   assert.deepEqual(ctx.state.uploads.map((u) => [u.collectionId, u.body, u.poll]), [
-    ['c-1', { url: 'https://files.example/mix-1.mp4', name: 'Weekly sync', description: 'Recorded with Call.md. Meeting 2026-11-03-1000-weekly-sync.', media_type: 'video' }, { wait: false }],
+    ['c-1', {
+      url: 'https://files.example/mix-1.mp4',
+      name: 'Weekly sync',
+      description: 'Recorded with Call.md. Meeting 2026-11-03-1000-weekly-sync.',
+      media_type: 'video',
+      metadata: { capture_session_id: mixedInfo.capture_session_id, recording_started_at: mixedInfo.started_at },
+    }, { wait: false }],
   ]);
   const exp = infoOf(mt.dir).export;
   // Still the mixed recording, with the same link; it only gained the video's id.

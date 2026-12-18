@@ -308,3 +308,95 @@ test('the collection: found by its cached id or its name, made only when asked t
   assert.equal(await client([]).collectionId(null), 'c-new');
   assert.deepEqual(made, [V.COLLECTION_NAME]);
 });
+
+test('createCaptureSession names session, labelVideo preserves metadata via vhttp.patch on sdk.Video, startUpload forwards metadata, and closeEmptySession cleans up', async () => {
+  class SdkVideo {
+    constructor(id) {
+      this.id = id;
+      this.name = 'old';
+    }
+    async update() {
+      throw new Error('sdk Video.update drops metadata and should be bypassed when vhttp.patch is available');
+    }
+    async indexSpokenWords() {
+      return { success: true };
+    }
+  }
+  class SdkCaptureSession {}
+  const patched = [];
+  const posted = [];
+  const created = [];
+  const fetches = [];
+  const sdkVideo = new SdkVideo('m-sdk-1');
+  const stubVideo = {
+    async update(body) {
+      patched.push(['stub', body]);
+    },
+    async indexSpokenWords() {
+      return { success: true };
+    },
+  };
+  let nextVideo = sdkVideo;
+  const vdb = new V.VideoDB({
+    apiKey: 'secret-key',
+    baseUrl: 'https://api.example/',
+    fetch: async (url, init) => {
+      fetches.push({ url, init: { ...init, body: JSON.parse(init.body) } });
+      return { ok: true };
+    },
+    sdk: {
+      Video: SdkVideo,
+      CaptureSession: SdkCaptureSession,
+      connect: () => ({
+        vhttp: {
+          patch: async (urlSeries, body) => {
+            patched.push([urlSeries.join('/'), body]);
+            return { success: true };
+          },
+          post: async (urlSeries, body, opts, poll) => {
+            posted.push({ urlSeries, body, poll });
+            return { success: true, status: 'processing', data: { outputUrl: 'https://api.example/async-response/upload-1' } };
+          },
+        },
+        getCollection: async () => ({
+          createCaptureSession: async (cfg) => {
+            created.push(cfg);
+            return { id: 'cap-named', ...cfg };
+          },
+          getVideo: async () => nextVideo,
+        }),
+      }),
+    },
+  });
+
+  await vdb.createCaptureSession('c-1', { wsConnectionId: 'ws-1', name: 'Weekly sync', metadata: { app: 'call-md', recording_started_at: '2026-12-18T10:00:00.000Z' } });
+  assert.deepEqual(created, [{
+    endUserId: 'call-md',
+    wsConnectionId: 'ws-1',
+    name: 'Weekly sync',
+    metadata: { app: 'call-md', recording_started_at: '2026-12-18T10:00:00.000Z', title: 'Weekly sync', name: 'Weekly sync' },
+  }]);
+
+  const meta = { capture_session_id: 'cap-named', recording_started_at: '2026-12-18T10:00:00.000Z' };
+  assert.deepEqual(await vdb.labelVideo('c-1', 'm-sdk-1', { name: 'Weekly sync · Dec 18', metadata: meta }), { named: true, indexed: true });
+  nextVideo = stubVideo;
+  assert.deepEqual(await vdb.labelVideo('c-1', 'm-stub-1', { name: 'Stub Call · Dec 18', metadata: meta, index: false }), { named: true, indexed: false });
+  assert.deepEqual(patched, [
+    ['video/m-sdk-1', { name: 'Weekly sync · Dec 18', metadata: meta }],
+    ['stub', { name: 'Stub Call · Dec 18', metadata: meta }],
+  ]);
+
+  await vdb.startUpload('c-1', { url: 'https://files.example/a.mp4', name: 'Weekly sync', description: 'desc', metadata: meta });
+  assert.equal(posted[0].urlSeries.join('/'), 'collection/c-1/upload');
+  assert.deepEqual(posted[0].body.metadata, meta);
+
+  let deleted = false;
+  assert.equal(await vdb.closeEmptySession('c-1', { id: 'cap-1', delete: async () => { deleted = true; } }), true);
+  assert.equal(deleted, true);
+  assert.equal(await vdb.closeEmptySession('c-1', { id: 'cap-2' }), true);
+  assert.deepEqual(fetches, [{
+    url: 'https://api.example/capture/session/cap-2/stop',
+    init: { method: 'POST', headers: { 'content-type': 'application/json', 'x-access-token': 'secret-key' }, body: { collection_id: 'c-1' } },
+  }]);
+  assert.equal(await vdb.closeEmptySession('c-1', null), false);
+});

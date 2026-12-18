@@ -166,6 +166,7 @@ const TIMING = Object.freeze({
   sleepSettleMs: 30_000, // a tick this long after "going to sleep" means the wake was missed
   windowAnswerMs: 30_000, // "The window closed" unanswered this long: it goes, as Keep audio only (the slashed screen button says so)
   windowPickMs: 2 * 60_000, // the window picker unanswered this long: a start goes ahead with audio only, any other pick is left as it was
+  labelRetryMs: [5000, 15000, 45000],
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -388,6 +389,21 @@ function earlierVideoNames(info) {
 // Video names with dates (videoName): label.v below this has an older name, renamed once (renameOldVideos).
 const VIDEO_NAMES_V = 2;
 
+function videoMetadata(info) {
+  if (!info || typeof info !== 'object') return null;
+  const meta = {};
+  if (typeof info.capture_session_id === 'string' && info.capture_session_id) meta.capture_session_id = info.capture_session_id;
+  if (typeof info.started_at === 'string' && info.started_at) meta.recording_started_at = info.started_at;
+  return Object.keys(meta).length ? meta : null;
+}
+
+function isRetryableRenameError(error) {
+  if (!error || error instanceof MediaPaused || credits.asInsufficientCredit(error) || isGoneError(error)) return false;
+  const status = Number((error.response && error.response.status) || error.status || error.statusCode);
+  if (status >= 400 && status < 500 && ![401, 408, 409, 425, 429].includes(status)) return false;
+  return true;
+}
+
 const NEXT_BOTH_OFF = 'Turn on the microphone or the computer audio to record.';
 
 const DISPLAY_FIXED_TEXT = 'The display stays until the call ends. Change it before the next one.';
@@ -494,6 +510,7 @@ class Recorder {
     this.ownerChecks = new Map();
     this.saveChecks = new Map();
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
+    this.labelRetries = new Map();
     this.openWhenReady = new Set();
     this.pages = new Pages.PageQueue({
       quitting: () => this.quitting,
@@ -921,12 +938,32 @@ class Recorder {
     if (collectionId !== settings.collection_id) this.d.patchSettings({ collection_id: collectionId });
 
     // Only meetings main allows (another engine's, a paused or a stopped list never names a call or its people).
+    if (this.nextMuted.me && this.nextMuted.them) {
+      dropEarly();
+      throw new Error(NEXT_BOTH_OFF);
+    }
+    if (this.d.platform === 'darwin') {
+      const perms = this.appPermissions();
+      const refused = (v) => v === 'denied' || v === 'restricted';
+      if (perms && !SCREEN_OPTIONAL && refused(perms['screen-capture'])) {
+        dropEarly();
+        throw new PermissionNeeded('screen-capture');
+      }
+      if (perms && refused(perms.microphone) && refused(perms['screen-capture'])) {
+        dropEarly();
+        throw new PermissionNeeded('both');
+      }
+    }
     const upcoming = this.d.upcomingEvents ? this.d.upcomingEvents() : S.normalizeUpcoming(store.readJson(this.paths.upcoming, {}));
     const event = (opts.eventId && upcoming.find((e) => e.id === opts.eventId)) || S.matchEvent(upcoming, Date.now());
-    const title = clean(opts.title) || (event && event.title) || `Meeting at ${hhmm(new Date())}`;
+    const givenTitle = clean(opts.title);
+    const cardGeneric = (opts.source === 'call-card' || opts.source === 'call-detected') && /^meeting$/i.test(givenTitle);
+    const effectiveGiven = cardGeneric ? '' : givenTitle;
+    const title = effectiveGiven || (event && event.title) || `Meeting at ${hhmm(new Date())}`;
     const m = this.newMeeting({ title, event, source: opts.source || 'cli', vdb, collectionId });
+    m.startedAtIso = new Date().toISOString();
     // Where the name came from: a call without a real one is named from its transcript when it ends (nameMeeting).
-    m.titleSource = clean(opts.title) ? (opts.source === 'call-card' || opts.source === 'call-detected' ? 'card' : 'given') : event ? 'calendar' : 'time';
+    m.titleSource = effectiveGiven ? (opts.source === 'call-card' || opts.source === 'call-detected' ? 'card' : 'given') : event ? 'calendar' : 'time';
     // The window: the one picked with the screen icon before this recording, or the picker now (`start --window`).
     // `--no-window` records audio only. Otherwise the screen icon is off. Only macOS records a window,
     // and only a release that records windows at all: otherwise the capture is never asked about them.
@@ -971,30 +1008,71 @@ class Recorder {
       // One capture session per start. noMic: the microphone could not start in the first (MicUnavailable), and a
       // session cannot be started twice, so a new one records without it.
       const startCapture = async (noMic) => {
-        const capSession = await pending.race(
-          lap(noMic ? 'session_again' : 'session', this.startRequest(m.vdb.createCaptureSession(collectionId, { wsConnectionId: m.sockets.session.connectionId, metadata: { app: 'call-md', title } }), 'The capture session'))
-        );
-        m.captureSessionId = capSession.id;
-        // The session is asked for while the token and the clean-up finish, as before.
-        const token = await pending.race(tokenAsked);
-        await pending.race(cleared);
-        this.sessions.set(capSession.id, null); // this meeting's own session: known before its folder exists
-        m.capture = new AudioCapture({
-          CaptureClient: this.d.CaptureClient,
-          apiUrl: this.apiBase(),
-          log: this.d.log,
-          platform: this.d.platform,
-          onExit: (info) => this.onCaptureExit(m, info),
-          onWindow: (event, info) => this.onWindowEvent(m, event, info),
-          onNotice: (notice) => this.onCaptureNotice(m, notice),
-          onMeeting: (signal) => this.onMeetingSignal(m, signal),
-          onLive: (e) => this.onLiveReady(m, e),
-          commandTimeoutMs: this.t.captureCommandMs,
-          startTimeoutMs: this.t.captureStartMs,
-          delivery: this.delivery,
-          whoHolds: this.d.whoHolds,
-        });
-        return pending.race(lap(noMic ? 'capture_again' : 'capture', m.capture.start(token, capSession.id, { isCancelled: () => pending.cancelled, appPermissions: () => this.appPermissions(), chooseWindow, windows: darwin, windowWanted: Boolean(ask || wanted), resolution: quality, noMic })));
+        let createdSession = null;
+        const makeSession = async () => {
+          const s = await pending.race(
+            lap(
+              noMic ? 'session_again' : 'session',
+              this.startRequest(
+                m.vdb.createCaptureSession(collectionId, {
+                  wsConnectionId: m.sockets.session.connectionId,
+                  name: title,
+                  metadata: { app: 'call-md', title, name: title, recording_started_at: m.startedAtIso },
+                }),
+                'The capture session'
+              )
+            )
+          );
+          createdSession = s;
+          m.captureSessionId = s.id;
+          this.sessions.set(s.id, null); // this meeting's own session: known before its folder exists
+          return s.id;
+        };
+        try {
+          const deferSession = Boolean(ask && chooseWindow);
+          const sessionAsked = deferSession ? null : makeSession();
+          // The session is asked for while the token and the clean-up finish, as before (except interactive window pick).
+          const token = await pending.race(tokenAsked);
+          await pending.race(cleared);
+          const sessionId = deferSession ? null : await sessionAsked;
+          m.capture = new AudioCapture({
+            CaptureClient: this.d.CaptureClient,
+            apiUrl: this.apiBase(),
+            log: this.d.log,
+            platform: this.d.platform,
+            onExit: (info) => this.onCaptureExit(m, info),
+            onWindow: (event, info) => this.onWindowEvent(m, event, info),
+            onNotice: (notice) => this.onCaptureNotice(m, notice),
+            onMeeting: (signal) => this.onMeetingSignal(m, signal),
+            onLive: (e) => this.onLiveReady(m, e),
+            commandTimeoutMs: this.t.captureCommandMs,
+            startTimeoutMs: this.t.captureStartMs,
+            delivery: this.delivery,
+            whoHolds: this.d.whoHolds,
+          });
+          return await pending.race(
+            lap(
+              noMic ? 'capture_again' : 'capture',
+              m.capture.start(token, sessionId, {
+                isCancelled: () => pending.cancelled,
+                appPermissions: () => this.appPermissions(),
+                chooseWindow,
+                windows: darwin,
+                windowWanted: Boolean(ask || wanted),
+                resolution: quality,
+                noMic,
+                ...(deferSession ? { createSession: makeSession } : {}),
+              })
+            )
+          );
+        } catch (error) {
+          if (createdSession) {
+            this.sessions.delete(createdSession.id);
+            if (m.captureSessionId === createdSession.id) m.captureSessionId = null;
+            m.vdb.closeEmptySession(collectionId, createdSession).catch(() => {});
+          }
+          throw error;
+        }
       };
       let outcome;
       try {
@@ -4636,7 +4714,7 @@ class Recorder {
       const name = clean(info.title, 120) || 'Meeting';
       checking = false;
       const started = await this.processingRequest(job, client =>
-        client.startUpload(info.collection_id, { url, name, description: `Recorded with Call.md. Meeting ${meetingId}.` })
+        client.startUpload(info.collection_id, { url, name, description: `Recorded with Call.md. Meeting ${meetingId}.`, metadata: videoMetadata(info) })
       );
       if (started?.status === 'done' ? !started.videoId : !started?.jobUrl) throw new MediaPaused();
       if (started.status === 'done') return this.saveUploaded(job, started);
@@ -4849,6 +4927,9 @@ class Recorder {
     if (!already) store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason });
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
+    if (!already && (reason === 'file_missing' || reason === 'file_failed') && info.collection_id && sessionId) {
+      this.client().then((c) => c && c.closeEmptySession(info.collection_id, { id: sessionId })).catch(() => {});
+    }
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
     this.publish();
     return info.export;
@@ -4929,10 +5010,38 @@ class Recorder {
     return client;
   }
 
+  clearLabelRetry(meetingId) {
+    const entry = this.labelRetries.get(meetingId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.labelRetries.delete(meetingId);
+  }
+
+  scheduleLabelRetry(meetingId, videoId) {
+    if (this.closed || this.quitting || !meetingId || !videoId) return;
+    const prev = this.labelRetries.get(meetingId);
+    if (prev) clearTimeout(prev.timer);
+    const attempt = prev && prev.videoId === videoId ? prev.attempt : 0;
+    const delays = Array.isArray(this.t.labelRetryMs) ? this.t.labelRetryMs : [];
+    if (attempt >= delays.length) {
+      this.labelRetries.delete(meetingId);
+      return;
+    }
+    const entry = { videoId, attempt: attempt + 1, timer: null };
+    entry.timer = setTimeout(() => {
+      if (this.labelRetries.get(meetingId) === entry) entry.timer = null;
+      if (this.closed || this.quitting) return this.labelRetries.delete(meetingId);
+      this.labelVideo(meetingId, videoId);
+    }, delays[attempt]);
+    if (entry.timer.unref) entry.timer.unref();
+    this.labelRetries.set(meetingId, entry);
+  }
+
   /**
-   * The video in the account carries the meeting's name, and its spoken words are
-   * indexed, so Claude, ChatGPT and MCP apps reading the account can tell meetings apart and
-   * search them. Done once per video (info.json label); a failure is logged and not retried.
+   * The video in the account carries the meeting's name, its start time and
+   * capture session metadata, and its spoken words are indexed, so Claude,
+   * ChatGPT and MCP apps reading the account can tell meetings apart and
+   * search them. Transient rename errors are retried without re-indexing.
    * Returns the promise, for tests.
    */
   labelVideo(meetingId, videoId) {
@@ -4940,8 +5049,11 @@ class Recorder {
     const infoFile = path.join(dir, 'info.json');
     const info = store.readJson(infoFile, null);
     if (!info || !videoId || !info.collection_id) return Promise.resolve(null);
-    if (info.label && info.label.video_id === videoId) return Promise.resolve(info.label);
     let name = videoName(info);
+    if (info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
+      return Promise.resolve(info.label);
+    }
+    const alreadyIndexed = Boolean(info.label && info.label.video_id === videoId && info.label.indexed);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -4955,13 +5067,13 @@ class Recorder {
         return name;
       };
       const r = await vdb.labelVideo(info.collection_id, videoId, {
-        name: desiredName(), desiredName, index: true, languageCode: language && language !== 'auto' ? language : null, guard,
+        name: desiredName(), desiredName, metadata: videoMetadata(info), index: !alreadyIndexed, languageCode: language && language !== 'auto' ? language : null, guard,
       });
       const now = guard();
       // Naming may have finished during the initial update or indexing.
       // Save the index first so a later rename can never repeat it.
       const changed = r.named && name !== videoName(now);
-      const label = { video_id: videoId, named: r.named, indexed: r.indexed, at: new Date().toISOString() };
+      const label = { video_id: videoId, named: r.named, indexed: Boolean(r.indexed || alreadyIndexed), at: new Date().toISOString() };
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       store.writeJson(infoFile, { ...now, label });
@@ -4971,17 +5083,23 @@ class Recorder {
           if (fresh.label?.video_id !== videoId || fresh.label.at !== label.at || videoName(fresh) !== name) throw new MediaPaused();
           return fresh;
         };
-        const renamed = await vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), index: false, guard: sameLabel });
+        const renamed = await vdb.labelVideo(info.collection_id, videoId, { name: desiredName(), metadata: videoMetadata(now), index: false, guard: sameLabel });
         const later = sameLabel();
-        if (renamed.named) store.writeJson(infoFile, { ...later, label: { ...later.label, name, v: VIDEO_NAMES_V } });
+        if (renamed.named) {
+          store.writeJson(infoFile, { ...later, label: { ...later.label, named: true, name, v: VIDEO_NAMES_V } });
+          this.clearLabelRetry(meetingId);
+        }
+      } else if (r.named) {
+        this.clearLabelRetry(meetingId);
       }
-      this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: r.indexed });
-      return r;
+      this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
+      return { ...r, indexed: label.indexed };
     };
     return run().catch((error) => {
       if (error instanceof MediaPaused) return null;
       try { job.guard(vdb?.apiKey); } catch { return null; }
-      this.guardCredit(error);
+      const credit = this.guardCredit(error);
+      if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId);
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
@@ -5104,6 +5222,9 @@ class Recorder {
     if (!already) this.track('callmd_recording_failed', { stage: 'export', error_code: reason });
     this.rerenderReview(meetingId);
     if (this.openWhenReady.delete(meetingId)) this.openReviewPage(meetingId);
+    if (!already && reason === 'no_audio' && info.collection_id && info.capture_session_id) {
+      this.client().then((c) => c && c.closeEmptySession(info.collection_id, { id: info.capture_session_id })).catch(() => {});
+    }
     this.log('warn', 'the recording could not be prepared', { meetingId, reason });
     return info.export;
   }
@@ -5218,6 +5339,10 @@ class Recorder {
     // A mixed recording that was being saved as a video when Call.md closed goes on from where it was.
     if (index >= 30) return; // preserve the previous limit for non-recording recovery
     if (recent && this.saveRecord(id)) this.saveVideo(id);
+    const labelVideoId = (info.export && info.export.video_id) || (info.label && info.label.video_id);
+    if (recent && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
+      this.labelVideo(id, labelVideoId);
+    }
     this.settleInterruptedSummary(id);
     this.settleInterruptedReview(id);
   }
@@ -6187,16 +6312,22 @@ class Recorder {
         sameVideo();
         let r, later;
         try {
-          r = await vdb.labelVideo(next.collection_id, next.label.video_id, { name, index: false, guard: sameVideo });
+          r = await vdb.labelVideo(next.collection_id, next.label.video_id, { name, metadata: videoMetadata(next), index: false, guard: sameVideo });
         } finally {
           later = sameVideo();
         }
-        if (r?.named) store.writeJson(infoFile, { ...later, label: { ...later.label, name, v: VIDEO_NAMES_V } });
+        if (r?.named) {
+          store.writeJson(infoFile, { ...later, label: { ...later.label, named: true, name, v: VIDEO_NAMES_V } });
+          this.clearLabelRetry(meetingId);
+        } else {
+          this.scheduleLabelRetry(meetingId, next.label.video_id);
+        }
       } catch (error) {
         if (error instanceof MediaPaused) {
           this.log('info', 'skipped the video name because the recording or account changed');
           return name;
         }
+        if (!this.guardCredit(error) && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, next.label.video_id);
         this.log('warn', 'renaming the video failed');
       }
     }
@@ -6756,6 +6887,8 @@ class Recorder {
     this.exportPolls.clear();
     for (const poll of this.savePolls.values()) clearTimeout(poll.timer);
     this.savePolls.clear();
+    for (const retry of this.labelRetries.values()) clearTimeout(retry.timer);
+    this.labelRetries.clear();
     this.processingAuth.clear();
     // Already-dispatched replies can finish their local commits while pages
     // close. An unresolved write retains its durable intent at the deadline.

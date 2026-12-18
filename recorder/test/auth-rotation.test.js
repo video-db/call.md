@@ -263,7 +263,7 @@ test('Settings IPC returns local success before offline revocation finishes', as
   const { auth, open, notices } = fixture(() => revoke.promise);
   const noop = () => {};
   const context = vm.createContext({
-    auth, recorder: { status: 'idle', forgetCredits: noop, coolStart: noop, publish: noop },
+    auth, askGeneration: 0, recorder: { status: 'idle', forgetCredits: noop, coolStart: noop, publish: noop },
     settingsSender: () => true, settingsData: () => ({ signedIn: auth.status().signedIn }),
     recordingNotReady: () => false, dropHeldCall: noop, setPill: noop, track: noop,
     analytics: { identify: noop }, refreshTray: noop, settingsChanged: noop, setup: {},
@@ -279,6 +279,7 @@ test('Settings IPC returns local success before offline revocation finishes', as
     }),
   ]);
   assert.deepEqual({ ...response }, { ok: true, signedIn: false, message: 'Signed out.' });
+  assert.equal(context.askGeneration, 1, 'pending assistant launches are cancelled before remote revocation');
   assert.equal(open().load(), null);
   assert.equal(notices.length, 0);
   revoke.reject(new Error('offline'));

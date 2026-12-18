@@ -789,7 +789,7 @@
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
     const ask = el('div'); ask.id = 'ask-box';
     const rest = el('div'); rest.id = 'rail-rest';
-    body.append(tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, strip, grid);
+    body.append(strip, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {

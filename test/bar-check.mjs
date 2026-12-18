@@ -917,6 +917,52 @@ for (const scale of [1, 1.5, 2]) test('Starting and Saving paint the arc on the 
   }
 });
 
+for (const platform of ['MacIntel', 'Win32', 'Linux x86_64']) {
+  test('bar icon weight follows the display without resizing or redrawing other surfaces on ' + platform, async t => {
+    const page = await fixture(t, 'light', 1, platform);
+    await show(page, 'recording');
+    const session = await page.context().newCDPSession(page);
+    const read = () => page.evaluate(() => {
+      const glyphs = root => Object.fromEntries([...root.querySelectorAll('svg[data-bar-icon]')].map(svg =>
+        [svg.dataset.barIcon, svg.firstElementChild.getAttribute('d')]));
+      return {
+        bar: glyphs(bar), tabs: glyphs(document.querySelector('#pick-tabs')),
+        stroke: document.querySelector('#main .ico-pause path').getAttribute('stroke-width'),
+        widths: [...bar.querySelectorAll('button')].map(el => el.getBoundingClientRect().width),
+      };
+    });
+    const bold = await read();
+    assert.equal(bold.stroke, '24');
+    assert.match(bold.bar.microphone, /^M128,180/);
+    assert.notEqual(bold.bar.appWindow, bold.tabs.appWindow);
+    assert.equal(await page.evaluate(() => menuGlyph(chScreen.querySelector('.ico-win')).firstChild.getAttribute('d')),
+      bold.tabs.appWindow);
+    const move = async deviceScaleFactor => {
+      await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor, mobile: false });
+      await page.waitForFunction(dpr => Math.abs(devicePixelRatio - dpr) < 1e-6 &&
+        parseFloat(barFrame.style.getPropertyValue('--pixel')) === 1 / devicePixelRatio, deviceScaleFactor);
+      return read();
+    };
+    const regular = await move(1.5);
+    assert.equal(regular.stroke, '16');
+    assert.match(regular.bar.microphone, /^M128,176/);
+    assert.equal(regular.bar.appWindow, regular.tabs.appWindow);
+    assert.deepEqual(regular.tabs, bold.tabs);
+    assert.deepEqual(regular.widths, bold.widths);
+    for (const name of ['x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'play']) {
+      assert.notEqual(regular.bar[name], bold.bar[name], name);
+    }
+    for (const name of ['stop', 'more', 'pause']) assert.equal(regular.bar[name], bold.bar[name], name);
+    for (const dpr of [2, 1.25, 1.49, 1.5, 1]) {
+      const actual = await move(dpr);
+      const expected = dpr < 1.5 ? bold : regular;
+      assert.deepEqual(actual.bar, expected.bar);
+      assert.equal(actual.stroke, expected.stroke);
+      assert.deepEqual(actual.tabs, regular.tabs);
+    }
+  });
+}
+
 for (const scale of [1, 1.2, 1.25, 1.5, 1.75, 2]) test('Pause and Stop have solid device-pixel edges at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale, Number.isInteger(scale) ? 'MacIntel' : 'Win32');
   await page.setViewportSize({ width: 752, height: 180 });
@@ -949,7 +995,7 @@ for (const scale of [1, 1.2, 1.25, 1.5, 1.75, 2]) test('Pause and Stop have soli
     assert.equal(samples.length, 3);
     for (const [i, { edges, lines }] of samples.entries()) {
       assert.ok(edges.every(n => Math.abs(n - Math.round(n)) < .03), JSON.stringify(edges));
-      const dimensions = i === 2 ? [11, 11] : [18 * 16 / 256];
+      const dimensions = i === 2 ? [11, 11] : [18 * (scale < 1.5 ? 24 : 16) / 256];
       for (const [axis, pixels] of lines.entries()) {
         assert.equal(pixels.length - 2, Math.round(dimensions[axis] * scale));
         // A partially covered edge would add a third colour to this scanline.
@@ -1034,7 +1080,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         return [parseFloat(getComputedStyle(pause).strokeWidth) * pause.getScreenCTM().a,
           stop.getBoundingClientRect().width].map(n => Math.round(n * devicePixelRatio * 100) / 100);
       });
-      assert.deepEqual(widths, [18 * 16 / 256, 11].map(n => Math.round(n * deviceScaleFactor)));
+      assert.deepEqual(widths, [18 * (deviceScaleFactor < 1.5 ? 24 : 16) / 256, 11].map(n => Math.round(n * deviceScaleFactor)));
     }
   }
 });

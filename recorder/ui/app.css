@@ -583,18 +583,44 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .main:has(> .settings-content) { container-type: inline-size; }
 .content.settings-content { padding: 0; overflow: hidden; display: flex; }
 .win .content.settings-content { overflow: hidden; }
-.settings-loading { flex: 1; min-width: 0; height: 100%; display: flex; font: 450 14px/20px var(--font); color: var(--win-text); }
-.settings-loading nav { flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--win-side); border-right: 1px solid var(--win-hair); color: var(--win-muted); overflow-y: auto; }
-.settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 8px; font: 500 13px/18px var(--font); white-space: nowrap; flex: none; }
-.settings-loading nav svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-loading nav strong { background: var(--win-pick); color: var(--win-text); }
-.settings-loading nav strong svg { color: var(--accent); }
+.settings-loading {
+  --bg: #161412;
+  --side: #1a1815;
+  --text: #eeebe5;
+  --muted: #9e968d;
+  --faint: #756e65;
+  --hair: rgba(255, 248, 238, 0.065);
+  --fill: rgba(255, 248, 238, 0.05);
+  --fill-hover: rgba(255, 248, 238, 0.09);
+  --pick: rgba(255, 248, 238, 0.075);
+  --accent-ink: #ee825b;
+  flex: 1; min-width: 0; height: 100%; display: flex; background: var(--bg); color: var(--text); font: 500 13.5px/19px var(--font);
+}
+@media (prefers-color-scheme: light) {
+  .settings-loading {
+    --bg: #fcfbf9;
+    --side: #f7f5f1;
+    --text: #1c1815;
+    --muted: #6c635b;
+    --faint: #8e857c;
+    --hair: rgba(30, 24, 18, 0.065);
+    --fill: rgba(30, 24, 18, 0.042);
+    --fill-hover: rgba(30, 24, 18, 0.078);
+    --pick: rgba(30, 24, 18, 0.055);
+    --accent-ink: #b1411a;
+  }
+}
+.settings-loading nav { flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--side); border-right: 1px solid var(--hair); color: var(--muted); overflow-y: auto; }
+.settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 7px; font: 550 13px/18px var(--font); white-space: nowrap; flex: none; }
+.settings-loading nav svg { flex: none; width: 15px; height: 15px; fill: currentColor; stroke: none; color: var(--faint); }
+.settings-loading nav strong { background: var(--pick); color: var(--text); font-weight: 680; }
+.settings-loading nav strong svg { color: var(--accent-ink); }
 .settings-loading .nav-spacer { flex: 1; min-height: 8px; }
-.settings-loading .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--win-hair); }
-.settings-loading .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 32px 0; display: flex; flex-direction: column; }
+.settings-loading .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--hair); }
+.settings-loading .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 22px 32px 0; display: flex; flex-direction: column; }
 .win .settings-loading .settings-main { overflow-y: scroll; }
 .win .settings-loading .settings-main::-webkit-scrollbar { width: 8px; }
-.win .settings-loading .settings-main::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
+.win .settings-loading .settings-main::-webkit-scrollbar-thumb { background: var(--pick); border: 2px solid var(--bg); border-radius: 4px; }
 .settings-loading .settings-main > :is(.settings-panel, footer) { max-width: 640px; width: 100%; }
 @container (max-width: 560px) {
   .settings-loading nav { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
@@ -602,35 +628,45 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   .settings-loading nav > :is(strong, span) span, .settings-loading nav .nav-foot > * span { display: none; }
   .settings-loading .settings-main { padding: 16px 20px 0; }
 }
-.settings-loading section { padding: 0 16px; background: var(--win-fill); border-radius: 12px; margin-bottom: 16px; }
-.settings-loading section div { display: flex; align-items: center; min-height: 54px; padding: 11px 0; gap: 12px; }
-.settings-loading section div:not(:last-child) { border-bottom: 1px solid var(--win-hair); }
-.settings-loading section svg { margin-left: -8px; color: var(--win-faint); width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-loading section .with-hint { min-height: 73px; }
+.settings-loading h1 { margin: 0 0 12px; display: flex; align-items: center; gap: 6px; font: 700 18px/24px var(--font); letter-spacing: -0.02em; color: var(--text); }
+.settings-loading h1 svg { width: 14px; height: 14px; margin-left: 2px; color: var(--faint); fill: currentColor; stroke: none; }
+.settings-loading section { padding: 0; background: transparent; border-radius: 0; margin: 0; }
+.settings-loading section + section { border-top: 1px solid var(--hair); }
+.settings-loading section div { display: flex; align-items: center; min-height: 44px; padding: 8px 2px; gap: 12px; font-weight: 520; color: var(--text); }
+.settings-loading section div:not(:last-child) { border-bottom: 1px solid var(--hair); }
+.settings-loading section svg { margin-left: -8px; color: var(--faint); width: 14px; height: 14px; fill: currentColor; stroke: none; }
+.settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; fill: currentColor; stroke: none; }
+.settings-loading section .with-hint { min-height: 63px; }
 .settings-loading section .with-hint .sk { width: 132px; align-self: flex-start; }
 .settings-loading section span { margin-left: auto; }
-.settings-loading h2 { margin: 22px 2px 8px; color: var(--win-faint); font: 600 11px/1 var(--font); letter-spacing: .06em; text-transform: uppercase; }
+.settings-loading h2 { margin: 4px 2px 4px; color: var(--faint); font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; }
+.settings-loading .settings-panel > :not(h1) ~ h2 { margin-top: 18px; }
 .settings-loading h2:has(svg) { line-height: 18px; }
-.settings-loading .settings-panel > h2:first-child { margin-top: 0; }
-.settings-loading p { margin: 0 2px 10px; color: var(--win-muted); font-size: 13px; }
-.settings-loading footer { margin-top: auto; position: sticky; bottom: 0; background: var(--win-bg); color: var(--win-muted); padding: 12px 0; font-size: 12.5px; }
-.settings-loading .sk { margin: 0 0 0 auto; animation-iteration-count: 5; }
-.settings-loading section .stack { display: block; }
-.settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 38px; }
-.settings-loading .ask-default { padding-top: 6px; }
-.settings-loading .ask-default .assistant { gap: 14px; min-height: 48px; padding: 6px 0; border: 0; }
-.settings-loading .assistant .assistant-mark { margin: 0; width: 30px; height: 30px; background: var(--win-fill-2); }
-.settings-loading .assistant .assistant-mark svg { margin: 0; width: 20px; height: 20px; fill: currentColor; stroke: none; opacity: .35; }
-.settings-loading .assistant .assistant-mark path { fill: var(--win-text); }
-.settings-loading .ask-default .assistant + div:not(.assistant) { margin-top: 6px; border-top: 1px solid var(--win-hair); }
+.settings-loading p { margin: 0 2px 10px; color: var(--muted); font-size: 13px; }
+.settings-loading footer { margin-top: auto; position: sticky; bottom: 0; background: var(--bg); color: var(--faint); padding: 12px 2px; font: 480 12px/16px var(--font); }
+.settings-loading .sk { margin: 0 0 0 auto; height: 28px; border-radius: 7px; box-shadow: inset 0 0 0 120px var(--fill-hover); animation-iteration-count: 5; }
+.settings-loading .sk.toggle { width: 28px; height: 16px; border-radius: 999px; }
+.settings-loading section .stack { display: block; padding: 10px 2px 12px; }
+.settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 36px; }
+.settings-loading .ask-default { padding-top: 0; }
+.settings-loading .ask-default .assistant { gap: 10px; min-height: 44px; padding: 6px 2px; }
+.settings-loading .assistant .assistant-mark { margin: 0; width: 28px; height: 28px; border-radius: 7px; background: var(--fill); }
+.settings-loading .assistant .assistant-mark svg { margin: 0; width: 16px; height: 16px; fill: currentColor; stroke: none; opacity: .35; }
+.settings-loading .assistant .assistant-mark path { fill: var(--text); }
 .settings-loading .summary-card > div { flex-wrap: wrap; }
-.settings-loading .summary-card > div:first-child { min-height: 55px; }
+.settings-loading .summary-card > div:first-child { min-height: 45px; }
 .settings-loading .summary-card > div:nth-child(2) { border: 0; }
 .settings-loading .summary-card .summary-name { flex: 1 1 140px; margin-left: 0; }
-.settings-loading .summary-name svg { width: 18px; height: 18px; padding: 2px; margin-left: 2px; vertical-align: -4px; }
+.settings-loading .summary-name i { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 2px; vertical-align: -4px; }
+.settings-loading .summary-name svg { margin: 0; }
 .settings-loading .summary-card .summary-engines { max-width: none; flex: none; }
 .settings-loading .summary-card .toggle { flex: none; }
-.settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 14px; }
+.settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 12px; }
 .settings-loading .summary-card { display: flow-root; }
+.settings-loading .meetings-card > div:first-child { border-bottom: 0; }
+.settings-loading .meetings-card .meeting-status { padding: 10px 2px; border-top: 1px solid var(--hair); }
 .settings-loading .meetings-card .meeting-status .sk { margin: 0; height: 12px; }
+.settings-loading .adv-wrap { margin-top: 8px; }
+.settings-loading .adv-btn { width: 100%; height: 36px; padding: 0 2px; color: var(--muted); display: flex; align-items: center; gap: 6px; font: 580 12.5px/1 var(--font); }
+.settings-loading .adv-btn svg { flex: none; width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.settings-loading .adv-hint { margin-left: auto; font: 500 11.5px/1 var(--font); color: var(--faint); }

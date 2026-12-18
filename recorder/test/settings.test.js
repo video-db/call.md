@@ -494,4 +494,16 @@ test('Settings organises all existing controls across eight sidebar sections wit
       assert.equal(matches.length, 1, `${id} appears once across all sections`);
     }
   }
+
+  for (const [id, , label] of buttons) {
+    const tag = nav.match(new RegExp(`<button id="tabbtn-${id}"[\\s\\S]*?<\\/button>`))[0];
+    assert.match(tag, new RegExp(`aria-label="${label.replace('&', '&amp;')}"`), `${id} keeps explicit narrow tooltip label`);
+    assert.match(tag, /viewBox="0 0 256 256"/, `${id} uses 256-grid Bold SVG artwork`);
+  }
+  assert.match(nav, /<button id="tabbtn-transcript"[\s\S]*?<path d="M61,103a15,15,0,0,1,30,0v50a15,15,0,0,1,-30,0ZM113,63a15,15,0,0,1,30,0v130a15,15,0,0,1,-30,0ZM165,103a15,15,0,0,1,30,0v50a15,15,0,0,1,-30,0Z"\/>/, 'Transcript uses the three-wave Bold glyph');
+  assert.match(html, /<button class="info" id="quiet-stop-info"[\s\S]*?<svg viewBox="0 0 256 256"/);
+  assert.match(html, /<button class="info" id="summary-info"[\s\S]*?<svg viewBox="0 0 256 256"/);
+  for (const [id, hint] of [['recording', 'Stop after silence · Recording limit'], ['ai', 'Other apps']]) {
+    assert.match(html, new RegExp(`<div class="adv-wrap" id="${id}-advanced"[\\s\\S]*?<button class="adv-btn" id="${id}-advanced-btn" type="button" aria-expanded="false" aria-controls="${id}-advanced-drawer">[\\s\\S]*?<span class="adv-hint">${hint}<\\/span>`));
+  }
 });

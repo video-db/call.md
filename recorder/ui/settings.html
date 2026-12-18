@@ -10,134 +10,185 @@
   /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
   @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: swap; }
 
-  /* Settings is a page in the app window's main area: the window's palette (theme.css --win-*), its 30 px controls with 8 px corners.
-     Groups are one soft fill (--card); buttons, fields and segmented controls a second fill on it (--fill), with no outline or shadow. */
-  :root { color-scheme: light dark; --ctl-h: 30px; --ctl-r: 8px; --bg: var(--win-bg); --card: var(--win-fill); --menu: var(--win-raised); --text: var(--win-text); --muted: var(--win-muted); --edge: var(--win-edge); --red: var(--win-bad); --green: var(--ok); --off: color-mix(in srgb, var(--win-text) 28%, transparent); --pick: var(--win-raised); --fill: var(--win-fill-2); --fill-hover: color-mix(in srgb, var(--win-fill-2), var(--win-text) 7%); }
-  /* In dark the picked segment is lifted above the second fill. */
-  @media (prefers-color-scheme: dark) { :root { --pick: #3a3733; } }
+  /* Settings is a page in the app window's main area using the Linen Rail palette: warm linen in light, warm obsidian in dark,
+     cardless rows split by hairlines, tonal ember toggles and segments, heavier Figtree weights and Phosphor Bold icons. */
+  :root {
+    color-scheme: light dark;
+    --ctl-h: 28px;
+    --ctl-r: 7px;
+    --bg: #161412;
+    --side: #1a1815;
+    --text: #eeebe5;
+    --muted: #9e968d;
+    --faint: #756e65;
+    --hair: rgba(255, 248, 238, 0.065);
+    --fill: rgba(255, 248, 238, 0.05);
+    --fill-hover: rgba(255, 248, 238, 0.09);
+    --pick: rgba(255, 248, 238, 0.075);
+    --card: transparent;
+    --menu: #24201c;
+    --edge: rgba(255, 248, 238, 0.1);
+    --shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 248, 238, 0.08);
+    --accent: #c94f24;
+    --accent-tonal: rgba(201, 79, 36, 0.19);
+    --accent-ink: #ee825b;
+    --sw-off: #282420;
+    --sw-on: #c26340;
+    --tip-bg: #2c2723;
+    --tip-fg: #eeebe5;
+    --red: var(--win-bad);
+    --green: var(--ok);
+    --off: var(--sw-off);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #fcfbf9;
+      --side: #f7f5f1;
+      --text: #1c1815;
+      --muted: #6c635b;
+      --faint: #8e857c;
+      --hair: rgba(30, 24, 18, 0.065);
+      --fill: rgba(30, 24, 18, 0.042);
+      --fill-hover: rgba(30, 24, 18, 0.078);
+      --pick: rgba(30, 24, 18, 0.055);
+      --menu: #ffffff;
+      --edge: rgba(30, 24, 18, 0.1);
+      --shadow: 0 4px 16px rgba(24, 18, 12, 0.12), 0 0 0 0.5px rgba(24, 18, 12, 0.07);
+      --accent: #c94f24;
+      --accent-tonal: rgba(201, 79, 36, 0.11);
+      --accent-ink: #b1411a;
+      --sw-off: #ebe6df;
+      --sw-on: #ba6343;
+      --tip-bg: #1e1916;
+      --tip-fg: #fcfbf9;
+      --off: var(--sw-off);
+    }
+  }
   /* The two font stacks, each written once. */
   :root { --font: "Figtree", "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", sans-serif; --mono: ui-monospace, Menlo, Consolas, monospace; }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; overflow: hidden; }
-  /* Reading text at 14 and 450. Light text on dark is drawn grayscale, or it blooms; dark text on light keeps the Mac's
+  /* Reading text at 13.5 and 500. Light text on dark is drawn grayscale, or it blooms; dark text on light keeps the Mac's
      normal rendering, which reads solid rather than thin. No effect on Windows. */
-  body { display: flex; background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); -webkit-font-smoothing: antialiased; }
+  body { display: flex; background: var(--bg); color: var(--text); font: 500 13.5px/19px var(--font); -webkit-font-smoothing: antialiased; }
   @media (prefers-color-scheme: light) { body { -webkit-font-smoothing: auto; } }
   /* The page keeps the width of Connect's list, so a wide window does not stretch a row's label away from its control. */
   [role="tabpanel"], .footer { max-width: 640px; width: 100%; }
   .seg { flex: none; display: inline-flex; gap: 2px; height: var(--ctl-h); padding: 2px; border-radius: var(--ctl-r); background: var(--fill); }
   /* Eight sections in a left sidebar, with Account & about pinned at the foot. One highlight slides vertically between picks. */
   :root { --t-comp: 240ms; --ease-out: cubic-bezier(.22, 1, .36, 1); }
-  .tabs { position: relative; flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--win-side); border-right: 1px solid var(--win-hair); overflow-y: auto; }
-  .tabs .tab-thumb { position: absolute; left: 10px; right: 10px; top: 0; height: 30px; border-radius: 8px; background: var(--win-pick); pointer-events: none; z-index: 0; }
+  .tabs { position: relative; flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--side); border-right: 1px solid var(--hair); overflow-y: auto; }
+  .tabs .tab-thumb { position: absolute; left: 10px; right: 10px; top: 0; height: 30px; border-radius: 7px; background: var(--pick); pointer-events: none; z-index: 0; }
   .tabs .tab-thumb.ease { transition: transform var(--t-comp) var(--ease-out), height var(--t-comp) var(--ease-out); }
   .tabs:not(.ready) .tab-thumb { display: none; }
-  .tabs:not(.ready) button[aria-selected="true"] { background: var(--win-pick); }
-  .tabs button { position: relative; z-index: 1; flex: none; width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 500 13px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; transition: color var(--t-comp) var(--ease-out), background-color 0.15s ease; }
-  .tabs button svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: color var(--t-comp) var(--ease-out); }
-  .tabs button:not([aria-selected="true"]):hover { color: var(--text); background: var(--win-hover); }
-  .tabs button[aria-selected="true"] { color: var(--text); }
-  .tabs button[aria-selected="true"] svg { color: var(--accent); }
+  .tabs:not(.ready) button[aria-selected="true"] { background: var(--pick); }
+  .tabs button { position: relative; z-index: 1; flex: none; width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 550 13px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; transition: color var(--t-comp) var(--ease-out), background-color 0.15s ease; }
+  .tabs button svg { flex: none; width: 15px; height: 15px; fill: currentColor; stroke: none; color: var(--faint); transition: color var(--t-comp) var(--ease-out); }
+  .tabs button:not([aria-selected="true"]):hover { color: var(--text); background: var(--fill); }
+  .tabs button:not([aria-selected="true"]):hover svg { color: var(--text); }
+  .tabs button[aria-selected="true"] { color: var(--text); font-weight: 680; }
+  .tabs button[aria-selected="true"] svg { color: var(--accent-ink); }
   .tabs button span { min-width: 0; }
   .nav-spacer { flex: 1; min-height: 8px; }
-  .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--win-hair); }
+  .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--hair); }
   /* The scrollbar's room is kept on every section, so content does not shift between a long section and a short one. */
-  .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 32px 0; display: flex; flex-direction: column; }
+  .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 22px 32px 0; display: flex; flex-direction: column; }
   /* The section's page fades in with a small rise; buttons and fields ease on hover. */
   [role="tabpanel"].enter { animation: tab-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
   @keyframes tab-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
   button, select, input[type=text], textarea { transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
-  @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .tab-thumb.ease, button, select, textarea { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .tab-thumb.ease, button, select, textarea, .adv-btn svg, .adv-hint, .adv-drawer { transition: none; } }
   .tabs button:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
   /* Narrow panes collapse the sidebar to icons with tooltips on hover or focus so the controls keep full width. */
   @media (max-width: 560px) {
-    .tabs { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
+    .tabs { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; z-index: 6; }
+    .nav-foot { overflow: visible; }
     .tabs .tab-thumb { left: 8px; right: 8px; height: 36px; }
     .tabs button { justify-content: center; padding: 0; gap: 0; min-width: 36px; height: 36px; }
     .tabs button span { display: none; }
-    .tabs button:is(:hover, :focus-visible)::after { content: attr(aria-label); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 10; width: max-content; padding: 5px 9px; border-radius: 7px; background: var(--text); color: var(--bg); font: 500 12px/17px var(--font); pointer-events: none; }
+    .tabs button:is(:hover, :focus-visible)::after { content: attr(aria-label); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 20; width: max-content; padding: 5px 9px; border-radius: 7px; background: var(--tip-bg); color: var(--tip-fg); box-shadow: var(--shadow); font: 520 12px/16px var(--font); pointer-events: none; }
     .settings-main { padding: 16px 20px 0; }
-    input[type=text], select { width: 156px; }
+    input[type=text], select { width: 152px; }
     .keys { min-width: 112px; }
   }
   [role="tabpanel"][hidden] { display: none; }
   .btns { display: flex; gap: 6px; flex: none; }
-  /* Switches in the controls' orange. */
-  input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--off); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.04); cursor: pointer; transition: background 0.15s ease; }
-  input[type=checkbox]::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s ease; }
-  input[type=checkbox]:checked { background: var(--accent); }
-  input[type=checkbox]:checked::after { transform: translateX(14px); }
+  /* Tonal ember switches: white knob on a warm stone/ember track. */
+  input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 28px; height: 16px; margin: 0; border-radius: 999px; background: var(--sw-off); box-shadow: none; cursor: pointer; transition: background-color 200ms var(--ease-out); }
+  input[type=checkbox]::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22); transition: transform 220ms cubic-bezier(.34, 1.32, .64, 1); }
+  input[type=checkbox]:checked { background: var(--sw-on); }
+  input[type=checkbox]:checked::after { transform: translateX(12px); }
   input[type=checkbox]:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
   @media (prefers-reduced-motion: reduce) { input[type=checkbox], input[type=checkbox]::after { transition: none; } }
-  /* Each card is a grouped list, as Connect's: one soft fill, rows split by hairlines, 12 px corners. */
-  .card { background: var(--card); border: 0; border-radius: 12px; padding: 0 16px; margin-bottom: 16px; }
+  /* Section titles, chapter headings and cardless editorial rows split by hairlines. */
+  .page-title { margin: 0 0 12px; display: flex; align-items: center; gap: 6px; font: 700 18px/24px var(--font); letter-spacing: -0.02em; color: var(--text); }
+  .page-title h1 { margin: 0; font: inherit; letter-spacing: inherit; }
+  .page-title .info { vertical-align: 0; }
+  .card { background: transparent; border: 0; border-radius: 0; padding: 0; margin: 0; }
+  [role="tabpanel"] > .card:not([hidden]) + .card:not([hidden]) { border-top: 1px solid var(--hair); }
   .row[hidden] { display: none; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 11px 0; border-bottom: 1px solid var(--win-hair); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 2px; border-bottom: 1px solid var(--hair); }
   .row:last-child, .card > .row:not([hidden]):not(:has(~ .row:not([hidden]))) { border-bottom: 0; }
-  .row label { flex: 1; }
+  .row label { flex: 1; font-weight: 520; color: var(--text); }
+  .row > span:first-child:not(.value) { font-weight: 520; color: var(--text); }
   #tab-ai [hidden], #tab-ai .logo[hidden] { display: none; }
-  [role="tabpanel"] > .seg-head { margin-top: 0; }
-  [role="tabpanel"] > :not([hidden]) ~ .seg-head { margin-top: 22px; }
+  [role="tabpanel"] > .seg-head { margin-top: 4px; }
+  [role="tabpanel"] > :not(.page-title, [hidden]) ~ .seg-head { margin-top: 18px; }
   #tab-ai .lede { margin: 0 2px 10px; color: var(--muted); font-size: 13px; }
-  #ask-signed-out:not([hidden]) + .lede { display: none; }
-  #ask-default { padding-top: 6px; }
-  #summary-card:has(#summary-prompt:not([hidden])) { padding-bottom: 14px; }
+  #ask-default { padding-top: 0; }
+  #summary-card:has(#summary-prompt:not([hidden])) { padding-bottom: 12px; }
   #tab-ai .row { opacity: 1; }
   #tab-ai input:disabled { opacity: .45; }
   .feat .row { flex-wrap: wrap; }
   .feat .row > :first-child { flex: 1 1 140px; }
-  .asst { display: flex; align-items: center; gap: 14px; min-height: 48px; border-radius: 10px; padding: 6px 10px; margin: 0 -10px; cursor: pointer; }
-  /* The divider under the apps, only when an app row shows: with none, the card starts at its first row. */
-  #ask-default:has(.asst:not([hidden])) .asst + .row { border-top: 1px solid var(--win-hair); margin-top: 6px; }
-  .asst:hover { background: var(--fill); }
-  .asst:has(.nm[aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  /* On the tinted row the usual track fill disappears: a slightly stronger one keeps App | Web one visible control. */
-  .asst .seg { background: color-mix(in srgb, var(--text) 8%, transparent); }
-  #tab-ai .nm { flex: 1; text-align: left; font: inherit; padding: 0; background: transparent; }
-  #tab-ai .nm[aria-pressed="true"] { font-weight: 550; }
-  /* The default's small tag beside its name: the other app stays a row away, one click to make it the default. */
-  #tab-ai .nm .def:not([hidden]) { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 5px; font: 600 11px/16px var(--font); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); vertical-align: 1px; }
+  .asst { display: flex; align-items: center; gap: 10px; min-height: 44px; border-radius: 0; padding: 6px 2px; margin: 0; border-bottom: 1px solid var(--hair); cursor: pointer; }
+  .asst .seg { background: var(--fill); }
+  #tab-ai .nm { flex: 1; text-align: left; font: 550 13.5px/19px var(--font); color: var(--text); padding: 0; background: transparent; }
+  #tab-ai .nm[aria-pressed="true"] { font-weight: 660; }
+  /* Default is shown by the logo ring and heavier name; keep .def visually hidden while preserving DOM structure. */
+  #tab-ai .nm .def { display: none; }
   #tab-ai button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .asst .actions { position: relative; }
-  #tab-ai .more { opacity: 0; font-size: 18px; width: 30px; padding: 0; background: transparent; }
-  #tab-ai .asst:is(:hover, :focus-within) .more, #tab-ai .more[aria-expanded="true"] { opacity: 1; }
-  #tab-ai .more:hover { background: var(--fill); }
-  .acts { position: absolute; z-index: 4; right: 0; top: 100%; width: max-content; padding: 4px; border-radius: 10px; background: var(--menu); box-shadow: var(--win-shadow); }
-  #tab-ai .acts button:not([hidden]) { display: block; background: transparent; text-align: left; width: 100%; }
+  #tab-ai .more { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+  #tab-ai .more svg { width: 15px; height: 15px; fill: currentColor; }
+  #tab-ai .more:hover { background: var(--fill); color: var(--text); }
+  .acts { position: absolute; z-index: 4; right: 0; top: calc(100% + 4px); min-width: 124px; width: max-content; padding: 4px; border-radius: 9px; background: var(--menu); box-shadow: var(--shadow); }
+  #tab-ai .acts button:not([hidden]) { display: block; background: transparent; text-align: left; width: 100%; height: auto; padding: 6px 9px; border-radius: 6px; font: 500 12.5px/17px var(--font); }
   #tab-ai .acts button:hover { background: var(--fill); }
-  #tab-ai .logo { position: relative; display: grid; place-items: center; height: 30px; width: 30px; padding: 0; background: var(--fill); }
+  #tab-ai .logo { position: relative; display: grid; place-items: center; height: 28px; width: 28px; border-radius: 7px; padding: 0; background: var(--fill); color: var(--text); }
   #tab-ai .logo:hover { background: var(--fill-hover); }
-  .logo svg { width: 20px; height: 20px; fill: currentColor; }
+  .logo svg { width: 16px; height: 16px; fill: currentColor; }
   .logo path { fill: currentColor; }
-  .logo.off svg { opacity: .35; }
-  .asst:has(.nm[aria-pressed="true"]) .logo, .agents:has(.logo:not([hidden]) ~ .logo:not([hidden])) .logo[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent); }
-  .logo:is(:hover, :focus)::after { content: attr(aria-label); position: absolute; z-index: 3; right: calc(100% + 8px); white-space: nowrap; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12.5px/18px var(--font); pointer-events: none; }
+  .logo.off svg { opacity: .32; }
+  .asst:has(.nm[aria-pressed="true"]) .logo, .agents:has(.logo:not([hidden]) ~ .logo:not([hidden])) .logo[aria-pressed="true"] { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--accent); }
+  .logo:is(:hover, :focus)::after { content: attr(aria-label); position: absolute; z-index: 3; right: calc(100% + 8px); white-space: nowrap; background: var(--tip-bg); color: var(--tip-fg); box-shadow: var(--shadow); border-radius: 7px; padding: 5px 9px; font: 520 12px/17px var(--font); pointer-events: none; }
   .asst .logo:is(:hover, :focus)::after { left: calc(100% + 8px); right: auto; }
-  #tab-ai #ask-copy { font: 12.5px var(--mono); padding: 0 8px; }
-  #summary-prompt { field-sizing: content; min-height: 76px; max-height: 220px; margin: 0; resize: none; line-height: 19px; }
+  #tab-ai #ask-copy { font: 500 12px var(--mono); padding: 0 9px; }
+  /* Match the whole DIP height cached for the next loading view. */
+  #summary-prompt { field-sizing: content; height: calc-size(auto, round(up, size, 1px)); min-height: 76px; max-height: 220px; margin: 0; resize: none; line-height: 19px; }
   /* Inside Call.md: each feature names the engine it uses in a labelled switcher, shown while its switch is on and
      only when more than VideoDB can run it. Each engine's state is on its chip; what to do about it is one note below. */
-  .feat { border-bottom: 1px solid var(--win-hair); }
+  .feat { border-bottom: 1px solid var(--hair); }
   .feat:last-child { border-bottom: 0; }
   .feat .row { border-bottom: 0; }
-  .engines { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--text) 8%, transparent); animation: agents-in .16s ease-out; }
+  .engines { display: inline-flex; align-items: center; gap: 2px; height: var(--ctl-h); padding: 2px; border-radius: var(--ctl-r); background: var(--fill); animation: agents-in .16s ease-out; }
   .engines:not(:has(> button)), .feat:has(.row > input:not(:checked)) .engines { display: none; } /* the sliding thumb alone is no switcher */
-  #tab-ai .engine { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 7px; background: transparent; color: var(--muted); font: 500 12.5px/1 var(--font); }
-  #tab-ai .engine:not([aria-checked="true"]):hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
-  #tab-ai .engine[aria-checked="true"] { background: var(--pick); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--win-shadow); font-weight: 600; }
-  .engine svg { width: 14px; height: 14px; fill: currentColor; flex: none; }
+  #tab-ai .engine { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 5.5px; background: transparent; color: var(--muted); font: 550 12px/1 var(--font); }
+  #tab-ai .engine:not([aria-checked="true"]):hover { background: var(--fill-hover); color: var(--text); }
+  #tab-ai .engine[aria-checked="true"] { background: var(--accent-tonal); color: var(--accent-ink); box-shadow: none; font-weight: 660; }
+  .engine svg { width: 13px; height: 13px; fill: currentColor; flex: none; }
   .engine svg path, .engine svg polygon { fill: currentColor; }
   /* Not ready: a small amber dot on the chip; checking: a spinner in place of the logo. */
-  .engine .dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn, #d9a441); box-shadow: 0 0 0 1.5px var(--card); }
+  .engine .dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn, #d9a441); box-shadow: 0 0 0 1.5px var(--bg); }
   .engine .spin { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #during-row { position: relative; }
   #during-row[aria-description]:is(:hover, :focus)::after { content: attr(aria-description); }
   .engine[data-tip]:is(:hover, :focus-visible)::after { content: attr(data-tip); }
   .row[aria-description]:is(:hover, :focus)::after,
-  .engine[data-tip]:is(:hover, :focus-visible)::after { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--text); color: var(--bg); border-radius: 7px; padding: 5px 9px; font: 500 12px/17px var(--font); pointer-events: none; }
+  .engine[data-tip]:is(:hover, :focus-visible)::after { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; white-space: normal; text-align: left; background: var(--tip-bg); color: var(--tip-fg); box-shadow: var(--shadow); border-radius: 7px; padding: 6px 9px; font: 500 12px/16px var(--font); pointer-events: none; }
   /* Chat shows an engine fix or install help below its row. */
-  .engine-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -4px 0 12px; padding: 9px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; line-height: 18px; }
+  .engine-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -2px 0 10px; padding: 9px 12px; border-radius: 9px; background: var(--fill); font-size: 12.5px; line-height: 18px; }
   .engine-note[hidden] { display: none; }
   .engine-note .what { color: var(--text); }
   .engine-note .what small { display: block; color: var(--muted); font-size: 12px; }
@@ -149,13 +200,13 @@
   #tab-ai .engine.off { color: color-mix(in srgb, var(--muted) 70%, transparent); }
   /* The window's toast (app.css .toast), the same look and motion here: it rises 12px with a little spring, the line
      under it drains for its time and pauses under the pointer. */
-  .toast { position: fixed; z-index: 20; bottom: 20px; left: 50%; transform: translateX(-50%); overflow: hidden; display: flex; align-items: center; gap: 8px; max-width: min(540px, 85vw); padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font: 500 13px/1.3 var(--font); box-shadow: 0 4px 20px rgb(0 0 0 / .18); }
+  .toast { position: fixed; z-index: 20; bottom: 20px; left: 50%; transform: translateX(-50%); overflow: hidden; display: flex; align-items: center; gap: 8px; max-width: min(540px, 85vw); padding: 10px 16px; border-radius: 12px; background: var(--tip-bg); color: var(--tip-fg); font: 520 13px/1.3 var(--font); box-shadow: 0 4px 20px rgb(0 0 0 / .18); }
   .toast[hidden] { display: none; }
   .toast svg { width: 15px; height: 15px; flex: none; fill: currentColor; }
   .toast svg path, .toast svg polygon { fill: currentColor; }
   .toast.show { animation: toast-in var(--t-comp) cubic-bezier(.34, 1.32, .64, 1) both; }
   .toast.leaving { animation: toast-out 120ms ease-out both; }
-  .toast-line { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--bg) 40%, transparent); transform-origin: left; animation: drain 5500ms linear forwards; }
+  .toast-line { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--tip-fg) 40%, transparent); transform-origin: left; animation: drain 5500ms linear forwards; }
   .toast:hover .toast-line { animation-play-state: paused; }
   @keyframes toast-in { from { opacity: 0; translate: 0 12px; } }
   @keyframes toast-out { to { opacity: 0; } }
@@ -163,32 +214,33 @@
   @media (prefers-reduced-motion: reduce) { .toast.show { animation: toast-fade var(--t-comp) ease-out both; } .toast-line { display: none; } }
   @keyframes toast-fade { from { opacity: 0; } }
   .engine-note .what { display: flex; flex-direction: column; gap: 2px; }
-  .engine-note .title { color: var(--text); font-weight: 550; }
+  .engine-note .title { color: var(--text); font-weight: 560; }
   .engine-note.card-note { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 14px; }
   .engine-note.card-note .btns { justify-content: flex-end; }
   .engine-note .installs { display: grid; gap: 10px; }
   .engine-note .install { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; }
-  .engine-note .install strong { grid-column: 1 / -1; font-weight: 600; }
-  .engine-note .install strong small { color: var(--muted); font-weight: 400; }
-  .engine-note .cmd { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .engine-note .install strong { grid-column: 1 / -1; font-weight: 620; }
+  .engine-note .install strong small { color: var(--muted); font-weight: 450; }
+  .engine-note .cmd { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 10px; border-radius: 7px; background: var(--fill); }
   .engine-note .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font: 12px var(--mono); }
   .engine-note .install .alt { grid-column: 1; color: var(--muted); font: 11.5px var(--mono); }
   .engine-note .install .quiet { grid-row: 2; grid-column: 2; }
   .engine-note button { height: 26px; padding: 0 11px; font-size: 12.5px; }
-  .engine-note button:not(.primary) { background: color-mix(in srgb, var(--text) 10%, transparent); }
-  .engine-note button:not(.primary):hover { background: color-mix(in srgb, var(--text) 15%, transparent); }
-  .meetings-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 0; border-top: 1px solid var(--win-hair); font-size: 12.5px; }
-  #meetings-updated { display: block; color: var(--muted); font-size: 12px; }
+  .engine-note button:not(.primary) { background: var(--fill-hover); }
+  .engine-note button:not(.primary):hover { background: color-mix(in srgb, var(--fill-hover), var(--text) 6%); }
+  #meetings-card > .row { border-bottom: 0; }
+  .meetings-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--hair); font-size: 12.5px; line-height: 18px; }
+  #meetings-updated { display: block; color: var(--muted); font-size: 12px; line-height: 17px; }
   #meetings-updated:empty { display: none; }
   #meetings-setup, #meetings-sheet .btns button, .sheet-command button { height: 26px; padding: 0 11px; font-size: 12.5px; }
-  #meetings-sheet { width: 332px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 16px; border: 0; border-radius: 14px; background: var(--pick); color: var(--text); box-shadow: 0 18px 50px rgb(0 0 0 / .28); }
+  #meetings-sheet { width: 332px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 16px; border: 0; border-radius: 14px; background: var(--menu); color: var(--text); box-shadow: 0 18px 50px rgb(0 0 0 / .28); }
   #meetings-sheet::backdrop { background: rgb(0 0 0 / .25); }
   .sheet-page { animation: sheet-in var(--t-comp) var(--ease-out) both; }
   @keyframes sheet-in { from { opacity: 0; translate: 0 6px; } }
-  #meetings-sheet h3 { margin: 0 0 2px; font: 600 15px/20px var(--font); outline: none; }
+  #meetings-sheet h3 { margin: 0 0 2px; font: 640 15px/20px var(--font); outline: none; }
   .sheet-sub { margin: 0 0 12px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
   .sheet-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  #meetings-sheet .sheet-card { display: flex; align-items: center; gap: 10px; height: auto; padding: 9px 10px; border-radius: 10px; background: var(--fill); white-space: normal; text-align: left; line-height: 18px; overflow-wrap: anywhere; }
+  #meetings-sheet .sheet-card { display: flex; align-items: center; gap: 10px; height: auto; padding: 9px 10px; border-radius: 9px; background: var(--fill); white-space: normal; text-align: left; line-height: 18px; overflow-wrap: anywhere; }
   .sheet-card svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
   .sheet-card > span { min-width: 0; }
   .sheet-card small { display: block; min-height: 1lh; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -197,7 +249,7 @@
   #meetings-sheet .sheet-card[aria-pressed="true"] { background: var(--pick); box-shadow: 0 0 0 1.5px var(--accent); }
   .sheet-card + .sheet-sub, .sheet-cards + .sheet-sub { margin: 10px 0 0; }
   .sheet-install { padding: 0 10px; font-size: 12.5px; }
-  .sheet-email { margin: 2px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+  .sheet-email { margin: 2px 0 0; font-weight: 620; color: var(--text); overflow-wrap: anywhere; }
   .sheet-or { color: var(--muted); font-size: 12.5px; }
   .sheet-quiet { color: var(--muted); font-size: 12px; }
   /* The install help folds with the app's own chevron, not the browser's triangle. */
@@ -210,11 +262,11 @@
   .sheet-command code { flex: 1; overflow-wrap: anywhere; font: 11.5px var(--mono); }
   #meetings-sheet .btns { justify-content: flex-end; flex-wrap: wrap; margin-top: 10px; }
   #meetings-sheet .spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--muted); border-right-color: transparent; vertical-align: -2px; margin-right: 6px; animation: spin .8s linear infinite; }
-  .sheet-preview { padding: 6px 10px; border-radius: 10px; background: var(--fill); font-size: 12.5px; }
-  .sheet-preview.placeholder { min-height: 120px; display: grid; grid-auto-rows: 1fr; --track: var(--win-grid); --shine: color-mix(in srgb, var(--win-raised), var(--text) 16%); }
+  .sheet-preview { padding: 6px 10px; border-radius: 9px; background: var(--fill); font-size: 12.5px; }
+  .sheet-preview.placeholder { min-height: 120px; display: grid; grid-auto-rows: 1fr; --track: var(--win-grid); --shine: color-mix(in srgb, var(--menu), var(--text) 16%); }
   /* The light preview fill and the app's skeleton track are nearly the same colour. */
   @media (prefers-color-scheme: light) {
-    .sheet-preview.placeholder { --track: color-mix(in srgb, var(--win-grid), var(--text) 12%); --shine: var(--win-raised); }
+    .sheet-preview.placeholder { --track: color-mix(in srgb, var(--win-grid), var(--text) 12%); --shine: var(--menu); }
   }
   .sheet-preview.placeholder span { align-self: center; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--track) 30%, var(--shine) 50%, var(--track) 70%); background-size: 300% 100%; }
   .sheet-preview.placeholder span:first-child { width: 78%; }
@@ -225,7 +277,7 @@
     .sheet-preview.placeholder span { animation: shimmer 1.8s ease-in-out infinite; }
   }
   .sheet-meeting { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 10px; padding: 7px 0; overflow-wrap: anywhere; }
-  .sheet-meeting + .sheet-meeting { border-top: 1px solid var(--win-hair); }
+  .sheet-meeting + .sheet-meeting { border-top: 1px solid var(--hair); }
   .meeting-time { color: var(--muted); font-variant-numeric: tabular-nums; }
   .sheet-meeting small { grid-column: 2; color: var(--muted); }
   .sheet-error { color: var(--red); font-size: 12.5px; }
@@ -236,72 +288,89 @@
   @keyframes agents-in { from { opacity: 0; transform: translateX(6px); } }
   @media (prefers-reduced-motion: reduce) { .engines, .engine .spin { animation: none; } }
   /* An ⓘ: what needs explaining, on hover or focus. */
-  .info { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; min-width: 0; padding: 0; margin-left: 2px; border-radius: 50%; background: transparent; color: var(--win-faint); vertical-align: -4px; cursor: help; text-transform: none; letter-spacing: 0; }
+  .info { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; min-width: 0; padding: 0; margin-left: 2px; border-radius: 50%; background: transparent; color: var(--faint); vertical-align: -4px; cursor: help; text-transform: none; letter-spacing: 0; }
   .info[hidden], .hint[hidden] { display: none; }
-  .info:not(:disabled):hover { background: transparent; color: var(--muted); }
-  .info svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .info:not(:disabled):hover { background: transparent; color: var(--text); }
+  .info svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
   .info:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
-  .info:hover::after, .info:focus-visible::after { content: attr(data-tip); position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: max-content; max-width: min(280px, 100vw - 260px); padding: 7px 10px; border-radius: 8px; background: var(--text); color: var(--bg); font: 400 12px/17px var(--font); text-align: left; white-space: pre-line; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
-  .consent { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; line-height: 18px; color: var(--text); }
+  .info:hover::after, .info:focus-visible::after { content: attr(data-tip); position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: max-content; max-width: min(280px, 100vw - 260px); padding: 7px 10px; border-radius: 8px; background: var(--tip-bg); color: var(--tip-fg); font: 480 12px/16px var(--font); text-align: left; white-space: pre-line; box-shadow: var(--shadow); }
+  .consent { margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: var(--fill); font-size: 12.5px; line-height: 18px; color: var(--text); }
   .consent .btns { justify-content: flex-end; margin-top: 10px; }
   .seg button:disabled { opacity: 0.45; cursor: default; }
   /* A switch that can't be used fades with its row. */
   .row:has(> input[type=checkbox]:disabled) { opacity: 0.5; }
   .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: var(--fill); color: var(--muted); font-size: 11px; line-height: 16px; font-weight: 600; vertical-align: 1px; }
-  /* A segment's name above its card, as the ⋮ list's section names. */
-  .seg-head { font-size: 11px; line-height: 1; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--win-faint); margin: 22px 2px 8px; }
+  /* Chapter heading above each editorial group. */
+  .seg-head { font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin: 18px 2px 4px; }
   .seg-head.explain { line-height: 18px; }
-  .hint { display: block; color: var(--muted); font-size: 12.5px; line-height: 18px; margin-top: 2px; }
-  /* One control style: buttons, dropdowns, fields, the shortcut boxes and the Theme control share height, corner and type. */
-  input[type=text], select { width: 190px; height: var(--ctl-h); padding: 0 8px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 500 13.5px/1 var(--font); }
+  .hint { display: block; color: var(--muted); font: 480 12px/17px var(--font); margin-top: 2px; }
+  /* Controls: 28 px flat fills with 7 px corners and heavier figtree text. */
+  input[type=text], select { width: 184px; height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 560 12.5px/1 var(--font); }
+  select { appearance: none; -webkit-appearance: none; padding: 0 26px 0 10px; }
   select:not(:disabled):hover { background: var(--fill-hover); }
+  .sel-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
+  .sel-wrap .sel-caret { position: absolute; right: 9px; width: 12px; height: 12px; fill: currentColor; color: var(--muted); pointer-events: none; }
   /* Windows draws a select's open list itself, white unless told: give the options the menus' colours, or light text lands on white. */
   select option { background: var(--menu); color: var(--text); }
-  input[type=text] { font-family: var(--mono); font-size: 12.5px; }
-  /* Buttons as the window's: filled and quiet by default, with no outline or shadow; orange for the one main action. */
-  button { height: var(--ctl-h); padding: 0 13px; border-radius: var(--ctl-r); border: 0; background: var(--fill); box-shadow: none; color: var(--text); font: 500 13.5px/1 var(--font); white-space: nowrap; }
-  button:not(.tabs button, .seg button):not(:disabled):hover { background: var(--fill-hover); }
+  input[type=text] { font-family: var(--mono); font-size: 12px; }
+  /* Buttons: flat fill by default, no outline or shadow; tonal accent on Credits; solid ember for the one primary action. */
+  button { height: var(--ctl-h); padding: 0 11px; border-radius: var(--ctl-r); border: 0; background: var(--fill); box-shadow: none; color: var(--text); font: 560 12.5px/1 var(--font); white-space: nowrap; }
+  button:not(.tabs button, .seg button, .adv-btn):not(:disabled):hover { background: var(--fill-hover); }
   .tabs button, .seg button { box-shadow: none; }
-  button.primary { background: var(--accent); box-shadow: none; color: #fff; font-weight: 600; }
+  #credits { background: var(--accent-tonal); color: var(--accent-ink); font-weight: 620; }
+  #credits:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  button.primary { background: var(--accent); box-shadow: none; color: #fff; font-weight: 640; }
   button.primary:not(:disabled):hover,
   #meetings-sheet button.primary:not(:disabled):hover { background: var(--accent-hover); }
   /* Continue before an app is chosen: faded like the window's other unavailable controls, so it never looks clickable. */
   #meetings-sheet button.primary:disabled { opacity: .45; cursor: default; }
-  .seg button { height: auto; padding: 0 11px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-weight: 500; }
-  .seg button[aria-pressed="true"] { background: var(--pick); box-shadow: var(--win-shadow); color: var(--text); }
+  .seg button { height: auto; padding: 0 10px; border: 0; border-radius: 5.5px; background: transparent; color: var(--muted); font: 550 12.5px/1 var(--font); }
+  .seg button[aria-pressed="true"] { background: var(--accent-tonal); box-shadow: none; color: var(--accent-ink); font-weight: 660; }
   /* Every segmented control slides: one thumb moves to the picked segment, as the tabs' line does (settings.js
      slideSegs), and the segments sit on it. A focus ring stays inside its segment, and only for the keyboard. */
   .seg, .engines { position: relative; isolation: isolate; }
-  .seg-thumb { position: absolute; z-index: -1; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 6px; background: var(--pick); box-shadow: var(--win-shadow); pointer-events: none; transition: transform var(--t-comp) var(--ease-out), width var(--t-comp) var(--ease-out); }
+  .seg-thumb { position: absolute; z-index: -1; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 5.5px; background: var(--accent-tonal); box-shadow: none; pointer-events: none; transition: transform var(--t-comp) var(--ease-out), width var(--t-comp) var(--ease-out); }
   .seg-thumb[hidden] { display: none; }
-  .engines .seg-thumb { border-radius: 7px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--win-shadow); }
+  .engines .seg-thumb { border-radius: 5.5px; box-shadow: none; }
   #tab-ai .sliding > button:is([aria-pressed="true"], [aria-checked="true"]), .sliding > button[aria-pressed="true"] { background: transparent; box-shadow: none; }
   #tab-ai :is(.seg, .engines) > button:focus-visible, :is(.seg, .engines) > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   :is(.seg, .engines).by-pointer > button:focus-visible { outline: none; }
   /* The acknowledgement of a change (settings.js ack): a short press-and-settle with a faint accent glow. */
   .seg-thumb.ack { animation: seg-ack 420ms cubic-bezier(.34, 1.32, .64, 1); }
-  @keyframes seg-ack { from { scale: .94; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent), var(--win-shadow); } }
+  @keyframes seg-ack { from { scale: .94; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); } }
   input[type=checkbox].ack { animation: switch-ack 520ms ease-out; }
   @keyframes switch-ack { from { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent); } }
   @media (prefers-reduced-motion: reduce) { .seg-thumb { transition: none; } .seg-thumb.ack { animation: seg-ack-still 420ms ease-out; } }
-  @keyframes seg-ack-still { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent), var(--win-shadow); } }
+  @keyframes seg-ack-still { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); } }
+  /* Inline editorial Advanced reveal. */
+  .adv-wrap { margin-top: 8px; }
+  .adv-wrap[hidden] { display: none; }
+  .adv-btn { width: 100%; height: 36px; padding: 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: flex; align-items: center; gap: 6px; font: 580 12.5px/1 var(--font); text-align: left; }
+  .adv-btn:hover, .adv-wrap.open .adv-btn { background: transparent; color: var(--text); }
+  .adv-btn svg { flex: none; width: 12px; height: 12px; fill: currentColor; transition: transform var(--t-comp) var(--ease-out); }
+  .adv-wrap.open .adv-btn svg { transform: rotate(90deg); }
+  .adv-hint { margin-left: auto; font: 500 11.5px/1 var(--font); color: var(--faint); transition: opacity 150ms ease; }
+  .adv-wrap.open .adv-hint { opacity: 0; }
+  .adv-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows 240ms var(--ease-out), opacity 180ms ease, visibility 0s linear 240ms; }
+  .adv-wrap.open .adv-drawer { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows 240ms var(--ease-out), opacity 180ms ease, visibility 0s; }
+  .adv-inner { overflow: hidden; padding-left: 12px; margin-left: 5px; border-left: 1.5px solid var(--accent-tonal); }
   .footer { display: flex; justify-content: space-between; align-items: center; }
-  #msg { color: var(--muted); font-size: 12.5px; }
-  .keys { min-width: 132px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
-  .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: 0; }
+  #msg { color: var(--faint); font: 480 12px/16px var(--font); }
+  .keys { min-width: 132px; font-weight: 640; letter-spacing: 0.04em; cursor: pointer; }
+  .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0; }
   .quick { flex-wrap: wrap; justify-content: flex-end; }
   .quick .hint { flex: 1 1 200px; margin: 0; }
   .chips { display: flex; gap: 6px; }
   .chip { cursor: pointer; }
-  .stack { display: block; }
+  .stack { display: block; padding: 10px 2px 12px; }
   .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
   .value .hint:empty { display: none; }
   .row .explain { flex: 1; }
   .seg-head h2 { display: inline; font: inherit; margin: 0; }
-  textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--win-hair); border-radius: var(--ctl-r); background: var(--bg); color: var(--text); font: 450 14px/20px var(--font); resize: vertical; }
-  textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+  textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--fill); color: var(--text); font: 480 13px/19px var(--font); resize: vertical; }
+  textarea:focus { outline: none; background: var(--bg); border-color: color-mix(in srgb, var(--accent) 50%, transparent); box-shadow: 0 0 0 3px var(--accent-tonal); }
   .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
-  .footer { margin-top: auto; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
+  .footer { margin-top: auto; position: sticky; bottom: 0; padding: 12px 2px; background: var(--bg); }
   #msg.error { color: var(--red); }
   #msg.ok { color: var(--green); font-weight: 600; }
   #msg.ok::before { content: "✓ "; }
@@ -313,50 +382,53 @@
   /* Match the app's .content gutter. Windows can resolve "thin" to 10px at 150% scaling. */
   html.win .settings-main { overflow-y: scroll; }
   html.win .settings-main::-webkit-scrollbar { width: 8px; }
-  html.win .settings-main::-webkit-scrollbar-thumb { background: var(--win-pick); border: 2px solid var(--bg); border-radius: 4px; }
+  html.win .settings-main::-webkit-scrollbar-thumb { background: var(--pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
   html.win .keys { letter-spacing: 0; }
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
   #tab-transcript textarea { field-sizing: content; max-height: 300px; resize: none; }
   /* Mask controls in place, keeping each row's actual height and label. */
-  body[aria-busy=true] .row.with-hint { min-height: 73px; }
-  body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 11px; transform: none; }
+  body[aria-busy=true] .row.with-hint { min-height: 63px; }
+  body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 8px; transform: none; }
   body[aria-busy=true] .row { position: relative; }
   body[aria-busy=true] .row:not(#screen-audio) > :not(:first-child, .sk),
   body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .meetings-status > :not(.sk), .engine-note, .quick > :not(.sk)) { visibility: hidden; }
   body[aria-busy=true] :is(.asst, .meetings-status) { position: relative; }
   body[aria-busy=true] .asst .logo svg { opacity: .35; }
   .asst > .sk, .meetings-status > .sk { display: none; }
-  body[aria-busy=true] .asst > .sk { display: block; position: absolute; right: 10px; width: 190px; height: 30px; }
-  body[aria-busy=true] .meetings-status > .sk { display: block; position: absolute; width: 190px; margin: 0; }
+  .row > .sk, .asst > .sk { height: 28px; border-radius: 7px; box-shadow: inset 0 0 0 120px var(--fill-hover); }
+  .row > .sk.toggle { width: 28px; height: 16px; border-radius: 999px; }
+  body[aria-busy=true] .asst > .sk { display: block; position: absolute; right: 2px; width: 184px; height: 28px; }
+  body[aria-busy=true] .meetings-status > .sk { display: block; position: absolute; width: 184px; margin: 0; }
   body[aria-busy=true] #summary-prompt { color: transparent; border-color: transparent; overflow: hidden; }
   body[aria-busy=true] #summary-prompt::placeholder { color: transparent; }
   .row > .sk { display: none; }
   body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
   body[aria-busy=true] [data-feature="summary"] .engines { display: none; }
   body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
-  body[aria-busy=true] .stack > .sk { top: 39px; transform: none; height: 120px; width: 100%; max-width: none; }
+  body[aria-busy=true] .stack > .sk { top: 37px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
 </style>
 </head>
 <body aria-busy="true">
   <nav class="tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
     <span class="tab-thumb" aria-hidden="true"></span>
-    <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>General</span></button>
-    <button id="tabbtn-appearance" role="tab" type="button" aria-controls="tab-appearance" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0 0 20 1.7 1.7 0 0 0 1.7-1.7c0-.4-.2-.8-.4-1.1-.3-.3-.5-.7-.5-1.1a1.7 1.7 0 0 1 1.7-1.7h2A5.5 5.5 0 0 0 22 10.9C22 5.9 17.5 2 12 2Z"/><circle cx="7.5" cy="10.5" r=".8"/><circle cx="12" cy="7.5" r=".8"/><circle cx="16.5" cy="10.5" r=".8"/></svg><span>Appearance</span></button>
-    <button id="tabbtn-recording" role="tab" type="button" aria-controls="tab-recording" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg><span>Recording</span></button>
-    <button id="tabbtn-transcript" role="tab" type="button" aria-controls="tab-transcript" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg><span>Transcript &amp; coaching</span></button>
-    <button id="tabbtn-ai" role="tab" type="button" aria-controls="tab-ai" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>AI &amp; summaries</span></button>
-    <button id="tabbtn-calendar" role="tab" type="button" aria-controls="tab-calendar" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg><span>Calendar &amp; reminders</span></button>
-    <button id="tabbtn-shortcuts" role="tab" type="button" aria-controls="tab-shortcuts" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg><span>Shortcuts</span></button>
+    <button id="tabbtn-general" role="tab" type="button" aria-controls="tab-general" aria-selected="true" aria-label="General"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M128,76a52,52,0,1,0,52,52A52.06,52.06,0,0,0,128,76Zm0,80a28,28,0,1,1,28-28A28,28,0,0,1,128,156Zm113.86-49.57A12,12,0,0,0,236,98.34L208.21,82.49l-.11-31.31a12,12,0,0,0-4.25-9.12,116,116,0,0,0-38-21.41,12,12,0,0,0-9.68.89L128,37.27,99.83,21.53a12,12,0,0,0-9.7-.9,116.06,116.06,0,0,0-38,21.47,12,12,0,0,0-4.24,9.1l-.14,31.34L20,98.35a12,12,0,0,0-5.85,8.11,110.7,110.7,0,0,0,0,43.11A12,12,0,0,0,20,157.66l27.82,15.85.11,31.31a12,12,0,0,0,4.25,9.12,116,116,0,0,0,38,21.41,12,12,0,0,0,9.68-.89L128,218.73l28.14,15.74a12,12,0,0,0,9.7.9,116.06,116.06,0,0,0,38-21.47,12,12,0,0,0,4.24-9.1l.14-31.34,27.81-15.81a12,12,0,0,0,5.85-8.11A110.7,110.7,0,0,0,241.86,106.43Zm-22.63,33.18-26.88,15.28a11.94,11.94,0,0,0-4.55,4.59c-.54,1-1.11,1.93-1.7,2.88a12,12,0,0,0-1.83,6.31L184.13,199a91.83,91.83,0,0,1-21.07,11.87l-27.15-15.19a12,12,0,0,0-5.86-1.53h-.29c-1.14,0-2.3,0-3.44,0a12.08,12.08,0,0,0-6.14,1.51L93,210.82A92.27,92.27,0,0,1,71.88,199l-.11-30.24a12,12,0,0,0-1.83-6.32c-.58-.94-1.16-1.91-1.7-2.88A11.92,11.92,0,0,0,63.7,155L36.8,139.63a86.53,86.53,0,0,1,0-23.24l26.88-15.28a12,12,0,0,0,4.55-4.58c.54-1,1.11-1.94,1.7-2.89a12,12,0,0,0,1.83-6.31L71.87,57A91.83,91.83,0,0,1,92.94,45.17l27.15,15.19a11.92,11.92,0,0,0,6.15,1.52c1.14,0,2.3,0,3.44,0a12.08,12.08,0,0,0,6.14-1.51L163,45.18A92.27,92.27,0,0,1,184.12,57l.11,30.24a12,12,0,0,0,1.83,6.32c.58.94,1.16,1.91,1.7,2.88A11.92,11.92,0,0,0,192.3,101l26.9,15.33A86.53,86.53,0,0,1,219.23,139.61Z"/></svg><span>General</span></button>
+    <button id="tabbtn-appearance" role="tab" type="button" aria-controls="tab-appearance" aria-selected="false" aria-label="Appearance"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M236,32a12,12,0,0,0-12-12c-44.78,0-90,48.54-115.9,82a64,64,0,0,0-80,62c0,12-3.1,22.71-9.23,31.76A43,43,0,0,1,9.4,206.05a11.88,11.88,0,0,0-4.91,13.38A12.07,12.07,0,0,0,16.11,228h76A64,64,0,0,0,154,148C187.49,122.05,236,76.8,236,32ZM209.62,46.39c-4,12.92-13.15,27.49-26.92,42.91-3,3.39-6.16,6.7-9.35,9.89a104.31,104.31,0,0,0-16.5-16.51c3.19-3.19,6.49-6.32,9.88-9.35C182.15,59.55,196.71,50.43,209.62,46.39ZM92.07,204H42a80.17,80.17,0,0,0,10.14-40,40,40,0,1,1,40,40Zm38.18-91.32c3.12-3.93,6.55-8.09,10.23-12.35a80.52,80.52,0,0,1,15.23,15.24c-4.26,3.68-8.42,7.11-12.35,10.23A64.43,64.43,0,0,0,130.25,112.68Z"/></svg><span>Appearance</span></button>
+    <button id="tabbtn-recording" role="tab" type="button" aria-controls="tab-recording" aria-selected="false" aria-label="Recording"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Zm0-148a64,64,0,1,0,64,64A64.07,64.07,0,0,0,128,64Zm0,104a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"/></svg><span>Recording</span></button>
+    <button id="tabbtn-transcript" role="tab" type="button" aria-controls="tab-transcript" aria-selected="false" aria-label="Transcript &amp; coaching"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M61,103a15,15,0,0,1,30,0v50a15,15,0,0,1,-30,0ZM113,63a15,15,0,0,1,30,0v130a15,15,0,0,1,-30,0ZM165,103a15,15,0,0,1,30,0v50a15,15,0,0,1,-30,0Z"/></svg><span>Transcript &amp; coaching</span></button>
+    <button id="tabbtn-ai" role="tab" type="button" aria-controls="tab-ai" aria-selected="false" aria-label="AI &amp; summaries"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M120,128a16,16,0,1,1-16-16A16,16,0,0,1,120,128Zm32-16a16,16,0,1,0,16,16A16,16,0,0,0,152,112Zm84,16A108,108,0,0,1,78.77,224.15L46.34,235A20,20,0,0,1,21,209.66l10.81-32.43A108,108,0,1,1,236,128Zm-24,0A84,84,0,1,0,55.27,170.06a12,12,0,0,1,1,9.81l-9.93,29.79,29.79-9.93a12.1,12.1,0,0,1,3.8-.62,12,12,0,0,1,6,1.62A84,84,0,0,0,212,128Z"/></svg><span>AI &amp; summaries</span></button>
+    <button id="tabbtn-calendar" role="tab" type="button" aria-controls="tab-calendar" aria-selected="false" aria-label="Calendar &amp; reminders"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M208,28H188V24a12,12,0,0,0-24,0v4H92V24a12,12,0,0,0-24,0v4H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28ZM68,52a12,12,0,0,0,24,0h72a12,12,0,0,0,24,0h16V76H52V52ZM52,204V100H204V204Z"/></svg><span>Calendar &amp; reminders</span></button>
+    <button id="tabbtn-shortcuts" role="tab" type="button" aria-controls="tab-shortcuts" aria-selected="false" aria-label="Shortcuts"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M224,44H32A20,20,0,0,0,12,64V192a20,20,0,0,0,20,20H224a20,20,0,0,0,20-20V64A20,20,0,0,0,224,44Zm-4,144H36V68H220ZM52,128a12,12,0,0,1,12-12H192a12,12,0,0,1,0,24H64A12,12,0,0,1,52,128Zm0-36A12,12,0,0,1,64,80H192a12,12,0,0,1,0,24H64A12,12,0,0,1,52,92Zm0,72a12,12,0,0,1,12-12h8a12,12,0,0,1,0,24H64A12,12,0,0,1,52,164Zm108,0a12,12,0,0,1-12,12H108a12,12,0,0,1,0-24h40A12,12,0,0,1,160,164Zm44,0a12,12,0,0,1-12,12h-8a12,12,0,0,1,0-24h8A12,12,0,0,1,204,164Z"/></svg><span>Shortcuts</span></button>
     <div class="nav-spacer" aria-hidden="true"></div>
     <div class="nav-foot">
-      <button id="tabbtn-account" role="tab" type="button" aria-controls="tab-account" aria-selected="false"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg><span>Account &amp; about</span></button>
+      <button id="tabbtn-account" role="tab" type="button" aria-controls="tab-account" aria-selected="false" aria-label="Account &amp; about"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20ZM79.57,196.57a60,60,0,0,1,96.86,0,83.72,83.72,0,0,1-96.86,0ZM100,120a28,28,0,1,1,28,28A28,28,0,0,1,100,120ZM194,179.94a83.48,83.48,0,0,0-29-23.42,52,52,0,1,0-74,0,83.48,83.48,0,0,0-29,23.42,84,84,0,1,1,131.9,0Z"/></svg><span>Account &amp; about</span></button>
     </div>
   </nav>
   <main class="settings-main">
   <section id="tab-general" role="tabpanel" aria-labelledby="tabbtn-general">
+  <h1 class="page-title">General</h1>
   <div class="card">
     <div class="row" id="login-row" hidden><label for="login">Open at login</label><input id="login" type="checkbox"></div>
     <div class="row" id="open-calls-row"><span class="explain"><label>Open finished calls in</label><button class="info" type="button" data-tip="After you stop, and from Recent calls"></button></span><span class="seg" id="open-calls" role="group" aria-label="Open finished calls in"><button type="button" data-v="browser">VideoDB</button><button type="button" data-v="app">Call.md app</button></span></div>
@@ -365,6 +437,7 @@
   </div>
   </section>
   <section id="tab-appearance" role="tabpanel" aria-labelledby="tabbtn-appearance" hidden>
+  <h1 class="page-title">Appearance</h1>
   <div class="card">
     <div class="row"><span>Theme</span><span class="seg" id="appearance" role="group" aria-label="Theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></span></div>
   </div>
@@ -376,6 +449,7 @@
   </div>
   </section>
   <section id="tab-recording" role="tabpanel" aria-labelledby="tabbtn-recording" hidden>
+  <h1 class="page-title">Recording</h1>
   <h2 class="seg-head" id="calls-head">Calls</h2>
   <div class="card" id="calls-card" role="group" aria-labelledby="calls-head">
     <div class="row" id="call-row"><span class="explain"><label for="call-action">When a call starts</label><button class="info" type="button" data-tip="In Zoom, Meet, Teams or Slack huddles"></button></span><select id="call-action"><option value="ask">Ask to record</option><option value="record">Record automatically</option><option value="off">Do nothing</option></select></div>
@@ -389,13 +463,18 @@
     <div class="row" id="quality-row"><label for="quality">Video quality</label><select id="quality"><option value="720p">720p</option><option value="1080p">1080p</option></select></div>
     <div class="row"><span class="explain"><label for="notice">Recording notice</label><button class="info" type="button" data-tip="A reminder to tell people, with Copy"></button></span><input id="notice" type="checkbox"></div>
   </div>
-  <h2 class="seg-head" id="recording-advanced-head">Advanced</h2>
-  <div class="card" role="group" aria-labelledby="recording-advanced-head">
-    <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
-    <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
+  <div class="adv-wrap" id="recording-advanced">
+    <button class="adv-btn" id="recording-advanced-btn" type="button" aria-expanded="false" aria-controls="recording-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="recording-advanced-head">Advanced</span><span class="adv-hint">Stop after silence · Recording limit</span></button>
+    <div class="adv-drawer" id="recording-advanced-drawer">
+      <div class="adv-inner" role="group" aria-labelledby="recording-advanced-head">
+        <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
+        <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
+      </div>
+    </div>
   </div>
   </section>
   <section id="tab-transcript" role="tabpanel" aria-labelledby="tabbtn-transcript" hidden>
+  <h1 class="page-title">Transcript &amp; coaching</h1>
   <h2 class="seg-head" id="transcript-head">Transcript</h2>
   <div class="card" role="group" aria-labelledby="transcript-head">
     <div class="row"><label for="language">Language</label><select id="language"></select></div>
@@ -413,15 +492,15 @@
   </div>
   </section>
   <section id="tab-ai" role="tabpanel" aria-labelledby="tabbtn-ai" hidden>
+  <h1 class="page-title">AI &amp; summaries</h1>
   <h2 class="seg-head" id="assistants-head">Default AI app</h2>
   <p class="lede" id="ask-signed-out" hidden>Sign in to use your calls in Claude or ChatGPT</p>
-  <p class="lede">Ask opens your default</p>
   <div class="card" id="ask-default" role="group" aria-labelledby="assistants-head" hidden>
     <div class="asst" id="asst-claude" data-assistant="claude">
       <button class="logo" type="button" aria-label="Connect Claude"></button>
       <button class="nm" type="button" aria-pressed="false">Claude <span class="def" hidden>Default</span></button>
       <div class="actions">
-        <button class="more" type="button" aria-label="Claude options" aria-expanded="false" aria-controls="actions-claude">⋯</button>
+        <button class="more" type="button" aria-label="Claude options" aria-expanded="false" aria-controls="actions-claude"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z"/></svg></button>
         <div class="acts" id="actions-claude" hidden>
           <button class="check" type="button">Check</button>
           <button class="again" type="button">Connect again</button>
@@ -434,7 +513,7 @@
       <button class="logo" type="button" aria-label="Connect ChatGPT"></button>
       <button class="nm" type="button" aria-pressed="false">ChatGPT <span class="def" hidden>Default</span></button>
       <div class="actions">
-        <button class="more" type="button" aria-label="ChatGPT options" aria-expanded="false" aria-controls="actions-chatgpt">⋯</button>
+        <button class="more" type="button" aria-label="ChatGPT options" aria-expanded="false" aria-controls="actions-chatgpt"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z"/></svg></button>
         <div class="acts" id="actions-chatgpt" hidden>
           <button class="check" type="button">Check</button>
           <button class="again" type="button">Connect again</button>
@@ -444,21 +523,30 @@
       <span class="seg opens" role="group" aria-label="ChatGPT opens in"><button type="button" data-v="app">App</button><button type="button" data-v="web">Web</button></span>
     </div>
     <div class="row" id="during-row" role="group" aria-labelledby="during-label"><span class="explain"><label id="during-label" for="open-during"><span id="open-during-name">Open</span> during calls</label><button class="info" type="button" data-tip="A chat follows the call, a few minutes in"></button></span><input id="open-during" type="checkbox" role="switch"></div>
-    <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy MCP Address" type="button"></button></div>
   </div>
-  <div class="card" id="summary-card" role="group" aria-label="Chat and summary">
+  <h2 class="seg-head" id="in-callmd-head">In Call.md</h2>
+  <div class="card" id="summary-card" role="group" aria-labelledby="in-callmd-head">
     <div class="feat" data-feature="chat">
       <div class="row"><label for="answer-here">Chat with the meeting<span class="hint need" hidden>Needs Codex or Claude Code on this computer</span></label><span class="engines" role="radiogroup" aria-label="Chat with the meeting uses"></span><input id="answer-here" type="checkbox" role="switch"></div>
       <div class="engine-note" hidden></div>
     </div>
     <div class="feat" data-feature="summary">
-      <div class="row"><span><label for="summary">Summary after each call</label><button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button></span><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
+      <div class="row"><span><label for="summary">Summary after each call</label><button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></svg></button></span><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
       <div class="engine-note" hidden></div>
     <textarea id="summary-prompt" aria-label="Summary focus" rows="3" maxlength="2000" spellcheck="true" placeholder="For example:&#10;Lead with the decisions and who owns each next step.&#10;List risks and open questions.&#10;Keep it short."></textarea>
     </div>
   </div>
+  <div class="adv-wrap" id="ai-advanced" hidden>
+    <button class="adv-btn" id="ai-advanced-btn" type="button" aria-expanded="false" aria-controls="ai-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="ai-advanced-head">Advanced</span><span class="adv-hint">Other apps</span></button>
+    <div class="adv-drawer" id="ai-advanced-drawer">
+      <div class="adv-inner" role="group" aria-labelledby="ai-advanced-head">
+        <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy MCP Address" type="button"></button></div>
+      </div>
+    </div>
+  </div>
   </section>
   <section id="tab-calendar" role="tabpanel" aria-labelledby="tabbtn-calendar" hidden>
+  <h1 class="page-title">Calendar &amp; reminders</h1>
   <h2 class="seg-head" id="meetings-head">Calendar</h2>
   <div class="card" id="meetings-card" role="group" aria-labelledby="meetings-head">
     <div class="row"><label for="meetings-sync">Upcoming meetings</label><input id="meetings-sync" type="checkbox" role="switch" aria-haspopup="dialog"></div>
@@ -477,7 +565,7 @@
   </div>
   </section>
   <section id="tab-shortcuts" role="tabpanel" aria-labelledby="tabbtn-shortcuts" hidden>
-  <div class="seg-head explain"><h2 id="shortcuts-head">Shortcuts</h2><button class="info" type="button" data-tip="They work from any app."></button></div>
+  <div class="page-title explain"><h1 id="shortcuts-head">Shortcuts</h1><button class="info" type="button" data-tip="They work from any app."></button></div>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
     <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
     <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
@@ -486,6 +574,7 @@
   </div>
   </section>
   <section id="tab-account" role="tabpanel" aria-labelledby="tabbtn-account" hidden>
+  <h1 class="page-title">Account &amp; about</h1>
   <h2 class="seg-head" id="account-head">Account</h2>
   <div class="card" role="group" aria-labelledby="account-head">
     <div class="row"><label>Account</label><span class="value"><button id="auth" type="button">Sign in</button><span class="hint" id="account">Not signed in</span></span></div>

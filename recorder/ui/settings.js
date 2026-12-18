@@ -71,6 +71,21 @@ for (const button of document.querySelectorAll('.explain .info')) {
   button.append($('quiet-stop-info').firstElementChild.cloneNode(true));
   explain(button, button.dataset.tip);
 }
+for (const select of document.querySelectorAll('select')) {
+  const wrap = document.createElement('span');
+  wrap.className = 'sel-wrap';
+  select.before(wrap);
+  wrap.append(select);
+  wrap.insertAdjacentHTML('beforeend', '<svg class="sel-caret" viewBox="0 0 256 256" aria-hidden="true"><path d="M216.49,104.49l-80,80a12,12,0,0,1-17,0l-80-80a12,12,0,0,1,17-17L128,159l71.51-71.52a12,12,0,0,1,17,17Z"/></svg>');
+}
+function setAdvanced(wrap, open) {
+  if (!wrap) return;
+  wrap.classList.toggle('open', open);
+  wrap.querySelector('.adv-btn')?.setAttribute('aria-expanded', String(open));
+}
+for (const wrap of document.querySelectorAll('.adv-wrap')) {
+  wrap.querySelector('.adv-btn').addEventListener('click', () => setAdvanced(wrap, !wrap.classList.contains('open')));
+}
 
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
@@ -387,6 +402,7 @@ function showAsk(ask, account) {
   if (!ask) return;
   const out = !account?.signedIn;
   $('ask-default').hidden = out;
+  $('ai-advanced').hidden = out;
   $('ask-signed-out').hidden = !out;
   if (out) return;
   const routes = ask.routes || [];
@@ -695,6 +711,7 @@ window.callmd.on('settings', (msg) => {
     flushPrompts();
     endCapture();
     closeOptions();
+    for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     $('meetings-sheet').close();
     document.activeElement?.blur();
     activePane = loaded = false;
@@ -708,6 +725,7 @@ window.callmd.on('settings', (msg) => {
   }
   if (msg.type === 'show') {
     activePane = true;
+    for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     if (msg.rows) {
       $('login-row').hidden = !msg.rows.login;
       $('update-quit-row').hidden = !msg.rows.updates;
@@ -715,6 +733,7 @@ window.callmd.on('settings', (msg) => {
       $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
       $('ask-default').hidden = !msg.rows.credits;
+      $('ai-advanced').hidden = !msg.rows.credits;
       $('ask-signed-out').hidden = msg.rows.credits;
       $('summary-prompt').hidden = !msg.rows.summary;
       $('summary-info').hidden = !msg.rows.summaryChoice;
@@ -757,6 +776,8 @@ function focusRow(id) {
   const tab = control && control.closest('[role="tabpanel"]');
   if (!tab) return;
   showTab(tab.id.replace(/^tab-/, ''));
+  const adv = control.closest('.adv-wrap');
+  if (adv) setAdvanced(adv, true);
   const target = control.classList.contains('seg') ? control.querySelector('[aria-pressed="true"]') || control.querySelector('button') : control;
   target.scrollIntoView({ block: 'center' });
   target.focus({ preventScroll: true });

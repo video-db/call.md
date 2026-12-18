@@ -1306,11 +1306,18 @@ test('very narrow Settings collapses the sidebar to icons and restores all eight
       }
     }
     if (compact) {
+      for (const tab of await tabs.all()) {
+        const expected = await tab.getAttribute('aria-label');
+        assert.ok(expected, 'every narrow icon rail item keeps its accessible label');
+        await tab.hover();
+        const tip = await tab.evaluate((el) => ({ content: getComputedStyle(el, '::after').content, rect: el.getBoundingClientRect().toJSON() }));
+        assert.equal(tip.content, JSON.stringify(expected));
+        assert.ok(tip.rect.height >= 36);
+      }
+      await tabs.last().focus();
       await p.keyboard.press('ArrowDown');
       assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
-      const account = tabs.last();
-      await account.hover();
-      assert.equal(await account.evaluate(el => getComputedStyle(el, '::after').content), '"Account & about"');
+      assert.equal(await p.locator('.tabs button:focus').evaluate(el => getComputedStyle(el, '::after').content), '"General"');
     }
   }
   for (const width of [580, 620, 640, 780]) {
@@ -2358,6 +2365,41 @@ test('Windows registers the bar shape even when hit testing already starts in na
   });
   await p.waitForFunction(n => window.qa.sent.filter(m => m.type === 'shape').length > n, before);
   assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
+});
+
+test('Recording and AI Advanced sections expand cleanly and keep shell parity when collapsed', async (t) => {
+  const data = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', window: { available: true } };
+  const app = await page(t, 'app', data);
+  const p = await page(t, 'settings', data, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const rows = { credits: true, summary: true, summaryChoice: true, promptHeight: 94 };
+  const bounds = (target, sel) => target.locator(sel).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  await app.evaluate(r => qa.emit({ type: 'open', view: 'settings', tab: 'recording', rows: r }), rows);
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), rows);
+  await p.evaluate(() => window.showTab('recording'));
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  assert.deepEqual(await bounds(p, '#tab-recording .card, #tab-recording .adv-wrap'), await bounds(app, '.settings-loading section, .settings-loading .adv-wrap'));
+  const recBtn = p.locator('#recording-advanced-btn');
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await p.locator('#limit').isVisible(), false);
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await p.locator('#limit').isVisible(), true);
+  assert.equal(await p.locator('#quiet-stop').isVisible(), true);
+  await p.selectOption('#limit', '120');
+  await p.locator('#tabbtn-ai').click();
+  const aiBtn = p.locator('#ai-advanced-btn');
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'false');
+  await aiBtn.focus();
+  await p.keyboard.press('Enter');
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await p.locator('#ask-copy').isVisible(), true);
+  await p.evaluate(() => { qa.data.account = { signedIn: false }; qa.emit({ type: 'changed' }); });
+  await p.waitForFunction(() => document.getElementById('ai-advanced').hidden);
 });
 
 test('Settings separates short names from explanations and live values', async t => {

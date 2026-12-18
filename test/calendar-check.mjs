@@ -411,27 +411,50 @@ test('inside a sandboxed srcdoc frame, as VideoDB shows a call page, links withi
 });
 
 for (const theme of ['light', 'dark']) {
-  test('the call\'s Copy recording link says what it copies, with its tip on hover and focus, ' + theme, async t => {
-    const p = await page(t, null, theme);
+  test('the call\'s Share and Open in VideoDB show tooltips on hover and focus, ' + theme, async t => {
+    const p = await page(t, null, theme, data);
+    await p.addInitScript(() => {
+      const orig = window.callmd.invoke;
+      window.callmd.invoke = async (ch, m) => {
+        if (m.type === 'call') {
+          return {
+            meetingId: m.id,
+            title: 'Weekly sync',
+            startedAt: Date.now() - 7200000,
+            durationSec: 1860,
+            windowApp: 'Google Meet',
+            recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=fixture123' },
+            summaryData: { status: 'ready', summary: { overview: [{ text: 'Done.', at: 1 }] } },
+            hasPage: false,
+            pageOffer: 'offer-1',
+            pagePublishable: true,
+          };
+        }
+        return orig(ch, m);
+      };
+    });
     await p.goto(new URL('../recorder/ui/app.html', import.meta.url).href);
-    const button = p.locator('#copy-link');
-    await button.evaluate((b) => { b.hidden = false; for (let n = b.parentElement; n; n = n.parentElement) n.hidden = false; });
-    assert.equal(await button.getAttribute('aria-label'), 'Copy recording link');
-    assert.equal((await button.innerText()).trim(), 'Copy recording link');
-    assert.equal(await button.getAttribute('aria-description'), 'Anyone with this link can play the recording');
-    const tip = () => button.evaluate((b) => getComputedStyle(b, '::after').content);
-    await button.hover();
-    assert.equal(await tip(), '"Anyone with this link can play the recording"', 'the tip on hover');
-    const fits = await button.evaluate((b) => { const r = b.getBoundingClientRect(); const after = getComputedStyle(b, '::after'); return after.right === '0px' && r.right <= innerWidth; });
+    await p.evaluate(() => qa.emit({ type: 'open', id: 'c1' }));
+    const share = p.locator('#share-call');
+    await share.waitFor();
+    assert.equal((await share.innerText()).trim(), 'Share');
+    assert.equal(await share.getAttribute('aria-description'), 'Copies a link to this call');
+    const tip = (loc) => loc.evaluate((b) => getComputedStyle(b, '::after').content);
+    await share.hover();
+    assert.equal(await tip(share), '"Copies a link to this call"', 'the tip on hover');
+    const fits = await share.evaluate((b) => { const r = b.getBoundingClientRect(); const after = getComputedStyle(b, '::after'); return after.right === '0px' && r.right <= innerWidth; });
     assert.ok(fits, 'the tip lines up with the button\'s end, inside the window');
-    const box = await button.boundingBox();
+    const box = await share.boundingBox();
     const width = p.viewportSize().width;
     await shot(p, 'copy-recording-link', theme, { x: width - 460, y: Math.max(0, box.y - 12), width: 460, height: box.height + 70 });
     await p.mouse.move(0, 0);
-    await button.focus();
+    await share.focus();
     await p.keyboard.press('Shift+Tab');
     await p.keyboard.press('Tab');
-    assert.equal(await tip(), '"Anyone with this link can play the recording"', 'and on keyboard focus');
+    assert.equal(await tip(share), '"Copies a link to this call"', 'and on keyboard focus');
+    const vdb = p.locator('#open-videodb');
+    await vdb.hover();
+    assert.equal(await tip(vdb), '"Opens the recording in VideoDB in your browser"');
   });
 }
 

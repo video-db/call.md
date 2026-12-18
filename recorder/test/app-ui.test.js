@@ -167,3 +167,45 @@ test('the processing steps are named from real state, the running ones say which
   assert.equal(Summary.stepItems({ ...ready, recording: { status: 'pending' }, video: false }).at(-1).label, 'Processing the audio…', 'no percentage without one reported');
   assert.equal(Summary.stepItems({ hasSpeech: false }).at(0).label, 'No speech was transcribed');
 });
+
+test('call header actions keep Share and Open in VideoDB disabled until ready and swap the menu link item once a page exists', () => {
+  const readyNoPage = UI.callHeaderActions({
+    recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=abc' },
+    hasPage: false,
+    pageOffer: 'offer-1',
+    pagePublishable: true,
+  }, { summaryReady: true });
+  assert.deepEqual(readyNoPage.share, { label: 'Share', disabled: false, tip: 'Copies a link to this call', kind: 'recording' });
+  assert.deepEqual(readyNoPage.openVdb, { label: 'Open in VideoDB', disabled: false, tip: 'Opens the recording in VideoDB in your browser' });
+  assert.deepEqual(readyNoPage.menu.map(({ id, label, disabled }) => ({ id, label, disabled })), [
+    { id: 'copy-summary', label: 'Copy summary', disabled: false },
+    { id: 'copy-call-page', label: 'Copy page link', disabled: false },
+  ]);
+
+  const readyWithPage = UI.callHeaderActions({
+    recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=abc' },
+    hasPage: true,
+    pageOffer: 'offer-2',
+    pagePublishable: true,
+  }, { summaryReady: false });
+  assert.deepEqual(readyWithPage.share, { label: 'Share', disabled: false, tip: 'Copies a link to this call', kind: 'page' });
+  assert.deepEqual(readyWithPage.menu.map(({ id, label, disabled }) => ({ id, label, disabled })), [
+    { id: 'copy-summary', label: 'Copy summary', disabled: true },
+    { id: 'copy-link', label: 'Copy recording link', disabled: false },
+  ]);
+
+  const processing = UI.callHeaderActions({ recording: { status: 'pending' }, hasPage: false, pageOffer: null, pagePublishable: false });
+  assert.equal(processing.share.disabled, true);
+  assert.equal(processing.share.tip, 'Ready when the recording finishes processing');
+  assert.equal(processing.openVdb.disabled, true);
+  assert.equal(processing.openVdb.tip, 'Ready when the recording finishes processing');
+  assert.equal(processing.menu[1].disabled, true);
+
+  for (const status of ['failed', 'none']) {
+    const unavailable = UI.callHeaderActions({ recording: { status }, hasPage: false });
+    assert.equal(unavailable.share.disabled, true);
+    assert.equal(unavailable.share.tip, 'No recording to share');
+    assert.equal(unavailable.openVdb.disabled, true);
+    assert.equal(unavailable.openVdb.tip, 'No recording to share');
+  }
+});

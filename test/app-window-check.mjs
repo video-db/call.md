@@ -528,10 +528,12 @@ try {
   await tick.click();
   for (let i = 0; i < 30 && JSON.parse(fs.readFileSync(ticks, 'utf8')).done.length; i++) await sleep(100);
   assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: [] }, 'unticking is kept too');
-  assert.equal(await page.locator('#copy-link').isHidden(), true, 'no Copy link before the recording has a link');
+  assert.equal(await page.locator('#share-call').isDisabled(), true, 'Share waits while the recording is processing');
+  assert.equal(await page.locator('#open-videodb').isDisabled(), true, 'Open in VideoDB waits while the recording is processing');
   const clipboard = process.platform === 'darwin' ? { read: () => spawnSync('pbpaste').stdout.toString(), write: (t) => spawnSync('pbcopy', { input: t }) } : null;
   const clipBefore = clipboard && clipboard.read();
-  await page.locator('#copy-summary').click();
+  await page.locator('#call-more').click();
+  await page.locator('#call-menu-summary').click();
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
   assert.match(await page.locator('#call-rail').innerText(), /Pinned moments[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
@@ -680,11 +682,12 @@ try {
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
-  assert.equal(await page.locator('#copy-link').isHidden(), false, 'Copy recording link once the recording has a link');
-  assert.equal(await page.locator('#copy-link').getAttribute('aria-label'), 'Copy recording link');
-  assert.equal(await page.locator('#copy-link').getAttribute('data-tip'), 'Anyone with this link can play the recording');
-  await page.locator('#copy-link').click();
-  await page.locator('#notice', { hasText: 'Recording link copied' }).waitFor();
+  assert.equal(await page.locator('#share-call').isDisabled(), false, 'Share is enabled once the recording has a link');
+  assert.equal(await page.locator('#share-call').getAttribute('data-tip'), 'Copies a link to this call');
+  assert.equal(await page.locator('#open-videodb').isDisabled(), false, 'Open in VideoDB is enabled once the recording has a link');
+  assert.equal(await page.locator('#open-videodb').getAttribute('data-tip'), 'Opens the recording in VideoDB in your browser');
+  await page.locator('#share-call').click();
+  await page.locator('#share-call.copied', { hasText: 'Link copied' }).waitFor();
   if (clipboard) { assert.equal(clipboard.read(), 'https://player.videodb.io/watch?v=fixture123'); clipboard.write(clipBefore); }
   assert.equal(await frame.evaluate(() => typeof window.callmd), 'undefined', 'remote iframe has no preload bridge');
   await shot('call-dark');

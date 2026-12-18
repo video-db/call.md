@@ -365,9 +365,14 @@ class VideoDB {
     }
   }
 
-  async createCaptureSession(collectionId, { wsConnectionId, metadata }) {
+  async createCaptureSession(collectionId, { wsConnectionId, name, metadata } = {}) {
     const coll = await this.conn.getCollection(collectionId);
-    return coll.createCaptureSession({ endUserId: END_USER, wsConnectionId, metadata });
+    const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 200) : null;
+    const nextMeta = {
+      ...(metadata || {}),
+      ...(cleanName ? { title: (metadata && metadata.title) || cleanName, name: (metadata && metadata.name) || cleanName } : {}),
+    };
+    return coll.createCaptureSession({ endUserId: END_USER, wsConnectionId, ...(cleanName ? { name: cleanName } : {}), metadata: nextMeta });
   }
 
   clientToken(seconds = 6 * 60 * 60) {
@@ -590,16 +595,31 @@ class VideoDB {
     return video && typeof video.name === 'string' ? video.name : null;
   }
 
-  async labelVideo(collectionId, videoId, { name = null, desiredName, index = true, languageCode = null, guard = () => {} } = {}) {
+  async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
     let named = false;
     let indexed = false;
-    if (name && typeof video.update === 'function') {
+    const rawMeta = metadata && typeof metadata === 'object'
+      ? Object.fromEntries(Object.entries(metadata).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+      : null;
+    const cleanMeta = rawMeta && Object.keys(rawMeta).length ? rawMeta : null;
+    if (name || desiredName || cleanMeta) {
       guard();
-      await video.update({ name: String(desiredName ? desiredName() : name).slice(0, 200) });
-      named = true;
+      const resolved = name || desiredName ? String(desiredName ? desiredName() : name).slice(0, 200) : '';
+      const payload = { ...(resolved ? { name: resolved } : {}), ...(cleanMeta ? { metadata: cleanMeta } : {}) };
+      if (Object.keys(payload).length) {
+        if (cleanMeta && this.sdk && this.sdk.Video && video instanceof this.sdk.Video && this.conn && this.conn.vhttp && typeof this.conn.vhttp.patch === 'function') {
+          await this.conn.vhttp.patch(['video', videoId], payload);
+          if (resolved) video.name = resolved;
+          video.metadata = { ...(video.metadata || {}), ...cleanMeta };
+          named = Boolean(resolved);
+        } else if (typeof video.update === 'function') {
+          await video.update(payload);
+          named = Boolean(resolved);
+        }
+      }
     }
     if (index && typeof video.indexSpokenWords === 'function') {
       guard();
@@ -662,10 +682,14 @@ class VideoDB {
    * SDK's uploadURL asks). A job too: { status: 'processing', jobUrl }, or
    * { status: 'done', videoId, streamUrl, playerUrl, lengthSec }.
    */
-  async startUpload(collectionId, { url, name, description }) {
+  async startUpload(collectionId, { url, name, description, metadata = null }) {
     const http = this.conn && this.conn.vhttp;
     if (!http || typeof http.post !== 'function') throw new Error('This version of the VideoDB SDK cannot save a video.');
-    return uploadAnswer(await http.post(['collection', collectionId, 'upload'], { url, name, description, media_type: 'video' }, {}, { wait: false }));
+    const rawMeta = metadata && typeof metadata === 'object'
+      ? Object.fromEntries(Object.entries(metadata).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+      : null;
+    const cleanMeta = rawMeta && Object.keys(rawMeta).length ? rawMeta : null;
+    return uploadAnswer(await http.post(['collection', collectionId, 'upload'], { url, name, description, media_type: 'video', ...(cleanMeta ? { metadata: cleanMeta } : {}) }, {}, { wait: false }));
   }
 
   /** Asks about an upload job again. */

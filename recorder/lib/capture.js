@@ -382,7 +382,7 @@ class AudioCapture {
    * the binary can do. windowWanted: a window was picked or is to be picked,
    * so a missing permission says it is for the window too.
    */
-  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false } = {}) {
+  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null } = {}) {
     this.token = sessionToken;
     this.sessionId = sessionId;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off
@@ -396,7 +396,7 @@ class AudioCapture {
     this.local = false;
     this.programLog.attach(client);
     // Before anything is sent: the capture program may ask about files of earlier calls as soon as it runs.
-    if (this.delivery) this.delivery.recordingIn(client, sessionId);
+    if (this.delivery && sessionId) this.delivery.recordingIn(client, sessionId);
     const gone = () => this.closed || this.client !== client || isCancelled();
     const bail = async () => {
       if (this.client === client) this.client = null;
@@ -537,6 +537,20 @@ class AudioCapture {
     }
     // No window chosen: the gray card, when the binary can start with it and move it to a window later.
     let placeholder = !noScreen && !window && !display && !displayError && this.caps.placeholder && this.caps.switchWindow;
+
+    if (!sessionId && typeof createSession === 'function') {
+      if (gone()) return bail();
+      try {
+        sessionId = await createSession();
+      } catch (error) {
+        if (gone()) return bail();
+        await this.shutdown();
+        throw error;
+      }
+      this.sessionId = sessionId;
+      if (gone()) return bail();
+      if (this.delivery && sessionId) this.delivery.recordingIn(client, sessionId);
+    }
 
     for (let asked = 0; ; ) {
       const channels = buildChannels({ mic, system, window, display, placeholder: !window && !display && placeholder, withMic: !this.absent.me, withSystem: !this.absent.them });

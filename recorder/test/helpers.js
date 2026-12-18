@@ -128,6 +128,7 @@ function fakeSdk(overrides = {}) {
     transcripts: [],
     timeline: null,
     sessionConfig: null,
+    sessions: [],
     generated: [],
     transcriptStops: [],
     transcriptQueries: [],
@@ -357,7 +358,9 @@ function fakeSdk(overrides = {}) {
         state.sessionConfig = cfg;
         // Every recording gets a capture session of its own: cap-1, cap-2, ...
         state.sessionCount = (state.sessionCount || 0) + 1;
-        return { id: `cap-${state.sessionCount}` };
+        const id = `cap-${state.sessionCount}`;
+        state.sessions.push({ id, ...cfg });
+        return { id, ...cfg };
       },
       getVideo: async () => {
         if (state.getVideoError) throw state.getVideoError;

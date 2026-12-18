@@ -4743,3 +4743,62 @@ test('a rejected pause or resume restores the limit warning for the actual captu
   assert.equal(lastPill(ctx).stopsAt, later(m, 93));
   assert.equal(lastPill(ctx).remainingMs, undefined);
 });
+
+test('capture sessions carry the call title at start, fall back cleanly on generic call-card starts, and defer creation on pre-flight and cancelled window picks', async (t) => {
+  // (a) Named at start
+  const ctxA = setup();
+  t.after(() => ctxA.rec.shutdown());
+  const mA = await started(ctxA, { title: 'Quarterly Planning' });
+  assert.equal(ctxA.state.sessionConfig.name, 'Quarterly Planning');
+  assert.equal(ctxA.state.sessionConfig.metadata.title, 'Quarterly Planning');
+  assert.equal(ctxA.state.sessionConfig.metadata.name, 'Quarterly Planning');
+  assert.ok(ctxA.state.sessionConfig.metadata.recording_started_at);
+  await ctxA.rec.stop();
+
+  // Generic "Meeting" from call-card without calendar falls back to time-stamped title.
+  const ctxCard = setup();
+  t.after(() => ctxCard.rec.shutdown());
+  const mCard = await started(ctxCard, { title: 'Meeting', source: 'call-card' });
+  assert.match(mCard.title, /^Meeting at \d/);
+  assert.equal(mCard.titleSource, 'time');
+  assert.equal(ctxCard.state.sessionConfig.name, mCard.title);
+  await ctxCard.rec.stop();
+
+  // Cancelled interactive --window picker creates zero sessions.
+  const ctxWin = setup({ platform: 'darwin' });
+  ctxWin.rec.d.windowRecording = true;
+  t.after(() => ctxWin.rec.shutdown());
+  ctxWin.rec.start({ title: 'Window Pick', window: true });
+  await until(() => ctxWin.rec.picker && ctxWin.rec.picker.mode === 'start', 2000, 'picker open');
+  assert.equal(ctxWin.state.sessionCount || 0, 0);
+  ctxWin.rec.answerWindow({ cancel: true });
+  await ctxWin.rec.startPromise;
+  assert.equal(ctxWin.state.sessionCount || 0, 0);
+
+  // Refused OS permissions pre-flight create zero sessions.
+  const ctxPerm = setup({ platform: 'darwin' });
+  ctxPerm.rec.d.permissions = () => ({ mic: 'denied', screen: 'denied' });
+  t.after(() => ctxPerm.rec.shutdown());
+  ctxPerm.rec.start({ title: 'No Permissions' });
+  await ctxPerm.rec.startPromise;
+  assert.equal(ctxPerm.state.sessionCount || 0, 0);
+});
+
+test('exportFailed with no_audio preserves an unplayable export record that already has video_id', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx, { title: 'Linking Video Preserved' });
+  await ctx.rec.stop();
+  // Keep video_id unplayable (linking / no player_url yet) even if pollExport ticks while testing.
+  ctx.state.video.streamUrl = null;
+  ctx.state.video.playerUrl = null;
+  const infoPath = path.join(m.dir, 'info.json');
+  const existing = store.readJson(infoPath);
+  const linkingExport = { status: 'pending', stage: 'linking', video_id: 'm-linking-1' };
+  store.writeJson(infoPath, { ...existing, export: linkingExport });
+
+  const out = ctx.rec.exportFailed(m.id, 'no_audio');
+  await tick(50);
+  assert.deepEqual(out, linkingExport);
+  assert.deepEqual(store.readJson(infoPath).export, linkingExport);
+});

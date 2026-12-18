@@ -430,3 +430,85 @@ test('a stale list is used by nothing: cards, call naming, a detected call, the 
   assert.equal(context.upcomingMeetings({ ...on }).length, 0, 'a list emptied for no calendar');
   for (const use of [/const events = upcomingMeetings\(settings\);/, /upcomingEvents: \(\) => upcomingMeetings\(\),/, /events: signal\.kind === 'detected' \? upcomingMeetings\(\) : \[\]/, /built\.meetings\.upcoming = upcomingMeetings\(s\)\./, /const event = upcomingMeetings\(\)\.find\(e => e\.id === msg\.id\);/]) assert.match(main, use);
 });
+
+test('failed calendar checks between good ones keep meetings and reminders alive until end and use backoff', async () => {
+  const h = harness();
+  const soon = (offsetStartMs = 90e3, offsetEndMs = 1800e3, id = 'e1', title = 'Secret Meeting Title') => ({
+    id,
+    title,
+    start: new Date(Date.now() + offsetStartMs).toISOString(),
+    end: new Date(Date.now() + offsetEndMs).toISOString(),
+    link: null,
+    attendees: [],
+  });
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { calendar: true, calendar_account: 'a@example.com', events: [soon()] } });
+  assert.equal(h.context.upcomingMeetings().length, 1);
+
+  // Lead 2-minute reminder fires and is logged without exposing the meeting title or id.
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder')?.eventId, 'e1');
+  const shownLog = h.logs.find((l) => l.message === 'reminder card' && l.shows === 'calendar');
+  assert.deepEqual({ shows: shownLog.shows, late: shownLog.late, busy: shownLog.busy }, { shows: 'calendar', late: false, busy: false });
+  assert.equal(JSON.stringify(shownLog).includes('Secret Meeting Title'), false);
+
+  // Two consecutive "calendar unavailable" checks back off instead of permanently stopping, and keep the list + reminder.
+  for (let i = 1; i <= 2; i++) {
+    h.fresh();
+    h.patch({ meetings_sync: { ...h.sync(), holds: {} } });
+    h.context.runMeetingsJob('claude');
+    await h.reply({ structured_output: { calendar: null, calendar_account: null, events: [] } });
+    assert.equal(h.settings.meetings_job_status.ok, false);
+    assert.equal(h.settings.meetings_job_status.reason, 'calendar unavailable');
+    assert.equal(h.hold('claude').blocked, null, 'calendar unavailable must back off, not stop permanently');
+    assert.ok(h.hold('claude').backoffMs >= 15 * 60e3);
+    assert.equal(h.context.upcomingMeetings().length, 1, `failed check ${i} keeps last good meetings`);
+    h.context.checkReminders();
+    assert.equal(h.context.questions.get('reminder')?.eventId, 'e1', `failed check ${i} keeps open reminder`);
+  }
+
+  // Once a good check arrives, backoff clears.
+  h.fresh();
+  h.patch({ meetings_sync: { ...h.sync(), holds: {} } });
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { calendar: true, calendar_account: 'a@example.com', events: [soon(90e3, 1800e3), soon(3600e3, 5400e3, 'e2', 'Later')] } });
+  assert.equal(h.hold('claude').backoffMs, 0);
+  assert.equal(h.context.upcomingMeetings().length, 2);
+
+  // Expired ended meetings drop out even when no newer read succeeded.
+  h.context.saveMeetings([{ id: 'ended', title: 'Over', start: new Date(Date.now() - 1200e3).toISOString(), end: new Date(Date.now() - 60e3).toISOString(), attendees: [] }], 'claude');
+  assert.equal(h.context.upcomingMeetings().length, 0);
+});
+
+test('a meeting that just started within 5 minutes stays in the reminder source across a 2->1 drop and triggers late reminder', async () => {
+  const h = harness();
+  const m1 = {
+    id: 'started-1',
+    title: 'Daily Sync',
+    start: new Date(Date.now() - 120e3).toISOString(),
+    end: new Date(Date.now() + 1680e3).toISOString(),
+    link: null,
+    attendees: [],
+  };
+  const m2 = {
+    id: 'later-2',
+    title: 'Later Review',
+    start: new Date(Date.now() + 3600e3).toISOString(),
+    end: new Date(Date.now() + 5400e3).toISOString(),
+    link: null,
+    attendees: [],
+  };
+  h.context.saveMeetings([m1, m2], 'claude');
+  assert.equal(h.context.upcomingMeetings().length, 2);
+
+  // Next read drops started-1 at its start time (2 -> 1); mergeUpcoming keeps started-1 for the 5-min late window.
+  h.context.runMeetingsJob('claude');
+  await h.reply({ structured_output: { calendar: true, calendar_account: 'a@example.com', events: [m2] } });
+  assert.equal(h.settings.meetings_job_status.ok, true);
+  assert.deepEqual(h.context.upcomingMeetings().map((e) => e.id), ['started-1', 'later-2']);
+
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder')?.eventId, 'started-1');
+  const lateLog = h.logs.find((l) => l.message === 'reminder card' && l.shows === 'calendar');
+  assert.equal(lateLog.late, true);
+});

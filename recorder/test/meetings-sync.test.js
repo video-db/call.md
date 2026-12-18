@@ -107,7 +107,9 @@ test('backoff by patch 6 category: limit, rate limit, offline and timeout, unrea
   const bad = Y.afterRun({}, { ok: false, reason: 'invalid output' }, now);
   assert.equal(H(bad).backoffMs, 30 * MIN);
   assert.equal(H(Y.afterRun(held({ ...H(bad), backoffMs: 4 * HOUR }), { ok: false, reason: 'invalid output' }, now)).backoffMs, 4 * HOUR, 'capped at 4 h');
-  for (const reason of ['signed out', 'not found', 'calendar unavailable']) assert.equal(H(Y.afterRun({}, { ok: false, reason }, now)).blocked, reason);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'calendar unavailable' }, now)).blocked, null);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'calendar unavailable' }, now)).backoffMs, 15 * MIN);
+  for (const reason of ['signed out', 'not found']) assert.equal(H(Y.afterRun({}, { ok: false, reason }, now)).blocked, reason);
   assert.equal(H(Y.afterRun({}, { ok: true, calendar: false }, now)).blocked, 'no-calendar');
   const cleared = Y.afterRun({ ...rate, runs: [now - MIN], lastTry: now - MIN }, { ok: true, calendar: true }, now);
   assert.deepEqual([cleared.runs, cleared.lastTry, H(cleared)], [[now - MIN], now - MIN, { blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 }], 'a good read clears the holds, keeps the budget');

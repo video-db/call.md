@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const J = require('../lib/meetings-job');
+const S = require('../lib/schedule');
 
 // Claude Code ships on (lib/claude-direct.js SHIPPED); these cases check it switched off, as development can set.
 const CLAUDE_ENV = ['CALL_MD_DEV', 'CALL_MD_CLAUDE_MEETINGS', 'CALL_MD_CLAUDE_MCP_CHECK', 'CALL_MD_CLAUDE_ANSWERS', 'CALL_MD_CLAUDE_SUMMARY'];
@@ -417,4 +418,8 @@ test("a Claude result names whose calendar it read; any other shape is refused",
   const schema = JSON.parse(args[args.indexOf('--json-schema') + 1]);
   assert.ok(schema.required.includes('calendar_account'));
   assert.deepEqual(args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--no-session-persistence')), J.CLAUDE_CALENDAR_READ);
+});
+
+test('the meetings job prompt looks back through the 5-minute late reminder window', () => {
+  assert.match(J.prompt(NOW), new RegExp(`from ${new Date(NOW - S.LATE_REMINDER_MS).toISOString().replaceAll('.', '\\.')} to `));
 });

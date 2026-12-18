@@ -138,3 +138,39 @@ test('a calendar\'s titles and attendees are clean single lines: no control or b
   const [long] = S.normalizeUpcoming([{ id: 'y', title: 'x'.repeat(400), start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z' }], now);
   assert.equal(long.title.length, 200);
 });
+
+test('activeUpcoming drops ended meetings and mergeUpcoming preserves a started meeting through the 5-min late window', () => {
+  const start = Date.parse('2026-12-11T10:00:00Z');
+  const m1 = { id: 'm1', title: 'Standup', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z' };
+  const m2 = { id: 'm2', title: 'Design Review', start: '2026-12-11T11:00:00Z', end: '2026-12-11T11:30:00Z' };
+  const prev = S.upcomingDoc([m1, m2], { source: 'claude', now: start - 60_000 });
+
+  // Two minutes after m1 started, the fresh read only returns m2 (2 -> 1 drop).
+  const now = start + 2 * 60_000;
+  const merged = S.mergeUpcoming(prev, [m2], { source: 'claude', now });
+  assert.deepEqual(merged.map((e) => e.id), ['m1', 'm2']);
+  assert.deepEqual(S.dueReminders(merged, now).map((e) => e.id), ['m1']);
+
+  // Once the 5-minute late window expires, a fresh read that omits m1 drops it.
+  const pastLate = start + S.LATE_REMINDER_MS + 1000;
+  assert.deepEqual(S.mergeUpcoming(prev, [m2], { source: 'claude', now: pastLate }).map((e) => e.id), ['m2']);
+
+  // Switching source or a disconnected calendar does not carry over events.
+  assert.deepEqual(S.mergeUpcoming(prev, [m2], { source: 'codex', now }).map((e) => e.id), ['m2']);
+  assert.deepEqual(S.mergeUpcoming({ ...prev, calendar: false }, [m2], { source: 'claude', now }).map((e) => e.id), ['m2']);
+
+  // activeUpcoming keeps an in-progress meeting until end, then drops it when ended.
+  assert.deepEqual(S.activeUpcoming(prev, start + 10 * 60_000).map((e) => e.id), ['m1', 'm2']);
+  assert.deepEqual(S.activeUpcoming(prev, Date.parse(m1.end)).map((e) => e.id), ['m2']);
+});
+
+test('dueReminders fires within the 2-minute lead window and the 5-minute late window until end', () => {
+  const start = Date.parse('2026-12-11T10:00:00Z');
+  const event = { id: 'lead', title: 'Sync', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z' };
+  assert.equal(S.dueReminders([event], start - S.REMINDER_LEAD_MS - 1).length, 0);
+  assert.equal(S.dueReminders([event], start - S.REMINDER_LEAD_MS).length, 1);
+  assert.equal(S.dueReminders([event], start + S.LATE_REMINDER_MS).length, 1);
+  assert.equal(S.dueReminders([event], start + S.LATE_REMINDER_MS + 1).length, 0);
+  const short = { id: 'short', title: 'Quick', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:03:00Z' };
+  assert.equal(S.dueReminders([short], Date.parse(short.end)).length, 0);
+});

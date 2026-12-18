@@ -3214,3 +3214,135 @@ test('setup and welcome icons follow display scale in place and stay snapped to 
     { x: 61, y: 48, width: 134, height: 160 },
   ]);
 });
+
+test('setup icons settle to stationary device-pixel offsets after card morphs and menu pop-back with motion enabled', async t => {
+  const welcome = {
+    kind: 'setup', step: 'welcome', tag: 'Welcome to Call.md',
+    text: 'Notes for every call, without taking them',
+    features: [
+      { icon: 'record', text: 'Record calls' },
+      { icon: 'transcript', text: 'Read the transcript' },
+      { icon: 'assistant', text: 'Ask about a call' },
+    ],
+  };
+  const permissions = {
+    kind: 'setup', step: 1, tag: 'Permissions', text: 'Allow recording',
+    rows: [
+      { id: 'mic', title: 'Microphone', done: true },
+      { id: 'screen', title: 'Screen & System Audio Recording' },
+    ],
+  };
+
+  for (const dpr of [1, 1.5]) {
+    const page = await fixture(t, 'light', dpr, 'MacIntel');
+    await page.setViewportSize({ width: 752, height: 430 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), false);
+    await show(page, 'idle', { blocked: false });
+
+    const waitSettled = async (sel) => {
+      await page.waitForFunction(s => {
+        if (panel.hidden || !panel.classList.contains('show')) return false;
+        if (['morphing', 'fresh', 'pop-back', 'pop-more'].some(c => panel.classList.contains(c))) return false;
+        const busy = panel.getAnimations({ subtree: true }).some(a =>
+          a.playState === 'running' &&
+          !a.effect?.pseudoElement &&
+          a.effect?.getTiming().iterations !== Infinity &&
+          !a.effect?.target?.closest?.('.howto')
+        );
+        if (busy) return false;
+        if (!s) return true;
+        const svgs = [...document.querySelectorAll(s)];
+        return svgs.length > 0 && svgs.every(svg => {
+          const r = svg.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+      }, sel);
+      if (!sel) return null;
+      return page.evaluate(s => [...document.querySelectorAll(s)].map(svg => {
+        const r = svg.getBoundingClientRect();
+        return {
+          snapX: svg.style.getPropertyValue('--snap-x'),
+          snapY: svg.style.getPropertyValue('--snap-y'),
+          edges: [r.left, r.top, r.right, r.bottom].map(n => n * devicePixelRatio),
+        };
+      }), sel);
+    };
+    const assertSnapped = (icons, label) => {
+      for (const icon of icons) {
+        const check = dpr === 1 ? icon.edges : icon.edges.slice(0, 2);
+        assert.ok(check.every(n => Math.abs(n - Math.round(n)) < .03), `${label}: ${JSON.stringify({ dpr, icon })}`);
+      }
+    };
+    const assertSameOffsets = (actual, baseline, label) => {
+      assert.equal(actual.length, baseline.length, label);
+      assert.deepEqual(
+        actual.map(i => [i.snapX, i.snapY]),
+        baseline.map(i => [i.snapX, i.snapY]),
+        label,
+      );
+      assertSnapped(actual, label);
+    };
+    const closePanel = async () => {
+      await page.evaluate(() => {
+        emit({ type: 'pill', pill: null });
+        emit({ type: 'flash-clear', slot: 'test' });
+      });
+      await page.waitForFunction(() => panel.hidden);
+    };
+
+    // Stationary baselines opened directly from closed.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    const welcomeBase = await waitSettled('.su-feat svg');
+    assertSnapped(welcomeBase, 'welcome baseline');
+    await closePanel();
+
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    const permissionsBase = await waitSettled('.su-ic svg');
+    assertSnapped(permissionsBase, 'permissions baseline');
+    await closePanel();
+
+    // Flow 1a: morph Welcome -> Permissions.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    await waitSettled('.su-feat svg');
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    await page.waitForFunction(() => panel.classList.contains('morphing'));
+    assertSameOffsets(await waitSettled('.su-ic svg'), permissionsBase, `welcome -> permissions (${dpr}x)`);
+
+    // Flow 1b: morph toast -> Welcome.
+    await closePanel();
+    await page.evaluate(() => emit({ type: 'flash', flash: { kind: 'confirm', slot: 'test', text: 'Saved', duration: 4000 } }));
+    await waitSettled(null);
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    await page.waitForFunction(() => panel.classList.contains('morphing'));
+    assertSameOffsets(await waitSettled('.su-feat svg'), welcomeBase, `toast -> welcome (${dpr}x)`);
+
+    // Flow 2: .more-open -> setup card via pop-back (Welcome and Permissions).
+    await page.locator('#more-btn').click();
+    await waitSettled(null);
+    await page.locator('#more-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('pop-back'));
+    assertSameOffsets(await waitSettled('.su-feat svg'), welcomeBase, `more pop-back -> welcome (${dpr}x)`);
+    await closePanel();
+
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    await waitSettled('.su-ic svg');
+    await page.locator('#more-btn').click();
+    await waitSettled(null);
+    await page.locator('#more-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('pop-back'));
+    assertSameOffsets(await waitSettled('.su-ic svg'), permissionsBase, `more pop-back -> permissions (${dpr}x)`);
+    await closePanel();
+
+    // Flow 3: Permissions reopen card with "Show me" infinite .howto animations still allows icon snapping.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), { ...permissions, howto: true, text: 'Allow Screen Recording' });
+    await waitSettled('.su-ic svg');
+    await page.locator('.su-link').click();
+    await page.waitForFunction(() =>
+      !panel.classList.contains('morphing') &&
+      document.querySelector('.howto-sw.turn')?.getAnimations().some(a => a.playState === 'running' && a.effect?.getTiming().iterations === Infinity)
+    );
+    const howtoIcons = await waitSettled('.su-ic svg');
+    assertSnapped(howtoIcons, `permissions show-me (${dpr}x)`);
+  }
+});

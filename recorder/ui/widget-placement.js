@@ -221,9 +221,19 @@ function alignIcons(b, origin = b.left, top = b.top) {
   }
 }
 
+function setupPanelAnimating() {
+  if (!REDUCED.matches && (panel.classList.contains('morphing') || panel.classList.contains('fresh'))) return true;
+  return panel.getAnimations({ subtree: true }).some(a =>
+    a.playState === 'running' &&
+    !a.effect?.pseudoElement &&
+    a.effect?.getTiming().iterations !== Infinity &&
+    !a.effect?.target?.closest?.('.howto')
+  );
+}
+
 function alignSetupIcons() {
   if (panel.hidden || setupBox.hidden || !panel.classList.contains('show')) return;
-  if (panel.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === 'transform')) return;
+  if (setupPanelAnimating()) return;
   const scale = devicePixelRatio;
   const changes = [];
   for (const icon of setupBox.querySelectorAll('.su-feat svg, .su-ic svg')) {
@@ -466,6 +476,6 @@ function placePopover() {
   alignSetupIcons();
 }
 new ResizeObserver(placePopover).observe(panel);
-panel.addEventListener('transitionend', (e) => {
-  if (e.target === panel && e.propertyName === 'transform') alignSetupIcons();
-});
+for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+  panel.addEventListener(event, () => alignSetupIcons());
+}

@@ -19,8 +19,8 @@ button:not(:disabled):active { transform: scale(.97); }
 button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button, input { -webkit-app-region: no-drag; }
 [hidden] { display: none !important; }
-svg.icon { width: 15px; height: 15px; fill: currentColor; stroke: none; flex: none; }
-svg.icon :is(path, rect), .hdr-icon :is(path, rect) { stroke: currentColor; stroke-width: 7; stroke-linejoin: round; paint-order: stroke; }
+svg.icon, svg.hdr-icon { fill: currentColor; stroke: none; flex: none; }
+svg.icon { width: 15px; height: 15px; }
 [data-icon], .nav-icon { display: inline-flex; }
 .window { display: flex; width: 100vw; height: 100vh; }
 .sidebar { position: relative; flex: 0 0 212px; display: flex; flex-direction: column; gap: 1px; padding: 0 10px 10px; background: var(--side); border-right: 1px solid var(--edge); }
@@ -306,8 +306,7 @@ svg.icon :is(path, rect), .hdr-icon :is(path, rect) { stroke: currentColor; stro
 .call-meta .app-glyph.small { vertical-align: 0; }
 /* An action item's tick box: tonal ember once ticked (no green on the call page except Share's Link copied). */
 .tick { flex: none; display: grid; place-items: center; width: 15px; height: 15px; margin-top: 2.5px; padding: 0; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--faint); color: #fff; }
-.tick svg { width: 10px; height: 10px; fill: currentColor; opacity: 0; transition: opacity 150ms var(--ease-out); }
-.tick svg path { stroke: currentColor; stroke-width: 7; stroke-linejoin: round; paint-order: stroke; }
+.tick svg { width: 10px; height: 10px; fill: currentColor; stroke: none; opacity: 0; transition: opacity 150ms var(--ease-out); }
 .tick[aria-checked=true] { background: var(--sw-on); box-shadow: none; }
 .tick[aria-checked=true] svg { opacity: 1; }
 .tick.fresh svg { animation: pop var(--t-micro) var(--ease-spring) both; }

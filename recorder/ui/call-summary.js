@@ -74,7 +74,7 @@
     });
     box.setAttribute('role', 'checkbox'); box.setAttribute('aria-checked', String(done)); box.setAttribute('aria-label', `Done: ${said.text}`);
     const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 256 256'); svg.setAttribute('fill', 'currentColor'); svg.setAttribute('aria-hidden', 'true');
-    const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('d', 'M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z'); svg.append(tick); box.append(svg);
+    const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('d', 'M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z'); svg.append(tick); box.append(svg);
     return box;
   }
   /** One row of a section: a dot or the action item's tick box, the words, the owner and the time that plays it. */

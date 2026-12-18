@@ -70,8 +70,34 @@
     return 'The recording ended early. The end of this call may be missing.';
   }
 
+  /** What the player slot shows when there is no embedded player frame: media progress, media failure, external ready link, or no recording. */
+  function playerPlaceholder(model, { summaryReady = false } = {}) {
+    const m = model || {}, recording = m.recording || {};
+    const readyNote = m.hasSpeech && summaryReady
+      ? 'Transcript & summary are ready'
+      : m.hasSpeech
+        ? 'Transcript is ready'
+        : summaryReady
+          ? 'Summary is ready'
+          : null;
+    if (recording.status === 'pending') {
+      const p = percent(recording.delivery && recording.delivery.percent);
+      return { kind: 'processing', title: p === null ? 'Processing recording' : 'Recording', percent: p, spinner: p === null, note: null, action: null };
+    }
+    if (recording.status === 'failed') {
+      return { kind: 'failed', title: 'Couldn’t process the recording', percent: null, spinner: false, note: readyNote, action: { type: 'open-folder', label: 'Open folder', tonal: false } };
+    }
+    if (recording.status === 'ready' && recording.playerUrl) {
+      return { kind: 'external', title: 'Recording ready', percent: null, spinner: false, note: null, action: { type: 'open-player', label: 'Open recording', tonal: true } };
+    }
+    if (recording.status === 'live') {
+      return { kind: 'live', title: 'Recording in progress', percent: null, spinner: true, note: null, action: null };
+    }
+    return { kind: 'none', title: 'No recording', percent: null, spinner: false, note: readyNote, action: null };
+  }
+
   function renderPlayer(ctx) {
-    const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = ctx.safeEmbed(m), recording = m.recording || {};
+    const { doc, el, button, S } = ctx, m = S.model, slot = doc.getElementById('player-slot'), url = ctx.safeEmbed(m);
     if (url && url === S.playerUrl && slot.querySelector('iframe')) return;
     S.playerUrl = url; slot.replaceChildren();
     if (url) {
@@ -81,19 +107,28 @@
       if (warning) slot.append(el('p', 'fine failure', warning));
       return;
     }
+    const summaryReady = Boolean(ctx.page && ctx.page.summary && ['ready', 'markdown'].includes(ctx.page.summary.summaryState(m).kind));
+    const ph = playerPlaceholder(m, { summaryReady });
     const box = el('div', 'player-placeholder');
-    if (recording.status === 'pending') {
-      const waiting = m.pending && m.pending.recording;
-      if (waiting) box.append(el('span', 'spinner'));
-      box.append(el('strong', '', waiting ? `Processing the ${m.video ? 'video' : 'audio'}` : 'Still processing'));
-      const p = percent(recording.delivery && recording.delivery.percent);
-      if (p !== null) { const pct = el('small'); pct.id = 'player-percent'; pct.append(ctx.counting('player', p)); box.append(pct); }
-      if (!waiting) box.append(el('small', '', 'You can come back to this call later.'));
-    } else if (recording.status === 'failed') {
-      box.append(el('strong', 'failure', 'Couldn’t process the recording'), button('Open folder', 'button', () => ctx.action({ type: 'open-folder', id: S.selected })));
-    } else if (recording.status === 'ready' && recording.playerUrl) {
-      box.append(el('strong', '', 'Recording ready'), button('Open recording', 'button tonal', () => ctx.action({ type: 'open-player', id: S.selected })));
-    } else box.append(el('strong', '', recording.status === 'live' ? 'Recording in progress' : 'No recording to play'), el('small', '', m.hasSpeech ? 'Your transcript is available on the left.' : 'No speech was transcribed in this call.'));
+    if (ph.spinner) {
+      const spin = el('span', 'status-spin'); spin.setAttribute('aria-hidden', 'true');
+      box.append(spin);
+    }
+    const title = el('span', 'ph-title');
+    if (ph.kind === 'processing' && ph.percent !== null) {
+      title.id = 'player-percent';
+      title.append(doc.createTextNode('Recording · '), ctx.counting('player', ph.percent));
+      const bar = el('div', 'ph-bar'), fill = el('i');
+      bar.setAttribute('aria-hidden', 'true');
+      fill.style.width = `${ph.percent}%`;
+      bar.append(fill);
+      box.append(title, bar);
+    } else {
+      title.textContent = ph.title;
+      box.append(title);
+    }
+    if (ph.note) box.append(el('span', 'ph-note', ph.note));
+    if (ph.action) box.append(button(ph.action.label, ph.action.tonal ? 'act-btn tonal' : 'act-btn', () => ctx.action({ type: ph.action.type, id: S.selected })));
     slot.append(box);
   }
   /** The thin track under the player, with a mark at each pin: a click plays it, pointing at it shows its words. */
@@ -254,7 +289,7 @@
   }
   function render(ctx) { renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx); renderRest(ctx); }
 
-  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, renderPlayer, render, updateAsk };
+  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, playerPlaceholder, renderPlayer, render, updateAsk };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).rail = api;
 })(typeof window !== 'undefined' ? window : null);

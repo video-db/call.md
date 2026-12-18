@@ -3416,6 +3416,27 @@ test('dictation and its unnamed end stay out of idle detection and live calls', 
   await ctx.rec.stop();
 });
 
+test('repeated screen recorder mic activity (Screen Studio 18x in one session) raises zero meeting detections', async () => {
+  const ctx = setup();
+  const told = [];
+  ctx.rec.d.ui.meeting = (signal) => told.push(signal.kind);
+  for (let i = 0; i < 18; i++) {
+    const app = i % 2 === 0 ? 'com.timpler.screenstudio' : 'com.timpler.screenstudio.helper';
+    ctx.rec.onMeetingSignal(null, { kind: 'detected', app, microphone: true });
+    assert.ok(!ctx.rec.idleCall);
+    ctx.rec.onMeetingSignal(null, { kind: 'ended' });
+  }
+  assert.deepEqual(told, []);
+  const m = await started(ctx);
+  ctx.rec.onMeetingSignal(m, { kind: 'detected', app: 'us.zoom.xos', microphone: true });
+  ctx.rec.onMeetingSignal(m, { kind: 'detected', app: 'com.timpler.screenstudio', microphone: true });
+  assert.equal(m.callApp, 'us.zoom.xos');
+  assert.equal(m.ends.micDetection, null);
+  ctx.rec.onMeetingSignal(m, { kind: 'ended' });
+  assert.deepEqual(told, ['detected']);
+  await ctx.rec.stop();
+});
+
 test("a recording's call app: the call app that was noticed, which an app that is not a call app (dictation, a voice note) never replaces", async () => {
   const ctx = setup();
   const told = [];

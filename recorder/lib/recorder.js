@@ -46,7 +46,7 @@ const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
 const consent = require('./consent');
-const { dictationApp, knownCallApp } = require('./callcard');
+const { nonCallApp, knownCallApp } = require('./callcard');
 const { deadline } = require('./deadline');
 
 const SIDES = ['me', 'them'];
@@ -3769,7 +3769,7 @@ class Recorder {
     // Events from the idle watcher or a previous recording cannot arm a live recording.
     if (m !== this.m && (m || this.m?.live)) return;
     // Capture omits the app on end. Pair it with the latest detection before touching the recorded call.
-    if (signal.kind === 'detected') this.dictating = dictationApp(signal.app);
+    if (signal.kind === 'detected') this.dictating = nonCallApp(signal.app);
     if (this.dictating) {
       if (m) m.ends.micDetection = null;
       if (signal.kind === 'ended') this.dictating = false;

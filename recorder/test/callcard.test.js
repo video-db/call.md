@@ -104,7 +104,7 @@ test('knownCallApp: only the call apps and browsers of the card\'s table, with m
 test('holdMs and quietsApp: a call app, a browser or the camera asks at once; another app on the microphone waits 30 s, and its unanswered card keeps it quiet', () => {
   const sig = (app, camera = false) => ({ kind: 'detected', app, camera, microphone: !camera });
   for (const s of [sig('us.zoom.xos'), sig('Zoom.exe'), sig('com.google.Chrome.helper'), sig(null, true), sig('com.electron.wispr-flow', true), { kind: 'ended' }]) assert.equal(C.holdMs(s), 0, JSON.stringify(s));
-  for (const s of [sig('com.example.voicenotes'), sig('Voice Notes.exe'), sig('com.loom.desktop'), sig(null)]) assert.equal(C.holdMs(s), C.HOLD_MS, JSON.stringify(s));
+  for (const s of [sig('com.example.voicenotes'), sig('Voice Notes.exe'), sig('com.example.podcast'), sig(null)]) assert.equal(C.holdMs(s), C.HOLD_MS, JSON.stringify(s));
   assert.equal(C.HOLD_MS, 30_000);
   assert.equal(C.quietsApp({ kind: 'detected', app: 'com.example.voicenotes' }), true);
   assert.equal(C.quietsApp({ kind: 'detected', app: null }), false, 'a card that names no app (the camera alone; always so on Windows) silences nothing');
@@ -115,16 +115,38 @@ test('holdMs and quietsApp: a call app, a browser or the camera asks at once; an
 const step = (signal, extra = {}) => C.meetingStep(signal, { settings: {}, cards: [], dismissed: new Map(), dnd: false, status: 'idle', info: { busy: false, recording: false }, events: [], now: NOW, ...extra });
 const soon = [{ id: 'e1', title: 'Weekly sync', start: new Date(NOW + 2 * 60_000).toISOString(), end: new Date(NOW + 32 * 60_000).toISOString(), link: 'https://zoom.us/j/1' }];
 
-test('recognized voice input never offers or automatically starts a recording', () => {
-  for (const app of ['com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper', 'com.apple.inputmethod.ironwood']) {
+test('recognized non-call microphone apps (screen recorders, dictation, voice assistants) never offer or automatically start a recording', () => {
+  const nonCallIds = [
+    // Screen recorders
+    'com.timpler.screenstudio', 'com.timpler.screenstudio.helper', 'Screen Studio', 'screenstudio.exe',
+    'com.loom.desktop', 'loom.exe', 'com.obsproject.obs-studio', 'obs64.exe',
+    'pl.maketheweb.cleanshotx', 'com.wulkano.kap', 'com.apple.QuickTimePlayerX', 'com.apple.screencaptureui',
+    'com.techsmith.camtasia2024', 'com.techsmith.snagit.helper', 'net.telestream.screenflow10',
+    'com.descript.beachcube', 'tv.tella.desktop', 'so.cap.desktop', 'sharex.exe', 'gamebar.exe', 'simplescreenrecorder',
+    'com.videodb.record-md', 'com.videodb.bloom',
+    // Dictation tools
+    'com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper',
+    'com.apple.inputmethod.ironwood', 'com.talonvoice.talon', 'com.aquavoice.aquavoice', 'com.spokenly.app', 'voiceaccess.exe',
+    // Voice assistants
+    'com.apple.siri', 'com.apple.assistantd', 'com.microsoft.copilot', 'com.openai.chat', 'com.anthropic.claudefordesktop',
+  ];
+  for (const app of nonCallIds) {
     const signal = detected(app);
-    assert.equal(C.dictationApp(app), true);
-    assert.equal(C.holdMs(signal), 0);
-    assert.equal(C.detectedCard(signal, ctx()), null);
-    assert.equal(step(signal, { settings: { call_action: 'record' } }).act, 'none');
+    assert.equal(C.nonCallApp(app), true, app);
+    assert.equal(C.dictationApp(app), true, app);
+    assert.equal(C.holdMs(signal), 0, app);
+    assert.equal(C.detectedCard(signal, ctx({ events: soon })), null, app);
+    assert.equal(step(signal, { settings: { call_action: 'record' }, events: soon }).act, 'none', app);
   }
   assert.equal(step({ kind: 'detected', camera: true, guess: 'com.electron.wispr-flow' }).act, 'none');
-  assert.equal(C.holdMs(detected('com.electron.wispr-flow-other')), 30_000);
+  const guessedScreenRec = { kind: 'detected', camera: false, microphone: true, app: null, guess: 'com.timpler.screenstudio' };
+  assert.equal(C.holdMs(guessedScreenRec), 0);
+  assert.equal(C.detectedCard(guessedScreenRec, ctx()), null);
+  assert.equal(step(guessedScreenRec, { settings: { call_action: 'record' } }).act, 'none');
+  for (const unknown of ['com.electron.wispr-flow-other', 'com.techsmith.camtasia-other', 'com.example.voicenotes']) {
+    assert.equal(C.nonCallApp(unknown), false, unknown);
+    assert.equal(C.holdMs(detected(unknown)), C.HOLD_MS, unknown);
+  }
 });
 
 test('a detected call: a card, or a recording at once with Record automatically; nothing while paused', () => {

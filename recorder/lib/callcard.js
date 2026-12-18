@@ -110,6 +110,8 @@ const NON_CALL_PREFIXES = [
   'com.techsmith.camtasia',
   'com.techsmith.snagit',
 ];
+const HELPER_SUFFIX = /^\.helper(?:\.(?:renderer|gpu|plugin|network|alerts|utility|audio))?$/;
+const VERSION_AND_HELPER_SUFFIX = /^(?:\d{1,4})?(?:\.helper(?:\.(?:renderer|gpu|plugin|network|alerts|utility|audio))?)?$/;
 
 function nonCallApp(appId) {
   if (typeof appId !== 'string') return false;
@@ -117,14 +119,10 @@ function nonCallApp(appId) {
   if (!id) return false;
   if (NON_CALL_APPS.has(id)) return true;
   for (const prefix of NON_CALL_PREFIXES) {
-    if (id === prefix) return true;
-    if (id.startsWith(prefix)) {
-      const next = id[prefix.length];
-      if (next === '.' || (next >= '0' && next <= '9')) return true;
-    }
+    if (id.startsWith(prefix) && VERSION_AND_HELPER_SUFFIX.test(id.slice(prefix.length))) return true;
   }
   for (const entry of NON_CALL_APPS) {
-    if (!entry.endsWith('.exe') && entry.includes('.') && id.startsWith(`${entry}.`)) return true;
+    if (!entry.endsWith('.exe') && entry.includes('.') && id.startsWith(entry) && HELPER_SUFFIX.test(id.slice(entry.length))) return true;
   }
   return false;
 }

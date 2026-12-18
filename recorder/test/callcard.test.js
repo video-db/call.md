@@ -118,17 +118,17 @@ const soon = [{ id: 'e1', title: 'Weekly sync', start: new Date(NOW + 2 * 60_000
 test('recognized non-call microphone apps (screen recorders, dictation, voice assistants) never offer or automatically start a recording', () => {
   const nonCallIds = [
     // Screen recorders
-    'com.timpler.screenstudio', 'com.timpler.screenstudio.helper', 'Screen Studio', 'screenstudio.exe',
+    'com.timpler.screenstudio', 'com.timpler.screenstudio.helper', 'com.timpler.screenstudio.helper.renderer', 'Screen Studio', 'screenstudio.exe',
     'com.loom.desktop', 'loom.exe', 'com.obsproject.obs-studio', 'obs64.exe',
     'pl.maketheweb.cleanshotx', 'com.wulkano.kap', 'com.apple.QuickTimePlayerX', 'com.apple.screencaptureui',
-    'com.techsmith.camtasia2024', 'com.techsmith.snagit.helper', 'net.telestream.screenflow10',
+    'com.techsmith.camtasia2024', 'com.techsmith.camtasia2024.helper', 'com.techsmith.snagit2024', 'com.techsmith.snagit.helper', 'net.telestream.screenflow10',
     'com.descript.beachcube', 'tv.tella.desktop', 'so.cap.desktop', 'sharex.exe', 'gamebar.exe', 'simplescreenrecorder',
     'com.videodb.record-md', 'com.videodb.bloom',
     // Dictation tools
     'com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper',
     'com.apple.inputmethod.ironwood', 'com.talonvoice.talon', 'com.aquavoice.aquavoice', 'com.spokenly.app', 'voiceaccess.exe',
     // Voice assistants
-    'com.apple.siri', 'com.apple.assistantd', 'com.microsoft.copilot', 'com.openai.chat', 'com.anthropic.claudefordesktop',
+    'com.apple.siri', 'com.apple.assistantd', 'com.microsoft.copilot', 'com.openai.chat', 'com.openai.chat.helper', 'com.anthropic.claudefordesktop',
   ];
   for (const app of nonCallIds) {
     const signal = detected(app);
@@ -143,9 +143,17 @@ test('recognized non-call microphone apps (screen recorders, dictation, voice as
   assert.equal(C.holdMs(guessedScreenRec), 0);
   assert.equal(C.detectedCard(guessedScreenRec, ctx()), null);
   assert.equal(step(guessedScreenRec, { settings: { call_action: 'record' } }).act, 'none');
-  for (const unknown of ['com.electron.wispr-flow-other', 'com.techsmith.camtasia-other', 'com.example.voicenotes']) {
+  for (const unknown of [
+    'com.electron.wispr-flow-other',
+    'com.techsmith.camtasia-other',
+    'com.techsmith.camtasia2meet',
+    'com.techsmith.snagit2024-meet',
+    'com.openai.chat.conference',
+    'com.example.voicenotes',
+  ]) {
     assert.equal(C.nonCallApp(unknown), false, unknown);
     assert.equal(C.holdMs(detected(unknown)), C.HOLD_MS, unknown);
+    assert.notEqual(C.detectedCard(detected(unknown), ctx()), null, unknown);
   }
 });
 

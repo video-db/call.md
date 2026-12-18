@@ -1297,20 +1297,20 @@ test('Saved, Watch and page actions keep the selected call id, and Cancel leaves
   const p = await page(t, 'widget', {});
   const meeting = '2026-10-30-1030-weekly-sync';
   await p.evaluate(() => qa.emit({ type: 'state', state: { status: 'idle', visible: true, signedIn: true, options: {} } }));
-  for (const [id, label] of [['open-review', 'Open'], ['open-review', 'Watch'], ['copy-page', 'Copy link'], ['take-down', 'Cancel'], ['take-down', 'Take down']]) {
-    await p.evaluate(({ id, label, meeting }) => {
+  for (const [id, label, pageOffer] of [['open-review', 'Open'], ['open-review', 'Watch'], ['copy-page', 'Copy link'], ['copy-page', 'Copy link', 'offer-1'], ['take-down', 'Cancel'], ['take-down', 'Take down']]) {
+    await p.evaluate(({ id, label, meeting, pageOffer }) => {
       qa.sent = [];
       qa.emit({ type: 'flash', flash: {
-        kind: label === 'Open' ? 'saved' : 'hint', tag: 'Call', text: 'Weekly sync', meeting,
+        kind: label === 'Open' ? 'saved' : 'hint', tag: 'Call', text: 'Weekly sync', meeting, ...(pageOffer ? { pageOffer } : {}),
         actions: [{ id, label: id === 'take-down' ? 'Take down' : label, quiet: true }],
       } });
-    }, { id, label, meeting });
+    }, { id, label, meeting, pageOffer });
     if (label === 'Cancel') {
       await p.hover('#msg');
       await p.getByRole('button', { name: 'Cancel', exact: true }).click();
     } else await p.locator('#msg-actions button').click();
     const sent = await p.evaluate(() => qa.sent.filter(m => m.type === 'open-review' || m.type === 'page-action'));
-    const wanted = id === 'open-review' ? { type: id, meeting } : { type: 'page-action', id, meeting };
+    const wanted = id === 'open-review' ? { type: id, meeting } : { type: 'page-action', id, meeting, ...(id === 'copy-page' && pageOffer ? { pageOffer } : {}) };
     assert.deepEqual(sent, label === 'Cancel' ? [] : [wanted]);
   }
 });

@@ -155,20 +155,44 @@ test('a test-server player outside this page CSP uses the external-player fallba
   assert.equal(UI.safeEmbed({ embed: 'https://test.example/embed?v=abcd1234', embedHosts: ['test.example'] }), null);
 });
 
-test('the processing steps are named from real state, the running ones say which of how many, and show only while something processes', () => {
-  const model = { hasSpeech: true, summaryData: { status: 'pending' }, pending: { coach: true, summary: true }, recording: { status: 'pending', delivery: { percent: 44 } }, video: true };
-  assert.deepEqual(Summary.stepItems(model).map(({ key, label, kind, step }) => [key, label, kind, step && `${step.at}/${step.of}`]), [['transcript', 'Transcript saved', 'done', undefined], ['summary', 'Writing the summary…', 'now', '2/4'], ['coach', 'The coach’s notes', 'wait', undefined], ['media', 'Processing the video… 44%', 'now', '4/4']]);
-  assert.equal(Summary.processing(model), true);
-  const summarised = { ...model, summaryData: { status: 'ready', summary: { overview: [{ text: 'Done', at: 1 }] } }, pending: { coach: true } };
-  assert.deepEqual(Summary.stepItems(summarised).map(({ label }) => label), ['Transcript saved', 'Summary written', 'Writing the coach’s notes…', 'Processing the video… 44%']);
-  const ready = { ...summarised, pending: {}, coachSource: 'ai', recording: { status: 'ready' } };
-  assert.deepEqual(Summary.stepItems(ready).map(({ label, kind, step }) => [label, kind, step]), [['Transcript saved', 'done', undefined], ['Summary written', 'done', undefined], ['Coach’s notes written', 'done', undefined], ['Video ready', 'done', undefined]]);
-  assert.equal(Summary.processing(ready), false, 'an old ready call shows no steps');
-  const failed = { ...ready, recording: { status: 'failed' }, video: false };
-  assert.deepEqual(Summary.stepItems(failed).at(-1), { key: 'media', label: 'Couldn’t process the recording', kind: 'bad', folder: true });
-  assert.equal(Summary.processing(failed), true);
-  assert.equal(Summary.stepItems({ ...ready, recording: { status: 'pending' }, video: false }).at(-1).label, 'Processing the audio…', 'no percentage without one reported');
-  assert.equal(Summary.stepItems({ hasSpeech: false }).at(0).label, 'No speech was transcribed');
+test('the inline status strip reports only pending summary or coach notes, hiding once both settle', () => {
+  const readyNotes = { summaryData: { status: 'ready', summary: { overview: [{ text: 'Done', at: 1 }] } }, pending: {} };
+  assert.deepEqual(Summary.notesStatus({ summaryData: { status: 'pending' }, pending: { summary: true, coach: true } }), { kind: 'processing', label: 'Writing summary & coach insights' });
+  assert.deepEqual(Summary.notesStatus({ summaryData: { status: 'pending' }, pending: { summary: true, coach: false } }), { kind: 'processing', label: 'Writing summary' });
+  assert.deepEqual(Summary.notesStatus({ ...readyNotes, pending: { coach: true } }), { kind: 'processing', label: 'Writing coach insights' });
+  assert.equal(Summary.notesStatus({ ...readyNotes, recording: { status: 'pending', delivery: { percent: 64 } } }), null);
+  assert.equal(Summary.notesStatus({ ...readyNotes, recording: { status: 'failed' } }), null);
+  assert.equal(Summary.notesStatus({ summaryTimedOut: true, summaryData: { status: 'pending' }, pending: {} }), null);
+});
+
+test('the player slot owns media progress, failures and offline recording states', () => {
+  assert.deepEqual(
+    Rail.playerPlaceholder({ recording: { status: 'pending', delivery: { percent: 64 } } }, { summaryReady: true }),
+    { kind: 'processing', title: 'Recording', percent: 64, spinner: false, note: null, action: null },
+  );
+  assert.deepEqual(
+    Rail.playerPlaceholder({ recording: { status: 'pending' } }, { summaryReady: false }),
+    { kind: 'processing', title: 'Processing recording', percent: null, spinner: true, note: null, action: null },
+  );
+  assert.deepEqual(
+    Rail.playerPlaceholder({ hasSpeech: true, recording: { status: 'failed' } }, { summaryReady: true }),
+    { kind: 'failed', title: 'Couldn’t process the recording', percent: null, spinner: false, note: 'Transcript & summary are ready', action: { type: 'open-folder', label: 'Open folder', tonal: false } },
+  );
+  assert.equal(Rail.playerPlaceholder({ hasSpeech: true, recording: { status: 'failed' } }, { summaryReady: false }).note, 'Transcript is ready');
+  assert.equal(Rail.playerPlaceholder({ hasSpeech: false, recording: { status: 'failed' } }, { summaryReady: true }).note, 'Summary is ready');
+  assert.equal(Rail.playerPlaceholder({ hasSpeech: false, recording: { status: 'failed' } }, { summaryReady: false }).note, null);
+  assert.deepEqual(
+    Rail.playerPlaceholder({ recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=abc' } }),
+    { kind: 'external', title: 'Recording ready', percent: null, spinner: false, note: null, action: { type: 'open-player', label: 'Open recording', tonal: true } },
+  );
+  assert.deepEqual(
+    Rail.playerPlaceholder({ recording: { status: 'live' } }),
+    { kind: 'live', title: 'Recording in progress', percent: null, spinner: true, note: null, action: null },
+  );
+  assert.deepEqual(
+    Rail.playerPlaceholder({ hasSpeech: true, recording: { status: 'none' } }, { summaryReady: false }),
+    { kind: 'none', title: 'No recording', percent: null, spinner: false, note: 'Transcript is ready', action: null },
+  );
 });
 
 test('call header actions keep Share and Open in VideoDB disabled until ready and swap the menu link item once a page exists', () => {

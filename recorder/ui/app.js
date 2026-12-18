@@ -184,7 +184,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { stepsWas: {}, arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
     const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
@@ -770,6 +770,10 @@
     moreMenu.append(sumItem, linkItem);
     actions.append(shareBtn, vdbBtn, moreBtn, moreMenu);
     head.append(titleWrap, actions);
+    const strip = el('div', 'status-strip'); strip.id = 'status-strip'; strip.dataset.statusStrip = ''; strip.setAttribute('role', 'status'); strip.hidden = true;
+    const spin = el('span', 'status-spin'); spin.setAttribute('aria-hidden', 'true');
+    const stripText = el('span'); stripText.id = 'status-text'; stripText.dataset.statusText = '';
+    strip.append(spin, stripText);
     const grid = el('div', 'call-grid'), body = el('section', 'call-body'), rail = el('aside', 'rail');
     body.id = 'call-body'; rail.id = 'call-rail'; rail.setAttribute('aria-label', 'Recording and moments');
     body.addEventListener('scroll', closeCallMenu);
@@ -785,14 +789,14 @@
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
     const ask = el('div'); ask.id = 'ask-box';
     const rest = el('div'); rest.id = 'rail-rest';
-    body.append(tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, grid);
+    body.append(strip, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {
     if (typeof id !== 'string' || !id) { showCalls(); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.showSteps = false; S.stepsWas = {}; S.arrival = null; counts.delete('player'); for (const k of [...counts.keys()]) if (k.startsWith('step-')) counts.delete(k); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };
@@ -906,6 +910,13 @@
       linkItem.querySelector('span').textContent = actions.menu[1].label;
     }
   }
+  function renderStatusStrip(m) {
+    const strip = $('status-strip'), stripText = $('status-text');
+    if (!strip || !stripText) return;
+    const status = page.summary.notesStatus(m);
+    strip.hidden = !status;
+    stripText.textContent = status ? status.label : '';
+  }
   function renderCall() {
     const m = S.model;
     const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
@@ -913,8 +924,8 @@
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));
     quoteHide();
-    if (page.summary.processing(m)) S.showSteps = true;
     renderCallHeader(m);
+    renderStatusStrip(m);
     // Do not disturb a transcript search caret when processing status changes.
     const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
     const scroll = $('call-body').scrollTop;

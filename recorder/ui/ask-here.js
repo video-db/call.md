@@ -2,19 +2,19 @@
 
 /**
  * Answers in Call.md: a call's question answered here by the person's own agent on this computer, Codex or Claude
- * Code (main.js askHere; lib/acp.js, lib/claude-direct.js), in the call page's answer area (ui/call-rail.js). Ask stays
- * Claude or ChatGPT; with Answers on, "Or answer here with …" opens the field. Loaded after app.js; works through these
- * ids when they are there:
- *   #ask-here-toggle (opens #ask-here-form; again, or Esc, closes it), #ask-here (the input), #ask-here-stop,
+ * Code (main.js askHere; lib/acp.js, lib/claude-direct.js), in the call page's unified Ask box (ui/call-rail.js).
+ * Loaded after app.js; works through these ids when they are there:
+ *   #ask-target-app / #ask-target-here (target switcher between default AI app and local agent),
+ *   #ask-form (the unified form), #ask-input (the input), #ask-here-stop,
  *   #ask-here-copy, #ask-here-open, #ask-here-fix (How to sign in / update / install: Settings › Assistants)
  *   #ask-here-answer (state classes: thinking, streaming, done, stopped, failed)
  *   #ask-here-q, #ask-here-body, #ask-here-meta (nothing from the agent is ever HTML: the answer's markdown becomes
  *   text nodes and <strong>/<code> made here, line breaks kept by the body's pre-wrap)
  *   #ask-here-consent (once per agent: the Codex disclosure on this page),
  *   #ask-here-consent-ok, #ask-here-consent-cancel
- *   suggestions: any [data-ask-here-question] inside #ask-box (none since Ask keeps its suggestions)
- * While an answer runs, #ask-here and the suggestions are disabled. Copy says "Copied" in #ask-here-meta for 1.5 s.
- * Off, or not ready, it does nothing: Ask opens Claude or ChatGPT as before.
+ *   suggestions: any [data-ask-here-question] inside #ask-box (active while #ask-box is in local-answer mode)
+ * While an answer runs, #ask-input and the suggestions are disabled. Copy says "Copied" in #ask-here-meta for 1.5 s.
+ * Off, or in app mode, it leaves external Ask to ui/call-rail.js.
  */
 (() => {
   const root = window;
@@ -24,7 +24,8 @@
   let token = null;
   let answerForm = null;
   let recording = false;
-  const answering = () => answerForm && answerForm === $('ask-here-form');
+  const isHereMode = () => $('ask-box')?.dataset.hereOn === 'true' && $('ask-box')?.dataset.mode === 'here';
+  const answering = () => answerForm && answerForm === $('ask-form');
   let answer = ''; // the answer's text as it came, redrawn into #ask-here-body
 
   // A safe subset of markdown, built with DOM methods only: **bold** and headings bold, `code` as code, list items
@@ -71,12 +72,14 @@
     for (const s of STATES) box.classList.toggle(s, s === state);
   };
   const setAnswering = (on) => {
-    answerForm = on ? $('ask-here-form') : null;
+    answerForm = on ? $('ask-form') : null;
     const stop = $('ask-here-stop');
     if (stop) stop.hidden = !on;
-    const input = $('ask-here');
-    if (input) input.disabled = on || recording;
-    for (const b of doc.querySelectorAll('#ask-box [data-ask-here-question]')) b.disabled = on;
+    const input = $('ask-input');
+    if (input) input.disabled = on || (isHereMode() && recording);
+    for (const b of doc.querySelectorAll('#ask-box [data-ask-here-question]')) b.disabled = on || (isHereMode() && recording);
+    const appBtn = $('ask-target-app');
+    if (appBtn) appBtn.disabled = on;
   };
   // The meta line, unless "Copied" is showing: then the line it goes back to.
   const setMeta = (text) => {
@@ -110,8 +113,8 @@
   // The form belongs to one visit to one call. A delayed reply must never ask about another call.
   let waiting = null;
   function current(request) {
-    return waiting === request && request.id === currentCall() && request.form === $('ask-here-form') &&
-      !request.form.hidden && !$('ask-here').disabled;
+    return waiting === request && request.id === currentCall() && request.form === $('ask-form') &&
+      isHereMode() && !$('ask-input')?.disabled;
   }
   function hideConsent() {
     const box = $('ask-here-consent');
@@ -122,8 +125,8 @@
   async function askQuestion(question) {
     const q = String(question || '').trim();
     const id = currentCall();
-    const form = $('ask-here-form');
-    if (!q || !id || !form || form.hidden || $('ask-here').disabled) return;
+    const form = $('ask-form');
+    if (!q || !id || !form || !isHereMode() || $('ask-input')?.disabled) return;
     hideConsent();
     const request = { id, form, question: q };
     waiting = request;
@@ -141,54 +144,42 @@
     box.hidden = false;
   }
 
-  // "Or answer here with …" (#ask-here-toggle): opens the field under Ask's suggestions; again, or Esc, closes it.
-  function setOpen(open) {
-    const form = $('ask-here-form');
-    const toggle = $('ask-here-toggle');
-    if (!form) return;
-    if (!open) hideConsent();
-    form.hidden = !open;
-    if (toggle) toggle.setAttribute('aria-expanded', String(open));
-    if (open) {
-      const input = $('ask-here');
-      if (input && !input.disabled) input.focus();
-    }
-  }
-
-  // Delegated: the markup is drawn and redrawn by app.js.
+  // Delegated: the markup is drawn and redrawn by app.js / call-rail.js.
   doc.addEventListener('input', (e) => {
-    if (e.target === $('ask-here')) hideConsent();
+    if (e.target === $('ask-input')) hideConsent();
   });
   doc.addEventListener('submit', (e) => {
-    const input = $('ask-here');
-    if (!input || !e.target.contains(input)) return;
+    const input = $('ask-input');
+    if (!input || !e.target.contains(input) || !isHereMode()) return;
     e.preventDefault();
     if (!answering()) askQuestion(input.value);
   }, true);
   doc.addEventListener('keydown', (e) => {
-    const input = $('ask-here');
-    if (e.key === 'Escape' && input && (e.target === input || e.target.closest('#ask-here-consent')) && !answering()) {
+    const input = $('ask-input');
+    if (e.key === 'Escape' && isHereMode() && input && (e.target === input || e.target.closest('#ask-here-consent')) && !answering()) {
       e.preventDefault();
       e.stopPropagation(); // app.js also uses Escape to leave the call
-      return void setOpen(false);
+      hideConsent();
+      const appBtn = $('ask-target-app'), switcher = $('ask-target');
+      if (appBtn && switcher && !switcher.hidden) appBtn.click();
+      return;
     }
-    if (e.target !== input || e.key !== 'Enter' || e.shiftKey || input.closest('form')) return;
+    if (!isHereMode() || e.target !== input || e.key !== 'Enter' || e.shiftKey || input.closest('form')) return;
     e.preventDefault();
     if (!answering()) askQuestion(input.value);
   }, true);
   doc.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     if (!t) return;
+    if (t.closest('#ask-target-app')) {
+      hideConsent();
+      return;
+    }
     const suggestion = t.closest('#ask-box [data-ask-here-question]');
-    if (suggestion && !answering()) {
+    if (suggestion && isHereMode() && !answering()) {
       e.preventDefault();
       e.stopPropagation();
       return void askQuestion(suggestion.dataset.askHereQuestion);
-    }
-    if (t.closest('#ask-here-toggle')) {
-      e.preventDefault();
-      const form = $('ask-here-form');
-      return void setOpen(Boolean(form && form.hidden));
     }
     if (t.closest('#ask-here-consent-ok')) {
       e.preventDefault();
@@ -229,8 +220,12 @@
       if (!m.state.answerHere?.on || recording) hideConsent();
       if (!m.state.answerHere?.on && answering()) setAnswering(false);
     }
-    if (m.type !== 'ask-here' || m.id !== currentCall() || $('ask-here-toggle')?.hidden !== false) return;
+    if (m.type !== 'ask-here' || m.id !== currentCall() || $('ask-box')?.dataset.hereOn !== 'true') return;
     if (m.phase === 'start') {
+      if (!isHereMode()) {
+        const hereBtn = $('ask-target-here');
+        if (hereBtn) hereBtn.click();
+      }
       const card = $('ask-here-answer');
       if (card) card.dataset.fallback = '';
       token = m.token;
@@ -275,6 +270,7 @@
       if (card) card.dataset.fallback = m.fallback === 'ask' ? 'ask' : '';
       root.callmdRefreshAsk?.();
       setAnswering(false);
+      root.callmdRefreshAsk?.();
     }
   });
 })();

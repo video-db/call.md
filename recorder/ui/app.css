@@ -372,35 +372,48 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .button.primary:hover { background: var(--accent-hover); }
 .button.tonal { background: var(--tonal-bg); color: var(--tonal-fg); }
 .button svg, .assistant-mark svg { width: 15px; height: 15px; }
-/* Ask: a box with the person's question, three suggestions, and where it opens. */
-#ask-box h3 { margin-top: 22px; }
-.askbox { padding: 10px; border-radius: 14px; background: var(--win-fill); }
-.askin { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 5px 0 12px; border-radius: 19px; background: var(--bg); transition: box-shadow var(--t-micro) var(--ease-out); }
-.askin:focus-within { box-shadow: inset 0 0 0 1px var(--edge), 0 0 0 3px var(--tonal-bg); }
-.askin input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); }
+.rail-head { display: flex; align-items: center; gap: 5px; margin: 0 0 8px; }
+.rail-head.first { margin-top: 0; }
+.rail-sep + .rail-head { margin-top: 0; }
+.rail-sep { height: 1px; margin: 11px 0; background: var(--hair); }
+.rail .info:hover::after, .rail .info:focus-visible::after { top: auto; bottom: calc(100% + 6px); left: -4px; transform: none; max-width: 220px; }
+
+/* Ask: single field with an optional Claude/ChatGPT vs Codex/Claude Code switch and cardless suggestions. */
+.ask-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+.ask-head .rail-head { margin: 0; }
+.ask-target { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--fill); }
+.target-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 5.5px; font-size: 11.5px; line-height: 1; font-weight: 500; color: var(--muted); transition: background-color var(--t-micro) var(--ease-out), color var(--t-micro) var(--ease-out); }
+.target-btn:hover:not(:disabled) { color: var(--text); }
+.target-btn:disabled { opacity: .5; }
+.target-btn.on { background: var(--tonal-bg); color: var(--tonal-fg); font-weight: 600; }
+.target-mark { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: none; }
+.target-mark svg { display: block; width: 12px; height: 12px; }
+.askin, .ask-field { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 11px; border-radius: 17px; background: var(--fill); transition: background-color var(--t-micro) var(--ease-out), box-shadow var(--t-micro) var(--ease-out); }
+.askin:focus-within, .ask-field:focus-within { background: var(--bg); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent); }
+.askin input { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); font-size: 12.5px; line-height: 16px; }
 .askin input:focus-visible { outline: none; }
 .askin input::placeholder { color: var(--faint); }
-.askin .go { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.askin .go { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--sw-on, #ba6343); color: #fff; }
 .askin .go:hover { background: var(--accent-hover); }
-.askin .go:disabled { opacity: .4; }
+.askin .go:disabled { opacity: .35; }
 .askin .go svg.icon { width: 14px; height: 14px; stroke-width: 2.2; }
-.sugg { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
-.sugg button { padding: 7px 8px; border-radius: 8px; text-align: left; font-size: 13.5px; line-height: 1.3; }
-.sugg button:not(:disabled):hover { background: var(--win-fill-2); }
-.sugg button:disabled { color: var(--faint); opacity: 1; }
-.askfoot { margin: 6px 0 2px; padding: 0 8px; color: var(--faint); font-size: 12.5px; line-height: 18px; }
-/* A quiet action in a line of text: Change under Ask, Copy and Open in Claude under an answer. */
+.sugg-list { display: flex; flex-direction: column; margin-top: 5px; }
+.sugg-list .sugg-btn { width: 100%; padding: 6px 4px; border-radius: 0; border-bottom: 1px solid var(--hair); text-align: left; font-size: 12.5px; line-height: 16px; color: var(--muted); transition: color var(--t-micro) var(--ease-out), background-color var(--t-micro) var(--ease-out); }
+.sugg-list .sugg-btn:last-child { border-bottom-color: transparent; }
+.sugg-list .sugg-btn:not(:disabled):hover { color: var(--text); background: var(--fill); }
+.sugg-list .sugg-btn:disabled { color: var(--faint); opacity: 1; }
+/* A quiet action in a line of text: Copy and Open in Claude under an answer. */
 .link { padding: 0; color: var(--muted); }
 .link:hover { color: var(--text); }
 /* Answer in Call.md (preview): the same box answers on the page. While it answers, Stop takes the send button's place. */
 .askin input:disabled { cursor: default; }
-.askin .ask-stop { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 12px; border-radius: 14px; background: var(--win-fill-2); font-size: 13px; font-weight: 500; }
+.askin .ask-stop { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--win-fill-2); font-size: 12px; font-weight: 500; }
 .askin .ask-stop:hover { background: color-mix(in srgb, var(--win-fill-2), var(--text) 7%); }
 .ask-stop i { width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
 .askin:has(.ask-stop:not([hidden])) .go { display: none; }
 /* The answer under the suggestions: the question, three dots while it thinks, the text as it comes with a soft caret,
  * then a quiet line: how it was answered (muted when stopped, in the error colour when it failed), Copy and Open in Claude. */
-.answer { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: var(--bg); animation: appear var(--t-comp) var(--ease-out); }
+.answer { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--fill); animation: appear var(--t-comp) var(--ease-out); }
 .answer p { margin: 0; }
 .answer-q { margin-bottom: 6px; font-size: 13px; line-height: 18px; font-weight: 600; overflow-wrap: anywhere; }
 .answer-body { line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -416,9 +429,8 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 .answer:is(.thinking, .streaming) .answer-meta { display: none; }
 .answer-acts { display: flex; gap: 12px; margin-left: auto; }
 /* A finished answer's line says who answered, with Change: the footer, when it says the same, stands aside. */
-.here-toggle { display: block; margin: 8px 8px 0; font-size: 12.5px; }
 /* Asked once before Codex's first answer: what it reads and where that goes. */
-.here-consent { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.here-consent { margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--fill); font-size: 12.5px; line-height: 18px; color: var(--muted); }
 .here-consent p { margin: 0; }
 .here-consent-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .answer.stopped #ask-here-meta { color: var(--muted); }
@@ -428,13 +440,13 @@ svg.icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-w
 @keyframes thinking { 50% { opacity: .25; transform: translateY(-2px); } }
 /* Who spoke, compact: one bar of everyone's share (You in your colour, the others in steps of the muted grey, largest
    first) and the top three; with three or more, the whole block opens the list of rows by share. */
-.talk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 7px 8px; border-radius: 8px; text-align: left; }
+.talk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border-radius: 8px; text-align: left; font-size: 12.5px; color: var(--muted); }
 button.talk-sum { transition: background var(--t-micro) var(--ease-out); }
 button.talk-sum:hover { background: var(--win-fill); }
-.talk-stack { grid-column: 1 / -1; display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; }
+.talk-stack { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; }
 .talk-seg { min-width: 3px; background: color-mix(in srgb, var(--muted) max(24%, calc(100% - var(--step, 0) * 13%)), var(--win-fill-2)); }
 .talk-seg.me { background: var(--you); }
-.talk-line { overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
+.talk-line { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
 svg.icon.talk-chev { width: 14px; height: 14px; color: var(--faint); transform: rotate(-90deg); transition: transform var(--t-micro) var(--ease-out); }
 .talk-sum[aria-expanded=true] svg.icon.talk-chev { transform: rotate(90deg); }
 .talk-list:not([hidden]) { animation: appear var(--t-comp) var(--ease-out); }
@@ -445,16 +457,23 @@ svg.icon.talk-chev { width: 14px; height: 14px; color: var(--faint); transform: 
 .talk-fill.me { background: var(--you); }
 .talk-percent { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 /* The pins: amber marks on a thin track as long as the recording, under the player, and a row each in Pinned moments. */
-.pin-track { position: relative; height: 4px; margin: 12px 2px 0; border-radius: 2px; background: var(--win-grid); }
+.pin-track { position: relative; height: 4px; margin: 9px 2px 4px; border-radius: 2px; background: var(--win-grid); }
+.pins-wrap { margin-top: 2px; }
+.pins-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 2px; border-radius: 6px; text-align: left; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); transition: color var(--t-micro) var(--ease-out); }
+.pins-toggle:hover { color: var(--text); }
+.pins-toggle svg.pin-ico { width: 12px; height: 12px; flex: none; color: var(--amber); }
+.pins-toggle svg.chev { margin-left: auto; width: 12px; height: 12px; flex: none; color: var(--faint); transform: rotate(180deg); transition: transform var(--t-comp) var(--ease-out); }
+.pins-wrap.open .pins-toggle svg.chev { transform: rotate(270deg); }
+.pins-drawer { overflow: hidden; }
+.pins-inner { display: flex; flex-direction: column; padding: 2px 0 0; }
+.pin-row { display: flex; align-items: baseline; gap: 8px; width: 100%; margin: 0; padding: 4px 4px; border-radius: 6px; text-align: left; font-size: 12px; line-height: 16px; color: var(--text); }
+.pin-row:hover { background: var(--fill); }
+.pin-row:not(:disabled):active { transform: none; }
+.pin-row .pin-at { flex: none; color: var(--amber); font-weight: 600; font-variant-numeric: tabular-nums; }
+.pin-row .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .pin-mark { position: absolute; top: -3px; width: 3px; height: 10px; margin-left: -1.5px; padding: 0; border-radius: 1px; background: var(--amber); }
 .pin-mark::before { content: ''; position: absolute; inset: -6px -6px; }
 .pin-mark:hover { transform: scaleY(1.3); }
-.pin-row { display: flex; align-items: flex-start; gap: 10px; width: calc(100% + 16px); margin: 0 -8px; padding: 7px 8px; border-radius: 8px; text-align: left; font-size: 13.5px; line-height: 19px; }
-.pin-row:hover { background: var(--win-fill); }
-.pin-row:not(:disabled):active { transform: none; }
-.pin-row svg.icon { width: 13px; height: 13px; margin-top: 3px; stroke: var(--amber); stroke-width: 1.6; }
-.pin-row .at { min-width: 40px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.pin-row .said { min-width: 0; overflow-wrap: anywhere; }
 .connect { max-width: 600px; padding: 14px 10px; }
 .connect .lede { color: var(--muted); margin: 0 0 14px; }
 .connect-group { border-radius: 12px; background: var(--fill); }

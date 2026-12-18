@@ -135,34 +135,40 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     const give = (patch) => p.evaluate(([state, patch]) => { window.qa.state = { ...state, ...patch }; window.qa.emit({ type: 'state', state: window.qa.state }); }, [state, patch]);
     await p.evaluate(([model, id]) => { window.qa.model = { ...model, embed: null }; window.qa.emit({ type: 'open', id }); }, [model, id]);
     await give({});
-    await p.locator('#ask-box .askbox').waitFor();
+    await p.locator('#ask-form').waitFor();
     const rail = p.locator('#call-rail');
     const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
     const look = () => p.evaluate(() => {
       const $ = (id) => document.getElementById(id), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
-      return { today: seen($('ask-input')), toggle: seen($('ask-here-toggle')) ? $('ask-here-toggle').textContent : null, here: seen($('ask-here')), disabled: $('ask-here').disabled, placeholder: $('ask-here').placeholder,
-        suggestions: [...document.querySelectorAll('#ask-box .sugg button')].map((b) => b.disabled), foot: document.querySelector('#ask-box .askfoot').innerText };
+      const appBtn = $('ask-target-app'), hereBtn = $('ask-target-here');
+      return {
+        switchVisible: seen($('ask-target')), mode: $('ask-box').dataset.mode,
+        appChecked: appBtn.getAttribute('aria-checked'), hereChecked: hereBtn.getAttribute('aria-checked'),
+        appLabel: appBtn.textContent, hereLabel: hereBtn.textContent,
+        disabled: $('ask-input').disabled, placeholder: $('ask-input').placeholder,
+        suggestions: [...document.querySelectorAll('#ask-box .sugg button')].map((b) => b.disabled),
+        hasFoot: Boolean(document.querySelector('#ask-box .askfoot')), hasOldToggle: Boolean($('ask-here-toggle')),
+      };
     });
-    const FOOT = 'Opens a new chat in Claude · change in Settings › Assistants';
-    // Off: Ask as today, with no way to answer here.
-    assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
-    // On: Ask stays Claude; "Or answer here with Codex" under the suggestions opens a field of its own.
+    // Off: single Ask field for Claude, with no target switch.
+    assert.deepEqual(await look(), { switchVisible: false, mode: 'ask', appChecked: 'true', hereChecked: 'false', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Claude about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });
+    // On: one question field with a Claude | Codex switch in the Ask header.
     await give({ answerHere: on });
-    const ids = await p.evaluate(() => ['ask-here-toggle', 'ask-here-form', 'ask-here', 'ask-here-stop', 'ask-here-consent', 'ask-here-consent-ok', 'ask-here-consent-cancel', 'ask-here-answer', 'ask-here-q', 'ask-here-body', 'ask-here-meta', 'ask-here-fix', 'ask-here-copy', 'ask-here-open'].filter((id) => !document.querySelector(`#ask-box #${id}`)));
+    const ids = await p.evaluate(() => ['ask-target', 'ask-target-app', 'ask-target-here', 'ask-form', 'ask-input', 'ask-go', 'ask-here-stop', 'ask-here-consent', 'ask-here-consent-ok', 'ask-here-consent-cancel', 'ask-here-answer', 'ask-here-q', 'ask-here-body', 'ask-here-meta', 'ask-here-fix', 'ask-here-copy', 'ask-here-open'].filter((id) => !document.querySelector(`#ask-box #${id}`)));
     assert.deepEqual(ids, [], 'every id ui/ask-here.js uses is in the Ask box');
     assert.equal(await p.locator('#ask-here-consent-text').count(), 1, 'one consent block, worded by main for the engine asking');
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
-    await p.locator('#ask-here-toggle').click();
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.deepEqual(await look(), { switchVisible: true, mode: 'ask', appChecked: 'true', hereChecked: 'false', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Claude about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });
+    await p.locator('#ask-target-here').click();
+    assert.deepEqual(await look(), { switchVisible: true, mode: 'here', appChecked: 'false', hereChecked: 'true', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });
     assert.equal(await p.locator('#ask-here-answer').isHidden(), true, 'no answer until a question');
-    assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true, 'Ask needs a question');
+    assert.equal(await p.locator('#ask-go').isDisabled(), true, 'Ask needs a question');
     // First use, every Claude flag off: main asks for Codex's consent first. Not now sends nothing; Answer with Codex
     // agrees once, and the question goes through.
     const asks = () => p.evaluate(() => window.qa.asked.filter((m) => m.type === 'ask-here' || m.type === 'answer-here-consent').map((m) => m.type));
     const CONSENT = 'Codex works in this call’s folder on your computer and is asked to read only its transcript and notes. What it reads goes to OpenAI under your Codex account. It can’t change anything.';
     await p.evaluate((text) => { window.qa.askReply = { ok: false, needsConsent: true, agent: 'codex', text }; }, CONSENT);
-    await p.locator('#ask-here').fill('Who owns the deck?');
-    await p.locator('#ask-here').press('Enter');
+    await p.locator('#ask-input').fill('Who owns the deck?');
+    await p.locator('#ask-input').press('Enter');
     await p.locator('#ask-here-consent').waitFor();
     assert.equal(await p.locator('#ask-here-consent-text').innerText(), CONSENT);
     assert.equal(await p.locator('#ask-here-consent-ok').innerText(), 'Answer with Codex');
@@ -170,8 +176,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     await p.locator('#ask-here-consent-cancel').click();
     await p.locator('#ask-here-consent').waitFor({ state: 'hidden' });
     assert.deepEqual(await asks(), ['ask-here'], 'Not now runs nothing');
-    await p.locator('#ask-here').fill('Who owns the deck?');
-    await p.locator('#ask-here').press('Enter');
+    await p.locator('#ask-input').fill('Who owns the deck?');
+    await p.locator('#ask-input').press('Enter');
     await p.locator('#ask-here-consent').waitFor();
     await p.locator('#ask-here-consent-ok').click();
     await p.locator('#ask-here-consent').waitFor({ state: 'hidden' });
@@ -186,17 +192,16 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
       const color = (v) => { const i = document.createElement('i'); i.style.color = `var(${v})`; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
       const caret = getComputedStyle($('ask-here-body'), '::after'), dot = document.querySelector('.answer-dots i');
       return { dots: seen(dot) && getComputedStyle(dot).animationName, caret: caret.content !== 'none' && caret.animationName, body: seen($('ask-here-body')), line: seen($('ask-here-meta')),
-        copy: seen($('ask-here-copy')), open: seen($('ask-here-open')) && $('ask-here-open').textContent, stop: seen($('ask-here-stop')), go: seen(document.querySelector('#ask-here-form .go')),
-        foot: seen(document.querySelector('#ask-box .askfoot')),
+        copy: seen($('ask-here-copy')), open: seen($('ask-here-open')) && $('ask-here-open').textContent, stop: seen($('ask-here-stop')), go: seen($('ask-go')),
         tone: { [color('--faint')]: 'faint', [color('--muted')]: 'muted', [color('--win-bad')]: 'bad' }[getComputedStyle($('ask-here-meta')).color] };
     }, [cls, body, meta, stop]);
-    // Who answered, and where it went, is said once, on the answer's line; Ask's footer stays about Ask.
+    // Who answered, and where it went, is said once, on the answer's line.
     const looks = {
-      thinking: [{ body: '', stop: true }, { dots: 'thinking', caret: false, body: false, line: false, copy: false, open: false, stop: true, go: false, foot: true, tone: 'faint' }],
-      streaming: [{ body: ANSWER.slice(0, 60), stop: true }, { dots: false, caret: 'caret', body: true, line: false, copy: false, open: false, stop: true, go: false, foot: true, tone: 'faint' }],
-      done: [{ meta: 'Answered by Codex · sent to OpenAI under your account' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'faint' }],
-      stopped: [{ body: ANSWER.slice(0, 60), meta: 'Stopped' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'muted' }],
-      failed: [{ body: '', meta: 'Sign in to Codex, then ask again.' }, { dots: false, caret: false, body: false, line: true, copy: false, open: 'Open in Claude', stop: false, go: true, foot: true, tone: 'bad' }],
+      thinking: [{ body: '', stop: true }, { dots: 'thinking', caret: false, body: false, line: false, copy: false, open: false, stop: true, go: false, tone: 'faint' }],
+      streaming: [{ body: ANSWER.slice(0, 60), stop: true }, { dots: false, caret: 'caret', body: true, line: false, copy: false, open: false, stop: true, go: false, tone: 'faint' }],
+      done: [{ meta: 'Answered by Codex · sent to OpenAI under your account' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, tone: 'faint' }],
+      stopped: [{ body: ANSWER.slice(0, 60), meta: 'Stopped' }, { dots: false, caret: false, body: true, line: true, copy: true, open: 'Open in Claude', stop: false, go: true, tone: 'muted' }],
+      failed: [{ body: '', meta: 'Sign in to Codex, then ask again.' }, { dots: false, caret: false, body: false, line: true, copy: false, open: 'Open in Claude', stop: false, go: true, tone: 'bad' }],
     };
     for (const scheme of ['light', 'dark']) {
       await p.emulateMedia({ colorScheme: scheme });
@@ -217,12 +222,12 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'ask' && m.assistant === 'claude' && m.id === id && m.question === 'What did we decide, and who owns it?'), id), 'Open in Claude asks there');
     // A recording runs: the box waits for the call to end.
     await give({ answerHere: on, recording: { active: true, status: 'recording', elapsedSec: 754 } });
-    assert.deepEqual(await look(), { today: true, toggle: 'Or answer here with Codex', here: true, disabled: true, placeholder: 'Available after the call', suggestions: [false, false, false], foot: FOOT });
-    assert.equal(await p.locator('#ask-here-form .go').isDisabled(), true);
+    assert.deepEqual(await look(), { switchVisible: true, mode: 'here', appChecked: 'false', hereChecked: 'true', appLabel: 'Claude', hereLabel: 'Codex', disabled: true, placeholder: 'Available after the call', suggestions: [true, true, true], hasFoot: false, hasOldToggle: false });
+    assert.equal(await p.locator('#ask-go').isDisabled(), true);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-recording-${scheme}`); }
-    // Off again: Ask as today, and no field or answer left on the page.
+    // Off again: single Ask field for Claude, and no answer left on the page.
     await give({});
-    assert.deepEqual(await look(), { today: true, toggle: null, here: false, disabled: false, placeholder: 'Ask Codex about this call', suggestions: [false, false, false], foot: FOOT });
+    assert.deepEqual(await look(), { switchVisible: false, mode: 'ask', appChecked: 'true', hereChecked: 'false', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Claude about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });
     assert.equal(await p.locator('#ask-here-answer').isHidden(), true);
     // Who spoke with eight speakers: compact (one bar, the top three and "+5 more"); a click opens every row by share,
     // another closes it; opening the call again starts compact. Two speakers: the compact form only, nothing to open.
@@ -537,12 +542,20 @@ try {
   await page.locator('#call-menu-summary').click();
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
-  assert.match(await page.locator('#call-rail').innerText(), /Pinned moments[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.match(await page.locator('#pins-box').innerText(), /Pinned moments · 1[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'true');
+  await page.locator('#pins-box .pins-toggle').click();
+  assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'false');
+  await page.locator('#pins-box .pins-toggle').click();
+  assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(await page.evaluate(() => [...document.getElementById('call-rail').children].map((n) => n.id || n.tagName)), ['H3', 'player-slot', 'pin-track', 'pins-box', 'rail-rest', 'ask-box']);
+  assert.equal(await page.locator('#rail-rest .rail-head .info').getAttribute('data-tip'), 'Speaker names and share are in beta');
+  assert.equal(await page.locator('#ask-box .rail-head .info').getAttribute('data-tip'), 'Nothing is shared until you ask');
+  assert.equal(await page.locator('#ask-box .askfoot').count(), 0);
   assert.equal(await page.locator('#call-rail img').count(), 0, 'a pin\'s words are text');
   assert.equal(await page.locator('#pin-track').isHidden(), true, 'no track without the player');
   // A sole ready assistant still needs a choice. Preserve the suggestion through it.
   assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
-  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude or ChatGPT');
   // The bridge is frozen, so what main received is read from its log: an ask with a question of the person's own
   // (own: true, only for a non-empty question), never the question itself.
   const logFile = path.join(data, 'logs', 'recorder.log');
@@ -558,13 +571,12 @@ try {
   await page.locator('#nav-calls').click();
   await page.locator('.call-row').first().click();
   assert.equal(await page.locator('#ask-input').getAttribute('placeholder'), `Ask ${chosenAssistant} about this call`);
-  assert.equal(await page.locator('.askfoot').innerText(), 'Opens a new chat in Claude · change in Settings › Assistants');
   for (let i = 0; i < 50 && ownAsks().length < 1; i++) await sleep(100);
   assert.equal(ownAsks().length, 1, 'the suggestion asked its question about this call');
   assert.match(ownAsks()[0], /"assistant":"claude"/);
   assert.match(fs.readFileSync(logFile, 'utf8'), /a chat would open here/, 'no chat opens in the check');
   assert.doesNotMatch(fs.readFileSync(logFile, 'utf8'), /follow-up/, 'the question itself is never logged');
-  assert.equal(await page.locator('#ask-input + .go').isDisabled(), true, 'Ask needs a question');
+  assert.equal(await page.locator('#ask-go').isDisabled(), true, 'Ask needs a question');
   await page.locator('#ask-input').fill('Who owns the deck?');
   await page.locator('#ask-input').press('Enter');
   for (let i = 0; i < 50 && ownAsks().length < 2; i++) await sleep(100);
@@ -837,7 +849,7 @@ try {
   const askPage = await page.evaluate((id) => Promise.all([window.callmd.invoke('app', { type: 'call', id }), window.callmd.invoke('app', { type: 'state' })]), id);
   await page.locator('#nav-connect').click();
   await shot('connect-light');
-  // Change under a call's Ask (Answer in Call.md) opens Settings at Assistants.
+  // Assistants on a call's page uses the same Settings › Assistants destination.
   await page.evaluate(() => window.callmd.invoke('app', { type: 'settings', tab: 'assistants' }));
   settings = await settingsPage(); await loadedSettings(settings);
   assert.equal(settings, firstSettings, 'returning to Settings reuses the page');

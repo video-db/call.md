@@ -184,7 +184,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
     const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
@@ -785,18 +785,20 @@
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
     }
     const pane = el('section', 'tab-content'); pane.id = 'tab-content'; pane.setAttribute('role', 'tabpanel');
+    const recHead = el('h3', 'rail-head first', 'Recording');
     const player = el('div'); player.id = 'player-slot';
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
-    const ask = el('div'); ask.id = 'ask-box';
+    const pins = el('div'); pins.id = 'pins-box'; pins.hidden = true;
     const rest = el('div'); rest.id = 'rail-rest';
-    body.append(strip, tabs, pane); rail.append(player, track, ask, rest); grid.append(body, rail); $('content').replaceChildren(head, grid);
+    const ask = el('div'); ask.id = 'ask-box';
+    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {
     if (typeof id !== 'string' || !id) { showCalls(); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };
@@ -996,7 +998,7 @@
     pane.append(box);
   }
   /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
-  const ctx = { doc, S, RM, el, button, icon, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {

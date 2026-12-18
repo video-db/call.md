@@ -144,54 +144,109 @@
       track.append(b);
     }
   }
-  /** Pinned moments, each a row that plays it: the pin, the time and the words. */
-  function renderPins(ctx, box) {
-    const { el, button, S } = ctx, pins = pinList(S.model.pins);
-    if (!pins.length) return;
-    box.append(el('h3', '', 'Pinned moments'));
+  /** Pinned moments directly under the player track: collapsible drawer (open by default on call open), amber time and words. */
+  function renderPins(ctx) {
+    const { doc, el, button, S } = ctx, box = doc.getElementById('pins-box');
+    if (!box) return;
+    const pins = pinList(S.model.pins);
+    box.replaceChildren();
+    if (!pins.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const open = S.pinsOpen !== false;
+    const wrap = el('div', `pins-wrap${open ? ' open' : ''}`);
+    const toggle = button('', 'pins-toggle');
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-controls', 'pins-drawer');
+    const pinIcon = ctx.icon('pin'); pinIcon.classList.add('pin-ico');
+    const chev = ctx.icon('back'); chev.classList.add('chev');
+    toggle.append(pinIcon, el('span', '', `Pinned moments · ${pins.length}`), chev);
+    const drawer = el('div', 'pins-drawer'); drawer.id = 'pins-drawer'; drawer.hidden = !open;
+    const inner = el('div', 'pins-inner');
     for (const pin of pins) {
       const row = button('', 'pin-row', () => ctx.seek(pin.at, row)); row.setAttribute('aria-label', `Play from ${clock(pin.at)}: ${pin.text}`);
-      row.append(ctx.icon('pin'), el('span', 'at', clock(pin.at)), el('span', 'said', `“${pin.text}”`));
-      box.append(row);
+      row.append(el('span', 'pin-at at', clock(pin.at)), el('span', 'said', `“${pin.text}”`));
+      inner.append(row);
     }
+    drawer.append(inner);
+    toggle.addEventListener('click', () => {
+      const next = drawer.hidden;
+      S.pinsOpen = next;
+      drawer.hidden = !next;
+      wrap.classList.toggle('open', next);
+      toggle.setAttribute('aria-expanded', String(next));
+    });
+    wrap.append(toggle, drawer);
+    box.append(wrap);
+  }
+  const CODEX_MARK = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></svg>';
+  function targetMark(doc, id) {
+    const span = doc.createElement('span'); span.className = 'target-mark'; span.setAttribute('aria-hidden', 'true');
+    // Only these bundled brand assets are markup; no values from a call enter innerHTML.
+    if (id === 'codex') span.innerHTML = CODEX_MARK;
+    else if (typeof MARKS !== 'undefined' && (id === 'claude' || id === 'chatgpt')) span.innerHTML = MARKS[id];
+    return span;
+  }
+  /** Resolved targets and mode state for the unified Ask section. */
+  function askTargetState(state, selectedMode = 'ask') {
+    const assistant = askAssistant(state), { here, later } = answerHere(state), engine = chatEngine(state);
+    const engineId = (state && state.features && state.features.chat && state.features.chat.selected) || (engine === 'Claude Code' ? 'claude-code' : 'codex');
+    const signedIn = Boolean(state && state.account && state.account.signedIn);
+    const mode = !here ? 'ask' : (!signedIn ? 'here' : (selectedMode === 'here' ? 'here' : 'ask'));
+    const appLabel = assistant.name || 'Claude', appId = assistant.id || 'claude';
+    const hereLabel = engine, hereMarkId = engineId === 'claude-code' ? 'claude' : 'codex';
+    const placeholder = mode === 'here'
+      ? (later ? 'Available after the call' : `Ask ${hereLabel} about this call`)
+      : (assistant.name ? `Ask ${assistant.name} about this call` : 'Ask about this call');
+    return { visible: signedIn || here, signedIn, here, later, showSwitch: signedIn && here, mode, appId, appLabel, hereLabel, hereMarkId, placeholder };
   }
   /**
-   * Ask: a box for the person's question and three suggestions; each opens a new chat about this call in the chosen
-   * assistant, with that question (main.js askIn). With Answers in Call.md on, a quieter "Or answer here with Codex"
-   * under the suggestions opens a field of its own (ui/ask-here.js), which Codex answers on this computer after a
-   * consent asked once. It is drawn once for the page, so a refresh never takes a question being typed; only the
-   * names, Answers in Call.md and the account follow the state (updateAsk).
+   * Unified Ask section: one question field with an optional Claude/ChatGPT vs Codex/Claude Code switch when local
+   * answering is enabled, plus three cardless suggestions, consent prompt, and streamed local answer below.
    */
   function renderAsk(ctx) {
     const { doc, el, button, S } = ctx, box = doc.getElementById('ask-box');
     if (box.childElementCount) { updateAsk(ctx); return; }
     const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, id: S.selected, question: q }); return Boolean(q); };
-    const field = el('div', 'askin'), input = el('input'); input.id = 'ask-input'; input.type = 'text'; input.maxLength = 500; input.autocomplete = 'off';
-    const go = button('', 'go', () => { if (ask(input.value)) { input.value = ''; go.disabled = true; } }); go.disabled = true; go.setAttribute('aria-label', 'Ask'); go.append(ctx.icon('up'));
-    input.addEventListener('input', () => { go.disabled = !input.value.trim(); });
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go.click(); } });
-    field.append(input, go);
-    const suggestions = el('div', 'sugg');
-    for (const question of ASK_SUGGESTIONS) suggestions.append(button(question, '', () => ask(question)));
-    const toggle = button('', 'link here-toggle'); toggle.id = 'ask-here-toggle'; toggle.hidden = true; toggle.setAttribute('aria-controls', 'ask-here-form'); toggle.setAttribute('aria-expanded', 'false');
-    const foot = el('p', 'askfoot');
-    const panel = el('div', 'askbox'); panel.append(field, suggestions, toggle, hereField(ctx), consentBox(ctx), answerCard(ctx, ask), foot);
-    box.append(el('h3', '', 'Ask about this call'), panel);
-    updateAsk(ctx);
-  }
-  /** Answers in Call.md's field: #ask-here, its send button, and Stop, which takes the send button's place while it answers. */
-  function hereField(ctx) {
-    const { doc, el, button } = ctx, form = doc.createElement('form'), input = el('input');
-    form.className = 'askin'; form.id = 'ask-here-form'; form.hidden = true;
-    input.id = 'ask-here'; input.type = 'text'; input.maxLength = 500; input.autocomplete = 'off'; input.setAttribute('aria-label', 'Ask Codex about this call');
-    const go = el('button', 'go'); go.type = 'submit'; go.disabled = true; go.setAttribute('aria-label', 'Ask'); go.append(ctx.icon('up'));
+    const head = el('div', 'ask-head'), label = el('h3', 'rail-head', 'Ask ');
+    if (ctx.infoMark) label.append(ctx.infoMark('Nothing is shared until you ask'));
+    const switcher = el('div', 'ask-target'); switcher.id = 'ask-target'; switcher.setAttribute('role', 'radiogroup'); switcher.setAttribute('aria-label', 'Ask with');
+    const appBtn = button('', 'target-btn'); appBtn.id = 'ask-target-app'; appBtn.setAttribute('role', 'radio'); appBtn.dataset.target = 'ask';
+    appBtn.append(targetMark(doc, 'claude'), el('span', '', 'Claude'));
+    const hereBtn = button('', 'target-btn'); hereBtn.id = 'ask-target-here'; hereBtn.setAttribute('role', 'radio'); hereBtn.dataset.target = 'here';
+    hereBtn.append(targetMark(doc, 'codex'), el('span', '', 'Codex'));
+    switcher.append(appBtn, hereBtn);
+    head.append(label, switcher);
+    const form = doc.createElement('form'), input = el('input');
+    form.className = 'ask-field askin'; form.id = 'ask-form';
+    input.id = 'ask-input'; input.type = 'text'; input.maxLength = 500; input.autocomplete = 'off';
+    const go = el('button', 'ask-go go'); go.id = 'ask-go'; go.type = 'submit'; go.disabled = true; go.setAttribute('aria-label', 'Ask'); go.append(ctx.icon('up'));
     const stop = button('Stop', 'ask-stop'), mark = el('i'); stop.id = 'ask-here-stop'; stop.hidden = true; mark.setAttribute('aria-hidden', 'true'); stop.prepend(mark);
     input.addEventListener('input', () => { go.disabled = input.disabled || !input.value.trim(); });
-    // ui/ask-here.js reads the question first, as the submit goes down to the form; the box then empties, unless
-    // an answer is still coming and the question was not taken.
-    form.addEventListener('submit', (e) => { e.preventDefault(); if (stop.hidden) { input.value = ''; go.disabled = true; } });
+    // ui/ask-here.js captures submit in 'here' mode before this bubble handler empties the field.
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (box.dataset.mode === 'here') { if (stop.hidden) { input.value = ''; go.disabled = true; } return; }
+      if (ask(input.value)) { input.value = ''; go.disabled = true; }
+    });
     form.append(input, go, stop);
-    return form;
+    const suggestions = el('div', 'sugg-list sugg');
+    for (const question of ASK_SUGGESTIONS) {
+      const b = button(question, 'sugg-btn', () => { if (box.dataset.mode !== 'here') ask(question); });
+      b.dataset.sugg = question;
+      suggestions.append(b);
+    }
+    const setTarget = (target, focusInput) => {
+      if (target === 'ask' && !stop.hidden) return;
+      S.askTarget = target;
+      const consent = doc.getElementById('ask-here-consent');
+      if (target === 'ask' && consent) consent.hidden = true;
+      updateAsk(ctx);
+      if (focusInput && !input.disabled) input.focus({ preventScroll: true });
+    };
+    appBtn.addEventListener('click', () => setTarget('ask', false));
+    hereBtn.addEventListener('click', () => setTarget('here', true));
+    box.append(el('div', 'rail-sep'), head, form, suggestions, consentBox(ctx), answerCard(ctx, ask));
+    updateAsk(ctx);
   }
   /**
    * The consent asked once before an engine's first answer (ui/ask-here.js shows it when main says needsConsent): what
@@ -227,36 +282,67 @@
     acts.append(copy, open); line.append(said, fix, acts); card.append(q, body, dots, line);
     return card;
   }
-  /** The chosen assistant's name in Ask's box and its line, Answers in Call.md's toggle, and the account. */
+  /** Syncs Ask's target switcher, placeholder, suggestion dispatch and consent/answer visibility with state. */
   function updateAsk(ctx) {
-    const { doc, S } = ctx, $ = (id) => doc.getElementById(id), input = $('ask-input'), foot = doc.querySelector('#ask-box .askfoot');
-    if (!input || !foot) return;
-    const { name } = askAssistant(S.state), { here, later } = answerHere(S.state), field = $('ask-here'), stop = $('ask-here-stop');
-    input.placeholder = name ? `Ask ${name} about this call` : 'Ask about this call'; input.setAttribute('aria-label', input.placeholder);
-    foot.textContent = name ? `Opens a new chat in ${name} · change in Settings › Assistants` : 'Opens a new chat in Claude or ChatGPT';
-    // Or answer here with Codex: only with Answers in Call.md on; the field it opens waits during a recording, and while
-    // an answer comes (Stop shows), as ui/ask-here.js set it; a refresh never undoes that.
-    const toggle = $('ask-here-toggle'), engine = chatEngine(S.state);
-    toggle.hidden = !here; toggle.textContent = `Or answer here with ${engine}`;
-    if (!here) { $('ask-here-form').hidden = true; $('ask-here-answer').hidden = true; $('ask-here-consent').hidden = true; toggle.setAttribute('aria-expanded', 'false'); }
-    field.disabled = later || !stop.hidden; field.placeholder = later ? 'Available after the call' : `Ask ${engine} about this call`; field.setAttribute('aria-label', field.placeholder);
-    doc.querySelector('#ask-here-form .go').disabled = later || !field.value.trim();
-    // Signed out, Claude and ChatGPT can't read the account: Ask goes, unless Codex answers here on this computer.
-    const out = !(S.state && S.state.account && S.state.account.signedIn);
-    $('ask-box').hidden = out && !here;
-    for (const n of [input.parentElement, doc.querySelector('#ask-box .sugg'), foot, $('ask-here-open')]) n.hidden = out;
+    const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
+    if (!box || !input || !switcher) return;
+    if (!answerHere(S.state).here) S.askTarget = 'ask';
+    const t = askTargetState(S.state, S.askTarget), stop = $('ask-here-stop'), go = $('ask-go');
+    const busy = Boolean(stop && !stop.hidden);
+    box.hidden = !t.visible;
+    box.dataset.hereOn = String(t.here);
+    box.dataset.mode = t.mode;
+    switcher.hidden = !t.showSwitch;
+    const appBtn = $('ask-target-app'), hereBtn = $('ask-target-here');
+    if (appBtn) {
+      appBtn.classList.toggle('on', t.mode === 'ask');
+      appBtn.setAttribute('aria-checked', String(t.mode === 'ask'));
+      appBtn.disabled = busy;
+      if (appBtn.dataset.mark !== t.appId) {
+        appBtn.dataset.mark = t.appId;
+        appBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.appId));
+      }
+      const lbl = appBtn.querySelector('span:last-child'); if (lbl) lbl.textContent = t.appLabel;
+    }
+    if (hereBtn) {
+      hereBtn.classList.toggle('on', t.mode === 'here');
+      hereBtn.setAttribute('aria-checked', String(t.mode === 'here'));
+      if (hereBtn.dataset.mark !== t.hereMarkId) {
+        hereBtn.dataset.mark = t.hereMarkId;
+        hereBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.hereMarkId));
+      }
+      const lbl = hereBtn.querySelector('span:last-child'); if (lbl) lbl.textContent = t.hereLabel;
+    }
+    if (!t.here) { $('ask-here-answer').hidden = true; $('ask-here-consent').hidden = true; }
+    input.disabled = t.mode === 'here' && (t.later || busy);
+    input.placeholder = t.placeholder;
+    input.setAttribute('aria-label', t.placeholder);
+    if (go) go.disabled = input.disabled || !input.value.trim();
+    for (const b of doc.querySelectorAll('#ask-box .sugg button')) {
+      if (t.mode === 'here') {
+        b.dataset.askHereQuestion = b.dataset.sugg || b.textContent;
+        b.disabled = t.later || busy;
+      } else {
+        delete b.dataset.askHereQuestion;
+        b.disabled = false;
+      }
+    }
     // A failed answer (main.js: fallback 'ask'): the same question to Claude or ChatGPT, as a button rather than a link.
-    const open = $('ask-here-open'), instead = $('ask-here-answer').dataset.fallback === 'ask';
-    const app = name || 'Claude or ChatGPT';
-    open.textContent = instead ? `Ask ${app} instead` : `Open in ${app}`;
-    open.className = instead ? 'button small' : 'link';
+    const open = $('ask-here-open'), { name } = askAssistant(S.state);
+    if (open) {
+      open.hidden = !t.signedIn;
+      const instead = $('ask-here-answer').dataset.fallback === 'ask', app = name || 'Claude or ChatGPT';
+      open.textContent = instead ? `Ask ${app} instead` : `Open in ${app}`;
+      open.className = instead ? 'button small' : 'link';
+    }
   }
   function renderRest(ctx) {
     const { doc, el, S } = ctx, box = doc.getElementById('rail-rest'), m = S.model; box.replaceChildren();
     const rows = talkRows(m);
-    if (rows.length) renderTalk(ctx, box, rows);
-    if (m.mutedNote) box.append(el('p', 'fine', m.mutedNote));
-    renderPins(ctx, box);
+    box.hidden = !rows.length;
+    if (!rows.length) return;
+    box.append(el('div', 'rail-sep'));
+    renderTalk(ctx, box, rows);
   }
   /**
    * Who spoke: compact (one bar of everyone's share and the top three) and, with three or more, a click opens every row
@@ -272,7 +358,11 @@
       stack.append(seg);
     }
     head.append(stack, el('span', 'talk-line', sum.line));
-    box.append(el('h3', '', 'Who spoke'), head);
+    const title = el('h3', 'rail-head', 'Who spoke ');
+    const note = text(S.model && S.model.mutedNote);
+    const tip = note ? `Speaker names and share are in beta. ${note}` : 'Speaker names and share are in beta';
+    if (ctx.infoMark) title.append(ctx.infoMark(tip));
+    box.append(title, head);
     if (!sum.expandable) return;
     const list = el('div', 'talk-list'), chev = ctx.icon('back'), open = S.talkOpen === S.selected;
     list.id = 'talk-list'; list.hidden = !open; chev.classList.add('talk-chev');
@@ -287,9 +377,9 @@
     }
     box.append(list);
   }
-  function render(ctx) { renderPlayer(ctx); renderTrack(ctx); renderAsk(ctx); renderRest(ctx); }
+  function render(ctx) { renderPlayer(ctx); renderTrack(ctx); renderPins(ctx); renderRest(ctx); renderAsk(ctx); }
 
-  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, talkRows, talkSummary, pinList, pinMarkers, playerPlaceholder, renderPlayer, render, updateAsk };
+  const api = { ASK_SUGGESTIONS, askAssistant, answerHere, askTargetState, talkRows, talkSummary, pinList, pinMarkers, playerPlaceholder, renderPlayer, render, updateAsk };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).rail = api;
 })(typeof window !== 'undefined' ? window : null);

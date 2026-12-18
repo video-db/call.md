@@ -91,14 +91,14 @@ const open = async (p, id) => {
   await p.waitForFunction((id) => window.callmdSelectedCall() === id && document.querySelector('#ask-input'), id);
 };
 const question = async (p) => {
-  await p.locator('#ask-here').fill('Example question');
-  await p.locator('#ask-here').press('Enter');
+  await p.locator('#ask-input').fill('Example question');
+  await p.locator('#ask-input').press('Enter');
 };
 const asks = (p) => p.evaluate(() => window.qa.sent.filter((m) => ['ask-here', 'answer-here-consent'].includes(m.type)));
 const call = async (t) => {
   const p = await page(t, 'app', { account, routes: routes(), answerHere: { on: true } });
   await open(p, 'first');
-  await p.locator('#ask-here-toggle').click();
+  await p.locator('#ask-target-here').click();
   return p;
 };
 
@@ -120,13 +120,13 @@ test('Codex first use, Not now, then agree once and retry the original question'
   assert.equal(await p.locator('#ask-here-consent').isHidden(), true);
 });
 
-test('Escape dismisses the field and consent without leaving the call', async (t) => {
+test('Escape returns Ask to the app target and dismisses consent without leaving the call', async (t) => {
   const p = await call(t);
   await question(p);
-  await p.locator('#ask-here').press('Escape');
+  await p.locator('#ask-input').press('Escape');
   assert.equal(await p.evaluate(() => window.callmdSelectedCall()), 'first');
   assert.equal(await p.locator('#ask-here-consent').isHidden(), true);
-  assert.equal(await p.locator('#ask-here-form').isHidden(), true);
+  assert.equal(await p.locator('#ask-target-app').getAttribute('aria-checked'), 'true');
   assert.equal((await asks(p)).length, 1);
 });
 
@@ -150,7 +150,7 @@ test('an answer cannot follow the person to another call', async (t) => {
   await open(p, 'second');
   await p.evaluate(() => window.qa.emit({ type: 'ask-here', phase: 'text', id: 'first', token: 'one', text: 'Private' }));
   assert.equal(await p.locator('#ask-here-answer').isHidden(), true);
-  await p.locator('#ask-here-toggle').click();
+  await p.locator('#ask-target-here').click();
   await question(p);
   assert.equal((await asks(p)).at(-1).id, 'second');
 });
@@ -475,7 +475,7 @@ test('the floating connect card exposes the plan note on keyboard focus and hove
   assert.doesNotMatch(await p.locator('#setup').innerText(), /;|Free plan/);
 });
 
-test('closing the field before the first reply prevents a late consent request', async (t) => {
+test('switching back to the app target before the first reply prevents a late consent request', async (t) => {
   const p = await call(t);
   await p.evaluate(() => {
     window.qa.reply = (m) => m.type === 'ask-here' && new Promise((resolve) => {
@@ -483,9 +483,9 @@ test('closing the field before the first reply prevents a late consent request',
     });
   });
   await question(p);
-  await p.locator('#ask-here-toggle').click();
+  await p.locator('#ask-target-app').click();
   await p.evaluate(() => window.qa.finish());
-  await p.locator('#ask-here-toggle').click();
+  await p.locator('#ask-target-here').click();
   assert.equal(await p.locator('#ask-here-consent').isHidden(), true);
   assert.equal((await asks(p)).length, 1);
 });
@@ -505,9 +505,9 @@ test('a current answer streams, Stop cancels it, and a recording still locks the
     window.qa.emit({ type: 'ask-here', id: 'first', token: 'one', phase: 'end', state: 'stopped', meta: 'Stopped' });
   });
   assert.equal(await p.locator('#ask-here-meta').innerText(), 'Stopped');
-  assert.equal(await p.locator('#ask-here').isDisabled(), true);
+  assert.equal(await p.locator('#ask-input').isDisabled(), true);
   await p.evaluate(() => window.qa.emit({ type: 'state', state: window.qa.data }));
-  assert.equal(await p.locator('#ask-here').isDisabled(), false);
+  assert.equal(await p.locator('#ask-input').isDisabled(), false);
 });
 
 test('Open during calls requires a chosen, set-up assistant and names it', async (t) => {
@@ -671,9 +671,9 @@ test('Chat with Claude Code on a call page: named, asked once in its own words, 
     };
   });
   await open(p, 'first');
-  assert.equal(await p.locator('#ask-here-toggle').innerText(), 'Or answer here with Claude Code');
-  await p.locator('#ask-here-toggle').click();
-  assert.equal(await p.locator('#ask-here').getAttribute('placeholder'), 'Ask Claude Code about this call');
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Claude Code');
+  await p.locator('#ask-target-here').click();
+  assert.equal(await p.locator('#ask-input').getAttribute('placeholder'), 'Ask Claude Code about this call');
   await question(p);
   assert.equal(await p.locator('#ask-here-consent-text').innerText(), 'Claude Code reads this call on your computer. What it reads goes to Anthropic.');
   assert.equal(await p.locator('#ask-here-consent-ok').innerText(), 'Answer with Claude Code');

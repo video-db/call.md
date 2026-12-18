@@ -3892,10 +3892,26 @@ function agentRows() {
     return [];
   }
 }
-function appCall(id) { return appData.callDetail(DATA, id, recorder.reviewOptions()); }
+function callPageState(id) {
+  const info = appData.callInfo(DATA, id)?.info;
+  if (!info || !recorder?.pages) return { hasPage: false, pageUrl: null, pageOffer: null, pagePublishable: false };
+  const state = recorder.pages.state(id);
+  const pageUrl = state?.ok && typeof state.url === 'string' ? state.url : null;
+  const pageOffer = recorder.pages.copyOffer(id, info);
+  const expStatus = info.export?.status;
+  const pagePublishable = Boolean(info.status !== 'recording' && typeof pageOffer === 'string' &&
+    (expStatus === 'ready' || expStatus === 'pending' || (expStatus === 'failed' && (info.shared_page || info.page_pending || info.page_removed))));
+  return { hasPage: Boolean(pageUrl), pageUrl, pageOffer, pagePublishable };
+}
+function appCall(id) {
+  const model = appData.callDetail(DATA, id, recorder.reviewOptions());
+  if (!model || model.ok === false) return model;
+  const { hasPage, pageOffer, pagePublishable } = callPageState(id);
+  return { ...model, hasPage, pageOffer, pagePublishable };
+}
 async function appAction(msg) {
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'open-player': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
@@ -3953,15 +3969,32 @@ async function appAction(msg) {
       // A stale row must never restore a page that has since been taken down.
       const failure = { ok: false, message: 'Could not copy the link. Try again later.' };
       const expectedPage = appData.callInfo(DATA, msg.id)?.info;
-      if (!expectedPage || !recorder.pages.held(msg.id, expectedPage) || typeof msg.pageOffer !== 'string') return failure;
+      if (!expectedPage || (!msg.create && !recorder.pages.held(msg.id, expectedPage)) || typeof msg.pageOffer !== 'string') return failure;
       try {
         const result = await recorder.copyCallPage(msg.id, msg.pageOffer);
+        if (result.status === 'conflict') return { ok: true };
         if (!result.ok) return { ok: false, message: result.message };
         if (!recorder.pages.commitCopy(msg.id, result, url => clipboard.writeText(url))) return failure;
         return { ok: true, message: 'Call page link copied' };
       } catch {
         return failure;
       }
+    }
+    case 'share-call': {
+      const model = appCall(msg.id);
+      const player = appData.playerLink(model?.recording && model.recording.playerUrl, SERVERS);
+      if (!player) return { ok: false, message: 'The recording has no link yet.' };
+      const { pageUrl } = callPageState(msg.id);
+      clipboard.writeText(pageUrl || player);
+      return { ok: true, kind: pageUrl ? 'page' : 'recording' };
+    }
+    case 'open-videodb': {
+      const model = appCall(msg.id);
+      const player = appData.playerLink(model?.recording && model.recording.playerUrl, SERVERS);
+      if (!player) return { ok: false, message: 'The recording is not ready to play.' };
+      const { pageUrl } = callPageState(msg.id);
+      const ok = await openWeb(pageUrl || player);
+      return { ok, ...(!ok ? { message: 'Could not open VideoDB in your browser.' } : {}) };
     }
     case 'copy-link': {
       // Copy link on a call's page: the recording's own player link, checked as Open recording checks it.

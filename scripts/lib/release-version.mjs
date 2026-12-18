@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import paths from '../../recorder/lib/paths.js';
 
@@ -20,9 +20,35 @@ export function changelogTop(text) {
   return text.match(/^## (.+)$/m)?.[1].trim() || '';
 }
 
+function statFragmentDir(dir) {
+  let stat;
+  try {
+    stat = lstatSync(dir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (stat.isSymbolicLink()) throw Error('Unexpected symlinked changelog.d directory');
+  if (!stat.isDirectory()) throw Error('Expected changelog.d to be a directory');
+  return stat;
+}
+
+function unlinkFragments(root, fragments) {
+  if (!fragments.length) return;
+  statFragmentDir(join(root, FRAGMENTS_DIR));
+  for (const fragment of fragments) {
+    const target = paths.userPath(fragment.path);
+    const st = lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw Error('Unexpected non-file entry in changelog.d: ' + fragment.name);
+    }
+    unlinkSync(target);
+  }
+}
+
 export function readFragments(root) {
   const dir = join(root, FRAGMENTS_DIR);
-  if (!existsSync(dir)) return [];
+  if (!statFragmentDir(dir)) return [];
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   const out = [];
   for (const entry of entries) {
@@ -33,16 +59,18 @@ export function readFragments(root) {
     }
     const name = entry.name;
     const file = join(dir, name);
-    const text = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').trim();
-    if (!text) throw Error('Empty changelog fragment: ' + name);
+    const rawText = readFileSync(file, 'utf8');
     const lines = [];
-    for (const raw of text.split('\n')) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      if (trimmed.startsWith('#')) throw Error('Remove headings from changelog fragment: ' + name);
-      if (!/^- \S/.test(raw)) throw Error('Every changelog fragment line must start with a "- " bullet: ' + name);
-      lines.push(raw.trimEnd());
+    for (const rawLine of rawText.split('\n')) {
+      const line = rawLine.trimEnd();
+      if (!line) continue;
+      if (/^\s*#/.test(line)) throw Error('Remove headings from changelog fragment: ' + name);
+      if (!/^- \S/.test(line) || line.includes('\r')) {
+        throw Error('Every changelog fragment line must start with a "- " bullet: ' + name);
+      }
+      lines.push(line);
     }
+    if (!lines.length) throw Error('Empty changelog fragment: ' + name);
     out.push({ name, path: file, text: lines.join('\n') });
   }
   return out;
@@ -52,14 +80,25 @@ export function mergeFragments(changelog, fragments = []) {
   if (!fragments.length) return changelog;
   const eol = changelog.includes('\r\n') ? '\r\n' : '\n';
   const normalized = changelog.replaceAll('\r\n', '\n');
-  const block = fragments.map(f => f.text.trimEnd()).join('\n');
   const sections = normalized.split(/^## /m);
   const unreleasedSections = sections.slice(1).filter(s => /^Unreleased(?:\n|$)/.test(s));
   if (unreleasedSections.length > 1) throw Error('Expected a single Unreleased section in CHANGELOG.md');
+  const existing = unreleasedSections.length === 1 ? sections[1].slice('Unreleased'.length).trim() : '';
+  const existingLines = new Set(existing ? existing.split('\n').map(l => l.trimEnd()).filter(Boolean) : []);
+  const newLines = [];
+  for (const f of fragments) {
+    for (const line of f.text.trimEnd().split('\n')) {
+      if (!existingLines.has(line)) {
+        existingLines.add(line);
+        newLines.push(line);
+      }
+    }
+  }
+  if (!newLines.length) return changelog;
+  const block = newLines.join('\n');
   let merged;
   if (unreleasedSections.length === 1) {
     if (!/^Unreleased(?:\n|$)/.test(sections[1] || '')) throw Error('Expected Unreleased before the first released version in CHANGELOG.md');
-    const existing = sections[1].slice('Unreleased'.length).trim();
     const combined = existing ? existing + '\n' + block : block;
     const rest = sections.slice(2).map(s => '## ' + s).join('');
     merged = sections[0] + '## Unreleased\n\n' + combined + (rest ? '\n\n' + rest : '\n');
@@ -78,8 +117,8 @@ export function assembleChangelog(root, { check = false } = {}) {
   const changelog = readFileSync(changelogPath, 'utf8');
   const merged = mergeFragments(changelog, fragments);
   if (check || !fragments.length) return { updated: false, fragments, changelog: merged };
-  writeFileSync(paths.userPath(changelogPath), merged);
-  for (const fragment of fragments) unlinkSync(paths.userPath(fragment.path));
+  if (merged !== changelog) writeFileSync(paths.userPath(changelogPath), merged);
+  unlinkFragments(root, fragments);
   return { updated: true, fragments, changelog: merged };
 }
 
@@ -138,7 +177,7 @@ export function bump(root, { base, next }) {
   if (json(JSON.parse(market)) !== json(marketplace)) throw Error('Unexpected marketplace formatting');
   const output = [json(plugin), market, json(recorder), json(lock), files.readme, files.changelog];
   [...manifests, 'README.md', 'CHANGELOG.md'].forEach((name, i) => writeFileSync(paths.userPath(join(root, name)), output[i]));
-  for (const fragment of fragments) unlinkSync(paths.userPath(fragment.path));
+  unlinkFragments(root, fragments);
 }
 
 export function releaseNotes(changelog, version) {

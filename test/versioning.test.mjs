@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -139,12 +139,20 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
     ['- Valid first.\n* Star bullet on second line.\n', /"- " bullet/],
     ['- Valid first.\nBare prose second line.\n', /"- " bullet/],
     ['- Valid first.\n  Indented continuation.\n', /"- " bullet/],
+    ['    - Indented bullet on first line.\n', /"- " bullet/],
+    ['\t- Tab-indented bullet.\n', /"- " bullet/],
+    ['\n  - Indented after blank line.\n', /"- " bullet/],
     ['   \n', /Empty changelog fragment/],
   ]) {
     put('changelog.d/bad.md', content);
     assert.throws(() => assembleChangelog(root, { check: true }), expected);
   }
   rmSync(join(root, 'changelog.d/bad.md'));
+
+  put('changelog.d/crlf.md', '- Trailing spaces and CR.   \r\n');
+  assert.equal(assembleChangelog(root, { check: true }).fragments[0].text, '- Trailing spaces and CR.');
+  assembleChangelog(root);
+  assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /- Added above base\.\n- Trailing spaces and CR\.\n/);
 
   for (const badFile of ['changelog.d/notes.txt', 'changelog.d/.gitkeep']) {
     put(badFile, '- Something\n');
@@ -155,6 +163,58 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
   mkdirSync(join(root, 'changelog.d/nested'));
   assert.throws(() => assembleChangelog(root, { check: true }), /Unexpected non-file entry/);
   rmSync(join(root, 'changelog.d/nested'), { recursive: true, force: true });
+});
+
+test('rejects a symlinked changelog.d directory without deleting target files', t => {
+  const { root, put } = fixture(t);
+  const outside = join(root, 'outside');
+  mkdirSync(outside);
+  put('outside/keep.md', '- Outside entry.\n');
+  put('README.md', Object.values(downloads('2.0.10')).map(link => '[Get](' + link + ')').join('\n') +
+    '\nsudo apt install ./call.md-2.0.10-linux-x64.deb');
+
+  symlinkSync(outside, join(root, 'changelog.d'), 'dir');
+  assert.throws(() => assembleChangelog(root, { check: true }), /symlinked changelog\.d/);
+  assert.throws(() => assembleChangelog(root), /symlinked changelog\.d/);
+  assert.throws(() => bump(root, plan('fix')), /symlinked changelog\.d/);
+  assert.equal(existsSync(join(outside, 'keep.md')), true);
+
+  rmSync(join(root, 'changelog.d'));
+  symlinkSync(join(root, 'missing-target'), join(root, 'changelog.d'), 'dir');
+  assert.throws(() => assembleChangelog(root, { check: true }), /symlinked changelog\.d/);
+});
+
+test('interrupted assembly recovers on retry without duplicating Unreleased entries', t => {
+  const { root, put } = fixture(t);
+  const dir = join(root, 'changelog.d');
+  mkdirSync(dir);
+  t.after(() => { try { chmodSync(dir, 0o755); } catch {} });
+  put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
+  put('changelog.d/a-first.md', '- First entry.\n');
+  put('changelog.d/b-second.md', '- Second entry.\n');
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    chmodSync(dir, 0o555);
+    assert.throws(() => assembleChangelog(root));
+    assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /- First entry\.\n- Second entry\./);
+    assert.equal(existsSync(join(dir, 'a-first.md')), true);
+    assert.equal(existsSync(join(dir, 'b-second.md')), true);
+    chmodSync(dir, 0o755);
+  } else {
+    assembleChangelog(root);
+    put('changelog.d/b-second.md', '- Second entry.\n');
+  }
+
+  put('changelog.d/c-third.md', '- Third entry.\n');
+  assembleChangelog(root);
+  assert.equal(existsSync(join(dir, 'a-first.md')), false);
+  assert.equal(existsSync(join(dir, 'b-second.md')), false);
+  assert.equal(existsSync(join(dir, 'c-third.md')), false);
+  const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+  assert.equal(changelog.match(/- First entry\./g)?.length, 1);
+  assert.equal(changelog.match(/- Second entry\./g)?.length, 1);
+  assert.equal(changelog.match(/- Third entry\./g)?.length, 1);
+  assert.match(changelog, /^# Changelog\n\n## Unreleased\n\n- First entry\.\n- Second entry\.\n- Third entry\.\n\n## 2\.0\.10/);
 });
 
 test('bump consumes changelog.d fragments atomically and versionProblems flags unmerged ones', t => {

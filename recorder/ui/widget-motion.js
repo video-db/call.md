@@ -65,6 +65,10 @@ function clearPanelSize() {
   panel.style.removeProperty('--more-w');
 }
 
+function settleSetupPanel() {
+  if (!panel.hidden && !setupBox.hidden) placePopover();
+}
+
 function easePanelSize(from) {
   if (REDUCED.matches) return;
   const to = panel.getBoundingClientRect();
@@ -83,7 +87,10 @@ function easePanelSize(from) {
   panel.classList.add('morphing');
   panel.style.width = `${to.width}px`;
   panel.style.height = `${to.height}px`;
-  morphTimer2 = setTimeout(clearPanelSize, MORPH_MS);
+  morphTimer2 = setTimeout(() => {
+    clearPanelSize();
+    settleSetupPanel();
+  }, MORPH_MS);
 }
 
 /**
@@ -122,7 +129,10 @@ function finishMorph(m) {
     clearPanelSize();
     void panel.offsetWidth; // restart the animation
     panel.classList.add(m.pop);
-    morphTimer2 = setTimeout(() => panel.classList.remove(m.pop), MORPH_MS);
+    morphTimer2 = setTimeout(() => {
+      panel.classList.remove(m.pop);
+      settleSetupPanel();
+    }, MORPH_MS);
     return;
   }
   for (const g of panel.querySelectorAll(':scope > .ghost')) g.remove();
@@ -144,6 +154,7 @@ function finishMorph(m) {
     panel.style.width = '';
     panel.style.height = '';
     panel.classList.remove('morphing');
+    settleSetupPanel();
   }, MORPH_MS);
 }
 

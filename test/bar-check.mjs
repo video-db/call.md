@@ -3048,3 +3048,301 @@ test('only the current native popup releases the transcript peek', async t => {
   await page.clock.runFor(1300);
   assert.ok(await page.evaluate(() => !nativeMenuOpen && compactActive()));
 });
+
+test('icon catalogue includes all setup and app-window glyphs in Regular and Bold', async t => {
+  const page = await fixture(t, 'light', 1, 'MacIntel');
+  const names = [
+    'x', 'microphone', 'lightbulb', 'monitor', 'appWindow', 'speaker', 'play',
+    'arrowClockwise', 'arrowUp', 'calendarBlank', 'caretLeft', 'copy', 'dotsThree',
+    'folderSimple', 'gearSix', 'info', 'link', 'listBullets', 'magnifyingGlass',
+    'pushPin', 'record', 'sparkle', 'textAlignLeft', 'transcript', 'videoCamera', 'waveform',
+  ];
+  const session = await page.context().newCDPSession(page);
+  for (const dpr of [1, 1.25, 1.49, 1.5, 2]) {
+    await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor: dpr, mobile: false });
+    await page.waitForFunction(expected => Math.abs(devicePixelRatio - expected) < 1e-6, dpr);
+    const result = await page.evaluate(list => list.map(name => {
+      const def = icon(name);
+      const reg = icon(name, 'regular');
+      const bold = icon(name, 'bold');
+      const auto = icon(name, 'auto');
+      const read = svg => ({
+        box: svg.getAttribute('viewBox'),
+        count: svg.children.length,
+        d: svg.firstElementChild.getAttribute('d'),
+        fill: svg.firstElementChild.getAttribute('fill'),
+        stroke: svg.firstElementChild.getAttribute('stroke'),
+      });
+      return {
+        name,
+        def: read(def),
+        reg: read(reg),
+        bold: read(bold),
+        auto: { ...read(auto), displayIcon: auto.dataset.displayIcon, displayWeight: auto.dataset.displayWeight },
+      };
+    }), names);
+    const expectedWeight = dpr < 1.5 ? 'bold' : 'regular';
+    for (const entry of result) {
+      assert.equal(entry.reg.box, '0 0 256 256', entry.name);
+      assert.equal(entry.reg.count, 1, entry.name);
+      assert.equal(entry.reg.fill, 'currentColor', entry.name);
+      assert.equal(entry.reg.stroke, 'none', entry.name);
+      assert.match(entry.reg.d, /^M/, entry.name);
+      assert.equal(entry.def.d, entry.reg.d, entry.name);
+      assert.notEqual(entry.bold.d, entry.reg.d, entry.name);
+      assert.equal(entry.auto.displayIcon, entry.name);
+      assert.equal(entry.auto.displayWeight, expectedWeight);
+      assert.equal(entry.auto.d, entry[expectedWeight === 'bold' ? 'bold' : 'reg'].d, entry.name);
+    }
+  }
+  await session.detach();
+  const transcriptBoxes = await page.evaluate(() => ['regular', 'bold'].map(weight => {
+    const svg = icon('transcript', weight);
+    document.body.append(svg);
+    const b = svg.firstElementChild.getBBox();
+    svg.remove();
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }));
+  assert.deepEqual(transcriptBoxes, [
+    { x: 64, y: 48, width: 128, height: 160 },
+    { x: 61, y: 48, width: 134, height: 160 },
+  ]);
+});
+
+test('setup and welcome icons follow display scale in place and stay snapped to device pixels', async t => {
+  const page = await fixture(t, 'light', 1, 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 430 });
+  const session = await page.context().newCDPSession(page);
+  const cards = [
+    {
+      pill: {
+        kind: 'setup', step: 'welcome', tag: 'Welcome to Call.md',
+        text: 'Notes for every call, without taking them',
+        features: [
+          { icon: 'record', text: 'Record calls' },
+          { icon: 'transcript', text: 'Read the transcript' },
+          { icon: 'assistant', text: 'Ask about a call' },
+        ],
+      },
+      selector: '.su-feat svg',
+      names: ['record', 'transcript', 'sparkle'],
+      size: [16, 16],
+    },
+    {
+      pill: {
+        kind: 'setup', step: 1, tag: 'Permissions', text: 'Allow recording',
+        rows: [
+          { id: 'mic', title: 'Microphone', done: true },
+          { id: 'screen', title: 'Screen & System Audio Recording' },
+        ],
+      },
+      selector: '.su-ic svg',
+      names: ['microphone', 'monitor'],
+      size: [14, 14],
+    },
+  ];
+
+  for (const card of cards) {
+    await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor: 1, mobile: false });
+    await page.waitForFunction(() => Math.abs(devicePixelRatio - 1) < 1e-6);
+    await show(page, 'idle', { blocked: false });
+    await page.evaluate(pill => emit({ type: 'pill', pill }), card.pill);
+    await page.locator('#panel.show ' + card.selector).first().waitFor();
+
+    const read = () => page.evaluate(sel => {
+      const cardRect = setupBox.getBoundingClientRect();
+      return {
+        card: [cardRect.width, cardRect.height],
+        icons: [...document.querySelectorAll(sel)].map(svg => {
+          const r = svg.getBoundingClientRect();
+          const p = svg.parentElement.getBoundingClientRect();
+          return {
+            name: svg.dataset.displayIcon,
+            weight: svg.dataset.displayWeight,
+            d: svg.firstElementChild.getAttribute('d'),
+            box: svg.getAttribute('viewBox'),
+            hidden: svg.getAttribute('aria-hidden'),
+            focusable: svg.getAttribute('focusable'),
+            size: [svg.clientWidth, svg.clientHeight],
+            parentSize: [Math.round(p.width), Math.round(p.height)],
+            edges: [r.left, r.top, r.right, r.bottom].map(n => n * devicePixelRatio),
+          };
+        }),
+      };
+    }, card.selector);
+
+    const baseline = await read();
+    assert.deepEqual(baseline.icons.map(i => i.name), card.names);
+    for (const dpr of [1.5, 2, 1.25, 1.49, 1]) {
+      await session.send('Emulation.setDeviceMetricsOverride', { ...page.viewportSize(), deviceScaleFactor: dpr, mobile: false });
+      const expected = dpr < 1.5 ? 'bold' : 'regular';
+      await page.waitForFunction(({ sel, dpr, expected }) => {
+        const svgs = [...document.querySelectorAll(sel)];
+        return Math.abs(devicePixelRatio - dpr) < 1e-6 && svgs.length > 0 && svgs.every(svg =>
+          svg.firstElementChild.getAttribute('d') === icon(svg.dataset.displayIcon, expected).firstElementChild.getAttribute('d'));
+      }, { sel: card.selector, dpr, expected });
+      await page.waitForFunction(sel => [...document.querySelectorAll(sel)].every(svg => {
+        const r = svg.getBoundingClientRect();
+        return [r.left, r.top].every(n => Math.abs(n * devicePixelRatio - Math.round(n * devicePixelRatio)) < .03);
+      }), card.selector);
+      const current = await read();
+      assert.deepEqual(current.card, baseline.card, `card size changed at ${dpr}x`);
+      for (const [i, glyph] of current.icons.entries()) {
+        assert.equal(glyph.name, card.names[i]);
+        assert.equal(glyph.weight, expected);
+        assert.equal(glyph.box, '0 0 256 256');
+        assert.equal(glyph.hidden, 'true');
+        assert.equal(glyph.focusable, 'false');
+        assert.deepEqual(glyph.size, card.size);
+        assert.deepEqual(glyph.parentSize, baseline.icons[i].parentSize);
+        if (dpr === 1 || dpr === 1.5 || dpr === 2) {
+          assert.ok(glyph.edges.every(n => Math.abs(n - Math.round(n)) < .03), JSON.stringify({ dpr, glyph }));
+        }
+      }
+    }
+  }
+  await session.detach();
+  const transcriptBoxes = await page.evaluate(() => ['regular', 'bold'].map(weight => {
+    const svg = icon('transcript', weight);
+    document.body.append(svg);
+    const b = svg.firstElementChild.getBBox();
+    svg.remove();
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }));
+  assert.deepEqual(transcriptBoxes, [
+    { x: 64, y: 48, width: 128, height: 160 },
+    { x: 61, y: 48, width: 134, height: 160 },
+  ]);
+});
+
+test('setup icons settle to stationary device-pixel offsets after card morphs and menu pop-back with motion enabled', async t => {
+  const welcome = {
+    kind: 'setup', step: 'welcome', tag: 'Welcome to Call.md',
+    text: 'Notes for every call, without taking them',
+    features: [
+      { icon: 'record', text: 'Record calls' },
+      { icon: 'transcript', text: 'Read the transcript' },
+      { icon: 'assistant', text: 'Ask about a call' },
+    ],
+  };
+  const permissions = {
+    kind: 'setup', step: 1, tag: 'Permissions', text: 'Allow recording',
+    rows: [
+      { id: 'mic', title: 'Microphone', done: true },
+      { id: 'screen', title: 'Screen & System Audio Recording' },
+    ],
+  };
+
+  for (const dpr of [1, 1.5]) {
+    const page = await fixture(t, 'light', dpr, 'MacIntel');
+    await page.setViewportSize({ width: 752, height: 430 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), false);
+    await show(page, 'idle', { blocked: false });
+
+    const waitSettled = async (sel) => {
+      await page.waitForFunction(s => {
+        if (panel.hidden || !panel.classList.contains('show')) return false;
+        if (['morphing', 'fresh', 'pop-back', 'pop-more'].some(c => panel.classList.contains(c))) return false;
+        const busy = panel.getAnimations({ subtree: true }).some(a =>
+          a.playState === 'running' &&
+          !a.effect?.pseudoElement &&
+          a.effect?.getTiming().iterations !== Infinity &&
+          !a.effect?.target?.closest?.('.howto')
+        );
+        if (busy) return false;
+        if (!s) return true;
+        const svgs = [...document.querySelectorAll(s)];
+        return svgs.length > 0 && svgs.every(svg => {
+          const r = svg.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+      }, sel);
+      if (!sel) return null;
+      return page.evaluate(s => [...document.querySelectorAll(s)].map(svg => {
+        const r = svg.getBoundingClientRect();
+        return {
+          snapX: svg.style.getPropertyValue('--snap-x'),
+          snapY: svg.style.getPropertyValue('--snap-y'),
+          edges: [r.left, r.top, r.right, r.bottom].map(n => n * devicePixelRatio),
+        };
+      }), sel);
+    };
+    const assertSnapped = (icons, label) => {
+      for (const icon of icons) {
+        const check = dpr === 1 ? icon.edges : icon.edges.slice(0, 2);
+        assert.ok(check.every(n => Math.abs(n - Math.round(n)) < .03), `${label}: ${JSON.stringify({ dpr, icon })}`);
+      }
+    };
+    const assertSameOffsets = (actual, baseline, label) => {
+      assert.equal(actual.length, baseline.length, label);
+      assert.deepEqual(
+        actual.map(i => [i.snapX, i.snapY]),
+        baseline.map(i => [i.snapX, i.snapY]),
+        label,
+      );
+      assertSnapped(actual, label);
+    };
+    const closePanel = async () => {
+      await page.evaluate(() => {
+        emit({ type: 'pill', pill: null });
+        emit({ type: 'flash-clear', slot: 'test' });
+      });
+      await page.waitForFunction(() => panel.hidden);
+    };
+
+    // Stationary baselines opened directly from closed.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    const welcomeBase = await waitSettled('.su-feat svg');
+    assertSnapped(welcomeBase, 'welcome baseline');
+    await closePanel();
+
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    const permissionsBase = await waitSettled('.su-ic svg');
+    assertSnapped(permissionsBase, 'permissions baseline');
+    await closePanel();
+
+    // Flow 1a: morph Welcome -> Permissions.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    await waitSettled('.su-feat svg');
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    await page.waitForFunction(() => panel.classList.contains('morphing'));
+    assertSameOffsets(await waitSettled('.su-ic svg'), permissionsBase, `welcome -> permissions (${dpr}x)`);
+
+    // Flow 1b: morph toast -> Welcome.
+    await closePanel();
+    await page.evaluate(() => emit({ type: 'flash', flash: { kind: 'confirm', slot: 'test', text: 'Saved', duration: 4000 } }));
+    await waitSettled(null);
+    await page.evaluate(pill => emit({ type: 'pill', pill }), welcome);
+    await page.waitForFunction(() => panel.classList.contains('morphing'));
+    assertSameOffsets(await waitSettled('.su-feat svg'), welcomeBase, `toast -> welcome (${dpr}x)`);
+
+    // Flow 2: .more-open -> setup card via pop-back (Welcome and Permissions).
+    await page.locator('#more-btn').click();
+    await waitSettled(null);
+    await page.locator('#more-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('pop-back'));
+    assertSameOffsets(await waitSettled('.su-feat svg'), welcomeBase, `more pop-back -> welcome (${dpr}x)`);
+    await closePanel();
+
+    await page.evaluate(pill => emit({ type: 'pill', pill }), permissions);
+    await waitSettled('.su-ic svg');
+    await page.locator('#more-btn').click();
+    await waitSettled(null);
+    await page.locator('#more-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('pop-back'));
+    assertSameOffsets(await waitSettled('.su-ic svg'), permissionsBase, `more pop-back -> permissions (${dpr}x)`);
+    await closePanel();
+
+    // Flow 3: Permissions reopen card with "Show me" infinite .howto animations still allows icon snapping.
+    await page.evaluate(pill => emit({ type: 'pill', pill }), { ...permissions, howto: true, text: 'Allow Screen Recording' });
+    await waitSettled('.su-ic svg');
+    await page.locator('.su-link').click();
+    await page.waitForFunction(() =>
+      !panel.classList.contains('morphing') &&
+      document.querySelector('.howto-sw.turn')?.getAnimations().some(a => a.playState === 'running' && a.effect?.getTiming().iterations === Infinity)
+    );
+    const howtoIcons = await waitSettled('.su-ic svg');
+    assertSnapped(howtoIcons, `permissions show-me (${dpr}x)`);
+  }
+});

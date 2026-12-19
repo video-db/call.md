@@ -5314,22 +5314,19 @@ function saveMeetings(events, source, { calendar = true, readFrom } = {}) {
   } else {
     const now = Date.now();
     const previous = store.readJson(L.upcoming, {});
-    const prevById = new Map(S.normalizeUpcoming(previous, now).map((e) => [e.id, e]));
+    const prevById = new Map(S.normalizeUpcoming(previous, 0).map((e) => [e.id, e]));
     const merged = S.mergeUpcoming(previous, events, { source, now, readFrom });
-    const openReminderId = typeof questions !== 'undefined' ? questions.get('reminder')?.eventId || null : null;
+    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source, now }));
     for (const next of merged) {
       const prev = prevById.get(next.id);
-      if (
-        prev &&
-        prev.start !== next.start &&
-        next.id !== openReminderId &&
-        Date.parse(next.start) > now &&
-        typeof unmarkHandled === 'function'
-      ) {
-        unmarkHandled(next.id);
+      if (prev && prev.start !== next.start) {
+        if (typeof unmarkHandled === 'function') unmarkHandled(next.id);
+        if (typeof questions !== 'undefined' && questions.get('reminder')?.eventId === next.id) {
+          log('info', 'reminder card', { shows: null, reason: 'moved' });
+          setPill('reminder', null);
+        }
       }
     }
-    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source, now }));
   }
   setTimeout(checkReminders, 300);
 }
@@ -5775,42 +5772,15 @@ function checkReminders() {
   }
   const settings = getSettings();
   const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
-  const leadMs = (settings.reminders.lead_minutes || 2) * 60_000;
-  // and takes back one showing for a meeting no longer in it, or updates/replaces one that moved
+  // and takes back one showing for a meeting no longer in it
   const still = questions.get('reminder');
-  if (still && still.eventId) {
-    const current = events.find((e) => e.id === still.eventId);
-    if (!current) {
-      log('info', 'reminder card', { shows: null, reason: 'gone' });
-      setPill('reminder', null);
-    } else if (
-      !still.event ||
-      current.start !== still.event.start ||
-      current.end !== still.event.end ||
-      current.title !== still.event.title ||
-      (current.link || null) !== (still.event.link || null)
-    ) {
-      const mNow = recorder.m;
-      const stillDue = settings.reminders.enabled !== false && S.dueReminders([current], now, { leadMs }).length > 0;
-      const pickNow = stillDue
-        ? Q.pickReminder([current], { status: recorder.status, eventId: mNow && mNow.event ? mNow.event.id : null, startedAt: mNow ? mNow.startedAt : null, paused: dndActive(now) })
-        : { show: null, busy: false };
-      if (pickNow.show) {
-        markHandled(current.id);
-        log('info', 'reminder card', { shows: 'calendar', late: Date.parse(current.start) <= now, busy: pickNow.busy, updated: true });
-        setPill('reminder', { ...Q.reminderPill(current, now, { busy: pickNow.busy }), event: current });
-      } else {
-        if (still.event && current.start !== still.event.start && Date.parse(current.start) > now && typeof unmarkHandled === 'function') {
-          unmarkHandled(current.id);
-        }
-        log('info', 'reminder card', { shows: null, reason: 'moved' });
-        setPill('reminder', null);
-      }
-    }
+  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) {
+    log('info', 'reminder card', { shows: null, reason: 'gone' });
+    setPill('reminder', null);
   }
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
   const handled = new Set(Object.keys(loadReminders().handled));
-  const due = S.dueReminders(events, now, { leadMs, handled });
+  const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;
   const m = recorder.m;
   const pick = Q.pickReminder(due, { status: recorder.status, eventId: m && m.event ? m.event.id : null, startedAt: m ? m.startedAt : null, paused: dndActive(now) });
@@ -5821,7 +5791,7 @@ function checkReminders() {
   const { busy } = pick;
   log('info', 'reminder card', { shows: 'calendar', late: Date.parse(event.start) <= now, busy });
   // The call card at the top right asks (it shows even with the controls hidden), in place of a notification.
-  setPill('reminder', { ...Q.reminderPill(event, now, { busy }), event });
+  setPill('reminder', Q.reminderPill(event, now, { busy }));
 }
 
 // ------------------------------------------------------ control routes

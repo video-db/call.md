@@ -44,10 +44,11 @@ const BACKOFF = Object.freeze({
   offline: { first: 15 * MIN, max: 2 * HOUR },
   'took too long': { first: 15 * MIN, max: 2 * HOUR },
   timeout: { first: 15 * MIN, max: 2 * HOUR },
+  'calendar unavailable': { first: 15 * MIN, max: 2 * HOUR },
 });
 const RETRY = { first: 30 * MIN, max: 4 * HOUR }; // an unreadable reply, or any other failure
 // Until something changes (a sign-in, Check now, Set up again): trying again would say the same.
-const STOP = new Set(['signed out', 'not found', 'calendar unavailable', 'no-calendar']);
+const STOP = new Set(['signed out', 'not found', 'no-calendar']);
 
 const isWork = (d) => SYNC.WORK_DAYS.includes(d.getDay()) && d.getHours() >= SYNC.WORK_START && d.getHours() < SYNC.WORK_END;
 
@@ -67,8 +68,29 @@ function nextWorkStart(t) {
  */
 const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 const text = (v) => (typeof v === 'string' ? v : null);
-/** One provider's holds, every field present. */
-const fullHold = (h = {}) => ({ blocked: text(h.blocked), reason: text(h.reason), pausedUntil: num(h.pausedUntil), backoffUntil: num(h.backoffUntil), backoffMs: num(h.backoffMs) });
+/** One provider's holds, every field present (migrating legacy non-STOP blocks to backoff). */
+const fullHold = (h = {}, lastTry = 0) => {
+  const rawBlocked = text(h.blocked);
+  if (rawBlocked && !STOP.has(rawBlocked)) {
+    const rule = BACKOFF[rawBlocked] || RETRY;
+    const ms = num(h.backoffMs) || rule.first;
+    const until = lastTry > 0 ? lastTry + ms : 0;
+    return {
+      blocked: null,
+      reason: text(h.reason) || rawBlocked,
+      pausedUntil: num(h.pausedUntil) || (rule.pause ? until : 0),
+      backoffUntil: rule.pause ? num(h.backoffUntil) : (num(h.backoffUntil) || until),
+      backoffMs: ms,
+    };
+  }
+  return {
+    blocked: rawBlocked,
+    reason: text(h.reason),
+    pausedUntil: num(h.pausedUntil),
+    backoffUntil: num(h.backoffUntil),
+    backoffMs: num(h.backoffMs),
+  };
+};
 // Each agent's holds stay under its own key, always written (a key left out would keep an old hold through the merge).
 const AGENTS = ['claude', 'codex'];
 const key = (agent) => (typeof agent === 'string' && /^[a-z][a-z_-]{0,19}$/.test(agent) ? agent : 'unknown');
@@ -76,12 +98,13 @@ const key = (agent) => (typeof agent === 'string' && /^[a-z][a-z_-]{0,19}$/.test
 function full(sync = {}) {
   const list = (v) => (Array.isArray(v) ? v.filter((t) => Number.isFinite(t) && t > 0) : []);
   const saved = sync.holds && typeof sync.holds === 'object' ? sync.holds : {};
+  const lastTry = num(sync.lastTry); // the last read reserved
   const holds = {};
-  for (const agent of new Set([...AGENTS, ...Object.keys(saved).filter((k) => key(k) === k)])) holds[agent] = fullHold(saved[agent]);
+  for (const agent of new Set([...AGENTS, ...Object.keys(saved).filter((k) => key(k) === k)])) holds[agent] = fullHold(saved[agent], lastTry);
   return {
     runs: list(sync.runs), // automatic reads reserved, for the budget
     manual: list(sync.manual), // user-driven reads reserved, for their own cap
-    lastTry: num(sync.lastTry), // the last read reserved
+    lastTry,
     lastAttempt: num(sync.lastAttempt), // the last automatic check begun (a configured job may check without reading)
     lastManual: num(sync.lastManual),
     holds, // { [agent]: { blocked, reason, pausedUntil, backoffUntil, backoffMs } }
@@ -89,7 +112,7 @@ function full(sync = {}) {
 }
 /** An agent's holds. */
 const hold = (sync, agent) => full(sync).holds[key(agent)] || fullHold();
-const withHold = (f, agent, h) => ({ ...f, holds: { ...f.holds, [key(agent)]: fullHold(h) } });
+const withHold = (f, agent, h) => ({ ...f, holds: { ...f.holds, [key(agent)]: fullHold(h, f.lastTry) } });
 
 // A clock moved back leaves the last try in the future: ignored here (0), so a cooldown never stalls on it. The budget
 // still counts such reads (recent), and a clock moved forward is covered by this process's monotonic count (mono).
@@ -157,7 +180,7 @@ function reserve(sync = {}, kind, now = Date.now(), { mono = null, monoNow = nul
     if (Math.max(recent(f.manual, now).length, monoCount(mono?.manual, 24 * HOUR)) >= SYNC.MANUAL_PER_DAY) return { ok: false, why: 'budget' };
     return { ok: true, sync: { ...f, manual: [...recent(f.manual, now), now], lastManual: now, lastTry: now } };
   }
-  if (h.blocked) return { ok: false, why: 'blocked' };
+  if (h.blocked && STOP.has(h.blocked)) return { ok: false, why: 'blocked' };
   if (h.backoffUntil > now) return { ok: false, why: 'backoff' };
   if (f.lastTry && now - clamp(f.lastTry, now) < SYNC.COOLDOWN_MS) return { ok: false, why: 'cooldown' };
   const runs = recentRuns(f, now);
@@ -172,9 +195,9 @@ function gate(s, now) {
   if (s.recording) return 'recording';
   if (s.running) return 'running';
   if (s.setup) return 'setup';
-  const f = full(s.sync);
+  const f = full({ ...(s.sync || {}), lastTry: num(s.sync?.lastTry) || num(s.lastTry) });
   const h = hold(f, s.agent);
-  if (h.blocked) return 'blocked';
+  if (h.blocked && STOP.has(h.blocked)) return 'blocked';
   if (h.pausedUntil > now) return 'paused';
   if (h.backoffUntil > now) return 'backoff';
   const lastTry = clamp(s.lastTry || 0, now);
@@ -187,7 +210,7 @@ function gate(s, now) {
 
 /** The time the gates allow an automatic run again (ignoring off, recording, running, setup and blocked). */
 function gateOpens(s, now) {
-  const f = full(s.sync);
+  const f = full({ ...(s.sync || {}), lastTry: num(s.sync?.lastTry) || num(s.lastTry) });
   const h = hold(f, s.agent); // this agent's holds only
   const runs = recentRuns(f, now);
   const hour = runs.filter((t) => now - t < HOUR);

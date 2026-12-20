@@ -55,7 +55,10 @@ function connectPair(list, menu = false) {
 function infoMark(text) {
   const b = el('button', 'su-info');
   b.type = 'button';
-  b.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${TILE_ICONS.info}</svg>`;
+  const svg = icon('info', 'auto');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  b.append(svg);
   setTip(b, text);
   b.addEventListener('focus', () => { if (b.matches(':focus-visible')) tipShow(b, true); });
   b.addEventListener('blur', () => { if (tipOn === b) tipHide(true); });
@@ -153,7 +156,10 @@ function fillSetup(p) {
     const label = p.skipLabel || 'Skip';
     x.setAttribute('aria-label', p.skip ? label : 'Close setup');
     if (!p.skip) setTip(x, 'Close setup');
-    x.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 10 10"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"/></svg>`;
+    const closeIcon = icon('x', 'auto');
+    closeIcon.setAttribute('aria-hidden', 'true');
+    closeIcon.setAttribute('focusable', 'false');
+    x.append(closeIcon);
     if (p.skip) x.prepend(el('span', '', label));
     x.addEventListener('click', (e) => {
       e.stopPropagation();

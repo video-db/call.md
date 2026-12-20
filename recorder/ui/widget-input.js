@@ -350,7 +350,9 @@ function hitTest(e) {
   txView.hover(Boolean(txOn && t && t.closest && t.closest('#tx')));
   // A banner's Skip chip shows while the pointer is anywhere on the card.
   const onPanel = Boolean(t && t.closest && t.closest('#panel'));
+  const wasIn = panel.classList.contains('pointer-in');
   panel.classList.toggle('pointer-in', onPanel);
+  if (onPanel && !wasIn && typeof alignPanelIcons === 'function') alignPanelIcons();
   // A coach tip's card pointed at: the tip is seen.
   if (onPanel && panelMode === 'flash' && flash && flash.tip) seeTip(flash.tip);
   // The coach button pointed at: its list of tips.

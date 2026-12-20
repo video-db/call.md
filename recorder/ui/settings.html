@@ -467,6 +467,17 @@
   body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
   body[aria-busy=true] .stack > .sk { top: 44px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
+  /* Standard-density screens draw variable Figtree heavier than Retina does, so these weights come down a little there. Retina keeps the approved weights. */
+  @media (max-resolution: 1.49dppx) {
+    .page-title { font-weight: 620; }
+    .seg-head { font-weight: 620; }
+    .tabs button { font-weight: 520; }
+    .tabs button[aria-selected="true"] { font-weight: 610; }
+    #tab-ai .nm[aria-pressed="true"], #tab-ai .engine[aria-checked="true"] { font-weight: 600; }
+    #meetings-sheet h3 { font-weight: 580; }
+    .row label, .row > span:first-child:not(.value) { font-weight: 500; }
+    .engine-note .install strong, .sheet-email { font-weight: 570; }
+  }
 </style>
 </head>
 <body aria-busy="true">

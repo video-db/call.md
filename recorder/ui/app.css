@@ -679,3 +679,18 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading .adv-btn { width: 100%; height: 36px; padding: 0 2px; color: var(--muted); display: flex; align-items: center; gap: 6px; font: 580 12.5px/1 var(--font); }
 .settings-loading .adv-btn svg { flex: none; width: 12px; height: 12px; fill: currentColor; stroke: none; }
 .settings-loading .adv-hint { margin-left: auto; font: 500 11.5px/1 var(--font); color: var(--faint); }
+
+/* Standard-density screens draw variable Figtree heavier than Retina does, so titles and small labels come down a little there.
+   The Settings loading shell matches settings.html in both densities, so nothing jumps when the real page replaces it. */
+@media (max-resolution: 1.49dppx) {
+  :where(strong, b) { font-weight: 630; }
+  .brand, .day, .read, .tab-content h3, .rail h3, .turn .who, .score b, .answer-q, .ctip .h, .no-match b, .avatar, .call-title { font-weight: 670; }
+  .nav-item[aria-current], .tip-title, .toolbar h1, .empty h2, .coach-lede h2, .tabs button[aria-selected=true] { font-weight: 620; }
+  .connect-card h3 { font-weight: 540; }
+  .add-credit, .tab-count, .quote small, .pill, .cu .cu-act, .cu-row.live .cu-when, .cu-row.next.joinable .cu-when:has(.cu-pie:not([hidden])), .cu-lead .av, .app-glyph, .step-n { font-weight: 560; }
+  .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { font-weight: 520; }
+  .settings-loading nav strong { font-weight: 610; }
+  .settings-loading h1 { font-weight: 620; }
+  .settings-loading h2 { font-weight: 620; }
+  .settings-loading section div { font-weight: 500; }
+}

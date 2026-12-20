@@ -644,8 +644,16 @@ try {
   assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'speaker lines under each name');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
   assert.equal(await page.locator('#transcript-lines .bub').first().evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)', 'transcript rows have no bubble background');
-  const bubHeights = await page.locator('#transcript-lines .bub').evaluateAll((ns) => ns.map((n) => n.getBoundingClientRect().height));
-  assert.deepEqual(bubHeights.map((h) => h >= 37), [true, true], `single-line transcript rows stay at least 37 DIP tall: ${JSON.stringify(bubHeights)}`);
+  const singleTurnHits = await page.evaluate(() => [...document.querySelectorAll('#transcript-lines .bub')].map((n) => {
+    const r = n.getBoundingClientRect(), x = r.left + 24;
+    const hitTop = r.top - 3, hitBottom = r.bottom + 8;
+    const owns = (y) => { const t = document.elementFromPoint(x, y); return Boolean(t && (t === n || n.contains(t))); };
+    return { visibleHeight: r.height, hitHeight: hitBottom - hitTop, top: owns(hitTop + 0.5), mid: owns((hitTop + hitBottom) / 2), bottom: owns(hitBottom - 0.5), above: owns(hitTop - 0.5), below: owns(hitBottom + 0.5) };
+  }));
+  assert.deepEqual(singleTurnHits, [
+    { visibleHeight: 26, hitHeight: 37, top: true, mid: true, bottom: true, above: false, below: false },
+    { visibleHeight: 26, hitHeight: 37, top: true, mid: true, bottom: true, above: false, below: false },
+  ]);
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
   await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();
@@ -760,32 +768,79 @@ try {
   await frame.evaluate(() => document.querySelector('video').pause());
   await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll('#transcript-lines .turn:nth-child(2) .bub').length === 3 && !document.getElementById('tab-content')?.style.viewTransitionName);
-  const runBoxes = await page.locator('#transcript-lines .turn:nth-child(2) .bub').evaluateAll((ns) => ns.map((n) => {
-    const r = n.getBoundingClientRect();
-    return { x: r.left, y: r.top, bottom: r.bottom, width: r.width, height: r.height, at: n.dataset.at };
-  }));
-  assert.equal(runBoxes.length, 3);
-  for (let i = 0; i < runBoxes.length; i++) {
-    assert.ok(runBoxes[i].height >= 37, `same-speaker row ${i} stays at least 37 DIP tall: ${JSON.stringify(runBoxes[i])}`);
-    if (i > 0) assert.ok(runBoxes[i - 1].bottom <= runBoxes[i].y + 0.01, `same-speaker rows ${i - 1} and ${i} do not overlap: ${JSON.stringify([runBoxes[i - 1], runBoxes[i]])}`);
+  // Check 26 DIP same-speaker pitch, non-overlapping >=24 DIP hit boxes via elementFromPoint, and speaker-line clearance.
+  const layoutCheck = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('#transcript-lines .bub')];
+    const hitBoxes = [];
+    for (const row of rows) {
+      const turn = row.closest('.turn');
+      const turnRows = [...turn.querySelectorAll('.bub')];
+      const idx = turnRows.indexOf(row);
+      const isFirst = idx === 0, isLast = idx === turnRows.length - 1;
+      const r = row.getBoundingClientRect();
+      const hitTop = isFirst ? r.top - 3 : r.top;
+      const hitBottom = isLast ? r.bottom + 8 : r.bottom;
+      const x = r.left + 24;
+      const owns = (y) => { const t = document.elementFromPoint(x, y); return Boolean(t && (t === row || row.contains(t))); };
+      const who = turn.querySelector('.who');
+      const whoBottom = who.getBoundingClientRect().bottom;
+      const whoTime = who.querySelector('.t');
+      const whoClear = isFirst ? (() => {
+        const wr = who.getBoundingClientRect(), tr = whoTime.getBoundingClientRect();
+        const whoHit = document.elementFromPoint(wr.left + 4, wr.bottom - 1);
+        const timeHit = document.elementFromPoint(tr.left + tr.width / 2, tr.bottom - 1);
+        return whoBottom <= hitTop + 0.05 && Boolean(whoHit && !whoHit.closest('.bub')) && Boolean(timeHit && timeHit.closest('.t') === whoTime);
+      })() : true;
+      hitBoxes.push({
+        at: row.dataset.at,
+        turnIndex: [...document.querySelectorAll('#transcript-lines .turn')].indexOf(turn),
+        isFirst, isLast,
+        top: r.top, visibleHeight: r.height,
+        hitTop, hitBottom, hitHeight: hitBottom - hitTop,
+        hitSampleTop: owns(hitTop + 0.5),
+        hitSampleMid: owns((hitTop + hitBottom) / 2),
+        hitSampleBottom: owns(hitBottom - 0.5),
+        hitOutsideAbove: owns(hitTop - 0.5),
+        hitOutsideBelow: owns(hitBottom + 0.5),
+        whoClear,
+      });
+    }
+    return hitBoxes;
+  });
+  assert.equal(layoutCheck.length, 4);
+  const taylorRows = layoutCheck.filter((r) => r.turnIndex === 1);
+  assert.equal(taylorRows.length, 3);
+  for (let i = 0; i < taylorRows.length; i++) {
+    assert.ok(Math.abs(taylorRows[i].visibleHeight - 26) < 0.05, `row ${i} visible box is 26 DIP: ${JSON.stringify(taylorRows[i])}`);
+    if (i > 0) assert.ok(Math.abs((taylorRows[i].top - taylorRows[i - 1].top) - 26) < 0.05, `same-speaker pitch is 26 DIP: ${JSON.stringify([taylorRows[i - 1], taylorRows[i]])}`);
   }
-  const expectedTimes = [2, 3.1, 4.2];
-  for (let i = 0; i < expectedTimes.length; i++) {
+  for (let i = 0; i < layoutCheck.length; i++) {
+    const row = layoutCheck[i];
+    assert.ok(row.hitHeight >= 24, `row ${i} hit box is at least 24 DIP tall: ${JSON.stringify(row)}`);
+    assert.deepEqual(
+      { top: row.hitSampleTop, mid: row.hitSampleMid, bottom: row.hitSampleBottom, above: row.hitOutsideAbove, below: row.hitOutsideBelow, whoClear: row.whoClear },
+      { top: true, mid: true, bottom: true, above: false, below: false, whoClear: true },
+      `row ${i} hit ownership failed: ${JSON.stringify(row)}`
+    );
+    if (i > 0) assert.ok(layoutCheck[i - 1].hitBottom <= row.hitTop + 0.01, `rows ${i - 1} and ${i} hit boxes do not overlap: ${JSON.stringify([layoutCheck[i - 1], row])}`);
+  }
+  // Click-seeks: single-line turn bottom extension (0.5s) and all 3 consecutive same-speaker rows (2.0s, 3.1s, 4.2s).
+  const seekTargets = [
+    { sel: '#transcript-lines .turn:nth-child(1) .bub', yOffset: 32, target: 0.5 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=0', yOffset: 24, target: 2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 24, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=2', yOffset: 32, target: 4.2 },
+  ];
+  for (const { sel, yOffset, target } of seekTargets) {
     await frame.evaluate(() => { document.querySelector('video').pause(); document.querySelector('video').currentTime = 0; });
-    const row = page.locator('#transcript-lines .turn:nth-child(2) .bub').nth(i);
+    const row = page.locator(sel);
     await row.scrollIntoViewIfNeeded();
     const box = await row.boundingBox();
-    assert.ok(box && box.height >= 37);
-    const hitSelf = await page.evaluate(({ i, x, y }) => {
-      const target = document.elementFromPoint(x, y);
-      const expected = document.querySelectorAll('#transcript-lines .turn:nth-child(2) .bub')[i];
-      return { same: Boolean(expected && (target === expected || expected.contains(target))), gotAt: target?.closest('.bub')?.dataset.at ?? null, expectedAt: expected?.dataset.at ?? null };
-    }, { i, x: box.x + 24, y: box.y + 32 });
-    assert.equal(hitSelf.same, true, `click 32 DIP below top of row ${i} targets that row: ${JSON.stringify(hitSelf)}`);
-    await page.mouse.click(box.x + 24, box.y + 32);
-    await frame.waitForFunction((target) => Math.abs(document.querySelector('video').currentTime - target) < 0.3, expectedTimes[i], { timeout: 5000 }).catch(async (err) => {
+    assert.ok(box && Math.abs(box.height - 26) < 0.05);
+    await page.mouse.click(box.x + 24, box.y + yOffset);
+    await frame.waitForFunction((t) => Math.abs(document.querySelector('video').currentTime - t) < 0.3, target, { timeout: 5000 }).catch(async (err) => {
       const state = await frame.evaluate(() => ({ currentTime: document.querySelector('video').currentTime, duration: document.querySelector('video').duration, readyState: document.querySelector('video').readyState }));
-      throw new Error(`row ${i} expected ${expectedTimes[i]}s, got ${JSON.stringify(state)}: ${err.message}`);
+      throw new Error(`${sel} expected ${target}s, got ${JSON.stringify(state)}: ${err.message}`);
     });
     await frame.evaluate(() => document.querySelector('video').pause());
   }

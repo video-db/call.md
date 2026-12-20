@@ -1031,6 +1031,25 @@ test('a hidden minimised bar runs no wave animation, and restarts in the right s
   assert.deepEqual(await wave(), { live: true, idle: false, names: ['mic-activity'], promoted: true }, 'shown again with speech: voice wave');
   await page.evaluate(() => { caps.speakingUntil.them = 0; });
   assert.deepEqual(await wave(), { live: false, idle: true, names: ['idle-breath'], promoted: true }, 'shown again, quiet: breath');
+  // Hidden in the middle of Expand (full is already the size mode and the change is still running).
+  await page.evaluate(() => { caps.speakingUntil.them = 0; });
+  assert.equal((await wave()).idle, true, 'quiet and shown before the expand');
+  await page.evaluate(() => chooseCompact(false));
+  await page.waitForFunction(() => changing && sizeMode === 'full');
+  await page.evaluate(s => emit({ type: 'state', state: { ...s, visible: false } }), full);
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'app-hidden mid-Expand: no animation, no layer');
+  await page.waitForFunction(() => !changing);
+  await page.evaluate(s => { emit({ type: 'state', state: s }); chooseCompact(true); }, full);
+  await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+  await page.evaluate(() => chooseCompact(false));
+  await page.waitForFunction(() => changing && sizeMode === 'full');
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'document-hidden mid-Expand: no animation, no layer');
+  await page.waitForFunction(() => !changing);
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.evaluate(() => chooseCompact(true));
+  await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+  await page.evaluate(() => { render(); });
   // Hidden by the window (document visibility).
   await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
   assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'document hidden: no animation, no layer');

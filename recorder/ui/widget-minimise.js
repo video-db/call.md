@@ -184,13 +184,14 @@ function renderCompact(now) {
     changeSize('full');
   }
   const levels = expandBtn.querySelector('.levels');
+  // A hidden bar does not animate at all, whatever it is doing: no class means no animation and no layer.
+  const shown = state.visible !== false && document.visibilityState !== 'hidden';
+  if (!shown) levels.classList.remove('live', 'idle');
   if (sizeMode !== 'small') {
     if (!changing) levels.classList.remove('live', 'idle');
     return;
   }
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  // A hidden bar (hidden by the app or by the window) does not animate at all: no class means no animation and no layer.
-  const shown = state.visible !== false && document.visibilityState !== 'hidden';
   const recording = state.status === 'recording' && shown;
   const live = recording && ((!state.micSilent && CAP.speaking(caps, state, 'me', now)) || CAP.speaking(caps, state, 'them', now));
   levels.classList.toggle('live', live);

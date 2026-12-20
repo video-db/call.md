@@ -34,9 +34,9 @@ function pendingValues(pending) {
   $('summary-prompt').classList.toggle('sk', pending);
   for (const panel of panels) panel.inert = pending;
 }
-for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
+for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst')) {
   const sk = document.createElement('i');
-  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : row.querySelector(':scope > .chip, :scope > #use-defaults') ? 'sk chip' : row.id === 'version-row' ? 'sk text' : 'sk';
   if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
@@ -356,15 +356,16 @@ $('credits').addEventListener('click', () => window.callmd.invoke('settings', { 
 // App and Web are independent of which assistant Ask opens.
 const askSet = async (patch) => apply(await window.callmd.invoke('settings', { type: 'ask-set', ...patch }));
 function closeOptions() {
-  for (const b of document.querySelectorAll('.asst .more[aria-expanded="true"]')) {
+  for (const b of document.querySelectorAll('.actions .more[aria-expanded="true"]')) {
     b.setAttribute('aria-expanded', 'false');
     $(b.getAttribute('aria-controls')).hidden = true;
   }
 }
-document.addEventListener('click', (e) => { if (!e.target.closest('.asst .more')) closeOptions(); });
-document.addEventListener('focusin', (e) => { if (!e.target.closest('.asst .actions')) closeOptions(); });
+window.closeSettingsOptions = closeOptions;
+document.addEventListener('click', (e) => { if (!e.target.closest('.actions .more')) closeOptions(); });
+document.addEventListener('focusin', (e) => { if (!e.target.closest('.actions')) closeOptions(); });
 document.addEventListener('keydown', (e) => {
-  const open = document.querySelector('.asst .more[aria-expanded="true"]');
+  const open = document.querySelector('.actions .more[aria-expanded="true"]');
   if (open && e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
@@ -571,9 +572,9 @@ function apply(data, { initial = false } = {}) {
   $('screen-audio').hidden = platform !== 'linux';
   $('screen-row').hidden = !screenOn;
   $('quality-row').hidden = !screenOn;
-  const line = updateLine(data.updates);
-  if (data.version) $('version').textContent = line ? `Version ${data.version} · ${line}` : `Version ${data.version}`;
-  $('update-check').hidden = !data.updates;
+  $('update-status').textContent = updateLine(data.updates);
+  $('version').textContent = data.version || '';
+  $('update-row').hidden = !data.updates;
   $('update-quit-row').hidden = !data.updates;
   $('update-quit').checked = s.update_on_quit !== false;
   $('share-usage').checked = s.share_usage !== false;
@@ -742,8 +743,8 @@ window.callmd.on('settings', (msg) => {
     for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     if (msg.rows) {
       $('login-row').hidden = !msg.rows.login;
+      $('update-row').hidden = !msg.rows.updates;
       $('update-quit-row').hidden = !msg.rows.updates;
-      $('update-check').hidden = !msg.rows.updates;
       $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
       $('ask-default').hidden = !msg.rows.credits;
@@ -753,7 +754,7 @@ window.callmd.on('settings', (msg) => {
       $('summary-info').hidden = !msg.rows.summaryChoice;
       summaryPlaceholder.hidden = !msg.rows.summaryWidth;
       summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
-      $('meetings-setup').hidden = !msg.rows.configured;
+      $('meetings-actions').hidden = !msg.rows.configured;
       $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }

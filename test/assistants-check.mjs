@@ -897,7 +897,7 @@ async function finish(s, changes) {
 test('Upcoming meetings opens from its switch, preselects the installed engine, and cancels without enabling it', async (t) => {
   const s = await setup(t);
   assert.equal(await meetingSwitch(s).isChecked(), false);
-  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
+  assert.equal(await s.locator('#meetings-actions').isHidden(), true);
   assert.equal(await s.locator('#meetings-card .engines').count(), 0);
   await shot(s, '00-section-before', s.locator('#meetings-card'));
   await meetingSwitch(s).click();
@@ -1064,10 +1064,21 @@ test('The first Continue checks the account; the second consents, fetches and sh
   assert.deepEqual(await setupSheet(s).locator('.sheet-meeting small').allTextContents(), ['Meet · 4 people', 'Zoom · 6 people', 'Teams · 2 people']);
   await shot(s, '03-success');
   await setupButton(s, 'Done').click();
-  assert.match(await s.locator('#meetings-card').innerText(), /lalit@gmail\.example's calendar\s*Updated 10:42 · 3 meetings · via Claude Code \(alex@example\.com\)\s*Set up again/);
+  assert.match(await s.locator('#meetings-card').innerText(), /Upcoming meetings\s*lalit@gmail\.example's calendar\s*Updated 10:42 · 3 meetings · via Claude Code \(alex@example\.com\)/);
+  assert.equal(await s.locator('#meetings-actions').isVisible(), true);
+  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
   assert.equal(await meetingSwitch(s).isChecked(), true);
   await shot(s, '04-section-after', s.locator('#meetings-card'));
+  await s.locator('#meetings-more').click();
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'true');
+  assert.equal(await s.locator('#meetings-setup').isVisible(), true);
+  await s.keyboard.press('Escape');
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'false');
+  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
+  assert.equal(await s.locator('#meetings-more').evaluate((n) => document.activeElement === n), true);
+  await s.locator('#meetings-more').click();
   await s.locator('#meetings-setup').click();
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'false');
   assert.match(await setupSheet(s).innerText(), /^Where's your calendar\?/);
   await setupButton(s, 'Cancel').click();
   assert.equal(await meetingSwitch(s).isChecked(), true, 'Cancel keeps the working setup');
@@ -1088,6 +1099,7 @@ test('A configured account change is visible and offers Set up again', async (t)
   const s = await setup(t, { configured: true, on: true, needsSetup: true, run: FOUND });
   const status = await s.locator('#meetings-updated').innerText();
   assert.equal(status, 'Calendar account changed');
+  await s.locator('#meetings-more').click();
   await s.locator('#meetings-setup').click();
   await setupSheet(s).getByRole('heading', { name: "Where's your calendar?" }).waitFor();
 });
@@ -2440,6 +2452,39 @@ test('Recording and AI Advanced sections expand cleanly and keep shell parity wh
   assert.equal(await p.locator('#ask-copy').isVisible(), true);
   await p.evaluate(() => { qa.data.account = { signedIn: false }; qa.emit({ type: 'changed' }); });
   await p.waitForFunction(() => document.getElementById('ai-advanced').hidden);
+});
+
+test('Account, Calendar and Shortcuts keep single-action rows and shell parity', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const app = await page(t, 'app', base);
+  const p = await page(t, 'settings', base, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const bounds = (target, sel) => target.locator(sel).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  for (const updates of [true, false]) {
+    const rows = { credits: true, updates, configured: true, updated: true, summary: true, summaryChoice: true, promptHeight: 94 };
+    await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'account', rows: r }); }, rows);
+    await p.evaluate(r => { qa.data.updates = r.updates ? { state: 'current' } : null; }, rows);
+    await delayedSettings(p, rows, 'account');
+    assert.deepEqual(await bounds(p, '#tab-account .card, #tab-account .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `account pending updates=${updates}`);
+    await fillSettings(p);
+    assert.deepEqual(await bounds(p, '#tab-account .card, #tab-account .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `account filled updates=${updates}`);
+    assert.equal(await p.locator('#update-row').isVisible(), updates);
+    assert.equal(await p.locator('#update-quit-row').isVisible(), updates);
+    assert.equal(await p.locator('#version').textContent(), '2.1.1');
+    if (updates) assert.equal(await p.locator('#update-status').textContent(), 'Up to date');
+  }
+  const shortcutRows = { credits: true, updates: true };
+  await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'shortcuts', rows: r }); }, shortcutRows);
+  await delayedSettings(p, shortcutRows, 'shortcuts');
+  assert.deepEqual(await bounds(p, '#tab-shortcuts .card, #tab-shortcuts .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), 'shortcuts pending');
+  await fillSettings(p);
+  assert.deepEqual(await bounds(p, '#tab-shortcuts .card, #tab-shortcuts .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), 'shortcuts filled');
+  assert.equal(await p.locator('#suggested-row #use-suggested').isVisible(), true);
+  assert.equal(await p.locator('.row.quick #use-defaults').isVisible(), true);
 });
 
 test('Settings separates short names from explanations and live values', async t => {

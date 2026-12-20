@@ -1,0 +1,1 @@
+- **Cleaner Settings rows**: Kept one action per row across Calendar, Shortcuts and Account & about by moving **Set up again** into the **⋯** menu on **Upcoming meetings**, splitting **Suggested shortcut** and **Restore defaults** onto separate rows, separating **Updates** from **Update when quitting**, and showing the **Version** on its own row.

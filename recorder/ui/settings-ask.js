@@ -259,12 +259,15 @@
   }
   const sheet = $('meetings-sheet');
   const sw = $('meetings-sync');
+  const meetingsActions = $('meetings-actions');
+  const meetingsMore = $('meetings-more');
+  const meetingsMenu = $('actions-meetings');
   const setupButton = $('meetings-setup');
   const meetingModel = () => data?.features?.meetings;
   const engineNames = { 'claude-code': 'Claude Code', codex: 'Codex' };
   let flow = null;
   window.openMeetingSetup = () => {
-    if (meetingModel() && !sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
+    if (meetingModel() && !sheet.open) openSheet(meetingsActions.hidden ? sw : meetingsMore);
   };
   window.callmd.on('settings', msg => {
     if (msg?.type !== 'hide') return;
@@ -286,7 +289,8 @@
     const account = model.account || e?.account;
     const last = run?.result === 'ok' ? run : run?.lastSuccess;
     sw.checked = model.on === true;
-    setupButton.hidden = !configured;
+    meetingsActions.hidden = !configured;
+    if (!configured) window.closeSettingsOptions?.();
     // Whose calendar it is (the calendar's own account, from the run) first; which engine account read it, quietly after.
     const owner = last?.calendar_account || run?.calendar_account || null;
     $('meetings-status').textContent = configured && source
@@ -547,14 +551,26 @@
 
   function openSheet(opener) {
     const current = flow = { opener };
-    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
+    if (opener === meetingsMore || opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
       if (flow === current && sheet.open) render(reply);
     }).catch(() => null);
     drawChoices();
   }
-  setupButton.addEventListener('click', () => openSheet(setupButton));
+  meetingsMore.addEventListener('click', () => {
+    const opening = meetingsMenu.hidden;
+    window.closeSettingsOptions?.();
+    if (opening) {
+      meetingsMenu.hidden = false;
+      meetingsMore.setAttribute('aria-expanded', 'true');
+      setupButton.focus();
+    }
+  });
+  setupButton.addEventListener('click', () => {
+    window.closeSettingsOptions?.();
+    openSheet(meetingsMore);
+  });
   sw.addEventListener('change', () => {
-    if (sw.checked && setupButton.hidden) {
+    if (sw.checked && meetingsActions.hidden) {
       sw.checked = false;
       return openSheet(sw);
     }
@@ -568,9 +584,12 @@
   sheet.addEventListener('close', () => {
     if (sheet.open || !flow) return;
     const { completed, page, opener } = flow;
-    if (!completed && (page !== 'choose' || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+    if (!completed && (page !== 'choose' || opener === meetingsMore || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
     clearSheet();
-    if (activePane) opener?.focus({ preventScroll: true });
+    if (activePane) {
+      const target = (opener === meetingsMore || opener === setupButton) && meetingsActions.hidden ? sw : opener;
+      target?.focus({ preventScroll: true });
+    }
   });
 
   async function recheck() {

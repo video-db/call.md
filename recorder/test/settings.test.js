@@ -481,9 +481,9 @@ test('Settings organises all existing controls across eight sidebar sections wit
     recording: ['call-action', 'muted-apps', 'stop-on-end', 'screen-default', 'screen-audio', 'quality', 'notice', 'quiet-stop', 'limit'],
     transcript: ['language', 'captions', 'names', 'coaching', 'review', 'coach-prompt', 'coach-default'],
     ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt'],
-    calendar: ['meetings-sync', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
+    calendar: ['meetings-sync', 'meetings-more', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
     shortcuts: ['key-record', 'key-stop', 'key-minimise', 'use-suggested', 'use-defaults'],
-    account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage'],
+    account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage', 'version'],
   };
   for (const [section, ids] of Object.entries(expectedHome)) {
     const body = panels.get(section);
@@ -507,4 +507,19 @@ test('Settings organises all existing controls across eight sidebar sections wit
     assert.match(html, new RegExp(`<div class="adv-wrap" id="${id}-advanced"[\\s\\S]*?<button class="adv-btn" id="${id}-advanced-btn" type="button" aria-expanded="false" aria-controls="${id}-advanced-drawer">[\\s\\S]*?<span class="adv-hint">${hint}<\\/span>`));
   }
   assert.match(html, /<div class="row stack"><div class="row-top">[\s\S]*?<button id="coach-default" class="chip" type="button">Use the default<\/button><\/div>/);
+  assert.match(panels.get('calendar'), /id="meetings-actions" hidden>[\s\S]*?id="meetings-more"[\s\S]*?id="actions-meetings" hidden>[\s\S]*?id="meetings-setup"/, 'Set up again sits under the Calendar options menu');
+  assert.match(panels.get('shortcuts'), /id="suggested-row">[\s\S]*?id="use-suggested"[\s\S]*?<div class="row quick">[\s\S]*?id="use-defaults"/, 'Suggested shortcut and Restore defaults sit on separate rows');
+  assert.match(panels.get('account'), /id="update-row" hidden>[\s\S]*?id="update-status"[\s\S]*?id="update-check"[\s\S]*?id="version-row"><span>Version<\/span><span class="value"><span class="hint" id="version"><\/span><\/span>/, 'Updates and Version sit on separate rows');
+  for (const body of panels.values()) {
+    for (const [, row] of body.matchAll(/<div class="row(?:\s+[^"]*)?"[^>]*>([\s\S]*?)<\/div>\s*(?=<div class="row|<\/div>)/g)) {
+      const cleaned = row
+        .replace(/<span class="seg"[^>]*>[\s\S]*?<\/span>/g, '<control/>')
+        .replace(/<span class="engines"[^>]*>[\s\S]*?<\/span>/g, '')
+        .replace(/<div class="acts"[^>]*>[\s\S]*?<\/div>/g, '')
+        .replace(/<button class="more"[^>]*>[\s\S]*?<\/button>/g, '')
+        .replace(/<button class="info"[^>]*>[\s\S]*?<\/button>/g, '');
+      const actions = cleaned.match(/<control\/>|<button\b[^>]*>|<input\b[^>]*>|<select\b[^>]*>/g) || [];
+      assert.ok(actions.length <= 1, `at most one primary action per row: ${row}`);
+    }
+  }
 });

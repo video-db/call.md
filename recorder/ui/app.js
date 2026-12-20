@@ -1164,11 +1164,29 @@
     const visible = {
       'login-row': rows.login, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
       'muted-row': rows.muted && !linux, 'calls-head': !linux, 'calls-card': !linux, 'call-row': !linux, 'stop-row': !linux,
-      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits,
+      'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits, 'ai-advanced': rows.credits,
     };
     for (const group of panel.children) {
       if (!(visible[group.id] ?? !group.hidden)) continue;
-      if (group.previousElementSibling?.id === 'ask-signed-out' && !rows.credits) continue;
+      if (group.classList.contains('page-title')) {
+        const heading = el('h1', '', (group.querySelector('h1') || group).textContent);
+        if (group.querySelector('.info')) heading.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        panelWrap.append(heading);
+        continue;
+      }
+      if (group.classList.contains('adv-wrap')) {
+        const adv = el('div', 'adv-wrap');
+        const btn = group.querySelector('.adv-btn');
+        const head = el('div', 'adv-btn');
+        head.append(
+          btn.querySelector('svg').cloneNode(true),
+          el('span', '', group.querySelector('[id$="-advanced-head"]').textContent),
+          el('span', 'adv-hint', btn.querySelector('.adv-hint').textContent)
+        );
+        adv.append(head);
+        panelWrap.append(adv);
+        continue;
+      }
       if (group.matches('.seg-head, .lede')) {
         const heading = el(group.matches('.lede') ? 'p' : 'h2', '', group.textContent);
         if (group.querySelector('.info')) heading.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
@@ -1191,7 +1209,9 @@
         if (source.id === 'during-row') row.textContent = label.textContent;
         if (source.querySelector('#summary-info') && rows.summaryChoice) {
           const name = el('span', 'summary-name', row.textContent);
-          name.append(source.querySelector('#summary-info svg').cloneNode(true));
+          const info = el('i');
+          info.append(source.querySelector('#summary-info svg').cloneNode(true));
+          name.append(info);
           row.replaceChildren(name);
           if (rows.summaryWidth) {
             const engines = el('i', 'sk summary-engines');
@@ -1201,7 +1221,7 @@
         } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
-          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > .seg') ? 'wide' : '';
+          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : '';
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);
@@ -1213,7 +1233,7 @@
       }
       if (group.id === 'meetings-card') {
         const status = el('div', 'meeting-status');
-        status.style.minHeight = (rows.updated ? 65 : rows.configured ? 51 : 45) + 'px';
+        status.style.minHeight = (rows.updated ? 56 : rows.configured ? 47 : 39) + 'px';
         status.append(el('i', 'sk'));
         card.append(status);
       }

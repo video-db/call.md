@@ -1306,11 +1306,18 @@ test('very narrow Settings collapses the sidebar to icons and restores all eight
       }
     }
     if (compact) {
+      for (const tab of await tabs.all()) {
+        const expected = await tab.getAttribute('aria-label');
+        assert.ok(expected, 'every narrow icon rail item keeps its accessible label');
+        await tab.hover();
+        const tip = await tab.evaluate((el) => ({ content: getComputedStyle(el, '::after').content, rect: el.getBoundingClientRect().toJSON() }));
+        assert.equal(tip.content, JSON.stringify(expected));
+        assert.ok(tip.rect.height >= 36);
+      }
+      await tabs.last().focus();
       await p.keyboard.press('ArrowDown');
       assert.equal(await p.locator('.tabs button:focus').getAttribute('aria-label'), 'General');
-      const account = tabs.last();
-      await account.hover();
-      assert.equal(await account.evaluate(el => getComputedStyle(el, '::after').content), '"Account & about"');
+      assert.equal(await p.locator('.tabs button:focus').evaluate(el => getComputedStyle(el, '::after').content), '"General"');
     }
   }
   for (const width of [580, 620, 640, 780]) {
@@ -2360,6 +2367,81 @@ test('Windows registers the bar shape even when hit testing already starts in na
   assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'hit')), false);
 });
 
+test('Recording and AI Advanced sections expand cleanly and keep shell parity when collapsed', async (t) => {
+  const data = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', window: { available: true } };
+  const app = await page(t, 'app', data);
+  const p = await page(t, 'settings', data, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const rows = { credits: true, summary: true, summaryChoice: true, promptHeight: 94 };
+  const bounds = (target, sel) => target.locator(sel).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  await app.evaluate(r => qa.emit({ type: 'open', view: 'settings', tab: 'recording', rows: r }), rows);
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), rows);
+  await p.evaluate(() => window.showTab('recording'));
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  assert.deepEqual(await bounds(p, '#tab-recording .card, #tab-recording .adv-wrap'), await bounds(app, '.settings-loading section, .settings-loading .adv-wrap'));
+  const callActionStyle = await p.locator('#call-action').evaluate(el => {
+    const cs = getComputedStyle(el);
+    const caret = getComputedStyle(el.parentElement.querySelector('.sel-caret'));
+    return { width: el.offsetWidth, height: cs.height, padding: cs.padding, borderRadius: cs.borderRadius, fontWeight: cs.fontWeight, fontSize: cs.fontSize, caretRight: caret.right, caretWidth: caret.width };
+  });
+  assert.equal(callActionStyle.height, '26px');
+  assert.equal(callActionStyle.padding, '0px 24px 0px 9px');
+  assert.equal(callActionStyle.borderRadius, '6px');
+  assert.equal(callActionStyle.fontWeight, '560');
+  assert.equal(callActionStyle.fontSize, '12px');
+  assert.equal(callActionStyle.caretRight, '7px');
+  assert.equal(callActionStyle.caretWidth, '12px');
+  assert.ok((await p.locator('#quality').evaluate(el => el.offsetWidth)) < 90, 'compact Video quality select');
+  assert.ok(callActionStyle.width < 184, 'content-sized When a call starts select');
+  const recBtn = p.locator('#recording-advanced-btn');
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await p.locator('#limit').isVisible(), false);
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await p.locator('#limit').isVisible(), true);
+  assert.equal(await p.locator('#quiet-stop').isVisible(), true);
+  await p.selectOption('#limit', '120');
+  await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'transcript', rows: r }); }, rows);
+  await p.evaluate(() => window.showTab('transcript'));
+  assert.deepEqual(await bounds(p, '#tab-transcript .card'), await bounds(app, '.settings-loading section'));
+  const reset = p.locator('#coach-default');
+  assert.equal(await reset.evaluate(el => Boolean(el.closest('.row.stack .row-top'))), true);
+  assert.equal(await p.locator('#prompt-note').isHidden(), true);
+  assert.equal(await reset.isDisabled(), true);
+  assert.equal(await reset.getAttribute('data-tip'), 'Already the default');
+  assert.equal(await reset.locator('.info').count(), 0);
+  const resetBox = await reset.boundingBox();
+  await p.mouse.move(resetBox.x + resetBox.width / 2, resetBox.y + resetBox.height / 2);
+  const tip = await reset.evaluate(el => {
+    const after = getComputedStyle(el, '::after');
+    return { content: after.content, opacity: after.opacity };
+  });
+  assert.equal(tip.content, '"Already the default"');
+  assert.equal(tip.opacity, '1');
+  await p.mouse.move(0, 0);
+  await p.locator('#coach-prompt').fill('Custom coaching focus');
+  assert.equal(await reset.isDisabled(), false);
+  assert.equal(await reset.getAttribute('data-tip'), null);
+  assert.equal(await p.locator('#prompt-note').isHidden(), true);
+  await reset.click();
+  assert.equal(await reset.isDisabled(), true);
+  assert.equal(await reset.getAttribute('data-tip'), 'Already the default');
+  await p.locator('#tabbtn-ai').click();
+  const aiBtn = p.locator('#ai-advanced-btn');
+  assert.equal(await aiBtn.locator('.adv-hint').textContent(), 'Address for other apps');
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'false');
+  await aiBtn.focus();
+  await p.keyboard.press('Enter');
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await p.locator('#ask-copy').isVisible(), true);
+  await p.evaluate(() => { qa.data.account = { signedIn: false }; qa.emit({ type: 'changed' }); });
+  await p.waitForFunction(() => document.getElementById('ai-advanced').hidden);
+});
+
 test('Settings separates short names from explanations and live values', async t => {
   const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
   for (const id of ['account', 'version', 'name-record', 'name-stop', 'name-minimise']) {
@@ -2536,4 +2618,43 @@ test('transcript row hit boxes land on whole DIP and own whole-DIP and half-DIP 
       }
     }
   }
+});
+
+test('collapsing Advanced makes its drawer inert immediately during the transition', async (t) => {
+  const p = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), { reducedMotion: 'no-preference' });
+  await p.evaluate(() => window.showTab('recording'));
+  const recBtn = p.locator('#recording-advanced-btn');
+  const recDrawer = p.locator('#recording-advanced-drawer');
+  assert.equal(await recDrawer.evaluate(el => el.inert), true);
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await recDrawer.evaluate(el => el.inert), false);
+  await recBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'quiet-stop-info');
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await recDrawer.evaluate(el => el.inert), true);
+  assert.equal(await recDrawer.evaluate(el => getComputedStyle(el).visibility), 'visible');
+  await recBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.getElementById('recording-advanced-drawer').contains(document.activeElement)), false);
+
+  await p.evaluate(() => window.showTab('ai'));
+  const aiBtn = p.locator('#ai-advanced-btn');
+  const aiDrawer = p.locator('#ai-advanced-drawer');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), true);
+  await aiBtn.click();
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), false);
+  await aiBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'ask-copy');
+  await aiBtn.click();
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), true);
+  assert.equal(await aiDrawer.evaluate(el => getComputedStyle(el).visibility), 'visible');
+  await aiBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.getElementById('ai-advanced-drawer').contains(document.activeElement)), false);
 });

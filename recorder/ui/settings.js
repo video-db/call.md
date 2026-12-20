@@ -36,7 +36,7 @@ function pendingValues(pending) {
 }
 for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
   const sk = document.createElement('i');
-  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
   if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
@@ -71,12 +71,41 @@ for (const button of document.querySelectorAll('.explain .info')) {
   button.append($('quiet-stop-info').firstElementChild.cloneNode(true));
   explain(button, button.dataset.tip);
 }
+for (const select of document.querySelectorAll('select')) {
+  const wrap = document.createElement('span');
+  wrap.className = 'sel-wrap';
+  select.before(wrap);
+  wrap.append(select);
+  wrap.insertAdjacentHTML('beforeend', '<svg class="sel-caret" viewBox="0 0 256 256" aria-hidden="true"><path d="M216.49,104.49l-80,80a12,12,0,0,1-17,0l-80-80a12,12,0,0,1,17-17L128,159l71.51-71.52a12,12,0,0,1,17,17Z"/></svg>');
+}
+function setAdvanced(wrap, open) {
+  if (!wrap) return;
+  wrap.classList.toggle('open', open);
+  wrap.querySelector('.adv-btn')?.setAttribute('aria-expanded', String(open));
+  const drawer = wrap.querySelector('.adv-drawer');
+  if (drawer) drawer.inert = !open;
+}
+for (const wrap of document.querySelectorAll('.adv-wrap')) {
+  setAdvanced(wrap, false);
+  wrap.querySelector('.adv-btn').addEventListener('click', () => setAdvanced(wrap, !wrap.classList.contains('open')));
+}
 
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
   const full = $('coach-prompt').value.length >= promptMax;
-  const which = !value || value === coachDefault ? 'This is the default prompt.' : 'Your own prompt.';
-  $('prompt-note').textContent = full ? `${which} It can be up to ${promptMax.toLocaleString('en-US')} characters. Anything longer is cut.` : which;
+  const isDefault = !value || value === coachDefault;
+  const reset = $('coach-default');
+  reset.disabled = isDefault;
+  if (isDefault) {
+    reset.dataset.tip = 'Already the default';
+    reset.setAttribute('aria-description', 'Already the default');
+  } else {
+    delete reset.dataset.tip;
+    reset.removeAttribute('aria-description');
+  }
+  const note = $('prompt-note');
+  note.hidden = !full;
+  note.textContent = full ? `It can be up to ${promptMax.toLocaleString('en-US')} characters. Anything longer is cut.` : '';
 }
 
 // The platform's words (wording.js, shared with main.js): "⌥⇧C" or "Ctrl+Alt+Shift+C", the menu bar or the system tray.
@@ -387,6 +416,7 @@ function showAsk(ask, account) {
   if (!ask) return;
   const out = !account?.signedIn;
   $('ask-default').hidden = out;
+  $('ai-advanced').hidden = out;
   $('ask-signed-out').hidden = !out;
   if (out) return;
   const routes = ask.routes || [];
@@ -695,6 +725,7 @@ window.callmd.on('settings', (msg) => {
     flushPrompts();
     endCapture();
     closeOptions();
+    for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     $('meetings-sheet').close();
     document.activeElement?.blur();
     activePane = loaded = false;
@@ -708,6 +739,7 @@ window.callmd.on('settings', (msg) => {
   }
   if (msg.type === 'show') {
     activePane = true;
+    for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     if (msg.rows) {
       $('login-row').hidden = !msg.rows.login;
       $('update-quit-row').hidden = !msg.rows.updates;
@@ -715,6 +747,7 @@ window.callmd.on('settings', (msg) => {
       $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
       $('ask-default').hidden = !msg.rows.credits;
+      $('ai-advanced').hidden = !msg.rows.credits;
       $('ask-signed-out').hidden = msg.rows.credits;
       $('summary-prompt').hidden = !msg.rows.summary;
       $('summary-info').hidden = !msg.rows.summaryChoice;
@@ -757,6 +790,8 @@ function focusRow(id) {
   const tab = control && control.closest('[role="tabpanel"]');
   if (!tab) return;
   showTab(tab.id.replace(/^tab-/, ''));
+  const adv = control.closest('.adv-wrap');
+  if (adv) setAdvanced(adv, true);
   const target = control.classList.contains('seg') ? control.querySelector('[aria-pressed="true"]') || control.querySelector('button') : control;
   target.scrollIntoView({ block: 'center' });
   target.focus({ preventScroll: true });

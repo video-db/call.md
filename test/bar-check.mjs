@@ -862,13 +862,13 @@ async function measureWaveBars(page) {
 // The scan reads the bars at rest: a compositor-animated bar is rasterised once and scaled, so its mid-motion edge
 // pixels are not the snapped geometry. The animated frames are covered by the geometry assertions instead.
 async function scanWaveMidline(page, animatedMeta) {
-  // Rest means reduced motion: no animation and no promoted layer, the same pixels as a paused or still wave.
-  const motion = await page.evaluate(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  // Rest means no animation and no promoted layer: the same pixels as reduced motion, a paused or a still wave. The
+  // rules below switch the moving-state rendering off without touching the page's own state or media settings.
+  const style = await page.addStyleTag({ content: '.levels svg { animation: none !important; transform: none !important; will-change: auto !important; } .levels rect { x: var(--x, 1.5px) !important; y: var(--y0, 4px) !important; }' });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const meta = await measureWaveBars(page);
   const png = await page.screenshot();
-  if (motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await style.evaluate(el => el.remove());
   return scanWaveImage(page, png, meta);
 }
 
@@ -922,22 +922,23 @@ function assertWavePixels(scan, animatedMeta, label) {
   assert.deepEqual(gapRuns, [meta.gapPx, meta.gapPx], `${label}: painted gaps`);
 }
 
-test('the running wave animation causes no layout per frame', async t => {
-  for (const dpr of [1, 1.5, 2]) {
+test('the running and idle wave animations cause no layout per frame', async t => {
+  for (const [dpr, mode] of [1, 1.5, 2].flatMap(d => [[d, 'voice'], [d, 'idle']])) {
     const page = await fixture(t, 'light', dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
     await page.setViewportSize({ width: 752, height: 180 });
     await show(page, 'recording', { running: true });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
       emit({ type: 'state', state: { status: 'recording', micSilent: false } });
-      caps.speakingUntil.me = Date.now() + 60000;
+      caps.speakingUntil.me = 0;
       chooseCompact(true);
     });
     await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
-    await page.evaluate(() => {
+    await page.evaluate(voice => {
+      if (voice) caps.speakingUntil.me = Date.now() + 60000;
       render();
       if (expandBtn.querySelector('.levels').getAnimations({ subtree: true }).length !== 3) throw new Error('wave not animating');
-    });
+    }, mode === 'voice');
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
     const layouts = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'LayoutCount').value;
@@ -945,22 +946,29 @@ test('the running wave animation causes no layout per frame', async t => {
     const before = await layouts();
     await page.evaluate(() => new Promise(r => { let n = 0; const f = () => (++n < 40 ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); }));
     const used = (await layouts()) - before;
-    assert.ok(used <= 1, `${dpr}x: ${used} layouts in 40 frames of the running wave (at most 1)`);
+    assert.ok(used <= 1, `${dpr}x ${mode}: ${used} layouts in 40 frames of the running wave (at most 1)`);
     await cdp.detach();
   }
 });
 
-test('the RUNNING wave keeps clear background columns in both gaps at every scale', async t => {
+const WAVE_STATES = {
+  silence: { state: { status: 'recording', running: true, muted: {}, micSilent: false }, me: 0, them: 0, anims: 'idle-breath' },
+  you: { state: { status: 'recording', running: true, muted: {}, micSilent: false }, me: 60000, them: 0, anims: 'mic-activity' },
+  them: { state: { status: 'recording', running: true, muted: {}, micSilent: false }, me: 0, them: 60000, anims: 'mic-activity' },
+  paused: { state: { status: 'paused', running: false, muted: {}, micSilent: false }, me: 60000, them: 60000, anims: null },
+};
+for (const [name, ws] of Object.entries(WAVE_STATES)) test(`the wave (${name}) keeps clear background columns in both gaps at every scale`, async t => {
   for (const [theme, dpr] of [['light', 1], ['light', 1.2], ['light', 1.25], ['light', 1.5], ['light', 2], ['dark', 1.2], ['dark', 1.25]]) {
     const page = await fixture(t, theme, dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
     await page.setViewportSize({ width: 752, height: 180 });
     await show(page, 'recording', { running: true });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.evaluate(() => {
-      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
-      caps.speakingUntil.me = Date.now() + 60000;
+    await page.evaluate(({ ws }) => {
+      emit({ type: 'state', state: ws.state });
+      caps.speakingUntil.me = ws.me ? Date.now() + ws.me : 0;
+      caps.speakingUntil.them = ws.them ? Date.now() + ws.them : 0;
       chooseCompact(true);
-    });
+    }, { ws });
     await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
     await page.evaluate(() => {
       render();
@@ -970,7 +978,9 @@ test('the RUNNING wave keeps clear background columns in both gaps at every scal
     const gapPx = Math.max(1, Math.round(2 * dpr));
     // The parent allows one fewer clear column than the nominal gap, because the compositor may spread an edge.
     const need = Math.max(1, gapPx - 1);
-    for (const ms of [0, 200, 400, 600, 800, 950]) {
+    const names = await page.evaluate(() => [...new Set(expandBtn.querySelector('.levels').getAnimations({ subtree: true }).map(a => a.animationName))]);
+    assert.deepEqual(names, ws.anims ? [ws.anims] : [], `${name}: wave animation names`);
+    for (const ms of ws.anims ? [0, 200, 400, 600, 800, 950] : [0]) {
       await page.evaluate(time => {
         for (const a of expandBtn.querySelector('.levels').getAnimations({ subtree: true })) { a.pause(); a.currentTime = time; }
         return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -987,13 +997,36 @@ test('the RUNNING wave keeps clear background columns in both gaps at every scal
         for (let i = fg.indexOf(true); i <= fg.lastIndexOf(true); i++) { if (!fg[i]) run++; else { if (run) out.push(run); run = 0; } }
         return out;
       }, { b64: png.toString('base64'), box, dpr });
-      if (dpr === 1.25 && ms === 0) {
+      if (ws.anims && dpr === 1.25 && ms === 0) {
         const origins = await page.evaluate(() => [...expandBtn.querySelectorAll('.levels svg')].map(e => [getComputedStyle(e).transformOrigin.split(' ')[1], getComputedStyle(e).getPropertyValue('--mcy')]));
-        for (const [origin, mcy] of origins) assert.equal(parseFloat(origin).toFixed(2), parseFloat(mcy).toFixed(2), `${theme}: moving transform-origin is --mcy (${origin} vs ${mcy})`);
+        for (const [origin, mcy] of origins) assert.equal(parseFloat(origin).toFixed(2), parseFloat(mcy).toFixed(2), `${name} ${theme}: moving transform-origin is --mcy (${origin} vs ${mcy})`);
       }
-      assert.equal(gaps.length, 2, `${theme} ${dpr}x t=${ms}: both gaps keep a clear column (got ${JSON.stringify(gaps)})`);
-      for (const g of gaps) assert.ok(g >= need, `${theme} ${dpr}x t=${ms}: gap has ${g} clear columns, needs ${need}`);
+      assert.equal(gaps.length, 2, `${name} ${theme} ${dpr}x t=${ms}: both gaps keep a clear column (got ${JSON.stringify(gaps)})`);
+      for (const g of gaps) assert.ok(g >= need, `${name} ${theme} ${dpr}x t=${ms}: gap has ${g} clear columns, needs ${need}`);
     }
+  }
+});
+
+test('the wave state (idle, voice, still) changes no box on the shrunk bar', async t => {
+  for (const dpr of [1, 1.5, 2]) {
+    const page = await fixture(t, 'light', dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => { caps.speakingUntil.me = 0; chooseCompact(true); });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    const boxes = async () => {
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      return page.evaluate(() => ['#bar', '#expand', '#stop'].map(q => { const r = document.querySelector(q).getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+    };
+    await page.evaluate(() => render());
+    const idle = await boxes();
+    await page.evaluate(() => { caps.speakingUntil.me = Date.now() + 60000; render(); });
+    const voice = await boxes();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const still = await boxes();
+    assert.deepEqual(voice, idle, `${dpr}x voice vs idle boxes`);
+    assert.deepEqual(still, idle, `${dpr}x reduced motion vs idle boxes`);
   }
 });
 
@@ -1068,7 +1101,18 @@ test('wave bars respect reduced motion and re-snap across reveal transitions', a
     const reducedAnims = await page.evaluate(() =>
       [...expandBtn.querySelectorAll('.levels svg')].flatMap(el => el.getAnimations()).length
     );
-    assert.equal(reducedAnims, 0, `${dpr}x: reduced motion has no running wave animations`);
+    assert.equal(reducedAnims, 0, `${dpr}x: reduced motion has no running wave animations (live)`);
+    await page.evaluate(() => {
+      caps.speakingUntil.me = 0;
+      caps.speakingUntil.them = 0;
+      render();
+    });
+    const reducedIdle = await page.evaluate(() => ({
+      live: expandBtn.querySelector('.levels').classList.contains('live'),
+      idle: expandBtn.querySelector('.levels').classList.contains('idle'),
+      anims: [...expandBtn.querySelectorAll('.levels svg')].flatMap(el => el.getAnimations()).length,
+    }));
+    assert.deepEqual(reducedIdle, { live: false, idle: true, anims: 0 }, `${dpr}x: reduced motion has no running wave animations (idle)`);
     const reducedMeta = await measureWaveBars(page);
     assertWaveGeometry(reducedMeta, `reduced ${dpr}x`, true);
     assertWavePixels(await scanWaveMidline(page, reducedMeta), reducedMeta, `reduced ${dpr}x`);
@@ -1091,6 +1135,236 @@ test('wave bars respect reduced motion and re-snap across reveal transitions', a
     const afterMeta = await measureWaveBars(page);
     assertWaveGeometry(afterMeta, `post-peek ${dpr}x`);
     assertWavePixels(await scanWaveMidline(page, afterMeta), afterMeta, `post-peek ${dpr}x`);
+  }
+});
+
+test('shrunk wave breathes in silence, moves for either unmuted speaker, and stays still when paused or reduced', async t => {
+  for (const theme of ['light', 'dark']) for (const dpr of [1, 1.5, 2]) {
+    const page = await fixture(t, theme, dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await show(page, 'recording', { running: true, muted: {}, micSilent: false });
+
+    // Full bar stays unchanged with no wave classes or running animations.
+    await page.evaluate(() => {
+      caps.speakingUntil.me = Date.now() + 60000;
+      caps.speakingUntil.them = 0;
+      render();
+    });
+    const fullCheck = await page.evaluate(() => {
+      const lv = expandBtn.querySelector('.levels');
+      return {
+        size: sizeMode,
+        expandDisplay: getComputedStyle(expandBtn).display,
+        live: lv.classList.contains('live'),
+        idle: lv.classList.contains('idle'),
+        anims: lv.getAnimations({ subtree: true }).length,
+      };
+    });
+    assert.deepEqual(fullCheck, { size: 'full', expandDisplay: 'none', live: false, idle: false, anims: 0 }, `${theme} ${dpr}x full bar`);
+
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const checkAnimatedWave = async (label, expectedClass, expectedAnim, expectedDuration, sampleTimes) => {
+      const info = await page.evaluate(() => {
+        const lv = expandBtn.querySelector('.levels');
+        const anims = [...lv.querySelectorAll('svg')].map(el => {
+          const list = el.getAnimations();
+          return list.length === 1 ? {
+            name: list[0].animationName,
+            duration: list[0].effect.getTiming().duration,
+            delay: list[0].effect.getTiming().delay,
+          } : null;
+        });
+        for (const a of lv.getAnimations({ subtree: true })) a.pause();
+        return {
+          live: lv.classList.contains('live'),
+          idle: lv.classList.contains('idle'),
+          anims,
+        };
+      });
+      assert.equal(info.live, expectedClass === 'live', `${label}: live class`);
+      assert.equal(info.idle, expectedClass === 'idle', `${label}: idle class`);
+      assert.deepEqual(info.anims, [
+        { name: expectedAnim, duration: expectedDuration, delay: 0 },
+        { name: expectedAnim, duration: expectedDuration, delay: -300 },
+        { name: expectedAnim, duration: expectedDuration, delay: -600 },
+      ], `${label}: animations`);
+
+      let baseLefts = null;
+      const samples = [];
+      for (let idx = 0; idx < sampleTimes.length; idx++) {
+        const ms = sampleTimes[idx];
+        await page.evaluate(time => {
+          for (const a of expandBtn.querySelector('.levels').getAnimations({ subtree: true })) a.currentTime = time;
+        }, ms);
+        const meta = await measureWaveBars(page);
+        assertWaveGeometry(meta, `${label} t=${ms}`);
+        const lefts = meta.bars.map(b => b.leftPx);
+        if (!baseLefts) baseLefts = lefts;
+        else {
+          for (let i = 0; i < 3; i++) {
+            assert.ok(Math.abs(lefts[i] - baseLefts[i]) < 0.01, `${label} t=${ms} bar ${i} x drift ${lefts[i]} vs ${baseLefts[i]}`);
+          }
+        }
+        samples.push({ ms, heights: meta.bars.map(b => b.heightPx) });
+        if (idx === 0 || idx === Math.floor(sampleTimes.length / 2)) {
+          assertWavePixels(await scanWaveMidline(page, meta), meta, `${label} t=${ms}`);
+        }
+      }
+      for (let i = 0; i < 3; i++) {
+        const hs = samples.map(s => s.heights[i]);
+        assert.ok(Math.max(...hs) - Math.min(...hs) > 0.8 * dpr, `${label} bar ${i} moves: ${hs.join(',')}`);
+      }
+      return samples;
+    };
+
+    // Silent: idle breath.
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: {}, micSilent: false } });
+      caps.speakingUntil.me = 0;
+      caps.speakingUntil.them = 0;
+      render();
+    });
+    const silentSamples = await checkAnimatedWave(`${theme} ${dpr}x silent`, 'idle', 'idle-breath', 1600, [0, 265, 530, 800, 1065, 1330]);
+    const liveColor = await page.evaluate(() => getComputedStyle(expandBtn.querySelector('.levels')).color);
+
+    // You speak: voice wave.
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: {}, micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      caps.speakingUntil.them = 0;
+      render();
+    });
+    const youSamples = await checkAnimatedWave(`${theme} ${dpr}x you`, 'live', 'mic-activity', 1000, [0, 165, 330, 500, 665, 830]);
+    const idleMin1 = Math.min(...silentSamples.map(s => s.heights[1]));
+    const liveMin1 = Math.min(...youSamples.map(s => s.heights[1]));
+    assert.ok(idleMin1 > liveMin1, `${theme} ${dpr}x: bar 1 idle breath min (${idleMin1}) gentler than voice wave (${liveMin1})`);
+
+    // You muted / micSilent: falls back to idle breath.
+    for (const [sub, patch] of [['you muted', { muted: { me: true }, micSilent: false }], ['micSilent', { muted: {}, micSilent: true }]]) {
+      await page.evaluate(p => {
+        emit({ type: 'state', state: { status: 'recording', running: true, ...p } });
+        caps.speakingUntil.me = Date.now() + 60000;
+        caps.speakingUntil.them = 0;
+        render();
+      }, patch);
+      await checkAnimatedWave(`${theme} ${dpr}x ${sub}`, 'idle', 'idle-breath', 1600, [0, 265, 530, 800, 1065, 1330]);
+    }
+
+    // They speak (unmuted).
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: {}, micSilent: false } });
+      caps.speakingUntil.me = 0;
+      caps.speakingUntil.them = Date.now() + 60000;
+      render();
+    });
+    await checkAnimatedWave(`${theme} ${dpr}x them`, 'live', 'mic-activity', 1000, [0, 165, 330, 500, 665, 830]);
+
+    // They speak while you are muted.
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: { me: true }, micSilent: false } });
+      caps.speakingUntil.me = 0;
+      caps.speakingUntil.them = Date.now() + 60000;
+      render();
+    });
+    await checkAnimatedWave(`${theme} ${dpr}x them (you muted)`, 'live', 'mic-activity', 1000, [0, 165, 330, 500, 665, 830]);
+
+    // They speak while they are muted: idle breath.
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: { them: true }, micSilent: false } });
+      caps.speakingUntil.me = 0;
+      caps.speakingUntil.them = Date.now() + 60000;
+      render();
+    });
+    await checkAnimatedWave(`${theme} ${dpr}x them muted`, 'idle', 'idle-breath', 1600, [0, 265, 530, 800, 1065, 1330]);
+
+    // Paused: still and amber, even with speaking timestamps active.
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'paused', running: false, muted: {}, micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      caps.speakingUntil.them = Date.now() + 60000;
+      render();
+      for (const a of document.getAnimations({ subtree: true })) {
+        if (a.effect?.getTiming().iterations !== Infinity) {
+          try { a.finish(); } catch {}
+        }
+      }
+    });
+    await page.waitForTimeout(350);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const pausedInfo = await page.evaluate(() => {
+      const lv = expandBtn.querySelector('.levels');
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--m3-amber)';
+      bar.appendChild(probe);
+      const amber = getComputedStyle(probe).color;
+      probe.remove();
+      return {
+        live: lv.classList.contains('live'),
+        idle: lv.classList.contains('idle'),
+        anims: lv.getAnimations({ subtree: true }).length,
+        color: getComputedStyle(lv).color,
+        amber,
+      };
+    });
+    assert.deepEqual({ live: pausedInfo.live, idle: pausedInfo.idle, anims: pausedInfo.anims }, { live: false, idle: false, anims: 0 }, `${theme} ${dpr}x paused`);
+    assert.equal(pausedInfo.color, pausedInfo.amber, `${theme} ${dpr}x paused uses amber`);
+    assert.notEqual(pausedInfo.color, liveColor, `${theme} ${dpr}x paused differs from recording color`);
+    const pausedMeta = await measureWaveBars(page);
+    assertWaveGeometry(pausedMeta, `${theme} ${dpr}x paused`);
+    assertWavePixels(await scanWaveMidline(page, pausedMeta), pausedMeta, `${theme} ${dpr}x paused`);
+
+    // Reduce Motion: still in every state.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const [label, patch, me, them, expected] of [
+      ['reduced silent', { status: 'recording', running: true, muted: {}, micSilent: false }, 0, 0, { live: false, idle: true }],
+      ['reduced you', { status: 'recording', running: true, muted: {}, micSilent: false }, 60000, 0, { live: true, idle: false }],
+      ['reduced them', { status: 'recording', running: true, muted: {}, micSilent: false }, 0, 60000, { live: true, idle: false }],
+      ['reduced them (you muted)', { status: 'recording', running: true, muted: { me: true }, micSilent: false }, 0, 60000, { live: true, idle: false }],
+      ['reduced paused', { status: 'paused', running: false, muted: {}, micSilent: false }, 60000, 60000, { live: false, idle: false }],
+    ]) {
+      await page.evaluate(({ p, meOffset, themOffset }) => {
+        emit({ type: 'state', state: p });
+        const now = Date.now();
+        caps.speakingUntil.me = meOffset ? now + meOffset : 0;
+        caps.speakingUntil.them = themOffset ? now + themOffset : 0;
+        render();
+      }, { p: patch, meOffset: me, themOffset: them });
+      const rm = await page.evaluate(() => {
+        const lv = expandBtn.querySelector('.levels');
+        return {
+          live: lv.classList.contains('live'),
+          idle: lv.classList.contains('idle'),
+          anims: lv.getAnimations({ subtree: true }).length,
+        };
+      });
+      assert.deepEqual(rm, { ...expected, anims: 0 }, `${theme} ${dpr}x ${label}`);
+      const rmMeta = await measureWaveBars(page);
+      assertWaveGeometry(rmMeta, `${theme} ${dpr}x ${label}`);
+      assertWavePixels(await scanWaveMidline(page, rmMeta), rmMeta, `${theme} ${dpr}x ${label}`);
+    }
+
+    // Expand back to full: wave classes cleared and zero animations running.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', running: true, muted: {}, micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(false);
+    });
+    await page.waitForFunction(() => sizeMode === 'full' && !changing && !bar.hasAttribute('data-changing'));
+    await page.evaluate(() => render());
+    const expandedInfo = await page.evaluate(() => {
+      const lv = expandBtn.querySelector('.levels');
+      return {
+        live: lv.classList.contains('live'),
+        idle: lv.classList.contains('idle'),
+        anims: lv.getAnimations({ subtree: true }).length,
+      };
+    });
+    assert.deepEqual(expandedInfo, { live: false, idle: false, anims: 0 }, `${theme} ${dpr}x back to full`);
   }
 });
 

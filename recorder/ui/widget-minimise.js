@@ -181,9 +181,16 @@ function renderCompact(now) {
     peek.reset('full');
     changeSize('full');
   }
-  if (sizeMode !== 'small') return;
+  const levels = expandBtn.querySelector('.levels');
+  if (sizeMode !== 'small') {
+    if (!changing) levels.classList.remove('live', 'idle');
+    return;
+  }
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  expandBtn.querySelector('.levels').classList.toggle('live', state.status === 'recording' && !state.micSilent && CAP.speaking(caps, state, 'me', now));
+  const recording = state.status === 'recording';
+  const live = recording && ((!state.micSilent && CAP.speaking(caps, state, 'me', now)) || CAP.speaking(caps, state, 'them', now));
+  levels.classList.toggle('live', live);
+  levels.classList.toggle('idle', recording && !live);
   const minute = [sizeMode, view(), Math.floor(ms / 60000)].join('/');
   if (minuteLabel !== minute) {
     minuteLabel = minute;

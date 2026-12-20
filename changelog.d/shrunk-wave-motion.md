@@ -1,0 +1,1 @@
+- **Minimised bar wave motion**: Breathe the minimised recording bar’s wave slowly during silence, animate it when either unmuted side speaks, and keep it still while paused or with Reduce Motion on.

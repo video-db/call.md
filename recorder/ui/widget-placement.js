@@ -326,27 +326,32 @@ function fitBarIcons() {
 // whole device pixel: measure from the rounded origin so every bar edge is a whole device pixel while the bar scales on Y.
 function alignWaveBars(svg, left, top) {
   const scale = devicePixelRatio;
-  const x = Math.round(left * scale), y = Math.round(top * scale);
   const barPx = Math.max(1, Math.round(2.5 * scale));
   const gapPx = Math.max(1, Math.round(2 * scale));
   const totalPx = 3 * barPx + 2 * gapPx;
-  const startPx = Math.round(x + 7 * scale - totalPx / 2) - x;
   const heights = [6, 12, 8];
   const boxes = svg.querySelectorAll('svg');
-  for (let i = 0; i < boxes.length; i++) {
-    const rect = boxes[i];
-    const h0Px = Math.max(barPx + 1, Math.round(heights[i] * scale));
-    const h1Px = Math.max(barPx + 1, Math.round(heights[i] * 0.45 * scale));
-    setLength(rect, '--x', (startPx + i * (barPx + gapPx)) / scale);
-    setLength(rect, '--w', barPx / scale);
-    setLength(rect, '--rx', (barPx / 2) / scale);
-    setLength(rect, '--h0', h0Px / scale);
-    const y0Px = Math.round(y + 7 * scale - h0Px / 2) - y, y1Px = Math.round(y + 7 * scale - h1Px / 2) - y;
-    setLength(rect, '--y0', y0Px / scale);
-    setLength(rect, '--cy', (y0Px + h0Px / 2) / scale);
-    // Scaling about the centre puts the top at y0 + (h0 - h1) / 2; the translate lands it on the snapped y1.
-    rect.style.setProperty('--s1', String(h1Px / h0Px));
-    setLength(rect, '--d1', (y1Px - y0Px - (h0Px - h1Px) / 2) / scale);
+  // At rest the bars are plain vectors, snapped from the fractional device origin. While they move each is its own
+  // compositor layer, which lands on a whole device pixel, so the moving set ('m' variables) measures from the rounded origin.
+  for (const [prefix, x, y] of [['', Math.fround(left * scale), Math.fround(top * scale)], ['m', Math.round(left * scale), Math.round(top * scale)]]) {
+    const startPx = Math.round(x + 7 * scale - totalPx / 2) - x;
+    for (let i = 0; i < boxes.length; i++) {
+      const rect = boxes[i];
+      const h0Px = Math.max(barPx + 1, Math.round(heights[i] * scale));
+      const h1Px = Math.max(barPx + 1, Math.round(heights[i] * 0.45 * scale));
+      setLength(rect, `--${prefix}x`, (startPx + i * (barPx + gapPx)) / scale);
+      const y0Px = Math.round(y + 7 * scale - h0Px / 2) - y, y1Px = Math.round(y + 7 * scale - h1Px / 2) - y;
+      setLength(rect, `--${prefix}y0`, y0Px / scale);
+      setLength(rect, `--${prefix}cy`, (y0Px + h0Px / 2) / scale);
+      // Scaling about the centre puts the top at y0 + (h0 - h1) / 2; the translate lands it on the snapped y1.
+      setLength(rect, `--${prefix}d1`, (y1Px - y0Px - (h0Px - h1Px) / 2) / scale);
+      if (!prefix) {
+        setLength(rect, '--w', barPx / scale);
+        setLength(rect, '--rx', (barPx / 2) / scale);
+        setLength(rect, '--h0', h0Px / scale);
+        rect.style.setProperty('--s1', String(h1Px / h0Px));
+      }
+    }
   }
 }
 

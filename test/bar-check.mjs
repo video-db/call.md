@@ -862,11 +862,13 @@ async function measureWaveBars(page) {
 // The scan reads the bars at rest: a compositor-animated bar is rasterised once and scaled, so its mid-motion edge
 // pixels are not the snapped geometry. The animated frames are covered by the geometry assertions instead.
 async function scanWaveMidline(page, animatedMeta) {
-  const style = await page.addStyleTag({ content: '.levels svg { animation: none !important; transform: none !important; }' });
+  // Rest means reduced motion: no animation and no promoted layer, the same pixels as a paused or still wave.
+  const motion = await page.evaluate(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const meta = await measureWaveBars(page);
   const png = await page.screenshot();
-  await style.evaluate(el => el.remove());
+  if (motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
   return scanWaveImage(page, png, meta);
 }
 
@@ -889,15 +891,19 @@ async function scanWaveImage(page, png, meta) {
   }, { b64: png.toString('base64'), meta });
 }
 
-function assertWaveGeometry(meta, label) {
+function assertWaveGeometry(meta, label, strict = false) {
   const { barPx, gapPx, bars } = meta;
   // Layout stores CSS lengths in 1/64 px; allow that much in device pixels.
   const tol = meta.dpr / 32 + 0.005;
   assert.equal(bars.length, 3, `${label}: 3 bars`);
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
-    // Absolute edges are not asserted here: the compositor layer is offset from the CSS box. The painted pixels are
-    // checked by the rest and running scans, so this keeps the exact widths and gaps.
+    // Moving bars sit on compositor layers, offset from the CSS box, so absolute edges are asserted only at rest;
+    // the running scan checks their painted gaps.
+    if (strict) {
+      assert.ok(Math.abs(b.leftPx - Math.round(b.leftPx)) < tol, `${label} bar ${i} left=${b.leftPx}`);
+      assert.ok(Math.abs(b.rightPx - Math.round(b.rightPx)) < tol, `${label} bar ${i} right=${b.rightPx}`);
+    }
     assert.ok(Math.abs(b.widthPx - barPx) < tol, `${label} bar ${i} width=${b.widthPx} vs ${barPx}`);
   }
   const gap1 = bars[1].leftPx - bars[0].rightPx;
@@ -909,16 +915,11 @@ function assertWaveGeometry(meta, label) {
 
 function assertWavePixels(scan, animatedMeta, label) {
   const meta = scan.meta;
+  assert.equal(scan.uniqueColors, 2, `${label}: sharp 2-color scanline`);
   const fgRuns = scan.runs.filter(r => r.fg).map(r => r.len);
   const gapRuns = scan.runs.slice(1, -1).filter(r => !r.fg).map(r => r.len);
-  // A bar layer may spread one edge into the next device pixel at fractional scales, so a bar can paint one column
-  // wider; the gaps must still keep clear background columns and the bars never merge.
-  assert.equal(fgRuns.length, 3, `${label}: three painted bars`);
-  for (const w of fgRuns) assert.ok(w >= meta.barPx && w <= meta.barPx + 1, `${label}: painted bar width ${w} vs ${meta.barPx}`);
-  const need = Math.max(1, meta.gapPx - 1);
-  assert.equal(gapRuns.length, 2, `${label}: two painted gaps`);
-  for (const g of gapRuns) assert.ok(g >= need, `${label}: gap has ${g} clear columns, needs ${need}`);
-  if (Number.isInteger(meta.dpr)) assert.equal(scan.uniqueColors, 2, `${label}: sharp 2-color scanline at whole scales`);
+  assert.deepEqual(fgRuns, [meta.barPx, meta.barPx, meta.barPx], `${label}: painted bar widths`);
+  assert.deepEqual(gapRuns, [meta.gapPx, meta.gapPx], `${label}: painted gaps`);
 }
 
 test('the running wave animation causes no layout per frame', async t => {
@@ -1065,7 +1066,7 @@ test('wave bars respect reduced motion and re-snap across reveal transitions', a
     );
     assert.equal(reducedAnims, 0, `${dpr}x: reduced motion has no running wave animations`);
     const reducedMeta = await measureWaveBars(page);
-    assertWaveGeometry(reducedMeta, `reduced ${dpr}x`);
+    assertWaveGeometry(reducedMeta, `reduced ${dpr}x`, true);
     assertWavePixels(await scanWaveMidline(page, reducedMeta), reducedMeta, `reduced ${dpr}x`);
 
     // Drive full -> small -> peek -> small with motion enabled and verify settling.

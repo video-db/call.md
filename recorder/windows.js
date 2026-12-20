@@ -7,6 +7,7 @@
  */
 
 const path = require('path');
+const { waylandSession } = require('./lib/session');
 
 const PRELOAD = path.join(__dirname, 'ui', 'preload.js');
 
@@ -43,11 +44,18 @@ function widgetHit(win, over, platform = process.platform, env = process.env) {
   if (!shapeWidget(platform, env)) win.setIgnoreMouseEvents(!over, { forward: true });
 }
 
+// Set at start when Call.md asked for XWayland on a Wayland desktop (lib/startup.js ozonePlatform). The environment
+// still says Wayland, but the windows are X11 ones: they place themselves and take the widget shape.
+let xwayland = false;
+const useXWayland = (on = true) => { xwayland = on === true; };
+
 // DirectComposition can make a transparent Windows HWND hit-test as a rectangle even
 // with software rendering. X11 also needs an explicit shape. XWayland keeps forwarding.
 function shapeWidget(platform = process.platform, env = process.env) {
   if (platform === 'win32') return true;
-  if (platform !== 'linux' || env.WAYLAND_DISPLAY) return false;
+  if (platform !== 'linux') return false;
+  if (xwayland) return true;
+  if (waylandSession(env)) return false;
   return env.XDG_SESSION_TYPE === 'x11' || (!env.XDG_SESSION_TYPE && Boolean(env.DISPLAY));
 }
 
@@ -132,11 +140,10 @@ function widgetRects(parts, { width, height }, platform = process.platform) {
 }
 
 /**
- * Linux under Wayland: a window can't place itself, so the compositor chooses where it opens. Some sessions don't set
- * XDG_SESSION_TYPE; then a Wayland display means Wayland.
+ * Linux under native Wayland: a window can't place itself, so the compositor chooses where it opens. Some sessions don't
+ * set XDG_SESSION_TYPE; then a Wayland display means Wayland (lib/session.js). Under XWayland, windows place themselves.
  */
-const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux'
-  && (env.XDG_SESSION_TYPE ? /wayland/i.test(String(env.XDG_SESSION_TYPE)) : Boolean(env.WAYLAND_DISPLAY));
+const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && !xwayland && waylandSession(env);
 
 /**
  * Where a new window opens: its size capped to the work area of the display it's meant for, and centred on that same
@@ -151,4 +158,4 @@ function openBounds(area, width, height, { position = true, fill = 1, minWidth =
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }
 
-module.exports = { regionGate, floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, openBounds, PRELOAD };
+module.exports = { regionGate, floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, useXWayland, openBounds, PRELOAD };

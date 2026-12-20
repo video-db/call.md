@@ -12,6 +12,8 @@
  * one is picked at random, so they take turns.
  */
 
+const { waylandSession } = require('./session');
+
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
@@ -176,7 +178,7 @@ function placesOf(c) {
 
 /** GNOME on Wayland, where no app can have a global shortcut (Electron's register succeeds, and nothing fires). */
 function gnomeWayland(env = {}) {
-  return /wayland/i.test(String(env.XDG_SESSION_TYPE || '')) && /gnome/i.test(String(env.XDG_CURRENT_DESKTOP || ''));
+  return waylandSession(env) && /gnome/i.test(String(env.XDG_CURRENT_DESKTOP || ''));
 }
 
 /** A tip as it shows: { id, title, line, actions }. */

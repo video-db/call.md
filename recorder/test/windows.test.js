@@ -68,7 +68,11 @@ test('Windows and X11 use the widget shape from the first click, without togglin
   assert.equal(windows.shapeWidget('win32', {}), true);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }), false);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' }), false);
+  // An explicit X11 session wins over a stale Wayland display, as in lib/session.js: the shape, not forwarding.
+  assert.equal(windows.shapeWidget('linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':7', WAYLAND_DISPLAY: 'wayland-0' }), true);
+  assert.equal(windows.shapeWidget('linux', { XDG_SESSION_TYPE: 'tty', DISPLAY: ':7' }), false);
   for (const over of [false, true, false]) windows.widgetHit({ setIgnoreMouseEvents: assert.fail }, over, 'linux', x11);
+  for (const over of [false, true, false]) windows.widgetHit({ setIgnoreMouseEvents: assert.fail }, over, 'linux', { ...x11, DISPLAY: ':7', WAYLAND_DISPLAY: 'wayland-0' });
 });
 
 test('X11 leaves the gaps, transparent corners and old positions out of the widget shape', () => {
@@ -133,3 +137,19 @@ if (process.platform === 'win32') {
     );
   });
 }
+
+test('under XWayland the windows place themselves and take the widget shape, as on X11', () => {
+  const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+  assert.equal(windows.placedByCompositor('linux', env), true);
+  assert.equal(windows.shapeWidget('linux', env), false);
+  try {
+    windows.useXWayland();
+    assert.equal(windows.placedByCompositor('linux', env), false);
+    assert.equal(windows.shapeWidget('linux', env), true);
+    assert.equal(windows.shapeWidget('darwin', env), false);
+    assert.equal(windows.placedByCompositor('darwin', env), false);
+  } finally {
+    windows.useXWayland(false);
+  }
+  assert.equal(windows.placedByCompositor('linux', env), true);
+});

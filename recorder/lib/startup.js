@@ -10,6 +10,7 @@ const fs = require('fs');
 const { userPath } = require('./paths');
 const path = require('path');
 const store = require('./store');
+const { waylandSession } = require('./session');
 
 /** Switches that would let another program drive the recorder: a debugging port, the inspector. */
 const DEBUG_SWITCH = /^--(remote-debugging-port|remote-debugging-pipe|inspect|inspect-brk|inspect-port|inspect-publish-uid)(=|$)/;
@@ -59,4 +60,73 @@ function trustSystemCertificates(tls = require('tls')) {
   return system.length;
 }
 
-module.exports = { DEBUG_SWITCH, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates };
+/**
+ * Ubuntu's default desktop is GNOME on Wayland, which ignores always-on-top for Wayland windows, so other windows
+ * cover the controls, the transcript and the cards. Run through XWayland, where it holds: 'x11' on Linux in a Wayland
+ * session (lib/session.js) that also has an X display, else null (the platform's own choice). Without DISPLAY, XWayland is not there
+ * to use, and Call.md stays on Wayland rather than fail to start.
+ */
+function ozonePlatform(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return null;
+  return waylandSession(env) && env.DISPLAY ? 'x11' : null;
+}
+
+/** Set on the copy that starts the second one, so a start never runs again more than once, whatever else changes. */
+const RELAUNCHED = 'CALL_MD_RELAUNCHED';
+
+/**
+ * The relaunched copy reads the marker (ozoneStart) and then clears it: the flag in its arguments is what stops a third
+ * start. A marker left in its environment would reach what it starts later (the Linux updater opens the new version with
+ * no arguments), which would then never start on the X display.
+ */
+function clearRelaunchMarker(env = process.env) {
+  delete env[RELAUNCHED];
+}
+
+/**
+ * (The probe needs ELECTRON_RUN_AS_NODE: if a build ever turns off the RunAsNode fuse, it fails closed, Call.md stays on
+ * Wayland, and the `staying` field of the display backend log line shows it.)
+ * A connect to `target` ({ host, port } or { path }) within `ms`, answered at once (the caller is start-up code that
+ * cannot wait for an event loop turn): a short Node child does the connect. Anything but a clean connect counts as
+ * unreachable, so a socket file that nothing listens on is not reachable.
+ */
+function connectReachable(target, { ms = 300, execPath = process.execPath, spawn = require('child_process').spawnSync } = {}) {
+  const script = 'const s=require("net").connect(JSON.parse(process.argv[1]),()=>process.exit(0));'
+    + 's.setTimeout(+process.argv[2],()=>process.exit(1));s.on("error",()=>process.exit(1));';
+  try {
+    const r = spawn(execPath, ['-e', script, JSON.stringify(target), String(ms)], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: ms + 1500, stdio: 'ignore' });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+const tcpReachable = (host, port, deps) => connectReachable({ host, port }, deps);
+const unixReachable = (file, deps) => connectReachable({ path: file }, deps);
+
+/**
+ * Whether the X display in DISPLAY answers. ":N" or ":N.S" (also "unix:N"): a connect to the socket
+ * /tmp/.X11-unix/XN. "host:N": a connect to port 6000+N. Anything else is not reachable.
+ */
+function xDisplayReachable(display, { unix = unixReachable, tcp = tcpReachable, dir = '/tmp/.X11-unix' } = {}) {
+  const m = /^([^:]*):(\d+)(?:\.\d+)?$/.exec(String(display || ''));
+  if (!m) return false;
+  const [, host, n] = m;
+  if (host === '' || host === 'unix') return Boolean(unix(`${dir}/X${n}`));
+  return Boolean(tcp(host, 6000 + Number(n)));
+}
+
+/**
+ * What the start does about the display backend: { want, relaunch, args, why }. `want` is ozonePlatform's answer (null:
+ * nothing to do). It relaunches, with the same arguments and the flag added, only when the flag was not already given,
+ * the marker is not set, and the X display answers. Otherwise it stays on Wayland and `why` says so.
+ */
+function ozoneStart({ platform = process.platform, env = process.env, argv = process.argv, reachable = xDisplayReachable } = {}) {
+  const want = ozonePlatform(platform, env);
+  if (!want) return { want: null, relaunch: false };
+  if (argv.slice(1).some((a) => String(a).startsWith('--ozone-platform')) || env[RELAUNCHED] === '1') return { want, relaunch: false, why: 'asked already' };
+  if (!reachable(env.DISPLAY)) return { want, relaunch: false, why: 'the X display does not answer' };
+  return { want, relaunch: true, args: [...argv.slice(1), `--ozone-platform=${want}`] };
+}
+
+module.exports = { DEBUG_SWITCH, RELAUNCHED, clearRelaunchMarker, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable, unixReachable };

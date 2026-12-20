@@ -20,6 +20,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **All Calls** now appears at the end of Recent Calls when you right-click the recording controls.
 - **Copying a call page link checks the page again.** Two copies at once can no longer make two replacement pages. If the page or account changes while you copy, Call.md leaves your clipboard alone.
 - **Ubuntu.** Installing or reinstalling the package repairs the folder permissions that could keep Call.md from starting after an update.
+- **Ubuntu.** The recording controls stay above other windows on the default Wayland desktop.
 
 ## 2.1.0
 

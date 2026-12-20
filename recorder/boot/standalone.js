@@ -42,6 +42,8 @@ function readConfig(here, readFile = fs.readFileSync) {
  */
 /** Arguments the recorder reads, passed on to it. */
 const PASSED = ['--tidy-copies-now'];
+/** Linux only: the recorder runs itself again on the X display (lib/startup.js ozoneStart). Exactly this one value. */
+const OZONE_FLAG = '--ozone-platform=x11';
 
 function planStart(argv, here, deps = {}) {
   const exists = deps.exists || fs.existsSync;
@@ -64,7 +66,8 @@ function planStart(argv, here, deps = {}) {
   // The installed task links carry a single action and never supply a script or profile.
   const task = (deps.platform || process.platform) === 'win32' && rest.length === 1 &&
     /^--taskbar-action=(start|stop|settings|quit)$/.test(rest[0]);
-  const passed = (a) => task || PASSED.includes(a);
+  const linux = (deps.platform || process.platform) === 'linux';
+  const passed = (a) => task || PASSED.includes(a) || (linux && a === OZONE_FLAG);
   const extra = rest.filter((a) => !ownMain(a) && !/^--(data-dir|runtime)=/.test(a) && !/^-psn_/.test(a) && a !== '--updated' && !passed(a));
   if (extra.length) return { main: null, refused: true, removed: false, damaged: false, reason: `unexpected arguments: ${extra.join(' ')}`, dataDir: null };
   const missing = [

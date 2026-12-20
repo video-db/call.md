@@ -1,1 +1,0 @@
-- **Ask on a call's page.** Signing out or turning off **Chat with the meeting** clears any unsent question when the Ask target switches automatically, so pressing Enter cannot send a draft to a different assistant.

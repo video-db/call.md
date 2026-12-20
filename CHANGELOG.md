@@ -2,7 +2,7 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
-## Unreleased
+## 2.1.1
 
 - **Check** in Settings › Assistants and **Try it** during setup now ask for recent processed calls without sharing your email or listing raw captures a second time.
 - **All Calls** now appears at the end of Recent Calls when you right-click the recording controls.
@@ -10,6 +10,15 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **Ubuntu.** Installing or reinstalling the package repairs the folder permissions that could keep Call.md from starting after an update.
 - **ChatGPT** opens Check and recent call lists as drafts on supported desktops. Review the prompt before sending it. If Call.md copies it instead, paste it in ChatGPT.
 - **Recording controls.** Bar icons have bolder outlines on displays below 150% scale. Moving the bar between displays updates the icons without changing the size of the controls.
+- **Ask on a call's page.** Signing out or turning off **Chat with the meeting** clears any unsent question when the Ask target switches automatically, so pressing Enter cannot send a draft to a different assistant.
+- **Ask sparkle button**: Replace the Ask robot icon on the recording controls with the Phosphor sparkle icon across the bar and narrow Options menu.
+- Keep calendar reminders and Coming up intact across transient calendar errors and through the five-minute late-join window.
+- **Call banner icon**: The “during the call” banner tile uses the same sparkle as Ask instead of a robot.
+- **Settings search**: Added a sidebar search field that filters visible settings across every section, highlights matching labels, reveals matching Advanced rows inline, shows an empty state when nothing matches, and clears with **Esc** or **Clear search**.
+- **Cleaner Settings rows**: Kept one action per row across Calendar, Shortcuts and Account & about by showing **Upcoming meetings** status on one line with the assistant source in an **ⓘ** tooltip and **Set up again** in the **⋯** menu, drawing shortcut keys as compact key caps with spelled-out tooltips and accessible labels, splitting **Suggested shortcut** and **Restore defaults** onto separate rows, separating **Updates** from **Update when quitting**, and showing the **Version** on its own row.
+- **Minimised bar wave motion**: Breathe the minimised recording bar’s wave slowly during silence, animate it when either unmuted side speaks, and keep it still while paused or with Reduce Motion on.
+- **Lighter headings on standard-density screens**: Lowered the type weight of headings, tabs and small labels in Settings and the Call.md window on screens that are not Retina, where they looked too bold. Retina screens look the same as before.
+- **Recording bar wave spacing**: Keep the minimised bar’s animated voice wave bars and gaps on whole device pixels across every display scale with smooth height motion.
 
 ## 2.1.0
 

@@ -55,3 +55,14 @@ test('a second copy opened by a person gets the window; the plugin starting the 
   assert.equal(S.openedByPerson(['electron', '/x/recorder/main.js', '--data-dir=/d', '--runtime=/r']), false);
   assert.equal(S.openedByPerson(['electron', '--runtime=/r']), false);
 });
+
+test('on Linux, a Wayland session with an X display runs through XWayland so always-on-top holds', () => {
+  const wayland = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+  assert.equal(S.ozonePlatform('linux', wayland), 'x11');
+  assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'wayland', DISPLAY: ':0' }), 'x11', 'session type alone');
+  assert.equal(S.ozonePlatform('linux', { WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), 'x11', 'Wayland display alone');
+  assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }), null, 'no XWayland: stay on Wayland');
+  assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }), null, 'an X11 session');
+  assert.equal(S.ozonePlatform('linux', {}), null);
+  for (const platform of ['darwin', 'win32']) assert.equal(S.ozonePlatform(platform, wayland), null, platform);
+});

@@ -133,3 +133,19 @@ if (process.platform === 'win32') {
     );
   });
 }
+
+test('under XWayland the windows place themselves and take the widget shape, as on X11', () => {
+  const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+  assert.equal(windows.placedByCompositor('linux', env), true);
+  assert.equal(windows.shapeWidget('linux', env), false);
+  try {
+    windows.useXWayland();
+    assert.equal(windows.placedByCompositor('linux', env), false);
+    assert.equal(windows.shapeWidget('linux', env), true);
+    assert.equal(windows.shapeWidget('darwin', env), false);
+    assert.equal(windows.placedByCompositor('darwin', env), false);
+  } finally {
+    windows.useXWayland(false);
+  }
+  assert.equal(windows.placedByCompositor('linux', env), true);
+});

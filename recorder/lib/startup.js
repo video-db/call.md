@@ -59,4 +59,16 @@ function trustSystemCertificates(tls = require('tls')) {
   return system.length;
 }
 
-module.exports = { DEBUG_SWITCH, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates };
+/**
+ * Ubuntu's default desktop is GNOME on Wayland, which ignores always-on-top for Wayland windows, so other windows
+ * cover the controls, the transcript and the cards. Run through XWayland, where it holds: 'x11' on Linux in a Wayland
+ * session that also has an X display, else null (the platform's own choice). Without DISPLAY, XWayland is not there
+ * to use, and Call.md stays on Wayland rather than fail to start.
+ */
+function ozonePlatform(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return null;
+  const wayland = /wayland/i.test(String(env.XDG_SESSION_TYPE || '')) || Boolean(env.WAYLAND_DISPLAY);
+  return wayland && env.DISPLAY ? 'x11' : null;
+}
+
+module.exports = { DEBUG_SWITCH, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform };

@@ -111,6 +111,20 @@ const { invitees } = require('./lib/invitees');
 const agentSignIn = require('./lib/agent-signin');
 const windows = require('./windows'); // what every Call.md window shares
 const Startup = require('./lib/startup');
+// Ubuntu's default GNOME on Wayland ignores always-on-top for Wayland windows, so other windows would cover the
+// floating controls. Through XWayland it holds (lib/startup.js ozonePlatform). Chromium picks its display backend
+// before this file runs: appendSwitch and ELECTRON_OZONE_PLATFORM_HINT come too late (checked on Electron 42), so the
+// first start runs again with the flag, before anything else here has run. A flag that was given is left as it is.
+const OZONE = Startup.ozonePlatform();
+const OZONE_GIVEN = process.argv.some((a) => a.startsWith('--ozone-platform'));
+if (OZONE && !OZONE_GIVEN) {
+  app.relaunch({ args: [...process.argv.slice(1), `--ozone-platform=${OZONE}`] });
+  app.exit(0);
+  process.exit(0); // as above: nothing below runs in this copy
+}
+// Electron fills in the switch itself (wayland, from its auto choice), so only an x11 value is the one asked for.
+const XWAYLAND = Boolean(OZONE) && app.commandLine.getSwitchValue('ozone-platform') === OZONE;
+if (XWAYLAND) windows.useXWayland();
 const Taskbar = require('./lib/taskbar');
 const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
@@ -270,6 +284,7 @@ const analytics = Analytics.createAnalytics({
 });
 consent = Analytics.createConsent({ share: shareAtLaunch, generation: savedGeneration || (shareAtLaunch ? crypto.randomUUID() : null), analytics });
 log('info', 'analytics', { on: analytics.enabled(), why: analytics.why() });
+if (IS_LINUX) log('info', 'display backend', { backend: XWAYLAND ? 'x11 (XWayland)' : 'default', session: process.env.XDG_SESSION_TYPE || null, display: Boolean(process.env.DISPLAY) });
 /** One event; a failure here never reaches the caller. */
 function track(name, props = {}) {
   try {

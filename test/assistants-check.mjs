@@ -480,6 +480,19 @@ test('a single set-up assistant leaves the saved default alone, both ready rows 
   assert.equal(await row.locator('.acts').isHidden(), true);
 });
 
+test('A Settings refresh keeps an open assistant ⋯ menu and its focus while the calendar is not set up', async (t) => {
+  const s = await page(t, 'settings', settings({ routes: routes({ saved: { chatgpt: 'setup' } }), default: 'claude' }));
+  assert.equal(await s.locator('#meetings-actions').isHidden(), true);
+  const row = s.locator('#asst-chatgpt');
+  await row.locator('.more').click();
+  const first = row.locator('.acts button:visible').first();
+  await first.focus();
+  await s.evaluate(() => window.settingsAskRefresh());
+  assert.equal(await row.locator('.more').getAttribute('aria-expanded'), 'true');
+  assert.equal(await row.locator('.acts').isVisible(), true);
+  assert.equal(await first.evaluate((el) => el === document.activeElement), true, 'focus stays on the menu item');
+});
+
 test('Connect: the logo carries the state, and only a confirmed connection says Connected', async (t) => {
   const list = routes({ saved: { claude: 'setup' }, found: { chatgpt: 'account' } });
   const p = await page(t, 'app', { account, routes: list });
@@ -2509,11 +2522,14 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
     return { height: cs.height, borderRadius: cs.borderRadius, gap: parent.gap };
   });
   assert.deepEqual(capStyle, { height: '20px', borderRadius: '5px', gap: '4px' });
-  assert.equal(await p.locator('#key-record').getAttribute('aria-label'), 'Option+Shift+C');
+  assert.equal(await p.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Option+Shift+C');
   assert.equal(await p.locator('#key-record').getAttribute('title'), 'Option+Shift+C');
   assert.equal(await p.locator('#key-record').evaluate(el => el.closest('.row').getBoundingClientRect().height), 44);
+  assert.equal(await p.locator('#key-stop').getAttribute('aria-label'), 'Stop shortcut: Option+Shift+Period');
+  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Minimise shortcut: Option+Shift+M');
   await p.locator('#key-record').click();
   assert.equal(await p.locator('#key-record').textContent(), 'Press the keys…');
+  assert.match(await p.locator('#key-record').getAttribute('aria-label'), /^Record shortcut: Press the keys/);
   await p.keyboard.press('Escape');
   assert.deepEqual(await p.locator('#key-record .cap').allTextContents(), ['⌥', '⇧', 'C']);
   assert.equal(await p.locator('#suggested-row #use-suggested').isVisible(), true);
@@ -2524,7 +2540,7 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
   await win.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
   await win.evaluate(() => window.showTab('shortcuts'));
   assert.deepEqual(await win.locator('#key-record .cap').allTextContents(), ['Ctrl', 'Alt', 'Shift', 'C']);
-  assert.equal(await win.locator('#key-record').getAttribute('aria-label'), 'Ctrl+Alt+Shift+C');
+  assert.equal(await win.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Ctrl+Alt+Shift+C');
 });
 
 test('Settings separates short names from explanations and live values', async t => {

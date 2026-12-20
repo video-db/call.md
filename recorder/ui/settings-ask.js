@@ -290,7 +290,11 @@
     const last = run?.result === 'ok' ? run : run?.lastSuccess;
     sw.checked = model.on === true;
     meetingsActions.hidden = !configured;
-    if (!configured) window.closeSettingsOptions?.();
+    // Only this row's own menu closes with it; other rows' open menus and their focus survive a refresh.
+    if (!configured && meetingsMore.getAttribute('aria-expanded') === 'true') {
+      meetingsMore.setAttribute('aria-expanded', 'false');
+      meetingsMenu.hidden = true;
+    }
     // One muted line for the account and last update; source moves to the ⓘ tooltip on the label.
     const info = $('meetings-info');
     const sourceName = e?.name || engineNames[source] || '';

@@ -146,6 +146,9 @@ function keyCaps(accel) {
   return out;
 }
 
+// The button's accessible name keeps the action, so a screen reader hears what the keys do and not only the keys.
+const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Minimise shortcut' };
+
 function showKeys() {
   for (const which of ['record', 'stop', 'minimise']) {
     const el = $(`key-${which}`);
@@ -154,7 +157,7 @@ function showKeys() {
     if (isCapturing) {
       el.textContent = 'Press the keys…';
       const tip = which === 'minimise' ? 'Press the keys, Delete to clear, Esc to cancel' : 'Press the keys, Esc to cancel';
-      el.setAttribute('aria-label', tip);
+      el.setAttribute('aria-label', `${KEY_ACTIONS[which]}: ${tip}`);
       el.title = tip;
     } else {
       const caps = keyCaps(keys[which]);
@@ -174,7 +177,7 @@ function showKeys() {
         el.replaceChildren(cap);
       }
       const spelled = Wd.keyName(keys[which], platform) || 'None · Click, then press the keys you want';
-      el.setAttribute('aria-label', spelled);
+      el.setAttribute('aria-label', `${KEY_ACTIONS[which]}: ${spelled}`);
       el.title = spelled;
     }
   }

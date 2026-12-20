@@ -38,11 +38,15 @@
     const query = S.transcriptQuery;
     for (const turn of transcriptTurns(S.model.segments, query)) {
       const box = el('div', 'turn'), who = el('div', `who${turn.src === 'me' ? ' you' : ''}`), name = el('span');
+      const total = turn.lines.length;
+      if (who.style) who.style.zIndex = String(total + 1);
       name.append(highlighted(ctx, turn.name, query));
       const time = button(clock(turn.start), 't', () => ctx.seek(turn.start, box.querySelector('.bub'))); time.setAttribute('aria-label', `Play from ${clock(turn.start)}`);
       who.append(name, time); box.append(who);
-      for (const line of turn.lines) {
+      for (let i = 0; i < total; i++) {
+        const line = turn.lines[i];
         const bubble = button('', 'bub', () => ctx.seek(line.start, bubble)); bubble.dataset.at = String(line.start);
+        if (bubble.style) bubble.style.zIndex = String(total - i);
         bubble.append(highlighted(ctx, line.text, query)); box.append(bubble);
       }
       pane.append(box);

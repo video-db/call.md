@@ -321,11 +321,11 @@ svg.icon { width: 15px; height: 15px; }
 .skeleton { padding: 2px 0 4px; }
 /* Transcript: cardless editorial rows over hairlines (no grey speech bubbles), preserving 20px line-height. */
 .search.transcript-search { width: 100%; height: 32px; margin: 0 0 12px; padding: 0 10px; border-radius: 8px; }
-.turn { padding: 10px 0; border-bottom: 1px solid var(--hair); }
+.turn { isolation: isolate; padding: 10px 0; border-bottom: 1px solid var(--hair); }
 .turn:last-child { border-bottom: 0; }
-.turn .who { display: flex; align-items: baseline; gap: 8px; margin: 0 0 3px; font-size: 13px; line-height: 18px; font-weight: 730; overflow-wrap: anywhere; }
+.turn .who { position: relative; display: flex; align-items: baseline; gap: 8px; margin: 0 0 3px; font-size: 13px; line-height: 18px; font-weight: 730; overflow-wrap: anywhere; }
 .turn .who.you { color: var(--tonal-fg); }
-.turn .who .t { padding: 0; color: var(--faint); font-size: 11.5px; font-weight: 490; font-variant-numeric: tabular-nums; }
+.turn .who .t { padding: 0; color: var(--faint); font-size: 11.5px; line-height: 14px; font-weight: 490; font-variant-numeric: tabular-nums; }
 .turn .who .t:hover { color: var(--text); }
 .bub { position: relative; isolation: isolate; display: block; width: 100%; max-width: 100%; margin: 0 -6px; padding: 3px 6px; border-radius: 6px; background: transparent; text-align: left; font-size: 13.5px; line-height: 20px; font-weight: 490; overflow-wrap: anywhere; }
 .bub::before { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: 6px; pointer-events: none; transition: background-color var(--t-micro) var(--ease-out), box-shadow var(--t-comp) var(--ease-out); }

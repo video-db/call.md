@@ -648,11 +648,24 @@ try {
     const r = n.getBoundingClientRect(), x = r.left + 24;
     const hitTop = r.top - 3, hitBottom = r.bottom + 8;
     const owns = (y) => { const t = document.elementFromPoint(x, y); return Boolean(t && (t === n || n.contains(t))); };
-    return { visibleHeight: r.height, hitHeight: hitBottom - hitTop, top: owns(hitTop + 0.5), mid: owns((hitTop + hitBottom) / 2), bottom: owns(hitBottom - 0.5), above: owns(hitTop - 0.5), below: owns(hitBottom + 0.5) };
+    return {
+      visibleHeight: r.height,
+      hitHeight: hitBottom - hitTop,
+      intEdges: Number.isInteger(r.top) && Number.isInteger(r.bottom),
+      aboveWhole: owns(hitTop - 1),
+      aboveHalf: owns(hitTop - 0.5),
+      topWhole: owns(hitTop),
+      topHalf: owns(hitTop + 0.5),
+      mid: owns((hitTop + hitBottom) / 2),
+      bottomWhole: owns(hitBottom - 1),
+      bottomHalf: owns(hitBottom - 0.5),
+      belowWhole: owns(hitBottom),
+      belowHalf: owns(hitBottom + 0.5),
+    };
   }));
   assert.deepEqual(singleTurnHits, [
-    { visibleHeight: 26, hitHeight: 37, top: true, mid: true, bottom: true, above: false, below: false },
-    { visibleHeight: 26, hitHeight: 37, top: true, mid: true, bottom: true, above: false, below: false },
+    { visibleHeight: 26, hitHeight: 37, intEdges: true, aboveWhole: false, aboveHalf: false, topWhole: true, topHalf: true, mid: true, bottomWhole: true, bottomHalf: true, belowWhole: false, belowHalf: false },
+    { visibleHeight: 26, hitHeight: 37, intEdges: true, aboveWhole: false, aboveHalf: false, topWhole: true, topHalf: true, mid: true, bottomWhole: true, bottomHalf: true, belowWhole: false, belowHalf: false },
   ]);
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
@@ -797,11 +810,16 @@ try {
         isFirst, isLast,
         top: r.top, visibleHeight: r.height,
         hitTop, hitBottom, hitHeight: hitBottom - hitTop,
-        hitSampleTop: owns(hitTop + 0.5),
+        intEdges: Number.isInteger(r.top) && Number.isInteger(r.bottom) && Number.isInteger(hitTop) && Number.isInteger(hitBottom),
+        hitAboveWhole: owns(hitTop - 1),
+        hitAboveHalf: owns(hitTop - 0.5),
+        hitTopWhole: owns(hitTop),
+        hitTopHalf: owns(hitTop + 0.5),
         hitSampleMid: owns((hitTop + hitBottom) / 2),
-        hitSampleBottom: owns(hitBottom - 0.5),
-        hitOutsideAbove: owns(hitTop - 0.5),
-        hitOutsideBelow: owns(hitBottom + 0.5),
+        hitBottomWhole: owns(hitBottom - 1),
+        hitBottomHalf: owns(hitBottom - 0.5),
+        hitBelowWhole: owns(hitBottom),
+        hitBelowHalf: owns(hitBottom + 0.5),
         whoClear,
       });
     }
@@ -818,17 +836,45 @@ try {
     const row = layoutCheck[i];
     assert.ok(row.hitHeight >= 24, `row ${i} hit box is at least 24 DIP tall: ${JSON.stringify(row)}`);
     assert.deepEqual(
-      { top: row.hitSampleTop, mid: row.hitSampleMid, bottom: row.hitSampleBottom, above: row.hitOutsideAbove, below: row.hitOutsideBelow, whoClear: row.whoClear },
-      { top: true, mid: true, bottom: true, above: false, below: false, whoClear: true },
+      {
+        intEdges: row.intEdges,
+        topWhole: row.hitTopWhole,
+        topHalf: row.hitTopHalf,
+        mid: row.hitSampleMid,
+        bottomWhole: row.hitBottomWhole,
+        bottomHalf: row.hitBottomHalf,
+        aboveWhole: row.hitAboveWhole,
+        aboveHalf: row.hitAboveHalf,
+        belowWhole: row.hitBelowWhole,
+        belowHalf: row.hitBelowHalf,
+        whoClear: row.whoClear,
+      },
+      {
+        intEdges: true,
+        topWhole: true,
+        topHalf: true,
+        mid: true,
+        bottomWhole: true,
+        bottomHalf: true,
+        aboveWhole: false,
+        aboveHalf: false,
+        belowWhole: false,
+        belowHalf: false,
+        whoClear: true,
+      },
       `row ${i} hit ownership failed: ${JSON.stringify(row)}`
     );
     if (i > 0) assert.ok(layoutCheck[i - 1].hitBottom <= row.hitTop + 0.01, `rows ${i - 1} and ${i} hit boxes do not overlap: ${JSON.stringify([layoutCheck[i - 1], row])}`);
   }
-  // Click-seeks: single-line turn bottom extension (0.5s) and all 3 consecutive same-speaker rows (2.0s, 3.1s, 4.2s).
+  // Click-seeks: single-line turn bottom extension (0.5s) and all 3 consecutive same-speaker rows (2.0s, 3.1s, 4.2s), including half-DIP boundaries.
   const seekTargets = [
     { sel: '#transcript-lines .turn:nth-child(1) .bub', yOffset: 32, target: 0.5 },
     { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=0', yOffset: 24, target: 2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=0', yOffset: 25.5, target: 2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 0.5, target: 3.1 },
     { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 24, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 25.5, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=2', yOffset: 0.5, target: 4.2 },
     { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=2', yOffset: 32, target: 4.2 },
   ];
   for (const { sel, yOffset, target } of seekTargets) {

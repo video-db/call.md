@@ -194,7 +194,8 @@ function alignIcons(b, origin = b.left, top = b.top) {
   const scale = devicePixelRatio;
   // At half scales an even CSS pixel is also a whole device pixel.
   const grid = !Number.isInteger(scale) && Number.isInteger(2 * scale) ? 2 : 1;
-  for (const icon of bar.querySelectorAll('svg, .levels, .dot')) {
+  for (const icon of bar.querySelectorAll('svg:not(.levels svg), .levels, .dot')) {
+    if (icon.classList.contains('levels') && bar.hasAttribute('data-changing')) continue;
     const r = icon.getBoundingClientRect();
     if (!r.width) continue;
     const old = iconOffsets.get(icon);
@@ -202,7 +203,7 @@ function alignIcons(b, origin = b.left, top = b.top) {
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
     // Chromium rounds the SVG viewport to CSS pixels before painting. Place
     // the viewport there, then compensate for its device-pixel phase inside.
-    const fill = icon.matches('.ico-pause, .ico-sq');
+    const fill = icon.matches('.ico-pause, .ico-sq, .levels');
     const snap = (n, start) => fill ? Math.round((start + n) / grid) * grid - start : pixel(n);
     const dx = layoutUnit(snap(x, origin) - x);
     const dy = layoutUnit(snap(y, top) - y);
@@ -312,10 +313,51 @@ function fitBarIcons() {
   // original regular idle slash until the first recording on this display.
   if (weight === 'bold') setLength(barFrame, '--pause-width', pausePixels / scale);
   else barFrame.style.removeProperty('--pause-width');
+  const levels = bar.querySelector('.levels');
+  if (levels) {
+    const old = iconOffsets.get(levels);
+    if (old) old.scale = null;
+    alignWaveBars(levels, old?.left ?? 0, old?.top ?? 0);
+  }
+}
+
+// Snap each wave bar width, equal gap, and integer vertical bounds in device pixels.
+// The bars have no viewBox (one user unit is one CSS pixel) and each is its own compositor layer, which lands on a
+// whole device pixel: measure from the rounded origin so every bar edge is a whole device pixel while the bar scales on Y.
+function alignWaveBars(svg, left, top) {
+  const scale = devicePixelRatio;
+  const barPx = Math.max(1, Math.round(2.5 * scale));
+  const gapPx = Math.max(1, Math.round(2 * scale));
+  const totalPx = 3 * barPx + 2 * gapPx;
+  const heights = [6, 12, 8];
+  const boxes = svg.querySelectorAll('svg');
+  // At rest the bars are plain vectors, snapped from the fractional device origin. While they move each is its own
+  // compositor layer, which lands on a whole device pixel, so the moving set ('m' variables) measures from the rounded origin.
+  for (const [prefix, x, y] of [['', Math.fround(left * scale), Math.fround(top * scale)], ['m', Math.round(left * scale), Math.round(top * scale)]]) {
+    const startPx = Math.round(x + 7 * scale - totalPx / 2) - x;
+    for (let i = 0; i < boxes.length; i++) {
+      const rect = boxes[i];
+      const h0Px = Math.max(barPx + 1, Math.round(heights[i] * scale));
+      const h1Px = Math.max(barPx + 1, Math.round(heights[i] * 0.45 * scale));
+      setLength(rect, `--${prefix}x`, (startPx + i * (barPx + gapPx)) / scale);
+      const y0Px = Math.round(y + 7 * scale - h0Px / 2) - y, y1Px = Math.round(y + 7 * scale - h1Px / 2) - y;
+      setLength(rect, `--${prefix}y0`, y0Px / scale);
+      setLength(rect, `--${prefix}cy`, (y0Px + h0Px / 2) / scale);
+      // Scaling about the centre puts the top at y0 + (h0 - h1) / 2; the translate lands it on the snapped y1.
+      setLength(rect, `--${prefix}d1`, (y1Px - y0Px - (h0Px - h1Px) / 2) / scale);
+      if (!prefix) {
+        setLength(rect, '--w', barPx / scale);
+        setLength(rect, '--rx', (barPx / 2) / scale);
+        setLength(rect, '--h0', h0Px / scale);
+        rect.style.setProperty('--s1', String(h1Px / h0Px));
+      }
+    }
+  }
 }
 
 // Snap the painted edges inside the viewport without changing the button or its slot.
 function alignFills(icon, left, top) {
+  if (icon.classList.contains('levels')) return alignWaveBars(icon, left, top);
   const scale = devicePixelRatio;
   const x = Math.fround(left * scale), y = Math.fround(top * scale);
   const path = icon.firstElementChild;

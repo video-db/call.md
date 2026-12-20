@@ -830,6 +830,270 @@ test('peek shields the original Expand pad until full and waves use elapsed time
   assert.deepEqual(await actions(page), ['main']);
 });
 
+async function measureWaveBars(page) {
+  return page.evaluate(() => {
+    const s = devicePixelRatio;
+    const svg = expandBtn.querySelector('.levels');
+    const lr = svg.getBoundingClientRect();
+    const bars = [...svg.querySelectorAll('rect')].map(el => {
+      const r = el.getBoundingClientRect();
+      return {
+        leftPx: r.left * s,
+        rightPx: r.right * s,
+        topPx: r.top * s,
+        bottomPx: r.bottom * s,
+        widthPx: r.width * s,
+        heightPx: r.height * s,
+      };
+    });
+    const minBar = bars.reduce((a, b) => (a.heightPx < b.heightPx ? a : b));
+    return {
+      dpr: s,
+      barPx: Math.max(1, Math.round(2.5 * s)),
+      gapPx: Math.max(1, Math.round(2 * s)),
+      svgLeftPx: lr.left * s,
+      svgTopPx: lr.top * s,
+      midY: Math.floor((Math.round(minBar.topPx) + Math.round(minBar.bottomPx)) / 2),
+      bars,
+    };
+  });
+}
+
+// The scan reads the bars at rest: a compositor-animated bar is rasterised once and scaled, so its mid-motion edge
+// pixels are not the snapped geometry. The animated frames are covered by the geometry assertions instead.
+async function scanWaveMidline(page, animatedMeta) {
+  // Rest means reduced motion: no animation and no promoted layer, the same pixels as a paused or still wave.
+  const motion = await page.evaluate(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const meta = await measureWaveBars(page);
+  const png = await page.screenshot();
+  if (motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
+  return scanWaveImage(page, png, meta);
+}
+
+async function scanWaveImage(page, png, meta) {
+  return page.evaluate(async ({ b64, meta }) => {
+    const bmp = await createImageBitmap(new Blob([Uint8Array.fromBase64(b64)], { type: 'image/png' }));
+    const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
+    ctx.drawImage(bmp, 0, 0);
+    const x0 = Math.round(meta.bars[0].leftPx) - 2;
+    const x1 = Math.round(meta.bars[2].rightPx) + 2;
+    const row = Array.from(new Uint32Array(ctx.getImageData(x0, meta.midY, x1 - x0, 1).data.buffer));
+    const bg = row[0];
+    const runs = [];
+    for (const px of row) {
+      const fg = px !== bg;
+      if (!runs.length || runs.at(-1).fg !== fg) runs.push({ fg, len: 1 });
+      else runs.at(-1).len += 1;
+    }
+    return { uniqueColors: new Set(row).size, runs, meta };
+  }, { b64: png.toString('base64'), meta });
+}
+
+function assertWaveGeometry(meta, label, strict = false) {
+  const { barPx, gapPx, bars } = meta;
+  // Layout stores CSS lengths in 1/64 px; allow that much in device pixels.
+  const tol = meta.dpr / 32 + 0.005;
+  assert.equal(bars.length, 3, `${label}: 3 bars`);
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    // Moving bars sit on compositor layers, offset from the CSS box, so absolute edges are asserted only at rest;
+    // the running scan checks their painted gaps.
+    if (strict) {
+      assert.ok(Math.abs(b.leftPx - Math.round(b.leftPx)) < tol, `${label} bar ${i} left=${b.leftPx}`);
+      assert.ok(Math.abs(b.rightPx - Math.round(b.rightPx)) < tol, `${label} bar ${i} right=${b.rightPx}`);
+    }
+    assert.ok(Math.abs(b.widthPx - barPx) < tol, `${label} bar ${i} width=${b.widthPx} vs ${barPx}`);
+  }
+  const gap1 = bars[1].leftPx - bars[0].rightPx;
+  const gap2 = bars[2].leftPx - bars[1].rightPx;
+  assert.ok(Math.abs(gap1 - gapPx) < tol, `${label} gap1=${gap1} vs ${gapPx}`);
+  assert.ok(Math.abs(gap2 - gapPx) < tol, `${label} gap2=${gap2} vs ${gapPx}`);
+  assert.ok(Math.abs(gap1 - gap2) < tol, `${label} equal gaps: ${gap1} vs ${gap2}`);
+}
+
+function assertWavePixels(scan, animatedMeta, label) {
+  const meta = scan.meta;
+  assert.equal(scan.uniqueColors, 2, `${label}: sharp 2-color scanline`);
+  const fgRuns = scan.runs.filter(r => r.fg).map(r => r.len);
+  const gapRuns = scan.runs.slice(1, -1).filter(r => !r.fg).map(r => r.len);
+  assert.deepEqual(fgRuns, [meta.barPx, meta.barPx, meta.barPx], `${label}: painted bar widths`);
+  assert.deepEqual(gapRuns, [meta.gapPx, meta.gapPx], `${label}: painted gaps`);
+}
+
+test('the running wave animation causes no layout per frame', async t => {
+  for (const dpr of [1, 1.5, 2]) {
+    const page = await fixture(t, 'light', dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(true);
+    });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => {
+      render();
+      if (expandBtn.querySelector('.levels').getAnimations({ subtree: true }).length !== 3) throw new Error('wave not animating');
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const layouts = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'LayoutCount').value;
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const before = await layouts();
+    await page.evaluate(() => new Promise(r => { let n = 0; const f = () => (++n < 40 ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); }));
+    const used = (await layouts()) - before;
+    assert.ok(used <= 1, `${dpr}x: ${used} layouts in 40 frames of the running wave (at most 1)`);
+    await cdp.detach();
+  }
+});
+
+test('the RUNNING wave keeps clear background columns in both gaps at every scale', async t => {
+  for (const [theme, dpr] of [['light', 1], ['light', 1.2], ['light', 1.25], ['light', 1.5], ['light', 2], ['dark', 1.2], ['dark', 1.25]]) {
+    const page = await fixture(t, theme, dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(true);
+    });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => {
+      render();
+      emit({ type: 'layout', layout: { h: 'center', barSide: 24, workLeft: 0, workRight: 752 } });
+      return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    const gapPx = Math.max(1, Math.round(2 * dpr));
+    // The parent allows one fewer clear column than the nominal gap, because the compositor may spread an edge.
+    const need = Math.max(1, gapPx - 1);
+    for (const ms of [0, 200, 400, 600, 800, 950]) {
+      await page.evaluate(time => {
+        for (const a of expandBtn.querySelector('.levels').getAnimations({ subtree: true })) { a.pause(); a.currentTime = time; }
+        return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }, ms);
+      const box = await page.evaluate(() => { const r = expandBtn.querySelector('.levels').getBoundingClientRect(); return { x: r.x - 4, y: r.y + r.height / 2, w: r.width + 8 }; });
+      const png = await page.screenshot();
+      const gaps = await page.evaluate(async ({ b64, box, dpr }) => {
+        const bmp = await createImageBitmap(new Blob([Uint8Array.fromBase64(b64)], { type: 'image/png' }));
+        const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
+        ctx.drawImage(bmp, 0, 0);
+        const row = Array.from(new Uint32Array(ctx.getImageData(Math.round(box.x * dpr), Math.floor(box.y * dpr), Math.round(box.w * dpr), 1).data.buffer));
+        const fg = row.map(v => v !== row[0]);
+        const out = []; let run = 0;
+        for (let i = fg.indexOf(true); i <= fg.lastIndexOf(true); i++) { if (!fg[i]) run++; else { if (run) out.push(run); run = 0; } }
+        return out;
+      }, { b64: png.toString('base64'), box, dpr });
+      if (dpr === 1.25 && ms === 0) {
+        const origins = await page.evaluate(() => [...expandBtn.querySelectorAll('.levels svg')].map(e => [getComputedStyle(e).transformOrigin.split(' ')[1], getComputedStyle(e).getPropertyValue('--mcy')]));
+        for (const [origin, mcy] of origins) assert.equal(parseFloat(origin).toFixed(2), parseFloat(mcy).toFixed(2), `${theme}: moving transform-origin is --mcy (${origin} vs ${mcy})`);
+      }
+      assert.equal(gaps.length, 2, `${theme} ${dpr}x t=${ms}: both gaps keep a clear column (got ${JSON.stringify(gaps)})`);
+      for (const g of gaps) assert.ok(g >= need, `${theme} ${dpr}x t=${ms}: gap has ${g} clear columns, needs ${need}`);
+    }
+  }
+});
+
+test('wave bars have whole-pixel widths, equal whole-pixel gaps and sharp vertical edges across scales and animation frames', async t => {
+  const cases = [
+    ['light', [1, 1.2, 1.25, 1.5, 1.75, 2]],
+    ['dark', [1, 1.5, 2]],
+  ];
+  for (const [theme, dprs] of cases) for (const dpr of dprs) {
+    const docks = theme === 'light' && [1, 1.5, 2].includes(dpr) ? ['center', 'left', 'right'] : ['center'];
+    const page = await fixture(t, theme, dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(true);
+    });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => {
+      render();
+      const lvl = expandBtn.querySelector('.levels');
+      const anims = lvl.getAnimations({ subtree: true });
+      if (anims.length !== 3) throw new Error('Expected 3 wave animations, got ' + anims.length);
+      for (const a of anims) a.pause();
+    });
+
+    for (const dock of docks) {
+      await page.evaluate(h => emit({ type: 'layout', layout: { h, barSide: 24, workLeft: 0, workRight: 752 } }), dock);
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+      let baseLefts = null;
+      const heightsByTime = new Map();
+      for (const ms of [0, 125, 250, 375, 500, 750]) {
+        await page.evaluate(time => {
+          for (const a of expandBtn.querySelector('.levels').getAnimations({ subtree: true })) a.currentTime = time;
+        }, ms);
+        const meta = await measureWaveBars(page);
+        assertWaveGeometry(meta, `${theme} ${dpr}x ${dock} t=${ms}`);
+        const lefts = meta.bars.map(b => b.leftPx);
+        if (!baseLefts) baseLefts = lefts;
+        else {
+          for (let i = 0; i < 3; i++) {
+            assert.ok(Math.abs(lefts[i] - baseLefts[i]) < 0.01, `${theme} ${dpr}x ${dock} t=${ms} x drift`);
+          }
+        }
+        heightsByTime.set(ms, meta.bars.map(b => b.heightPx));
+        if (dock === 'center' && [0, 250, 500].includes(ms)) {
+          const scan = await scanWaveMidline(page, meta);
+          assertWavePixels(scan, meta, `${theme} ${dpr}x t=${ms}`);
+        }
+      }
+      assert.ok(heightsByTime.get(0)[0] > heightsByTime.get(250)[0], `${theme} ${dpr}x ${dock}: height decreases smoothly at 250ms`);
+      assert.ok(heightsByTime.get(250)[0] > heightsByTime.get(500)[0], `${theme} ${dpr}x ${dock}: height decreases smoothly to 500ms`);
+    }
+  }
+});
+
+test('wave bars respect reduced motion and re-snap across reveal transitions', async t => {
+  for (const dpr of [1, 1.5, 2]) {
+    const page = await fixture(t, 'light', dpr, 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(true);
+    });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => render());
+    const reducedAnims = await page.evaluate(() =>
+      [...expandBtn.querySelectorAll('.levels svg')].flatMap(el => el.getAnimations()).length
+    );
+    assert.equal(reducedAnims, 0, `${dpr}x: reduced motion has no running wave animations`);
+    const reducedMeta = await measureWaveBars(page);
+    assertWaveGeometry(reducedMeta, `reduced ${dpr}x`, true);
+    assertWavePixels(await scanWaveMidline(page, reducedMeta), reducedMeta, `reduced ${dpr}x`);
+
+    // Drive full -> small -> peek -> small with motion enabled and verify settling.
+    await page.evaluate(() => chooseCompact(false));
+    await page.waitForFunction(() => sizeMode === 'full' && !changing && !bar.hasAttribute('data-changing'));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => chooseCompact(true));
+    await page.waitForFunction(() => sizeMode === 'small' && !changing && !bar.hasAttribute('data-changing'));
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const pt = await center(page, '#stop');
+    await page.mouse.move(...pt);
+    await page.waitForFunction(() => sizeMode === 'peek' && !changing, null, { timeout: 4000 });
+    await page.mouse.move(1, 1);
+    await page.waitForFunction(() => sizeMode === 'small' && !changing && !bar.hasAttribute('data-changing'), null, { timeout: 4000 });
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const afterMeta = await measureWaveBars(page);
+    assertWaveGeometry(afterMeta, `post-peek ${dpr}x`);
+    assertWavePixels(await scanWaveMidline(page, afterMeta), afterMeta, `post-peek ${dpr}x`);
+  }
+});
+
 for (const scale of [1, 1.5, 2]) test('Starting and Saving share the button centre at ' + scale + '×', async t => {
   const page = await fixture(t, 'light', scale, scale === 1.5 ? 'Win32' : 'MacIntel');
   await page.setViewportSize({ width: 752, height: 180 });

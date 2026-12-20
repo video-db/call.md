@@ -540,6 +540,13 @@ function reminderHarness(t) {
     baseSetPill(slot, v);
     h.context.syncCalendarCard();
   };
+  h.context.updatePill = (slot, v) => {
+    if (!h.context.questions.has(slot) || !v) return false;
+    h.context.questions.set(slot, v);
+    h.pills.push([slot, v]);
+    h.context.syncCalendarCard();
+    return true;
+  };
   const realDate = Date;
   let clockOffset = 0;
   h.context.Date = class extends realDate {
@@ -548,12 +555,12 @@ function reminderHarness(t) {
   t.after(() => { h.context.Date = realDate; });
 
   const baseNow = realDate.now();
-  const make = (id, title, offsetStartMs, offsetEndMs = offsetStartMs + 1800e3) => ({
+  const make = (id, title, offsetStartMs, offsetEndMs = offsetStartMs + 1800e3, link = null) => ({
     id,
     title,
     start: new Date(baseNow + offsetStartMs).toISOString(),
     end: new Date(baseNow + offsetEndMs).toISOString(),
-    link: null,
+    link,
     attendees: [],
   });
   const pendingCheckTimers = () => h.timers.filter((timer) => !timer.cleared && timer.fn === h.context.checkReminders);
@@ -828,4 +835,94 @@ test('legacy id-only reminders.json migrates handled entries to the meeting curr
   assert.equal(shownFor('e1', e1T2Expiry).length, 1);
   assert.equal(shownFor('missing', missingExpiry).length, 1);
   assert.equal(shownFor('7a8b9c@google.com').length, 0);
+});
+
+test('calendar reminder card Join opens the meeting link and busy/idle transitions update the card', (t) => {
+  const { h, baseNow, make, calendarCardFor } = reminderHarness(t);
+  const openedLinks = [];
+  const startedRecordings = [];
+  const recState = { status: 'idle', m: null, startPromise: null, account: null, forgetCredits() {} };
+  Object.defineProperty(h.context, 'recorder', { get: () => recState, configurable: true });
+  Object.assign(h.context, {
+    openWeb: (url) => { openedLinks.push(url); return true; },
+    auth: { status: () => ({ signedIn: true }), pending: false },
+    startWhenIdle: (opts) => startedRecordings.push(opts),
+    showControls() {},
+    startSignIn() {},
+    act: (p) => p,
+    lastStatus: 'idle',
+    minimiseOn: () => false,
+    minimiseWas: false,
+    qaFullBar: false,
+    barSmall: false,
+    endDuring() {},
+    duringTicker: null,
+    setInterval: () => ({ unref() {} }),
+    duringStep() {},
+    DURING_TICK_MS: 1000,
+    stopAgentRuns() {},
+    confirmingQuit: () => false,
+    widget: null,
+    tipCallTimes() {},
+    capturingKeys: false,
+    quitting: false,
+    registerHotkeys() {},
+    connectCard: null,
+    setupShowing: () => false,
+    setup: {},
+    flash() {},
+    BOTH_MUTED: '',
+    guideSignIn() {},
+    openingTimer: null,
+    setImmediate: () => {},
+    hideWhenIdle() {},
+    tipSoon() {},
+    idleWaiters: [],
+    lastSignedIn: true,
+    analytics: { identify() {} },
+    lastAccount: null,
+  });
+  for (const fn of ['cardAction', 'answerReminder', 'recordMeeting', 'onRecorderState']) {
+    vm.runInContext(main.match(new RegExp('(async )?function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], h.context);
+  }
+
+  // 1. Calendar card appears and clicking Join opens the meeting link from pill.event.
+  const eJoin = make('e-join', 'Customer Call', 60e3, 1860e3, 'https://meet.google.com/abc-defg-hij');
+  h.context.saveMeetings([eJoin], 'claude');
+  h.context.checkReminders();
+  const joinCard = calendarCardFor('e-join');
+  assert.equal(joinCard?.action?.id, 'join');
+  assert.equal(joinCard.action.label, 'Join and record');
+  assert.equal(h.context.questions.get('reminder')?.event?.link, 'https://meet.google.com/abc-defg-hij');
+
+  h.context.cardAction(joinCard, 'join');
+  assert.deepEqual(openedLinks, ['https://meet.google.com/abc-defg-hij']);
+  assert.deepEqual(JSON.parse(JSON.stringify(startedRecordings)), [{ eventId: 'e-join', source: 'reminder' }]);
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.equal(calendarCardFor('e-join'), undefined);
+
+  // 2. Busy <-> idle recorder state updates reword both the open reminder pill and its calendar card via pill.event.
+  recState.status = 'recording';
+  recState.m = { event: { id: 'earlier-call' }, startedAt: baseNow - 40 * 60_000 };
+  h.context.lastStatus = 'recording';
+  const eNext = make('e-next', 'Board Sync', 60e3, 1860e3, 'https://zoom.us/j/987654321');
+  h.context.saveMeetings([eNext], 'claude');
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder')?.actions?.[0]?.id, 'switch');
+  assert.equal(calendarCardFor('e-next')?.action?.id, 'switch');
+  assert.equal(calendarCardFor('e-next').action.label, 'Stop and record');
+
+  recState.status = 'idle';
+  recState.m = null;
+  h.context.onRecorderState({ status: 'idle', signed_in: true });
+  assert.equal(h.context.questions.get('reminder')?.actions?.[0]?.id, 'record');
+  assert.equal(h.context.questions.get('reminder').event?.link, 'https://zoom.us/j/987654321');
+  assert.equal(calendarCardFor('e-next')?.action?.id, 'join');
+  assert.equal(calendarCardFor('e-next').action.label, 'Join and record');
+
+  recState.status = 'recording';
+  recState.m = { event: { id: 'other' }, startedAt: baseNow };
+  h.context.onRecorderState({ status: 'recording', signed_in: true });
+  assert.equal(h.context.questions.get('reminder')?.actions?.[0]?.id, 'switch');
+  assert.equal(calendarCardFor('e-next')?.action?.id, 'switch');
 });

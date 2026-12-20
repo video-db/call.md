@@ -18,14 +18,14 @@ One feature PR owns the capability. Split unrelated features across releases. If
 
 ## Plan and merge
 
-Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.0`.
+Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.1`.
 
 1. Use Node 22.12+, Git and authenticated GitHub CLI with a complete clone. Fetch release branches and tags. Check that the latest stable tag matches the last published version.
 2. For an existing release, use its branch. To start a new release, plan the first change from the last published tag with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` at that tag using the computed version. For example, to work on the current release:
 
 ```sh
-git fetch origin release/2.1.0 --tags
-git switch -c my-change origin/release/2.1.0
+git fetch origin release/2.1.1 --tags
+git switch -c my-change origin/release/2.1.1
 ```
 
 3. Branch from that release branch for every change, including documentation, maintenance and tooling. Target the same release branch with the PR. For a user-visible change, add a fragment file under [changelog.d/](changelog.d/README.md) with one `- ` bullet in product language instead of editing [CHANGELOG.md](CHANGELOG.md) directly, and check it with `node scripts/assemble-changelog.mjs --check`. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and pull request numbers out of release notes.

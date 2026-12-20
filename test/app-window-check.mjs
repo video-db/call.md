@@ -540,29 +540,44 @@ try {
     return new DOMMatrix(getComputedStyle(thumb).transform).m41 === on.offsetLeft && thumb.offsetWidth === on.offsetWidth;
   });
   assert.ok(await thumbOn(), 'the tabs\' underline sits under Summary');
-  // The call page as approved: media progress stays in the player slot, with the reading time, jump
-  // chips, an owner only from "Owner: …", ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
+  // The call page as approved: media progress stays in the player slot, with the reading time,
+  // hairline sections, an owner only from "Owner: …", tonal-ember ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
   assert.equal(await page.locator('.steps').count(), 0);
   assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
   await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
-  assert.deepEqual((await page.locator('.jump button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Decisions1', 'Action items2', 'Key points12'], 'a jump chip for each section, with its count');
+  assert.equal(await page.locator('.jump').count(), 0, 'no jump chip row in Summary');
   assert.equal(await page.locator('.owner').count(), 1);
   assert.equal(await page.locator('.owner').innerText(), 'Taylor', 'the owner comes only from "Owner: …"');
-  await page.locator('[data-jump="keyPoints"]').click();
-  await page.waitForFunction(() => {
-    const body = document.getElementById('call-body'), heading = document.getElementById('summary-keyPoints');
-    const atTop = Math.abs(heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8) < 3, atEnd = Math.abs(body.scrollTop - (body.scrollHeight - body.clientHeight)) < 2;
-    return document.activeElement === heading && body.scrollTop > 0 && (atTop || atEnd);
-  });
-  await page.locator('[data-jump="decisions"]').click();
-  await page.waitForFunction(() => document.activeElement === document.getElementById('summary-decisions'));
   const ticks = path.join(dir, 'actions.json');
   const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
-  await tick.click();
+  const tickBox = await tick.boundingBox();
+  assert.ok(tickBox && tickBox.width >= 16 && tickBox.height >= 16, `action checkbox hit target stays at least 16x16 DIP: ${JSON.stringify(tickBox)}`);
+  await tick.click({ position: { x: 15.6, y: 8 } });
   assert.equal(await tick.getAttribute('aria-checked'), 'true', 'a tick shows at once');
+  await page.waitForFunction(() => {
+    const t = [...document.querySelectorAll('.tick[aria-checked=true]')].find((n) => n.getAttribute('aria-label') === 'Done: Send the deck to finance');
+    if (!t) return false;
+    const i = document.createElement('i'); i.style.color = 'var(--sw-on)'; document.body.append(i);
+    const expected = getComputedStyle(i).color; i.remove();
+    const box = getComputedStyle(t, '::before');
+    return box.backgroundColor === expected && box.width === '15px' && box.height === '15px';
+  });
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.tabs svg')].map((s) => s.getAttribute('viewBox'))), ['0 0 256 256', '0 0 256 256', '0 0 256 256']);
+  const iconCheck = await page.evaluate(() => {
+    const gear = document.querySelector('#settings svg path');
+    const info = document.querySelector('#rail-rest .rail-head .info svg path');
+    const search = document.querySelector('#search-label svg path');
+    return {
+      gearStroke: gear && getComputedStyle(gear).stroke,
+      gearCounters: Boolean(gear && gear.getAttribute('d').includes('M128,76a52,52') && gear.getAttribute('d').includes('219.23,139.61Z')),
+      infoStroke: info && getComputedStyle(info).stroke,
+      searchStroke: search && getComputedStyle(search).stroke,
+    };
+  });
+  assert.deepEqual(iconCheck, { gearStroke: 'none', gearCounters: true, infoStroke: 'none', searchStroke: 'none' });
   for (let i = 0; i < 30 && !fs.existsSync(ticks); i++) await sleep(100);
   assert.deepEqual(JSON.parse(fs.readFileSync(ticks, 'utf8')), { done: ['Send the deck to finance (Owner: Taylor)'] }, 'and is kept in the call\'s folder');
   await page.waitForFunction(() => document.querySelector('[role=checkbox][aria-label="Done: Send the deck to finance"]')?.getAttribute('aria-checked') === 'true');
@@ -578,6 +593,7 @@ try {
   await page.locator('#notice', { hasText: 'Summary copied as Markdown.' }).waitFor();
   if (clipboard) assert.equal(clipboard.read(), markdown, 'Copy summary copies summary.md');
   assert.match(await page.locator('#pins-box').innerText(), /Pinned moments · 1[\s\S]*0:01[\s\S]*“Agreed\. <img src=x onerror=alert\(1\)>”/i);
+  assert.equal(await page.locator('#pins-box .pin-at').first().evaluate((n) => getComputedStyle(n).color === (() => { const i = document.createElement('i'); i.style.color = 'var(--pin-fg)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; })()), true, 'pinned time uses tonal ember (--pin-fg)');
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'true');
   await page.locator('#pins-box .pins-toggle').click();
   assert.equal(await page.locator('#pins-box .pins-toggle').getAttribute('aria-expanded'), 'false');
@@ -625,8 +641,32 @@ try {
   assert.ok(await thumbOn(), 'the underline slid under Transcript');
   assert.match(await page.locator('#transcript-lines').innerText(), /<img src=x/);
   assert.equal(await page.locator('#transcript-lines img').count(), 0, 'transcript is escaped');
-  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'lines as bubbles under each speaker');
+  assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'speaker lines under each name');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
+  assert.equal(await page.locator('#transcript-lines .bub').first().evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)', 'transcript rows have no bubble background');
+  const singleTurnHits = await page.evaluate(() => [...document.querySelectorAll('#transcript-lines .bub')].map((n) => {
+    const r = n.getBoundingClientRect(), x = r.left + 24;
+    const hitTop = r.top - 3, hitBottom = r.bottom + 8;
+    const owns = (y) => { const t = document.elementFromPoint(x, y); return Boolean(t && (t === n || n.contains(t))); };
+    return {
+      visibleHeight: r.height,
+      hitHeight: hitBottom - hitTop,
+      intEdges: Number.isInteger(r.top) && Number.isInteger(r.bottom),
+      aboveWhole: owns(hitTop - 1),
+      aboveHalf: owns(hitTop - 0.5),
+      topWhole: owns(hitTop),
+      topHalf: owns(hitTop + 0.5),
+      mid: owns((hitTop + hitBottom) / 2),
+      bottomWhole: owns(hitBottom - 1),
+      bottomHalf: owns(hitBottom - 0.5),
+      belowWhole: owns(hitBottom),
+      belowHalf: owns(hitBottom + 0.5),
+    };
+  }));
+  assert.deepEqual(singleTurnHits, [
+    { visibleHeight: 26, hitHeight: 37, intEdges: true, aboveWhole: false, aboveHalf: false, topWhole: true, topHalf: true, mid: true, bottomWhole: true, bottomHalf: true, belowWhole: false, belowHalf: false },
+    { visibleHeight: 26, hitHeight: 37, intEdges: true, aboveWhole: false, aboveHalf: false, topWhole: true, topHalf: true, mid: true, bottomWhole: true, bottomHalf: true, belowWhole: false, belowHalf: false },
+  ]);
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
   await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();
@@ -707,8 +747,18 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.default, 'claude');
   await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
   // Serve a tiny native video element at the real player origin to exercise frame isolation and seeking.
-  const wav = Buffer.alloc(44 + 8000 * 2 * 3); wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  const wav = Buffer.alloc(44 + 8000 * 2 * 6); wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
   await context.route('https://player.videodb.io/**', route => route.fulfill({ contentType: 'text/html', body: `<html><body style="margin:0;overflow:hidden;background:#18191b;color:white;font:14px sans-serif"><video style="width:100%;height:110px" controls src="data:audio/wav;base64,${wav.toString('base64')}"></video><p>Test recording</p></body></html>` }));
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), [
+    { t: 'started', ts: started },
+    { t: 'transcript', ts: started + 500, src: 'me', start: started + 500, end: started + 1800, text: 'Let’s ship the small version.' },
+    { t: 'transcript', ts: started + 2000, src: 'them', start: started + 2000, end: started + 2900, who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+    { t: 'transcript', ts: started + 3100, src: 'them', start: started + 3100, end: started + 4000, who: 'speaker_a', text: 'Finance can review the deck tomorrow morning.' },
+    { t: 'transcript', ts: started + 4200, src: 'them', start: started + 4200, end: started + 5200, who: 'speaker_a', text: 'Then we book the launch check for Friday.' },
+    { t: 'speaker', who: 'speaker_a', name: 'Taylor', by: 'you' },
+    { t: 'pin', ts: started + 4500, at_sec: 1.5, src: 'them', who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+    { t: 'ended', ts: started + 60000 },
+  ].map(JSON.stringify).join('\n'));
   info.export = { status: 'ready', player_url: 'https://player.videodb.io/watch?v=fixture123', video_id: 'video123' }; write(path.join(dir, 'info.json'), info);
   await page.locator('#recording-player').waitFor();
   // The page may still be in its View Transition when the player is added; its frame navigates a moment later.
@@ -729,6 +779,119 @@ try {
   await page.locator('#pin-track .pin-mark').click();
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#transcript-lines .turn:nth-child(2) .bub').length === 3 && !document.getElementById('tab-content')?.style.viewTransitionName);
+  // Check 26 DIP same-speaker pitch, non-overlapping >=24 DIP hit boxes via elementFromPoint, and speaker-line clearance.
+  const layoutCheck = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('#transcript-lines .bub')];
+    const hitBoxes = [];
+    for (const row of rows) {
+      const turn = row.closest('.turn');
+      const turnRows = [...turn.querySelectorAll('.bub')];
+      const idx = turnRows.indexOf(row);
+      const isFirst = idx === 0, isLast = idx === turnRows.length - 1;
+      const r = row.getBoundingClientRect();
+      const hitTop = isFirst ? r.top - 3 : r.top;
+      const hitBottom = isLast ? r.bottom + 8 : r.bottom;
+      const x = r.left + 24;
+      const owns = (y) => { const t = document.elementFromPoint(x, y); return Boolean(t && (t === row || row.contains(t))); };
+      const who = turn.querySelector('.who');
+      const whoBottom = who.getBoundingClientRect().bottom;
+      const whoTime = who.querySelector('.t');
+      const whoClear = isFirst ? (() => {
+        const wr = who.getBoundingClientRect(), tr = whoTime.getBoundingClientRect();
+        const whoHit = document.elementFromPoint(wr.left + 4, wr.bottom - 1);
+        const timeHit = document.elementFromPoint(tr.left + tr.width / 2, tr.bottom - 1);
+        return whoBottom <= hitTop + 0.05 && Boolean(whoHit && !whoHit.closest('.bub')) && Boolean(timeHit && timeHit.closest('.t') === whoTime);
+      })() : true;
+      hitBoxes.push({
+        at: row.dataset.at,
+        turnIndex: [...document.querySelectorAll('#transcript-lines .turn')].indexOf(turn),
+        isFirst, isLast,
+        top: r.top, visibleHeight: r.height,
+        hitTop, hitBottom, hitHeight: hitBottom - hitTop,
+        intEdges: Number.isInteger(r.top) && Number.isInteger(r.bottom) && Number.isInteger(hitTop) && Number.isInteger(hitBottom),
+        hitAboveWhole: owns(hitTop - 1),
+        hitAboveHalf: owns(hitTop - 0.5),
+        hitTopWhole: owns(hitTop),
+        hitTopHalf: owns(hitTop + 0.5),
+        hitSampleMid: owns((hitTop + hitBottom) / 2),
+        hitBottomWhole: owns(hitBottom - 1),
+        hitBottomHalf: owns(hitBottom - 0.5),
+        hitBelowWhole: owns(hitBottom),
+        hitBelowHalf: owns(hitBottom + 0.5),
+        whoClear,
+      });
+    }
+    return hitBoxes;
+  });
+  assert.equal(layoutCheck.length, 4);
+  const taylorRows = layoutCheck.filter((r) => r.turnIndex === 1);
+  assert.equal(taylorRows.length, 3);
+  for (let i = 0; i < taylorRows.length; i++) {
+    assert.ok(Math.abs(taylorRows[i].visibleHeight - 26) < 0.05, `row ${i} visible box is 26 DIP: ${JSON.stringify(taylorRows[i])}`);
+    if (i > 0) assert.ok(Math.abs((taylorRows[i].top - taylorRows[i - 1].top) - 26) < 0.05, `same-speaker pitch is 26 DIP: ${JSON.stringify([taylorRows[i - 1], taylorRows[i]])}`);
+  }
+  for (let i = 0; i < layoutCheck.length; i++) {
+    const row = layoutCheck[i];
+    assert.ok(row.hitHeight >= 24, `row ${i} hit box is at least 24 DIP tall: ${JSON.stringify(row)}`);
+    assert.deepEqual(
+      {
+        intEdges: row.intEdges,
+        topWhole: row.hitTopWhole,
+        topHalf: row.hitTopHalf,
+        mid: row.hitSampleMid,
+        bottomWhole: row.hitBottomWhole,
+        bottomHalf: row.hitBottomHalf,
+        aboveWhole: row.hitAboveWhole,
+        aboveHalf: row.hitAboveHalf,
+        belowWhole: row.hitBelowWhole,
+        belowHalf: row.hitBelowHalf,
+        whoClear: row.whoClear,
+      },
+      {
+        intEdges: true,
+        topWhole: true,
+        topHalf: true,
+        mid: true,
+        bottomWhole: true,
+        bottomHalf: true,
+        aboveWhole: false,
+        aboveHalf: false,
+        belowWhole: false,
+        belowHalf: false,
+        whoClear: true,
+      },
+      `row ${i} hit ownership failed: ${JSON.stringify(row)}`
+    );
+    if (i > 0) assert.ok(layoutCheck[i - 1].hitBottom <= row.hitTop + 0.01, `rows ${i - 1} and ${i} hit boxes do not overlap: ${JSON.stringify([layoutCheck[i - 1], row])}`);
+  }
+  // Click-seeks: single-line turn bottom extension (0.5s) and all 3 consecutive same-speaker rows (2.0s, 3.1s, 4.2s), including half-DIP boundaries.
+  const seekTargets = [
+    { sel: '#transcript-lines .turn:nth-child(1) .bub', yOffset: 32, target: 0.5 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=0', yOffset: 24, target: 2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=0', yOffset: 25.5, target: 2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 0.5, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 24, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=1', yOffset: 25.5, target: 3.1 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=2', yOffset: 0.5, target: 4.2 },
+    { sel: '#transcript-lines .turn:nth-child(2) .bub >> nth=2', yOffset: 32, target: 4.2 },
+  ];
+  for (const { sel, yOffset, target } of seekTargets) {
+    await frame.evaluate(() => { document.querySelector('video').pause(); document.querySelector('video').currentTime = 0; });
+    const row = page.locator(sel);
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    assert.ok(box && Math.abs(box.height - 26) < 0.05);
+    await page.mouse.click(box.x + 24, box.y + yOffset);
+    await frame.waitForFunction((t) => Math.abs(document.querySelector('video').currentTime - t) < 0.3, target, { timeout: 5000 }).catch(async (err) => {
+      const state = await frame.evaluate(() => ({ currentTime: document.querySelector('video').currentTime, duration: document.querySelector('video').duration, readyState: document.querySelector('video').readyState }));
+      throw new Error(`${sel} expected ${target}s, got ${JSON.stringify(state)}: ${err.message}`);
+    });
+    await frame.evaluate(() => document.querySelector('video').pause());
+  }
+  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+  await page.locator('.outcome .time-chip').waitFor();
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
   assert.equal(await page.locator('#share-call').isDisabled(), false, 'Share is enabled once the recording has a link');
   assert.equal(await page.locator('#share-call').getAttribute('data-tip'), 'Copies a link to this call');

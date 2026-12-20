@@ -2414,3 +2414,111 @@ test('mixed-script summary and transcript keep their line height and use the bun
   assert.deepEqual(samples.map(r => r.line), ['26px', '20px', '26px', '20px', '26px', '20px']);
   for (const sample of samples) assert.ok(sample.same && sample.devanagari, JSON.stringify(sample));
 });
+
+test('transcript row hit boxes land on whole DIP and own whole-DIP and half-DIP boundaries at 1x and 2x', async (t) => {
+  for (const deviceScaleFactor of [1, 2]) {
+    const p = await page(t, 'app', { account, routes: routes() }, { deviceScaleFactor });
+    await p.setViewportSize({ width: 1220, height: 780 });
+    await p.route('https://player.videodb.io/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>player</title>' }));
+    await p.evaluate(() => {
+      window.qa.reply = (m) => m.type === 'call' ? {
+        id: m.id, title: 'Weekly sync', app: 'Zoom', startedAt: 1765270800000, durationSec: 60,
+        embed: 'https://player.videodb.io/embed?v=fixture123', embedHosts: ['player.videodb.io'],
+        recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=fixture123' },
+        segments: [
+          { src: 'me', start: 0.5, text: 'Let’s ship the small version.' },
+          { src: 'them', name: 'Taylor', start: 2, text: 'Agreed.' },
+          { src: 'them', name: 'Taylor', start: 3.1, text: 'Finance can review the deck tomorrow morning.' },
+          { src: 'them', name: 'Taylor', start: 4.2, text: 'Then we book the launch check for Friday.' },
+        ],
+      } : null;
+    });
+    await open(p, 'first');
+    await p.locator('#tab-Transcript').click();
+    await p.waitForFunction(() => document.querySelectorAll('#transcript-lines .bub').length === 4 && !document.getElementById('tab-content')?.style.viewTransitionName);
+    const rows = await p.evaluate(() => [...document.querySelectorAll('#transcript-lines .bub')].map((row) => {
+      const turn = row.closest('.turn');
+      const turnRows = [...turn.querySelectorAll('.bub')];
+      const idx = turnRows.indexOf(row);
+      const isFirst = idx === 0, isLast = idx === turnRows.length - 1;
+      const r = row.getBoundingClientRect();
+      const hitTop = isFirst ? r.top - 3 : r.top;
+      const hitBottom = isLast ? r.bottom + 8 : r.bottom;
+      const x = r.left + 24;
+      const owns = (y) => { const target = document.elementFromPoint(x, y); return Boolean(target && (target === row || row.contains(target))); };
+      const who = turn.querySelector('.who');
+      const whoTime = who.querySelector('.t');
+      const whoClear = isFirst ? (() => {
+        const wr = who.getBoundingClientRect(), tr = whoTime.getBoundingClientRect();
+        const whoHit = document.elementFromPoint(wr.left + 4, wr.bottom - 0.5);
+        const timeHit = document.elementFromPoint(tr.left + tr.width / 2, tr.bottom - 0.5);
+        return wr.bottom <= hitTop + 0.05 && Boolean(whoHit && !whoHit.closest('.bub')) && Boolean(timeHit && timeHit.closest('.t') === whoTime);
+      })() : true;
+      return {
+        at: Number(row.dataset.at),
+        turnIndex: [...document.querySelectorAll('#transcript-lines .turn')].indexOf(turn),
+        x, top: r.top, bottom: r.bottom, visibleHeight: r.height,
+        hitTop, hitBottom, hitHeight: hitBottom - hitTop,
+        intEdges: Number.isInteger(r.top) && Number.isInteger(r.bottom) && Number.isInteger(hitTop) && Number.isInteger(hitBottom),
+        aboveWhole: owns(hitTop - 1),
+        aboveHalf: owns(hitTop - 0.5),
+        topWhole: owns(hitTop),
+        topHalf: owns(hitTop + 0.5),
+        mid: owns((hitTop + hitBottom) / 2),
+        bottomWhole: owns(hitBottom - 1),
+        bottomHalf: owns(hitBottom - 0.5),
+        belowWhole: owns(hitBottom),
+        belowHalf: owns(hitBottom + 0.5),
+        whoClear,
+      };
+    }));
+    assert.equal(rows.length, 4, `dpr=${deviceScaleFactor}`);
+    const taylorRows = rows.filter((r) => r.turnIndex === 1);
+    assert.equal(taylorRows.length, 3, `dpr=${deviceScaleFactor}`);
+    for (let i = 0; i < taylorRows.length; i++) {
+      assert.equal(taylorRows[i].visibleHeight, 26, `dpr=${deviceScaleFactor} row ${i} visible height`);
+      if (i > 0) assert.equal(taylorRows[i].top - taylorRows[i - 1].top, 26, `dpr=${deviceScaleFactor} same-speaker pitch`);
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      assert.ok(row.hitHeight >= 24, `dpr=${deviceScaleFactor} row ${i} hit height: ${JSON.stringify(row)}`);
+      assert.deepEqual(
+        {
+          intEdges: row.intEdges,
+          aboveWhole: row.aboveWhole,
+          aboveHalf: row.aboveHalf,
+          topWhole: row.topWhole,
+          topHalf: row.topHalf,
+          mid: row.mid,
+          bottomWhole: row.bottomWhole,
+          bottomHalf: row.bottomHalf,
+          belowWhole: row.belowWhole,
+          belowHalf: row.belowHalf,
+          whoClear: row.whoClear,
+        },
+        {
+          intEdges: true,
+          aboveWhole: false,
+          aboveHalf: false,
+          topWhole: true,
+          topHalf: true,
+          mid: true,
+          bottomWhole: true,
+          bottomHalf: true,
+          belowWhole: false,
+          belowHalf: false,
+          whoClear: true,
+        },
+        `dpr=${deviceScaleFactor} row ${i} ownership: ${JSON.stringify(row)}`,
+      );
+      if (i > 0) assert.ok(rows[i - 1].hitBottom <= row.hitTop, `dpr=${deviceScaleFactor} overlap between rows ${i - 1} and ${i}`);
+      for (const y of [row.hitTop, row.hitTop + 0.5, row.hitBottom - 1, row.hitBottom - 0.5]) {
+        const before = await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'seek').length);
+        await p.mouse.click(row.x, y);
+        await p.waitForFunction((n) => window.qa.sent.filter((m) => m.type === 'seek').length === n + 1, before);
+        const last = await p.evaluate(() => window.qa.sent.findLast((m) => m.type === 'seek'));
+        assert.equal(last.at, row.at, `dpr=${deviceScaleFactor} click at y=${y} for row ${row.at}s sought to ${last.at}s`);
+      }
+    }
+  }
+});

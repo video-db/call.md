@@ -44,10 +44,6 @@
       : state.kind === 'markdown' ? wordCount(state.markdown) : 0;
     return Math.max(1, Math.ceil(words / 200));
   }
-  /** The jump chips: each section with items, in page order, with its count. */
-  function jumpCounts(data) {
-    return SECTIONS.map(([key, label]) => ({ key, label, count: rowsOf(data && data[key]).length })).filter((s) => s.count);
-  }
   /**
    * An action item's owner, only when its words name one as "Owner: Dan" (at the end, or in brackets): { text, owner },
    * the text without the owner. Otherwise the text as it is and no owner: an owner is never guessed from the words.
@@ -77,8 +73,8 @@
       } catch { set(!now); ctx.notice('That action couldn’t be completed. Please try again.'); }
     });
     box.setAttribute('role', 'checkbox'); box.setAttribute('aria-checked', String(done)); box.setAttribute('aria-label', `Done: ${said.text}`);
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
-    const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('d', 'm5.5 12.5 4 4L18.5 8'); svg.append(tick); box.append(svg);
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 256 256'); svg.setAttribute('fill', 'currentColor'); svg.setAttribute('aria-hidden', 'true');
+    const tick = doc.createElementNS(svg.namespaceURI, 'path'); tick.setAttribute('d', 'M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z'); svg.append(tick); box.append(svg);
     return box;
   }
   /** One row of a section: a dot or the action item's tick box, the words, the owner and the time that plays it. */
@@ -88,31 +84,17 @@
     let mark = null;
     if (action) mark = tickBox(ctx, row, said);
     else { mark = el('i', 'dot'); mark.setAttribute('aria-hidden', 'true'); }
-    words.append(said.text);
+    words.append(el('span', 'item-words', said.text));
     if (said.owner) words.append(el('span', 'owner', said.owner));
     const c = ctx.chip(row.at, text(row.quote)); if (c) words.append(c);
     line.append(mark, words);
     return line;
   }
-  /** A jump chip scrolls the column to its section, whose heading takes the focus for the keyboard. */
-  function jump(ctx, key) {
-    const { doc, RM } = ctx, body = doc.getElementById('call-body'), heading = doc.getElementById(`summary-${key}`);
-    if (!body || !heading) return;
-    const top = body.scrollTop + heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
-    body.scrollTo({ top: Math.max(0, top), behavior: RM.matches ? 'auto' : 'smooth' });
-    heading.focus({ preventScroll: true });
-  }
   function structured(ctx, pane, data) {
-    const { el, button } = ctx;
+    const { el } = ctx;
     for (const row of rowsOf(data.overview)) {
       const p = el('p', 'outcome', row.text), c = ctx.chip(row.at, text(row.quote)); if (c) p.append(c);
       pane.append(p);
-    }
-    const counts = jumpCounts(data);
-    if (counts.length) {
-      const chips = el('div', 'jump'); chips.setAttribute('aria-label', 'Go to');
-      for (const s of counts) { const b = button(s.label, '', () => jump(ctx, s.key)); b.dataset.jump = s.key; b.append(el('b', '', s.count)); chips.append(b); }
-      pane.append(chips);
     }
     for (const [key, label] of SECTIONS) {
       const rows = rowsOf(data[key]);
@@ -149,7 +131,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, jumpCounts, ownerOf, notesStatus, render };
+  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

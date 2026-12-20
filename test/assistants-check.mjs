@@ -2543,6 +2543,106 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
   assert.equal(await win.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Ctrl+Alt+Shift+C');
 });
 
+test('Search results inside collapsed Advanced drawers take focus and clicks, and clearing restores the drawers', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  const rows = { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 };
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), rows);
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const drawers = () => p.evaluate(() => [...document.querySelectorAll('.adv-wrap')].map(w => [w.classList.contains('open'), w.querySelector('.adv-drawer').inert]));
+  const before = await drawers();
+  assert.ok(before.every(([open, inert]) => !open && inert), 'collapsed and inert before search');
+  for (const [query, target] of [['silence', '#quiet-stop'], ['limit', '#limit'], ['address', '#ask-copy']]) {
+    await p.locator('#settings-search').fill(query);
+    const el = p.locator(target);
+    assert.equal(await el.isVisible(), true, `${target} shown`);
+    await el.focus();
+    assert.equal(await el.evaluate(n => n === document.activeElement), true, `${target} takes focus`);
+    await el.click({ timeout: 2000 });
+    assert.equal(await el.evaluate(n => !n.closest('[inert]')), true, `${target} is not inert`);
+    await p.locator('#settings-search').fill('');
+    assert.deepEqual(await drawers(), before, `drawers restored after ${query}`);
+  }
+});
+
+test('Settings search filters across sections, reveals Advanced rows flat, highlights matches, supports keyboard clearing and keeps shell parity', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const app = await page(t, 'app', base);
+  const p = await page(t, 'settings', base, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const rows = { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 };
+  await app.evaluate(r => qa.emit({ type: 'open', view: 'settings', tab: 'general', rows: r }), rows);
+  await delayedSettings(p, rows, 'general');
+  const box = (target, sel) => target.locator(sel).evaluate(el => {
+    const baseRect = document.getElementById('content')?.getBoundingClientRect() || { left: 0, top: 0 };
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.left - baseRect.left), Math.round(r.top - baseRect.top), Math.round(r.width), Math.round(r.height)];
+  });
+  assert.deepEqual(await box(p, '.search-box'), await box(app, '.settings-loading .search-box'), 'search box shell parity');
+  await fillSettings(p);
+  assert.deepEqual(await box(p, '.search-box'), await box(app, '.settings-loading .search-box'), 'search box filled parity');
+
+  await p.keyboard.press('Meta+f');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'settings-search');
+  await p.keyboard.type('silence');
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), true);
+  assert.equal(await p.locator('#search-heading').textContent(), 'Results for “silence”');
+  assert.equal(await p.locator('#quiet-stop').isVisible(), true, 'Advanced row revealed in search');
+  assert.equal(await p.locator('#recording-advanced-btn').isVisible(), false, 'Advanced trigger hidden during search');
+  assert.equal(await p.locator('#recording-advanced .adv-inner').evaluate(el => getComputedStyle(el).borderLeftWidth), '0px');
+  assert.equal(await p.locator('#tab-recording mark.hl').textContent(), 'silence');
+  assert.equal(await p.locator('#tabbtn-recording').evaluate(el => el.classList.contains('dim')), false);
+  assert.equal(await p.locator('#tabbtn-general').evaluate(el => el.classList.contains('dim')), true);
+  await p.selectOption('#quiet-stop', '5');
+  assert.deepEqual(await p.evaluate(() => qa.sent.filter(m => m.type === 'save').at(-1)?.patch), { quiet_stop_minutes: 5 }, 'search results remain live and save');
+  assert.equal(await p.locator('#quiet-stop').isVisible(), true, 're-apply preserves search results');
+
+  await p.locator('#settings-search').fill('zzzz');
+  assert.equal(await p.locator('#search-empty').isVisible(), true);
+  assert.equal(await p.locator('#search-empty-title').textContent(), 'No settings match “zzzz”');
+  assert.equal(await p.locator('#search-heading').textContent(), 'Search');
+  await p.locator('#settings-search').focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'settings-search-clear');
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'tabbtn-general');
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'search-empty-clear');
+  await p.keyboard.press('Enter');
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'settings-search');
+  assert.equal(await p.locator('#tab-general').isVisible(), true);
+
+  await p.locator('#settings-search').fill('zzzz');
+  await p.locator('#search-empty-clear').focus();
+  await p.keyboard.press('Escape');
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'settings-search');
+
+  await p.locator('#settings-search').fill('claude');
+  await p.locator('#tabbtn-appearance').click();
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+  assert.equal(await p.locator('#settings-search').inputValue(), '');
+  assert.equal(await p.locator('#tab-appearance').isVisible(), true);
+
+  await p.evaluate(() => { delete qa.reply; qa.data.account = { signedIn: false }; qa.emit({ type: 'changed' }); });
+  await p.waitForFunction(() => document.getElementById('ask-default').hidden);
+  await p.locator('#settings-search').fill('other apps');
+  assert.equal(await p.locator('#search-empty').isVisible(), true, 'signed-out hidden Advanced row is excluded');
+  await p.keyboard.press('Escape');
+
+  const linux = await page(t, 'settings', { ...base, platform: 'linux' }, { pane: true });
+  await linux.setViewportSize({ width, height: 820 });
+  await linux.evaluate(r => qa.emit({ type: 'show', rows: r }), rows);
+  await linux.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  await linux.locator('#settings-search').fill('video quality');
+  assert.equal(await linux.locator('#search-empty').isVisible(), true, 'Linux hidden Video quality row is excluded');
+  await linux.locator('#settings-search').fill('capture');
+  assert.equal(await linux.locator('#screen-audio').isVisible(), true, 'Linux read-only Capture row matches');
+  assert.equal(await linux.locator('#screen-row').isVisible(), false);
+});
+
 test('Settings separates short names from explanations and live values', async t => {
   const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
   for (const id of ['account', 'version']) {

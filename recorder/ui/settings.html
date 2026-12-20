@@ -97,7 +97,7 @@
   [role="tabpanel"].enter { animation: tab-in 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
   @keyframes tab-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
   button, select, input[type=text], textarea { transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
-  @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .tab-thumb.ease, button, select, textarea, .adv-btn svg, .adv-hint, .adv-drawer { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { [role="tabpanel"].enter { animation: none; } .tabs button, .tabs button svg, .tabs .tab-thumb.ease, button, select, textarea, .adv-btn svg, .adv-hint, .adv-drawer, .cap { transition: none; } }
   .tabs button:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
   /* Narrow panes collapse the sidebar to icons with tooltips on hover or focus so the controls keep full width. */
   @media (max-width: 560px) {
@@ -109,7 +109,6 @@
     .tabs button:is(:hover, :focus-visible)::after { content: attr(aria-label); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 20; width: max-content; padding: 5px 9px; border-radius: 7px; background: var(--tip-bg); color: var(--tip-fg); box-shadow: var(--shadow); font: 520 12px/16px var(--font); pointer-events: none; }
     .settings-main { padding: 16px 20px 0; }
     input[type=text] { width: 152px; }
-    .keys { min-width: 112px; }
   }
   [role="tabpanel"][hidden] { display: none; }
   .btns { display: flex; gap: 6px; flex: none; }
@@ -229,8 +228,6 @@
   .engine-note button { height: 26px; padding: 0 11px; font-size: 12.5px; }
   .engine-note button:not(.primary) { background: var(--fill-hover); }
   .engine-note button:not(.primary):hover { background: color-mix(in srgb, var(--fill-hover), var(--text) 6%); }
-  #meetings-updated { display: block; color: var(--muted); font: 480 12px/17px var(--font); margin-top: 2px; }
-  #meetings-updated:empty { display: none; }
   #version { margin-top: 0; font-variant-numeric: tabular-nums; }
   #meetings-sheet .btns button, .sheet-command button { height: 26px; padding: 0 11px; font-size: 12.5px; }
   #meetings-sheet { width: 332px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 16px; border: 0; border-radius: 14px; background: var(--menu); color: var(--text); box-shadow: 0 18px 50px rgb(0 0 0 / .28); }
@@ -356,15 +353,23 @@
   .adv-inner { overflow: hidden; padding-left: 12px; margin-left: 5px; border-left: 1.5px solid var(--accent-tonal); }
   .footer { display: flex; justify-content: space-between; align-items: center; }
   #msg { color: var(--faint); font: 480 12px/16px var(--font); }
-  .keys { min-width: 132px; font-weight: 640; letter-spacing: 0.04em; cursor: pointer; }
-  .keys.capturing { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0; }
+  .keys { display: inline-flex; align-items: center; gap: 4px; height: 26px; min-width: 0; padding: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+  button.keys:not(.capturing):not(:disabled):hover { background: transparent; }
+  button.keys:not(.capturing):not(:disabled):hover .cap { background: var(--fill-hover); }
+  .keys:not(.capturing):focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
+  .cap { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 5px; background: var(--fill); color: var(--text); font: 640 11.5px/1 var(--font); letter-spacing: 0; transition: background-color 0.15s ease; }
+  .cap.empty { color: var(--muted); font-weight: 550; }
+  .keys.capturing { padding: 0 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--muted); font: 600 12px/1 var(--font); letter-spacing: 0; }
   .quick { flex-wrap: wrap; justify-content: space-between; }
   .quick .hint { flex: 1 1 200px; margin: 0; }
   #use-defaults { margin-left: auto; }
   .chips { display: flex; gap: 6px; }
   .chip { height: 26px; padding: 0 10px; border-radius: 6px; font: 560 12px/1 var(--font); cursor: pointer; }
   .row-title { flex: 1; min-width: 0; }
-  .row-title label { display: block; }
+  .row-title > label { display: block; }
+  .row-title .explain { display: flex; align-items: center; line-height: 19px; }
+  .row-title .explain label { flex: none; }
+  .row-title .info { vertical-align: 0; }
   .row-title .value { display: block; text-align: left; }
   .stack { display: block; padding: 10px 2px 12px; }
   .row-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; }
@@ -392,18 +397,15 @@
   html.win .settings-main::-webkit-scrollbar { width: 8px; }
   html.win .settings-main::-webkit-scrollbar-thumb { background: var(--pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
-  html.win .keys { letter-spacing: 0; }
   html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
   #tab-transcript textarea { field-sizing: content; max-height: 300px; resize: none; }
   /* Mask controls in place, keeping each row's actual height and label. */
-  body[aria-busy=true] .row.with-hint { min-height: 64px; }
-  body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 8px; transform: none; }
   body[aria-busy=true] .row:has(> .row-title) { min-height: 54px; }
   body[aria-busy=true] .card > .row:has(> .row-title):has(~ .row:not([hidden])) { min-height: 55px; }
   body[aria-busy=true] .row { position: relative; }
   body[aria-busy=true] .row:not(#screen-audio) > :not(:first-child, .sk),
-  body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .engine-note, .quick > :not(.sk), #coach-default, #account, #update-status, #meetings-status, #meetings-updated, #version) { visibility: hidden; }
+  body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .engine-note, .quick > :not(.sk), #coach-default, #account, #update-status, #meetings-status, #version) { visibility: hidden; }
   body[aria-busy=true] .asst { position: relative; }
   body[aria-busy=true] .asst .logo svg { opacity: .35; }
   .asst > .sk { display: none; }
@@ -411,6 +413,7 @@
   .row > .sk.toggle { width: 28px; height: 16px; border-radius: 999px; }
   .row > .sk.select { width: 108px; height: 26px; border-radius: 6px; }
   .row > .sk.chip { width: 96px; height: 26px; border-radius: 6px; }
+  .row > .sk.keys { width: 72px; height: 20px; border-radius: 5px; }
   .row > .sk.text { width: 48px; height: 16px; border-radius: 5px; }
   body[aria-busy=true] .asst > .sk { display: block; position: absolute; right: 2px; width: 184px; height: 28px; }
   body[aria-busy=true] #summary-prompt { color: transparent; border-color: transparent; overflow: hidden; }
@@ -562,7 +565,7 @@
   <h2 class="seg-head" id="meetings-head">Calendar</h2>
   <div class="card" id="meetings-card" role="group" aria-labelledby="meetings-head">
     <div class="row" id="meetings-row">
-      <div class="row-title"><label for="meetings-sync">Upcoming meetings</label><span class="hint" id="meetings-status">Reminders and call names from your calendar</span><small id="meetings-updated"></small></div>
+      <div class="row-title"><span class="explain"><label for="meetings-sync">Upcoming meetings</label><button class="info" id="meetings-info" type="button" data-tip="Read through Claude Code" hidden></button></span><span class="hint" id="meetings-status">Reminders and call names from your calendar</span></div>
       <div class="actions" id="meetings-actions" hidden>
         <button class="more" id="meetings-more" type="button" aria-label="Calendar options" aria-expanded="false" aria-controls="actions-meetings"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z"/></svg></button>
         <div class="acts" id="actions-meetings" hidden>
@@ -584,9 +587,9 @@
   <section id="tab-shortcuts" role="tabpanel" aria-labelledby="tabbtn-shortcuts" hidden>
   <div class="page-title explain"><h1 id="shortcuts-head">Shortcuts</h1><button class="info" type="button" data-tip="They work from any app."></button></div>
   <div class="card" role="group" aria-labelledby="shortcuts-head">
-    <div class="row"><label for="key-record">Record, pause or resume</label><span class="value"><button id="key-record" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-record"></span></span></div>
-    <div class="row"><label for="key-stop">Stop recording</label><span class="value"><button id="key-stop" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-stop"></span></span></div>
-    <div class="row"><label for="key-minimise">Minimise or expand controls</label><span class="value"><button id="key-minimise" class="keys" type="button" title="Click, then press the keys you want"></button><span class="hint" id="name-minimise"></span></span></div>
+    <div class="row"><label for="key-record">Record, pause or resume</label><button id="key-record" class="keys" type="button"></button></div>
+    <div class="row"><label for="key-stop">Stop recording</label><button id="key-stop" class="keys" type="button"></button></div>
+    <div class="row"><label for="key-minimise">Minimise or expand controls</label><button id="key-minimise" class="keys" type="button"></button></div>
     <div class="row" id="suggested-row"><label>Suggested shortcut</label><button id="use-suggested" class="chip" type="button"></button></div>
     <div class="row quick"><span class="hint" id="keys-note" hidden></span><button id="use-defaults" class="chip" type="button"></button></div>
   </div>

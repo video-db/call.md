@@ -636,11 +636,10 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading section div:not(:last-child) { border-bottom: 1px solid var(--hair); }
 .settings-loading section svg { margin-left: -8px; color: var(--faint); width: 14px; height: 14px; fill: currentColor; stroke: none; }
 .settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; fill: currentColor; stroke: none; }
-.settings-loading section .with-hint { min-height: 64px; }
-.settings-loading section .with-hint .sk { width: 132px; align-self: flex-start; }
-.settings-loading section .with-sub { min-height: 54px; }
+.settings-loading section .with-sub { align-items: flex-start; line-height: 19px; min-height: 54px; }
 .settings-loading section .with-sub:not(:last-child) { min-height: 55px; }
-.settings-loading section .with-sub-2 { min-height: 73px; }
+.settings-loading section .with-sub svg { margin-top: 2.5px; }
+.settings-loading section .with-sub .sk { align-self: center; }
 .settings-loading section span { margin-left: auto; }
 .settings-loading h2 { margin: 4px 2px 4px; color: var(--faint); font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; }
 .settings-loading .settings-panel > :not(h1) ~ h2 { margin-top: 18px; }
@@ -651,6 +650,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading .sk.toggle { width: 28px; height: 16px; border-radius: 999px; }
 .settings-loading .sk.select { width: 108px; height: 26px; border-radius: 6px; }
 .settings-loading .sk.chip { width: 96px; height: 26px; border-radius: 6px; }
+.settings-loading .sk.keys { width: 72px; height: 20px; border-radius: 5px; }
 .settings-loading .sk.text { width: 48px; height: 16px; border-radius: 5px; }
 .settings-loading section .stack { display: block; padding: 10px 2px 12px; line-height: 26px; }
 .settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 0; }

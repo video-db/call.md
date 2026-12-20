@@ -291,16 +291,28 @@
     sw.checked = model.on === true;
     meetingsActions.hidden = !configured;
     if (!configured) window.closeSettingsOptions?.();
-    // Whose calendar it is (the calendar's own account, from the run) first; which engine account read it, quietly after.
-    const owner = last?.calendar_account || run?.calendar_account || null;
-    $('meetings-status').textContent = configured && source
-      ? (owner ? `${owner}'s calendar` : 'Your calendar')
-      : 'Reminders and call names from your calendar';
-    $('meetings-updated').textContent = model.needsSetup
-      ? 'Calendar account changed'
-      : last?.updatedAt
-      ? `Updated ${time(last.updatedAt)} · ${last.count} meeting${last.count === 1 ? '' : 's'} · via ${e ? e.name : 'your assistant'}${account ? ' (' + account + ')' : ''}`
-      : '';
+    // One muted line for the account and last update; source moves to the ⓘ tooltip on the label.
+    const info = $('meetings-info');
+    const sourceName = e?.name || engineNames[source] || '';
+    const showInfo = Boolean(configured && sourceName);
+    info.hidden = !showInfo;
+    if (showInfo) {
+      const tip = `Read through ${sourceName}`;
+      info.dataset.tip = tip;
+      info.setAttribute('aria-label', tip);
+    }
+    if (!configured || !source) {
+      $('meetings-status').textContent = 'Reminders and call names from your calendar';
+    } else {
+      const owner = last?.calendar_account || run?.calendar_account || null;
+      const who = (owner && owner.includes('@') ? owner : null) || account || owner || '';
+      if (model.needsSetup) {
+        $('meetings-status').textContent = [who, 'Calendar account changed'].filter(Boolean).join(' · ');
+      } else {
+        const updated = last?.updatedAt ? `Updated ${time(last.updatedAt)}` : '';
+        $('meetings-status').textContent = [who, updated].filter(Boolean).join(' · ') || 'Your calendar';
+      }
+    }
     if (sheet.open && flow?.page === 'choose') drawChoices();
   }
 

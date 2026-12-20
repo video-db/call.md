@@ -481,7 +481,7 @@ test('Settings organises all existing controls across eight sidebar sections wit
     recording: ['call-action', 'muted-apps', 'stop-on-end', 'screen-default', 'screen-audio', 'quality', 'notice', 'quiet-stop', 'limit'],
     transcript: ['language', 'captions', 'names', 'coaching', 'review', 'coach-prompt', 'coach-default'],
     ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt'],
-    calendar: ['meetings-sync', 'meetings-more', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
+    calendar: ['meetings-sync', 'meetings-info', 'meetings-more', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
     shortcuts: ['key-record', 'key-stop', 'key-minimise', 'use-suggested', 'use-defaults'],
     account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage', 'version'],
   };

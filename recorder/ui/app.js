@@ -1204,8 +1204,7 @@
         if (!(visible[source.id] ?? !source.hidden)) continue;
         const label = source.querySelector('label') || source.firstElementChild;
         const row = el('div', source.classList.contains('stack') ? 'stack' : '', label.firstChild?.textContent || '');
-        if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
-        if (source.querySelector('.row-title')) row.classList.add(source.id === 'meetings-row' && rows.updated ? 'with-sub-2' : 'with-sub');
+        if (source.querySelector('.row-title')) row.classList.add('with-sub');
         if (source.id === 'during-row') row.textContent = label.textContent;
         if (source.querySelector('#summary-info') && rows.summaryChoice) {
           const name = el('span', 'summary-name', row.textContent);
@@ -1218,10 +1217,10 @@
             engines.style.width = rows.summaryWidth + 'px';
             row.append(engines);
           }
-        } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        } else if (source.querySelector('.info:not(#summary-info, #meetings-info)') || (source.id === 'meetings-row' && rows.configured)) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
-          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : source.querySelector(':scope > .chip, :scope > #use-defaults') ? 'chip' : source.id === 'version-row' ? 'text' : '';
+          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : source.querySelector(':scope > .keys') ? 'keys' : source.querySelector(':scope > .chip, :scope > #use-defaults') ? 'chip' : source.id === 'version-row' ? 'text' : '';
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);

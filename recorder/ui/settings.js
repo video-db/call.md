@@ -36,8 +36,7 @@ function pendingValues(pending) {
 }
 for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst')) {
   const sk = document.createElement('i');
-  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : row.querySelector(':scope > .chip, :scope > #use-defaults') ? 'sk chip' : row.id === 'version-row' ? 'sk text' : 'sk';
-  if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : row.querySelector(':scope > .keys') ? 'sk keys' : row.querySelector(':scope > .chip, :scope > #use-defaults') ? 'sk chip' : row.id === 'version-row' ? 'sk text' : 'sk';
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
 }
@@ -123,13 +122,61 @@ function sameKeys(a, b) {
   return Boolean(a) && Boolean(b) && norm(a) === norm(b);
 }
 
+function keyCaps(accel) {
+  if (!accel) return [];
+  const parts = String(accel).split('+').filter(Boolean);
+  const rawKey = parts.pop() || '';
+  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  const mac = platform === 'darwin';
+  const named = { space: 'Space', return: mac ? '↩' : 'Enter', tab: mac ? '⇥' : 'Tab' }[rawKey.toLowerCase()] || (rawKey.length === 1 ? rawKey.toUpperCase() : rawKey);
+  const out = [];
+  if (mac) {
+    if (mods.has('control') || mods.has('ctrl')) out.push('⌃');
+    if (mods.has('alt') || mods.has('option')) out.push('⌥');
+    if (mods.has('shift')) out.push('⇧');
+    if (mods.has('command') || mods.has('cmd') || mods.has('commandorcontrol') || mods.has('cmdorctrl') || mods.has('super') || mods.has('meta')) out.push('⌘');
+    if (named) out.push(named);
+    return out;
+  }
+  if (mods.has('control') || mods.has('ctrl') || mods.has('commandorcontrol') || mods.has('cmdorctrl')) out.push('Ctrl');
+  if (mods.has('alt') || mods.has('option')) out.push('Alt');
+  if (mods.has('shift')) out.push('Shift');
+  if (mods.has('super') || mods.has('meta') || mods.has('command') || mods.has('cmd')) out.push(platform === 'win32' ? 'Win' : 'Super');
+  if (named) out.push(named === '.' ? 'Period' : named);
+  return out;
+}
+
 function showKeys() {
   for (const which of ['record', 'stop', 'minimise']) {
     const el = $(`key-${which}`);
-    el.classList.toggle('capturing', capturing === which);
-    el.textContent = capturing === which ? 'Press the keys…' : label(keys[which]) || 'None';
-    // On macOS the hint spells out the symbols; on Windows the box already reads in words.
-    $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
+    const isCapturing = capturing === which;
+    el.classList.toggle('capturing', isCapturing);
+    if (isCapturing) {
+      el.textContent = 'Press the keys…';
+      const tip = which === 'minimise' ? 'Press the keys, Delete to clear, Esc to cancel' : 'Press the keys, Esc to cancel';
+      el.setAttribute('aria-label', tip);
+      el.title = tip;
+    } else {
+      const caps = keyCaps(keys[which]);
+      if (caps.length) {
+        el.replaceChildren(...caps.map((k) => {
+          const cap = document.createElement('span');
+          cap.className = 'cap';
+          cap.setAttribute('aria-hidden', 'true');
+          cap.textContent = k;
+          return cap;
+        }));
+      } else {
+        const cap = document.createElement('span');
+        cap.className = 'cap empty';
+        cap.setAttribute('aria-hidden', 'true');
+        cap.textContent = 'None';
+        el.replaceChildren(cap);
+      }
+      const spelled = Wd.keyName(keys[which], platform) || 'None · Click, then press the keys you want';
+      el.setAttribute('aria-label', spelled);
+      el.title = spelled;
+    }
   }
   const problem = notes.record || notes.stop || notes.minimise;
   $('keys-note').hidden = !problem;
@@ -755,7 +802,7 @@ window.callmd.on('settings', (msg) => {
       summaryPlaceholder.hidden = !msg.rows.summaryWidth;
       summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
       $('meetings-actions').hidden = !msg.rows.configured;
-      $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
+      $('meetings-info').hidden = !msg.rows.configured;
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }
     delete document.body.dataset.hidden;

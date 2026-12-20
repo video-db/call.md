@@ -860,7 +860,9 @@
   @media (prefers-reduced-motion: no-preference) {
     /* Only while it moves is each bar promoted to a layer, with offsets measured from the rounded device origin;
        at rest (reduced motion, paused, silent) the bars are plain vectors, exactly as snapped. */
-    .levels.live svg { will-change: transform; transform-origin: 0 var(--mcy, var(--cy, 7px)); }
+    .levels.live svg { will-change: transform; }
+    /* Same specificity as the resting rule above, so the moving origin wins. */
+    #bar #expand .levels.live svg { transform-origin: 0 var(--mcy, var(--cy, 7px)); }
     .levels.live rect { x: var(--mx, var(--x, 1.5px)); y: var(--my0, var(--y0, 4px)); }
     .levels.live svg { animation-name: mic-activity; animation-duration: 1s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
   }

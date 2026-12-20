@@ -987,6 +987,10 @@ test('the RUNNING wave keeps clear background columns in both gaps at every scal
         for (let i = fg.indexOf(true); i <= fg.lastIndexOf(true); i++) { if (!fg[i]) run++; else { if (run) out.push(run); run = 0; } }
         return out;
       }, { b64: png.toString('base64'), box, dpr });
+      if (dpr === 1.25 && ms === 0) {
+        const origins = await page.evaluate(() => [...expandBtn.querySelectorAll('.levels svg')].map(e => [getComputedStyle(e).transformOrigin.split(' ')[1], getComputedStyle(e).getPropertyValue('--mcy')]));
+        for (const [origin, mcy] of origins) assert.equal(parseFloat(origin).toFixed(2), parseFloat(mcy).toFixed(2), `${theme}: moving transform-origin is --mcy (${origin} vs ${mcy})`);
+      }
       assert.equal(gaps.length, 2, `${theme} ${dpr}x t=${ms}: both gaps keep a clear column (got ${JSON.stringify(gaps)})`);
       for (const g of gaps) assert.ok(g >= need, `${theme} ${dpr}x t=${ms}: gap has ${g} clear columns, needs ${need}`);
     }

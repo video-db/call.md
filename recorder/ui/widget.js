@@ -34,7 +34,7 @@ let startingSince = 0; // when the bar began to say Starting…
 const askBtn = $('ask');
 const askMark = askBtn.querySelector('.ask-mark');
 const askBot = askBtn.querySelector('.bot');
-let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the bot)
+let askMarkOf = undefined; // the assistant whose mark Ask shows (null: the sparkle)
 const statusEl = $('status');
 const timeEl = $('time');
 const speakerBtn = $('speaker');
@@ -249,7 +249,7 @@ function renderBar(now) {
   if (v !== 'recording') mainBtn.classList.remove('morphing');
   lastView = v;
   setTip(mainBtn, mainTitle(v));
-  // The assistant Ask opens: its mark in place of the bot once one is chosen, and its name in the tooltip.
+  // The assistant Ask opens: its mark in place of the sparkle once one is chosen, and its name in the tooltip.
   const askWith = state.askDefault === 'chatgpt' || state.askDefault === 'claude' ? state.askDefault : null;
   if (!frozenWidths && askMarkOf !== askWith) {
     askMarkOf = askWith;

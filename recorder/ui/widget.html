@@ -203,10 +203,10 @@
   .state-blocked .status { color: var(--m3-amber); }
   /* Ask: opens a Claude Code session about the meeting. */
   .ask { position: relative; align-items: center; gap: 6px; height: 30px; padding: 0 9px 0 7px; border: none; border-radius: 15px; background: transparent; }
-  .ask svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
-  /* Ask's bot: it blinks every few seconds and its antenna pulses. */
+  .ask svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+  /* Ask's default Phosphor sparkle glyph before an assistant is chosen. */
   .ask .bot { overflow: visible; }
-  /* Once an assistant is chosen, its own mark in place of the bot, in its colours (no outline). */
+  /* Once an assistant is chosen, its own mark in place of the sparkle, in its colours (no outline). */
   .ask .ask-mark { display: inline-flex; } .ask .ask-mark[hidden] { display: none; }
   .ask .ask-mark svg { width: 16px; height: 16px; stroke: none; }
   /* Use the margins before dropping any optional content on a narrow display. */
@@ -220,13 +220,6 @@
   #bar[data-dot] #left { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--m3-amber); font-size: 0; padding: 0; }
   .ask.following { position: relative; }
   .ask.following::after { content: ""; position: absolute; right: 5px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--glass); }
-  .ask .bot .head { fill: none; stroke: currentColor; stroke-width: 2; }
-  .ask .bot .ant { stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-  .ask .bot .eye { fill: currentColor; stroke: none; transform-box: fill-box; transform-origin: center; animation: bot-blink 4s infinite; }
-  .ask .bot .tip { fill: var(--accent); stroke: none; animation: bot-tip 1.6s ease-in-out infinite; }
-  @keyframes bot-blink { 0%, 44%, 50%, 100% { transform: scaleY(1); } 47% { transform: scaleY(0.1); } }
-  @keyframes bot-tip { 50% { opacity: 0.35; } }
-  @media (prefers-reduced-motion: reduce) { .ask .bot, .ask .bot .eye, .ask .bot .tip { animation: none; } }
   .bar.can-ask .ask { display: flex; }
   /* Hide: faint until the bar is hovered. */
   /* The ⋯ options button and its list. */
@@ -242,7 +235,6 @@
   .more .mi > svg { flex: none; width: 16px; height: 16px; }
   #bar .people-btn svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .more .mi > svg.bar-icon { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-  .more .mi .bot :is(.head, .ant) { stroke-width: inherit; }
   .more .mi small.following { color: var(--ok); font-weight: 600; }
   .more .mi small .show { margin-left: 6px; color: var(--tonal-fg); cursor: pointer; }
   .more .mi.lead { min-height: 34px; font-weight: 600; } /* Ask about the call: the list's one action, a little taller and bolder */
@@ -683,12 +675,12 @@
   /* Round to the nearest layout unit so a fractional pixel at 150% isn't truncated. */
   #stop { width: calc-size(max-content, round(nearest, round(up, size, var(--pixel, 1px)), .015625px)); }
   .stop .ico-sq { flex: none; }
-  /* Keep the original 17 DIP slots and the bot’s 19 DIP slot. */
+  /* Keep the original 17 DIP slots and Ask’s 19 DIP slot. */
   #bar :is(.ctl, .ch) > svg, #bar .ask .bot {
     width: 18px; height: 18px; margin: -.5px;
   }
   #bar #stop .ico-sq { width: 16px; height: 16px; margin: .5px; }
-  #bar .ask .bot { margin: .5px; stroke-width: 2; }
+  #bar .ask .bot { margin: .5px; }
   #bar #main svg { margin: -9px; }
   #main:not(.morphing) .dot { margin: -6.5px; }
   /* Paint the 11 DIP dot from the ring centre. Fractional padding can round to one side. */
@@ -956,7 +948,7 @@
     </button>
 
     <button id="ask" class="ask" type="button" data-tip="Ask Claude about this meeting" aria-label="Ask Claude about this meeting">
-      <svg aria-hidden="true" focusable="false" class="bot" viewBox="0 0 18 18"><path class="ant" d="M9 3v2"/><circle class="tip" cx="9" cy="2" r="1"/><rect class="head" x="3" y="6" width="12" height="9" rx="3"/><rect class="eye" x="6" y="9" width="2" height="3" rx="1"/><rect class="eye" x="10" y="9" width="2" height="3" rx="1"/></svg><span class="ask-mark" hidden></span>
+      <svg aria-hidden="true" focusable="false" class="bot" data-bar-icon="sparkle"></svg><span class="ask-mark" hidden></span>
       <span id="ask-label">Ask</span>
     </button>
 

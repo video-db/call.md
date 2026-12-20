@@ -1034,7 +1034,7 @@ for (const scale of [1, 1.5, 2]) test('bar, reveal and icon boxes rest on device
         const path = el.querySelector('path');
         return [el.dataset.barIcon, el.getAttribute('viewBox'), style.width, style.height, path.getAttribute('d')];
       }));
-      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'appWindow', 'monitor', 'play', 'pause', 'stop', 'more']);
+      assert.deepEqual(drawings.map(([name]) => name), ['x', 'microphone', 'lightbulb', 'appWindow', 'monitor', 'play', 'pause', 'stop', 'sparkle', 'more']);
       for (const [name, box, width, height, path] of drawings) {
         const size = name === 'stop' ? '16px' : '18px';
         assert.deepEqual([box, width, height], ['0 0 256 256', size, size]);
@@ -1803,6 +1803,85 @@ test('narrow Options uses the window glyph and keeps only the available audio-on
   await shot(page, 'narrow-audio-picker');
   await page.locator('#more .mscr').click();
   assert.deepEqual(await commands(), [{ type: 'screen' }]);
+});
+
+test('Ask uses Phosphor sparkle with 150% weight switch, pixel snapping, assistant marks and narrow menu fallback', async t => {
+  for (const theme of ['light', 'dark']) for (const dpr of [1, 1.25, 1.5, 2]) {
+    const page = await fixture(t, theme, dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { askDefault: null });
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    const expectedWeight = dpr < 1.5 ? 'bold' : 'regular';
+    const askInfo = await page.evaluate(() => {
+      const svg = document.querySelector('#ask .bot');
+      const r = svg.getBoundingClientRect();
+      const st = getComputedStyle(svg);
+      const s = devicePixelRatio;
+      return {
+        name: svg.dataset.barIcon,
+        viewBox: svg.getAttribute('viewBox'),
+        w: st.width,
+        h: st.height,
+        d: svg.querySelector('path')?.getAttribute('d'),
+        reg: icon('sparkle', 'regular').querySelector('path').getAttribute('d'),
+        bold: icon('sparkle', 'bold').querySelector('path').getAttribute('d'),
+        anims: svg.getAnimations({ subtree: true }).length,
+        errX: Math.abs(r.left * s - Math.round(r.left * s)),
+        errY: Math.abs(r.top * s - Math.round(r.top * s)),
+      };
+    });
+    assert.equal(askInfo.name, 'sparkle', `${theme} ${dpr}x`);
+    assert.equal(askInfo.viewBox, '0 0 256 256', `${theme} ${dpr}x`);
+    assert.deepEqual([askInfo.w, askInfo.h], ['18px', '18px'], `${theme} ${dpr}x`);
+    assert.notEqual(askInfo.reg, askInfo.bold, `${theme} ${dpr}x`);
+    assert.equal(askInfo.d, expectedWeight === 'bold' ? askInfo.bold : askInfo.reg, `${theme} ${dpr}x weight=${expectedWeight}`);
+    assert.equal(askInfo.anims, 0, `${theme} ${dpr}x: sparkle stays still`);
+    assert.ok(askInfo.errX < 0.03 && askInfo.errY < 0.03, `${theme} ${dpr}x snap err (${askInfo.errX}, ${askInfo.errY})`);
+
+    for (const assistant of ['claude', 'chatgpt']) {
+      await show(page, 'recording', { askDefault: assistant });
+      const mark = await page.evaluate(() => {
+        const bot = document.querySelector('#ask .bot');
+        const m = document.querySelector('#ask .ask-mark');
+        const svg = m.querySelector('svg');
+        const st = svg ? getComputedStyle(svg) : null;
+        return { botDisplay: getComputedStyle(bot).display, markHidden: m.hidden, w: st?.width, h: st?.height };
+      });
+      assert.deepEqual(mark, { botDisplay: 'none', markHidden: false, w: '16px', h: '16px' }, `${theme} ${dpr}x ${assistant}`);
+    }
+
+    await show(page, 'recording', { askDefault: 'claude' });
+    await page.evaluate(() => emit({ type: 'layout', layout: { h: 'right', barSide: 24, workLeft: 0, workRight: Math.ceil(bar.getBoundingClientRect().width) + 11 } }));
+    await page.waitForFunction(() => bar.hasAttribute('data-icon-ask') && !bar.hasAttribute('data-menu-ask'));
+    const compact = await page.evaluate(() => {
+      const btn = document.querySelector('#ask').getBoundingClientRect();
+      const svg = document.querySelector('#ask .bot').getBoundingClientRect();
+      return { bw: btn.width, bh: btn.height, sw: svg.width, sh: svg.height, visible: getComputedStyle(document.querySelector('#ask .bot')).display !== 'none' };
+    });
+    assert.deepEqual(compact, { bw: 30, bh: 30, sw: 18, sh: 18, visible: true }, `${theme} ${dpr}x icon-ask`);
+
+    await show(page, 'recording', { askDefault: null, muted: { them: true }, names: true, people: [{ key: 'a', label: 'Speaker 1', sec: 10 }] });
+    await page.evaluate(() => emit({ type: 'layout', layout: { h: 'right', barSide: 24, workLeft: 0, workRight: 280 } }));
+    await page.waitForFunction(() => bar.hasAttribute('data-menu-ask'));
+    await page.locator('#more-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('show'));
+    const menuAsk = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('#more .mi')].find(el => el.getAttribute('aria-label') === 'Ask');
+      const svg = row?.querySelector('svg.bar-icon');
+      const st = svg ? getComputedStyle(svg) : null;
+      return {
+        name: svg?.dataset.barIcon,
+        w: st?.width,
+        h: st?.height,
+        d: svg?.querySelector('path')?.getAttribute('d'),
+        reg: icon('sparkle', 'regular').querySelector('path').getAttribute('d'),
+      };
+    });
+    assert.equal(menuAsk.name, 'sparkle', `${theme} ${dpr}x menu-ask`);
+    assert.deepEqual([menuAsk.w, menuAsk.h], ['17px', '17px'], `${theme} ${dpr}x menu-ask size`);
+    assert.equal(menuAsk.d, menuAsk.reg, `${theme} ${dpr}x menu-ask stays Regular`);
+  }
 });
 
 test('a moving small bar stops its 240 ms slide on pointer arrival', async t => {

@@ -34,10 +34,9 @@ function pendingValues(pending) {
   $('summary-prompt').classList.toggle('sk', pending);
   for (const panel of panels) panel.inert = pending;
 }
-for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
+for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst')) {
   const sk = document.createElement('i');
-  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
-  if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : row.querySelector(':scope > .keys') ? 'sk keys' : row.querySelector(':scope > .chip, :scope > #use-defaults') ? 'sk chip' : row.id === 'version-row' ? 'sk text' : 'sk';
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
 }
@@ -123,13 +122,64 @@ function sameKeys(a, b) {
   return Boolean(a) && Boolean(b) && norm(a) === norm(b);
 }
 
+function keyCaps(accel) {
+  if (!accel) return [];
+  const parts = String(accel).split('+').filter(Boolean);
+  const rawKey = parts.pop() || '';
+  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  const mac = platform === 'darwin';
+  const named = { space: 'Space', return: mac ? '↩' : 'Enter', tab: mac ? '⇥' : 'Tab' }[rawKey.toLowerCase()] || (rawKey.length === 1 ? rawKey.toUpperCase() : rawKey);
+  const out = [];
+  if (mac) {
+    if (mods.has('control') || mods.has('ctrl')) out.push('⌃');
+    if (mods.has('alt') || mods.has('option')) out.push('⌥');
+    if (mods.has('shift')) out.push('⇧');
+    if (mods.has('command') || mods.has('cmd') || mods.has('commandorcontrol') || mods.has('cmdorctrl') || mods.has('super') || mods.has('meta')) out.push('⌘');
+    if (named) out.push(named);
+    return out;
+  }
+  if (mods.has('control') || mods.has('ctrl') || mods.has('commandorcontrol') || mods.has('cmdorctrl')) out.push('Ctrl');
+  if (mods.has('alt') || mods.has('option')) out.push('Alt');
+  if (mods.has('shift')) out.push('Shift');
+  if (mods.has('super') || mods.has('meta') || mods.has('command') || mods.has('cmd')) out.push(platform === 'win32' ? 'Win' : 'Super');
+  if (named) out.push(named === '.' ? 'Period' : named);
+  return out;
+}
+
+// The button's accessible name keeps the action, so a screen reader hears what the keys do and not only the keys.
+const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Minimise shortcut' };
+
 function showKeys() {
   for (const which of ['record', 'stop', 'minimise']) {
     const el = $(`key-${which}`);
-    el.classList.toggle('capturing', capturing === which);
-    el.textContent = capturing === which ? 'Press the keys…' : label(keys[which]) || 'None';
-    // On macOS the hint spells out the symbols; on Windows the box already reads in words.
-    $(`name-${which}`).textContent = capturing === which ? (which === 'minimise' ? 'Delete to clear, Esc to cancel' : 'Press Esc to cancel') : Wd.shortcutHint(keys[which], platform);
+    const isCapturing = capturing === which;
+    el.classList.toggle('capturing', isCapturing);
+    if (isCapturing) {
+      el.textContent = 'Press the keys…';
+      const tip = which === 'minimise' ? 'Press the keys, Delete to clear, Esc to cancel' : 'Press the keys, Esc to cancel';
+      el.setAttribute('aria-label', `${KEY_ACTIONS[which]}: ${tip}`);
+      el.title = tip;
+    } else {
+      const caps = keyCaps(keys[which]);
+      if (caps.length) {
+        el.replaceChildren(...caps.map((k) => {
+          const cap = document.createElement('span');
+          cap.className = 'cap';
+          cap.setAttribute('aria-hidden', 'true');
+          cap.textContent = k;
+          return cap;
+        }));
+      } else {
+        const cap = document.createElement('span');
+        cap.className = 'cap empty';
+        cap.setAttribute('aria-hidden', 'true');
+        cap.textContent = 'None';
+        el.replaceChildren(cap);
+      }
+      const spelled = Wd.keyName(keys[which], platform) || 'None · Click, then press the keys you want';
+      el.setAttribute('aria-label', `${KEY_ACTIONS[which]}: ${spelled}`);
+      el.title = spelled;
+    }
   }
   const problem = notes.record || notes.stop || notes.minimise;
   $('keys-note').hidden = !problem;
@@ -356,15 +406,16 @@ $('credits').addEventListener('click', () => window.callmd.invoke('settings', { 
 // App and Web are independent of which assistant Ask opens.
 const askSet = async (patch) => apply(await window.callmd.invoke('settings', { type: 'ask-set', ...patch }));
 function closeOptions() {
-  for (const b of document.querySelectorAll('.asst .more[aria-expanded="true"]')) {
+  for (const b of document.querySelectorAll('.actions .more[aria-expanded="true"]')) {
     b.setAttribute('aria-expanded', 'false');
     $(b.getAttribute('aria-controls')).hidden = true;
   }
 }
-document.addEventListener('click', (e) => { if (!e.target.closest('.asst .more')) closeOptions(); });
-document.addEventListener('focusin', (e) => { if (!e.target.closest('.asst .actions')) closeOptions(); });
+window.closeSettingsOptions = closeOptions;
+document.addEventListener('click', (e) => { if (!e.target.closest('.actions .more')) closeOptions(); });
+document.addEventListener('focusin', (e) => { if (!e.target.closest('.actions')) closeOptions(); });
 document.addEventListener('keydown', (e) => {
-  const open = document.querySelector('.asst .more[aria-expanded="true"]');
+  const open = document.querySelector('.actions .more[aria-expanded="true"]');
   if (open && e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
@@ -571,9 +622,9 @@ function apply(data, { initial = false } = {}) {
   $('screen-audio').hidden = platform !== 'linux';
   $('screen-row').hidden = !screenOn;
   $('quality-row').hidden = !screenOn;
-  const line = updateLine(data.updates);
-  if (data.version) $('version').textContent = line ? `Version ${data.version} · ${line}` : `Version ${data.version}`;
-  $('update-check').hidden = !data.updates;
+  $('update-status').textContent = updateLine(data.updates);
+  $('version').textContent = data.version || '';
+  $('update-row').hidden = !data.updates;
   $('update-quit-row').hidden = !data.updates;
   $('update-quit').checked = s.update_on_quit !== false;
   $('share-usage').checked = s.share_usage !== false;
@@ -742,8 +793,8 @@ window.callmd.on('settings', (msg) => {
     for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     if (msg.rows) {
       $('login-row').hidden = !msg.rows.login;
+      $('update-row').hidden = !msg.rows.updates;
       $('update-quit-row').hidden = !msg.rows.updates;
-      $('update-check').hidden = !msg.rows.updates;
       $('muted-row').hidden = !msg.rows.muted || platform === 'linux';
       $('credits-row').hidden = !msg.rows.credits;
       $('ask-default').hidden = !msg.rows.credits;
@@ -753,8 +804,8 @@ window.callmd.on('settings', (msg) => {
       $('summary-info').hidden = !msg.rows.summaryChoice;
       summaryPlaceholder.hidden = !msg.rows.summaryWidth;
       summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
-      $('meetings-setup').hidden = !msg.rows.configured;
-      $('meetings-updated').textContent = msg.rows.updated ? '\u00a0' : '';
+      $('meetings-actions').hidden = !msg.rows.configured;
+      $('meetings-info').hidden = !msg.rows.configured;
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }
     delete document.body.dataset.hidden;

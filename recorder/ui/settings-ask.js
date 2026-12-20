@@ -259,12 +259,15 @@
   }
   const sheet = $('meetings-sheet');
   const sw = $('meetings-sync');
+  const meetingsActions = $('meetings-actions');
+  const meetingsMore = $('meetings-more');
+  const meetingsMenu = $('actions-meetings');
   const setupButton = $('meetings-setup');
   const meetingModel = () => data?.features?.meetings;
   const engineNames = { 'claude-code': 'Claude Code', codex: 'Codex' };
   let flow = null;
   window.openMeetingSetup = () => {
-    if (meetingModel() && !sheet.open) openSheet(setupButton.hidden ? sw : setupButton);
+    if (meetingModel() && !sheet.open) openSheet(meetingsActions.hidden ? sw : meetingsMore);
   };
   window.callmd.on('settings', msg => {
     if (msg?.type !== 'hide') return;
@@ -286,17 +289,34 @@
     const account = model.account || e?.account;
     const last = run?.result === 'ok' ? run : run?.lastSuccess;
     sw.checked = model.on === true;
-    setupButton.hidden = !configured;
-    // Whose calendar it is (the calendar's own account, from the run) first; which engine account read it, quietly after.
-    const owner = last?.calendar_account || run?.calendar_account || null;
-    $('meetings-status').textContent = configured && source
-      ? (owner ? `${owner}'s calendar` : 'Your calendar')
-      : 'Reminders and call names from your calendar';
-    $('meetings-updated').textContent = model.needsSetup
-      ? 'Calendar account changed'
-      : last?.updatedAt
-      ? `Updated ${time(last.updatedAt)} · ${last.count} meeting${last.count === 1 ? '' : 's'} · via ${e ? e.name : 'your assistant'}${account ? ' (' + account + ')' : ''}`
-      : '';
+    meetingsActions.hidden = !configured;
+    // Only this row's own menu closes with it; other rows' open menus and their focus survive a refresh.
+    if (!configured && meetingsMore.getAttribute('aria-expanded') === 'true') {
+      meetingsMore.setAttribute('aria-expanded', 'false');
+      meetingsMenu.hidden = true;
+    }
+    // One muted line for the account and last update; source moves to the ⓘ tooltip on the label.
+    const info = $('meetings-info');
+    const sourceName = e?.name || engineNames[source] || '';
+    const showInfo = Boolean(configured && sourceName);
+    info.hidden = !showInfo;
+    if (showInfo) {
+      const tip = `Read through ${sourceName}`;
+      info.dataset.tip = tip;
+      info.setAttribute('aria-label', tip);
+    }
+    if (!configured || !source) {
+      $('meetings-status').textContent = 'Reminders and call names from your calendar';
+    } else {
+      const owner = last?.calendar_account || run?.calendar_account || null;
+      const who = (owner && owner.includes('@') ? owner : null) || account || owner || '';
+      if (model.needsSetup) {
+        $('meetings-status').textContent = [who, 'Calendar account changed'].filter(Boolean).join(' · ');
+      } else {
+        const updated = last?.updatedAt ? `Updated ${time(last.updatedAt)}` : '';
+        $('meetings-status').textContent = [who, updated].filter(Boolean).join(' · ') || 'Your calendar';
+      }
+    }
     if (sheet.open && flow?.page === 'choose') drawChoices();
   }
 
@@ -547,14 +567,26 @@
 
   function openSheet(opener) {
     const current = flow = { opener };
-    if (opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
+    if (opener === meetingsMore || opener === setupButton) invokeMeetings({ type: 'meetings-set-up-again', setup: 'open' }).then(reply => {
       if (flow === current && sheet.open) render(reply);
     }).catch(() => null);
     drawChoices();
   }
-  setupButton.addEventListener('click', () => openSheet(setupButton));
+  meetingsMore.addEventListener('click', () => {
+    const opening = meetingsMenu.hidden;
+    window.closeSettingsOptions?.();
+    if (opening) {
+      meetingsMenu.hidden = false;
+      meetingsMore.setAttribute('aria-expanded', 'true');
+      setupButton.focus();
+    }
+  });
+  setupButton.addEventListener('click', () => {
+    window.closeSettingsOptions?.();
+    openSheet(meetingsMore);
+  });
   sw.addEventListener('change', () => {
-    if (sw.checked && setupButton.hidden) {
+    if (sw.checked && meetingsActions.hidden) {
       sw.checked = false;
       return openSheet(sw);
     }
@@ -568,9 +600,12 @@
   sheet.addEventListener('close', () => {
     if (sheet.open || !flow) return;
     const { completed, page, opener } = flow;
-    if (!completed && (page !== 'choose' || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
+    if (!completed && (page !== 'choose' || opener === meetingsMore || opener === setupButton)) invokeMeetings({ type: 'feature-meetings-cancel' }).catch(() => null);
     clearSheet();
-    if (activePane) opener?.focus({ preventScroll: true });
+    if (activePane) {
+      const target = (opener === meetingsMore || opener === setupButton) && meetingsActions.hidden ? sw : opener;
+      target?.focus({ preventScroll: true });
+    }
   });
 
   async function recheck() {

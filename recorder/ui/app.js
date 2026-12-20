@@ -1162,7 +1162,7 @@
     const linux = root.callmd.platform === 'linux';
     const rows = settingsRows || {};
     const visible = {
-      'login-row': rows.login, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
+      'login-row': rows.login, 'update-row': rows.updates, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
       'muted-row': rows.muted && !linux, 'calls-head': !linux, 'calls-card': !linux, 'call-row': !linux, 'stop-row': !linux,
       'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits, 'ai-advanced': rows.credits,
     };
@@ -1204,8 +1204,7 @@
         if (!(visible[source.id] ?? !source.hidden)) continue;
         const label = source.querySelector('label') || source.firstElementChild;
         const row = el('div', source.classList.contains('stack') ? 'stack' : '', label.firstChild?.textContent || '');
-        if (source.querySelector('.keys') && root.callmd.platform === 'darwin') row.classList.add('with-hint');
-        if (source.querySelector('#auth') || (source.querySelector('#update-check') && rows.updates)) row.classList.add('with-hint');
+        if (source.querySelector('.row-title')) row.classList.add('with-sub');
         if (source.id === 'during-row') row.textContent = label.textContent;
         if (source.querySelector('#summary-info') && rows.summaryChoice) {
           const name = el('span', 'summary-name', row.textContent);
@@ -1218,10 +1217,10 @@
             engines.style.width = rows.summaryWidth + 'px';
             row.append(engines);
           }
-        } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
+        } else if (source.querySelector('.info:not(#summary-info, #meetings-info)') || (source.id === 'meetings-row' && rows.configured)) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
-          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : '';
+          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : source.querySelector(':scope > .keys') ? 'keys' : source.querySelector(':scope > .chip, :scope > #use-defaults') ? 'chip' : source.id === 'version-row' ? 'text' : '';
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);
@@ -1230,12 +1229,6 @@
         const prompt = el('i', 'sk prompt');
         prompt.style.height = rows.promptHeight + 'px';
         card.append(prompt);
-      }
-      if (group.id === 'meetings-card') {
-        const status = el('div', 'meeting-status');
-        status.style.minHeight = (rows.updated ? 56 : rows.configured ? 47 : 39) + 'px';
-        status.append(el('i', 'sk'));
-        card.append(status);
       }
       if (card.childElementCount) panelWrap.append(card);
     }

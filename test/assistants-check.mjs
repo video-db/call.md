@@ -480,6 +480,19 @@ test('a single set-up assistant leaves the saved default alone, both ready rows 
   assert.equal(await row.locator('.acts').isHidden(), true);
 });
 
+test('A Settings refresh keeps an open assistant ⋯ menu and its focus while the calendar is not set up', async (t) => {
+  const s = await page(t, 'settings', settings({ routes: routes({ saved: { chatgpt: 'setup' } }), default: 'claude' }));
+  assert.equal(await s.locator('#meetings-actions').isHidden(), true);
+  const row = s.locator('#asst-chatgpt');
+  await row.locator('.more').click();
+  const first = row.locator('.acts button:visible').first();
+  await first.focus();
+  await s.evaluate(() => window.settingsAskRefresh());
+  assert.equal(await row.locator('.more').getAttribute('aria-expanded'), 'true');
+  assert.equal(await row.locator('.acts').isVisible(), true);
+  assert.equal(await first.evaluate((el) => el === document.activeElement), true, 'focus stays on the menu item');
+});
+
 test('Connect: the logo carries the state, and only a confirmed connection says Connected', async (t) => {
   const list = routes({ saved: { claude: 'setup' }, found: { chatgpt: 'account' } });
   const p = await page(t, 'app', { account, routes: list });
@@ -842,7 +855,7 @@ const PREVIEW = [
   { start: new Date(2026, 11, 15, 10).toISOString(), title: 'Hiring: final round', where: 'Teams', people: 2 },
 ];
 const EA = (id, state = 'ready', extra = {}) => E(id, state, { account: id === CLAUDE ? EMAIL : 'alex@chatgpt.example.com', ...extra });
-const FOUND = { engine: CLAUDE, updatedAt: AT, result: 'ok', count: 3, preview: PREVIEW, calendar_account: 'lalit@gmail.example' };
+const FOUND = { engine: CLAUDE, updatedAt: AT, result: 'ok', count: 3, preview: PREVIEW, calendar_account: 'sam@example.com' };
 const setupSheet = (s) => s.getByRole('dialog');
 const setupButton = (s, name) => setupSheet(s).getByRole('button', { name, exact: true });
 const meetingSwitch = (s) => s.locator('#meetings-sync');
@@ -897,7 +910,7 @@ async function finish(s, changes) {
 test('Upcoming meetings opens from its switch, preselects the installed engine, and cancels without enabling it', async (t) => {
   const s = await setup(t);
   assert.equal(await meetingSwitch(s).isChecked(), false);
-  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
+  assert.equal(await s.locator('#meetings-actions').isHidden(), true);
   assert.equal(await s.locator('#meetings-card .engines').count(), 0);
   await shot(s, '00-section-before', s.locator('#meetings-card'));
   await meetingSwitch(s).click();
@@ -1064,10 +1077,24 @@ test('The first Continue checks the account; the second consents, fetches and sh
   assert.deepEqual(await setupSheet(s).locator('.sheet-meeting small').allTextContents(), ['Meet · 4 people', 'Zoom · 6 people', 'Teams · 2 people']);
   await shot(s, '03-success');
   await setupButton(s, 'Done').click();
-  assert.match(await s.locator('#meetings-card').innerText(), /lalit@gmail\.example's calendar\s*Updated 10:42 · 3 meetings · via Claude Code \(alex@example\.com\)\s*Set up again/);
+  assert.match(await s.locator('#meetings-card').innerText(), /Upcoming meetings\s*sam@example\.com · Updated 10:42/);
+  assert.equal(await s.locator('#meetings-info').isVisible(), true);
+  assert.equal(await s.locator('#meetings-info').getAttribute('aria-label'), 'Read through Claude Code');
+  assert.equal(await s.locator('#meetings-info').getAttribute('data-tip'), 'Read through Claude Code');
+  assert.equal(await s.locator('#meetings-actions').isVisible(), true);
+  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
   assert.equal(await meetingSwitch(s).isChecked(), true);
   await shot(s, '04-section-after', s.locator('#meetings-card'));
+  await s.locator('#meetings-more').click();
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'true');
+  assert.equal(await s.locator('#meetings-setup').isVisible(), true);
+  await s.keyboard.press('Escape');
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'false');
+  assert.equal(await s.locator('#meetings-setup').isHidden(), true);
+  assert.equal(await s.locator('#meetings-more').evaluate((n) => document.activeElement === n), true);
+  await s.locator('#meetings-more').click();
   await s.locator('#meetings-setup').click();
+  assert.equal(await s.locator('#meetings-more').getAttribute('aria-expanded'), 'false');
   assert.match(await setupSheet(s).innerText(), /^Where's your calendar\?/);
   await setupButton(s, 'Cancel').click();
   assert.equal(await meetingSwitch(s).isChecked(), true, 'Cancel keeps the working setup');
@@ -1086,8 +1113,9 @@ test('The first Continue checks the account; the second consents, fetches and sh
 
 test('A configured account change is visible and offers Set up again', async (t) => {
   const s = await setup(t, { configured: true, on: true, needsSetup: true, run: FOUND });
-  const status = await s.locator('#meetings-updated').innerText();
-  assert.equal(status, 'Calendar account changed');
+  const status = await s.locator('#meetings-status').innerText();
+  assert.equal(status, 'sam@example.com · Calendar account changed');
+  await s.locator('#meetings-more').click();
   await s.locator('#meetings-setup').click();
   await setupSheet(s).getByRole('heading', { name: "Where's your calendar?" }).waitFor();
 });
@@ -2442,9 +2470,82 @@ test('Recording and AI Advanced sections expand cleanly and keep shell parity wh
   await p.waitForFunction(() => document.getElementById('ai-advanced').hidden);
 });
 
+test('Account, Calendar and Shortcuts keep single-action rows and shell parity', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const app = await page(t, 'app', base);
+  const p = await page(t, 'settings', base, { pane: true });
+  const width = await app.locator('#content').evaluate(e => e.clientWidth);
+  await p.setViewportSize({ width, height: 820 });
+  const bounds = (target, sel) => target.locator(sel).evaluateAll(nodes => {
+    const y = document.getElementById('content')?.getBoundingClientRect().top || 0;
+    return nodes.filter(el => el.offsetHeight).map(el => [el.getBoundingClientRect().top - y, el.offsetHeight]);
+  });
+  for (const updates of [true, false]) {
+    const rows = { credits: true, updates, configured: true, updated: true, summary: true, summaryChoice: true, promptHeight: 94 };
+    await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'account', rows: r }); }, rows);
+    await p.evaluate(r => { qa.data.updates = r.updates ? { state: 'current' } : null; }, rows);
+    await delayedSettings(p, rows, 'account');
+    assert.deepEqual(await bounds(p, '#tab-account .card, #tab-account .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `account pending updates=${updates}`);
+    await fillSettings(p);
+    assert.deepEqual(await bounds(p, '#tab-account .card, #tab-account .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `account filled updates=${updates}`);
+    assert.equal(await p.locator('#update-row').isVisible(), updates);
+    assert.equal(await p.locator('#update-quit-row').isVisible(), updates);
+    assert.equal(await p.locator('#version').textContent(), '2.1.1');
+    if (updates) assert.equal(await p.locator('#update-status').textContent(), 'Up to date');
+  }
+  for (const configured of [false, true]) {
+    const calRows = { credits: true, updates: true, configured, updated: configured };
+    await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'calendar', rows: r }); }, calRows);
+    await p.evaluate(on => {
+      qa.data.features.meetings.on = on;
+      qa.data.features.meetings.configured = on;
+      qa.data.features.meetings.configuredEngine = on ? 'claude-code' : null;
+      qa.data.features.meetings.run = on ? { engine: 'claude-code', result: 'ok', updatedAt: Date.now(), count: 3, calendar_account: 'user@example.com' } : null;
+    }, configured);
+    await delayedSettings(p, calRows, 'calendar');
+    assert.deepEqual(await bounds(p, '#tab-calendar .card, #tab-calendar .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `calendar pending configured=${configured}`);
+    await fillSettings(p);
+    assert.deepEqual(await bounds(p, '#tab-calendar .card, #tab-calendar .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), `calendar filled configured=${configured}`);
+    assert.equal(await p.locator('#meetings-info').isVisible(), configured);
+  }
+  const shortcutRows = { credits: true, updates: true };
+  await app.evaluate(r => { qa.emit({ type: 'settings-closed' }); qa.emit({ type: 'open', view: 'settings', tab: 'shortcuts', rows: r }); }, shortcutRows);
+  await p.evaluate(() => { qa.data.settings.hotkeys = { record: 'Alt+Shift+C', stop: 'Alt+Shift+.', minimise: 'Alt+Shift+M' }; });
+  await delayedSettings(p, shortcutRows, 'shortcuts');
+  assert.deepEqual(await bounds(p, '#tab-shortcuts .card, #tab-shortcuts .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), 'shortcuts pending');
+  await fillSettings(p);
+  assert.deepEqual(await bounds(p, '#tab-shortcuts .card, #tab-shortcuts .row'), await bounds(app, '.settings-loading section, .settings-loading section > div'), 'shortcuts filled');
+  assert.deepEqual(await p.locator('#key-record .cap').allTextContents(), ['⌥', '⇧', 'C']);
+  const capStyle = await p.locator('#key-record .cap').first().evaluate(el => {
+    const cs = getComputedStyle(el);
+    const parent = getComputedStyle(el.parentElement);
+    return { height: cs.height, borderRadius: cs.borderRadius, gap: parent.gap };
+  });
+  assert.deepEqual(capStyle, { height: '20px', borderRadius: '5px', gap: '4px' });
+  assert.equal(await p.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Option+Shift+C');
+  assert.equal(await p.locator('#key-record').getAttribute('title'), 'Option+Shift+C');
+  assert.equal(await p.locator('#key-record').evaluate(el => el.closest('.row').getBoundingClientRect().height), 44);
+  assert.equal(await p.locator('#key-stop').getAttribute('aria-label'), 'Stop shortcut: Option+Shift+Period');
+  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Minimise shortcut: Option+Shift+M');
+  await p.locator('#key-record').click();
+  assert.equal(await p.locator('#key-record').textContent(), 'Press the keys…');
+  assert.match(await p.locator('#key-record').getAttribute('aria-label'), /^Record shortcut: Press the keys/);
+  await p.keyboard.press('Escape');
+  assert.deepEqual(await p.locator('#key-record .cap').allTextContents(), ['⌥', '⇧', 'C']);
+  assert.equal(await p.locator('#suggested-row #use-suggested').isVisible(), true);
+  assert.equal(await p.locator('.row.quick #use-defaults').isVisible(), true);
+  const win = await page(t, 'settings', { ...base, platform: 'win32', settings: { ...base.settings, hotkeys: { record: 'Control+Alt+Shift+C', stop: 'Control+Alt+Shift+.', minimise: 'Control+Alt+Shift+M' } } }, { pane: true });
+  await win.setViewportSize({ width, height: 820 });
+  await win.evaluate(r => qa.emit({ type: 'show', rows: r }), shortcutRows);
+  await win.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  await win.evaluate(() => window.showTab('shortcuts'));
+  assert.deepEqual(await win.locator('#key-record .cap').allTextContents(), ['Ctrl', 'Alt', 'Shift', 'C']);
+  assert.equal(await win.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Ctrl+Alt+Shift+C');
+});
+
 test('Settings separates short names from explanations and live values', async t => {
   const s = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }));
-  for (const id of ['account', 'version', 'name-record', 'name-stop', 'name-minimise']) {
+  for (const id of ['account', 'version']) {
     assert.equal(await s.locator('#' + id).evaluate(node => node.parentNode.matches('.value') && !node.closest('label')), true, id);
   }
   for (const [id, text] of Object.entries({

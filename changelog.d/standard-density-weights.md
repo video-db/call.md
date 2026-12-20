@@ -1,0 +1,1 @@
+- **Lighter headings on standard-density screens**: Lowered the type weight of headings, tabs and small labels in Settings and the Call.md window on screens that are not Retina, where they looked too bold. Retina screens look the same as before.

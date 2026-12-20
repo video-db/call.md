@@ -2565,6 +2565,31 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
   }
 });
 
+test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {
+  const weights = async (deviceScaleFactor) => {
+    const st = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), { deviceScaleFactor, pane: true });
+    const w = {};
+    for (const [key, sel] of [['pageTitle', '.page-title'], ['tab', '.tabs button[aria-selected="true"]'], ['tabIdle', '.tabs button:not([aria-selected="true"])'], ['segHead', '.seg-head']]) {
+      w[key] = await st.locator(sel).first().evaluate(el => getComputedStyle(el).fontWeight);
+    }
+    w.strong = await st.evaluate(() => { const el = document.createElement('strong'); document.body.append(el); const v = getComputedStyle(el).fontWeight; el.remove(); return v; });
+    const ap = await page(t, 'app', { account, routes: routes() }, { deviceScaleFactor });
+    w.callTitle = await ap.evaluate(() => { const el = document.createElement('h1'); el.className = 'call-title'; document.body.append(el); const v = getComputedStyle(el).fontWeight; el.remove(); return v; });
+    await st.evaluate(() => window.showTab('account'));
+    w.footTab = await st.locator('#tabbtn-account').evaluate(el => getComputedStyle(el).fontWeight);
+    const loading = await page(t, 'app', { account, routes: routes() }, { deviceScaleFactor });
+    await loading.evaluate(() => { qa.reply = m => m.type === 'load' && new Promise(() => {}); qa.emit({ type: 'open', view: 'settings', tab: 'account', rows: { credits: true, updates: true } }); });
+    await loading.waitForSelector('.settings-loading .nav-foot > strong');
+    w.footShell = await loading.locator('.settings-loading .nav-foot > strong').evaluate(el => getComputedStyle(el).fontWeight);
+    w.appStrong = await ap.evaluate(() => { const el = document.createElement('strong'); document.body.append(el); const v = getComputedStyle(el).fontWeight; el.remove(); return v; });
+    return w;
+  };
+  const std = await weights(1);
+  const retina = await weights(2);
+  assert.deepEqual(retina, { pageTitle: '700', tab: '680', tabIdle: '550', segHead: '700', strong: '700', footTab: '680', footShell: '680', callTitle: '730', appStrong: '700' });
+  assert.deepEqual(std, { pageTitle: '620', tab: '610', tabIdle: '520', segHead: '620', strong: '700', footTab: '610', footShell: '610', callTitle: '670', appStrong: '630' });
+});
+
 test('Settings search filters across sections, reveals Advanced rows flat, highlights matches, supports keyboard clearing and keeps shell parity', async (t) => {
   const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
   const app = await page(t, 'app', base);

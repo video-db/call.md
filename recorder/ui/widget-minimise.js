@@ -176,14 +176,26 @@ function holdPeek() {
   autoShrink();
 }
 
+document.addEventListener('visibilitychange', () => renderCompact(Date.now()));
+
 function renderCompact(now) {
   if (holdsBar() && sizeMode !== 'full' && !changing) {
     peek.reset('full');
     changeSize('full');
   }
-  if (sizeMode !== 'small') return;
+  const levels = expandBtn.querySelector('.levels');
+  // A hidden bar does not animate at all, whatever it is doing: no class means no animation and no layer.
+  const shown = state.visible !== false && document.visibilityState !== 'hidden';
+  if (!shown) levels.classList.remove('live', 'idle');
+  if (sizeMode !== 'small') {
+    if (!changing) levels.classList.remove('live', 'idle');
+    return;
+  }
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  expandBtn.querySelector('.levels').classList.toggle('live', state.status === 'recording' && !state.micSilent && CAP.speaking(caps, state, 'me', now));
+  const recording = state.status === 'recording' && shown;
+  const live = recording && ((!state.micSilent && CAP.speaking(caps, state, 'me', now)) || CAP.speaking(caps, state, 'them', now));
+  levels.classList.toggle('live', live);
+  levels.classList.toggle('idle', recording && !live);
   const minute = [sizeMode, view(), Math.floor(ms / 60000)].join('/');
   if (minuteLabel !== minute) {
     minuteLabel = minute;

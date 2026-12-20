@@ -339,17 +339,21 @@ function alignWaveBars(svg, left, top) {
       const rect = boxes[i];
       const h0Px = Math.max(barPx + 1, Math.round(heights[i] * scale));
       const h1Px = Math.max(barPx + 1, Math.round(heights[i] * 0.45 * scale));
+      const h2Px = Math.max(barPx + 1, Math.round(heights[i] * 0.74 * scale));
       setLength(rect, `--${prefix}x`, (startPx + i * (barPx + gapPx)) / scale);
       const y0Px = Math.round(y + 7 * scale - h0Px / 2) - y, y1Px = Math.round(y + 7 * scale - h1Px / 2) - y;
+      const y2Px = Math.round(y + 7 * scale - h2Px / 2) - y;
       setLength(rect, `--${prefix}y0`, y0Px / scale);
       setLength(rect, `--${prefix}cy`, (y0Px + h0Px / 2) / scale);
       // Scaling about the centre puts the top at y0 + (h0 - h1) / 2; the translate lands it on the snapped y1.
       setLength(rect, `--${prefix}d1`, (y1Px - y0Px - (h0Px - h1Px) / 2) / scale);
+      setLength(rect, `--${prefix}d2`, (y2Px - y0Px - (h0Px - h2Px) / 2) / scale);
       if (!prefix) {
         setLength(rect, '--w', barPx / scale);
         setLength(rect, '--rx', (barPx / 2) / scale);
         setLength(rect, '--h0', h0Px / scale);
         rect.style.setProperty('--s1', String(h1Px / h0Px));
+        rect.style.setProperty('--s2', String(h2Px / h0Px));
       }
     }
   }

@@ -597,7 +597,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .win .settings-loading .settings-main::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
 .settings-loading .settings-main > :is(.settings-panel, footer) { max-width: 640px; width: 100%; }
 @container (max-width: 560px) {
-  .settings-loading nav { flex-basis: 52px; padding: 12px 8px 10px; }
+  .settings-loading nav { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
   .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { justify-content: center; padding: 0; gap: 0; min-width: 36px; height: 36px; }
   .settings-loading nav > :is(strong, span) span, .settings-loading nav .nav-foot > * span { display: none; }
   .settings-loading .settings-main { padding: 16px 20px 0; }

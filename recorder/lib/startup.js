@@ -10,6 +10,7 @@ const fs = require('fs');
 const { userPath } = require('./paths');
 const path = require('path');
 const store = require('./store');
+const { waylandSession } = require('./session');
 
 /** Switches that would let another program drive the recorder: a debugging port, the inspector. */
 const DEBUG_SWITCH = /^--(remote-debugging-port|remote-debugging-pipe|inspect|inspect-brk|inspect-port|inspect-publish-uid)(=|$)/;
@@ -62,42 +63,45 @@ function trustSystemCertificates(tls = require('tls')) {
 /**
  * Ubuntu's default desktop is GNOME on Wayland, which ignores always-on-top for Wayland windows, so other windows
  * cover the controls, the transcript and the cards. Run through XWayland, where it holds: 'x11' on Linux in a Wayland
- * session that also has an X display, else null (the platform's own choice). Without DISPLAY, XWayland is not there
+ * session (lib/session.js) that also has an X display, else null (the platform's own choice). Without DISPLAY, XWayland is not there
  * to use, and Call.md stays on Wayland rather than fail to start.
  */
 function ozonePlatform(platform = process.platform, env = process.env) {
   if (platform !== 'linux') return null;
-  const wayland = /wayland/i.test(String(env.XDG_SESSION_TYPE || '')) || Boolean(env.WAYLAND_DISPLAY);
-  return wayland && env.DISPLAY ? 'x11' : null;
+  return waylandSession(env) && env.DISPLAY ? 'x11' : null;
 }
 
 /** Set on the copy that starts the second one, so a start never runs again more than once, whatever else changes. */
 const RELAUNCHED = 'CALL_MD_RELAUNCHED';
 
 /**
- * A TCP connect to host:port within `ms`, answered at once (the caller is start-up code that cannot wait for an event
- * loop turn): a short Node child does the connect. Anything but a clean connect counts as unreachable.
+ * A connect to `target` ({ host, port } or { path }) within `ms`, answered at once (the caller is start-up code that
+ * cannot wait for an event loop turn): a short Node child does the connect. Anything but a clean connect counts as
+ * unreachable, so a socket file that nothing listens on is not reachable.
  */
-function tcpReachable(host, port, { ms = 300, execPath = process.execPath, spawn = require('child_process').spawnSync } = {}) {
-  const script = 'const s=require("net").connect({host:process.argv[1],port:+process.argv[2]},()=>process.exit(0));'
-    + 's.setTimeout(+process.argv[3],()=>process.exit(1));s.on("error",()=>process.exit(1));';
+function connectReachable(target, { ms = 300, execPath = process.execPath, spawn = require('child_process').spawnSync } = {}) {
+  const script = 'const s=require("net").connect(JSON.parse(process.argv[1]),()=>process.exit(0));'
+    + 's.setTimeout(+process.argv[2],()=>process.exit(1));s.on("error",()=>process.exit(1));';
   try {
-    const r = spawn(execPath, ['-e', script, host, String(port), String(ms)], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: ms + 1500, stdio: 'ignore' });
+    const r = spawn(execPath, ['-e', script, JSON.stringify(target), String(ms)], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: ms + 1500, stdio: 'ignore' });
     return r.status === 0;
   } catch {
     return false;
   }
 }
 
+const tcpReachable = (host, port, deps) => connectReachable({ host, port }, deps);
+const unixReachable = (file, deps) => connectReachable({ path: file }, deps);
+
 /**
- * Whether the X display in DISPLAY can be reached. ":N" or ":N.S" (also "unix:N"): the socket /tmp/.X11-unix/XN is
- * there. "host:N": a TCP connect to port 6000+N. Anything else is not reachable.
+ * Whether the X display in DISPLAY answers. ":N" or ":N.S" (also "unix:N"): a connect to the socket
+ * /tmp/.X11-unix/XN. "host:N": a connect to port 6000+N. Anything else is not reachable.
  */
-function xDisplayReachable(display, { exists = fs.existsSync, tcp = tcpReachable } = {}) {
+function xDisplayReachable(display, { unix = unixReachable, tcp = tcpReachable, dir = '/tmp/.X11-unix' } = {}) {
   const m = /^([^:]*):(\d+)(?:\.\d+)?$/.exec(String(display || ''));
   if (!m) return false;
   const [, host, n] = m;
-  if (host === '' || host === 'unix') return Boolean(exists(`/tmp/.X11-unix/X${n}`));
+  if (host === '' || host === 'unix') return Boolean(unix(`${dir}/X${n}`));
   return Boolean(tcp(host, 6000 + Number(n)));
 }
 
@@ -114,4 +118,4 @@ function ozoneStart({ platform = process.platform, env = process.env, argv = pro
   return { want, relaunch: true, args: [...argv.slice(1), `--ozone-platform=${want}`] };
 }
 
-module.exports = { DEBUG_SWITCH, RELAUNCHED, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable };
+module.exports = { DEBUG_SWITCH, RELAUNCHED, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable, unixReachable };

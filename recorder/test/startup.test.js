@@ -62,25 +62,58 @@ test('on Linux, a Wayland session with an X display runs through XWayland so alw
   assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'wayland', DISPLAY: ':0' }), 'x11', 'session type alone');
   assert.equal(S.ozonePlatform('linux', { WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), 'x11', 'Wayland display alone');
   assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }), null, 'no XWayland: stay on Wayland');
+  assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), null, 'the session type wins');
   assert.equal(S.ozonePlatform('linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }), null, 'an X11 session');
   assert.equal(S.ozonePlatform('linux', {}), null);
   for (const platform of ['darwin', 'win32']) assert.equal(S.ozonePlatform(platform, wayland), null, platform);
 });
 
-test('an X display is reachable when its socket is there, or a TCP connect to 6000+N answers', () => {
+test('an X display is reachable when a connect to its socket, or to 6000+N, answers', () => {
   const seen = [];
-  const exists = (f) => { seen.push(f); return f === '/tmp/.X11-unix/X1'; };
+  const unix = (f) => { seen.push(f); return f === '/tmp/.X11-unix/X1'; };
   const tcp = (host, port) => { seen.push(`${host}:${port}`); return host === 'xhost' && port === 6002; };
-  const r = (d) => S.xDisplayReachable(d, { exists, tcp });
+  const r = (d) => S.xDisplayReachable(d, { unix, tcp });
   assert.equal(r(':1'), true);
   assert.equal(r(':1.0'), true, 'with a screen');
   assert.equal(r('unix:1'), true);
-  assert.equal(r(':0'), false, 'no socket');
+  assert.equal(r(':0'), false, 'nothing answers');
   assert.equal(r('xhost:2'), true);
   assert.equal(r('xhost:3'), false);
   assert.equal(r('other:2'), false);
   for (const bad of [undefined, '', 'nonsense', ':x']) assert.equal(r(bad), false, String(bad));
   assert.ok(seen.includes('xhost:6002') && seen.includes('/tmp/.X11-unix/X1'));
+});
+
+test('a socket file that nothing listens on is not a reachable X display', () => {
+  const os = require('os');
+  const fs = require('fs');
+  const { spawnSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x11-'));
+  try {
+    // A server killed without cleaning up leaves its socket file behind: the file is there, and the connect is refused.
+    const left = spawnSync(process.execPath, ['-e', 'require("net").createServer().listen(process.argv[1], () => process.kill(process.pid, "SIGKILL"))', path.join(dir, 'X5')]);
+    assert.ok(left.signal === 'SIGKILL' && fs.existsSync(path.join(dir, 'X5')), 'a stale socket file');
+    assert.equal(S.xDisplayReachable(':5', { dir }), false);
+    assert.equal(S.unixReachable(path.join(dir, 'X5')), false);
+    assert.equal(S.xDisplayReachable(':6', { dir }), false, 'no file at all');
+    // A live one answers.
+    const net = require('net');
+    const server = net.createServer();
+    return new Promise((resolve, reject) => server.listen(path.join(dir, 'X7'), () => {
+      try {
+        assert.equal(S.xDisplayReachable(':7.0', { dir }), true);
+      } catch (error) {
+        reject(error);
+        return;
+      } finally {
+        server.close();
+      }
+      resolve();
+    })).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+  } catch (error) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 });
 
 test('the TCP check answers quickly: a listening port is reachable, a closed one is not', async () => {

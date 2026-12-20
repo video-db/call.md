@@ -197,6 +197,9 @@ test('the shortcut tip: a shortcut that is set, the last recording started from 
   assert.equal(T.gnomeWayland({ XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' }), true);
   assert.equal(T.gnomeWayland({ XDG_SESSION_TYPE: 'x11', XDG_CURRENT_DESKTOP: 'GNOME' }), false);
   assert.equal(T.gnomeWayland({ XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'KDE' }), false);
+  assert.equal(T.gnomeWayland({ WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' }), true, 'no session type, but a Wayland display');
+  assert.equal(T.gnomeWayland({ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'GNOME' }), false, 'the session type wins');
+  assert.equal(T.gnomeWayland({ WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'KDE' }), false);
   assert.equal(T.gnomeWayland(), false);
 });
 

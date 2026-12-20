@@ -7,6 +7,7 @@
  */
 
 const path = require('path');
+const { waylandSession } = require('./lib/session');
 
 const PRELOAD = path.join(__dirname, 'ui', 'preload.js');
 
@@ -142,8 +143,7 @@ function widgetRects(parts, { width, height }, platform = process.platform) {
  * Linux under native Wayland: a window can't place itself, so the compositor chooses where it opens. Some sessions don't
  * set XDG_SESSION_TYPE; then a Wayland display means Wayland. Under XWayland, windows place themselves.
  */
-const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && !xwayland
-  && (env.XDG_SESSION_TYPE ? /wayland/i.test(String(env.XDG_SESSION_TYPE)) : Boolean(env.WAYLAND_DISPLAY));
+const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && !xwayland && waylandSession(env);
 
 /**
  * Where a new window opens: its size capped to the work area of the display it's meant for, and centred on that same

@@ -23,6 +23,7 @@ stopTestRecordersAfterAll('callmd-(test-apps|plugin-data-)');
 const require = createRequire(import.meta.url);
 const S = require('../recorder/boot/standalone.js');
 const P = require('../recorder/lib/paths.js');
+const Startup = require('../recorder/lib/startup.js');
 const CLI = path.join(ROOT, 'scripts', 'callmd.mjs');
 const skipOnWindows = { skip: process.platform === 'win32' };
 
@@ -127,6 +128,29 @@ test('the starter runs only the recorder inside its own app, on the fixed data f
   for (const args of [['/tmp/evil/recorder/main.js'], ['--inspect=9229'], ['--remote-debugging-port=9222'], [main, '--memory-credentials'], ['.']]) {
     const refused = S.planStart(['/x', ...args], appDir, { env });
     assert.deepEqual([refused.main, refused.refused, refused.removed], [null, true, false], args.join(' '));
+    assert.match(refused.reason, /^unexpected arguments: /);
+  }
+});
+
+test('the packaged Linux start runs again on the X display: its relaunch arguments go back through the starter [SA-02]', () => {
+  const env = { ...mac(), XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+  const { appDir } = standaloneIn(env);
+  const exe = '/opt/Call.md/call-md';
+  const first = S.planStart([exe], appDir, { env, platform: 'linux' });
+  assert.ok(first.main, first.reason);
+  // main.js (the recorder) sees the starter's arguments, decides to start again, and hands them back with the flag.
+  const start = Startup.ozoneStart({ platform: 'linux', env, argv: first.argv, reachable: () => true });
+  assert.equal(start.relaunch, true);
+  assert.equal(start.args[start.args.length - 1], '--ozone-platform=x11');
+  const second = S.planStart([exe, ...start.args], appDir, { env, platform: 'linux' });
+  assert.equal(second.main, first.main, second.reason);
+  assert.deepEqual(second.argv, [...first.argv, '--ozone-platform=x11'], 'the flag survives, once, and the folders are worked out again');
+  // The second copy does not start a third.
+  assert.equal(Startup.ozoneStart({ platform: 'linux', env, argv: second.argv, reachable: () => true }).relaunch, false);
+  // Only exactly this value, and only on Linux: another value or another platform is refused as before.
+  for (const [platform, arg] of [['darwin', '--ozone-platform=x11'], ['win32', '--ozone-platform=x11'], ['linux', '--ozone-platform=wayland'], ['linux', '--ozone-platform=x11 '], ['linux', '--ozone-platform'], ['linux', '--ozone-platform-hint=x11']]) {
+    const refused = S.planStart([exe, arg], appDir, { env, platform });
+    assert.deepEqual([refused.main, refused.refused], [null, true], `${platform} ${arg}`);
     assert.match(refused.reason, /^unexpected arguments: /);
   }
 });

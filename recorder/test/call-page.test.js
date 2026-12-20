@@ -77,6 +77,29 @@ test('Ask answers on the page only with Answer in Call.md on, and waits while a 
   for (const state of [{}, { answerHere: { on: 'yes' } }, { answerHere: null }, null, undefined]) assert.deepEqual(Rail.answerHere(state), { here: false, later: false });
 });
 
+test('Ask unifies app and local agent targets based on sign-in and Answer in Call.md', () => {
+  const signedIn = { account: { signedIn: true }, askDefault: 'claude', answerHere: { on: false } };
+  assert.deepEqual(Rail.askTargetState(signedIn, 'ask'), {
+    visible: true, signedIn: true, here: false, later: false, showSwitch: false, mode: 'ask',
+    appId: 'claude', appLabel: 'Claude', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Claude about this call',
+  });
+  const both = { account: { signedIn: true }, askDefault: 'chatgpt', answerHere: { on: true }, features: { chat: { selected: 'claude-code', engines: [{ id: 'claude-code', name: 'Claude Code' }] } } };
+  assert.deepEqual(Rail.askTargetState(both, 'ask'), {
+    visible: true, signedIn: true, here: true, later: false, showSwitch: true, mode: 'ask',
+    appId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask ChatGPT about this call',
+  });
+  assert.deepEqual(Rail.askTargetState(both, 'here'), {
+    visible: true, signedIn: true, here: true, later: false, showSwitch: true, mode: 'here',
+    appId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask Claude Code about this call',
+  });
+  assert.deepEqual(Rail.askTargetState({ ...both, recording: { active: true } }, 'here').placeholder, 'Available after the call');
+  assert.deepEqual(Rail.askTargetState({ account: { signedIn: false }, answerHere: { on: true } }, 'ask'), {
+    visible: true, signedIn: false, here: true, later: false, showSwitch: false, mode: 'here',
+    appId: 'claude', appLabel: 'Claude', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Codex about this call',
+  });
+  assert.equal(Rail.askTargetState({ account: { signedIn: false }, answerHere: { on: false } }).visible, false);
+});
+
 const Transcript = require('../ui/call-transcript');
 
 test('the transcript groups one speaker’s lines in a row under their name, and a search keeps matching lines only', () => {

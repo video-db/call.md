@@ -75,6 +75,17 @@ function ozonePlatform(platform = process.platform, env = process.env) {
 const RELAUNCHED = 'CALL_MD_RELAUNCHED';
 
 /**
+ * The relaunched copy reads the marker (ozoneStart) and then clears it: the flag in its arguments is what stops a third
+ * start. A marker left in its environment would reach what it starts later (the Linux updater opens the new version with
+ * no arguments), which would then never start on the X display.
+ */
+function clearRelaunchMarker(env = process.env) {
+  delete env[RELAUNCHED];
+}
+
+/**
+ * (The probe needs ELECTRON_RUN_AS_NODE: if a build ever turns off the RunAsNode fuse, it fails closed, Call.md stays on
+ * Wayland, and the `staying` field of the display backend log line shows it.)
  * A connect to `target` ({ host, port } or { path }) within `ms`, answered at once (the caller is start-up code that
  * cannot wait for an event loop turn): a short Node child does the connect. Anything but a clean connect counts as
  * unreachable, so a socket file that nothing listens on is not reachable.
@@ -118,4 +129,4 @@ function ozoneStart({ platform = process.platform, env = process.env, argv = pro
   return { want, relaunch: true, args: [...argv.slice(1), `--ozone-platform=${want}`] };
 }
 
-module.exports = { DEBUG_SWITCH, RELAUNCHED, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable, unixReachable };
+module.exports = { DEBUG_SWITCH, RELAUNCHED, clearRelaunchMarker, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable, unixReachable };

@@ -162,3 +162,18 @@ test('the start runs again with the flag only when the X display answers, and ne
     assert.deepEqual(S.ozoneStart({ platform, env: e, argv, reachable: () => assert.fail('not asked') }), { want: null, relaunch: false }, platform);
   }
 });
+
+test('a relaunched copy clears the marker, so a later start with no flag (the updater) runs again on X', () => {
+  const env = { XDG_SESSION_TYPE: 'wayland', DISPLAY: ':0' };
+  const up = () => true;
+  const first = S.ozoneStart({ platform: 'linux', env, argv: ['/opt/Call.md/call-md'], reachable: up });
+  assert.equal(first.relaunch, true);
+  env[S.RELAUNCHED] = '1'; // main.js sets it before relaunching, and the second copy inherits it
+  const second = S.ozoneStart({ platform: 'linux', env, argv: ['/opt/Call.md/call-md', ...first.args], reachable: up });
+  assert.deepEqual([second.relaunch, second.why], [false, 'asked already']);
+  S.clearRelaunchMarker(env);
+  assert.equal(env[S.RELAUNCHED], undefined);
+  assert.equal(S.ozoneStart({ platform: 'linux', env, argv: ['/opt/Call.md/call-md', ...first.args], reachable: up }).relaunch, false, 'the flag in its arguments still stops a third start');
+  // The new version, opened by the updater with no arguments and the environment the second copy left.
+  assert.equal(S.ozoneStart({ platform: 'linux', env, argv: ['/opt/Call.md/call-md'], reachable: up }).relaunch, true);
+});

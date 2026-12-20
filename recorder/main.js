@@ -116,6 +116,7 @@ const Startup = require('./lib/startup');
 // before this file runs: appendSwitch and ELECTRON_OZONE_PLATFORM_HINT come too late (checked on Electron 42), so the
 // first start runs again with the flag, before anything else here has run. A flag that was given is left as it is.
 const OZONE_START = Startup.ozoneStart();
+Startup.clearRelaunchMarker(); // read above; the flag in the arguments stops a third start, and the marker must not reach the updater's start
 const OZONE = OZONE_START.want;
 if (OZONE_START.relaunch) {
   process.env[Startup.RELAUNCHED] = '1'; // the second copy never starts a third

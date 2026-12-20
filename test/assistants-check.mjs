@@ -2543,6 +2543,28 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
   assert.equal(await win.locator('#key-record').getAttribute('aria-label'), 'Record shortcut: Ctrl+Alt+Shift+C');
 });
 
+test('Search results inside collapsed Advanced drawers take focus and clicks, and clearing restores the drawers', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  const rows = { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 };
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), rows);
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const drawers = () => p.evaluate(() => [...document.querySelectorAll('.adv-wrap')].map(w => [w.classList.contains('open'), w.querySelector('.adv-drawer').inert]));
+  const before = await drawers();
+  assert.ok(before.every(([open, inert]) => !open && inert), 'collapsed and inert before search');
+  for (const [query, target] of [['silence', '#quiet-stop'], ['limit', '#limit'], ['address', '#ask-copy']]) {
+    await p.locator('#settings-search').fill(query);
+    const el = p.locator(target);
+    assert.equal(await el.isVisible(), true, `${target} shown`);
+    await el.focus();
+    assert.equal(await el.evaluate(n => n === document.activeElement), true, `${target} takes focus`);
+    await el.click({ timeout: 2000 });
+    assert.equal(await el.evaluate(n => !n.closest('[inert]')), true, `${target} is not inert`);
+    await p.locator('#settings-search').fill('');
+    assert.deepEqual(await drawers(), before, `drawers restored after ${query}`);
+  }
+});
+
 test('Settings search filters across sections, reveals Advanced rows flat, highlights matches, supports keyboard clearing and keeps shell parity', async (t) => {
   const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
   const app = await page(t, 'app', base);

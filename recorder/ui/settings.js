@@ -768,6 +768,16 @@ function dynamicValueText(item) {
   if (item.id === 'version-row') return $('version').textContent;
   return '';
 }
+// Search shows matching rows inside collapsed drawers (CSS), so those drawers must take focus and clicks too.
+// The wrapper's own open class is never touched, so clearing search restores each drawer's open and inert state.
+function syncDrawers(searching) {
+  for (const wrap of document.querySelectorAll('.adv-wrap')) {
+    const drawer = wrap.querySelector('.adv-drawer');
+    if (!drawer) continue;
+    const shown = searching && !wrap.hidden && wrap.querySelector('.row:not([hidden]):not([data-search-miss])');
+    drawer.inert = shown ? false : !wrap.classList.contains('open');
+  }
+}
 function runSearch() {
   const raw = searchInput.value.trim();
   const q = raw.toLowerCase();
@@ -788,6 +798,7 @@ function runSearch() {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
+    syncDrawers(false);
     return;
   }
   document.body.classList.add('searching');
@@ -828,6 +839,7 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
+  syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
 }
 function clearSearch({ restoreTab = true } = {}) {
@@ -849,6 +861,7 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
   }
+  syncDrawers(false);
 }
 searchInput.addEventListener('input', runSearch);
 searchClear.addEventListener('click', () => { clearSearch(); searchInput.focus(); });

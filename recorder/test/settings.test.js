@@ -506,11 +506,20 @@ test('Settings organises all existing controls across eight sidebar sections wit
   for (const [id, hint] of [['recording', 'Stop after silence · Recording limit'], ['ai', 'Address for other apps']]) {
     assert.match(html, new RegExp(`<div class="adv-wrap" id="${id}-advanced"[\\s\\S]*?<button class="adv-btn" id="${id}-advanced-btn" type="button" aria-expanded="false" aria-controls="${id}-advanced-drawer">[\\s\\S]*?<span class="adv-hint">${hint}<\\/span>`));
   }
-  assert.match(html, /<div class="row stack"><div class="row-top">[\s\S]*?<button id="coach-default" class="chip" type="button">Use the default<\/button><\/div>/);
+  assert.match(html, /<div class="row stack"[^>]*><div class="row-top">[\s\S]*?<button id="coach-default" class="chip" type="button">Use the default<\/button><\/div>/);
   assert.match(panels.get('calendar'), /id="meetings-actions" hidden>[\s\S]*?id="meetings-more"[\s\S]*?id="actions-meetings" hidden>[\s\S]*?id="meetings-setup"/, 'Set up again sits under the Calendar options menu');
-  assert.match(panels.get('shortcuts'), /id="suggested-row">[\s\S]*?id="use-suggested"[\s\S]*?<div class="row quick">[\s\S]*?id="use-defaults"/, 'Suggested shortcut and Restore defaults sit on separate rows');
-  assert.match(panels.get('account'), /id="update-row" hidden>[\s\S]*?id="update-status"[\s\S]*?id="update-check"[\s\S]*?id="version-row"><span>Version<\/span><span class="value"><span class="hint" id="version"><\/span><\/span>/, 'Updates and Version sit on separate rows');
+  assert.match(panels.get('shortcuts'), /id="suggested-row"[^>]*>[\s\S]*?id="use-suggested"[\s\S]*?<div class="row quick"[^>]*>[\s\S]*?id="use-defaults"/, 'Suggested shortcut and Restore defaults sit on separate rows');
+  assert.match(panels.get('account'), /id="update-row"[^>]*hidden>[\s\S]*?id="update-status"[\s\S]*?id="update-check"[\s\S]*?id="version-row"[^>]*><span>Version<\/span><span class="value"><span class="hint" id="version"><\/span><\/span>/, 'Updates and Version sit on separate rows');
+  assert.match(html, /<aside class="settings-rail">[\s\S]*?id="settings-search"[\s\S]*?id="settings-search-clear"[\s\S]*?<nav class="tabs"/, 'Search box sits above nav.tabs inside settings-rail');
+  for (const id of ['settings-search', 'settings-search-clear']) {
+    assert.doesNotMatch(nav, new RegExp(`id="${id}"`), `${id} lives outside nav.tabs`);
+  }
+  assert.match(html, /id="search-heading" hidden/, 'Search heading starts hidden');
+  assert.match(html, /id="search-empty" hidden[\s\S]*?id="search-empty-clear"/, 'Search empty state starts hidden with clear button');
   for (const body of panels.values()) {
+    for (const [match] of body.matchAll(/<div class="(?:row|asst)(?:\s+[^"]*)?"[^>]*>/g)) {
+      assert.match(match, /\bdata-search="[^"]+"/, `searchable item has data-search: ${match}`);
+    }
     for (const [, row] of body.matchAll(/<div class="row(?:\s+[^"]*)?"[^>]*>([\s\S]*?)<\/div>\s*(?=<div class="row|<\/div>)/g)) {
       const cleaned = row
         .replace(/<span class="seg"[^>]*>[\s\S]*?<\/span>/g, '<control/>')

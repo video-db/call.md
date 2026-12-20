@@ -610,7 +610,11 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
     --accent-ink: #b1411a;
   }
 }
-.settings-loading nav { flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--side); border-right: 1px solid var(--hair); color: var(--muted); overflow-y: auto; }
+.settings-loading .settings-rail { flex: 0 0 196px; display: flex; flex-direction: column; min-height: 0; background: var(--side); }
+.settings-loading .search-wrap { flex: none; padding: 14px 10px 10px; border-right: 1px solid var(--hair); }
+.settings-loading .search-box { display: flex; align-items: center; gap: 6px; height: 29px; padding: 0 6px 0 9px; border-radius: 7px; background: var(--fill); color: var(--faint); font: 500 12.5px/16px var(--font); white-space: nowrap; }
+.settings-loading .search-box svg { flex: none; width: 14px; height: 14px; fill: currentColor; stroke: none; }
+.settings-loading nav { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 2px 10px 12px; background: var(--side); border-right: 1px solid var(--hair); color: var(--muted); overflow-y: auto; }
 .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 7px; font: 550 13px/18px var(--font); white-space: nowrap; flex: none; }
 .settings-loading nav svg { flex: none; width: 15px; height: 15px; fill: currentColor; stroke: none; color: var(--faint); }
 .settings-loading nav strong { background: var(--pick); color: var(--text); font-weight: 680; }
@@ -623,7 +627,9 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .win .settings-loading .settings-main::-webkit-scrollbar-thumb { background: var(--pick); border: 2px solid var(--bg); border-radius: 4px; }
 .settings-loading .settings-main > :is(.settings-panel, footer) { max-width: 640px; width: 100%; }
 @container (max-width: 560px) {
-  .settings-loading nav { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
+  .settings-loading .settings-rail { flex-basis: 52px; overflow: visible; }
+  .settings-loading .search-wrap { display: none; }
+  .settings-loading nav { padding: 12px 8px 10px; overflow: visible; }
   .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { justify-content: center; padding: 0; gap: 0; min-width: 36px; height: 36px; }
   .settings-loading nav > :is(strong, span) span, .settings-loading nav .nav-foot > * span { display: none; }
   .settings-loading .settings-main { padding: 16px 20px 0; }

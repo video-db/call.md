@@ -32,6 +32,8 @@ const panels = document.querySelectorAll('[role="tabpanel"]');
 function pendingValues(pending) {
   document.body.setAttribute('aria-busy', String(pending));
   $('summary-prompt').classList.toggle('sk', pending);
+  const searchWrap = document.querySelector('.search-wrap');
+  if (searchWrap) searchWrap.inert = pending;
   for (const panel of panels) panel.inert = pending;
 }
 for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst')) {
@@ -652,6 +654,7 @@ function apply(data, { initial = false } = {}) {
     pendingFocus?.();
     pendingFocus = null;
   }
+  if ($('settings-search').value.trim()) runSearch();
 }
 
 async function load() {
@@ -705,10 +708,173 @@ const FIELD_TABS = {
 };
 let currentTab = 'general';
 const mainPane = document.querySelector('.settings-main');
+const searchInput = $('settings-search');
+const searchClear = $('settings-search-clear');
+const searchHeading = $('search-heading');
+const searchEmpty = $('search-empty');
+const searchEmptyTitle = $('search-empty-title');
+const searchChapters = new Map();
+for (const t of TABS) {
+  const ch = document.createElement('div');
+  ch.className = 'search-chapter';
+  ch.dataset.searchHead = t;
+  ch.hidden = true;
+  ch.textContent = $(`tabbtn-${t}`).textContent.trim();
+  $(`tab-${t}`).before(ch);
+  searchChapters.set(t, ch);
+}
+function unwrapMarks() {
+  for (const m of document.querySelectorAll('mark.hl')) {
+    const parent = m.parentNode;
+    m.replaceWith(document.createTextNode(m.textContent));
+    parent?.normalize();
+  }
+}
+function highlightNode(nodeEl, q) {
+  if (!nodeEl || !q) return;
+  for (const node of [...nodeEl.childNodes]) {
+    if (node.nodeType === 3) {
+      const value = node.textContent;
+      const idx = value.toLowerCase().indexOf(q);
+      if (idx === -1) continue;
+      const frag = document.createDocumentFragment();
+      if (idx > 0) frag.append(value.slice(0, idx));
+      const mark = document.createElement('mark');
+      mark.className = 'hl';
+      mark.textContent = value.slice(idx, idx + q.length);
+      frag.append(mark);
+      if (idx + q.length < value.length) frag.append(value.slice(idx + q.length));
+      node.replaceWith(frag);
+    } else if (node.nodeType === 1 && node.id === 'open-during-name') {
+      highlightNode(node, q);
+    }
+  }
+}
+function labelTarget(item) {
+  return item.querySelector('.nm') || item.querySelector('label') || item.querySelector(':scope > span:first-child:not(.value)') || null;
+}
+function primaryLabelText(item) {
+  const target = labelTarget(item);
+  if (!target) return '';
+  if (target.matches('.nm')) return target.firstChild?.textContent.trim() || '';
+  const clone = target.cloneNode(true);
+  clone.querySelectorAll('.info, .hint, .def').forEach((n) => n.remove());
+  return clone.textContent.trim();
+}
+function dynamicValueText(item) {
+  if (item.id === 'meetings-row') return $('meetings-status').textContent;
+  if (item.id === 'account-row') return $('account').textContent;
+  if (item.id === 'update-row') return $('update-status').textContent;
+  if (item.id === 'version-row') return $('version').textContent;
+  return '';
+}
+function runSearch() {
+  const raw = searchInput.value.trim();
+  const q = raw.toLowerCase();
+  searchClear.hidden = !searchInput.value;
+  unwrapMarks();
+  if (!q) {
+    document.body.classList.remove('searching');
+    searchHeading.hidden = true;
+    searchEmpty.hidden = true;
+    for (const item of document.querySelectorAll('[data-search-miss]')) item.removeAttribute('data-search-miss');
+    for (const t of TABS) {
+      searchChapters.get(t).hidden = true;
+      searchChapters.get(t).classList.remove('first');
+      $(`tabbtn-${t}`).classList.remove('dim');
+      $(`tab-${t}`).hidden = t !== currentTab;
+    }
+    if (loaded) {
+      placeThumb(false);
+      for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
+    }
+    return;
+  }
+  document.body.classList.add('searching');
+  searchHeading.hidden = false;
+  let total = 0;
+  let first = true;
+  for (const t of TABS) {
+    const panel = $(`tab-${t}`);
+    const title = $(`tabbtn-${t}`).textContent.trim();
+    const items = [...panel.querySelectorAll('.row, .asst')];
+    let matches = 0;
+    for (const item of items) {
+      if (item.hidden || item.closest('.card[hidden], .adv-wrap[hidden]')) {
+        item.removeAttribute('data-search-miss');
+        continue;
+      }
+      const hay = `${primaryLabelText(item)} ${item.dataset.search || ''} ${title} ${dynamicValueText(item)}`.toLowerCase();
+      const hit = hay.includes(q);
+      if (hit) {
+        item.removeAttribute('data-search-miss');
+        highlightNode(labelTarget(item), q);
+        matches++;
+      } else {
+        item.setAttribute('data-search-miss', '');
+      }
+    }
+    const ch = searchChapters.get(t);
+    ch.hidden = matches === 0;
+    ch.classList.toggle('first', matches > 0 && first);
+    if (matches > 0) first = false;
+    panel.hidden = matches === 0;
+    $(`tabbtn-${t}`).classList.toggle('dim', matches === 0);
+    if (matches > 0) {
+      for (const g of panel.querySelectorAll(SEGS)) slideSeg(g, false);
+    }
+    total += matches;
+  }
+  searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
+  searchEmpty.hidden = total > 0;
+  if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
+  if (mainPane) mainPane.scrollTop = 0;
+}
+function clearSearch({ restoreTab = true } = {}) {
+  const hadValue = Boolean(searchInput.value) || document.body.classList.contains('searching');
+  if (!hadValue) return;
+  searchInput.value = '';
+  if (restoreTab) {
+    runSearch();
+    return;
+  }
+  searchClear.hidden = true;
+  unwrapMarks();
+  document.body.classList.remove('searching');
+  searchHeading.hidden = true;
+  searchEmpty.hidden = true;
+  for (const item of document.querySelectorAll('[data-search-miss]')) item.removeAttribute('data-search-miss');
+  for (const t of TABS) {
+    searchChapters.get(t).hidden = true;
+    searchChapters.get(t).classList.remove('first');
+    $(`tabbtn-${t}`).classList.remove('dim');
+  }
+}
+searchInput.addEventListener('input', runSearch);
+searchClear.addEventListener('click', () => { clearSearch(); searchInput.focus(); });
+$('search-empty-clear').addEventListener('click', () => { clearSearch(); searchInput.focus(); });
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (capturing || $('meetings-sheet').open || !searchInput.offsetWidth) return;
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+    return;
+  }
+  if (e.key === 'Escape' && searchInput.value !== '' && !capturing && !$('meetings-sheet').open && !document.querySelector('.actions .more[aria-expanded="true"]')) {
+    e.preventDefault();
+    const hadFocusInEmpty = searchEmpty.contains(document.activeElement);
+    clearSearch();
+    if (hadFocusInEmpty || !document.activeElement || document.activeElement === document.body || !document.activeElement.offsetWidth) {
+      searchInput.focus();
+    }
+  }
+});
 function showTab(name) {
   name = TAB_ALIASES[name] || name;
   if (!TABS.includes(name)) return;
   cancelPendingFocus();
+  if (searchInput.value || document.body.classList.contains('searching')) clearSearch({ restoreTab: false });
   if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
   if (name !== currentTab) {
     if (mainPane) mainPane.scrollTop = 0;
@@ -776,6 +942,7 @@ window.callmd.on('settings', (msg) => {
     flushPrompts();
     endCapture();
     closeOptions();
+    clearSearch({ restoreTab: false });
     for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     $('meetings-sheet').close();
     document.activeElement?.blur();
@@ -790,6 +957,7 @@ window.callmd.on('settings', (msg) => {
   }
   if (msg.type === 'show') {
     activePane = true;
+    clearSearch({ restoreTab: false });
     for (const w of document.querySelectorAll('.adv-wrap')) setAdvanced(w, false);
     if (msg.rows) {
       $('login-row').hidden = !msg.rows.login;
@@ -840,6 +1008,7 @@ function focusRow(id) {
   const control = $(id);
   const tab = control && control.closest('[role="tabpanel"]');
   if (!tab) return;
+  clearSearch({ restoreTab: false });
   showTab(tab.id.replace(/^tab-/, ''));
   const adv = control.closest('.adv-wrap');
   if (adv) setAdvanced(adv, true);

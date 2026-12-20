@@ -1145,6 +1145,13 @@
     }
     const page = settingsPage;
     const panel = page.getElementById('tab-' + requestedTab) || page.getElementById('tab-general');
+    const rail = el('aside', 'settings-rail');
+    const searchWrap = el('div', 'search-wrap');
+    const searchBox = el('div', 'search-box');
+    const searchIco = page.querySelector('.search-ico');
+    if (searchIco) searchBox.append(searchIco.cloneNode(true));
+    searchBox.append(el('span', '', page.getElementById('settings-search')?.getAttribute('placeholder') || 'Search settings'));
+    searchWrap.append(searchBox);
     const tabs = el('nav');
     const navButtons = [...page.querySelectorAll('.tabs button')];
     const navItem = (button) => {
@@ -1233,7 +1240,8 @@
       if (card.childElementCount) panelWrap.append(card);
     }
     main.append(panelWrap, el('footer', '', page.getElementById('msg').textContent));
-    shell.append(tabs, main);
+    rail.append(searchWrap, tabs);
+    shell.append(rail, main);
     $('content').replaceChildren(shell);
   }
   function settingsBounds() {

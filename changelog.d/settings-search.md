@@ -1,0 +1,1 @@
+- **Settings search**: Added a sidebar search field that filters visible settings across every section, highlights matching labels, reveals matching Advanced rows inline, shows an empty state when nothing matches, and clears with **Esc** or **Clear search**.

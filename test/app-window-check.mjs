@@ -553,14 +553,17 @@ try {
   const ticks = path.join(dir, 'actions.json');
   const tick = page.getByRole('checkbox', { name: 'Done: Send the deck to finance' });
   assert.equal(await tick.getAttribute('aria-checked'), 'false');
-  await tick.click();
+  const tickBox = await tick.boundingBox();
+  assert.ok(tickBox && tickBox.width >= 16 && tickBox.height >= 16, `action checkbox hit target stays at least 16x16 DIP: ${JSON.stringify(tickBox)}`);
+  await tick.click({ position: { x: 15.6, y: 8 } });
   assert.equal(await tick.getAttribute('aria-checked'), 'true', 'a tick shows at once');
   await page.waitForFunction(() => {
     const t = [...document.querySelectorAll('.tick[aria-checked=true]')].find((n) => n.getAttribute('aria-label') === 'Done: Send the deck to finance');
     if (!t) return false;
     const i = document.createElement('i'); i.style.color = 'var(--sw-on)'; document.body.append(i);
     const expected = getComputedStyle(i).color; i.remove();
-    return getComputedStyle(t).backgroundColor === expected;
+    const box = getComputedStyle(t, '::before');
+    return box.backgroundColor === expected && box.width === '15px' && box.height === '15px';
   });
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.tabs svg')].map((s) => s.getAttribute('viewBox'))), ['0 0 256 256', '0 0 256 256', '0 0 256 256']);
   const iconCheck = await page.evaluate(() => {
@@ -641,6 +644,8 @@ try {
   assert.deepEqual(await page.locator('#transcript-lines .turn .who > span').allInnerTexts(), ['You', 'Taylor'], 'speaker lines under each name');
   assert.equal(await page.locator('#transcript-lines .bub').count(), 2);
   assert.equal(await page.locator('#transcript-lines .bub').first().evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)', 'transcript rows have no bubble background');
+  const bubHeights = await page.locator('#transcript-lines .bub').evaluateAll((ns) => ns.map((n) => n.getBoundingClientRect().height));
+  assert.deepEqual(bubHeights.map((h) => h >= 37), [true, true], `single-line transcript rows stay at least 37 DIP tall: ${JSON.stringify(bubHeights)}`);
   await shot('call-transcript-dark');
   await page.getByRole('tab', { name: /^Coach/ }).click();
   await page.locator('.tab-content .score, .tab-content .quiet').first().waitFor();
@@ -743,6 +748,14 @@ try {
   await page.locator('#pin-track .pin-mark').click();
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
+  await page.locator('#transcript-lines .bub').nth(1).waitFor();
+  await frame.evaluate(() => { document.querySelector('video').currentTime = 0; });
+  await page.locator('#transcript-lines .bub').nth(1).click({ position: { x: 24, y: 32 } });
+  await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 2) < 0.3);
+  await frame.evaluate(() => document.querySelector('video').pause());
+  await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+  await page.locator('.outcome .time-chip').waitFor();
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');
   assert.equal(await page.locator('#share-call').isDisabled(), false, 'Share is enabled once the recording has a link');
   assert.equal(await page.locator('#share-call').getAttribute('data-tip'), 'Copies a link to this call');

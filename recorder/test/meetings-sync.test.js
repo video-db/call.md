@@ -107,7 +107,9 @@ test('backoff by patch 6 category: limit, rate limit, offline and timeout, unrea
   const bad = Y.afterRun({}, { ok: false, reason: 'invalid output' }, now);
   assert.equal(H(bad).backoffMs, 30 * MIN);
   assert.equal(H(Y.afterRun(held({ ...H(bad), backoffMs: 4 * HOUR }), { ok: false, reason: 'invalid output' }, now)).backoffMs, 4 * HOUR, 'capped at 4 h');
-  for (const reason of ['signed out', 'not found', 'calendar unavailable']) assert.equal(H(Y.afterRun({}, { ok: false, reason }, now)).blocked, reason);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'calendar unavailable' }, now)).blocked, null);
+  assert.equal(H(Y.afterRun({}, { ok: false, reason: 'calendar unavailable' }, now)).backoffMs, 15 * MIN);
+  for (const reason of ['signed out', 'not found']) assert.equal(H(Y.afterRun({}, { ok: false, reason }, now)).blocked, reason);
   assert.equal(H(Y.afterRun({}, { ok: true, calendar: false }, now)).blocked, 'no-calendar');
   const cleared = Y.afterRun({ ...rate, runs: [now - MIN], lastTry: now - MIN }, { ok: true, calendar: true }, now);
   assert.deepEqual([cleared.runs, cleared.lastTry, H(cleared)], [[now - MIN], now - MIN, { blocked: null, reason: null, pausedUntil: 0, backoffUntil: 0, backoffMs: 0 }], 'a good read clears the holds, keeps the budget');
@@ -263,4 +265,38 @@ test('a restart with the clock moved back two hours: the day spent before stays 
   assert.equal(Y.gate(base({ since: back - HOUR, lastTry: T, sync }), back), 'budget');
   // And it reopens as those reads age out, by the clock as it is now.
   assert.equal(Y.reserve(sync, 'manual', T + 24 * HOUR, {}).ok, true);
+});
+
+test('migrates a persisted 2.1.0 "calendar unavailable" STOP block into backoff', () => {
+  const T0 = TUE - 10 * MIN;
+  const legacy = {
+    lastTry: T0,
+    runs: [T0],
+    holds: {
+      claude: { blocked: 'calendar unavailable', reason: 'calendar unavailable', pausedUntil: 0, backoffUntil: 0, backoffMs: 0 },
+    },
+  };
+  const migrated = Y.full(legacy);
+  assert.deepEqual(migrated.holds.claude, {
+    blocked: null,
+    reason: 'calendar unavailable',
+    pausedUntil: 0,
+    backoffUntil: T0 + 15 * MIN,
+    backoffMs: 15 * MIN,
+  });
+
+  // Inside the 15-minute backoff window after relaunch, the gate is 'backoff' (never permanent 'blocked').
+  const s = base({ agent: 'claude', since: T0 + 2 * MIN, lastTry: T0, sync: legacy });
+  assert.equal(Y.gate(s, T0 + 5 * MIN), 'backoff');
+  assert.equal(Y.nextRun(s, T0 + 5 * MIN).nextAt, new Date(T0 + 15 * MIN).toISOString());
+  assert.deepEqual(Y.reserve(legacy, 'auto', T0 + 5 * MIN, { agent: 'claude' }), { ok: false, why: 'backoff' });
+
+  // After 15 minutes and 24 hours later, sync runs normally again without user intervention.
+  const at16m = Y.reserve(legacy, 'auto', T0 + 16 * MIN, { agent: 'claude' });
+  assert.equal(at16m.ok, true);
+  assert.equal(Y.gate(s, T0 + 16 * MIN), null);
+  assert.equal(Y.nextRun(s, T0 + 24 * HOUR).due, true);
+  const at24h = Y.reserve(legacy, 'auto', T0 + 24 * HOUR, { agent: 'claude' });
+  assert.equal(at24h.ok, true);
+  assert.equal(H(at24h.sync, 'claude').blocked, null);
 });

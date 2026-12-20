@@ -89,6 +89,38 @@ function upcomingDoc(events, { source = 'calendar', now = Date.now() } = {}) {
   return { generated_at: new Date(now).toISOString(), source, events: normalizeUpcoming(events, now) };
 }
 
+/** Upcoming and in-progress events only (drops events once they have ended). */
+function activeUpcoming(input, now = Date.now()) {
+  return normalizeUpcoming(input, now).filter((e) => Date.parse(e.end) > now);
+}
+
+/** Keeps a recently started meeting through the late reminder window only when the new read did not cover it and no replacement superseded it. */
+function mergeUpcoming(previous, events, { source, now = Date.now(), readFrom = now, lateMs = LATE_REMINDER_MS } = {}) {
+  const next = normalizeUpcoming(events, now);
+  if (!previous || previous.calendar === false || (source && previous.source !== source)) return next;
+  const prev = normalizeUpcoming(previous, now);
+  const prevIds = new Set(prev.map((e) => e.id));
+  const seen = new Set(next.map((e) => e.id));
+  const windowStart = Number.isFinite(readFrom) ? readFrom : now;
+  const kept = prev.filter((e) => {
+    if (seen.has(e.id)) return false;
+    const start = Date.parse(e.start);
+    const end = Date.parse(e.end);
+    // If the read window covered e.start, its omission means the meeting was cancelled or moved away.
+    if (start >= windowStart) return false;
+    if (!(start <= now && now - start <= lateMs && end > now)) return false;
+    const prevTitle = e.title.trim().toLowerCase();
+    const replaced = next.some((n) => {
+      if (prevIds.has(n.id)) return false;
+      if (n.title.trim().toLowerCase() === prevTitle) return true;
+      if (e.link && n.link && e.link === n.link) return true;
+      return Date.parse(n.start) < end && Date.parse(n.end) > start;
+    });
+    return !replaced;
+  });
+  return [...kept, ...next].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+}
+
 /** Only http(s) meeting links are kept; anything else is dropped. */
 function safeLink(link) {
   try {
@@ -99,10 +131,22 @@ function safeLink(link) {
   }
 }
 
+const REMINDER_ISO_TAIL_RE = /@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Occurrence key (`${id}@${start}`) so a moved meeting is tracked separately from an earlier start time. */
+function reminderKey(eventOrId, start) {
+  if (eventOrId && typeof eventOrId === 'object') return `${eventOrId.id}@${eventOrId.start}`;
+  return start !== undefined ? `${eventOrId}@${start}` : String(eventOrId);
+}
+
+function isReminderKey(key) {
+  return typeof key === 'string' && REMINDER_ISO_TAIL_RE.test(key);
+}
+
 /** Events to remind about now: starting within the lead time, or begun a few minutes ago. */
 function dueReminders(events, now, { leadMs = REMINDER_LEAD_MS, handled = new Set() } = {}) {
   return events.filter((e) => {
-    if (handled.has(e.id)) return false;
+    if (handled.has(e.id) || handled.has(reminderKey(e))) return false;
     const start = Date.parse(e.start);
     const end = Date.parse(e.end);
     const until = start - now;
@@ -259,6 +303,7 @@ class RecordingClock {
 
 module.exports = {
   REMINDER_LEAD_MS,
+  LATE_REMINDER_MS,
   QUIET_STOP_MS,
   KEEP_QUIET_MS,
   OVERTIME_MS,
@@ -275,7 +320,11 @@ module.exports = {
   LIMIT_WARNING_MS,
   EXTEND_MS,
   normalizeUpcoming,
+  activeUpcoming,
+  mergeUpcoming,
   upcomingDoc,
+  reminderKey,
+  isReminderKey,
   dueReminders,
   matchEvent,
   endRules,

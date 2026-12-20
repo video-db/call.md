@@ -138,3 +138,71 @@ test('a calendar\'s titles and attendees are clean single lines: no control or b
   const [long] = S.normalizeUpcoming([{ id: 'y', title: 'x'.repeat(400), start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z' }], now);
   assert.equal(long.title.length, 200);
 });
+
+test('activeUpcoming drops ended meetings and mergeUpcoming distinguishes uncovered vs covered omissions and replacements', () => {
+  const start = Date.parse('2026-12-11T10:00:00Z');
+  const m1 = { id: 'm1', title: 'Standup', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z', link: 'https://meet.example.com/standup' };
+  const m2 = { id: 'm2', title: 'Design Review', start: '2026-12-11T11:00:00Z', end: '2026-12-11T11:30:00Z' };
+  const prev = S.upcomingDoc([m1, m2], { source: 'claude', now: start - 60_000 });
+
+  // Uncovered omission (read window starts at now > m1.start, e.g. skill inbox): keeps started m1 for the 5-min late window.
+  const now = start + 2 * 60_000;
+  const keptUncovered = S.mergeUpcoming(prev, [m2], { source: 'claude', now, readFrom: now });
+  assert.deepEqual(keptUncovered.map((e) => e.id), ['m1', 'm2']);
+  assert.deepEqual(S.dueReminders(keptUncovered, now).map((e) => e.id), ['m1']);
+
+  // Covered omission (read window asked from now - 5 min, covering m1.start): m1 was cancelled, so drop it.
+  const covered = S.mergeUpcoming(prev, [m2], { source: 'claude', now, readFrom: now - S.LATE_REMINDER_MS });
+  assert.deepEqual(covered.map((e) => e.id), ['m2']);
+  assert.deepEqual(S.dueReminders(covered, now), []);
+
+  // Replacement under a different ID (same title, same link, or brand-new overlapping slot) must never leave two reminders.
+  const renamedSameLink = { id: 'm1-new', title: 'Daily Sync', start: '2026-12-11T10:01:00Z', end: '2026-12-11T10:31:00Z', link: m1.link };
+  const sameTitleMoved = { id: 'm1-resched', title: 'Standup', start: '2026-12-11T14:00:00Z', end: '2026-12-11T14:30:00Z' };
+  const newOverlapDiffTitle = { id: 'm1-copy', title: 'Quick Sync', start: '2026-12-11T10:02:00Z', end: '2026-12-11T10:30:00Z' };
+  for (const [rep, expected] of [[renamedSameLink, ['m1-new', 'm2']], [sameTitleMoved, ['m2', 'm1-resched']], [newOverlapDiffTitle, ['m1-copy', 'm2']]]) {
+    const merged = S.mergeUpcoming(prev, [rep, m2], { source: 'claude', now, readFrom: now });
+    assert.deepEqual(merged.map((e) => e.id), expected);
+    assert.equal(S.dueReminders(merged, now).length <= 1, true);
+  }
+
+  // A pre-existing recurring meeting sharing title and link (e.g. tomorrow's Standup) must not drop today's late reminder.
+  const standupToday = { id: 'standup-today', title: 'Standup', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z', link: 'https://meet.example.com/standup' };
+  const standupTomorrow = { id: 'standup-tomorrow', title: 'Standup', start: '2026-12-12T10:00:00Z', end: '2026-12-12T10:30:00Z', link: 'https://meet.example.com/standup' };
+  const recurringPrev = S.upcomingDoc([standupToday, standupTomorrow], { source: 'claude', now: start - 60_000 });
+  const recurringMerged = S.mergeUpcoming(recurringPrev, [standupTomorrow], { source: 'claude', now, readFrom: now });
+  assert.deepEqual(recurringMerged.map((e) => e.id), ['standup-today', 'standup-tomorrow']);
+  assert.deepEqual(S.dueReminders(recurringMerged, now).map((e) => e.id), ['standup-today']);
+
+  // Once the 5-minute late window expires, an uncovered read that omits m1 drops it.
+  const pastLate = start + S.LATE_REMINDER_MS + 1000;
+  assert.deepEqual(S.mergeUpcoming(prev, [m2], { source: 'claude', now: pastLate }).map((e) => e.id), ['m2']);
+
+  // Switching source or a disconnected calendar does not carry over events.
+  assert.deepEqual(S.mergeUpcoming(prev, [m2], { source: 'codex', now }).map((e) => e.id), ['m2']);
+  assert.deepEqual(S.mergeUpcoming({ ...prev, calendar: false }, [m2], { source: 'claude', now }).map((e) => e.id), ['m2']);
+
+  // activeUpcoming keeps an in-progress meeting until end, then drops it when ended.
+  assert.deepEqual(S.activeUpcoming(prev, start + 10 * 60_000).map((e) => e.id), ['m1', 'm2']);
+  assert.deepEqual(S.activeUpcoming(prev, Date.parse(m1.end)).map((e) => e.id), ['m2']);
+});
+
+test('dueReminders fires within the 2-minute lead window and the 5-minute late window until end', () => {
+  const start = Date.parse('2026-12-11T10:00:00Z');
+  const event = { id: 'lead', title: 'Sync', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:30:00Z' };
+  assert.equal(S.dueReminders([event], start - S.REMINDER_LEAD_MS - 1).length, 0);
+  assert.equal(S.dueReminders([event], start - S.REMINDER_LEAD_MS).length, 1);
+  assert.equal(S.dueReminders([event], start + S.LATE_REMINDER_MS).length, 1);
+  assert.equal(S.dueReminders([event], start + S.LATE_REMINDER_MS + 1).length, 0);
+  const short = { id: 'short', title: 'Quick', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:03:00Z' };
+  assert.equal(S.dueReminders([short], Date.parse(short.end)).length, 0);
+
+  const key = S.reminderKey(event);
+  assert.equal(key, 'lead@2026-12-11T10:00:00Z');
+  assert.equal(S.isReminderKey(key), true);
+  assert.equal(S.isReminderKey('7a8b9c@google.com'), false);
+  const moved = { ...event, start: '2026-12-11T10:01:00Z', end: '2026-12-11T10:31:00Z' };
+  assert.equal(S.dueReminders([event], start - 60_000, { handled: new Set([key]) }).length, 0);
+  assert.equal(S.dueReminders([moved], start - 60_000, { handled: new Set([key]) }).length, 1);
+  assert.equal(S.dueReminders([event, moved], start - 60_000, { handled: new Set(['lead']) }).length, 0);
+});

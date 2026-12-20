@@ -3633,7 +3633,7 @@ async function checkMeetingsSetup(agent, { fetch = false } = {}) {
     const patch = { ...consent, meetings_job: { on: true, assistant: agent, configured: true, account: setup.account, needsSetup: false }, meetings_job_status: status };
     if (trySettings(patch)) {
       try {
-        saveMeetings(setup.events, agent);
+        saveMeetings(setup.events, agent, { readFrom: setup.readFrom });
       } catch {
         // Keep the existing calendar and restore the settings if upcoming.json could not be written.
         setSettings({ meetings_job: { configured: null, account: null, needsSetup: false, ...s.meetings_job }, meetings_job_status: s.meetings_job_status, meetings_consent: s.meetings_consent });
@@ -5308,8 +5308,18 @@ function dropGoogleCalendar() {
 
 /** Saves checked meetings as upcoming.json, which the reminders and call names read. source: 'codex', 'claude', 'skill'. */
 /** The meetings list, from a good read; calendar: false (no calendar now) empties it until a good read replaces it. */
-function saveMeetings(events, source, { calendar = true } = {}) {
-  store.writeJson(L.upcoming, calendar ? S.upcomingDoc(events, { source }) : { ...S.upcomingDoc([], { source }), calendar: false });
+function saveMeetings(events, source, { calendar = true, readFrom } = {}) {
+  if (!calendar) {
+    store.writeJson(L.upcoming, { ...S.upcomingDoc([], { source }), calendar: false });
+  } else {
+    const now = Date.now();
+    const previous = store.readJson(L.upcoming, {});
+    const prevEvents = S.normalizeUpcoming(previous, 0);
+    if (prevEvents.length && typeof loadReminders === 'function') loadReminders(prevEvents);
+    const merged = S.mergeUpcoming(previous, events, { source, now, readFrom });
+    store.writeJson(L.upcoming, S.upcomingDoc(merged, { source, now }));
+    if (!prevEvents.length && typeof loadReminders === 'function') loadReminders(merged);
+  }
   setTimeout(checkReminders, 300);
 }
 
@@ -5564,6 +5574,9 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
     }
   };
   meetingsJobRun = new Promise((resolve) => {
+    const askedAt = Date.now();
+    const lookbackMs = typeof S !== 'undefined' && Number.isFinite(S.LATE_REMINDER_MS) ? S.LATE_REMINDER_MS : 5 * 60 * 1000;
+    const readFrom = askedAt - lookbackMs;
     // Every way it ends saves a status (but a stop, which runs again later) and removes its folder.
     const failed = (reason) => {
       tidy();
@@ -5586,10 +5599,12 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
         return resolve(false);
       }
       if (r.calendar) {
-        if (setup) setup.events = r.events;
-        else {
+        if (setup) {
+          setup.events = r.events;
+          setup.readFrom = readFrom;
+        } else {
           try {
-            saveMeetings(r.events, assistant);
+            saveMeetings(r.events, assistant, { readFrom });
           } catch {
             return failed('failed');
           }
@@ -5618,7 +5633,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
           .ask({
             agent,
             folder,
-            prompt: meetingsJob.prompt(Date.now(), { jsonOnly: true }),
+            prompt: meetingsJob.prompt(askedAt, { jsonOnly: true }),
             signal: stop.signal,
             limitMs: meetingsJob.RUN_LIMIT_MS,
             recording: () => Boolean(recorder && (recorder.m || recorder.startPromise)),
@@ -5642,7 +5657,7 @@ function runMeetingsJob(assistant, setup = null, trigger = null) {
       const schemaFile = path.join(folder, 'answer-schema.json');
       const outFile = path.join(folder, 'answer.json');
       fs.writeFileSync(P.userPath(schemaFile), JSON.stringify(meetingsJob.ANSWER_SCHEMA));
-      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder });
+      const [cmd, args] = meetingsJob.command(assistant, file, { schemaFile, outFile, folder, now: askedAt });
       let ended = false;
       let limit;
       const child = meetingsJob.runProgram(cmd, args, { cwd: folder }, (error, stdout, stderr) => {
@@ -5696,19 +5711,115 @@ function stopAgentRuns(why) {
   if (meetingsJobStop) meetingsJobStop.abort(why);
 }
 
-// A reminder is handled as soon as it appears. Only an explicit skip hides the row action.
-function loadReminders() {
-  const raw = store.readJson(path.join(DATA, 'reminders.json'), {}) || {};
+// A reminder is handled per occurrence (id@start) as soon as it appears. Explicit skips stay keyed by event id.
+function loadReminders(events) {
+  const file = path.join(DATA, 'reminders.json');
+  const raw = store.readJson(file, null);
+  if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {} };
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const handled = Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
-  const skipped = Array.isArray(raw.skipped) ? raw.skipped.filter(id => Object.hasOwn(handled, id)) : [];
-  return { handled, skipped };
+  let known = Array.isArray(events) ? events : null;
+  let hasUpcoming = Array.isArray(events);
+  if (!known && typeof L !== 'undefined' && L?.upcoming) {
+    const doc = store.readJson(L.upcoming, null);
+    if (doc && (Array.isArray(doc) || Array.isArray(doc.events))) {
+      hasUpcoming = true;
+      known = S.normalizeUpcoming(doc, 0);
+    }
+  }
+  const byId = new Map((known || []).map((e) => [e.id, e]));
+  const rawHandled = raw.handled && typeof raw.handled === 'object' ? raw.handled : {};
+  const handled = {};
+  let dirty = false;
+  for (const [key, at] of Object.entries(rawHandled)) {
+    if (!Number.isFinite(at) || at <= cutoff) {
+      dirty = true;
+      continue;
+    }
+    if (raw.version === 2 && S.isReminderKey(key)) {
+      handled[key] = Math.max(handled[key] || 0, at);
+    } else if (byId.has(key)) {
+      const occ = S.reminderKey(byId.get(key));
+      handled[occ] = Math.max(handled[occ] || 0, at);
+      dirty = true;
+    } else if (S.isReminderKey(key)) {
+      handled[key] = Math.max(handled[key] || 0, at);
+      if (raw.version !== 2) dirty = true;
+    } else if (hasUpcoming) {
+      dirty = true;
+    } else {
+      handled[key] = at;
+    }
+  }
+  const skippedAt = {};
+  if (raw.skippedAt && typeof raw.skippedAt === 'object') {
+    for (const [id, at] of Object.entries(raw.skippedAt)) {
+      if (id && Number.isFinite(at) && at > cutoff) skippedAt[id] = at;
+      else dirty = true;
+    }
+  }
+  if (Array.isArray(raw.skipped)) {
+    for (const id of raw.skipped) {
+      if (typeof id !== 'string' || !id || Object.hasOwn(skippedAt, id)) continue;
+      let at = Number.isFinite(rawHandled[id]) ? rawHandled[id] : 0;
+      if (!at) {
+        for (const [k, v] of Object.entries(rawHandled)) {
+          if (Number.isFinite(v) && k.startsWith(`${id}@`) && v > at) at = v;
+        }
+      }
+      if (at > cutoff) {
+        skippedAt[id] = at;
+        if (!raw.skippedAt || !Object.hasOwn(raw.skippedAt, id)) dirty = true;
+      } else {
+        dirty = true;
+      }
+    }
+  }
+  const skipped = Object.keys(skippedAt);
+  if (hasUpcoming && raw.version !== 2) dirty = true;
+  if (dirty && (hasUpcoming || raw.version === 2)) {
+    try {
+      store.writeJson(file, { version: 2, handled, skipped, skippedAt });
+    } catch {
+      // Keep the in-memory view if disk write fails during a read.
+    }
+  }
+  return { handled, skipped, skippedAt };
 }
 
-function markHandled(id, skip = false) {
-  const { handled, skipped } = loadReminders();
-  if (skip && !skipped.includes(id)) skipped.push(id);
-  store.writeJson(path.join(DATA, 'reminders.json'), { handled: { ...handled, [id]: Date.now() }, skipped });
+function markHandled(target, skip = false) {
+  const now = Date.now();
+  const doc = typeof L !== 'undefined' && L?.upcoming ? store.readJson(L.upcoming, null) : null;
+  const hasUpcoming = Boolean(doc && (Array.isArray(doc) || Array.isArray(doc.events)));
+  const known = hasUpcoming ? S.normalizeUpcoming(doc, 0) : [];
+  const byId = new Map(known.map((e) => [e.id, e]));
+  const { handled, skippedAt } = loadReminders(hasUpcoming ? known : undefined);
+  let id = null;
+  let occ = null;
+  if (target && typeof target === 'object') {
+    id = target.id ? String(target.id) : null;
+    if (id && target.start) occ = S.reminderKey(id, target.start);
+  } else if (typeof target === 'string' && target) {
+    if (byId.has(target)) {
+      id = target;
+      occ = S.reminderKey(byId.get(target));
+    } else if (S.isReminderKey(target)) {
+      occ = target;
+      id = target.replace(/@[^@]+$/, '');
+    } else {
+      id = target;
+      const openEvent = typeof questions !== 'undefined' ? questions.get('reminder')?.event : null;
+      if (openEvent && openEvent.id === id && openEvent.start) occ = S.reminderKey(openEvent);
+    }
+  }
+  const nextHandled = occ ? { ...handled, [occ]: now } : { ...handled };
+  const nextSkippedAt = skip && id ? { ...skippedAt, [id]: now } : { ...skippedAt };
+  const allMigrated = Object.keys(nextHandled).every((k) => S.isReminderKey(k));
+  store.writeJson(path.join(DATA, 'reminders.json'), {
+    ...(allMigrated ? { version: 2 } : {}),
+    handled: nextHandled,
+    skipped: Object.keys(nextSkippedAt),
+    skippedAt: nextSkippedAt,
+  });
 }
 
 /**
@@ -5724,7 +5835,7 @@ function upcomingMeetings(settings = getSettings()) {
     const st = settings.meetings_job_status;
     if (doc.calendar === false || (st && st.via === doc.source && (st.calendarMissing === true || (st.ok !== false && st.calendar === false)))) return [];
   }
-  return S.normalizeUpcoming(doc);
+  return S.activeUpcoming(doc);
 }
 
 /**
@@ -5736,23 +5847,42 @@ function upcomingMeetings(settings = getSettings()) {
 function checkReminders() {
   const now = Date.now();
   const open = questions.get('reminder');
-  if (open && !Q.reminderLive(open, now)) setPill('reminder', null);
+  if (open && !Q.reminderLive(open, now)) {
+    log('info', 'reminder card', { shows: null, reason: 'expired' });
+    setPill('reminder', null);
+  }
   const settings = getSettings();
   const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
-  // and takes back one showing for a meeting no longer in it
+  // and takes back one showing for a meeting no longer in it or moved to another start time
   const still = questions.get('reminder');
-  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) setPill('reminder', null);
+  if (still && still.eventId) {
+    const stillKey = still.event ? S.reminderKey(still.event) : null;
+    const match = events.find((e) => (stillKey ? S.reminderKey(e) === stillKey : e.id === still.eventId));
+    if (!match) {
+      const moved = events.some((e) => e.id === still.eventId);
+      log('info', 'reminder card', { shows: null, reason: moved ? 'moved' : 'gone' });
+      setPill('reminder', null);
+    }
+  }
+  const rem = loadReminders(events);
+  if (still && still.eventId && Array.isArray(rem.skipped) && rem.skipped.includes(still.eventId) && questions.get('reminder')) {
+    setPill('reminder', null);
+  }
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
-  const handled = new Set(Object.keys(loadReminders().handled));
+  const handled = new Set([...Object.keys(rem.handled || {}), ...(rem.skipped || [])]);
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;
   const m = recorder.m;
   const pick = Q.pickReminder(due, { status: recorder.status, eventId: m && m.event ? m.event.id : null, startedAt: m ? m.startedAt : null, paused: dndActive(now) });
-  pick.quiet.forEach((id) => markHandled(id));
+  pick.quiet.forEach((id) => {
+    const quiet = due.find((e) => e.id === id);
+    markHandled(quiet ? S.reminderKey(quiet) : id);
+  });
   const event = pick.show;
   if (!event) return;
-  markHandled(event.id);
+  markHandled(S.reminderKey(event));
   const { busy } = pick;
+  log('info', 'reminder card', { shows: 'calendar', late: Date.parse(event.start) <= now, busy });
   // The call card at the top right asks (it shows even with the controls hidden), in place of a notification.
   setPill('reminder', { ...Q.reminderPill(event, now, { busy }), event });
 }

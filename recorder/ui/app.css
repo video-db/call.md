@@ -327,10 +327,10 @@ svg.icon { width: 15px; height: 15px; }
 .turn .who.you { color: var(--tonal-fg); }
 .turn .who .t { padding: 0; color: var(--faint); font-size: 11.5px; font-weight: 490; font-variant-numeric: tabular-nums; }
 .turn .who .t:hover { color: var(--text); }
-.bub { position: relative; isolation: isolate; display: block; width: 100%; max-width: 100%; margin: -3px -6px -8px; padding: 6px 6px 11px; border-radius: 6px; background: transparent; text-align: left; font-size: 13.5px; line-height: 20px; font-weight: 490; overflow-wrap: anywhere; }
+.bub { position: relative; isolation: isolate; display: block; width: 100%; max-width: 100%; margin: 0 -6px; padding: 6px 6px 11px; border-radius: 6px; background: transparent; text-align: left; font-size: 13.5px; line-height: 20px; font-weight: 490; overflow-wrap: anywhere; }
+.turn > .who + .bub { margin-top: -3px; }
+.turn > .bub:last-child { margin-bottom: -8px; }
 .bub::before { content: ''; position: absolute; z-index: -1; inset: 3px 0 8px; border-radius: 6px; pointer-events: none; transition: background-color var(--t-micro) var(--ease-out), box-shadow var(--t-comp) var(--ease-out); }
-.bub + .bub { margin-top: -8px; margin-bottom: -11px; padding-top: 3px; padding-bottom: 14px; }
-.bub + .bub::before { inset: 0 0 11px; }
 .bub:hover::before { background: var(--fill); }
 .bub:not(:disabled):active { transform: none; } /* a line of text does not shrink */
 .turn mark { color: var(--tonal-fg); background: var(--tonal-bg); border-radius: 2px; padding: 0 1px; }

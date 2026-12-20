@@ -726,8 +726,18 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'))).assistants.default, 'claude');
   await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
   // Serve a tiny native video element at the real player origin to exercise frame isolation and seeking.
-  const wav = Buffer.alloc(44 + 8000 * 2 * 3); wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  const wav = Buffer.alloc(44 + 8000 * 2 * 6); wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
   await context.route('https://player.videodb.io/**', route => route.fulfill({ contentType: 'text/html', body: `<html><body style="margin:0;overflow:hidden;background:#18191b;color:white;font:14px sans-serif"><video style="width:100%;height:110px" controls src="data:audio/wav;base64,${wav.toString('base64')}"></video><p>Test recording</p></body></html>` }));
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), [
+    { t: 'started', ts: started },
+    { t: 'transcript', ts: started + 500, src: 'me', start: started + 500, end: started + 1800, text: 'Let’s ship the small version.' },
+    { t: 'transcript', ts: started + 2000, src: 'them', start: started + 2000, end: started + 2900, who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+    { t: 'transcript', ts: started + 3100, src: 'them', start: started + 3100, end: started + 4000, who: 'speaker_a', text: 'Finance can review the deck tomorrow morning.' },
+    { t: 'transcript', ts: started + 4200, src: 'them', start: started + 4200, end: started + 5200, who: 'speaker_a', text: 'Then we book the launch check for Friday.' },
+    { t: 'speaker', who: 'speaker_a', name: 'Taylor', by: 'you' },
+    { t: 'pin', ts: started + 4500, at_sec: 1.5, src: 'them', who: 'speaker_a', text: 'Agreed. <img src=x onerror=alert(1)>' },
+    { t: 'ended', ts: started + 60000 },
+  ].map(JSON.stringify).join('\n'));
   info.export = { status: 'ready', player_url: 'https://player.videodb.io/watch?v=fixture123', video_id: 'video123' }; write(path.join(dir, 'info.json'), info);
   await page.locator('#recording-player').waitFor();
   // The page may still be in its View Transition when the player is added; its frame navigates a moment later.
@@ -749,11 +759,36 @@ try {
   await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.3);
   await frame.evaluate(() => document.querySelector('video').pause());
   await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
-  await page.locator('#transcript-lines .bub').nth(1).waitFor();
-  await frame.evaluate(() => { document.querySelector('video').currentTime = 0; });
-  await page.locator('#transcript-lines .bub').nth(1).click({ position: { x: 24, y: 32 } });
-  await frame.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 2) < 0.3);
-  await frame.evaluate(() => document.querySelector('video').pause());
+  await page.waitForFunction(() => document.querySelectorAll('#transcript-lines .turn:nth-child(2) .bub').length === 3 && !document.getElementById('tab-content')?.style.viewTransitionName);
+  const runBoxes = await page.locator('#transcript-lines .turn:nth-child(2) .bub').evaluateAll((ns) => ns.map((n) => {
+    const r = n.getBoundingClientRect();
+    return { x: r.left, y: r.top, bottom: r.bottom, width: r.width, height: r.height, at: n.dataset.at };
+  }));
+  assert.equal(runBoxes.length, 3);
+  for (let i = 0; i < runBoxes.length; i++) {
+    assert.ok(runBoxes[i].height >= 37, `same-speaker row ${i} stays at least 37 DIP tall: ${JSON.stringify(runBoxes[i])}`);
+    if (i > 0) assert.ok(runBoxes[i - 1].bottom <= runBoxes[i].y + 0.01, `same-speaker rows ${i - 1} and ${i} do not overlap: ${JSON.stringify([runBoxes[i - 1], runBoxes[i]])}`);
+  }
+  const expectedTimes = [2, 3.1, 4.2];
+  for (let i = 0; i < expectedTimes.length; i++) {
+    await frame.evaluate(() => { document.querySelector('video').pause(); document.querySelector('video').currentTime = 0; });
+    const row = page.locator('#transcript-lines .turn:nth-child(2) .bub').nth(i);
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    assert.ok(box && box.height >= 37);
+    const hitSelf = await page.evaluate(({ i, x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      const expected = document.querySelectorAll('#transcript-lines .turn:nth-child(2) .bub')[i];
+      return { same: Boolean(expected && (target === expected || expected.contains(target))), gotAt: target?.closest('.bub')?.dataset.at ?? null, expectedAt: expected?.dataset.at ?? null };
+    }, { i, x: box.x + 24, y: box.y + 32 });
+    assert.equal(hitSelf.same, true, `click 32 DIP below top of row ${i} targets that row: ${JSON.stringify(hitSelf)}`);
+    await page.mouse.click(box.x + 24, box.y + 32);
+    await frame.waitForFunction((target) => Math.abs(document.querySelector('video').currentTime - target) < 0.3, expectedTimes[i], { timeout: 5000 }).catch(async (err) => {
+      const state = await frame.evaluate(() => ({ currentTime: document.querySelector('video').currentTime, duration: document.querySelector('video').duration, readyState: document.querySelector('video').readyState }));
+      throw new Error(`row ${i} expected ${expectedTimes[i]}s, got ${JSON.stringify(state)}: ${err.message}`);
+    });
+    await frame.evaluate(() => document.querySelector('video').pause());
+  }
   await page.getByRole('tab', { name: 'Summary', exact: true }).click();
   await page.locator('.outcome .time-chip').waitFor();
   assert.deepEqual(page.frames().map(f => new URL(f.url()).host).filter(h => h !== '').sort(), ['player.videodb.io'], 'the only other frame is VideoDB\'s player');

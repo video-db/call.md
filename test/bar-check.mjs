@@ -3726,6 +3726,22 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     const txRef = await waitIconsSettled(refRec, '#tx-pop svg');
     await refRec.locator('#people-btn').click();
     const peopleRef = await waitIconsSettled(refRec, '#more .pp-pen svg');
+    await refRec.evaluate(() => closeMore());
+    await refRec.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
+    await waitIconsSettled(refRec, '#msg-tile svg');
+    await refRec.locator('#people-btn').click();
+    await show(refRec, 'recording', {
+      names: true,
+      people: [
+        { key: 'a', label: 'Speaker 1', sec: 12 },
+        { key: 'b', label: 'Speaker 2', sec: 8 },
+        { key: 'c', label: 'Speaker 3', sec: 4 },
+      ],
+      captions: true,
+      transcript: true,
+      running: true,
+    });
+    const people3Ref = await waitIconsSettled(refRec, '#more .pp-pen svg');
 
     // Run live motion-enabled flows and verify offsets settle identically.
     const page = await fixture(t, 'light', dpr, 'Win32');
@@ -3758,5 +3774,64 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     assertSame(await waitIconsSettled(page, '#tx-pop svg'), txRef, `inline tx reveal (${dpr}x)`);
     await page.locator('#people-btn').click();
     assertSame(await waitIconsSettled(page, '#more .pp-pen svg'), peopleRef, `people panel (${dpr}x)`);
+
+    // Flow 5: resizeSmoothly inside pop-more clears the pop class and resumes icon snapping.
+    await page.evaluate(() => closeMore());
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
+    await waitIconsSettled(page, '#msg-tile svg');
+    await page.locator('#people-btn').click();
+    await page.waitForFunction(() => panel.classList.contains('pop-more'));
+    await page.evaluate(() => {
+      resizeSmoothly(() => {
+        emit({
+          type: 'state',
+          state: {
+            names: true,
+            people: [
+              { key: 'a', label: 'Speaker 1', sec: 12 },
+              { key: 'b', label: 'Speaker 2', sec: 8 },
+              { key: 'c', label: 'Speaker 3', sec: 4 },
+            ],
+          },
+        });
+      });
+    });
+    const people3After = await waitIconsSettled(page, '#more .pp-pen svg');
+    const stateAfterPopMore = await page.evaluate(() => ({
+      popMore: panel.classList.contains('pop-more'),
+      popBack: panel.classList.contains('pop-back'),
+      morphing: panel.classList.contains('morphing'),
+      animating: panelAnimating(),
+    }));
+    assert.deepEqual(stateAfterPopMore, { popMore: false, popBack: false, morphing: false, animating: false }, `resize during pop-more (${dpr}x)`);
+    assertSame(people3After, people3Ref, `resize during pop-more (${dpr}x)`);
+
+    // Flow 6: resizeSmoothly inside pop-back clears the pop class and resumes icon snapping.
+    await page.evaluate(() => closeMore());
+    await page.waitForFunction(() => panel.classList.contains('pop-back'));
+    await page.evaluate(() => {
+      resizeSmoothly(() => {
+        emit({
+          type: 'pill',
+          pill: {
+            kind: 'saved',
+            tag: 'Saved',
+            text: 'Saved to Call.md with summary, transcript, and action items ready to open in your browser.',
+            closable: true,
+          },
+        });
+      });
+    });
+    const bannerAfterPopBack = await waitIconsSettled(page, '#msg-tile svg');
+    const stateAfterPopBack = await page.evaluate(() => ({
+      popMore: panel.classList.contains('pop-more'),
+      popBack: panel.classList.contains('pop-back'),
+      morphing: panel.classList.contains('morphing'),
+      animating: panelAnimating(),
+    }));
+    assert.deepEqual(stateAfterPopBack, { popMore: false, popBack: false, morphing: false, animating: false }, `resize during pop-back (${dpr}x)`);
+    for (const [i, icon] of bannerAfterPopBack.entries()) {
+      assert.ok(icon.errX < 0.03 && icon.errY < 0.03, `resize during pop-back (${dpr}x)[${i}]: dev-px err (${icon.errX}, ${icon.errY})`);
+    }
   }
 });

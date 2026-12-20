@@ -59,7 +59,7 @@ function resizeSmoothly(change) {
 
 function clearPanelSize() {
   clearTimeout(morphTimer2);
-  panel.classList.remove('morphing');
+  panel.classList.remove('morphing', 'pop-more', 'pop-back');
   panel.style.width = '';
   panel.style.height = '';
   panel.style.removeProperty('--more-w');
@@ -74,6 +74,7 @@ function easePanelSize(from) {
   const to = panel.getBoundingClientRect();
   if (Math.abs(to.width - from.width) < 1 && Math.abs(to.height - from.height) < 1) return undefined;
   clearTimeout(morphTimer2);
+  panel.classList.remove('pop-more', 'pop-back');
   // The ⋮ list hangs from its right edge: its rows keep their final width there while the panel grows or shrinks.
   if (panel.classList.contains('more-open')) {
     const cs = getComputedStyle(panel);

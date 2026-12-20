@@ -1,0 +1,1 @@
+- **Recording bar wave spacing**: Keep the minimised bar’s animated voice wave bars and gaps on whole device pixels across every display scale with smooth height motion.

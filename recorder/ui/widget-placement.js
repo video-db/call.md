@@ -195,6 +195,7 @@ function alignIcons(b, origin = b.left, top = b.top) {
   // At half scales an even CSS pixel is also a whole device pixel.
   const grid = !Number.isInteger(scale) && Number.isInteger(2 * scale) ? 2 : 1;
   for (const icon of bar.querySelectorAll('svg, .levels, .dot')) {
+    if (icon.classList.contains('levels') && bar.hasAttribute('data-changing')) continue;
     const r = icon.getBoundingClientRect();
     if (!r.width) continue;
     const old = iconOffsets.get(icon);
@@ -202,7 +203,7 @@ function alignIcons(b, origin = b.left, top = b.top) {
     const y = layoutUnit(r.top - b.top - (old?.y || 0));
     // Chromium rounds the SVG viewport to CSS pixels before painting. Place
     // the viewport there, then compensate for its device-pixel phase inside.
-    const fill = icon.matches('.ico-pause, .ico-sq');
+    const fill = icon.matches('.ico-pause, .ico-sq, .levels');
     const snap = (n, start) => fill ? Math.round((start + n) / grid) * grid - start : pixel(n);
     const dx = layoutUnit(snap(x, origin) - x);
     const dy = layoutUnit(snap(y, top) - y);
@@ -312,10 +313,41 @@ function fitBarIcons() {
   // original regular idle slash until the first recording on this display.
   if (weight === 'bold') setLength(barFrame, '--pause-width', pausePixels / scale);
   else barFrame.style.removeProperty('--pause-width');
+  const levels = bar.querySelector('.levels');
+  if (levels) {
+    const old = iconOffsets.get(levels);
+    if (old) old.scale = null;
+    alignWaveBars(levels, old?.left ?? 0, old?.top ?? 0);
+  }
+}
+
+// Snap each wave bar width, equal gap, and integer vertical bounds in device pixels.
+function alignWaveBars(svg, left, top) {
+  const scale = devicePixelRatio;
+  const x = Math.fround(left * scale), y = Math.fround(top * scale);
+  const barPx = Math.max(1, Math.round(2.5 * scale));
+  const gapPx = Math.max(1, Math.round(2 * scale));
+  const totalPx = 3 * barPx + 2 * gapPx;
+  const startPx = Math.round(x + 7 * scale - totalPx / 2) - x;
+  const heights = [6, 12, 8];
+  const rects = svg.querySelectorAll('rect');
+  for (let i = 0; i < rects.length; i++) {
+    const rect = rects[i];
+    const h0Px = Math.max(barPx + 1, Math.round(heights[i] * scale));
+    const h1Px = Math.max(barPx + 1, Math.round(heights[i] * 0.45 * scale));
+    rect.setAttribute('x', String((startPx + i * (barPx + gapPx)) / scale));
+    rect.setAttribute('width', String(barPx / scale));
+    rect.setAttribute('rx', String((barPx / 2) / scale));
+    setLength(rect, '--h0', h0Px / scale);
+    setLength(rect, '--y0', (Math.round(y + 7 * scale - h0Px / 2) - y) / scale);
+    setLength(rect, '--h1', h1Px / scale);
+    setLength(rect, '--y1', (Math.round(y + 7 * scale - h1Px / 2) - y) / scale);
+  }
 }
 
 // Snap the painted edges inside the viewport without changing the button or its slot.
 function alignFills(icon, left, top) {
+  if (icon.classList.contains('levels')) return alignWaveBars(icon, left, top);
   const scale = devicePixelRatio;
   const x = Math.fround(left * scale), y = Math.fround(top * scale);
   const path = icon.firstElementChild;

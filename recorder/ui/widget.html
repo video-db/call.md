@@ -849,15 +849,15 @@
   }
   #expand .levels { transform: scale(calc(.2 + .8 * var(--waves))); }
   #bar #expand:focus-visible { outline-offset: -3px; }
-  .levels { display: flex; width: 12px; justify-content: center; align-items: center; gap: 2px; height: 14px; color: var(--live); }
+  .levels { display: block; width: 14px; height: 14px; overflow: visible; color: var(--live); }
   .state-paused .levels, .warning .levels { color: var(--m3-amber); }
-  .levels b { width: 2.5px; height: 6px; border-radius: 2px; background: currentColor; }
-  .levels b:nth-child(2) { height: 12px; animation-delay: -.3s; }
-  .levels b:nth-child(3) { height: 8px; animation-delay: -.6s; }
+  .levels rect { y: var(--y0, 4px); height: var(--h0, 6px); }
+  .levels rect:nth-child(2) { y: var(--y0, 1px); height: var(--h0, 12px); animation-delay: -.3s; }
+  .levels rect:nth-child(3) { y: var(--y0, 3px); height: var(--h0, 8px); animation-delay: -.6s; }
   @media (prefers-reduced-motion: no-preference) {
-    .levels.live b { animation-name: mic-activity; animation-duration: 1s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+    .levels.live rect { animation-name: mic-activity; animation-duration: 1s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
   }
-  @keyframes mic-activity { 50% { transform: scaleY(.45); } }
+  @keyframes mic-activity { 50% { y: var(--y1, 5px); height: var(--h1, 4px); } }
   /* Native regions clip outer shadows. Keep each edge inside its surface. */
   .shaped #bar-surface { box-shadow: none; }
   @media (prefers-color-scheme: light) {
@@ -934,7 +934,7 @@
 
     <button id="speaker" class="ch" type="button" hidden><svg aria-hidden="true" focusable="false" class="slashed" data-bar-icon="speakerSimpleHigh"></svg></button>
     <button id="expand" type="button" aria-label="Expand controls" data-tip="Expand controls">
-      <span class="levels" aria-hidden="true"><b></b><b></b><b></b></span>
+      <svg class="levels" aria-hidden="true" focusable="false" viewBox="0 0 14 14"><rect x="1.5" y="4" width="2.5" height="6" rx="1.25" fill="currentColor"/><rect x="5.75" y="1" width="2.5" height="12" rx="1.25" fill="currentColor"/><rect x="10" y="3" width="2.5" height="8" rx="1.25" fill="currentColor"/></svg>
     </button>
     <button id="stop" class="ctl stop" type="button" data-tip="Stop" aria-label="Stop recording" hidden>
       <svg aria-hidden="true" focusable="false" class="ico-sq" data-bar-icon="stop"></svg>

@@ -21,8 +21,8 @@ const TILE_GLYPHS = {
   power: 'power',
   screen: 'monitor',
   mic: 'microphone',
+  sparkle: 'sparkle',
 };
-const BOT_TILE_ICON = '<line x1="12" y1="3.6" x2="12" y2="6.6"/><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M9.3 12.2v2.2M14.7 12.2v2.2"/>';
 function bannerOf(m) {
   if (m.kind === 'saved') return { tone: 'ok', icon: 'saved', title: m.tag || 'Saved' };
   const reopen = Array.isArray(m.actions) && m.actions.some((a) => a.id === 'restart');
@@ -35,7 +35,7 @@ function bannerOf(m) {
   if (m.kind === 'credits') return { tone: 'ask', icon: 'card', title: m.tag || 'Credits' };
   if (m.kind === 'reminder') return { tone: 'q', icon: 'calendar', title: m.tag || 'Upcoming call' };
   if (m.kind === 'quit' || m.kind === 'quit-now') return { tone: m.kind === 'quit' ? 'ask' : 'q', icon: 'power', title: m.tag || '' };
-  if (m.kind === 'during') return { tone: 'ask', icon: 'bot', title: m.tag || '' };
+  if (m.kind === 'during') return { tone: 'ask', icon: 'sparkle', title: m.tag || '' };
   if (String(m.kind || '').startsWith('window')) return { tone: 'q', icon: 'window', title: m.tag || 'Window' };
   return { tone: 'q', icon: 'info', title: m.tag || '' };
 }
@@ -76,14 +76,10 @@ function fillMessage(m, { isPill }) {
   if (look) {
     msgTile.className = `msg-tile tone-${look.tone}`;
     if (msgTile.dataset.icon !== look.icon) {
-      if (look.icon === 'bot') {
-        msgTile.innerHTML = `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${BOT_TILE_ICON}</svg>`;
-      } else {
-        const svg = icon(TILE_GLYPHS[look.icon] || 'info', 'auto');
-        svg.setAttribute('aria-hidden', 'true');
-        svg.setAttribute('focusable', 'false');
-        msgTile.replaceChildren(svg);
-      }
+      const svg = icon(TILE_GLYPHS[look.icon] || 'info', 'auto');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('focusable', 'false');
+      msgTile.replaceChildren(svg);
       msgTile.dataset.icon = look.icon;
     }
     // Something new to say: the tile turns and the words rise in (not on every render of the same question).

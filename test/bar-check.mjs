@@ -3610,7 +3610,7 @@ test('bar extras, banners, alerts and menu icons use Phosphor with 150% weight s
     assert.notEqual(alertBell[0].color, neutralRgb, `${theme} ${dpr}x: alert bell differs from neutral rgb(var(--fg) / 0.7)`);
     await page.evaluate(() => emit({ type: 'flash-clear', slot: 'alert-test' }));
 
-    // 6. All 11 Phosphor banner tiles + legacy during bot tile + hovered banner #msg-close.
+    // 6. All 12 Phosphor banner tiles, including the during tile's sparkle + hovered banner #msg-close.
     const bannerCases = [
       [{ kind: 'tip', tag: 'Tip', text: 'Review anytime', closable: true }, 'info'],
       [{ kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true }, 'playCircle'],
@@ -3623,6 +3623,7 @@ test('bar extras, banners, alerts and menu icons use Phosphor with 150% weight s
       [{ kind: 'reminder', text: 'Planning sync in 5 minutes' }, 'calendarBlank'],
       [{ kind: 'quit', tag: 'Stop recording and quit?' }, 'power'],
       [{ kind: 'window-hint', text: 'Choose a window' }, 'appWindow'],
+      [{ kind: 'during', tag: 'Claude is following this call' }, 'sparkle'],
     ];
     for (const [pill, expectedIcon] of bannerCases) {
       await page.evaluate(p => emit({ type: 'pill', pill: p }), pill);
@@ -3636,18 +3637,6 @@ test('bar extras, banners, alerts and menu icons use Phosphor with 150% weight s
         await page.mouse.move(1, 1);
       }
     }
-
-    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'during', tag: 'Open assistant on this call?', text: 'Transcript stays private' } }));
-    await waitPanelSettled(page, '#msg-tile svg');
-    const botTile = await page.evaluate(() => {
-      const svg = document.querySelector('#msg-tile svg');
-      return {
-        hasDisplayIcon: svg.hasAttribute('data-display-icon'),
-        viewBox: svg.getAttribute('viewBox'),
-        hasRect: Boolean(svg.querySelector('rect')),
-      };
-    });
-    assert.deepEqual(botTile, { hasDisplayIcon: false, viewBox: '0 0 24 24', hasRect: true });
 
     // 7. Setup .su-info + .su-head .close and Picker #pick-close.
     await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'setup', step: 0, text: 'Connect your account', info: 'Requires VideoDB', closable: true } }));

@@ -1,0 +1,1 @@
+- **Call banner icon**: The “during the call” banner tile uses the same sparkle as Ask instead of a robot.

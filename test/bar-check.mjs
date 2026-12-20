@@ -859,8 +859,18 @@ async function measureWaveBars(page) {
   });
 }
 
-async function scanWaveMidline(page, meta) {
+// The scan reads the bars at rest: a compositor-animated bar is rasterised once and scaled, so its mid-motion edge
+// pixels are not the snapped geometry. The animated frames are covered by the geometry assertions instead.
+async function scanWaveMidline(page, animatedMeta) {
+  const style = await page.addStyleTag({ content: '.levels svg { animation: none !important; transform: none !important; }' });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const meta = await measureWaveBars(page);
   const png = await page.screenshot();
+  await style.evaluate(el => el.remove());
+  return scanWaveImage(page, png, meta);
+}
+
+async function scanWaveImage(page, png, meta) {
   return page.evaluate(async ({ b64, meta }) => {
     const bmp = await createImageBitmap(new Blob([Uint8Array.fromBase64(b64)], { type: 'image/png' }));
     const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d');
@@ -875,33 +885,64 @@ async function scanWaveMidline(page, meta) {
       if (!runs.length || runs.at(-1).fg !== fg) runs.push({ fg, len: 1 });
       else runs.at(-1).len += 1;
     }
-    return { uniqueColors: new Set(row).size, runs };
+    return { uniqueColors: new Set(row).size, runs, meta };
   }, { b64: png.toString('base64'), meta });
 }
 
 function assertWaveGeometry(meta, label) {
   const { barPx, gapPx, bars } = meta;
+  // Layout stores CSS lengths in 1/64 px; allow that much in device pixels.
+  const tol = meta.dpr / 32 + 0.005;
   assert.equal(bars.length, 3, `${label}: 3 bars`);
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
-    assert.ok(Math.abs(b.leftPx - Math.round(b.leftPx)) < 0.03, `${label} bar ${i} left=${b.leftPx}`);
-    assert.ok(Math.abs(b.rightPx - Math.round(b.rightPx)) < 0.03, `${label} bar ${i} right=${b.rightPx}`);
-    assert.ok(Math.abs(b.widthPx - barPx) < 0.03, `${label} bar ${i} width=${b.widthPx} vs ${barPx}`);
+    assert.ok(Math.abs(b.leftPx - Math.round(b.leftPx)) < tol, `${label} bar ${i} left=${b.leftPx}`);
+    assert.ok(Math.abs(b.rightPx - Math.round(b.rightPx)) < tol, `${label} bar ${i} right=${b.rightPx}`);
+    assert.ok(Math.abs(b.widthPx - barPx) < tol, `${label} bar ${i} width=${b.widthPx} vs ${barPx}`);
   }
   const gap1 = bars[1].leftPx - bars[0].rightPx;
   const gap2 = bars[2].leftPx - bars[1].rightPx;
-  assert.ok(Math.abs(gap1 - gapPx) < 0.03, `${label} gap1=${gap1} vs ${gapPx}`);
-  assert.ok(Math.abs(gap2 - gapPx) < 0.03, `${label} gap2=${gap2} vs ${gapPx}`);
-  assert.ok(Math.abs(gap1 - gap2) < 0.03, `${label} equal gaps: ${gap1} vs ${gap2}`);
+  assert.ok(Math.abs(gap1 - gapPx) < tol, `${label} gap1=${gap1} vs ${gapPx}`);
+  assert.ok(Math.abs(gap2 - gapPx) < tol, `${label} gap2=${gap2} vs ${gapPx}`);
+  assert.ok(Math.abs(gap1 - gap2) < tol, `${label} equal gaps: ${gap1} vs ${gap2}`);
 }
 
-function assertWavePixels(scan, meta, label) {
+function assertWavePixels(scan, animatedMeta, label) {
+  const meta = scan.meta;
   assert.equal(scan.uniqueColors, 2, `${label}: sharp 2-color scanline`);
   const fgRuns = scan.runs.filter(r => r.fg).map(r => r.len);
   const gapRuns = scan.runs.slice(1, -1).filter(r => !r.fg).map(r => r.len);
   assert.deepEqual(fgRuns, [meta.barPx, meta.barPx, meta.barPx], `${label}: painted bar widths`);
   assert.deepEqual(gapRuns, [meta.gapPx, meta.gapPx], `${label}: painted gaps`);
 }
+
+test('the running wave animation causes no layout per frame', async t => {
+  for (const dpr of [1, 1.5, 2]) {
+    const page = await fixture(t, 'light', dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');
+    await page.setViewportSize({ width: 752, height: 180 });
+    await show(page, 'recording', { running: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      emit({ type: 'state', state: { status: 'recording', micSilent: false } });
+      caps.speakingUntil.me = Date.now() + 60000;
+      chooseCompact(true);
+    });
+    await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+    await page.evaluate(() => {
+      render();
+      if (expandBtn.querySelector('.levels').getAnimations({ subtree: true }).length !== 3) throw new Error('wave not animating');
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const layouts = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'LayoutCount').value;
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const before = await layouts();
+    await page.evaluate(() => new Promise(r => { let n = 0; const f = () => (++n < 40 ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); }));
+    const used = (await layouts()) - before;
+    assert.ok(used <= 1, `${dpr}x: ${used} layouts in 40 frames of the running wave (at most 1)`);
+    await cdp.detach();
+  }
+});
 
 test('wave bars have whole-pixel widths, equal whole-pixel gaps and sharp vertical edges across scales and animation frames', async t => {
   const cases = [
@@ -972,7 +1013,7 @@ test('wave bars respect reduced motion and re-snap across reveal transitions', a
     await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
     await page.evaluate(() => render());
     const reducedAnims = await page.evaluate(() =>
-      [...expandBtn.querySelectorAll('.levels rect')].flatMap(el => el.getAnimations()).length
+      [...expandBtn.querySelectorAll('.levels svg')].flatMap(el => el.getAnimations()).length
     );
     assert.equal(reducedAnims, 0, `${dpr}x: reduced motion has no running wave animations`);
     const reducedMeta = await measureWaveBars(page);

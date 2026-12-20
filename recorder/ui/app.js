@@ -1221,7 +1221,7 @@
         } else if (source.querySelector('.info:not(#summary-info)')) row.append(page.querySelector('#quiet-stop-info svg').cloneNode(true));
         if (source.id === 'screen-audio') row.append(el('span', '', source.lastElementChild.textContent));
         else {
-          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > .seg') ? 'wide' : '';
+          const kind = source.querySelector(':scope > input') ? 'toggle' : source.querySelector(':scope > select') ? 'select' : source.querySelector(':scope > .seg') ? 'wide' : '';
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);

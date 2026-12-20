@@ -108,7 +108,7 @@
     .tabs button span { display: none; }
     .tabs button:is(:hover, :focus-visible)::after { content: attr(aria-label); position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%); z-index: 20; width: max-content; padding: 5px 9px; border-radius: 7px; background: var(--tip-bg); color: var(--tip-fg); box-shadow: var(--shadow); font: 520 12px/16px var(--font); pointer-events: none; }
     .settings-main { padding: 16px 20px 0; }
-    input[type=text], select { width: 152px; }
+    input[type=text] { width: 152px; }
     .keys { min-width: 112px; }
   }
   [role="tabpanel"][hidden] { display: none; }
@@ -304,15 +304,15 @@
   .seg-head { font: 700 10.5px/14px var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin: 18px 2px 4px; }
   .seg-head.explain { line-height: 18px; }
   .hint { display: block; color: var(--muted); font: 480 12px/17px var(--font); margin-top: 2px; }
-  /* Controls: 28 px flat fills with 7 px corners and heavier figtree text. */
-  input[type=text], select { width: 184px; height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 560 12.5px/1 var(--font); }
-  select { appearance: none; -webkit-appearance: none; padding: 0 26px 0 10px; }
+  /* Controls: flat fills with heavier figtree text; selects sit compact and content-sized. */
+  input[type=text] { width: 184px; height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 500 12px var(--mono); }
+  select { appearance: none; -webkit-appearance: none; width: auto; height: 26px; padding: 0 24px 0 9px; border: 0; border-radius: 6px; background: var(--fill); color: var(--text); font: 560 12px/26px var(--font); }
   select:not(:disabled):hover { background: var(--fill-hover); }
+  select:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 1px; }
   .sel-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
-  .sel-wrap .sel-caret { position: absolute; right: 9px; width: 12px; height: 12px; fill: currentColor; color: var(--muted); pointer-events: none; }
+  .sel-wrap .sel-caret { position: absolute; right: 7px; width: 12px; height: 12px; fill: currentColor; color: var(--muted); pointer-events: none; }
   /* Windows draws a select's open list itself, white unless told: give the options the menus' colours, or light text lands on white. */
   select option { background: var(--menu); color: var(--text); }
-  input[type=text] { font-family: var(--mono); font-size: 12px; }
   /* Buttons: flat fill by default, no outline or shadow; tonal accent on Credits; solid ember for the one primary action. */
   button { height: var(--ctl-h); padding: 0 11px; border-radius: var(--ctl-r); border: 0; background: var(--fill); box-shadow: none; color: var(--text); font: 560 12.5px/1 var(--font); white-space: nowrap; }
   button:not(.tabs button, .seg button, .adv-btn):not(:disabled):hover { background: var(--fill-hover); }
@@ -363,13 +363,17 @@
   .chips { display: flex; gap: 6px; }
   .chip { cursor: pointer; }
   .stack { display: block; padding: 10px 2px 12px; }
+  .row-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; }
+  #coach-default { position: relative; flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 560 12px/1 var(--font); }
+  #coach-default:disabled { background: color-mix(in srgb, var(--fill) 65%, transparent); color: color-mix(in srgb, var(--muted) 65%, transparent); cursor: default; }
+  #coach-default[data-tip]:hover::after { content: attr(data-tip); position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: max-content; padding: 7px 10px; border-radius: 8px; background: var(--tip-bg); color: var(--tip-fg); font: 480 12px/16px var(--font); white-space: nowrap; box-shadow: var(--shadow); pointer-events: none; }
   .value { text-align: right; min-width: 0; overflow-wrap: anywhere; }
   .value .hint:empty { display: none; }
   .row .explain { flex: 1; }
   .seg-head h2 { display: inline; font: inherit; margin: 0; }
   textarea { display: block; width: 100%; min-height: 120px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--fill); color: var(--text); font: 480 13px/19px var(--font); resize: vertical; }
   textarea:focus { outline: none; background: var(--bg); border-color: color-mix(in srgb, var(--accent) 50%, transparent); box-shadow: 0 0 0 3px var(--accent-tonal); }
-  .prompt-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; }
+  #prompt-note { margin-top: 6px; }
   .footer { margin-top: auto; position: sticky; bottom: 0; padding: 12px 2px; background: var(--bg); }
   #msg.error { color: var(--red); }
   #msg.ok { color: var(--green); font-weight: 600; }
@@ -393,12 +397,13 @@
   body[aria-busy=true] .row.with-hint > .sk { width: 132px; top: 8px; transform: none; }
   body[aria-busy=true] .row { position: relative; }
   body[aria-busy=true] .row:not(#screen-audio) > :not(:first-child, .sk),
-  body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .meetings-status > :not(.sk), .engine-note, .quick > :not(.sk)) { visibility: hidden; }
+  body[aria-busy=true] :is(.asst > :not(.nm, .logo, .sk), .nm .def, .meetings-status > :not(.sk), .engine-note, .quick > :not(.sk), #coach-default) { visibility: hidden; }
   body[aria-busy=true] :is(.asst, .meetings-status) { position: relative; }
   body[aria-busy=true] .asst .logo svg { opacity: .35; }
   .asst > .sk, .meetings-status > .sk { display: none; }
   .row > .sk, .asst > .sk { height: 28px; border-radius: 7px; box-shadow: inset 0 0 0 120px var(--fill-hover); }
   .row > .sk.toggle { width: 28px; height: 16px; border-radius: 999px; }
+  .row > .sk.select { width: 108px; height: 26px; border-radius: 6px; }
   body[aria-busy=true] .asst > .sk { display: block; position: absolute; right: 2px; width: 184px; height: 28px; }
   body[aria-busy=true] .meetings-status > .sk { display: block; position: absolute; width: 184px; margin: 0; }
   body[aria-busy=true] #summary-prompt { color: transparent; border-color: transparent; overflow: hidden; }
@@ -407,7 +412,7 @@
   body[aria-busy=true] .row > .sk { display: block; position: absolute; right: 0; top: 50%; transform: translateY(-50%); margin: 0; }
   body[aria-busy=true] [data-feature="summary"] .engines { display: none; }
   body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
-  body[aria-busy=true] .stack > .sk { top: 37px; transform: none; height: 120px; width: 100%; max-width: none; }
+  body[aria-busy=true] .stack > .sk { top: 44px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
 </style>
 </head>
@@ -485,9 +490,9 @@
   <div class="card" role="group" aria-labelledby="coaching-head">
     <div class="row"><label for="coaching">Coaching tips</label><input id="coaching" type="checkbox"></div>
     <div class="row"><span class="explain"><label for="review">Coach review after calls</label><button class="info" type="button" data-tip="Opens in Call.md"></button></span><input id="review" type="checkbox"></div>
-    <div class="row stack"><span class="explain"><label for="coach-prompt">Coach focus</label><button class="info" type="button" data-tip="Uses a little VideoDB credit"></button></span>
+    <div class="row stack"><div class="row-top"><span class="explain"><label for="coach-prompt">Coach focus</label><button class="info" type="button" data-tip="Uses a little VideoDB credit"></button></span><button id="coach-default" class="chip" type="button">Use the default</button></div>
       <textarea id="coach-prompt" maxlength="2000" spellcheck="true" aria-describedby="prompt-note" placeholder="For example: I run sales discovery calls. Coach me on uncovering budget, timeline and who decides."></textarea>
-      <div class="prompt-foot"><span class="hint" id="prompt-note"></span><button id="coach-default" class="chip" type="button">Use the default</button></div>
+      <span class="hint" id="prompt-note" hidden></span>
     </div>
   </div>
   </section>
@@ -537,7 +542,7 @@
     </div>
   </div>
   <div class="adv-wrap" id="ai-advanced" hidden>
-    <button class="adv-btn" id="ai-advanced-btn" type="button" aria-expanded="false" aria-controls="ai-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="ai-advanced-head">Advanced</span><span class="adv-hint">Other apps</span></button>
+    <button class="adv-btn" id="ai-advanced-btn" type="button" aria-expanded="false" aria-controls="ai-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="ai-advanced-head">Advanced</span><span class="adv-hint">Address for other apps</span></button>
     <div class="adv-drawer" id="ai-advanced-drawer">
       <div class="adv-inner" role="group" aria-labelledby="ai-advanced-head">
         <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy MCP Address" type="button"></button></div>

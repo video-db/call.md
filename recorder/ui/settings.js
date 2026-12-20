@@ -36,7 +36,7 @@ function pendingValues(pending) {
 }
 for (const row of document.querySelectorAll('.row:not(#screen-audio), .asst, .meetings-status')) {
   const sk = document.createElement('i');
-  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
+  sk.className = row.querySelector(':scope > input') ? 'sk toggle' : row.querySelector(':scope > select') ? 'sk select' : row.querySelector(':scope > .seg') ? 'sk wide' : 'sk';
   if (row.querySelector('.keys') && platform === 'darwin') row.classList.add('with-hint');
   sk.setAttribute('aria-hidden', 'true');
   row.append(sk);
@@ -90,8 +90,19 @@ for (const wrap of document.querySelectorAll('.adv-wrap')) {
 function showPromptNote() {
   const value = $('coach-prompt').value.trim();
   const full = $('coach-prompt').value.length >= promptMax;
-  const which = !value || value === coachDefault ? 'This is the default prompt.' : 'Your own prompt.';
-  $('prompt-note').textContent = full ? `${which} It can be up to ${promptMax.toLocaleString('en-US')} characters. Anything longer is cut.` : which;
+  const isDefault = !value || value === coachDefault;
+  const reset = $('coach-default');
+  reset.disabled = isDefault;
+  if (isDefault) {
+    reset.dataset.tip = 'Already the default';
+    reset.setAttribute('aria-description', 'Already the default');
+  } else {
+    delete reset.dataset.tip;
+    reset.removeAttribute('aria-description');
+  }
+  const note = $('prompt-note');
+  note.hidden = !full;
+  note.textContent = full ? `It can be up to ${promptMax.toLocaleString('en-US')} characters. Anything longer is cut.` : '';
 }
 
 // The platform's words (wording.js, shared with main.js): "⌥⇧C" or "Ctrl+Alt+Shift+C", the menu bar or the system tray.

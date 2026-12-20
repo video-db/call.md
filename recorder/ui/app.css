@@ -618,6 +618,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 7px; font: 550 13px/18px var(--font); white-space: nowrap; flex: none; }
 .settings-loading nav svg { flex: none; width: 15px; height: 15px; fill: currentColor; stroke: none; color: var(--faint); }
 .settings-loading nav strong { background: var(--pick); color: var(--text); font-weight: 680; }
+.settings-loading nav .nav-foot > strong { font-weight: 680; }
 .settings-loading nav strong svg { color: var(--accent-ink); }
 .settings-loading .nav-spacer { flex: 1; min-height: 8px; }
 .settings-loading .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--hair); }
@@ -690,6 +691,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   .add-credit, .tab-count, .quote small, .pill, .cu .cu-act, .cu-row.live .cu-when, .cu-row.next.joinable .cu-when:has(.cu-pie:not([hidden])), .cu-lead .av, .app-glyph, .step-n { font-weight: 560; }
   .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { font-weight: 520; }
   .settings-loading nav strong { font-weight: 610; }
+  .settings-loading nav .nav-foot > strong { font-weight: 610; }
   .settings-loading h1 { font-weight: 620; }
   .settings-loading h2 { font-weight: 620; }
   .settings-loading section div { font-weight: 500; }

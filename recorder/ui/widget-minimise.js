@@ -176,6 +176,8 @@ function holdPeek() {
   autoShrink();
 }
 
+document.addEventListener('visibilitychange', () => renderCompact(Date.now()));
+
 function renderCompact(now) {
   if (holdsBar() && sizeMode !== 'full' && !changing) {
     peek.reset('full');
@@ -187,7 +189,9 @@ function renderCompact(now) {
     return;
   }
   const ms = state.elapsedMs + (state.running ? now - state.sentAt : 0);
-  const recording = state.status === 'recording';
+  // A hidden bar (hidden by the app or by the window) does not animate at all: no class means no animation and no layer.
+  const shown = state.visible !== false && document.visibilityState !== 'hidden';
+  const recording = state.status === 'recording' && shown;
   const live = recording && ((!state.micSilent && CAP.speaking(caps, state, 'me', now)) || CAP.speaking(caps, state, 'them', now));
   levels.classList.toggle('live', live);
   levels.classList.toggle('idle', recording && !live);

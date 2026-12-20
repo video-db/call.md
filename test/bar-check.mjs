@@ -1007,6 +1007,39 @@ for (const [name, ws] of Object.entries(WAVE_STATES)) test(`the wave (${name}) k
   }
 });
 
+test('a hidden minimised bar runs no wave animation, and restarts in the right state when shown', async t => {
+  const page = await fixture(t, 'light', 1, 'MacIntel');
+  await page.setViewportSize({ width: 752, height: 180 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const full = { status: 'recording', running: true, muted: {}, micSilent: false, signedIn: true, visible: true, captions: false, elapsedMs: 724000, limitMs: null, keys: { stop: 'a', record: 'b' }, screen: { available: true, display: 1, state: 'recording', label: 'Display 1' } };
+  await page.evaluate(s => { emit({ type: 'state', state: s }); caps.speakingUntil.me = 0; caps.speakingUntil.them = 0; chooseCompact(true); }, full);
+  await page.waitForSelector('#bar[data-size="small"]:not([data-changing])');
+  const wave = () => page.evaluate(() => {
+    render();
+    const lv = expandBtn.querySelector('.levels');
+    return { live: lv.classList.contains('live'), idle: lv.classList.contains('idle'), names: [...new Set(lv.getAnimations({ subtree: true }).map(a => a.animationName))], promoted: [...lv.querySelectorAll('svg')].some(e => getComputedStyle(e).willChange === 'transform') };
+  });
+  assert.deepEqual(await wave(), { live: false, idle: true, names: ['idle-breath'], promoted: true }, 'silent and shown: breathes');
+  // Hidden by the app.
+  await page.evaluate(s => emit({ type: 'state', state: { ...s, visible: false } }), full);
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'hidden: no animation, no layer');
+  // Speech arrives while hidden: still nothing.
+  await page.evaluate(() => { caps.speakingUntil.them = Date.now() + 60000; });
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'speech while hidden: no animation');
+  // Shown again: the voice wave, because someone is speaking.
+  await page.evaluate(s => emit({ type: 'state', state: s }), full);
+  assert.deepEqual(await wave(), { live: true, idle: false, names: ['mic-activity'], promoted: true }, 'shown again with speech: voice wave');
+  await page.evaluate(() => { caps.speakingUntil.them = 0; });
+  assert.deepEqual(await wave(), { live: false, idle: true, names: ['idle-breath'], promoted: true }, 'shown again, quiet: breath');
+  // Hidden by the window (document visibility).
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'document hidden: no animation, no layer');
+  await page.evaluate(() => { caps.speakingUntil.me = Date.now() + 60000; });
+  assert.deepEqual(await wave(), { live: false, idle: false, names: [], promoted: false }, 'speech while the document is hidden: no animation');
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  assert.deepEqual(await wave(), { live: true, idle: false, names: ['mic-activity'], promoted: true }, 'document visible again: voice wave');
+});
+
 test('the wave state (idle, voice, still) changes no box on the shrunk bar', async t => {
   for (const dpr of [1, 1.5, 2]) {
     const page = await fixture(t, 'light', dpr, Number.isInteger(dpr) ? 'MacIntel' : 'Win32');

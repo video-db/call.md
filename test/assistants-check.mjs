@@ -2619,3 +2619,42 @@ test('transcript row hit boxes land on whole DIP and own whole-DIP and half-DIP 
     }
   }
 });
+
+test('collapsing Advanced makes its drawer inert immediately during the transition', async (t) => {
+  const p = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), { reducedMotion: 'no-preference' });
+  await p.evaluate(() => window.showTab('recording'));
+  const recBtn = p.locator('#recording-advanced-btn');
+  const recDrawer = p.locator('#recording-advanced-drawer');
+  assert.equal(await recDrawer.evaluate(el => el.inert), true);
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await recDrawer.evaluate(el => el.inert), false);
+  await recBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'quiet-stop-info');
+  await recBtn.click();
+  assert.equal(await recBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await recDrawer.evaluate(el => el.inert), true);
+  assert.equal(await recDrawer.evaluate(el => getComputedStyle(el).visibility), 'visible');
+  await recBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.getElementById('recording-advanced-drawer').contains(document.activeElement)), false);
+
+  await p.evaluate(() => window.showTab('ai'));
+  const aiBtn = p.locator('#ai-advanced-btn');
+  const aiDrawer = p.locator('#ai-advanced-drawer');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), true);
+  await aiBtn.click();
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), false);
+  await aiBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'ask-copy');
+  await aiBtn.click();
+  assert.equal(await aiBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await aiDrawer.evaluate(el => el.inert), true);
+  assert.equal(await aiDrawer.evaluate(el => getComputedStyle(el).visibility), 'visible');
+  await aiBtn.focus();
+  await p.keyboard.press('Tab');
+  assert.equal(await p.evaluate(() => document.getElementById('ai-advanced-drawer').contains(document.activeElement)), false);
+});

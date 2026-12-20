@@ -470,7 +470,7 @@
   </div>
   <div class="adv-wrap" id="recording-advanced">
     <button class="adv-btn" id="recording-advanced-btn" type="button" aria-expanded="false" aria-controls="recording-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="recording-advanced-head">Advanced</span><span class="adv-hint">Stop after silence · Recording limit</span></button>
-    <div class="adv-drawer" id="recording-advanced-drawer">
+    <div class="adv-drawer" id="recording-advanced-drawer" inert>
       <div class="adv-inner" role="group" aria-labelledby="recording-advanced-head">
         <div class="row"><span><label for="quiet-stop">Stop after silence</label><button class="info" id="quiet-stop-info" type="button" data-tip="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks." aria-label="Starts once the call has ended and it's been quiet for 5 minutes. Any sound cancels it. With Never, Call.md only asks."><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></svg></button></span><select id="quiet-stop" aria-describedby="quiet-stop-info"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="0" selected>Never</option></select></div>
         <div class="row"><label for="limit">Recording limit</label><select id="limit"><option value="60">1 hour</option><option value="90">90 minutes</option><option value="120">2 hours</option><option value="180">3 hours</option></select></div>
@@ -543,7 +543,7 @@
   </div>
   <div class="adv-wrap" id="ai-advanced" hidden>
     <button class="adv-btn" id="ai-advanced-btn" type="button" aria-expanded="false" aria-controls="ai-advanced-drawer"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></svg><span id="ai-advanced-head">Advanced</span><span class="adv-hint">Address for other apps</span></button>
-    <div class="adv-drawer" id="ai-advanced-drawer">
+    <div class="adv-drawer" id="ai-advanced-drawer" inert>
       <div class="adv-inner" role="group" aria-labelledby="ai-advanced-head">
         <div class="row"><label for="ask-copy">Other apps</label><button id="ask-copy" aria-label="Copy MCP Address" type="button"></button></div>
       </div>

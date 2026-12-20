@@ -82,8 +82,11 @@ function setAdvanced(wrap, open) {
   if (!wrap) return;
   wrap.classList.toggle('open', open);
   wrap.querySelector('.adv-btn')?.setAttribute('aria-expanded', String(open));
+  const drawer = wrap.querySelector('.adv-drawer');
+  if (drawer) drawer.inert = !open;
 }
 for (const wrap of document.querySelectorAll('.adv-wrap')) {
+  setAdvanced(wrap, false);
   wrap.querySelector('.adv-btn').addEventListener('click', () => setAdvanced(wrap, !wrap.classList.contains('open')));
 }
 

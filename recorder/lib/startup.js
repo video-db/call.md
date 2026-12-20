@@ -71,4 +71,47 @@ function ozonePlatform(platform = process.platform, env = process.env) {
   return wayland && env.DISPLAY ? 'x11' : null;
 }
 
-module.exports = { DEBUG_SWITCH, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform };
+/** Set on the copy that starts the second one, so a start never runs again more than once, whatever else changes. */
+const RELAUNCHED = 'CALL_MD_RELAUNCHED';
+
+/**
+ * A TCP connect to host:port within `ms`, answered at once (the caller is start-up code that cannot wait for an event
+ * loop turn): a short Node child does the connect. Anything but a clean connect counts as unreachable.
+ */
+function tcpReachable(host, port, { ms = 300, execPath = process.execPath, spawn = require('child_process').spawnSync } = {}) {
+  const script = 'const s=require("net").connect({host:process.argv[1],port:+process.argv[2]},()=>process.exit(0));'
+    + 's.setTimeout(+process.argv[3],()=>process.exit(1));s.on("error",()=>process.exit(1));';
+  try {
+    const r = spawn(execPath, ['-e', script, host, String(port), String(ms)], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: ms + 1500, stdio: 'ignore' });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the X display in DISPLAY can be reached. ":N" or ":N.S" (also "unix:N"): the socket /tmp/.X11-unix/XN is
+ * there. "host:N": a TCP connect to port 6000+N. Anything else is not reachable.
+ */
+function xDisplayReachable(display, { exists = fs.existsSync, tcp = tcpReachable } = {}) {
+  const m = /^([^:]*):(\d+)(?:\.\d+)?$/.exec(String(display || ''));
+  if (!m) return false;
+  const [, host, n] = m;
+  if (host === '' || host === 'unix') return Boolean(exists(`/tmp/.X11-unix/X${n}`));
+  return Boolean(tcp(host, 6000 + Number(n)));
+}
+
+/**
+ * What the start does about the display backend: { want, relaunch, args, why }. `want` is ozonePlatform's answer (null:
+ * nothing to do). It relaunches, with the same arguments and the flag added, only when the flag was not already given,
+ * the marker is not set, and the X display answers. Otherwise it stays on Wayland and `why` says so.
+ */
+function ozoneStart({ platform = process.platform, env = process.env, argv = process.argv, reachable = xDisplayReachable } = {}) {
+  const want = ozonePlatform(platform, env);
+  if (!want) return { want: null, relaunch: false };
+  if (argv.slice(1).some((a) => String(a).startsWith('--ozone-platform')) || env[RELAUNCHED] === '1') return { want, relaunch: false, why: 'asked already' };
+  if (!reachable(env.DISPLAY)) return { want, relaunch: false, why: 'the X display does not answer' };
+  return { want, relaunch: true, args: [...argv.slice(1), `--ozone-platform=${want}`] };
+}
+
+module.exports = { DEBUG_SWITCH, RELAUNCHED, refusedSwitch, relaunchArgs, openedByPerson, trustSystemCertificates, ozonePlatform, ozoneStart, xDisplayReachable, tcpReachable };

@@ -66,3 +66,66 @@ test('on Linux, a Wayland session with an X display runs through XWayland so alw
   assert.equal(S.ozonePlatform('linux', {}), null);
   for (const platform of ['darwin', 'win32']) assert.equal(S.ozonePlatform(platform, wayland), null, platform);
 });
+
+test('an X display is reachable when its socket is there, or a TCP connect to 6000+N answers', () => {
+  const seen = [];
+  const exists = (f) => { seen.push(f); return f === '/tmp/.X11-unix/X1'; };
+  const tcp = (host, port) => { seen.push(`${host}:${port}`); return host === 'xhost' && port === 6002; };
+  const r = (d) => S.xDisplayReachable(d, { exists, tcp });
+  assert.equal(r(':1'), true);
+  assert.equal(r(':1.0'), true, 'with a screen');
+  assert.equal(r('unix:1'), true);
+  assert.equal(r(':0'), false, 'no socket');
+  assert.equal(r('xhost:2'), true);
+  assert.equal(r('xhost:3'), false);
+  assert.equal(r('other:2'), false);
+  for (const bad of [undefined, '', 'nonsense', ':x']) assert.equal(r(bad), false, String(bad));
+  assert.ok(seen.includes('xhost:6002') && seen.includes('/tmp/.X11-unix/X1'));
+});
+
+test('the TCP check answers quickly: a listening port is reachable, a closed one is not', async () => {
+  const net = require('net');
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    assert.equal(S.tcpReachable('127.0.0.1', port), true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  const t = Date.now();
+  assert.equal(S.tcpReachable('127.0.0.1', port), false, 'closed now');
+  assert.ok(Date.now() - t < 2000);
+  assert.equal(S.tcpReachable('127.0.0.1', port, { spawn: () => { throw new Error('no spawn'); } }), false);
+});
+
+test('the start runs again with the flag only when the X display answers, and never more than once', () => {
+  const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+  const argv = ['/opt/Call.md/call-md', '--data-dir=/d', '--taskbar-action=record', 'callmd://open?x=1'];
+  const up = () => true, down = () => false;
+  const go = S.ozoneStart({ platform: 'linux', env, argv, reachable: up });
+  assert.deepEqual(go, { want: 'x11', relaunch: true, args: ['--data-dir=/d', '--taskbar-action=record', 'callmd://open?x=1', '--ozone-platform=x11'] },
+    'the arguments after the program, in order, and the flag; not the program again');
+  // an X display that does not answer: stay on Wayland and say why
+  let asked;
+  const unreachable = S.ozoneStart({ platform: 'linux', env, argv, reachable: (d) => { asked = d; return false; } });
+  assert.deepEqual(unreachable, { want: 'x11', relaunch: false, why: 'the X display does not answer' });
+  assert.equal(asked, ':0');
+  assert.equal(S.ozoneStart({ platform: 'linux', env: { ...env, DISPLAY: undefined }, argv, reachable: up }).relaunch, false, 'no DISPLAY');
+  // loop guards: the flag already in the arguments, or the marker in the environment
+  for (const given of ['--ozone-platform=x11', '--ozone-platform=wayland', '--ozone-platform-hint=auto']) {
+    const r = S.ozoneStart({ platform: 'linux', env, argv: [...argv, given], reachable: up });
+    assert.equal(r.relaunch, false, given);
+    assert.equal(r.why, 'asked already', given);
+  }
+  const marked = S.ozoneStart({ platform: 'linux', env: { ...env, [S.RELAUNCHED]: '1' }, argv, reachable: up });
+  assert.deepEqual(marked, { want: 'x11', relaunch: false, why: 'asked already' });
+  // a copy that was relaunched checks nothing again
+  let checks = 0;
+  S.ozoneStart({ platform: 'linux', env: { ...env, [S.RELAUNCHED]: '1' }, argv, reachable: () => { checks++; return true; } });
+  assert.equal(checks, 0);
+  // nothing to do elsewhere
+  for (const [platform, e] of [['darwin', env], ['win32', env], ['linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }]]) {
+    assert.deepEqual(S.ozoneStart({ platform, env: e, argv, reachable: () => assert.fail('not asked') }), { want: null, relaunch: false }, platform);
+  }
+});

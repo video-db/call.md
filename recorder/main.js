@@ -115,10 +115,11 @@ const Startup = require('./lib/startup');
 // floating controls. Through XWayland it holds (lib/startup.js ozonePlatform). Chromium picks its display backend
 // before this file runs: appendSwitch and ELECTRON_OZONE_PLATFORM_HINT come too late (checked on Electron 42), so the
 // first start runs again with the flag, before anything else here has run. A flag that was given is left as it is.
-const OZONE = Startup.ozonePlatform();
-const OZONE_GIVEN = process.argv.some((a) => a.startsWith('--ozone-platform'));
-if (OZONE && !OZONE_GIVEN) {
-  app.relaunch({ args: [...process.argv.slice(1), `--ozone-platform=${OZONE}`] });
+const OZONE_START = Startup.ozoneStart();
+const OZONE = OZONE_START.want;
+if (OZONE_START.relaunch) {
+  process.env[Startup.RELAUNCHED] = '1'; // the second copy never starts a third
+  app.relaunch({ args: OZONE_START.args });
   app.exit(0);
   process.exit(0); // as above: nothing below runs in this copy
 }
@@ -284,7 +285,7 @@ const analytics = Analytics.createAnalytics({
 });
 consent = Analytics.createConsent({ share: shareAtLaunch, generation: savedGeneration || (shareAtLaunch ? crypto.randomUUID() : null), analytics });
 log('info', 'analytics', { on: analytics.enabled(), why: analytics.why() });
-if (IS_LINUX) log('info', 'display backend', { backend: XWAYLAND ? 'x11 (XWayland)' : 'default', session: process.env.XDG_SESSION_TYPE || null, display: Boolean(process.env.DISPLAY) });
+if (IS_LINUX) log('info', 'display backend', { backend: XWAYLAND ? 'x11 (XWayland)' : 'default', ...(OZONE_START.why && !XWAYLAND ? { staying: OZONE_START.why } : {}), session: process.env.XDG_SESSION_TYPE || null, display: Boolean(process.env.DISPLAY) });
 /** One event; a failure here never reaches the caller. */
 function track(name, props = {}) {
   try {

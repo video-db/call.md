@@ -1,1 +1,0 @@
-- **Ask sparkle button**: Replace the Ask robot icon on the recording controls with the Phosphor sparkle icon across the bar and narrow Options menu.

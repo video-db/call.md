@@ -45,7 +45,7 @@ The standalone app updates itself from 2.0.5 onwards. For an earlier version, in
 **Ubuntu recovery after 2.0.10.** If Call.md won’t open, it cannot update itself. Installing 2.1.0 over 2.0.10 can leave the same folder permissions in place. Even if you already tried that upgrade, follow both steps.
 
 1. Remove the installed package with `sudo apt remove call-md`. Your settings are kept.
-2. [Download the latest Ubuntu package (.deb)](https://artifacts.videodb.io/call.md/v2.1.0/call.md-2.1.0-linux-x64.deb). In the folder containing the download, run `sudo apt install ./call.md-2.1.0-linux-x64.deb`.
+2. [Download the latest Ubuntu package (.deb)](https://artifacts.videodb.io/call.md/v2.1.1/call.md-2.1.1-linux-x64.deb). In the folder containing the download, run `sudo apt install ./call.md-2.1.1-linux-x64.deb`.
 
 On a Mac, versions 2.0.5 through 2.0.8 install 2.0.9 first. That version recognises VideoDB’s Apple Developer ID, used from 2.0.10 onwards. If your Mac is already stuck on an older version, install the latest [download](../README.md#download) by hand. If macOS asks again, review Microphone and Screen & System Audio Recording in System Settings.
 

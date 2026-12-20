@@ -2,14 +2,24 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
-## Unreleased
+## 2.1.1
 
+- **A new Settings.** Preferences sit in eight sections in a sidebar, named for what you change. Seven rows have clearer names, and each row has one action. **Upcoming meetings** shows its status on one line, with **Set up again** in the **⋯** menu. **Version**, **Updates** and **Update when quitting** each have their own row, and shortcuts show as key caps.
+- **Search Settings.** Type in the sidebar search to filter every section. Matching labels are highlighted, and matching Advanced rows appear in place. Press **Esc** or **Clear search** to show everything again.
+- **A calmer call page.** **Share**, **Open in VideoDB** and **⋯** sit in the call header beside the title. One status line shows while the summary and coach insights are written, and the player shows the recording's progress. Pinned moments sit under the recording, **Who spoke** is one section, and **Ask** is one field for your AI app and **Chat with the meeting**.
+- **Ask on a call's page.** Signing out or turning off **Chat with the meeting** clears an unsent question when Ask switches assistant, so Enter cannot send it to a different one.
+- **One look for Settings and the Call.md window**, with heavier type and bold icons. On screens that are not Retina, headings, tabs and small labels are a little lighter.
+- **The same icons everywhere.** Setup, the pop-out, banners, alerts and menus use the bar's Phosphor icons. Ask and the during-call banner use a sparkle instead of a robot.
+- **Recording controls.** Bar icons have bolder outlines on displays below 150% scale. Moving the bar between displays updates the icons without changing the size of the controls.
+- **The shrunk bar's wave.** It moves when either unmuted side speaks, breathes slowly in silence and stays still while paused or with Reduce Motion on. Its bars stay sharp at every display scale.
+- **Calendar reminders and Coming up** stay in place when a calendar check fails briefly and through the first five minutes of a meeting.
+- **Meeting detection** ignores screen recorders and voice assistants that use the microphone.
+- **Call names.** A recording and its video in VideoDB get the same name, and a name that does not apply the first time is applied again.
 - **Check** in Settings › Assistants and **Try it** during setup now ask for recent processed calls without sharing your email or listing raw captures a second time.
+- **ChatGPT** opens Check and recent call lists as drafts on supported desktops. Review the prompt before sending it. If Call.md copies it instead, paste it in ChatGPT.
 - **All Calls** now appears at the end of Recent Calls when you right-click the recording controls.
 - **Copying a call page link checks the page again.** Two copies at once can no longer make two replacement pages. If the page or account changes while you copy, Call.md leaves your clipboard alone.
 - **Ubuntu.** Installing or reinstalling the package repairs the folder permissions that could keep Call.md from starting after an update.
-- **ChatGPT** opens Check and recent call lists as drafts on supported desktops. Review the prompt before sending it. If Call.md copies it instead, paste it in ChatGPT.
-- **Recording controls.** Bar icons have bolder outlines on displays below 150% scale. Moving the bar between displays updates the icons without changing the size of the controls.
 
 ## 2.1.0
 

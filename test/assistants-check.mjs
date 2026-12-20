@@ -169,6 +169,32 @@ test('turning off local chat clears a local draft so Enter cannot send it to the
   assert.equal(await input.inputValue(), '');
   assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
   assert.equal(await p.locator('#ask-go').isDisabled(), true);
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
+});
+
+test('signing out with local chat on clears an app draft so Enter cannot send it to the local agent', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true } });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.fill('Intentional draft');
+  await p.locator('#ask-target-here').click();
+  assert.equal(await input.inputValue(), 'Intentional draft');
+  await p.locator('#ask-target-app').click();
+  assert.equal(await input.inputValue(), 'Intentional draft');
+  await input.focus();
+  await input.fill('Cloud draft before sign-out');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  assert.equal(await p.locator('#ask-go').isDisabled(), false);
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), true);
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, account: { signedIn: false }, answerHere: { on: true } } }));
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+  assert.equal(await p.locator('#ask-target').isHidden(), true);
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
+  assert.equal(await p.locator('#ask-go').isDisabled(), true);
+  await p.keyboard.press('Enter');
   await input.press('Enter');
   assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
 });

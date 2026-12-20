@@ -196,4 +196,13 @@ test('dueReminders fires within the 2-minute lead window and the 5-minute late w
   assert.equal(S.dueReminders([event], start + S.LATE_REMINDER_MS + 1).length, 0);
   const short = { id: 'short', title: 'Quick', start: '2026-12-11T10:00:00Z', end: '2026-12-11T10:03:00Z' };
   assert.equal(S.dueReminders([short], Date.parse(short.end)).length, 0);
+
+  const key = S.reminderKey(event);
+  assert.equal(key, 'lead@2026-12-11T10:00:00Z');
+  assert.equal(S.isReminderKey(key), true);
+  assert.equal(S.isReminderKey('7a8b9c@google.com'), false);
+  const moved = { ...event, start: '2026-12-11T10:01:00Z', end: '2026-12-11T10:31:00Z' };
+  assert.equal(S.dueReminders([event], start - 60_000, { handled: new Set([key]) }).length, 0);
+  assert.equal(S.dueReminders([moved], start - 60_000, { handled: new Set([key]) }).length, 1);
+  assert.equal(S.dueReminders([event, moved], start - 60_000, { handled: new Set(['lead']) }).length, 0);
 });

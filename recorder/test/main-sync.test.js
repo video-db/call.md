@@ -528,9 +528,18 @@ test('a meeting that just started within 5 minutes triggers late reminder, drops
 function reminderHarness(t) {
   const h = harness();
   h.context.DATA = path.dirname(h.file);
-  for (const fn of ['loadReminders', 'markHandled', 'unmarkHandled']) {
+  h.context.CC = require('../lib/callcard');
+  h.context.callCards = [];
+  h.context.showCards = () => {};
+  h.context.live = (s) => s === 'recording' || s === 'paused';
+  for (const fn of ['loadReminders', 'markHandled', 'putCard', 'dropCard', 'syncCalendarCard']) {
     vm.runInContext(main.match(new RegExp('(async )?function ' + fn + '\\([\\s\\S]*?\\n\\}'))[0], h.context);
   }
+  const baseSetPill = h.context.setPill;
+  h.context.setPill = (slot, v) => {
+    baseSetPill(slot, v);
+    h.context.syncCalendarCard();
+  };
   const realDate = Date;
   let clockOffset = 0;
   h.context.Date = class extends realDate {
@@ -562,6 +571,7 @@ function reminderHarness(t) {
   };
   const shownFor = (eventId, expiresAt) =>
     h.pills.filter(([slot, pill]) => slot === 'reminder' && pill && pill.eventId === eventId && (expiresAt === undefined || pill.expiresAt === expiresAt));
+  const calendarCardFor = (eventId) => h.context.callCards.find((c) => c.kind === 'calendar' && c.eventId === eventId);
 
   return {
     h,
@@ -572,174 +582,250 @@ function reminderHarness(t) {
     runNextCheckTimer,
     drainCheckTimers,
     shownFor,
+    calendarCardFor,
   };
 }
 
-test('same-ID move while the reminder pill is open closes it, unmarks handled, and reminds once at the new time', (t) => {
-  const { h, make, setClockOffset, drainCheckTimers, shownFor } = reminderHarness(t);
+test('reminder pill keeps its event payload so syncCalendarCard shows, updates, and drops the calendar card', (t) => {
+  const { h, make, setClockOffset, drainCheckTimers, shownFor, calendarCardFor } = reminderHarness(t);
 
-  // Move within the 2-min lead window while open.
+  // Opening a reminder keeps event on the pill and creates the calendar card.
   const e1 = make('e1', 'Weekly Sync', 60e3);
   h.context.saveMeetings([e1], 'claude');
   h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder')?.eventId, 'e1');
+  const open1 = h.context.questions.get('reminder');
+  assert.equal(open1?.eventId, 'e1');
+  assert.deepEqual({ ...open1.event }, { ...h.context.S.normalizeUpcoming([e1], 0)[0] });
+  const card1 = calendarCardFor('e1');
+  assert.equal(card1?.id, 'calendar:e1');
+  assert.equal(card1.kind, 'calendar');
+  assert.equal(card1.title, 'Weekly Sync');
 
+  // Moving e1 within the lead window closes the stale id@start pill, updates the calendar card, and reminds once for the new start.
   const e1Near = make('e1', 'Weekly Sync', 90e3);
   h.context.saveMeetings([e1Near], 'claude');
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), false);
-  assert.ok(h.logs.some((l) => l.message === 'reminder card' && l.shows === null && l.reason === 'moved'));
-
   drainCheckTimers();
-  const nearPill = h.context.questions.get('reminder');
+  const open2 = h.context.questions.get('reminder');
   const nearExpiry = Date.parse(e1Near.start) + 5 * 60_000;
-  assert.equal(nearPill?.eventId, 'e1');
-  assert.equal(nearPill.expiresAt, nearExpiry);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), true);
+  assert.equal(open2?.eventId, 'e1');
+  assert.equal(open2.event?.start, e1Near.start);
+  assert.equal(open2.expiresAt, nearExpiry);
+  assert.ok(h.logs.some((l) => l.message === 'reminder card' && l.shows === null && l.reason === 'moved'));
+  const card2 = calendarCardFor('e1');
+  assert.equal(card2?.id, 'calendar:e1');
+  assert.equal(card2.sub, h.context.CC.calendarCard(e1Near, Date.now(), { busy: false, people: false }).sub);
+  assert.equal(Object.hasOwn(h.context.loadReminders().handled, h.context.S.reminderKey(e1)), true);
+  assert.equal(Object.hasOwn(h.context.loadReminders().handled, h.context.S.reminderKey(e1Near)), true);
 
   h.context.setPill('reminder', null);
-  h.context.checkReminders();
-  setClockOffset(150e3);
+  assert.equal(calendarCardFor('e1'), undefined);
   h.context.checkReminders();
   assert.equal(h.context.questions.get('reminder'), undefined);
   assert.equal(shownFor('e1', nearExpiry).length, 1);
 
-  // Move outside the lead window while open.
-  setClockOffset(0);
+  // Moving an open meeting outside the lead window closes the pill and drops the calendar card until the new window arrives.
   const e2 = make('e2', 'Design Review', 60e3);
   h.context.saveMeetings([e2], 'claude');
   h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder')?.eventId, 'e2');
+  assert.equal(calendarCardFor('e2')?.id, 'calendar:e2');
 
   const e2Later = make('e2', 'Design Review', 30 * 60e3);
   h.context.saveMeetings([e2Later], 'claude');
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e2'), false);
   drainCheckTimers();
   assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.equal(calendarCardFor('e2'), undefined);
 
   setClockOffset(29 * 60e3);
   h.context.checkReminders();
-  const laterPill = h.context.questions.get('reminder');
-  const laterExpiry = Date.parse(e2Later.start) + 5 * 60_000;
-  assert.equal(laterPill?.eventId, 'e2');
-  assert.equal(laterPill.expiresAt, laterExpiry);
-
-  h.context.setPill('reminder', null);
-  h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(shownFor('e2', laterExpiry).length, 1);
+  assert.equal(h.context.questions.get('reminder')?.event?.start, e2Later.start);
+  assert.equal(calendarCardFor('e2')?.id, 'calendar:e2');
 });
 
-test('same-ID move just after the reminder pill expires unmarks handled and reminds once at the new time', (t) => {
-  const { h, make, setClockOffset, drainCheckTimers, shownFor } = reminderHarness(t);
+test('a handled meeting that disappears from a read and returns at a different start reminds once; returning at the same start stays handled', (t) => {
+  const { h, baseNow, make, drainCheckTimers, shownFor, calendarCardFor } = reminderHarness(t);
 
-  const e1 = make('e1', 'Weekly Sync', 60e3);
-  h.context.saveMeetings([e1], 'claude');
+  // e1 reminds at start A, disappears from a covered read, then returns at start B -> reminds once at B.
+  const e1A = make('e1', 'Weekly Sync', 60e3);
+  h.context.saveMeetings([e1A], 'claude');
   h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder')?.eventId, 'e1');
+  assert.equal(h.context.questions.get('reminder')?.event?.start, e1A.start);
+  assert.equal(calendarCardFor('e1')?.id, 'calendar:e1');
 
-  // Advance just past expiresAt (start + 5 min) so checkReminders expires the pill while handled stays set.
-  setClockOffset(6 * 60_000 + 1_000);
-  h.context.checkReminders();
+  h.context.saveMeetings([], 'claude', { readFrom: baseNow - 5 * 60_000 });
+  drainCheckTimers();
   assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), true);
-  assert.ok(h.logs.some((l) => l.message === 'reminder card' && l.shows === null && l.reason === 'expired'));
+  assert.equal(calendarCardFor('e1'), undefined);
+  assert.ok(h.logs.some((l) => l.message === 'reminder card' && l.shows === null && l.reason === 'gone'));
 
-  // Move e1 later under the same ID -> unmarks handled immediately and reminds once when due.
-  const e1Moved = make('e1', 'Weekly Sync', 26 * 60e3);
-  h.context.saveMeetings([e1Moved], 'claude');
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), false);
+  const e1B = make('e1', 'Weekly Sync', 90e3);
+  h.context.saveMeetings([e1B], 'claude');
+  drainCheckTimers();
+  const bExpiry = Date.parse(e1B.start) + 5 * 60_000;
+  assert.equal(h.context.questions.get('reminder')?.event?.start, e1B.start);
+  assert.equal(calendarCardFor('e1')?.id, 'calendar:e1');
+  h.context.setPill('reminder', null);
+  h.context.checkReminders();
+  assert.equal(shownFor('e1', bExpiry).length, 1);
+
+  // e2 reminds at start A, disappears from a read, then returns at the same start A -> stays handled.
+  const e2A = make('e2', 'Retro', 60e3);
+  h.context.saveMeetings([e2A], 'claude');
+  h.context.checkReminders();
+  const e2AExpiry = Date.parse(e2A.start) + 5 * 60_000;
+  assert.equal(shownFor('e2', e2AExpiry).length, 1);
+
+  h.context.saveMeetings([], 'claude', { readFrom: baseNow - 5 * 60_000 });
   drainCheckTimers();
   assert.equal(h.context.questions.get('reminder'), undefined);
 
-  setClockOffset(25 * 60e3);
-  h.context.checkReminders();
-  const movedPill = h.context.questions.get('reminder');
-  const movedExpiry = Date.parse(e1Moved.start) + 5 * 60_000;
-  assert.equal(movedPill?.eventId, 'e1');
-  assert.equal(movedPill.expiresAt, movedExpiry);
-
-  h.context.setPill('reminder', null);
-  setClockOffset(25 * 60e3 + 30e3);
-  h.context.checkReminders();
-  setClockOffset(27 * 60e3);
-  h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(shownFor('e1', movedExpiry).length, 1);
-
-  // Move another expired meeting straight into the late window (start <= now) -> still unmarks handled and reminds once.
-  setClockOffset(0);
-  const e2 = make('e2', 'Retro', 60e3);
-  h.context.saveMeetings([e2], 'claude');
-  h.context.checkReminders();
-  setClockOffset(6 * 60_000 + 1_000);
-  h.context.checkReminders();
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e2'), true);
-
-  const e2Late = make('e2', 'Retro', 5 * 60_000);
-  h.context.saveMeetings([e2Late], 'claude');
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e2'), false);
+  h.context.saveMeetings([e2A], 'claude');
   drainCheckTimers();
-  const lateExpiry = Date.parse(e2Late.start) + 5 * 60_000;
-  assert.equal(h.context.questions.get('reminder')?.expiresAt, lateExpiry);
-  h.context.setPill('reminder', null);
-  h.context.checkReminders();
   assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(shownFor('e2', lateExpiry).length, 1);
+  assert.equal(shownFor('e2', e2AExpiry).length, 1);
 });
 
-test('same-ID move between saveMeetings and the 300 ms check reminds exactly once at the new time', (t) => {
-  const { h, make, setClockOffset, pendingCheckTimers, runNextCheckTimer, drainCheckTimers, shownFor } = reminderHarness(t);
+test('moving A -> B -> A before queued checks run never reminds twice for the original start time', (t) => {
+  const { h, make, pendingCheckTimers, runNextCheckTimer, drainCheckTimers, shownFor } = reminderHarness(t);
 
-  // (a) Old pill expires/is dismissed between saveMeetings and its queued 300 ms checkReminders timer.
-  const e1 = make('e1', 'Weekly Sync', -(5 * 60_000 - 1_000));
-  h.context.saveMeetings([e1], 'claude');
-  h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder')?.eventId, 'e1');
+  // (a) Already handled at A: A -> B -> A before queued checks fire (both dismissed and left open) stays handled at A.
+  const e1A = make('e1', 'Standup', 60e3);
+  const e1B = make('e1', 'Standup', 30 * 60e3);
+  const e1AExpiry = Date.parse(e1A.start) + 5 * 60_000;
+
+  h.context.saveMeetings([e1A], 'claude');
   drainCheckTimers();
+  assert.equal(shownFor('e1', e1AExpiry).length, 1);
 
-  const e1Moved = make('e1', 'Weekly Sync', 20 * 60e3);
-  h.context.saveMeetings([e1Moved], 'claude');
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e1'), false);
-  assert.equal(pendingCheckTimers().length, 1);
-
-  setClockOffset(2_000);
+  // Dismissed path: A -> B -> A with queued checks drained at the end.
   h.context.setPill('reminder', null);
-  h.context.checkReminders();
-  runNextCheckTimer();
-  assert.equal(h.context.questions.get('reminder'), undefined);
-
-  setClockOffset(19 * 60e3);
-  h.context.checkReminders();
-  const movedExpiry = Date.parse(e1Moved.start) + 5 * 60_000;
-  assert.equal(h.context.questions.get('reminder')?.expiresAt, movedExpiry);
-  h.context.setPill('reminder', null);
-  h.context.checkReminders();
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(shownFor('e1', movedExpiry).length, 1);
-
-  // (b) Meeting moves again before the first saveMeetings 300 ms check timer fires.
-  setClockOffset(0);
-  const e2 = make('e2', 'Standup', 60e3);
-  h.context.saveMeetings([e2], 'claude'); // queues timer #1
-  h.context.checkReminders(); // opens e2 before timer #1 fires
-  assert.equal(h.context.questions.get('reminder')?.eventId, 'e2');
-
-  const e2Moved = make('e2', 'Standup', 90e3);
-  h.context.saveMeetings([e2Moved], 'claude'); // closes pill, unmarks e2, queues timer #2
-  assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(Object.hasOwn(h.context.loadReminders().handled, 'e2'), false);
+  h.context.saveMeetings([e1B], 'claude');
+  h.context.saveMeetings([e1A], 'claude');
   assert.equal(pendingCheckTimers().length, 2);
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.equal(shownFor('e1', e1AExpiry).length, 1);
 
-  runNextCheckTimer(); // timer #1 opens e2Moved
-  const e2MovedExpiry = Date.parse(e2Moved.start) + 5 * 60_000;
-  assert.equal(h.context.questions.get('reminder')?.expiresAt, e2MovedExpiry);
+  // Check runs while at B (closes pill), then moved back to A: still handled at A.
+  h.context.saveMeetings([e1B], 'claude');
+  drainCheckTimers();
+  h.context.saveMeetings([e1A], 'claude');
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.equal(shownFor('e1', e1AExpiry).length, 1);
 
+  // (b) Never reminded yet: A -> B -> A before queued checks run shows A once even after dismissing.
+  const e2A = make('e2', 'Planning', 60e3);
+  const e2B = make('e2', 'Planning', 90e3);
+  const e2AExpiry = Date.parse(e2A.start) + 5 * 60_000;
+
+  h.context.saveMeetings([e2A], 'claude');
+  h.context.saveMeetings([e2B], 'claude');
+  h.context.saveMeetings([e2A], 'claude');
+  assert.equal(pendingCheckTimers().length, 3);
+
+  runNextCheckTimer();
+  assert.equal(h.context.questions.get('reminder')?.event?.start, e2A.start);
   h.context.setPill('reminder', null);
-  runNextCheckTimer(); // timer #2 must not re-open e2Moved
+  drainCheckTimers();
   h.context.checkReminders();
   assert.equal(h.context.questions.get('reminder'), undefined);
-  assert.equal(shownFor('e2', e2MovedExpiry).length, 1);
+  assert.equal(shownFor('e2', e2AExpiry).length, 1);
+});
+
+test('explicit skips stay keyed by id across moves and occurrence/skip entries older than 24h are pruned', (t) => {
+  const { h, make, setClockOffset, drainCheckTimers } = reminderHarness(t);
+
+  const s1A = make('s1', 'Optional Sync', 60e3);
+  const s1B = make('s1', 'Optional Sync', 90e3);
+  h.context.saveMeetings([s1A], 'claude');
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder')?.eventId, 's1');
+
+  h.context.setPill('reminder', null);
+  h.context.markHandled('s1', true);
+  assert.deepEqual(h.context.loadReminders().skipped, ['s1']);
+
+  // Moving s1 or dropping and re-adding it at a new start time keeps it skipped.
+  h.context.saveMeetings([s1B], 'claude');
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+
+  h.context.saveMeetings([], 'claude', { readFrom: Date.now() - 5 * 60_000 });
+  drainCheckTimers();
+  const s1C = make('s1', 'Optional Sync', 120e3);
+  h.context.saveMeetings([s1C], 'claude');
+  drainCheckTimers();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+
+  // Advance past 24 hours: both occurrence handled keys and skipped ids are pruned.
+  setClockOffset(24 * 60 * 60 * 1000 + 1_000);
+  const pruned = h.context.loadReminders();
+  assert.deepEqual(JSON.parse(JSON.stringify(pruned.handled)), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(pruned.skipped)), []);
+  const saved = h.context.store.readJson(path.join(h.context.DATA, 'reminders.json'), {});
+  assert.equal(saved.version, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.handled)), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.skipped)), []);
+});
+
+test('legacy id-only reminders.json migrates handled entries to the meeting current start only and preserves explicit skips', (t) => {
+  const { h, baseNow, make, drainCheckTimers, shownFor } = reminderHarness(t);
+
+  const e1T1 = make('e1', 'Weekly Sync', 60e3);
+  const g1T1 = make('7a8b9c@google.com', 'Google Invite', 60e3);
+  const f1Raw = {
+    title: 'Standup',
+    start: new Date(baseNow + 60e3).toISOString(),
+    end: new Date(baseNow + 1860e3).toISOString(),
+    link: null,
+    attendees: [],
+  };
+  const [f1T1] = h.context.S.normalizeUpcoming([f1Raw], 0);
+
+  h.context.store.writeJson(h.context.L.upcoming, h.context.S.upcomingDoc([e1T1, g1T1, f1Raw], { source: 'claude', now: baseNow }));
+  h.context.store.writeJson(path.join(h.context.DATA, 'reminders.json'), {
+    handled: {
+      e1: baseNow,
+      '7a8b9c@google.com': baseNow,
+      [f1T1.id]: baseNow,
+      missing: baseNow,
+      stale: baseNow - 25 * 3600e3,
+    },
+    skipped: ['7a8b9c@google.com', 'stale'],
+  });
+
+  // Legacy entries suppress only each meeting's current start T1 and drop stale/missing bare IDs.
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  const migrated = h.context.loadReminders();
+  assert.deepEqual(Object.keys(migrated.handled).sort(), [
+    h.context.S.reminderKey(g1T1),
+    h.context.S.reminderKey(f1T1),
+    h.context.S.reminderKey(e1T1),
+  ].sort());
+  assert.deepEqual(migrated.skipped, ['7a8b9c@google.com']);
+
+  // Moving to T2 (and bringing back missing) reminds for e1 and missing once, while g1 remains skipped.
+  const e1T2 = make('e1', 'Weekly Sync', 90e3);
+  const g1T2 = make('7a8b9c@google.com', 'Google Invite', 90e3);
+  const missingT2 = make('missing', 'Back Again', 90e3);
+  h.context.saveMeetings([e1T2, g1T2, missingT2], 'claude');
+  drainCheckTimers();
+
+  const e1T2Expiry = Date.parse(e1T2.start) + 5 * 60_000;
+  assert.equal(h.context.questions.get('reminder')?.eventId, 'e1');
+  assert.equal(h.context.questions.get('reminder').event?.start, e1T2.start);
+  h.context.setPill('reminder', null);
+
+  h.context.checkReminders();
+  const missingExpiry = Date.parse(missingT2.start) + 5 * 60_000;
+  assert.equal(h.context.questions.get('reminder')?.eventId, 'missing');
+  assert.equal(h.context.questions.get('reminder').event?.start, missingT2.start);
+  h.context.setPill('reminder', null);
+
+  h.context.checkReminders();
+  assert.equal(h.context.questions.get('reminder'), undefined);
+  assert.equal(shownFor('e1', e1T2Expiry).length, 1);
+  assert.equal(shownFor('missing', missingExpiry).length, 1);
+  assert.equal(shownFor('7a8b9c@google.com').length, 0);
 });

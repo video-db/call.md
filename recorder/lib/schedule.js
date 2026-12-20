@@ -131,10 +131,22 @@ function safeLink(link) {
   }
 }
 
+const REMINDER_ISO_TAIL_RE = /@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Occurrence key (`${id}@${start}`) so a moved meeting is tracked separately from an earlier start time. */
+function reminderKey(eventOrId, start) {
+  if (eventOrId && typeof eventOrId === 'object') return `${eventOrId.id}@${eventOrId.start}`;
+  return start !== undefined ? `${eventOrId}@${start}` : String(eventOrId);
+}
+
+function isReminderKey(key) {
+  return typeof key === 'string' && REMINDER_ISO_TAIL_RE.test(key);
+}
+
 /** Events to remind about now: starting within the lead time, or begun a few minutes ago. */
 function dueReminders(events, now, { leadMs = REMINDER_LEAD_MS, handled = new Set() } = {}) {
   return events.filter((e) => {
-    if (handled.has(e.id)) return false;
+    if (handled.has(e.id) || handled.has(reminderKey(e))) return false;
     const start = Date.parse(e.start);
     const end = Date.parse(e.end);
     const until = start - now;
@@ -311,6 +323,8 @@ module.exports = {
   activeUpcoming,
   mergeUpcoming,
   upcomingDoc,
+  reminderKey,
+  isReminderKey,
   dueReminders,
   matchEvent,
   endRules,

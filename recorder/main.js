@@ -5314,19 +5314,11 @@ function saveMeetings(events, source, { calendar = true, readFrom } = {}) {
   } else {
     const now = Date.now();
     const previous = store.readJson(L.upcoming, {});
-    const prevById = new Map(S.normalizeUpcoming(previous, 0).map((e) => [e.id, e]));
+    const prevEvents = S.normalizeUpcoming(previous, 0);
+    if (prevEvents.length && typeof loadReminders === 'function') loadReminders(prevEvents);
     const merged = S.mergeUpcoming(previous, events, { source, now, readFrom });
     store.writeJson(L.upcoming, S.upcomingDoc(merged, { source, now }));
-    for (const next of merged) {
-      const prev = prevById.get(next.id);
-      if (prev && prev.start !== next.start) {
-        if (typeof unmarkHandled === 'function') unmarkHandled(next.id);
-        if (typeof questions !== 'undefined' && questions.get('reminder')?.eventId === next.id) {
-          log('info', 'reminder card', { shows: null, reason: 'moved' });
-          setPill('reminder', null);
-        }
-      }
-    }
+    if (!prevEvents.length && typeof loadReminders === 'function') loadReminders(merged);
   }
   setTimeout(checkReminders, 300);
 }
@@ -5719,26 +5711,115 @@ function stopAgentRuns(why) {
   if (meetingsJobStop) meetingsJobStop.abort(why);
 }
 
-// A reminder is handled as soon as it appears. Only an explicit skip hides the row action.
-function loadReminders() {
-  const raw = store.readJson(path.join(DATA, 'reminders.json'), {}) || {};
+// A reminder is handled per occurrence (id@start) as soon as it appears. Explicit skips stay keyed by event id.
+function loadReminders(events) {
+  const file = path.join(DATA, 'reminders.json');
+  const raw = store.readJson(file, null);
+  if (!raw || typeof raw !== 'object') return { handled: {}, skipped: [], skippedAt: {} };
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const handled = Object.fromEntries(Object.entries(raw.handled || {}).filter(([, at]) => at > cutoff));
-  const skipped = Array.isArray(raw.skipped) ? raw.skipped.filter(id => Object.hasOwn(handled, id)) : [];
-  return { handled, skipped };
+  let known = Array.isArray(events) ? events : null;
+  let hasUpcoming = Array.isArray(events);
+  if (!known && typeof L !== 'undefined' && L?.upcoming) {
+    const doc = store.readJson(L.upcoming, null);
+    if (doc && (Array.isArray(doc) || Array.isArray(doc.events))) {
+      hasUpcoming = true;
+      known = S.normalizeUpcoming(doc, 0);
+    }
+  }
+  const byId = new Map((known || []).map((e) => [e.id, e]));
+  const rawHandled = raw.handled && typeof raw.handled === 'object' ? raw.handled : {};
+  const handled = {};
+  let dirty = false;
+  for (const [key, at] of Object.entries(rawHandled)) {
+    if (!Number.isFinite(at) || at <= cutoff) {
+      dirty = true;
+      continue;
+    }
+    if (raw.version === 2 && S.isReminderKey(key)) {
+      handled[key] = Math.max(handled[key] || 0, at);
+    } else if (byId.has(key)) {
+      const occ = S.reminderKey(byId.get(key));
+      handled[occ] = Math.max(handled[occ] || 0, at);
+      dirty = true;
+    } else if (S.isReminderKey(key)) {
+      handled[key] = Math.max(handled[key] || 0, at);
+      if (raw.version !== 2) dirty = true;
+    } else if (hasUpcoming) {
+      dirty = true;
+    } else {
+      handled[key] = at;
+    }
+  }
+  const skippedAt = {};
+  if (raw.skippedAt && typeof raw.skippedAt === 'object') {
+    for (const [id, at] of Object.entries(raw.skippedAt)) {
+      if (id && Number.isFinite(at) && at > cutoff) skippedAt[id] = at;
+      else dirty = true;
+    }
+  }
+  if (Array.isArray(raw.skipped)) {
+    for (const id of raw.skipped) {
+      if (typeof id !== 'string' || !id || Object.hasOwn(skippedAt, id)) continue;
+      let at = Number.isFinite(rawHandled[id]) ? rawHandled[id] : 0;
+      if (!at) {
+        for (const [k, v] of Object.entries(rawHandled)) {
+          if (Number.isFinite(v) && k.startsWith(`${id}@`) && v > at) at = v;
+        }
+      }
+      if (at > cutoff) {
+        skippedAt[id] = at;
+        if (!raw.skippedAt || !Object.hasOwn(raw.skippedAt, id)) dirty = true;
+      } else {
+        dirty = true;
+      }
+    }
+  }
+  const skipped = Object.keys(skippedAt);
+  if (hasUpcoming && raw.version !== 2) dirty = true;
+  if (dirty && (hasUpcoming || raw.version === 2)) {
+    try {
+      store.writeJson(file, { version: 2, handled, skipped, skippedAt });
+    } catch {
+      // Keep the in-memory view if disk write fails during a read.
+    }
+  }
+  return { handled, skipped, skippedAt };
 }
 
-function markHandled(id, skip = false) {
-  const { handled, skipped } = loadReminders();
-  if (skip && !skipped.includes(id)) skipped.push(id);
-  store.writeJson(path.join(DATA, 'reminders.json'), { handled: { ...handled, [id]: Date.now() }, skipped });
-}
-
-function unmarkHandled(id) {
-  const { handled, skipped } = loadReminders();
-  if (!Object.hasOwn(handled, id) || skipped.includes(id)) return;
-  delete handled[id];
-  store.writeJson(path.join(DATA, 'reminders.json'), { handled, skipped });
+function markHandled(target, skip = false) {
+  const now = Date.now();
+  const doc = typeof L !== 'undefined' && L?.upcoming ? store.readJson(L.upcoming, null) : null;
+  const hasUpcoming = Boolean(doc && (Array.isArray(doc) || Array.isArray(doc.events)));
+  const known = hasUpcoming ? S.normalizeUpcoming(doc, 0) : [];
+  const byId = new Map(known.map((e) => [e.id, e]));
+  const { handled, skippedAt } = loadReminders(hasUpcoming ? known : undefined);
+  let id = null;
+  let occ = null;
+  if (target && typeof target === 'object') {
+    id = target.id ? String(target.id) : null;
+    if (id && target.start) occ = S.reminderKey(id, target.start);
+  } else if (typeof target === 'string' && target) {
+    if (byId.has(target)) {
+      id = target;
+      occ = S.reminderKey(byId.get(target));
+    } else if (S.isReminderKey(target)) {
+      occ = target;
+      id = target.replace(/@[^@]+$/, '');
+    } else {
+      id = target;
+      const openEvent = typeof questions !== 'undefined' ? questions.get('reminder')?.event : null;
+      if (openEvent && openEvent.id === id && openEvent.start) occ = S.reminderKey(openEvent);
+    }
+  }
+  const nextHandled = occ ? { ...handled, [occ]: now } : { ...handled };
+  const nextSkippedAt = skip && id ? { ...skippedAt, [id]: now } : { ...skippedAt };
+  const allMigrated = Object.keys(nextHandled).every((k) => S.isReminderKey(k));
+  store.writeJson(path.join(DATA, 'reminders.json'), {
+    ...(allMigrated ? { version: 2 } : {}),
+    handled: nextHandled,
+    skipped: Object.keys(nextSkippedAt),
+    skippedAt: nextSkippedAt,
+  });
 }
 
 /**
@@ -5772,26 +5853,38 @@ function checkReminders() {
   }
   const settings = getSettings();
   const events = upcomingMeetings(settings); // a list gone stale (no calendar now) raises no reminder cards
-  // and takes back one showing for a meeting no longer in it
+  // and takes back one showing for a meeting no longer in it or moved to another start time
   const still = questions.get('reminder');
-  if (still && still.eventId && !events.some((e) => e.id === still.eventId)) {
-    log('info', 'reminder card', { shows: null, reason: 'gone' });
+  if (still && still.eventId) {
+    const stillKey = still.event ? S.reminderKey(still.event) : null;
+    const match = events.find((e) => (stillKey ? S.reminderKey(e) === stillKey : e.id === still.eventId));
+    if (!match) {
+      const moved = events.some((e) => e.id === still.eventId);
+      log('info', 'reminder card', { shows: null, reason: moved ? 'moved' : 'gone' });
+      setPill('reminder', null);
+    }
+  }
+  const rem = loadReminders(events);
+  if (still && still.eventId && Array.isArray(rem.skipped) && rem.skipped.includes(still.eventId) && questions.get('reminder')) {
     setPill('reminder', null);
   }
   if (settings.reminders.enabled === false || questions.get('reminder')) return;
-  const handled = new Set(Object.keys(loadReminders().handled));
+  const handled = new Set([...Object.keys(rem.handled || {}), ...(rem.skipped || [])]);
   const due = S.dueReminders(events, now, { leadMs: (settings.reminders.lead_minutes || 2) * 60_000, handled });
   if (!due.length) return;
   const m = recorder.m;
   const pick = Q.pickReminder(due, { status: recorder.status, eventId: m && m.event ? m.event.id : null, startedAt: m ? m.startedAt : null, paused: dndActive(now) });
-  pick.quiet.forEach((id) => markHandled(id));
+  pick.quiet.forEach((id) => {
+    const quiet = due.find((e) => e.id === id);
+    markHandled(quiet ? S.reminderKey(quiet) : id);
+  });
   const event = pick.show;
   if (!event) return;
-  markHandled(event.id);
+  markHandled(S.reminderKey(event));
   const { busy } = pick;
   log('info', 'reminder card', { shows: 'calendar', late: Date.parse(event.start) <= now, busy });
   // The call card at the top right asks (it shows even with the controls hidden), in place of a notification.
-  setPill('reminder', Q.reminderPill(event, now, { busy }));
+  setPill('reminder', { ...Q.reminderPill(event, now, { busy }), event });
 }
 
 // ------------------------------------------------------ control routes

@@ -3775,27 +3775,91 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     await page.locator('#people-btn').click();
     assertSame(await waitIconsSettled(page, '#more .pp-pen svg'), peopleRef, `people panel (${dpr}x)`);
 
-    // Flow 5: resizeSmoothly inside pop-more clears the pop class and resumes icon snapping.
+    // Flow 5: resizeSmoothly inside pop-more keeps the pop class, finishes pop-in without jumping, skips snapping during pop, and resumes snapping afterwards.
     await page.evaluate(() => closeMore());
     await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
     await waitIconsSettled(page, '#msg-tile svg');
-    await page.locator('#people-btn').click();
-    await page.waitForFunction(() => panel.classList.contains('pop-more'));
-    await page.evaluate(() => {
-      resizeSmoothly(() => {
-        emit({
-          type: 'state',
-          state: {
-            names: true,
-            people: [
-              { key: 'a', label: 'Speaker 1', sec: 12 },
-              { key: 'b', label: 'Speaker 2', sec: 8 },
-              { key: 'c', label: 'Speaker 3', sec: 4 },
-            ],
-          },
-        });
+    const popMoreTrace = await page.evaluate(() => new Promise((resolve, reject) => {
+      const deadline = performance.now() + 2000;
+      const scaleOf = () => {
+        const tf = getComputedStyle(panel).transform;
+        return !tf || tf === 'none' ? 1 : new DOMMatrixReadOnly(tf).a;
+      };
+      const snapOf = sel => [...panel.querySelectorAll(sel)].map(el => {
+        const st = getComputedStyle(el);
+        return [st.getPropertyValue('--snap-x').trim(), st.getPropertyValue('--snap-y').trim()];
       });
-    });
+      const sameSnap = (a, b) => a.length === b.length && a.every((v, i) => v[0] === b[i][0] && v[1] === b[i][1]);
+      const runningPop = () => panel.getAnimations().find(a => a.animationName === 'pop-in' && a.playState === 'running') || null;
+      peopleBtn.click();
+      const waitMid = () => {
+        if (performance.now() > deadline) return reject(new Error('timed out waiting for pop-more mid-pop'));
+        const s = scaleOf();
+        if (!panel.classList.contains('pop-more') || !runningPop() || !(s >= 0.949 && s < 0.995)) {
+          return requestAnimationFrame(waitMid);
+        }
+        const preSnap = snapOf('#more svg[data-display-icon]');
+        alignPanelIcons();
+        const snapChangedDuringPop = !sameSnap(snapOf('#more svg[data-display-icon]'), preSnap);
+        const scaleBefore = s;
+        const rectBefore = panel.getBoundingClientRect();
+        resizeSmoothly(() => {
+          emit({
+            type: 'state',
+            state: {
+              names: true,
+              people: [
+                { key: 'a', label: 'Speaker 1', sec: 12 },
+                { key: 'b', label: 'Speaker 2', sec: 8 },
+                { key: 'c', label: 'Speaker 3', sec: 4 },
+              ],
+            },
+          });
+        });
+        const popKept = panel.classList.contains('pop-more');
+        const popRunning = Boolean(runningPop());
+        const scaleAfter = scaleOf();
+        const rectAfter = panel.getBoundingClientRect();
+        const postResizeSnapBase = snapOf('#more svg[data-display-icon]');
+        alignPanelIcons();
+        let snapUnchangedAfterResize = sameSnap(snapOf('#more svg[data-display-icon]'), postResizeSnapBase);
+        let prevScale = scaleAfter;
+        let monotonic = true;
+        const watch = () => {
+          if (performance.now() > deadline) return reject(new Error('timed out waiting for pop-more end'));
+          const cur = scaleOf();
+          if (cur < prevScale - 0.002) monotonic = false;
+          prevScale = cur;
+          if (panel.classList.contains('pop-more')) {
+            if (!sameSnap(snapOf('#more svg[data-display-icon]'), postResizeSnapBase)) snapUnchangedAfterResize = false;
+          }
+          if (runningPop()) return requestAnimationFrame(watch);
+          resolve({
+            popKept,
+            popRunning,
+            snapChangedDuringPop,
+            snapUnchangedAfterResize,
+            scaleBefore,
+            scaleAfter,
+            rectBeforeWidth: rectBefore.width,
+            rectAfterWidth: rectAfter.width,
+            monotonic,
+            endScale: cur,
+          });
+        };
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(waitMid);
+    }));
+    assert.equal(popMoreTrace.popKept, true, `pop-more kept on resize (${dpr}x)`);
+    assert.equal(popMoreTrace.popRunning, true, `pop-more animation running on resize (${dpr}x)`);
+    assert.equal(popMoreTrace.snapChangedDuringPop, false, `pop-more skips snapping (${dpr}x)`);
+    assert.equal(popMoreTrace.snapUnchangedAfterResize, true, `pop-more skips snapping after resize (${dpr}x)`);
+    assert.ok(Math.abs(popMoreTrace.scaleAfter - popMoreTrace.scaleBefore) < 0.012, `pop-more no scale jump (${dpr}x): ${popMoreTrace.scaleBefore} -> ${popMoreTrace.scaleAfter}`);
+    assert.ok(Math.abs(popMoreTrace.rectAfterWidth - popMoreTrace.rectBeforeWidth) < 1.5, `pop-more no width jump (${dpr}x): ${popMoreTrace.rectBeforeWidth} -> ${popMoreTrace.rectAfterWidth}`);
+    assert.equal(popMoreTrace.monotonic, true, `pop-more scale monotonic (${dpr}x)`);
+    assert.ok(Math.abs(popMoreTrace.endScale - 1) < 0.003, `pop-more ended at scale 1 (${dpr}x): ${popMoreTrace.endScale}`);
+
     const people3After = await waitIconsSettled(page, '#more .pp-pen svg');
     const stateAfterPopMore = await page.evaluate(() => ({
       popMore: panel.classList.contains('pop-more'),
@@ -3806,22 +3870,81 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     assert.deepEqual(stateAfterPopMore, { popMore: false, popBack: false, morphing: false, animating: false }, `resize during pop-more (${dpr}x)`);
     assertSame(people3After, people3Ref, `resize during pop-more (${dpr}x)`);
 
-    // Flow 6: resizeSmoothly inside pop-back clears the pop class and resumes icon snapping.
-    await page.evaluate(() => closeMore());
-    await page.waitForFunction(() => panel.classList.contains('pop-back'));
-    await page.evaluate(() => {
-      resizeSmoothly(() => {
-        emit({
-          type: 'pill',
-          pill: {
-            kind: 'saved',
-            tag: 'Saved',
-            text: 'Saved to Call.md with summary, transcript, and action items ready to open in your browser.',
-            closable: true,
-          },
-        });
+    // Flow 6: resizeSmoothly inside pop-back keeps the pop class, finishes pop-in without jumping, skips snapping during pop, and resumes snapping afterwards.
+    const popBackTrace = await page.evaluate(() => new Promise((resolve, reject) => {
+      const deadline = performance.now() + 2000;
+      const scaleOf = () => {
+        const tf = getComputedStyle(panel).transform;
+        return !tf || tf === 'none' ? 1 : new DOMMatrixReadOnly(tf).a;
+      };
+      const snapOf = sel => [...panel.querySelectorAll(sel)].map(el => {
+        const st = getComputedStyle(el);
+        return [st.getPropertyValue('--snap-x').trim(), st.getPropertyValue('--snap-y').trim()];
       });
-    });
+      const sameSnap = (a, b) => a.length === b.length && a.every((v, i) => v[0] === b[i][0] && v[1] === b[i][1]);
+      const runningPop = () => panel.getAnimations().find(a => a.animationName === 'pop-in' && a.playState === 'running') || null;
+      closeMore();
+      const waitMid = () => {
+        if (performance.now() > deadline) return reject(new Error('timed out waiting for pop-back mid-pop'));
+        const s = scaleOf();
+        if (!panel.classList.contains('pop-back') || !runningPop() || !(s >= 0.949 && s < 0.995)) {
+          return requestAnimationFrame(waitMid);
+        }
+        const preSnap = snapOf('#msg-tile svg');
+        alignPanelIcons();
+        const snapChangedDuringPop = !sameSnap(snapOf('#msg-tile svg'), preSnap);
+        const scaleBefore = s;
+        resizeSmoothly(() => {
+          emit({
+            type: 'pill',
+            pill: {
+              kind: 'saved',
+              tag: 'Saved',
+              text: 'Saved to Call.md with summary, transcript, and action items ready to open in your browser.',
+              closable: true,
+            },
+          });
+        });
+        const popKept = panel.classList.contains('pop-back');
+        const popRunning = Boolean(runningPop());
+        const scaleAfter = scaleOf();
+        const postResizeSnapBase = snapOf('#msg-tile svg');
+        alignPanelIcons();
+        let snapUnchangedAfterResize = sameSnap(snapOf('#msg-tile svg'), postResizeSnapBase);
+        let prevScale = scaleAfter;
+        let monotonic = true;
+        const watch = () => {
+          if (performance.now() > deadline) return reject(new Error('timed out waiting for pop-back end'));
+          const cur = scaleOf();
+          if (cur < prevScale - 0.002) monotonic = false;
+          prevScale = cur;
+          if (panel.classList.contains('pop-back')) {
+            if (!sameSnap(snapOf('#msg-tile svg'), postResizeSnapBase)) snapUnchangedAfterResize = false;
+          }
+          if (runningPop()) return requestAnimationFrame(watch);
+          resolve({
+            popKept,
+            popRunning,
+            snapChangedDuringPop,
+            snapUnchangedAfterResize,
+            scaleBefore,
+            scaleAfter,
+            monotonic,
+            endScale: cur,
+          });
+        };
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(waitMid);
+    }));
+    assert.equal(popBackTrace.popKept, true, `pop-back kept on resize (${dpr}x)`);
+    assert.equal(popBackTrace.popRunning, true, `pop-back animation running on resize (${dpr}x)`);
+    assert.equal(popBackTrace.snapChangedDuringPop, false, `pop-back skips snapping (${dpr}x)`);
+    assert.equal(popBackTrace.snapUnchangedAfterResize, true, `pop-back skips snapping after resize (${dpr}x)`);
+    assert.ok(Math.abs(popBackTrace.scaleAfter - popBackTrace.scaleBefore) < 0.012, `pop-back no scale jump (${dpr}x): ${popBackTrace.scaleBefore} -> ${popBackTrace.scaleAfter}`);
+    assert.equal(popBackTrace.monotonic, true, `pop-back scale monotonic (${dpr}x)`);
+    assert.ok(Math.abs(popBackTrace.endScale - 1) < 0.003, `pop-back ended at scale 1 (${dpr}x): ${popBackTrace.endScale}`);
+
     const bannerAfterPopBack = await waitIconsSettled(page, '#msg-tile svg');
     const stateAfterPopBack = await page.evaluate(() => ({
       popMore: panel.classList.contains('pop-more'),
@@ -3832,6 +3955,59 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     assert.deepEqual(stateAfterPopBack, { popMore: false, popBack: false, morphing: false, animating: false }, `resize during pop-back (${dpr}x)`);
     for (const [i, icon] of bannerAfterPopBack.entries()) {
       assert.ok(icon.errX < 0.03 && icon.errY < 0.03, `resize during pop-back (${dpr}x)[${i}]: dev-px err (${icon.errX}, ${icon.errY})`);
+    }
+
+    // Flow 7: clearPanelSize() directly inside pop-more keeps pop-more running to completion and resumes snapping afterwards.
+    await page.evaluate(() => emit({ type: 'state', state: { screen: { available: true, canPick: true } } }));
+    const clearTrace = await page.evaluate(() => new Promise((resolve, reject) => {
+      const deadline = performance.now() + 2000;
+      const scaleOf = () => {
+        const tf = getComputedStyle(panel).transform;
+        return !tf || tf === 'none' ? 1 : new DOMMatrixReadOnly(tf).a;
+      };
+      const runningPop = () => panel.getAnimations().find(a => a.animationName === 'pop-in' && a.playState === 'running') || null;
+      moreBtn.click();
+      const waitMid = () => {
+        if (performance.now() > deadline) return reject(new Error('timed out waiting for clearPanelSize mid-pop'));
+        const s = scaleOf();
+        if (!panel.classList.contains('pop-more') || !runningPop() || !(s >= 0.949 && s < 0.995)) {
+          return requestAnimationFrame(waitMid);
+        }
+        const scaleBefore = s;
+        clearPanelSize();
+        const popKept = panel.classList.contains('pop-more');
+        const popRunning = Boolean(runningPop());
+        const scaleAfter = scaleOf();
+        let prevScale = scaleAfter;
+        let monotonic = true;
+        const watch = () => {
+          if (performance.now() > deadline) return reject(new Error('timed out waiting for clearPanelSize pop end'));
+          const cur = scaleOf();
+          if (cur < prevScale - 0.002) monotonic = false;
+          prevScale = cur;
+          if (runningPop()) return requestAnimationFrame(watch);
+          resolve({ popKept, popRunning, scaleBefore, scaleAfter, monotonic, endScale: cur });
+        };
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(waitMid);
+    }));
+    assert.equal(clearTrace.popKept, true, `clearPanelSize keeps pop-more (${dpr}x)`);
+    assert.equal(clearTrace.popRunning, true, `clearPanelSize keeps pop-in running (${dpr}x)`);
+    assert.ok(Math.abs(clearTrace.scaleAfter - clearTrace.scaleBefore) < 0.012, `clearPanelSize no scale jump (${dpr}x): ${clearTrace.scaleBefore} -> ${clearTrace.scaleAfter}`);
+    assert.equal(clearTrace.monotonic, true, `clearPanelSize scale monotonic (${dpr}x)`);
+    assert.ok(Math.abs(clearTrace.endScale - 1) < 0.003, `clearPanelSize ended at scale 1 (${dpr}x): ${clearTrace.endScale}`);
+
+    const moreAfterClear = await waitIconsSettled(page, '#more .mscr svg[data-display-icon]');
+    const stateAfterClear = await page.evaluate(() => ({
+      popMore: panel.classList.contains('pop-more'),
+      popBack: panel.classList.contains('pop-back'),
+      morphing: panel.classList.contains('morphing'),
+      animating: panelAnimating(),
+    }));
+    assert.deepEqual(stateAfterClear, { popMore: false, popBack: false, morphing: false, animating: false }, `clearPanelSize during pop-more (${dpr}x)`);
+    for (const [i, icon] of moreAfterClear.entries()) {
+      assert.ok(icon.errX < 0.03 && icon.errY < 0.03, `clearPanelSize during pop-more (${dpr}x)[${i}]: dev-px err (${icon.errX}, ${icon.errY})`);
     }
   }
 });

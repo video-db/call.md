@@ -15,6 +15,63 @@ const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
 const MORPH_MS = 260;
 let contentKey = null;
 let morphTimer2 = null;
+let popTimer = null;
+let popUntil = 0;
+
+function hasPopClass() {
+  return panel.classList.contains('pop-more') || panel.classList.contains('pop-back');
+}
+
+function runningPop() {
+  return panel.getAnimations().find(a => a.animationName === 'pop-in' && a.playState === 'running') || null;
+}
+
+function cancelPopClear() {
+  clearTimeout(popTimer);
+  popTimer = null;
+  popUntil = 0;
+}
+
+function finishPop() {
+  cancelPopClear();
+  if (!hasPopClass()) return;
+  panel.classList.remove('pop-more', 'pop-back');
+  settlePanel();
+}
+
+function rearmPopClear() {
+  clearTimeout(popTimer);
+  popTimer = null;
+  if (!hasPopClass()) {
+    popUntil = 0;
+    return;
+  }
+  const now = performance.now();
+  const anim = runningPop();
+  if (anim) {
+    const rem = Number(anim.effect?.getComputedTiming().activeDuration) - Number(anim.currentTime || 0);
+    if (Number.isFinite(rem) && rem > 0) popUntil = Math.max(popUntil, now + rem + 20);
+  }
+  if (!popUntil) popUntil = now + MORPH_MS;
+  popTimer = setTimeout(() => {
+    const active = runningPop();
+    const rem = active ? Number(active.effect?.getComputedTiming().activeDuration) - Number(active.currentTime || 0) : 0;
+    if (Number.isFinite(rem) && rem > 1 && rem <= MORPH_MS) {
+      popTimer = setTimeout(finishPop, Math.ceil(rem) + 16);
+      return;
+    }
+    finishPop();
+  }, Math.max(0, popUntil - now));
+}
+
+panel.addEventListener('animationend', e => {
+  if (e.target === panel && e.animationName === 'pop-in' && !runningPop()) finishPop();
+});
+
+function panelSize() {
+  const cs = getComputedStyle(panel);
+  return { width: parseFloat(cs.width) || 0, height: parseFloat(cs.height) || 0 };
+}
 
 function keyFor(mode) {
   // A question is the same question while its words count down; a toast is a new one when its words change.
@@ -52,14 +109,15 @@ function startMorph(mode) {
 /** A change to what the panel shows within one mode (a tab, a page, pictures): its size eases instead of jumping. */
 function resizeSmoothly(change) {
   if (REDUCED.matches || panel.hidden || !panel.classList.contains('show') || panel.classList.contains('morphing')) return change();
-  const from = panel.getBoundingClientRect();
+  const from = panelSize();
   change();
   easePanelSize(from);
 }
 
 function clearPanelSize() {
   clearTimeout(morphTimer2);
-  panel.classList.remove('morphing', 'pop-more', 'pop-back');
+  rearmPopClear();
+  panel.classList.remove('morphing');
   panel.style.width = '';
   panel.style.height = '';
   panel.style.removeProperty('--more-w');
@@ -71,10 +129,10 @@ function settlePanel() {
 
 function easePanelSize(from) {
   if (REDUCED.matches) return;
-  const to = panel.getBoundingClientRect();
+  const to = panelSize();
   if (Math.abs(to.width - from.width) < 1 && Math.abs(to.height - from.height) < 1) return undefined;
   clearTimeout(morphTimer2);
-  panel.classList.remove('pop-more', 'pop-back');
+  rearmPopClear();
   // The ⋮ list hangs from its right edge: its rows keep their final width there while the panel grows or shrinks.
   if (panel.classList.contains('more-open')) {
     const cs = getComputedStyle(panel);
@@ -124,16 +182,15 @@ function releaseWidthAfter(el, ms) {
 function finishMorph(m) {
   if (!m) return;
   clearTimeout(morphTimer2);
+  cancelPopClear();
   panel.classList.remove('pop-more', 'pop-back');
   if (m.pop) {
     // A size easing in the list (resizeSmoothly) stops here, so it must not leave its size behind.
     clearPanelSize();
     void panel.offsetWidth; // restart the animation
     panel.classList.add(m.pop);
-    morphTimer2 = setTimeout(() => {
-      panel.classList.remove(m.pop);
-      settlePanel();
-    }, MORPH_MS);
+    popUntil = performance.now() + MORPH_MS;
+    rearmPopClear();
     return;
   }
   for (const g of panel.querySelectorAll(':scope > .ghost')) g.remove();

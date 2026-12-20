@@ -222,7 +222,8 @@ function alignIcons(b, origin = b.left, top = b.top) {
 }
 
 function panelAnimating() {
-  if (!REDUCED.matches && (panel.classList.contains('morphing') || panel.classList.contains('fresh'))) return true;
+  if (!REDUCED.matches && (panel.classList.contains('morphing') || panel.classList.contains('fresh') ||
+    panel.classList.contains('pop-more') || panel.classList.contains('pop-back'))) return true;
   return panel.getAnimations({ subtree: true }).some(a =>
     a.playState === 'running' &&
     !a.effect?.pseudoElement &&

@@ -322,9 +322,11 @@ function fitBarIcons() {
 }
 
 // Snap each wave bar width, equal gap, and integer vertical bounds in device pixels.
+// The bars have no viewBox (one user unit is one CSS pixel) and each is its own compositor layer, which lands on a
+// whole device pixel: measure from the rounded origin so every bar edge is a whole device pixel while the bar scales on Y.
 function alignWaveBars(svg, left, top) {
   const scale = devicePixelRatio;
-  const x = Math.fround(left * scale), y = Math.fround(top * scale);
+  const x = Math.round(left * scale), y = Math.round(top * scale);
   const barPx = Math.max(1, Math.round(2.5 * scale));
   const gapPx = Math.max(1, Math.round(2 * scale));
   const totalPx = 3 * barPx + 2 * gapPx;

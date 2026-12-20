@@ -235,12 +235,31 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     assert.deepEqual(await look(), { switchVisible: true, mode: 'here', appChecked: 'false', hereChecked: 'true', appLabel: 'Claude', hereLabel: 'Codex', disabled: true, placeholder: 'Available after the call', suggestions: [true, true, true], hasFoot: false, hasOldToggle: false });
     assert.equal(await p.locator('#ask-go').isDisabled(), true);
     for (const scheme of ['light', 'dark']) { await p.emulateMedia({ colorScheme: scheme }); await railShot(`ask-here-recording-${scheme}`); }
+    // Signing out with local chat on clears a cloud draft so Enter cannot send it to Codex.
+    await give({ answerHere: on });
+    await p.locator('#ask-target-app').click();
+    await p.locator('#ask-input').focus();
+    await p.locator('#ask-input').fill('Cloud draft before sign-out');
+    assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), true);
+    await give({ account: { signedIn: false }, answerHere: on });
+    assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+    assert.equal(await p.locator('#ask-input').inputValue(), '', 'signing out with local chat on clears a cloud draft');
+    assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false, 'forced flip to local blurs Ask input');
+    assert.equal(await p.locator('#ask-go').isDisabled(), true);
+    await p.keyboard.press('Enter');
+    await p.locator('#ask-input').press('Enter');
+    assert.equal(await p.evaluate(() => window.qa.asked.some((m) => (m.type === 'ask' || m.type === 'ask-here') && m.question === 'Cloud draft before sign-out')), false, 'Enter cannot send cleared cloud draft to Codex');
     // Off again: single Ask field for Claude, local draft cleared, and no answer left on the page.
     await give({ answerHere: on });
+    await p.locator('#ask-target-here').click();
+    await p.locator('#ask-input').focus();
     await p.locator('#ask-input').fill('Local draft before disable');
+    assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), true);
     await give({});
     assert.equal(await p.locator('#ask-input').inputValue(), '', 'turning off local chat clears a local draft');
+    assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false, 'forced flip to app blurs Ask input');
     assert.equal(await p.locator('#ask-go').isDisabled(), true);
+    await p.keyboard.press('Enter');
     await p.locator('#ask-input').press('Enter');
     assert.equal(await p.evaluate(() => window.qa.asked.some((m) => m.type === 'ask' && m.question === 'Local draft before disable')), false, 'Enter cannot send cleared local draft to Claude');
     assert.deepEqual(await look(), { switchVisible: false, mode: 'ask', appChecked: 'true', hereChecked: 'false', appLabel: 'Claude', hereLabel: 'Codex', disabled: false, placeholder: 'Ask Claude about this call', suggestions: [false, false, false], hasFoot: false, hasOldToggle: false });

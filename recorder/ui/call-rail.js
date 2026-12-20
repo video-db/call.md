@@ -240,7 +240,7 @@
       S.askTarget = target;
       const consent = doc.getElementById('ask-here-consent');
       if (target === 'ask' && consent) consent.hidden = true;
-      updateAsk(ctx);
+      updateAsk(ctx, true);
       if (focusInput && !input.disabled) input.focus({ preventScroll: true });
     };
     appBtn.addEventListener('click', () => setTarget('ask', false));
@@ -288,19 +288,18 @@
     return card;
   }
   /** Syncs Ask's target switcher, placeholder, suggestion dispatch and consent/answer visibility with state. */
-  function updateAsk(ctx) {
+  function updateAsk(ctx, chosen = false) {
     const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
     if (!box || !input || !switcher) return;
-    const wasHere = box.dataset.mode === 'here', prevAgent = box.dataset.agent || '';
-    if (!answerHere(S.state).here) {
-      S.askTarget = 'ask';
-      if (wasHere) {
-        input.value = '';
-        if (doc.activeElement === input && typeof input.blur === 'function') input.blur();
-      }
-    }
+    const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', wanted = S.askTarget;
+    if (!answerHere(S.state).here) S.askTarget = 'ask';
     const t = askTargetState(S.state, S.askTarget), stop = $('ask-here-stop'), go = $('ask-go');
-    if (t.mode === 'here') S.askTarget = 'here';
+    S.askTarget = t.mode;
+    const forcedFlip = (Boolean(prevMode) && prevMode !== t.mode && (!chosen || t.mode !== wanted)) || !t.visible;
+    if (forcedFlip) {
+      input.value = '';
+      if (doc.activeElement === input && typeof input.blur === 'function') input.blur();
+    }
     const agent = hereAgent(S.state);
     const busy = Boolean(stop && !stop.hidden);
     box.hidden = !t.visible;

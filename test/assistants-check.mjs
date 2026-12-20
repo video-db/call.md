@@ -842,7 +842,7 @@ const PREVIEW = [
   { start: new Date(2026, 11, 15, 10).toISOString(), title: 'Hiring: final round', where: 'Teams', people: 2 },
 ];
 const EA = (id, state = 'ready', extra = {}) => E(id, state, { account: id === CLAUDE ? EMAIL : 'alex@chatgpt.example.com', ...extra });
-const FOUND = { engine: CLAUDE, updatedAt: AT, result: 'ok', count: 3, preview: PREVIEW, calendar_account: 'lalit@gmail.example' };
+const FOUND = { engine: CLAUDE, updatedAt: AT, result: 'ok', count: 3, preview: PREVIEW, calendar_account: 'sam@example.com' };
 const setupSheet = (s) => s.getByRole('dialog');
 const setupButton = (s, name) => setupSheet(s).getByRole('button', { name, exact: true });
 const meetingSwitch = (s) => s.locator('#meetings-sync');
@@ -1064,7 +1064,7 @@ test('The first Continue checks the account; the second consents, fetches and sh
   assert.deepEqual(await setupSheet(s).locator('.sheet-meeting small').allTextContents(), ['Meet · 4 people', 'Zoom · 6 people', 'Teams · 2 people']);
   await shot(s, '03-success');
   await setupButton(s, 'Done').click();
-  assert.match(await s.locator('#meetings-card').innerText(), /Upcoming meetings\s*lalit@gmail\.example's calendar\s*Updated 10:42 · 3 meetings · via Claude Code \(alex@example\.com\)/);
+  assert.match(await s.locator('#meetings-card').innerText(), /Upcoming meetings\s*sam@example\.com's calendar\s*Updated 10:42 · 3 meetings · via Claude Code \(alex@example\.com\)/);
   assert.equal(await s.locator('#meetings-actions').isVisible(), true);
   assert.equal(await s.locator('#meetings-setup').isHidden(), true);
   assert.equal(await meetingSwitch(s).isChecked(), true);

@@ -344,9 +344,18 @@ test('X11 leaves background opens and successful foreground activation alone', (
   assert.equal(h.requests.length, 0);
 });
 
-test('macOS, Windows, Wayland and XWayland never use the X11 retry', () => {
+test('an X11 session with a stale Wayland display still uses the X11 helper', () => {
+  const h = harness({ platform: 'linux', env: { XDG_SESSION_TYPE: 'x11', DISPLAY: ':7', WAYLAND_DISPLAY: 'wayland-0' } });
+  h.controller.open();
+  const w = h.current();
+  w.emit('ready-to-show');
+  assert.equal(w.inactive, true);
+  assert.equal(h.requests.length, 1);
+});
+
+test('macOS, Windows and Wayland never use the X11 retry', () => {
   for (const [platform, env] of [['darwin', {}], ['win32', {}], ['linux', { XDG_SESSION_TYPE: 'wayland' }],
-    ['linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }]]) {
+    ['linux', { WAYLAND_DISPLAY: 'wayland-0' }]]) {
     const h = harness({ platform, env });
     h.controller.openSettings();
     const w = h.current();

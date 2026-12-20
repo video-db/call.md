@@ -55,7 +55,7 @@ function shapeWidget(platform = process.platform, env = process.env) {
   if (platform === 'win32') return true;
   if (platform !== 'linux') return false;
   if (xwayland) return true;
-  if (env.WAYLAND_DISPLAY) return false;
+  if (waylandSession(env)) return false;
   return env.XDG_SESSION_TYPE === 'x11' || (!env.XDG_SESSION_TYPE && Boolean(env.DISPLAY));
 }
 
@@ -141,7 +141,7 @@ function widgetRects(parts, { width, height }, platform = process.platform) {
 
 /**
  * Linux under native Wayland: a window can't place itself, so the compositor chooses where it opens. Some sessions don't
- * set XDG_SESSION_TYPE; then a Wayland display means Wayland. Under XWayland, windows place themselves.
+ * set XDG_SESSION_TYPE; then a Wayland display means Wayland (lib/session.js). Under XWayland, windows place themselves.
  */
 const placedByCompositor = (platform = process.platform, env = process.env) => platform === 'linux' && !xwayland && waylandSession(env);
 

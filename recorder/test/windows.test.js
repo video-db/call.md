@@ -68,7 +68,11 @@ test('Windows and X11 use the widget shape from the first click, without togglin
   assert.equal(windows.shapeWidget('win32', {}), true);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }), false);
   assert.equal(windows.shapeWidget('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' }), false);
+  // An explicit X11 session wins over a stale Wayland display, as in lib/session.js: the shape, not forwarding.
+  assert.equal(windows.shapeWidget('linux', { XDG_SESSION_TYPE: 'x11', DISPLAY: ':7', WAYLAND_DISPLAY: 'wayland-0' }), true);
+  assert.equal(windows.shapeWidget('linux', { XDG_SESSION_TYPE: 'tty', DISPLAY: ':7' }), false);
   for (const over of [false, true, false]) windows.widgetHit({ setIgnoreMouseEvents: assert.fail }, over, 'linux', x11);
+  for (const over of [false, true, false]) windows.widgetHit({ setIgnoreMouseEvents: assert.fail }, over, 'linux', { ...x11, DISPLAY: ':7', WAYLAND_DISPLAY: 'wayland-0' });
 });
 
 test('X11 leaves the gaps, transparent corners and old positions out of the widget shape', () => {

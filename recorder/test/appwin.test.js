@@ -684,3 +684,28 @@ test('Windows starts Calls minimised, keeps its taskbar window on close and lets
   w.close();
   assert.ok(w.isDestroyed());
 });
+
+test('openSettings maps old tab names and field deep links to their new sections for the instant shell', () => {
+  for (const [opts, expectedTab] of [
+    [{ tab: 'coach' }, 'transcript'],
+    [{ tab: 'assistants' }, 'ai'],
+    [{ tab: 'ask' }, 'ai'],
+    [{ tab: 'about' }, 'account'],
+    [{ tab: 'general', focus: 'detect-calls' }, 'recording'],
+    [{ tab: 'general', focus: 'minimise-bar' }, 'appearance'],
+    [{ tab: 'general', focus: 'key-record' }, 'shortcuts'],
+    [{ tab: 'general', focus: 'open-calls' }, 'general'],
+    [{ tab: 'assistants', focus: 'answer-here' }, 'ai'],
+    [{ tab: 'assistants', focus: 'summary-prompt' }, 'ai'],
+    [{ tab: 'assistants', focus: 'meetings-sync' }, 'calendar'],
+    [{ tab: 'assistants', focus: 'meetings-setup' }, 'calendar'],
+    [{ tab: 'coach', focus: 'apikey' }, 'account'],
+  ]) {
+    const h = harness();
+    h.controller.openSettings(opts);
+    const w = h.current();
+    w.webContents.emit('did-finish-load');
+    const openMsg = w.sent.find(([, m]) => m.type === 'open');
+    assert.equal(openMsg[1].tab, expectedTab, JSON.stringify(opts));
+  }
+});

@@ -580,52 +580,54 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .agent-toggle[aria-pressed="true"] { background: var(--tonal-bg); color: var(--tonal-fg); }
 
 /* The window can paint Settings while its isolated renderer starts. */
-.win .content.settings-content { overflow-y: scroll; }
-/* The pane's media queries measure the full slot, including padding and the scrollbar. */
 .main:has(> .settings-content) { container-type: inline-size; }
-.content.settings-content { padding: 20px 32px 0; scrollbar-gutter: stable; }
-.settings-loading { max-width: 640px; font: 450 14px/20px var(--font); color: var(--win-text); }
-.settings-loading nav { display: flex; gap: 22px; height: 31px; border-bottom: 1px solid var(--win-hair); margin-bottom: 18px; color: var(--win-muted); }
-.settings-loading nav > * { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 10px; font-weight: 500; flex: none; }
-.settings-loading svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-loading strong { color: var(--win-text); box-shadow: 0 2px currentColor; }
-.settings-loading strong svg { color: var(--accent); }
-@container (max-width: 640px) {
-  .settings-loading nav { gap: 14px; }
-  .settings-loading nav > * { gap: 5px; }
+.content.settings-content { padding: 0; overflow: hidden; display: flex; }
+.win .content.settings-content { overflow: hidden; }
+.settings-loading { flex: 1; min-width: 0; height: 100%; display: flex; font: 450 14px/20px var(--font); color: var(--win-text); }
+.settings-loading nav { flex: 0 0 196px; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 12px; background: var(--win-side); border-right: 1px solid var(--win-hair); color: var(--win-muted); overflow-y: auto; }
+.settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px; border-radius: 8px; font: 500 13px/18px var(--font); white-space: nowrap; flex: none; }
+.settings-loading nav svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.settings-loading nav strong { background: var(--win-pick); color: var(--win-text); }
+.settings-loading nav strong svg { color: var(--accent); }
+.settings-loading .nav-spacer { flex: 1; min-height: 8px; }
+.settings-loading .nav-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--win-hair); }
+.settings-loading .settings-main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 32px 0; display: flex; flex-direction: column; }
+.win .settings-loading .settings-main { overflow-y: scroll; }
+.win .settings-loading .settings-main::-webkit-scrollbar { width: 8px; }
+.win .settings-loading .settings-main::-webkit-scrollbar-thumb { background: var(--selected); border: 2px solid var(--bg); border-radius: 4px; }
+.settings-loading .settings-main > :is(.settings-panel, footer) { max-width: 640px; width: 100%; }
+@container (max-width: 560px) {
+  .settings-loading nav { flex-basis: 52px; padding: 12px 8px 10px; overflow: visible; }
+  .settings-loading nav > :is(strong, span), .settings-loading nav .nav-foot > * { justify-content: center; padding: 0; gap: 0; min-width: 36px; height: 36px; }
+  .settings-loading nav > :is(strong, span) span, .settings-loading nav .nav-foot > * span { display: none; }
+  .settings-loading .settings-main { padding: 16px 20px 0; }
 }
-@container (max-width: 584px) {
-  .settings-loading nav { margin-inline: -20px; justify-content: space-between; gap: 0; }
-  .settings-loading nav > * { gap: 3px; }
-}
-.settings-loading nav.compact { height: 37px; }
-.settings-loading nav.compact > * { justify-content: center; padding: 0 8px 6px; min-width: 36px; gap: 5px; }
-.settings-loading nav.compact > span span { display: none; }
 .settings-loading section { padding: 0 16px; background: var(--win-fill); border-radius: 12px; margin-bottom: 16px; }
 .settings-loading section div { display: flex; align-items: center; min-height: 54px; padding: 11px 0; gap: 12px; }
 .settings-loading section div:not(:last-child) { border-bottom: 1px solid var(--win-hair); }
-.settings-loading section svg { margin-left: -8px; color: var(--win-faint); width: 14px; height: 14px; }
-.settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; }
+.settings-loading section svg { margin-left: -8px; color: var(--win-faint); width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.settings-loading h2 svg { width: 14px; height: 14px; margin-left: 4px; vertical-align: -4px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .settings-loading section .with-hint { min-height: 73px; }
 .settings-loading section .with-hint .sk { width: 132px; align-self: flex-start; }
 .settings-loading section span { margin-left: auto; }
 .settings-loading h2 { margin: 22px 2px 8px; color: var(--win-faint); font: 600 11px/1 var(--font); letter-spacing: .06em; text-transform: uppercase; }
-.settings-loading section + h2:has(svg) { line-height: 18px; }
-.settings-loading nav + h2 { margin-top: 0; }
+.settings-loading h2:has(svg) { line-height: 18px; }
+.settings-loading .settings-panel > h2:first-child { margin-top: 0; }
 .settings-loading p { margin: 0 2px 10px; color: var(--win-muted); font-size: 13px; }
-.settings-loading footer { position: sticky; bottom: 0; background: var(--win-bg); color: var(--win-muted); padding: 12px 0 4px; font-size: 12.5px; }
+.settings-loading footer { margin-top: auto; position: sticky; bottom: 0; background: var(--win-bg); color: var(--win-muted); padding: 12px 0; font-size: 12.5px; }
 .settings-loading .sk { margin: 0 0 0 auto; animation-iteration-count: 5; }
 .settings-loading section .stack { display: block; }
-.settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 36px; }
+.settings-loading .stack .sk { display: block; width: 100%; max-width: none; height: 120px; margin: 8px 0 38px; }
 .settings-loading .ask-default { padding-top: 6px; }
 .settings-loading .ask-default .assistant { gap: 14px; min-height: 48px; padding: 6px 0; border: 0; }
 .settings-loading .assistant .assistant-mark { margin: 0; width: 30px; height: 30px; background: var(--win-fill-2); }
 .settings-loading .assistant .assistant-mark svg { margin: 0; width: 20px; height: 20px; fill: currentColor; stroke: none; opacity: .35; }
 .settings-loading .assistant .assistant-mark path { fill: var(--win-text); }
 .settings-loading .ask-default .assistant + div:not(.assistant) { margin-top: 6px; border-top: 1px solid var(--win-hair); }
+.settings-loading .summary-card > div { flex-wrap: wrap; }
 .settings-loading .summary-card > div:first-child { min-height: 55px; }
 .settings-loading .summary-card > div:nth-child(2) { border: 0; }
-.settings-loading .summary-card .summary-name { margin-left: 0; }
+.settings-loading .summary-card .summary-name { flex: 1 1 140px; margin-left: 0; }
 .settings-loading .summary-name svg { width: 18px; height: 18px; padding: 2px; margin-left: 2px; vertical-align: -4px; }
 .settings-loading .summary-card .summary-engines { max-width: none; flex: none; }
 .settings-loading .summary-card .toggle { flex: none; }

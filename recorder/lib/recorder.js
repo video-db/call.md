@@ -6531,7 +6531,7 @@ class Recorder {
    * Returns at once ({ ok } or { ok: false, message }); the page follows through rerenderReview, and a failure keeps the
    * shown version and says so (d.summaryRewriteFailed).
    */
-  rewriteSummary(meetingId, { instruction = '', chips = 0 } = {}) {
+  rewriteSummary(meetingId, { instruction = '', chips = 0, language } = {}) {
     if (this.closed || this.quitting) return { ok: false, message: 'Call.md is closing.' };
     // Over the limit is refused, never cut: the person sees why, and nothing they typed is silently dropped.
     if (typeof instruction === 'string' && instruction.replace(/\r\n?/g, '\n').trim().length > Versions.MAX_INSTRUCTION) return { ok: false, message: 'Keep it under 2,000 characters.' };
@@ -6542,7 +6542,9 @@ class Recorder {
     const { dir } = ready;
     const settings = this.d.getSettings();
     const engineChosen = summaryEngines.engineOf(settings);
-    const props = { engine: engineChosen, chips: Math.min(Array.isArray(chips) ? chips.length : Number(chips) || 0, 9), version: Math.min(ready.versions.versions.length + 1, Versions.MAX_VERSIONS) };
+    const picked = toLanguageCode(language);
+    if (language !== undefined && language !== 'auto' && !picked) return { ok: false, message: 'Choose a language from the list.' };
+    const props = { engine: engineChosen, language_set: Boolean(picked), chips: Math.min(Array.isArray(chips) ? chips.length : Number(chips) || 0, 9), version: Math.min(ready.versions.versions.length + 1, Versions.MAX_VERSIONS) };
     this.track('callmd_summary_rewrite_started', props);
     this.summaryRewrites.add(meetingId);
     const finish = (status, reason, message) => {
@@ -6557,7 +6559,7 @@ class Recorder {
       if (!info || !sources.length) return finish('failed', 'no_speech', 'Couldn’t rewrite the summary. The current one is kept.');
       const stopped = () => (this.closed || this.quitting ? { status: 'failed', reason: 'interrupted' } : null);
       try {
-        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: settings.summary_language, instruction: words });
+        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: picked || settings.summary_language, instruction: words });
         const written = await this.writeSummaryText({ meetingId, info, settings, promptText, sources, stopped, rewrite: true });
         if (written.stop) return finish('failed', 'interrupted', null);
         if (written.signin) return finish('failed', 'signin', this.credentialMessage('Sign in to VideoDB to rewrite the summary.'));
@@ -6570,7 +6572,7 @@ class Recorder {
         if (!now.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
         // The body's hash identifies this version's summary.md, whatever header the file has (lib/summary-commit.js).
         const markdownHash = SUMMARY.summaryBodyHash(SUMMARY.summaryMarkdown({ title: '', startedAt: 0, durationSec: 0 }, written.summary));
-        const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, markdown_hash: markdownHash, instruction: words, ...written.fallback };
+        const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, markdown_hash: markdownHash, instruction: words, language: picked, ...written.fallback };
         let hashFailed = false;
         const nextVersions = Versions.addVersion(now.versions, entry, {
           hashesOf: (evicted) => {

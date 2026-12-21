@@ -69,7 +69,7 @@ test('versions: the first summary seeds version 1; past five the oldest rewrite 
   const summary = (n) => ({ overview: [{ text: `v${n}`, at: 0, quote: '' }], keyPoints: [], decisions: [], actionItems: [] });
   const hash = (n) => n.toString(16).padStart(64, '0');
   let state = V.seedVersions({ status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1), markdown_hash: hash(1) });
-  assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ id: `v1-${hash(1).slice(0, 16)}`, at: 1, instruction: null }] });
+  assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ id: `v1-${hash(1).slice(0, 16)}`, at: 1, instruction: null, language: null }] });
   for (let n = 2; n <= 7; n++) state = V.addVersion(state, { at: n, engine: 'codex', summary: summary(n), markdown_hash: hash(n), instruction: `ask ${n}` });
   assert.equal(state.versions.length, V.MAX_VERSIONS);
   assert.deepEqual(state.versions.map((v) => v.summary.overview[0].text), ['v1', 'v4', 'v5', 'v6', 'v7']);
@@ -281,4 +281,21 @@ test('six rewrites keep five versions with the first one, and summary.md always 
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
   assert.match(ctx.text(), /The team agreed on Friday\./);
   assert.equal(ctx.state().markdown_hash, S.summaryBodyHash(ctx.text()));
+});
+
+test('Rewrite uses the Summary language prompt, remembers only explicit picks and refuses unknown choices', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten], settings: { summary_language: 'fr' } });
+  const rewrite = (language) => ctx.rec.rewriteSummary(ctx.id, { instruction: 'Shorter', language });
+  await rewrite('es').job;
+  await rewrite('auto').job;
+  await rewrite(undefined).job;
+  assert.equal(rewrite('xx').ok, false);
+  const line = (label) => `Write a concise, factual summary of this call. Write every summary item in ${label}, even if speakers switch languages or the focus requests another language. Preserve names and technical terms.`;
+  assert.deepEqual(ctx.prompts.map((p) => p.split('\n')[0]), ['French', 'Spanish', 'French', 'French'].map(line));
+  assert.match(ctx.prompts[1], /short title in the language of the summary/);
+  assert.equal(ctx.settings.summary_language, 'fr');
+  assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.language), [null, 'es', null, null]);
+  const events = ctx.tracked.filter(([name]) => name.startsWith('callmd_summary_rewrite_'));
+  assert.deepEqual(events.map(([, props]) => props.language_set), [true, true, false, false, false, false]);
+  assert.doesNotMatch(JSON.stringify(events), /Shorter|Spanish|"es"/);
 });

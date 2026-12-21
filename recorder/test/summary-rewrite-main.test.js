@@ -9,6 +9,7 @@ const path = require('path');
 const vm = require('vm');
 const SummaryVersions = require('../lib/summary-versions');
 const summaryEngines = require('../lib/summary-engines');
+const { LANGUAGES } = require('../lib/languages');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 const stateSource = main.match(/function summaryRewriteState\(id, model\) \{[\s\S]*?\n\}/)[0];
@@ -18,7 +19,7 @@ function context({ settings = {}, signedIn = true, running = false, versions = n
   const calls = [];
   let saved = { ...settings };
   const ctx = vm.createContext({
-    SummaryVersions, summaryEngines, DATA: '/data',
+    SummaryVersions, summaryEngines, LANGUAGES, DATA: '/data',
     getSettings: () => saved,
     setSettings: (patch) => { calls.push(['setSettings', patch]); saved = { ...saved, ...patch }; },
     auth: { status: () => ({ signedIn }) },
@@ -40,7 +41,14 @@ test('the page state: ready and signed in can rewrite; signed out on VideoDB fad
   const ready = { summaryData: { status: 'ready' } };
   const a = context({ settings: { summary_recent: ['Shorter'] }, versions: { count: 2, current: 1, list: [] } });
   const s = a.ctx.summaryRewriteState('id', ready);
-  assert.deepEqual(JSON.parse(JSON.stringify(s)), { summaryVersions: { count: 2, current: 1, list: [] }, summaryRewrite: { can: true, running: false, why: null }, summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits.' }, summaryRecent: ['Shorter'], summaryKeptEdit: null });
+  const plain = JSON.parse(JSON.stringify(s));
+  assert.deepEqual(plain.summaryLanguage.choices[0], { code: 'auto', label: 'Automatic' });
+  assert.equal(plain.summaryLanguage.choices.length, LANGUAGES.length);
+  delete plain.summaryLanguage;
+  assert.deepEqual(plain, { summaryVersions: { count: 2, current: 1, list: [] }, summaryRewrite: { can: true, running: false, why: null }, summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits.' }, summaryRecent: ['Shorter'], summaryKeptEdit: null });
+  assert.equal(s.summaryLanguage.selected, 'auto');
+  assert.equal(context({ settings: { summary_language: 'hi' } }).ctx.summaryRewriteState('id', ready).summaryLanguage.selected, 'hi');
+  assert.equal(context({ settings: { summary_language: 'klingon' } }).ctx.summaryRewriteState('id', ready).summaryLanguage.selected, 'auto');
   assert.equal(context({ signedIn: false }).ctx.summaryRewriteState('id', ready).summaryRewrite.why, 'signin');
   // Codex writes it on the person's own plan: signed out doesn't stop it.
   assert.equal(context({ signedIn: false, settings: { summary_engine: 'codex' } }).ctx.summaryRewriteState('id', ready).summaryRewrite.why, null);
@@ -60,6 +68,11 @@ test('rewrite-summary passes the words on, keeps them as a recent instruction, a
   assert.equal(a.calls[0][2].instruction, 'Add risks');
   assert.deepEqual(Array.from(a.calls[0][2].chips), ['Add risks']);
   assert.deepEqual(Array.from(a.saved().summary_recent), ['Add risks', 'Shorter']);
+  assert.equal(a.calls[0][2].language, undefined, 'no language sent: the recorder uses Settings');
+  const lang = context({ settings: { summary_language: 'fr' } });
+  await lang.ctx.act({ type: 'rewrite-summary', id: 'id', instruction: 'x', language: 'ja' });
+  assert.equal(lang.calls[0][2].language, 'ja');
+  assert.equal(lang.saved().summary_language, 'fr');
   const gone = context({ here: false });
   assert.equal((await gone.ctx.act({ type: 'rewrite-summary', id: 'id', instruction: 'x' })).ok, false);
   assert.equal(gone.calls.length, 0);

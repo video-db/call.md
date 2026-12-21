@@ -2726,47 +2726,57 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
   }
 });
 
-test('Settings search announces its result count politely and marks the sections that match, without a visual change', async (t) => {
+test('Settings search announces its result count politely, once typing stops, and leaves the tabs\' state alone', async (t) => {
   const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
   const p = await page(t, 'settings', base, { pane: true });
   await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
   await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
   const status = p.locator('#search-status');
   const input = p.locator('#settings-search');
-  const current = () => p.evaluate(() => [...document.querySelectorAll('.tabs [role="tab"][aria-current]')].map((b) => b.id.replace('tabbtn-', '')));
+  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 2000 });
   assert.equal(await status.getAttribute('role'), 'status');
   assert.equal(await status.getAttribute('aria-live'), 'polite');
   assert.equal(await input.getAttribute('aria-describedby'), 'search-status');
   assert.equal(await status.textContent(), '', 'silent until a search');
-  assert.deepEqual(await current(), []);
+  assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
 
-  await input.fill('silence');
+  // Typing: nothing is announced per keystroke; the count follows once typing stops.
+  await input.pressSequentially('silence', { delay: 20 });
+  assert.equal(await status.textContent(), '', 'not announced while typing');
   const rows = await p.evaluate(() => document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length);
-  assert.equal(await status.textContent(), rows === 1 ? '1 result' : `${rows} results`);
   assert.ok(rows >= 1);
-  assert.deepEqual(await current(), ['recording'], 'only the section with matches is marked');
+  await heard(rows === 1 ? '1 result' : `${rows} results`);
+  assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0, 'no per-section signal');
   assert.equal(await p.locator('#tabbtn-general').getAttribute('aria-selected'), 'true', 'tab selection for arrow keys is untouched');
+  assert.equal(await p.locator('.tabs [role="tab"][aria-selected="true"]').count(), 1);
 
   await input.fill('claude');
-  assert.match(await status.textContent(), /^\d+ results?$/);
-  assert.ok((await current()).length >= 1);
+  await heard(await p.evaluate(() => {
+    const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length;
+    return n === 1 ? '1 result' : `${n} results`;
+  }));
 
   await input.fill('zzzz');
-  assert.equal(await status.textContent(), 'No results');
-  assert.deepEqual(await current(), []);
+  await heard('No settings match');
+  assert.equal(await p.locator('#search-empty-title').textContent(), 'No settings match “zzzz”');
 
+  // A count not yet announced is dropped when the search is cleared, and Esc and both Clear buttons still work.
+  await input.fill('silence');
   await input.press('Escape');
-  assert.equal(await status.textContent(), '', 'Esc still clears, and the announcement with it');
+  assert.equal(await status.textContent(), '', 'Esc empties the region at once');
+  await p.waitForTimeout(600);
+  assert.equal(await status.textContent(), '', 'a pending count never lands after the search was cleared');
   assert.equal(await input.inputValue(), '');
-  assert.deepEqual(await current(), []);
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
 
   await input.fill('zzzz');
+  await heard('No settings match');
   await p.locator('#search-empty-clear').click();
   assert.equal(await status.textContent(), '');
   await input.fill('silence');
+  await heard(rows === 1 ? '1 result' : `${rows} results`);
   await p.locator('#settings-search-clear').click();
-  assert.equal(await status.textContent(), '', 'Clear search clears the announcement');
-  assert.deepEqual(await current(), []);
+  assert.equal(await status.textContent(), '', 'Clear search empties the announcement');
   assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
   const box = await status.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
   assert.deepEqual(box, [1, 1], 'the live region takes no room');

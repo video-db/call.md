@@ -1,1 +1,1 @@
-- **Search in Settings.** Screen readers now hear how many results a search found, or that there are none, and which sections have matches. Nothing changes on screen.
+- **Search in Settings.** Screen readers now hear how many results a search found, or that no settings match, once you stop typing. Nothing changes on screen.

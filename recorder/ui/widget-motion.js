@@ -37,6 +37,7 @@ function finishPop() {
   if (!hasPopClass()) return;
   panel.classList.remove('pop-more', 'pop-back');
   settlePanel();
+  if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
 }
 
 function rearmPopClear() {
@@ -66,6 +67,11 @@ function rearmPopClear() {
 
 panel.addEventListener('animationend', e => {
   if (e.target === panel && e.animationName === 'pop-in' && !runningPop()) finishPop();
+  if ((e.animationName === 'words-in' || e.animationName === 'pop-in') && typeof whatsNewCardSync === 'function') whatsNewCardSync();
+});
+
+panel.addEventListener('transitionend', e => {
+  if (e.propertyName === 'opacity' && typeof whatsNewCardSync === 'function') whatsNewCardSync();
 });
 
 function panelSize() {
@@ -76,7 +82,7 @@ function panelSize() {
 function keyFor(mode) {
   // A question is the same question while its words count down; a toast is a new one when its words change.
   if (mode === 'msg') return `msg|${pill.kind || ''}|${pill.slot || ''}|${pill.tag || ''}`;
-  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.tag || ''}|${flash.text || ''}`;
+  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.tag || ''}|${flash.text || ''}`;
   if (mode === 'setup') return `setup|${pill && pill.step}`;
   return mode;
 }
@@ -149,6 +155,7 @@ function easePanelSize(from) {
   morphTimer2 = setTimeout(() => {
     clearPanelSize();
     settlePanel();
+    if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
   }, MORPH_MS);
 }
 
@@ -213,10 +220,12 @@ function finishMorph(m) {
     panel.style.height = '';
     panel.classList.remove('morphing');
     settlePanel();
+    if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
   }, MORPH_MS);
 }
 
 let listSent = null; // what main was told last (null: nothing yet, so a page that reloads tells it again)
+let panelShowFrame = 0;
 function renderPanel() {
   // The list shows over whatever the panel had (a question, setup, a toast) when it was opened; a new
   // question arriving closes it, and what was there comes back when it closes. The same question sent again (main
@@ -240,6 +249,7 @@ function renderPanel() {
       panel.dataset.tone = '';
     }
     if (!mode) {
+      if (panelShowFrame) { cancelAnimationFrame(panelShowFrame); panelShowFrame = 0; }
       panel.classList.remove('show');
       panelHideTimer = setTimeout(() => {
         panel.hidden = true;
@@ -262,7 +272,13 @@ function renderPanel() {
     setupBox.hidden = mode !== 'setup';
     panel.hidden = false;
     placeMore(mode === 'more'); // once it is on screen, so its width is known
-    requestAnimationFrame(() => panel.classList.add('show'));
+    if (panelShowFrame) cancelAnimationFrame(panelShowFrame);
+    panelShowFrame = requestAnimationFrame(() => {
+      panelShowFrame = 0;
+      if (!panelMode) return;
+      panel.classList.add('show');
+      whatsNewCardSync();
+    });
   }
   if (mode === 'setup' && filledWith !== pill) {
     fillSetup(pill);
@@ -335,6 +351,7 @@ function render() {
   renderPanel();
   holdPeek();
   tipCardSync();
+  whatsNewCardSync();
   placeStack();
   tipSync();
 }

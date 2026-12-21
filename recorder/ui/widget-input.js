@@ -20,6 +20,7 @@ function stopCount() {
   render();
 }
 function countIn() {
+  CAP.dropMessages(messages, 'whatsnew');
   countdown = 3;
   const tick = () => {
     countdown -= 1;
@@ -193,6 +194,7 @@ msgClose.addEventListener('click', (e) => {
     send({ type: 'pill-action', id: pill.skip || 'dismiss', slot: pill.slot || null, intent: pill.intent });
     return;
   }
+  if (flash && flash.kind === 'whatsnew') send({ type: 'whatsnew-action', act: 'close', version: flash.version || null });
   if (flash && flash.kind === 'tip' && flash.id) send({ type: 'tip-close', id: flash.id });
   CAP.dismissMessage(messages);
   render();

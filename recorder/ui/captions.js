@@ -403,9 +403,9 @@
   // the answer to a click on a line of the transcript, so it shows at once; what it covers waits and comes back.
   // following: "Claude is following this call", the one-line notice once the assistant opened on the call; it says what
   // just happened, so it goes before the recording notice, which comes back after.
-  const RANK = { pin: 5, alert: 4, following: 4, notice: 3, saved: 3, nudge: 2, hint: 1, tip: 0 };
+  const RANK = { pin: 5, alert: 4, following: 4, notice: 3, saved: 3, nudge: 2, hint: 1, whatsnew: 0, tip: 0 };
   // A message that waited this long (unseen) no longer matters: a coach tip is about the moment it came.
-  const STALE_MS = { pin: 5000, alert: 120000, notice: 120000, saved: 120000, following: 60000, nudge: 45000, hint: 60000, tip: 20000 };
+  const STALE_MS = { pin: 5000, alert: 120000, notice: 120000, saved: 120000, following: 60000, nudge: 45000, hint: 60000, whatsnew: 120000, tip: 20000 };
   /*
    * How long a message stays: a confirmation 4 s, a coach
    * tip 12 s (it stays in the transcript after), a tip about Call.md (lib/tips.js) 10 s, the recording notice 10 s, something to fix 8 s (10 s when the caller
@@ -416,6 +416,7 @@
   // A coach tip is read during a call, so it stays a little longer than a tip about Call.md.
   const SHOW_MS = { confirm: 4000, tip: 10000, coach: 12000, notice: 10000, following: 6000, warn: 8000, warnLong: 10000, withActions: 8000 };
   function showFor(kind, f, hasActions) {
+    if (kind === 'whatsnew') return { ms: 0, warn: false };
     const asked = Number(f.ms) || 0;
     const warn = f.warn === true || kind === 'alert' || (kind === 'hint' && asked >= 8000);
     let ms = kind === 'notice' ? SHOW_MS.notice : kind === 'nudge' ? SHOW_MS.coach : kind === 'tip' ? SHOW_MS.tip : warn ? (asked >= 10000 ? SHOW_MS.warnLong : SHOW_MS.warn) : SHOW_MS.confirm;
@@ -424,7 +425,7 @@
     else if (hasActions) ms = Math.max(ms, SHOW_MS.withActions);
     return { ms, warn };
   }
-  const WAITS = new Set(['notice']); // kinds that never push the message on screen away: they come next
+  const WAITS = new Set(['notice', 'whatsnew']); // kinds that never push the message on screen away: they come next
   const COPIED_MS = 1500; // "Copied" after the Copy button
   const MAX_WAITING = 6;
   const rankOf = (kind) => (RANK[kind] === undefined ? RANK.hint : RANK[kind]);
@@ -442,6 +443,15 @@
       .map((a) => ({ id: a.id, label: a.label.trim(), ...(typeof a.title === 'string' && a.title ? { title: a.title } : {}), ...(a.primary === true ? { primary: true } : {}), ...(a.quiet === true ? { quiet: true } : {}) }));
   }
 
+  /** The highlights carried on a What's new bar card, at most three. */
+  function cleanWhatsNewItems(items) {
+    if (!Array.isArray(items)) return [];
+    return items
+      .filter((it) => it && typeof it.id === 'string' && it.id && typeof it.title === 'string' && it.title.trim() && typeof it.target === 'string' && it.target)
+      .slice(0, 3)
+      .map((it) => ({ id: it.id, title: it.title.trim(), body: typeof it.body === 'string' ? it.body.trim() : '', target: it.target }));
+  }
+
   /**
    * A new short message: { kind, tag, text, ms, actions, slot, meeting }. Shown now, or queued behind
    * something more important. A slot names a message that says the current state of one thing
@@ -449,16 +459,51 @@
    * stale ones never pile up.
    */
   function pushMessage(q, f, now, { held = false } = {}) {
-    if (!f || typeof f.text !== 'string' || !f.text.trim()) return false;
+    if (!f) return false;
     const kind = RANK[f.kind] === undefined ? 'hint' : f.kind;
+    const items = kind === 'whatsnew' ? cleanWhatsNewItems(f.items) : [];
+    if (kind === 'whatsnew' ? !items.length : (typeof f.text !== 'string' || !f.text.trim())) return false;
     const actions = cleanActions(f.actions);
     const { ms, warn } = showFor(kind, f, actions.length > 0);
     const slot = typeof f.slot === 'string' && f.slot ? f.slot : null;
     const meeting = typeof f.meeting === 'string' && f.meeting ? f.meeting : null; // which call a Watch or Open button opens
     const tip = kind === 'nudge' && Number.isInteger(f.tip) ? f.tip : null; // the coach tip it shows (addTip's id)
     const id = kind === 'tip' && typeof f.id === 'string' && f.id ? f.id : null; // a tip about Call.md: which (lib/tips.js)
+    const version = kind === 'whatsnew' && typeof f.version === 'string' && f.version.trim() ? f.version.trim() : null;
+    const offerId = kind === 'whatsnew' && typeof f.offerId === 'string' && f.offerId.trim() ? f.offerId.trim() : null;
     // inline: its button sits on the line beside the words (Ask's notice), never on a row of its own.
-    const msg = { kind, tag: f.tag || '', text: f.text.trim(), ms, left: ms, at: now, closable: true, warn, actions, ...(f.inline === true ? { inline: true } : {}), ...(slot ? { slot } : {}), ...(meeting ? { meeting } : {}), ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}), ...(tip ? { tip } : {}), ...(id ? { id } : {}) };
+    const msg = {
+      kind,
+      tag: f.tag || '',
+      text: typeof f.text === 'string' ? f.text.trim() : '',
+      ms,
+      left: ms,
+      at: now,
+      closable: true,
+      warn,
+      actions,
+      ...(f.inline === true ? { inline: true } : {}),
+      ...(slot ? { slot } : {}),
+      ...(meeting ? { meeting } : {}),
+      ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}),
+      ...(tip ? { tip } : {}),
+      ...(id ? { id } : {}),
+      ...(kind === 'whatsnew' ? { items, ...(version ? { version } : {}), ...(offerId ? { offerId } : {}) } : {}),
+    };
+    const same = (m) => Boolean(m) && m.kind === msg.kind && (kind === 'whatsnew' ? m.version === msg.version : m.text === msg.text);
+    if (kind === 'whatsnew') {
+      if (same(q.current)) {
+        if (!offerId || q.current.offerId === offerId) return false;
+        q.current = msg;
+        return true;
+      }
+      const idx = q.waiting.findIndex(same);
+      if (idx !== -1) {
+        if (!offerId || q.waiting[idx].offerId === offerId) return false;
+        q.waiting[idx] = msg;
+        return true;
+      }
+    }
     if (slot) {
       q.waiting = q.waiting.filter((m) => m.slot !== slot);
       if (q.current && q.current.slot === slot) {
@@ -466,9 +511,8 @@
         return true;
       }
     }
-    const same = (m) => Boolean(m) && m.kind === msg.kind && m.text === msg.text;
     if (same(q.current)) {
-      q.current.left = Math.max(q.current.left, ms);
+      if (ms > 0) q.current.left = Math.max(q.current.left, ms);
       return false;
     }
     if (q.waiting.some(same)) return false;
@@ -477,7 +521,7 @@
       return true;
     }
     const preempts = !held && !WAITS.has(kind) && rankOf(kind) > rankOf(q.current.kind);
-    if (preempts && q.current.kind !== 'tip' && !q.current.done) q.waiting.unshift(q.current); // what it covers waits (a tip, or a "Copied", just goes)
+    if (preempts && q.current.kind !== 'tip' && q.current.kind !== 'whatsnew' && !q.current.done) q.waiting.unshift(q.current); // what it covers waits (a tip, whatsnew, or a "Copied", just goes)
     if (preempts) q.current = null;
     q.waiting.push(msg);
     q.waiting.sort((a, b) => rankOf(b.kind) - rankOf(a.kind)); // stable: the same rank keeps arrival order
@@ -494,7 +538,7 @@
   /**
    * Moves the clock on and returns the message to show (or null).
    * held: the pointer is over it, so its time stops.
-   * covered: a question is in front of it or the controls are hidden, so it waits (and may go stale); a tip goes.
+   * covered: a question is in front of it or the controls are hidden, so it waits (and may go stale); a tip or whatsnew goes.
    */
   function tickMessages(q, now, { held = false, covered = false } = {}) {
     const dt = q.lastTick == null ? 0 : Math.max(0, now - q.lastTick);
@@ -502,8 +546,8 @@
     q.waiting = q.waiting.filter((m) => now - m.at < STALE_MS[m.kind]);
     if (q.current) {
       if (covered) {
-        if (q.current.kind === 'tip' || now - q.current.at >= STALE_MS[q.current.kind]) q.current = null;
-      } else if (!held || q.current.done) {
+        if (q.current.kind === 'tip' || q.current.kind === 'whatsnew' || now - q.current.at >= STALE_MS[q.current.kind]) q.current = null;
+      } else if ((!held || q.current.done) && (q.current.ms > 0 || q.current.done)) {
         q.current.left -= dt;
         if (q.current.left <= 0) q.current = null;
       }

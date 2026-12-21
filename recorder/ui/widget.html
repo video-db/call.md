@@ -290,6 +290,32 @@
   .panel.banner[data-kind="tip"].held::after { animation-play-state: paused; }
   @keyframes drain-x { from { transform: scaleX(var(--from, 1)); } to { transform: scaleX(0); } }
   @media (prefers-reduced-motion: reduce) { .panel.banner[data-kind="tip"].running::after { animation: none; } }
+  /* One-time What's new card above the idle bar: matches bar card width, sparkle tile, hairline rows and tonal See it. */
+  .panel.banner[data-kind="whatsnew"] { padding: 12px 14px 11px; }
+  .panel[data-kind="whatsnew"] .msg.banner { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 0; min-height: 28px; }
+  .panel[data-kind="whatsnew"] .msg.banner .msg-tile { width: 28px; height: 28px; border-radius: 8px; }
+  .panel[data-kind="whatsnew"] .msg.banner .msg-tile svg { width: 15px; height: 15px; }
+  .panel[data-kind="whatsnew"] .msg.banner .tag { font: 720 13.5px/18px var(--font); letter-spacing: -0.012em; }
+  .panel[data-kind="whatsnew"] .msg.banner .close { position: static; left: auto; top: auto; opacity: 1; transform: none; pointer-events: auto; background: rgb(var(--fg) / 0.1); box-shadow: none; }
+  .panel[data-kind="whatsnew"] .msg.banner .close svg { width: 9px; height: 9px; }
+  .panel[data-kind="whatsnew"] .msg.banner .close:hover, .panel[data-kind="whatsnew"] .msg.banner .close.is-hover { background: rgb(var(--fg) / 0.22); }
+  .panel[data-kind="whatsnew"] .msg.banner .actions { display: none; }
+  .panel[data-kind="whatsnew"] .wn-list { grid-column: 1 / -1; margin-top: 9px; }
+  .panel[data-kind="whatsnew"] .wn-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid rgb(var(--fg) / 0.08); }
+  .panel[data-kind="whatsnew"] .wn-row-copy { flex: 1 1 auto; min-width: 0; }
+  .panel[data-kind="whatsnew"] .wn-row-copy b { display: block; font: 660 12.5px/16.5px var(--font); color: var(--ink); }
+  .panel[data-kind="whatsnew"] .wn-row-copy span { display: block; margin-top: 1px; font: 480 12px/16px var(--font); color: rgb(var(--fg) / 0.64); }
+  .panel[data-kind="whatsnew"] .wn-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 9px; border-top: 1px solid rgb(var(--fg) / 0.08); }
+  .panel[data-kind="whatsnew"] :is(.wn-row, .wn-foot) button { flex: 0 0 auto; height: 28px; padding: 0 11px; border: 0; border-radius: 10px; font: 700 12px/1 var(--font); color: var(--text); background: rgb(var(--fg) / 0.1); cursor: pointer; white-space: nowrap; transition: background 0.15s ease, box-shadow 0.15s ease, color 0.15s ease; }
+  .panel[data-kind="whatsnew"] :is(.wn-row, .wn-foot) button:is(:hover, .is-hover) { background: rgb(var(--fg) / 0.18); }
+  .panel[data-kind="whatsnew"] :is(.wn-row, .wn-foot) button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .panel[data-kind="whatsnew"] .wn-row button.primary { background: var(--tonal-bg); color: var(--tonal-fg); box-shadow: inset 0 0 0 1px var(--tonal-edge); }
+  .panel[data-kind="whatsnew"] .wn-row button.primary:is(:hover, .is-hover) { background: color-mix(in srgb, var(--tonal-fg) 16%, var(--tonal-bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tonal-fg) 36%, var(--tonal-edge)); }
+  .panel[data-kind="whatsnew"] .msg.banner.fresh :is(.wn-list, .wn-foot) { animation: words-in 0.3s var(--ease-out) 0.12s both; }
+  @media (prefers-reduced-motion: reduce) {
+    .panel[data-kind="whatsnew"] :is(.wn-row, .wn-foot) button { transition: none; }
+    .panel[data-kind="whatsnew"] .msg.banner.fresh :is(.wn-list, .wn-foot) { animation: none; }
+  }
 
 
   /* The live transcript: a panel of its own above the bar (below it near the top of the screen), about five lines;

@@ -36,16 +36,20 @@ function bannerOf(m) {
   if (m.kind === 'reminder') return { tone: 'q', icon: 'calendar', title: m.tag || 'Upcoming call' };
   if (m.kind === 'quit' || m.kind === 'quit-now') return { tone: m.kind === 'quit' ? 'ask' : 'q', icon: 'power', title: m.tag || '' };
   if (m.kind === 'during') return { tone: 'ask', icon: 'sparkle', title: m.tag || '' };
+  if (m.kind === 'whatsnew') return { tone: 'ask', icon: 'sparkle', title: m.tag || (m.version ? `What’s new in ${m.version}` : 'What’s new') };
   if (String(m.kind || '').startsWith('window')) return { tone: 'q', icon: 'window', title: m.tag || 'Window' };
   return { tone: 'q', icon: 'info', title: m.tag || '' };
 }
 
 function fillMessage(m, { isPill }) {
   panel.dataset.kind = m.kind || '';
+  msgBox.querySelector('.wn-list')?.remove();
+  msgBox.querySelector('.wn-foot')?.remove();
   // A question is a banner: an icon tile and a short title over its line (the coach keeps its own card); so are the
-  // Saved card after Stop and a tip about Call.md (the grey info tile). Any other message that asks nothing is a toast.
+  // Saved card after Stop, a What's new card after an update, and a tip about Call.md (the grey info tile). Any other message that asks nothing is a toast.
   const takeDown = m.actions?.some(action => action.id === 'take-down');
-  const look = takeDown || (isPill && m.kind !== 'nudge') || m.kind === 'saved' || m.kind === 'tip' ? bannerOf(m) : null;
+  const isWhatsNew = !isPill && m.kind === 'whatsnew';
+  const look = takeDown || (isPill && m.kind !== 'nudge') || m.kind === 'saved' || m.kind === 'tip' || isWhatsNew ? bannerOf(m) : null;
   panel.classList.toggle('toast', !isPill && !look);
   panel.dataset.tone = !isPill && m.warn ? 'warn' : m.kind === 'following' ? 'ok' : '';
   panel.classList.remove('running');
@@ -62,8 +66,8 @@ function fillMessage(m, { isPill }) {
   // On a card with buttons the × is its Skip (revealed on hover, as setup's), in the top-right corner.
   // m.skip: the × does that card action (Don't open, Not now, Skip), its word shown on hover: never a second button.
   const asks = isPill && (Boolean(m.skip) || Boolean(m.actions && m.actions.length));
-  const closeWord = takeDown ? 'Cancel' : (isPill && m.skipLabel) || (asks ? 'Skip' : 'Hide');
-  msgClose.classList.toggle('skip', asks);
+  const closeWord = isWhatsNew ? 'Dismiss' : takeDown ? 'Cancel' : (isPill && m.skipLabel) || (asks ? 'Skip' : 'Hide');
+  msgClose.classList.toggle('skip', !isWhatsNew && asks);
   setTip(msgClose, closeWord);
   msgClose.setAttribute('aria-label', closeWord);
   const closeSpan = msgClose.querySelector('span');
@@ -83,7 +87,7 @@ function fillMessage(m, { isPill }) {
       msgTile.dataset.icon = look.icon;
     }
     // Something new to say: the tile turns and the words rise in (not on every render of the same question).
-    const said = `${title}|${line}`;
+    const said = `${title}|${line}|${m.version || ''}`;
     if (!wasBanner || msgBox.dataset.said !== said) {
       msgBox.classList.remove('fresh');
       void msgBox.offsetWidth;
@@ -108,8 +112,59 @@ function fillMessage(m, { isPill }) {
   // never sits beside a button; without the ×, a short question keeps its buttons on its line.
   // A banner keeps its buttons on its row unless the words would run past two lines; elsewhere, as before.
   // "Claude is following this call" is one line, its Show beside the words; so is Ask's notice (inline).
-  msgBox.classList.toggle('stack', actionChars > 0 && m.kind !== 'following' && !m.inline && (look ? line.length + title.length / 2 + 2 * actionChars > 74 : Boolean(m.closable) || String(m.text || '').length + 2 * actionChars > 100));
+  msgBox.classList.toggle('stack', !isWhatsNew && actionChars > 0 && m.kind !== 'following' && !m.inline && (look ? line.length + title.length / 2 + 2 * actionChars > 74 : Boolean(m.closable) || String(m.text || '').length + 2 * actionChars > 100));
   msgBox.querySelector('.howto')?.remove();
+  if (isWhatsNew) {
+    msgActions.replaceChildren();
+    const list = document.createElement('div');
+    list.className = 'wn-list';
+    for (const item of m.items || []) {
+      const row = document.createElement('div');
+      row.className = 'wn-row';
+      const copy = document.createElement('div');
+      copy.className = 'wn-row-copy';
+      const name = document.createElement('b');
+      name.textContent = item.title;
+      copy.append(name);
+      if (item.body) {
+        const body = document.createElement('span');
+        body.textContent = item.body;
+        copy.append(body);
+      }
+      const see = document.createElement('button');
+      see.type = 'button';
+      see.className = 'primary wn-see';
+      see.dataset.target = item.target;
+      see.textContent = 'See it';
+      see.addEventListener('click', (e) => {
+        e.stopPropagation();
+        messageAction(m, 'see-it', e, item.target);
+      });
+      row.append(copy, see);
+      list.append(row);
+    }
+    const foot = document.createElement('div');
+    foot.className = 'wn-foot';
+    const notes = document.createElement('button');
+    notes.type = 'button';
+    notes.className = 'wn-notes';
+    notes.textContent = 'Release notes';
+    notes.addEventListener('click', (e) => {
+      e.stopPropagation();
+      messageAction(m, 'notes', e);
+    });
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'wn-done';
+    done.textContent = 'Done';
+    done.addEventListener('click', (e) => {
+      e.stopPropagation();
+      messageAction(m, 'done', e);
+    });
+    foot.append(notes, done);
+    msgBox.append(list, foot);
+    return;
+  }
   const showMe = look && Array.isArray(m.actions) && m.actions.some((a) => a.id === 'restart') && m.kind === 'permission';
   msgActions.replaceChildren(
     ...(showMe ? [howtoButton(line, () => fillMessage(m, { isPill }), 'quiet')] : []),
@@ -158,7 +213,14 @@ setInterval(() => {
  * process puts the line on the clipboard, then the card says "Copied" for a
  * moment and goes.
  */
-function messageAction(m, id, event) {
+function messageAction(m, id, event, target) {
+  // A What's new bar card action: main handles opening/pulsing and marking seen, and the card goes at once.
+  if (m.kind === 'whatsnew') {
+    send({ type: 'whatsnew-action', act: id, version: m.version || null, ...(target ? { target } : {}) });
+    CAP.dismissMessage(messages);
+    render();
+    return;
+  }
   // A tip's button: main.js runs it (useTip), and the tip has done its job.
   if (m.kind === 'tip') {
     if (m.id) send({ type: 'tip-action', id: m.id, act: id, ...popOutIntent(id, event) });
@@ -230,6 +292,74 @@ function tipCardSync() {
   if (!tipCard && flash && flash.kind === 'tip' && flash.id && panelMode === 'flash') {
     tipCard = flash;
     send({ type: 'tip-shown', id: flash.id });
+  }
+}
+
+/*
+ * A one-time What's new card on the bar: main.js marks it shown only after a visible idle frame where the card's
+ * own content (message, highlight list and footer) has finished morphing and settled at full opacity, rechecking
+ * on the next frame that it is still the same uncovered card before sending.
+ */
+let whatsNewCard = null;
+let whatsNewPending = null;
+let whatsNewShowFrame = 0;
+function whatsNewElementSettled(el) {
+  if (!el || el.hidden) return false;
+  if (typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(el);
+    if (cs && cs.opacity !== undefined) {
+      const op = parseFloat(cs.opacity);
+      if (!Number.isFinite(op) || op < 0.99) return false;
+    }
+  }
+  if (typeof el.getAnimations === 'function') {
+    const busy = el.getAnimations().some((a) => a.playState === 'running' && (a.transitionProperty === 'opacity' || a.animationName === 'words-in' || a.animationName === 'pop-in'));
+    if (busy) return false;
+  }
+  return true;
+}
+function whatsNewContentVisible() {
+  if (panel.hidden || !panel.classList.contains('show') || panel.classList.contains('changing-side') || panel.classList.contains('morphing') || panel.classList.contains('pop-more') || panel.classList.contains('pop-back')) {
+    return false;
+  }
+  const list = msgBox && typeof msgBox.querySelector === 'function' ? msgBox.querySelector('.wn-list') : null;
+  if (!list) return false;
+  const foot = msgBox.querySelector('.wn-foot');
+  return whatsNewElementSettled(panel) && whatsNewElementSettled(msgBox) && whatsNewElementSettled(list) && (!foot || whatsNewElementSettled(foot));
+}
+function whatsNewCardVisible(card) {
+  if (!card || card.kind !== 'whatsnew' || !card.version) return false;
+  if (flash !== card || panelMode !== 'flash' || pill) return false;
+  if (typeof moreOpen !== 'undefined' && moreOpen) return false;
+  if (state.visible === false || (state.status && state.status !== 'idle')) return false;
+  if (typeof countdown === 'number' && countdown > 0) return false;
+  return whatsNewContentVisible();
+}
+function clearPendingWhatsNewShow() {
+  if (whatsNewShowFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(whatsNewShowFrame);
+  whatsNewShowFrame = 0;
+  whatsNewPending = null;
+}
+function whatsNewCardSync() {
+  if (whatsNewCard && flash !== whatsNewCard) {
+    send({ type: 'whatsnew-gone', version: whatsNewCard.version, ...(whatsNewCard.offerId ? { offerId: whatsNewCard.offerId } : {}) });
+    whatsNewCard = null;
+  }
+  if (whatsNewPending && !whatsNewCardVisible(whatsNewPending)) clearPendingWhatsNewShow();
+  if (!whatsNewCard && !whatsNewPending && whatsNewCardVisible(flash)) {
+    const candidate = flash;
+    const version = candidate.version;
+    const offerId = candidate.offerId || null;
+    whatsNewPending = candidate;
+    whatsNewShowFrame = requestAnimationFrame(() => {
+      whatsNewShowFrame = 0;
+      if (whatsNewPending !== candidate) return;
+      whatsNewPending = null;
+      if (whatsNewCard || !whatsNewCardVisible(candidate)) return;
+      if (candidate.version !== version || (candidate.offerId || null) !== offerId) return;
+      whatsNewCard = candidate;
+      send({ type: 'whatsnew-shown', version, ...(offerId ? { offerId } : {}) });
+    });
   }
 }
 

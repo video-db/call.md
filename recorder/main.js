@@ -1764,6 +1764,26 @@ function askCall() {
   return { collectionId: info.collection_id || null, sessionId: info.capture_session_id || null, streams: info.rtstreams || {}, startedAt: info.started_at || null };
 }
 
+/**
+ * Ask on a call's page while the Claude app may read that call (Allow on its page, lib/local-mcp.js): the Claude app
+ * opens on a question that reads it with call_context. Asking never shares: only Allow does. false when it doesn't
+ * apply (not added, not allowed for this call, Claude's app isn't here or Ask opens it on the web), and Ask goes on as
+ * before.
+ */
+function askClaudeHere(meetingId, ask) {
+  const route = assistantRoutes().find((r) => r.id === 'claude');
+  if (!localMcpAdded().claude || !route || route.opens !== 'app') return false;
+  if (!P.isMeetingId(meetingId) || localMcpPin.get('claude') !== meetingId) return false;
+  const asked = cleanQuestion(typeof ask === 'string' ? ask : '');
+  const link = askLink({ id: 'claude', question: localMcp.askText(asked), app: true });
+  log('info', 'ask', { assistant: 'claude', app: true, opens: 'app', here: true, topic: 'call', ...(asked ? { own: true } : {}) });
+  track('callmd_ask_opened', { assistant: 'claude', opens: 'app', topic: 'call', from: 'call_page', own_question: Boolean(asked), live: Boolean(recorder.m && recorder.m.live) });
+  if (QA_NO_BROWSER) log('info', 'a chat would open here', { assistant: 'claude', opens: 'app' });
+  else shell.openExternal(link.url).catch(() => openWeb(link.web));
+  flash({ kind: 'hint', tag: route.name, text: `Asking ${route.name}`, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 7000 });
+  return true;
+}
+
 /** Ask's assistant changed: the controls' Ask and ⋮ list, and the menus, follow at once. */
 function aiChanged() {
   pushState();
@@ -3893,6 +3913,7 @@ async function appState() {
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
     agents: agentRows(),
+    localMcp: localMcpState(), // Claude Desktop on the Connect page
     answerHere: answerHereState(), // Answers in Call.md: { on, ready, agent, agents } (ui/ask-here.js)
     features: featuresState(), // Inside Call.md (lib/features.js)
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
@@ -3928,10 +3949,22 @@ function appCall(id) {
   return { ...model, hasPage, pageOffer, pagePublishable };
 }
 async function appAction(msg) {
+  // One setup change at a time for each desktop assistant (Add, Add again, Turn off): each waits for the one before
+  // it, whatever that returned, so a late failure from an earlier attempt can't undo a later one. The mark is a
+  // symbol, so nothing sent from a window can skip the queue.
+  const queued = (appAction.queued ||= Symbol('queued'));
+  if ((msg.type === 'local-mcp-add' || msg.type === 'local-mcp-off') && !msg[queued]) {
+    const queues = (appAction.queues ||= new Map());
+    const who = msg.app === 'chatgpt' ? 'codex' : 'claude';
+    const change = () => appAction({ ...msg, [queued]: true });
+    const run = (queues.get(who) || Promise.resolve()).then(change, change);
+    queues.set(who, run.catch(() => {}));
+    return run;
+  }
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'local-share': 'share_assistant', 'local-unshare': 'stop_sharing', 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
-  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
+  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', 'local-mcp-add': 'local_mcp_add', 'local-mcp-off': 'local_mcp_off', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
     case 'meetings-refresh': {
@@ -3969,6 +4002,77 @@ async function appAction(msg) {
       // What Call.md wrote, so a newer text replaces it only while the person hasn't edited it.
       setSettings({ agent_skills: { [agent.id]: adding ? r.hash : null } });
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
+    }
+    case 'local-mcp-add': {
+      // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
+      // shows its own install dialog. Each step is checked; a step that fails undoes the ones before it.
+      if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'This Call.md can’t add it. Update Call.md, then try again.' };
+      // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
+      let had;
+      try {
+        had = Boolean(localMcpTokens.current('claude')); // Add again keeps the token the installed extension has
+      } catch (error) {
+        log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      const before = localMcpAdded().claude;
+      let file;
+      try {
+        file = localMcpBundle(localMcpTokens.issue('claude'));
+      } catch (error) {
+        log('warn', 'could not make the Claude app\'s extension', { error: String(error && error.message).slice(0, 200) });
+        if (!had) localMcpUndoAdd('claude', null);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: true } })) {
+        if (!had) localMcpUndoAdd('claude', file);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      let problem = '';
+      try {
+        problem = QA_NO_BROWSER ? '' : await shell.openPath(file);
+      } catch (error) {
+        problem = String((error && error.message) || error || 'failed');
+      }
+      if (problem) {
+        // Claude never saw it: a first Add is taken back whole (setting, copy and key); Add again leaves what works.
+        log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        if (!had) {
+          trySettings({ local_mcp: { claude: before } });
+          localMcpUndoAdd('claude', file);
+        }
+        return { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' };
+      }
+      return { ok: true };
+    }
+    case 'local-mcp-off': {
+      // Revoked first: its token answers nothing from now on, whatever else fails. Its grant goes with it.
+      localMcpPin.revoke('claude');
+      try {
+        localMcpTokens.revoke('claude');
+      } catch (error) {
+        log('warn', 'could not revoke the Claude app\'s token', { error: String(error && error.message).slice(0, 200) });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      if (appWindow) appWindow.refresh();
+      return { ok: true, message: 'Claude can’t read your calls now.' };
+    }
+    case 'local-share': {
+      // Allow on a call's page: the only way a call is shared, with the apps named, each for 15 minutes on its own.
+      const added = localMcpAdded();
+      const apps = (Array.isArray(msg.apps) ? msg.apps : []).filter((a) => added[a]);
+      if (!apps.length || !appData.callInfo(DATA, msg.id)) return { ok: false };
+      for (const a of apps) localMcpPin.set(msg.id, a);
+      log('info', 'call allowed for the desktop assistants', { apps });
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
+    }
+    case 'local-unshare': {
+      // Stop on the call's page: every grant for this call ends.
+      for (const [a, g] of Object.entries(localMcpPin.held())) if (g.id === msg.id) localMcpPin.revoke(a);
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
     case 'retry-summary': {
@@ -4057,6 +4161,8 @@ async function appAction(msg) {
       if (assistant !== null && !['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       if (msg.check === true && !assistant) return { ok: false };
       if (msg.check === true) { askIn(assistant, { check: true, from: 'app' }); break; }
+      // Claude Desktop added on Connect: Ask shares this call, and only it, with Claude on this computer for 15 minutes.
+      if (assistant === 'claude' && askClaudeHere(msg.id, msg.question)) break;
       const call = appData.askTarget(DATA, msg.id);
       if (!call) return { ok: false, message: 'This call has no VideoDB session to ask about. Open its saved files instead.' };
       // A question typed or picked in Ask's box on the call's page: asked about this call (askIn cleans it), or the
@@ -5938,15 +6044,67 @@ function hotkeysRegistered() {
   return { record: is(activeKeys.record), stop: is(activeKeys.stop), minimise: is(activeKeys.minimise) };
 }
 
-// The local MCP pilot (lib/local-mcp.js): development builds only, and off until settings.local_mcp is true.
+// Desktop assistants on this computer (lib/local-mcp.js): off until one is added on the Connect page.
 const localMcpPin = localMcp.createPin();
 const localMcpChecks = localMcp.createChecks();
 // Each assistant's own token, written into its own setup when it is added; never the name a request gives.
 const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
+/** Which desktop assistants are added: { claude, codex }. */
+function localMcpAdded(s = getSettings()) {
+  const v = s.local_mcp && typeof s.local_mcp === 'object' ? s.local_mcp : {};
+  return { claude: v.claude === true, codex: v.codex === true };
+}
+/** Claude Desktop's extension inside the app (scripts/build-mcpb.mjs; not in a development checkout). */
+const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
+/** For the Connect page: { claude: { shown, added, reached } }. Shown only when the Claude app is on this computer. */
+function localMcpState() {
+  const s = getSettings();
+  const claude = assistantRoutes().find((r) => r.id === 'claude');
+  const reached = s.local_mcp_reached && typeof s.local_mcp_reached === 'object' ? s.local_mcp_reached : {};
+  const used = s.local_mcp_used && typeof s.local_mcp_used === 'object' ? s.local_mcp_used : {};
+  return {
+    claude: { shown: Boolean(claude && claude.app), added: localMcpAdded(s).claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
+    grants: localMcpPin.held(), // { claude: { id, until } }: who may read which call, for the call page's Allow row
+  };
+}
+const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
+/**
+ * A copy of the extension made for one assistant: its token in the manifest's environment, in the data folder (this
+ * account only). The extension in the app has no token, so it reaches nothing until Add makes this copy.
+ */
+function localMcpBundle(token) {
+  const files = Diagnostics.unzip(fs.readFileSync(LOCAL_MCPB));
+  const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
+  manifest.server.mcp_config.env = { ...(manifest.server.mcp_config.env || {}), CALL_MD_ASSISTANT_TOKEN: token };
+  files['manifest.json'] = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+  const file = path.join(DATA, 'extension', 'call-md.mcpb');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  store.writeFileAtomic(file, Diagnostics.zip(files));
+  return file;
+}
+/** Add failed after the token was made: the token and the copy go again, so nothing half-added is left. */
+function localMcpUndoAdd(who, file) {
+  try {
+    localMcpTokens.revoke(who);
+  } catch (error) {
+    log('warn', 'could not undo a desktop assistant\'s token', { error: String(error && error.message).slice(0, 200) });
+  }
+  if (file) fs.rmSync(file, { force: true });
+}
 function localMcpRoutes() {
-  if (process.env.CALL_MD_DEV !== '1') return {};
   return localMcp.routes({
-    identify: (token) => (getSettings().local_mcp === true ? localMcpTokens.who(token) : null),
+    identify: (token) => {
+      const who = localMcpTokens.who(token);
+      return who && localMcpAdded()[who] ? who : null;
+    },
+    onReach: (who) => {
+      const s = getSettings();
+      const now = new Date().toISOString();
+      const reached = (s.local_mcp_reached || {})[who];
+      const used = Date.parse((s.local_mcp_used || {})[who]) || 0;
+      if (!reached) setSettings({ local_mcp_reached: { [who]: now }, local_mcp_used: { [who]: now } });
+      else if (Date.now() - used > 60_000) setSettings({ local_mcp_used: { [who]: now } });
+    },
     notFound: (key) => {
       throw unknownEndpoint(key);
     },

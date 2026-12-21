@@ -3,8 +3,8 @@
   "name": "call-md",
   "display_name": "Call.md",
   "version": "0.0.0",
-  "description": "Use the call you choose in Call.md in your chats, and add your next day's meetings to Call.md.",
-  "long_description": "Call.md shares only the call you choose in the app, for 15 minutes: its title, time, summary and transcript as text. Never audio, files, recording or share links, or your account. It can add your next day's meetings to Call.md so it offers to record them; it never changes your calendar. The Call.md app must be open on this computer.",
+  "description": "Use a call you allow in Call.md in your chats, and add your next 24 hours of meetings to Call.md.",
+  "long_description": "Call.md shares only a call you allow in the app, for 15 minutes: its title, time, summary and transcript as text. Never audio, files, recordings, share links or your account. It can add your next 24 hours of meetings to Call.md so it offers to record them; it never changes your calendar. The Call.md app must be open on this computer.",
   "author": { "name": "VideoDB", "url": "https://videodb.io" },
   "homepage": "https://videodb.io",
   "repository": { "type": "git", "url": "https://github.com/video-db/call.md" },
@@ -21,7 +21,7 @@
   "tools": [
     { "name": "begin_check", "description": "Start Call.md's setup check." },
     { "name": "finish_check", "description": "Finish Call.md's setup check with what happened when the calendar was read." },
-    { "name": "call_context", "description": "Read the call the user chose in Call.md: title, time, summary and transcript." },
+    { "name": "call_context", "description": "Read the call the user allowed in Call.md: title, time, summary and transcript." },
     { "name": "save_upcoming_meetings", "description": "Add the next 24 hours of meetings to Call.md, never changing the calendar." }
   ],
   "keywords": ["meeting", "transcript", "calendar"],

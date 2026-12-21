@@ -6,8 +6,8 @@
 //
 // It speaks MCP over standard input and output with the protocol code of scripts/mcp-server.mjs, and reaches the
 // running app only through the app's control server (127.0.0.1, the token in recorder.json): it opens no port, runs
-// no command and reads no meeting file itself. The app answers only in a development build with settings.local_mcp
-// on (recorder/lib/local-mcp.js); otherwise every tool says Call.md has this off.
+// no command and reads no meeting file itself. The app answers only once the person added an assistant on its Connect
+// page (recorder/lib/local-mcp.js); otherwise every tool says Call.md has this off.
 //
 // recorder.json is looked for in the standalone app's data folder (paths.standaloneDataDir) on every system. The
 // command line's own lookup (scripts/lib/common.mjs standaloneApp) still finds the app on macOS only.

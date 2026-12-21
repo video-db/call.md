@@ -483,7 +483,9 @@ try {
   assert.doesNotMatch(connectOut, /Ask about any call in|Copy MCP address|Other apps/, 'no Claude, ChatGPT or other apps signed out');
   assert.match(connectOut, /Developer tools\s*Claude Code\s*Codex/, 'Developer tools stay, in one quiet row');
   assert.deepEqual(await page.locator('.dev-tools .agent-toggle').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label'))), ['Add to Claude Code', 'Add to Codex'], 'what a click does is in the tip');
-  assert.equal(await page.locator('.connect-group .connect-row').count(), 1);
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 1, 'signed out: On this computer stays (Developer tools; the Claude app is not on this test computer)');
+  assert.deepEqual(await page.locator('.connect-chapter').allTextContents(), ['On this computer']);
+  assert.doesNotMatch(connectOut, /Signed in as/, 'no account footer signed out');
   await shot('connect-signed-out-dark');
   await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
   await page.locator('.time-chip').first().waitFor();
@@ -695,7 +697,8 @@ try {
   assert.match(await chatgptRow.innerText(), /ChatGPT\s*Connect$/, 'one action on the row, no status words');
   const connectText = await page.locator('#content').innerText();
   assert.doesNotMatch(connectText, /Connected|Added|Open again|Done|AI Apps|Copy address|How to connect/, 'one name per thing; never Connected while VideoDB can\'t say so');
-  assert.equal(await page.locator('.connect-group .connect-row').count(), 4, 'Connect is one grouped list: Claude, ChatGPT, other apps, Developer tools');
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 4, 'Connect: Claude, ChatGPT and other apps, then On this computer: Developer tools');
+  assert.deepEqual(await page.locator('.connect-chapter').allTextContents(), ['On this computer']);
   // Developer tools: Add to Codex puts a Call.md skill in Codex; Remove from Codex takes it out. Nothing is written before the click.
   const codexSkill = path.join(agentsHome, '.agents', 'skills', 'call-md-calls', 'SKILL.md');
   assert.equal(fs.existsSync(codexSkill), false);

@@ -114,6 +114,7 @@ window.callmd = {
     // consent given, after which the question goes through.
     if (message.type === 'ask-here') return Promise.resolve(qa.askReply || { ok: true, token: 't1' });
     if (message.type === 'answer-here-consent') { qa.askReply = { ok: true, token: 't2' }; return Promise.resolve({ ok: true }); }
+    if (message.type === 'summary-kept-seen') return Promise.resolve(qa.keptReply || { ok: true });
     return Promise.resolve(message.type === 'state' ? qa.state : message.type === 'call' ? qa.model : { ok: true });
   },
 };`);
@@ -602,6 +603,7 @@ window.callmd = {
     qa.asked.push(message);
     if (message.type === 'rewrite-summary') return Promise.resolve(qa.rewriteReply || { ok: true });
     if (message.type === 'summary-version') return Promise.resolve(qa.versionReply || { ok: true });
+    if (message.type === 'summary-kept-seen') return Promise.resolve(qa.keptReply || { ok: true });
     return Promise.resolve(message.type === 'state' ? qa.state : message.type === 'call' ? qa.model : { ok: true });
   },
 };`);
@@ -808,13 +810,25 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await p.waitForTimeout(150);
     assert.equal(await p.locator('#summary-live').textContent(), 'Version 4 of 5', 'the old timer never overwrites it');
 
-    // A hand edit set aside while a version was put in place: said once on the page, then the note is cleared.
-    await setModel({ ...v2Model, summaryKeptEdit: 'summary (edited 2026-12-22 10.15.07).md' });
-    await p.waitForFunction(() => document.getElementById('notice').textContent.includes('Your edits are kept in “summary (edited 2026-12-22 10.15.07).md”.'));
-    assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-kept-seen' && m.id === id), callId));
+    // A hand edit set aside while a version was put in place: said once on the page, even when nothing else on the
+    // page changed, and acknowledged for that backup by name.
+    const kept = 'summary (edited 2026-12-22 10.15.07 #3).md';
+    await setModel({ ...v2Model, summaryKeptEdit: kept });
+    await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(`Your edits are kept in “${k}”.`), kept);
+    assert.ok(await p.evaluate(([id, k]) => window.qa.asked.some((m) => m.type === 'summary-kept-seen' && m.id === id && m.name === k), [callId, kept]));
     const seen = await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length);
-    await setModel({ ...v2Model, summaryKeptEdit: 'summary (edited 2026-12-22 10.15.07).md' });
-    assert.equal(await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length), seen, 'said once');
+    await setModel({ ...v2Model, summaryKeptEdit: kept });
+    assert.equal(await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length), seen, 'said and acknowledged once');
+    // An acknowledgement that fails is retried quietly: the notice isn't said again.
+    const kept2 = 'summary (edited 2026-12-22 10.20.00 #4).md';
+    await p.evaluate(() => { window.qa.keptReply = { ok: false }; });
+    await setModel({ ...v2Model, summaryKeptEdit: kept2 });
+    await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(k), kept2);
+    const tries = () => p.evaluate((k) => window.qa.asked.filter((m) => m.type === 'summary-kept-seen' && m.name === k).length, kept2);
+    const first = await tries();
+    await p.evaluate(() => { window.qa.keptReply = { ok: true }; document.getElementById('notice').textContent = ''; });
+    await p.waitForFunction(([k, n]) => window.qa.asked.filter((m) => m.type === 'summary-kept-seen' && m.name === k).length > n, [kept2, first], { timeout: 9000 });
+    assert.equal(await p.evaluate(() => document.getElementById('notice').textContent), '', 'retried without saying it again');
 
     // Failure notice keeps current version intact.
     await setModel({ ...v2Model, summaryRewrite: { can: false, running: true, why: null } });

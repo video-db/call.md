@@ -1308,8 +1308,23 @@
     strip.hidden = !status;
     stripText.textContent = status ? status.label : '';
   }
+  /**
+   * A hand edit Call.md set aside while it put a summary version in place: said once, calmly, then acknowledged for
+   * that backup only. A failed acknowledgement is retried quietly (never said again); the file stays.
+   */
+  function tellKeptEdit(m) {
+    const name = m && typeof m.summaryKeptEdit === 'string' && m.summaryKeptEdit ? m.summaryKeptEdit : null;
+    if (!name) return;
+    const id = S.selected, key = `${id}|${name}`;
+    if (S.keptEditShown !== key) { S.keptEditShown = key; notice(keptEditLine(name)); }
+    if (S.keptEditAcking === key) return;
+    S.keptEditAcking = key;
+    const retry = () => { S.keptEditAcking = null; clearTimeout(S.keptEditRetry); S.keptEditRetry = setTimeout(() => { if (S.selected === id && S.model) tellKeptEdit(S.model); }, 5000); };
+    invoke({ type: 'summary-kept-seen', id, name }).then((r) => { if (!r || r.ok !== true) retry(); }, retry);
+  }
   function renderCall() {
     const m = S.model;
+    tellKeptEdit(m); // before the unchanged-page return: a new backup alone still says so
     const signedOut = Boolean(S.state.account && (S.state.account.signedIn === false || (S.state.account.email !== undefined && !text(S.state.account.email).trim())));
     const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable, m.summaryVersions, m.summaryRewrite, m.summaryRecent, m.summaryEngine, !signedOut, Boolean(S.state.credit && S.state.credit.low), S.state.platform]);
     if (signature === S.detailStamp) return;
@@ -1349,13 +1364,6 @@
         S.summaryAnim = dir > 0 ? 'slide-left' : 'slide-right';
         S.pendingSlideDir = 0;
       }
-    }
-    // A hand edit Call.md set aside while it put a summary version in place: said once, calmly; the file stays.
-    const keptEdit = typeof m.summaryKeptEdit === 'string' && m.summaryKeptEdit ? m.summaryKeptEdit : null;
-    if (keptEdit && S.keptEditTold !== `${S.selected}|${keptEdit}`) {
-      S.keptEditTold = `${S.selected}|${keptEdit}`;
-      notice(keptEditLine(keptEdit));
-      invoke({ type: 'summary-kept-seen', id: S.selected }).catch(() => {});
     }
     S.prevRewriteState = { id: S.selected, running, count: vCount, current: vCurrent, vid: vId, ids: vIds };
     const vKey = vCount > 1 ? `${vId || vCurrent + 1}/${vCurrent + 1}/${vCount}` : '1/1';

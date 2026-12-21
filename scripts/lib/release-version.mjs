@@ -94,10 +94,23 @@ function unlinkFragments(root, fragments) {
   }
 }
 
+function validateOutcome(name, text) {
+  // Match both GitHub URLs and root-relative pull paths in Markdown or plain text.
+  if (/#\d+\b|(?:\bgithub\.com|^|[^\w./-])\/[\w.-]+\/[\w.-]+\/pull\/\d+\b/i.test(text)) {
+    throw Error('Remove PR references from changelog fragment: ' + name);
+  }
+  // Keep the label in the changelog, but count only the outcome after it.
+  const outcome = text.slice(2).replace(/^\*\*[^*]+\*\*:?(?:\s+|$)/, '');
+  if (!outcome) throw Error('Missing outcome after bold label: ' + name);
+  const words = outcome.split(/\s+/).length;
+  if (words > 15) throw Error(name + ' has ' + words + ' words. Shorten the outcome to 15 words or fewer.');
+}
+
 export function readFragments(root) {
   const dir = join(root, FRAGMENTS_DIR);
   if (!statFragmentDir(dir)) return [];
-  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const entries = readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)));
   const out = [];
   for (const entry of entries) {
     if (!entry.isFile()) throw Error('Unexpected non-file entry in changelog.d: ' + entry.name);
@@ -113,12 +126,7 @@ export function readFragments(root) {
     if (/[\r\n\u2028\u2029]/.test(line)) throw Error('Expected one outcome on a single line: ' + name);
     const text = line.trimEnd();
     if (!/^- \S/.test(text)) throw Error('Expected a "- " bullet in changelog fragment: ' + name);
-    if (/github\.com\/video-db\/call\.md\/pull\/|#\d+\b/i.test(text)) throw Error('Remove PR references from changelog fragment: ' + name);
-    // Keep the label in the changelog, but count only the outcome after it.
-    const outcome = text.slice(2).replace(/^\*\*[^*]+\*\*:?(?:\s+|$)/, '');
-    if (!outcome) throw Error('Missing outcome after bold label: ' + name);
-    const words = outcome.split(/\s+/).length;
-    if (words > 15) throw Error(name + ' has ' + words + ' words. Shorten the outcome to 15 words or fewer.');
+    validateOutcome(name, text);
     out.push({ name, path: file, text });
   }
   return out;
@@ -155,7 +163,11 @@ export function assembleChangelog(root, { check = false, getSources } = {}) {
   const changelogPath = join(root, 'CHANGELOG.md');
   const changelog = readFileSync(changelogPath, 'utf8');
   const merged = mergeFragments(changelog, fragments);
-  if (check || !fragments.length) return { updated: false, fragments, changelog: merged };
+  if (check || !fragments.length) {
+    const pending = notesPath(root, 'Unreleased');
+    if (existsSync(pending)) checkNotes(changelog, 'Unreleased', loadNotes(pending, 'Unreleased'));
+    return { updated: false, fragments, changelog: merged };
+  }
   const entries = collectNotes(root, merged, fragments, getSources?.());
   verifyFragmentTargets(root, fragments);
   saveNotes(root, 'Unreleased', entries);
@@ -264,10 +276,12 @@ function checkNotes(changelog, version, entries) {
     throw Error('Missing or stale PR metadata for ' + version + ' in CHANGELOG.md');
   }
   for (const { fragment, text, number, type } of entries) {
-    if (!fragment || !/^- \S[^\r\n]*$/.test(text) || !Number.isSafeInteger(number) || number < 1 ||
+    if (!fragment || typeof text !== 'string' || !/^- \S[^\r\n\u2028\u2029]*$/.test(text) ||
+        !Number.isSafeInteger(number) || number < 1 ||
         (!groups.has(type) && !['breaking', 'chore', 'docs'].includes(type))) {
       throw Error('Invalid PR or release type for ' + fragment);
     }
+    validateOutcome(fragment, text);
   }
 }
 

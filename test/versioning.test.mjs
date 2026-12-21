@@ -309,6 +309,61 @@ test('assemble-changelog --check requires one line and counts up to 15 words aft
   }
 });
 
+const pullReferences = [
+  'https://github.com/another-org/other.repo/pull/1',
+  '[Details](/owner/repo/pull/42/files)',
+  '[Details](https://github.com/owner/repo/pull/123?diff=split)',
+  '#42',
+];
+
+test('rejects pull links from any repository before assembling a fragment', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  for (const link of pullReferences) {
+    put('changelog.d/example.md', '- See ' + link + '\n');
+    assert.throws(() => assembleChangelog(root, { check: true }), /Remove PR references.*example\.md/);
+  }
+  put('changelog.d/example.md', '- [Read the guide](/owner/repo/blob/main/guide.md)\n');
+  assert.equal(assembleChangelog(root, { check: true }).fragments.length, 1);
+});
+
+test('matching pending metadata and changelog text cannot introduce a pull link', t => {
+  const { root, put } = fixture(t);
+  for (const link of pullReferences) {
+    const text = '- See ' + link;
+    put('CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n' + text + '\n\n## 2.0.10\n\n- Earlier\n');
+    put('docs/release-notes/Unreleased.json', { version: 'Unreleased', entries: [
+      { fragment: 'guide.md', text, type: 'feature', number: 1 },
+    ] });
+    const before = readRelease(root);
+    assert.throws(() => bump(root, { ...plan('feature'), sources: sources() }), /Remove PR references.*guide\.md/);
+    assert.throws(() => assembleChangelog(root, { check: true }), /Remove PR references.*guide\.md/);
+    assert.deepEqual(readRelease(root), before);
+    assert.equal(existsSync(join(root, 'docs/release-notes/2.1.0.json')), false);
+  }
+});
+
+test('bumps order fragment names by UTF-8 bytes in both English and Swedish locales', t => {
+  const results = ['en_US.UTF-8', 'sv_SE.UTF-8'].map(locale => {
+    const { root, put } = fixture(t);
+    mkdirSync(join(root, 'changelog.d'));
+    put('changelog.d/äudio.md', '- Audio.\n');
+    put('changelog.d/zoom.md', '- Zoom.\n');
+    const script = `
+      import { bump } from '${new URL('../scripts/lib/release-version.mjs', import.meta.url).href}';
+      const sources = new Map(${JSON.stringify([...sources('äudio.md', 'zoom.md')])});
+      bump(process.cwd(), { base: '2.0.10', next: '2.1.0', sources });
+    `;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: root, env: { ...process.env, LANG: locale, LC_ALL: locale }, encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return { changelog: readRelease(root).changelog, metadata: readFileSync(join(root, 'docs/release-notes/2.1.0.json'), 'utf8') };
+  });
+  assert.deepEqual(results[0], results[1]);
+  assert.match(results[0].changelog, /- Zoom\.\n- Audio\./);
+});
+
 test('release plan attributes an addition to its nested PR, ignoring edits and unrelated merges', () => {
   const pulls = [
     [7, 'outer', 'chore'], [8, 'inner', 'fix'], [9, 'edit', 'improvement'], [10, 'elsewhere', 'feature'],

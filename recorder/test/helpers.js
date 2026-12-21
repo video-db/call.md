@@ -645,7 +645,7 @@ class FakeCaptureClient extends EventEmitter {
 
   listFiles() {
     this.begin();
-    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result });
+    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, retryable }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, ...(retryable === undefined ? {} : { retryable }) });
     return { recordings: FakeCaptureClient.files.map(host) };
   }
 
@@ -691,6 +691,12 @@ class FakeCaptureClient extends EventEmitter {
     if (!retrying && !retryable) f.stage = 'failed';
     f.error = error;
     this.binaryManager.emit('recording-relay-failed', { recordingId: f.recordingId, sessionId: f.sessionId, error, retryable, retrying, fileRetained: true });
+  }
+
+  /** Capture 0.3.10: VideoDB rejected the same token twice; the capture program waits for a fresh one. */
+  tokenError({ sessionId = this.sessionId, error = 'Token rejected' } = {}) {
+    const f = this.fileOf(sessionId);
+    this.binaryManager.emit('recording-token-error', { recordingId: f.recordingId, sessionId: f.sessionId, error, fileRetained: true, stage: 'uploading' });
   }
 
   fileFailed({ sessionId = this.sessionId, error = 'Writer failed' } = {}) {

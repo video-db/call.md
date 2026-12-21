@@ -185,6 +185,42 @@ test('trouble on the way: "still trying" is shown and waited out; "gave up for n
   await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
 });
 
+test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once, a few times per file, then the capture program has the last word [FILE-06b]', async () => {
+  const { d, seen } = setup();
+  const client = await recorded(d);
+  d.keep(client, 'cap-1');
+  client.fileReady();
+  await until(() => relays(client).length === 1);
+  for (let i = 2; i <= 4; i += 1) {
+    client.tokenError();
+    await until(() => relays(client).length === i, 500, `fresh token ${i}`);
+  }
+  assert.equal(new Set(relays(client).map((r) => r.uploadToken)).size, 4, 'every hand-over is a new token');
+  client.tokenError();
+  await tick(60);
+  assert.equal(relays(client).length, 4, 'not a loop: after three replacements it waits for the capture program');
+  assert.ok(seen.logs.some((l) => l.msg === 'recording file: VideoDB keeps rejecting its token, waiting for the capture program'));
+  assert.ok(!JSON.stringify(seen.logs).includes('tok-'), 'no token is logged');
+  assert.deepEqual(seen.failed, []);
+  // Its own final answer ends the file as before.
+  client.relayFailed({ retrying: false, retryable: false });
+  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']]);
+  await d.shutdown();
+});
+
+test('capture 0.3.10: a file the capture program stopped sending for good (retryable false) is not handed another token after a restart [FILE-06c]', async () => {
+  const { d, seen } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  d.keep(client, 'cap-1');
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-9', sessionId: 'cap-1', stage: 'failed', durationSeconds: 300, partial: false, partialReason: null, error: 'Server rejected media', result: null, retryable: false, fileRetained: true, owner: client });
+  await until(() => seen.failed.length === 1, 1000, 'the failure');
+  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.deepEqual(relays(client), [], 'no further token');
+  assert.equal(d.busy(), false);
+  await d.shutdown();
+});
+
 test('a file that could not be closed is given up, and one VideoDB took without naming a video counts as not delivered [FILE-07]', async () => {
   const a = setup();
   const client = await recorded(a.d);

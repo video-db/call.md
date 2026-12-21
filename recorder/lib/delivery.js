@@ -44,7 +44,7 @@ const { deadline } = require('./deadline');
  *   'retrying'   VideoDB could not be reached or is slow; the capture program keeps trying
  */
 
-const EVENTS = ['local-recording-ready', 'local-recording-failed', 'recording-token-needed', 'processing-progress', 'processing-complete', 'recording-relay-failed'];
+const EVENTS = ['local-recording-ready', 'local-recording-failed', 'recording-token-needed', 'processing-progress', 'processing-complete', 'recording-relay-failed', 'recording-token-error'];
 
 const TIMING = Object.freeze({
   commandMs: 10_000, // a capture process that does not answer a command by then is asked again later
@@ -58,6 +58,7 @@ const TIMING = Object.freeze({
   healthyMs: 10 * 60_000, // one that ran this long before it ended was not failing: the count of tries starts over
 });
 const RESTARTS = 3; // at most this often per launch
+const TOKEN_ERRORS = 3; // a file's token is replaced this often when VideoDB keeps rejecting it (capture 0.3.10), then left to the capture program's own end
 
 /** Stages the capture program lists for a file, as job states. */
 const STAGE_STATE = Object.freeze({ recording: 'finishing', finalizing: 'finishing', awaiting_token: 'waiting', uploading: 'sending', uploaded: 'sending', processing: 'sending' });
@@ -112,6 +113,7 @@ class Delivery {
     this.recording = null; // the capture process of the recording that runs now
     this.live = null; // and its capture session: its files get no token until it stopped
     this.asked = new Map(); // recording id -> { at, client }: when it last got a token, and from which capture process
+    this.rejected = new Map(); // recording id -> how often VideoDB rejected its token (recording-token-error)
     this.looking = null; // the look under way: one at a time
     this.timer = null;
     this.restarts = 0;
@@ -291,6 +293,21 @@ class Delivery {
         this.log('info', 'recording file: closed and ready to send', { partial: Boolean(partial) });
         break;
       }
+      case 'recording-token-error':
+        // Capture 0.3.10: VideoDB rejected the same token twice, so the capture program stopped refreshing it by itself
+        // and waits for a fresh one: the same hand-over as when it asks. A few times per file, so a rejection that
+        // keeps coming ends with the capture program's own final answer (recording-relay-failed), not a loop here.
+        if (other) break;
+        if (known && recordingId) {
+          const n = (this.rejected.get(recordingId) || 0) + 1;
+          this.rejected.set(recordingId, n);
+          if (n > TOKEN_ERRORS) {
+            this.log('warn', 'recording file: VideoDB keeps rejecting its token, waiting for the capture program');
+            break;
+          }
+        }
+        this.log('info', 'recording file: the token was rejected, handing over a new one');
+      // falls through to the same hand-over as a token the capture program asks for
       case 'recording-token-needed':
         if (!known || known.several) {
           // Not followed yet, or one of several: the list says which file this meeting sends.
@@ -356,7 +373,10 @@ class Delivery {
   /** A file reached its end: the job goes, and the kept process too when it was the last one. */
   finish(sessionId, name, value) {
     const job = this.jobs.get(sessionId);
-    if (job && job.recordingId) this.asked.delete(job.recordingId);
+    if (job && job.recordingId) {
+      this.asked.delete(job.recordingId);
+      this.rejected.delete(job.recordingId);
+    }
     this.jobs.delete(sessionId);
     this.tell(name, sessionId, value);
     this.release().catch(() => {});
@@ -469,6 +489,13 @@ class Delivery {
       }
       if (stage === 'failed') {
         if (!this.d.canSend(sessionId)) continue;
+        // Capture 0.3.10 stops sending a file after three failures it confirmed, across restarts, and keeps the file:
+        // that is final here too (retryable false), with no further token.
+        if (e.retryable === false && num(e.durationSeconds) !== null) {
+          this.log('warn', 'recording file: the capture program stopped sending it for good');
+          this.finish(sessionId, 'onFailed', 'delivery_failed');
+          continue;
+        }
         // Failed with a file: a new token starts the sending again, once. Without a file, it is gone.
         if (num(e.durationSeconds) !== null && job.gaveUp !== recordingId) {
           this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting' }, { quiet: true });

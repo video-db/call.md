@@ -181,18 +181,23 @@ function lex(text) {
       }
     }
     if (text[i] === '{') {
+      // An inline table: its keys, each once.
       i++;
       ws();
-      if (text[i] === '}') { i++; return undefined; }
+      const keys = [];
+      if (text[i] === '}') { i++; return { keys }; }
       for (;;) {
-        key();
+        const k = key();
+        const id = k.join('\u0000');
+        if (keys.some((x) => x.join('\u0000') === id)) fail('a key defined twice');
+        keys.push(k);
         if (text[i] !== '=') fail('expected =');
         i++;
         ws();
         value();
         ws();
         if (text[i] === ',') { i++; ws(); continue; }
-        if (text[i] === '}') { i++; return undefined; }
+        if (text[i] === '}') { i++; return { keys }; }
         fail('bad inline table');
       }
     }
@@ -203,7 +208,12 @@ function lex(text) {
     if (!v || !/^[+\-0-9A-Za-z_.:]+$/.test(v)) fail('bad value');
     return undefined;
   };
+  // The whole file is checked before anything is edited: a table or key defined twice is not TOML.
   let table = [];
+  let tableId = '';
+  let arrays = 0;
+  const tables = new Set();
+  const keysSeen = new Set();
   while (i < n) {
     const start = i;
     ws();
@@ -225,6 +235,13 @@ function lex(text) {
       i += array ? 2 : 1;
       eol();
       table = p;
+      const id = p.join('\u0000');
+      if (array) tableId = `${id}\u0001${arrays++}`;
+      else {
+        if (tables.has(id) || keysSeen.has(id)) fail('a table defined twice');
+        tables.add(id);
+        tableId = id;
+      }
       out.push({ kind: 'header', path: p, array, start, end: i });
       continue;
     }
@@ -232,9 +249,12 @@ function lex(text) {
     if (text[i] !== '=') fail('expected =');
     i++;
     ws();
-    value();
+    const v = value();
     eol();
-    out.push({ kind: 'kv', table, key: k, start, end: i });
+    const full = `${tableId}\u0000${k.join('\u0000')}`.replace(/^\u0000/, '');
+    if (keysSeen.has(full) || tables.has(full)) fail('a key defined twice');
+    keysSeen.add(full);
+    out.push({ kind: 'kv', table, key: k, inline: v && v.keys ? v.keys : null, start, end: i });
   }
   return out;
 }
@@ -278,6 +298,8 @@ function findEntry(statements) {
       continue;
     }
     if (trailing || s.kind !== 'kv' || s.key.length !== 1 || !OWN_KEYS.includes(s.key[0])) throw new Uncertain('config.toml: Call.md\'s table holds something it didn\'t write');
+    // Its env holds Call.md's token and nothing else: a key someone added there makes it not Call.md's to rewrite.
+    if (s.key[0] === 'env' && !(s.inline && s.inline.length === 1 && s.inline[0].length === 1 && s.inline[0][0] === 'CALL_MD_ASSISTANT_TOKEN')) return { ours: false };
     last = j;
   }
   // No other definition anywhere (a subtable, a dotted key elsewhere).

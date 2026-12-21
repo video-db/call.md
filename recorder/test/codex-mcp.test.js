@@ -8,8 +8,19 @@ const path = require('path');
 
 const C = require('../lib/codex-mcp');
 
+// Every temporary folder these tests make goes when they end.
+const made = [];
+const tmp = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+test.after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function home(text) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-codex-mcp-'));
+  const dir = tmp('callmd-codex-mcp-');
   if (text !== undefined) fs.writeFileSync(path.join(dir, 'config.toml'), text);
   return { dir, env: { CODEX_HOME: dir }, read: () => fs.readFileSync(path.join(dir, 'config.toml'), 'utf8'), note: C.memoryNote() };
 }
@@ -109,6 +120,32 @@ test('anything uncertain is refused, never guessed: a file that doesn\'t read, m
   assert.equal(h.read(), quoted, 'and adding then removing beside it leaves it as it was');
 });
 
+test('the whole file is checked before an edit: a table or key defined twice is refused', () => {
+  for (const before of [
+    'a = 1\na = 2\n',
+    '[x]\nb = 1\n[x]\nc = 2\n',
+    'x.y = 1\n[x.y]\nz = 2\n',
+    't = { a = 1, a = 2 }\n',
+    '[mcp_servers.other]\ncommand = "x"\ncommand = "y"\n',
+  ]) {
+    const h = home(before);
+    assert.deepEqual(add(h), { ok: false, reason: 'uncertain' }, before);
+    assert.equal(h.read(), before);
+  }
+  // Arrays of tables may repeat keys, one per table.
+  const h = home('[[p]]\nn = 1\n[[p]]\nn = 2\n');
+  assert.deepEqual(add(h), { ok: true });
+});
+
+test('a key someone added to Call.md\'s env makes the entry not Call.md\'s: refused, never deleted', () => {
+  const ours = C.entryText(NODE.file, SCRIPT, TOKEN).replace(' }\n', ', MINE = "keep" }\n');
+  const h = home(`a = 1\n${ours}`);
+  assert.equal(C.entryState({ env: h.env }), 'other');
+  assert.deepEqual(add(h), { ok: false, reason: 'other' });
+  assert.deepEqual(remove(h), { ok: false, reason: 'other' });
+  assert.equal(h.read(), `a = 1\n${ours}`);
+});
+
 test('a Windows path is written exactly', () => {
   const h = home('a = 1\n');
   const node = { file: 'C:\\Program Files\\nodejs\\node.exe', version: '22.22.0' };
@@ -133,7 +170,7 @@ test('a linked config.toml or Codex folder is never written, for Add or Turn off
   assert.deepEqual(remove(h), { ok: false, reason: 'link' });
   assert.equal(fs.readFileSync(real, 'utf8'), 'a = 1\n');
   const elsewhere = home(`a = 1\n`);
-  const linked = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-codex-link-')), 'codex');
+  const linked = path.join(tmp('callmd-codex-link-'), 'codex');
   fs.symlinkSync(elsewhere.dir, linked);
   for (const run of [() => C.addEntry({ script: SCRIPT, node: NODE, token: TOKEN, env: { CODEX_HOME: linked } }), () => C.removeEntry({ env: { CODEX_HOME: linked } })]) assert.deepEqual(run(), { ok: false, reason: 'link' });
   assert.equal(elsewhere.read(), 'a = 1\n');

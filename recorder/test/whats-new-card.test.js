@@ -270,7 +270,8 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
     barWhatsNew: null,
     whatsNewOffered: null,
     whatsNewSeen: new Set(),
-    whatsNewUnsaved: new Set(),
+    whatsNewPageSeen: new Set(),
+    whatsNewUnsaved: new Map(),
     whatsNewSaveTimer: null,
     whatsNewTimer: null,
     whatsNewLooking: false,
@@ -302,6 +303,7 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
     clearTimeout: () => {},
     setImmediate,
     Date,
+    Map,
     Set,
     Boolean,
     Array,
@@ -309,13 +311,16 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
   });
   const block = [
     extract('educationContext'),
+    extract('whatsNewView'),
     extract('barWhatsNewOn'),
+    extract('queueWhatsNewReceipt'),
     extract('flushWhatsNewReceipts'),
     extract('markWhatsNewCard'),
     extract('whatsNewCardContext'),
     extract('whatsNewGone'),
     extract('considerWhatsNew'),
     extract('useWhatsNewCard'),
+    extract('educationMark'),
     extract('educationInterrupt'),
     extract('educationSeeIt'),
   ].join('\n');
@@ -397,4 +402,31 @@ test('recording start during See it listCalls await cancels window open, Setting
   assert.equal(h.openedSettings.length, 0, 'Settings must not open');
   assert.equal(h.getFocuses(), 0, 'must not steal Mac focus');
   assert.equal(h.getSettings().education.highlights['2.3.0'], 'shown', 'card itself stays retired');
+});
+
+test('failed settings write on opening What’s new retries PAGE receipt so the dot stays cleared after reload', async () => {
+  const Education = require('../lib/education');
+  const h = mainCardHarness({ failSaves: 1 });
+  assert.equal(h.ctx.whatsNewView(true).dot, true, 'dot starts on');
+
+  // Opening What's new fails the first write: dot clears in memory and page receipt stays queued.
+  h.ctx.educationMark('page', '2.3.0');
+  assert.equal(h.getSaveAttempts(), 1);
+  assert.equal(h.ctx.whatsNewView(true).dot, false, 'dot cleared immediately in memory');
+  assert.equal(h.getSettings().education.seenPage, null, 'first write failed');
+  assert.equal(h.ctx.whatsNewUnsaved.get('2.3.0'), 'page', 'queued receipt keeps page kind');
+
+  // A late card receipt must not downgrade the queued page receipt.
+  h.ctx.markWhatsNewCard('2.3.0');
+  assert.equal(h.getSaveAttempts(), 2, 'retry ran');
+  assert.equal(h.ctx.whatsNewUnsaved.size, 0, 'retry queue cleared');
+  assert.equal(h.getSettings().education.seenPage, '2.3.0', 'page receipt persisted');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'shown', 'card also marked shown');
+
+  // Simulated reload reads only persisted settings: dot stays cleared.
+  assert.equal(
+    Education.pageDot(h.getSettings().education, '2.3.0', { version: '2.3.0', items: ITEMS, notes: [] }, { platform: 'darwin', signedIn: true }),
+    false,
+    'dot stays cleared after reload',
+  );
 });

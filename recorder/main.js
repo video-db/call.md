@@ -3957,7 +3957,7 @@ function whatsNewView(signedIn = Boolean(auth && auth.status().signedIn)) {
   const ctx = { platform: process.platform, signedIn: Boolean(signedIn) };
   return {
     version,
-    dot: Education.pageDot(e, version, content, ctx),
+    dot: !whatsNewPageSeen.has(version) && Education.pageDot(e, version, content, ctx),
     items: Education.highlightsFor(content, ctx),
     notes: content.notes,
     changelog,
@@ -3983,7 +3983,8 @@ function educationPoint(step) {
 let barWhatsNew = null; // { version, at, shown }: the one-time bar card sent, until shown/closed/gone
 let whatsNewOffered = null; // kept across interruption so a late whatsnew-shown receipt still lands
 const whatsNewSeen = new Set(); // deduplicates shown/dismissed versions in memory when settings save fails
-const whatsNewUnsaved = new Set(); // versions waiting to persist Education.mark(e, 'card', version)
+const whatsNewPageSeen = new Set(); // keeps seenPage cleared in memory for this session when save fails
+const whatsNewUnsaved = new Map(); // version -> 'card' | 'page' waiting to persist via Education.mark
 let whatsNewSaveTimer = null;
 let whatsNewTimer = null;
 let whatsNewLooking = false;
@@ -3991,12 +3992,21 @@ let lastSavedCardUntil = 0;
 function barWhatsNewOn() {
   return Boolean(barWhatsNew) && Date.now() - barWhatsNew.at < (barWhatsNew.shown ? 600_000 : 25_000);
 }
+function queueWhatsNewReceipt(version, kind = 'card') {
+  if (typeof version !== 'string' || !version) return;
+  whatsNewSeen.add(version);
+  if (kind === 'page') whatsNewPageSeen.add(version);
+  if (whatsNewOffered === version) whatsNewOffered = null;
+  if (kind === 'page' || !whatsNewUnsaved.has(version)) {
+    whatsNewUnsaved.set(version, kind === 'page' ? 'page' : 'card');
+  }
+}
 function flushWhatsNewReceipts() {
   clearTimeout(whatsNewSaveTimer);
   whatsNewSaveTimer = null;
   if (!whatsNewUnsaved.size) return true;
   let e = getSettings().education;
-  for (const v of whatsNewUnsaved) e = Education.mark(e, 'card', v);
+  for (const [v, kind] of whatsNewUnsaved) e = Education.mark(e, kind, v);
   const ok = trySettings({ education: e }) !== false;
   if (ok) {
     whatsNewUnsaved.clear();
@@ -4009,9 +4019,7 @@ function flushWhatsNewReceipts() {
 }
 function markWhatsNewCard(version) {
   if (typeof version !== 'string' || !version) return false;
-  whatsNewSeen.add(version);
-  whatsNewUnsaved.add(version);
-  if (whatsNewOffered === version) whatsNewOffered = null;
+  queueWhatsNewReceipt(version, 'card');
   return flushWhatsNewReceipts();
 }
 function whatsNewCardContext(sharing = false) {
@@ -4074,6 +4082,7 @@ function useWhatsNewCard(act, version, target) {
   if (current) markWhatsNewCard(current);
   if (educationContext().recording) return;
   if (action === 'notes') {
+    if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
     if (appWindow) appWindow.open(null, { view: 'whats-new', notes: true });
     if (IS_MAC) app.focus({ steal: true });
     return;
@@ -4089,18 +4098,15 @@ function educationMark(what, step) {
   }
   if (what === 'page') {
     whatsNewGone();
-    if (typeof step === 'string' && step) {
-      whatsNewSeen.add(step);
-      if (whatsNewOffered === step) whatsNewOffered = null;
-    }
+    if (typeof step === 'string' && step) queueWhatsNewReceipt(step, 'page');
+    if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
+    flushWhatsNewReceipts();
+    appWindow && appWindow.refresh();
+    return { ok: true, next: null };
   }
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
-  const saved = trySettings({ education: e }) !== false;
-  if (what === 'page' && typeof step === 'string' && step) {
-    if (saved) whatsNewUnsaved.delete(step);
-    else { whatsNewUnsaved.add(step); flushWhatsNewReceipts(); }
-  }
+  trySettings({ education: e });
   appWindow && appWindow.refresh();
   return { ok: true, next: what === 'step' ? Education.nextStep(e, step)?.id || null : null };
 }

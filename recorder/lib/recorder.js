@@ -77,6 +77,7 @@ function claudeText(prompt, log, canSend) {
   return claudeDirect.complete({ agent, prompt, log, canSend, kill: (c) => require('./meetings-job').killTree(c) });
 }
 const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer than this was interrupted
+const HEAD_FILL_WAIT_MS = 60 * 1000; // a resumed summary waits this long, at most, for the call's first seconds to be filled in
 const RESUME_WRITING_MAX_MS = 7 * 24 * 60 * 60 * 1000; // at launch, a summary or review cut short in a call this recent is written again
 /** Seconds spoken by each side in transcript segments: { me, them }. */
 /**
@@ -5340,32 +5341,57 @@ class Recorder {
    * At launch: a summary or coach review that Quit, a crash or a shutdown cut short is written again, quietly in the
    * background, one call at a time. Once per interruption: it needs the call's "interrupted" mark, which the new
    * attempt replaces at once, so a summary that is running, ready, or failed for any other reason is left alone.
+   * What is wanted is worked out again when the call's turn comes, and again before the coach starts: a try from the
+   * call page, a setting turned off, a sign-out or a new recording in between all cancel what is no longer wanted.
+   * A call whose first seconds are being filled in from the recording (fillTranscriptHead) waits for that, for a
+   * bounded time, so the summary reads the whole transcript.
    */
   resumeInterruptedWriting(id, info) {
     if (this.closed || this.quitting || this.m?.id === id || this.resumedWriting.has(id)) return;
     const ended = Date.parse(info.ended_at || info.started_at);
     if (!Number.isFinite(ended) || Date.now() - ended > RESUME_WRITING_MAX_MS) return;
     const dir = P.meetingDir(this.d.dataDir, id);
-    const settings = this.d.getSettings();
     const interrupted = (file) => {
       const state = store.readJson(file, null);
       return state?.status === 'failed' && state.reason === 'interrupted';
     };
-    // Without a VideoDB sign-in only the person's own Claude Code or Codex can write; otherwise leave it for the Call page.
-    const canWrite = summaryEngines.engineOf(settings) !== 'videodb' || this.d.auth?.status().signedIn;
-    const summary = settings.summary !== false && canWrite && !this.summaryJobs.has(id) && interrupted(path.join(dir, SUMMARY.SUMMARY_JSON));
-    const coach = settings.review !== false && this.d.auth?.status().signedIn && !this.reviewJobs.has(id) && interrupted(path.join(dir, R.COACH_JSON));
-    if (!summary && !coach) return;
+    const wanted = () => {
+      if (this.closed || this.quitting || this.m?.id === id) return { summary: false, coach: false };
+      const settings = this.d.getSettings();
+      const signedIn = Boolean(this.d.auth?.status().signedIn);
+      // Without a VideoDB sign-in only the person's own Claude Code or Codex can write; otherwise leave it for the Call page.
+      const canWrite = summaryEngines.engineOf(settings) !== 'videodb' || signedIn;
+      return {
+        summary: settings.summary !== false && canWrite && !this.summaryJobs.has(id) && interrupted(path.join(dir, SUMMARY.SUMMARY_JSON)),
+        coach: settings.review !== false && signedIn && !this.reviewJobs.has(id) && interrupted(path.join(dir, R.COACH_JSON)),
+      };
+    };
+    const first = wanted();
+    if (!first.summary && !first.coach) return;
     this.resumedWriting.add(id);
-    this.log('info', 'writing an interrupted call again', { meetingId: id, summary: Boolean(summary), coach: Boolean(coach) });
+    this.log('info', 'writing an interrupted call again', { meetingId: id, summary: first.summary, coach: first.coach });
     this.resumeQueue = this.resumeQueue.then(async () => {
-      if (this.closed || this.quitting) return;
-      if (summary) await this.summarizeMeeting(id);
-      if (coach && !this.closed && !this.quitting && R.coachable(R.buildReview(R.loadMeeting(dir)).metrics.speechSec)) {
+      await this.waitForHeadFill(id);
+      if (wanted().summary) await this.summarizeMeeting(id);
+      // The summary can take a while: ask again before the coach starts, and write "pending" only for a coach that will run.
+      if (wanted().coach && R.coachable(R.buildReview(R.loadMeeting(dir)).metrics.speechSec)) {
         store.writeJson(path.join(dir, R.COACH_JSON), { status: 'pending', at: Date.now() });
         await this.coachReview(id);
       }
     }).catch((error) => this.log('warn', 'could not write an interrupted call again', { meetingId: id, error: String(error) }));
+  }
+
+  /** Waits for a call's first seconds to be filled in from the recording (fillTranscriptHead), at most headFillWaitMs. Never throws. */
+  async waitForHeadFill(id) {
+    const fill = this.headFills?.get(id);
+    if (!fill) return;
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, this.t?.headFillWaitMs ?? HEAD_FILL_WAIT_MS); });
+    try {
+      await Promise.race([Promise.resolve(fill).catch(() => {}), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   rerenderReview(id) {

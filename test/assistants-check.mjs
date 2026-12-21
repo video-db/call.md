@@ -199,6 +199,51 @@ test('signing out with local chat on clears an app draft so Enter cannot send it
   assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
 });
 
+const ENGINES = [{ id: 'codex', name: 'Codex', state: 'ready' }, { id: 'claude-code', name: 'Claude Code', state: 'ready' }];
+const draftGone = async (p, input) => {
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
+  assert.equal(await p.locator('#ask-go').isDisabled(), true);
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
+};
+
+test('changing the chat engine in Settings clears a local draft so Enter cannot send it to the other engine', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true } });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Claude Code');
+  await draftGone(p, input);
+});
+
+test('changing the default AI app in Settings clears an app draft so Enter cannot send it to the other app', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude' });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  assert.equal(await input.getAttribute('placeholder'), 'Ask ChatGPT about this call');
+  await draftGone(p, input);
+});
+
+test('a Settings change to the assistant behind the other target keeps the draft', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true } });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.fill('Draft for Claude');
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  assert.equal(await input.inputValue(), 'Draft for Claude');
+});
+
 test('changing the local chat engine invalidates pending and in-flight consent', async (t) => {
   const p = await call(t);
   await question(p);

@@ -291,21 +291,24 @@
   function updateAsk(ctx, chosen = false) {
     const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
     if (!box || !input || !switcher) return;
-    const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', wanted = S.askTarget;
+    const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', prevApp = box.dataset.app || '', wanted = S.askTarget;
     if (!answerHere(S.state).here) S.askTarget = 'ask';
     const t = askTargetState(S.state, S.askTarget), stop = $('ask-here-stop'), go = $('ask-go');
     S.askTarget = t.mode;
-    const forcedFlip = (Boolean(prevMode) && prevMode !== t.mode && (!chosen || t.mode !== wanted)) || !t.visible;
+    const agent = hereAgent(S.state);
+    // Settings can also swap the assistant behind the active target (chat engine, default AI app): same rule, so Enter never sends a draft to a different one.
+    const swapped = t.mode === 'here' ? Boolean(prevAgent) && prevAgent !== agent : Boolean(prevApp) && prevApp !== t.appId;
+    const forcedFlip = (Boolean(prevMode) && prevMode !== t.mode && (!chosen || t.mode !== wanted)) || !t.visible || swapped;
     if (forcedFlip) {
       input.value = '';
       if (doc.activeElement === input && typeof input.blur === 'function') input.blur();
     }
-    const agent = hereAgent(S.state);
     const busy = Boolean(stop && !stop.hidden);
     box.hidden = !t.visible;
     box.dataset.hereOn = String(t.here);
     box.dataset.mode = t.mode;
     box.dataset.agent = agent;
+    box.dataset.app = t.appId;
     switcher.hidden = !t.showSwitch;
     const appBtn = $('ask-target-app'), hereBtn = $('ask-target-here');
     if (appBtn) {

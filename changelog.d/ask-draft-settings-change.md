@@ -1,0 +1,1 @@
+- **Ask on a call's page.** Changing the chat engine or the default AI app in Settings clears any unsent question, so pressing Enter cannot send it to a different assistant.

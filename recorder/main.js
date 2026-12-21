@@ -5233,10 +5233,24 @@ function watchPermissions() {
 
 const SETUP_LAST_MS = 8000; // how long the last setup card stays
 
+/**
+ * Get started (lib/education.js) is offered half a second after setup is really done (the last card gone, closed by
+ * itself or with ×), so a Call.md window already open shows it too. offerGetStarted checks it's wanted and quiet.
+ */
+const GET_STARTED_AFTER_SETUP_MS = 500;
+function offerGetStartedSoon() {
+  setTimeout(() => {
+    try {
+      offerGetStarted();
+    } catch (error) {
+      log('warn', 'could not offer Get started', { error: String(error) });
+    }
+  }, GET_STARTED_AFTER_SETUP_MS);
+}
+
 function finishSetup() {
   const saved = trySettings({ setup: { done: true } });
-  // Get started (lib/education.js) appears once the last setup card has gone, in a Call.md window that is already open too.
-  if (saved) setTimeout(() => { try { offerGetStarted(); } catch (error) { log('warn', 'could not offer Get started', { error: String(error) }); } }, SETUP_LAST_MS + 500);
+  if (saved) offerGetStartedSoon();
   setup.step = 0;
   setup.error = null;
   setPill('setup', null);
@@ -5252,7 +5266,10 @@ function closeSetup() {
   setup.card = null;
   // Closing Ready finishes setup, so it does not come back at every launch.
   ui('setup', 'close');
-  if (auth.status().signedIn && setup.step === 3 && trySettings({ setup: { done: true } })) setupFinished('closed');
+  if (auth.status().signedIn && setup.step === 3 && trySettings({ setup: { done: true } })) {
+    setupFinished('closed');
+    offerGetStartedSoon();
+  }
   setPill('setup', null);
   clearInterval(setup.timer);
   if (auth.pending && !auth.status().signedIn) cancelSignIn();

@@ -113,8 +113,42 @@ test('recordingBegan comes only once capture is running: after the start succeed
   assert.match(main, /recordingBegan: \(\) => educationRecorded\(\),/);
 });
 
-test('finishing setup offers Get started after the last setup card, so an open window shows it without reopening', () => {
-  const finish = main.match(/function finishSetup\(\) \{[\s\S]*?\n\}/)[0];
-  assert.match(finish, /if \(saved\) setTimeout\(\(\) => \{ try \{ offerGetStarted\(\); \}/);
-  assert.match(finish, /SETUP_LAST_MS \+ 500\)/);
+test('setup done (by itself or with ×) offers Get started 500 ms later, only when wanted and quiet', () => {
+  const src = (re) => main.match(re)[0];
+  function run({ education, recording = false, signedIn = true, step = 3, via = 'finish' }) {
+    const timers = [];
+    const saved = [];
+    const refreshed = [];
+    let settings = { education, setup: {}, show_tips: true };
+    const context = vm.createContext({
+      Education, setImmediate,
+      setTimeout: (fn, ms) => timers.push({ fn, ms }),
+      clearInterval() {},
+      getSettings: () => settings,
+      trySettings: (patch) => { saved.push(patch); settings = { ...settings, ...patch, setup: { ...settings.setup, ...(patch.setup || {}) } }; return true; },
+      setupShowing: () => false, dndActive: () => false,
+      recorder: { status: recording ? 'recording' : 'idle', m: recording ? { live: true } : null },
+      appWindow: { refresh: () => refreshed.push(true) },
+      log() {}, ui() {}, setPill() {}, setupFinished() {}, cancelSignIn() {},
+      setup: { step, welcome: true, card: 'ready', timer: null, error: null },
+      auth: { status: () => ({ signedIn }), pending: false },
+    });
+    for (const re of [/const GET_STARTED_AFTER_SETUP_MS = \d+;/, /function offerGetStartedSoon\(\) \{[\s\S]*?\n\}/, /function finishSetup\(\) \{[\s\S]*?\n\}/, /function closeSetup\(\) \{[\s\S]*?\n\}/, /function educationContext\(\) \{[\s\S]*?\n\}/, /function offerGetStarted\(\) \{[\s\S]*?\n\}/]) vm.runInContext(src(re), context);
+    context[via === 'close' ? 'closeSetup' : 'finishSetup']();
+    return { timers, saved, refreshed, settings: () => settings };
+  }
+  for (const via of ['finish', 'close']) {
+    const fresh = run({ education: { firstRun: 'none', steps: {} }, via });
+    assert.deepEqual(fresh.timers.map((t) => t.ms), [500], `${via}: one offer, 500 ms after setup is done`);
+    fresh.timers[0].fn();
+    assert.equal(fresh.settings().education.firstRun, 'offered', `${via}: offered`);
+    assert.equal(fresh.refreshed.length, 1, `${via}: an open window refreshes and shows it`);
+    const busy = run({ education: { firstRun: 'none', steps: {} }, recording: true, via });
+    busy.timers[0].fn();
+    assert.equal(busy.settings().education.firstRun, 'none', `${via}: not while recording`);
+    const existing = run({ education: { firstRun: 'done', steps: {} }, via });
+    existing.timers[0].fn();
+    assert.equal(existing.settings().education.firstRun, 'done', `${via}: never for an existing profile`);
+  }
+  assert.deepEqual(run({ education: null, via: 'close', signedIn: false }).timers, [], '× before setup is really done: nothing');
 });

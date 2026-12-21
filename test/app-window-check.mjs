@@ -114,6 +114,7 @@ window.callmd = {
     // consent given, after which the question goes through.
     if (message.type === 'ask-here') return Promise.resolve(qa.askReply || { ok: true, token: 't1' });
     if (message.type === 'answer-here-consent') { qa.askReply = { ok: true, token: 't2' }; return Promise.resolve({ ok: true }); }
+    if (message.type === 'summary-kept-seen') return Promise.resolve(qa.keptReply || { ok: true });
     return Promise.resolve(message.type === 'state' ? qa.state : message.type === 'call' ? qa.model : { ok: true });
   },
 };`);
@@ -577,6 +578,287 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(await p.locator('.empty .record').isEnabled(), true);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-empty-${scheme}`); }
 
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    if (cdp) await cdp.close().catch(() => {});
+    harness.kill('SIGTERM');
+    await Promise.race([new Promise(resolve => harness.exitCode !== null || harness.signalCode !== null ? resolve() : harness.once('exit', resolve)), sleep(5000)]);
+    if (harness.exitCode === null && harness.signalCode === null) harness.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+/**
+ * Rewrite the summary on a call's page: composer open, chip append, submit, running spinner and sweep, version 2
+ * arrival with extra section and custom order, switching back to version 1 (click and arrows), failure notice,
+ * edited/sample hide, signed-out fade, low-credit row, keyboard shortcuts, and no language picker.
+ */
+async function summaryRewriteCheck(baseState) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rewrite-ui-'));
+  fs.writeFileSync(path.join(dir, 'preload.cjs'), `const qa = window.qa = { state: null, model: null, asked: [], handlers: [] };
+qa.emit = (message) => qa.handlers.forEach((handler) => handler(message));
+window.callmd = {
+  send(channel, message) { qa.asked.push(message); },
+  on(channel, handler) { if (channel === 'app') qa.handlers.push(handler); },
+  invoke(channel, message) {
+    qa.asked.push(message);
+    if (message.type === 'rewrite-summary') return Promise.resolve(qa.rewriteReply || { ok: true });
+    if (message.type === 'summary-version') return Promise.resolve(qa.versionReply || { ok: true });
+    if (message.type === 'summary-kept-seen') return Promise.resolve(qa.keptReply || { ok: true });
+    return Promise.resolve(message.type === 'state' ? qa.state : message.type === 'call' ? qa.model : { ok: true });
+  },
+};`);
+  fs.writeFileSync(path.join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron');
+app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPreferences: { preload: ${JSON.stringify(path.join(dir, 'preload.cjs'))}, contextIsolation: false, sandbox: false } })
+  .loadFile(${JSON.stringify(path.join(ROOT, 'recorder', 'ui', 'app.html'))}));`);
+  const harnessPort = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const harness = spawn(process.env.ELECTRON, [`--remote-debugging-port=${harnessPort}`, path.join(dir, 'main.cjs')], { stdio: 'ignore' });
+  let cdp;
+  try {
+    for (let i = 0; i < 60; i++) { try { cdp = await chromium.connectOverCDP(`http://127.0.0.1:${harnessPort}`); break; } catch { await sleep(250); } }
+    assert.ok(cdp, 'the rewrite stand-in window starts');
+    let p;
+    for (let i = 0; i < 40 && !(p = cdp.contexts()[0]?.pages().find(x => x.url().endsWith('/app.html'))); i++) await sleep(100);
+    assert.ok(p);
+    const pageErrors = []; p.on('pageerror', error => pageErrors.push(String(error)));
+    await p.waitForFunction(() => window.qa && window.qa.handlers.length);
+
+    const callId = 'rewrite-fixture-1';
+    const v1Summary = {
+      overview: [{ text: 'Agreed to shorten first-run setup from five steps to two, connect calendar early, and review activation cohorts on Friday.', at: 158, quote: 'Let us shorten setup to two steps and review cohorts Friday.' }],
+      decisions: [
+        { text: 'Lead with calendar connection, then an inline microphone check.', at: 258, quote: 'Calendar first, then inline mic check.' },
+        { text: 'Roll out the guided checklist behind a beta flag on Tuesday.', at: 1270, quote: 'Beta flag on Tuesday.' },
+      ],
+      actionItems: [
+        { text: 'Trim onboarding copy for the two-step flow (Owner: Maya Lin)', at: 45, quote: 'Maya will trim onboarding copy.' },
+        { text: 'Wire guided checklist beta flag (Owner: Samir Patel)', at: 810, quote: 'Samir is wiring the beta flag.' },
+      ],
+      keyPoints: [
+        { text: 'Trial activation lifts 34% when calendar syncs on day one.', at: 765, quote: 'Activation lifts 34 percent with day-one sync.' },
+      ],
+    };
+    const v2Summary = {
+      overview: [{ text: 'Setup drops to two steps, calendar first; beta checklist ships Tuesday.', at: 158, quote: 'Shorten setup to two steps.' }],
+      decisions: [
+        { text: 'Calendar connection first, microphone check inline.', at: 258, quote: 'Calendar first, then inline mic check.' },
+      ],
+      actionItems: [
+        { text: 'Trim onboarding copy for the two-step flow (Owner: Maya Lin)', at: 45, quote: 'Maya will trim onboarding copy.' },
+        { text: 'Wire guided checklist beta flag by Tuesday (Owner: Samir Patel)', at: 810, quote: 'Samir is wiring the beta flag.' },
+      ],
+      keyPoints: [],
+      extra: {
+        title: 'Risks',
+        items: [
+          { text: 'Calendar permission prompts may lower day-one completion.', at: 362, quote: 'Prompts could drop completion.' },
+          { text: 'Beta flag rollout overlaps the pricing test.', at: 1184, quote: 'Watch the pricing test overlap.' },
+        ],
+      },
+      order: ['actionItems', 'extra', 'decisions'],
+    };
+    const baseModel = {
+      id: callId,
+      title: 'Q1 Onboarding & Trial Flow',
+      startedAt: Date.parse('2026-12-21T15:00:00Z'),
+      durationSec: 1680,
+      windowApp: 'Google Meet',
+      attendees: ['Maya Lin', 'Samir Patel'],
+      hasSpeech: true,
+      segments: [],
+      metrics: null,
+      recording: { status: 'ready', playerUrl: 'https://player.videodb.io/watch?v=fixture123' },
+      embed: null,
+      ticks: [],
+      pins: [],
+      summaryData: { status: 'ready', summary: v1Summary },
+      summaryVersions: { count: 1, current: 0, list: [{ at: 1000, instruction: null }] },
+      summaryRewrite: { can: true, running: false, why: null },
+      summaryRecent: ['For the sales team'],
+      summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits, the same as one summary.' },
+    };
+    const stateBase = {
+      ...baseState,
+      platform: 'darwin',
+      account: { email: 'alex@company.com', signedIn: true },
+      credit: { amount: '$12.40', low: false },
+      calls: [{ id: callId, title: baseModel.title, startedAt: baseModel.startedAt, durationSec: baseModel.durationSec, app: 'Google Meet', state: 'ready' }],
+      education: { ...baseState.education, dismissed: true, pointer: null },
+    };
+    const setModel = (patch) => p.evaluate((next) => { window.qa.model = next; window.qa.emit({ type: 'refresh' }); }, { ...baseModel, ...patch });
+    const setState = (patch) => p.evaluate((next) => { window.qa.state = next; window.qa.emit({ type: 'state', state: next }); }, { ...stateBase, ...patch });
+    const saveShot = async (name) => {
+      if (!shots) return;
+      await sleep(360);
+      await p.screenshot({ path: path.join(shots, `${name}.png`) });
+    };
+
+    await p.evaluate(([model, state, callId]) => {
+      window.qa.model = model;
+      window.qa.state = state;
+      window.qa.emit({ type: 'state', state });
+      window.qa.emit({ type: 'open', id: callId });
+    }, [baseModel, stateBase, callId]);
+    await p.locator('#rewrite-btn').waitFor();
+    assert.equal(await p.locator('#summary-versions').isHidden(), true, 'single version hides switcher');
+    assert.equal(await p.locator('#rewrite-composer').evaluate((n) => n.inert), true, 'closed composer is inert');
+
+    // Open composer, check chips, engine note, shortcut, no language picker, and low-credit row.
+    await p.locator('#rewrite-btn').click();
+    await p.waitForFunction(() => document.getElementById('rewrite-composer').classList.contains('open'));
+    assert.equal(await p.locator('#langBtn').count(), 0, 'language picker is omitted in PR 2');
+    assert.equal(await p.locator('#rewrite-composer .crow > #rewrite-lang-slot:first-child').count(), 1, 'left slot reserved for language picker');
+    assert.equal(await p.locator('#rewrite-lang-slot').evaluate((n) => n.childNodes.length), 0, 'language slot stays empty in PR 2');
+    assert.deepEqual(await p.locator('#rewrite-chips .chip').allTextContents(), ['Shorter', 'Add risks', 'Owners and dates', 'Action items first', 'For the sales team']);
+    assert.equal(await p.locator('#rewrite-cost-info').getAttribute('data-tip'), 'Uses your VideoDB credits, the same as one summary.');
+    assert.equal(await p.locator('#rewrite-kbd').textContent(), '⌘↩');
+    assert.equal(await p.locator('#rewrite-low-credit').isHidden(), true);
+
+    await setState({ credit: { amount: '$0.40', low: true } });
+    await p.waitForFunction(() => !document.getElementById('rewrite-low-credit').hidden);
+    await setModel({ summaryEngine: { id: 'codex', note: 'Uses your Codex on this computer.' } });
+    await p.waitForFunction(() => document.getElementById('rewrite-low-credit').hidden);
+    await setModel({ summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits, the same as one summary.' } });
+    await p.waitForFunction(() => !document.getElementById('rewrite-low-credit').hidden);
+    await setState({ platform: 'win32', credit: { amount: '$0.40', low: true } });
+    assert.equal(await p.locator('#rewrite-kbd').textContent(), 'Ctrl+Enter');
+    await setState({ platform: 'darwin', credit: { amount: '$0.40', low: true } });
+    await p.locator('#rewrite-add-credit').click();
+    assert.equal(await p.evaluate(() => window.qa.asked.some((m) => m.type === 'credits')), true, 'Add credit uses sidebar credits action');
+
+    // Light & dark composer captures (with low-credit row visible).
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-composer-${scheme}`);
+    }
+    await setState({ credit: { amount: '$12.40', low: false } });
+
+    // Esc closes composer, keeps the call page open, and returns focus to Rewrite.
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.getElementById('rewrite-composer').classList.contains('open'));
+    assert.equal(await p.locator('#call-title').isVisible(), true, 'Esc does not leave the call page');
+    assert.equal(await p.evaluate(() => document.activeElement?.id), 'rewrite-btn');
+
+    // Reopen, click two chips, and submit via Meta+Enter.
+    await p.locator('#rewrite-btn').click();
+    await p.waitForFunction(() => document.getElementById('rewrite-composer').classList.contains('open'));
+    await p.locator('#rewrite-chips .chip', { hasText: 'Add risks' }).click();
+    await p.locator('#rewrite-chips .chip', { hasText: 'Action items first' }).click();
+    assert.equal(await p.locator('#rewrite-input').inputValue(), 'Add risks, action items first');
+    await p.locator('#rewrite-input').press('Meta+Enter');
+    await p.waitForFunction(() => !document.getElementById('rewrite-composer').classList.contains('open'));
+    const submitted = await p.evaluate(() => window.qa.asked.find((m) => m.type === 'rewrite-summary'));
+    assert.deepEqual(submitted, { type: 'rewrite-summary', id: callId, instruction: 'Add risks, action items first', chips: ['Add risks', 'Action items first'] });
+
+    // Running state: spinner, dimmed body with sweep, Rewrite disabled.
+    await setModel({ summaryRewrite: { can: false, running: true, why: null } });
+    await p.waitForFunction(() => !document.getElementById('rewrite-status').hidden && document.getElementById('summary-body').classList.contains('busy') && document.getElementById('rewrite-btn').disabled);
+    assert.equal(await p.locator('#rewrite-status').innerText(), 'Rewriting…');
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-running-${scheme}`);
+    }
+
+    // Version 2 arrives: custom order, extra section with dot rows, Rewritten subline, aria-live once.
+    const v2Model = {
+      summaryData: { status: 'ready', summary: v2Summary },
+      summaryVersions: { count: 2, current: 1, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryRewrite: { can: true, running: false, why: null },
+    };
+    await setModel(v2Model);
+    await p.waitForFunction(() => !document.getElementById('summary-versions').hidden && document.getElementById('summary-version-label').textContent === '2 of 2');
+    assert.equal(await p.locator('#summary-used').textContent(), 'Rewritten · “Add risks, action items first”');
+    assert.deepEqual(await p.locator('#summary-body h3').allTextContents(), ['Action items', 'Risks', 'Decisions']);
+    assert.equal(await p.locator('#summary-extra + ul .dot').count(), 2, 'extra section uses dot rows');
+    assert.equal(await p.locator('#summary-actionItems + ul .tick').count(), 2, 'action items keep tick boxes');
+    assert.equal(await p.locator('#summary-live').textContent(), 'Version 2 of 2');
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-v2-${scheme}`);
+    }
+
+    // Switch back to version 1 via button, then forward again with ArrowRight.
+    await p.locator('#summary-prev').click();
+    assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-version' && m.id === id && m.index === 0), callId));
+    await setModel({
+      summaryData: { status: 'ready', summary: v1Summary },
+      summaryVersions: { count: 2, current: 0, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryRewrite: { can: true, running: false, why: null },
+    });
+    await p.waitForFunction(() => document.getElementById('summary-version-label').textContent === '1 of 2');
+    assert.equal(await p.locator('#summary-used').textContent(), 'First summary');
+    assert.equal(await p.locator('#summary-live').textContent(), 'Version 1 of 2');
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-v1-${scheme}`);
+    }
+    await p.locator('#summary-versions').dispatchEvent('keydown', { key: 'ArrowRight' });
+    assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-version' && m.id === id && m.index === 1), callId));
+
+    // At the cap of five, a new version replaces one: the count stays, yet it rises in and is announced again.
+    const five = (ids, current) => ({ summaryData: { status: 'ready', summary: v2Summary }, summaryVersions: { count: 5, current, list: ids.map((id, i) => ({ id, at: 1000 + i, instruction: i ? `ask ${i}` : null })) }, summaryRewrite: { can: true, running: false, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c2', 'c3', 'c4', 'c5'], 4));
+    await p.waitForFunction(() => document.getElementById('summary-version-label').textContent === '5 of 5');
+    await setModel({ ...five(['v1aaaaaaaaaaaaaa', 'c2', 'c3', 'c4', 'c5'], 4), summaryRewrite: { can: false, running: true, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c3', 'c4', 'c5', 'c6'], 4));
+    await p.waitForFunction(() => document.getElementById('summary-live').textContent === 'Version 5 of 5' && document.getElementById('summary-used').textContent.includes('ask 4'));
+    const entered = await p.evaluate(() => document.getElementById('summary-body').classList.contains('enter') || matchMedia('(prefers-reduced-motion: reduce)').matches);
+    assert.ok(entered, 'the replacing version rises in');
+    // A replacement, then a switch to 4 of 5 within the 60 ms re-announcement: "Version 4 of 5" stays.
+    await setModel({ ...five(['v1aaaaaaaaaaaaaa', 'c3', 'c4', 'c5', 'c6'], 4), summaryRewrite: { can: false, running: true, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c4', 'c5', 'c6', 'c7'], 4));
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c4', 'c5', 'c6', 'c7'], 3));
+    await p.waitForTimeout(150);
+    assert.equal(await p.locator('#summary-live').textContent(), 'Version 4 of 5', 'the old timer never overwrites it');
+
+    // A hand edit set aside while a version was put in place: said once on the page, even when nothing else on the
+    // page changed, and acknowledged for that kept copy by name.
+    const kept = 'summary (kept 2026-12-22 10.15.07 #3).md';
+    await setModel({ ...v2Model, summaryKeptEdit: kept });
+    await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(`Your edits are kept in “${k}”.`), kept);
+    assert.ok(await p.evaluate(([id, k]) => window.qa.asked.some((m) => m.type === 'summary-kept-seen' && m.id === id && m.name === k), [callId, kept]));
+    const seen = await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length);
+    await setModel({ ...v2Model, summaryKeptEdit: kept });
+    assert.equal(await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length), seen, 'said and acknowledged once');
+    // An acknowledgement that fails is retried quietly: the notice isn't said again.
+    const kept2 = 'summary (kept 2026-12-22 10.20.00 #4).md';
+    await p.evaluate(() => { window.qa.keptReply = { ok: false }; });
+    await setModel({ ...v2Model, summaryKeptEdit: kept2 });
+    await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(k), kept2);
+    const tries = () => p.evaluate((k) => window.qa.asked.filter((m) => m.type === 'summary-kept-seen' && m.name === k).length, kept2);
+    const first = await tries();
+    await p.evaluate(() => { window.qa.keptReply = { ok: true }; document.getElementById('notice').textContent = ''; });
+    await p.waitForFunction(([k, n]) => window.qa.asked.filter((m) => m.type === 'summary-kept-seen' && m.name === k).length > n, [kept2, first], { timeout: 9000 });
+    assert.equal(await p.evaluate(() => document.getElementById('notice').textContent), '', 'retried without saying it again');
+
+    // Failure notice keeps current version intact.
+    await setModel({ ...v2Model, summaryRewrite: { can: false, running: true, why: null } });
+    await p.waitForFunction(() => !document.getElementById('rewrite-status').hidden);
+    await setModel(v2Model);
+    await p.evaluate(() => window.qa.emit({ type: 'notice', message: 'Couldn’t rewrite the summary. The current one is kept.' }));
+    await p.waitForFunction(() => !document.getElementById('notice').hidden && document.getElementById('notice').textContent.includes('Couldn’t rewrite the summary. The current one is kept.'));
+    assert.equal(await p.locator('#summary-version-label').textContent(), '2 of 2');
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-failed-${scheme}`);
+    }
+
+    // Edited and sample hide the button.
+    await setModel({ summaryRewrite: { can: false, running: false, why: 'edited' } });
+    assert.equal(await p.locator('#rewrite-btn').count(), 0, 'edited hides Rewrite');
+    await setModel({ summaryRewrite: { can: false, running: false, why: 'sample' } });
+    assert.equal(await p.locator('#rewrite-btn').count(), 0, 'sample hides Rewrite');
+
+    // Signed out fades the button and refuses to open.
+    await setState({ account: { signedIn: false }, credit: null });
+    await setModel({ summaryRewrite: { can: false, running: false, why: 'signin' } });
+    await p.locator('#rewrite-btn.faded').waitFor();
+    assert.equal(await p.locator('#rewrite-btn').getAttribute('title'), 'Sign in to rewrite');
+    await p.locator('#rewrite-btn').click({ force: true });
+    assert.equal(await p.locator('#rewrite-composer').evaluate((n) => n.classList.contains('open')), false);
+    for (const scheme of ['light', 'dark']) {
+      await p.emulateMedia({ colorScheme: scheme });
+      await saveShot(`rewrite-signin-${scheme}`);
+    }
     assert.deepEqual(pageErrors, []);
   } finally {
     if (cdp) await cdp.close().catch(() => {});
@@ -1613,6 +1895,7 @@ try {
   assert.deepEqual(errors, []);
   await answerHereCheck(...askPage);
   await callsListRefreshCheck();
+  await summaryRewriteCheck(await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   // The same pages on Windows and Linux, with nothing installed, signed in and out (main's own answers, changed).
   {
     await page.locator('#settings').click();

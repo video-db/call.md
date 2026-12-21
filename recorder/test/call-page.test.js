@@ -110,3 +110,197 @@ test('the transcript groups one speaker’s lines in a row under their name, and
   assert.deepEqual(Transcript.transcriptTurns(segments, 'nothing like this'), []);
   assert.deepEqual(Transcript.transcriptTurns(undefined), []);
 });
+
+test('Summary supports extra sections, custom section order, and includes extra in readingMinutes', () => {
+  const words = (n) => Array(n).fill('word').join(' ');
+  const summary = {
+    overview: [{ text: words(100), at: 10, quote: 'Overview quote' }],
+    decisions: [{ text: words(50), at: 20, quote: 'Decision quote' }],
+    actionItems: [{ text: 'Send draft (Owner: Maya)', at: 30, quote: 'Action quote' }],
+    keyPoints: [{ text: words(20), at: 40, quote: 'Key point quote' }],
+    extra: { title: 'Risks', items: [{ text: words(40), at: 50, quote: 'Risk quote' }] },
+    order: ['actionItems', 'extra', 'decisions', 'unknown', 'extra'],
+  };
+  const state = Summary.summaryState({ summaryData: { status: 'ready', summary } });
+  assert.equal(state.kind, 'ready');
+  assert.deepEqual(Summary.orderedSections(state.data).map((sec) => [sec.key, sec.label, sec.action]), [
+    ['actionItems', 'Action items', true],
+    ['extra', 'Risks', false],
+    ['decisions', 'Decisions', false],
+    ['keyPoints', 'Key points', false],
+  ]);
+  assert.equal(Summary.readingMinutes(state), 2, '100 + 50 + 4 + 20 + 40 = 214 words');
+  const onlyExtra = Summary.summaryState({ summaryData: { status: 'ready', summary: { extra: { title: 'Risks', items: [{ text: 'Permission drop-off.' }] } } } });
+  assert.equal(onlyExtra.kind, 'ready', 'extra alone counts as a supported summary');
+  assert.deepEqual(Summary.orderedSections({ decisions: [{ text: 'D1' }], actionItems: [{ text: 'A1' }], keyPoints: [{ text: 'K1' }], extra: { title: 'Risks', items: [{ text: 'R1' }] } }).map((s) => s.key), ['decisions', 'actionItems', 'keyPoints', 'extra']);
+});
+
+test('rewriteControlState and appendChipText cover button visibility, fade, versions, chips, engine note, low credit and shortcuts', () => {
+  const ready = { summaryData: { status: 'ready', summary: { overview: [{ text: 'Overview.' }] } } };
+  const baseApp = { platform: 'darwin', account: { email: 'alex@company.com' }, credit: { amount: '$0.40', low: true } };
+  const openCtl = Summary.rewriteControlState({
+    ...ready,
+    summaryRewrite: { can: true, running: false, why: null },
+    summaryVersions: { count: 2, current: 1, list: [{ at: 1, instruction: null }, { at: 2, instruction: 'Shorter, risks first' }] },
+    summaryRecent: ['For sales', '', 'Executive brief', 'Risks first', 'Fourth dropped'],
+    summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits, the same as one summary.' },
+  }, baseApp);
+  assert.equal(openCtl.showButton, true);
+  assert.equal(openCtl.faded, false);
+  assert.equal(openCtl.canOpen, true);
+  assert.equal(openCtl.showVersions, true);
+  assert.deepEqual(openCtl.usedLine, { kind: 'rewritten', instruction: 'Shorter, risks first', text: 'Rewritten · “Shorter, risks first”' });
+  assert.deepEqual(openCtl.recentChips, ['For sales', 'Executive brief', 'Risks first']);
+  assert.equal(openCtl.engineNote, 'Uses your VideoDB credits, the same as one summary.');
+  assert.equal(openCtl.lowCredit, true);
+  assert.equal(openCtl.shortcut, '⌘↩');
+
+  const firstCtl = Summary.rewriteControlState({
+    ...ready,
+    summaryRewrite: { can: true, running: false, why: null },
+    summaryVersions: { count: 2, current: 0, list: [{ at: 1, instruction: null }, { at: 2, instruction: 'Shorter' }] },
+    summaryEngine: { id: 'codex', note: 'Uses your Codex on this computer.' },
+  }, { ...baseApp, platform: 'win32' });
+  assert.deepEqual(firstCtl.usedLine, { kind: 'first', instruction: '', text: 'First summary' });
+  assert.equal(firstCtl.lowCredit, false, 'non-videodb engine hides low credit row');
+  assert.equal(firstCtl.shortcut, 'Ctrl+Enter');
+
+  const oneVersion = Summary.rewriteControlState({
+    ...ready,
+    summaryRewrite: { can: true, running: false, why: null },
+    summaryVersions: { count: 1, current: 0, list: [{ at: 1, instruction: null }] },
+  }, { ...baseApp, platform: 'linux' });
+  assert.equal(oneVersion.showVersions, false);
+  assert.equal(oneVersion.usedLine, null);
+  assert.equal(oneVersion.shortcut, 'Ctrl+Enter');
+
+  const running = Summary.rewriteControlState({
+    ...ready,
+    summaryRewrite: { can: false, running: true, why: null },
+    summaryVersions: { count: 2, current: 1, list: [{ at: 1, instruction: null }, { at: 2, instruction: 'Shorter' }] },
+  }, baseApp);
+  assert.equal(running.running, true);
+  assert.equal(running.canOpen, false);
+  assert.equal(running.showVersions, false);
+  assert.equal(running.usedLine, null);
+
+  const signin = Summary.rewriteControlState({ ...ready, summaryRewrite: { can: false, running: false, why: 'signin' }, summaryEngine: { id: 'videodb', note: 'Note' } }, { ...baseApp, account: { signedIn: false } });
+  assert.equal(signin.showButton, true);
+  assert.equal(signin.faded, true);
+  assert.equal(signin.title, 'Sign in to rewrite');
+  assert.equal(signin.canOpen, false);
+  assert.equal(signin.lowCredit, false);
+
+  for (const why of ['edited', 'sample']) {
+    assert.equal(Summary.rewriteControlState({ ...ready, summaryRewrite: { can: false, running: false, why } }, baseApp).showButton, false, why);
+  }
+  assert.equal(Summary.rewriteControlState({ ...ready, sample: true, summaryRewrite: { can: true, running: false, why: null } }, baseApp).showButton, false);
+  assert.equal(Summary.rewriteControlState({ summaryData: { status: 'pending' }, summaryRewrite: { can: false, running: false, why: null } }, baseApp).showButton, false);
+  assert.equal(Summary.rewriteControlState({ summary: '# Old markdown', summaryRewrite: { can: true, running: false, why: null } }, baseApp).showButton, false);
+
+  assert.equal(Summary.appendChipText('', 'Shorter'), 'Shorter');
+  assert.equal(Summary.appendChipText('Shorter', 'Add risks'), 'Shorter, add risks');
+  assert.equal(Summary.appendChipText('Shorter', 'Q1 summary'), 'Shorter, Q1 summary');
+});
+
+test('Summary.render builds safe text nodes without innerHTML and omits the language picker', () => {
+  function fakeNode(tag, cls = '', value = '') {
+    const attrs = new Map();
+    const classes = new Set(String(cls).split(/\s+/).filter(Boolean));
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      inert: false,
+      textContent: value !== undefined ? String(value) : '',
+      dataset: {},
+      children: [],
+      style: { setProperty() {} },
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        contains: (n) => classes.has(n),
+        toggle: (n, on) => (on ? classes.add(n) : classes.delete(n)),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) || null,
+      addEventListener: (k, fn) => listeners.set(k, fn),
+      click: () => { const fn = listeners.get('click'); if (fn) fn({ preventDefault() {}, stopPropagation() {} }); },
+      querySelector: () => null,
+      append: (...kids) => node.children.push(...kids.filter(Boolean)),
+      focus: () => {},
+      set innerHTML(_v) { throw new Error('innerHTML must not be used'); },
+    };
+    return node;
+  }
+  const xss = '<img src=x onerror=alert(1)>';
+  const ctx = {
+    doc: { createElement: (t) => fakeNode(t), createElementNS: (_ns, t) => fakeNode(t) },
+    S: {
+      selected: 'call-1',
+      ticks: new Map(),
+      state: { platform: 'darwin', account: { email: 'alex@company.com' }, credit: { low: true } },
+      model: {
+        ticks: [],
+        summaryData: {
+          status: 'ready',
+          summary: {
+            overview: [{ text: 'Summary line.' }],
+            decisions: [{ text: 'Decision line.' }],
+            actionItems: [{ text: 'Action line.' }],
+            extra: { title: xss, items: [{ text: xss }] },
+            order: ['extra', 'actionItems', 'decisions'],
+          },
+        },
+        summaryRewrite: { can: true, running: false, why: null },
+        summaryVersions: { count: 2, current: 1, list: [{ at: 1, instruction: null }, { at: 2, instruction: xss }] },
+        summaryRecent: [xss],
+        summaryEngine: { id: 'videodb', note: xss },
+      },
+    },
+    RM: { matches: false },
+    el: (t, c, v) => fakeNode(t, c, v),
+    button: (l, c, fn) => { const b = fakeNode('button', c, l); if (fn) b.addEventListener('click', fn); return b; },
+    icon: (name) => fakeNode('svg', name),
+    infoMark: (tip) => { const b = fakeNode('button', 'info'); b.dataset.tip = tip; return b; },
+    chip: () => null,
+    invoke: async () => ({ ok: true }),
+    action: async () => {},
+    notice: () => {},
+    changeTab: () => {},
+  };
+  const pane = fakeNode('section');
+  Summary.render(ctx, pane);
+  const all = [];
+  const walk = (n) => { all.push(n); for (const c of n.children || []) walk(c); };
+  walk(pane);
+  const headings = all.filter((n) => n.tagName === 'H3').map((n) => n.textContent);
+  assert.deepEqual(headings, [xss, 'Action items', 'Decisions']);
+  assert.equal(all.find((n) => n.id === 'summary-used').children.map((n) => n.textContent).join(''), `Rewritten · “${xss}”`);
+  assert.deepEqual(all.find((n) => n.id === 'rewrite-chips').children.map((n) => n.textContent), [...Summary.FIXED_CHIPS, xss]);
+  assert.equal(all.find((n) => n.id === 'rewrite-cost-info').dataset.tip, xss);
+  const crow = all.find((n) => n.classList.contains('crow'));
+  assert.equal(crow.children[0].id, 'rewrite-lang-slot', 'left slot reserved for language picker (PR 3)');
+  assert.equal(crow.children[0].children.length, 0);
+  assert.equal(all.find((n) => n.id === 'langBtn'), undefined, 'language picker is left out (PR 3)');
+  assert.deepEqual(Summary.usedLineOf({ at: 2, instruction: 'Shorter', language: 'es' }, 2, {}), { kind: 'rewritten', instruction: 'Shorter', text: 'Rewritten · “Shorter”' });
+  assert.deepEqual(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 2, {}), { kind: 'first', instruction: '', text: 'First summary' });
+  assert.equal(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 1, {}), null);
+  // A chip that would take the words past 2,000 characters is refused, and said; the words stay as they were.
+  const notices = [];
+  ctx.notice = (m) => notices.push(m);
+  const textarea = all.find((n) => n.tagName === 'TEXTAREA');
+  const addRisks = all.find((n) => n.id === 'rewrite-chips').children.find((n) => n.textContent === 'Add risks');
+  textarea.value = 'x'.repeat(1995);
+  addRisks.click();
+  assert.equal(textarea.value, 'x'.repeat(1995));
+  assert.deepEqual(notices, ['Keep it under 2,000 characters.']);
+  textarea.value = 'Shorter';
+  addRisks.click();
+  assert.equal(textarea.value, 'Shorter, add risks', 'within the limit it is added as before');
+  // An explicit keyPoints-first order (as the reply gave it) is shown as given.
+  assert.deepEqual(Summary.orderedSections({ order: ['keyPoints', 'decisions', 'actionItems'], keyPoints: [{ text: 'K' }], decisions: [{ text: 'D' }], actionItems: [{ text: 'A' }] }).map((x) => x.key), ['keyPoints', 'decisions', 'actionItems']);
+});

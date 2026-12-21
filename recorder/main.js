@@ -72,7 +72,8 @@ const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
 const { Recorder } = require('./lib/recorder');
 const { windowSupport, WINDOW_RECORDING, SCREEN_OPTIONAL } = require('./lib/capture');
-const { startControlServer } = require('./lib/control');
+const { startControlServer, unknownEndpoint } = require('./lib/control');
+const localMcp = require('./lib/local-mcp');
 const { trayPngs, appIco } = require('./lib/icons');
 const { LANGUAGES } = require('./lib/languages');
 const { BILLING_URL, creditFoot } = require('./lib/credits');
@@ -5937,6 +5938,28 @@ function hotkeysRegistered() {
   return { record: is(activeKeys.record), stop: is(activeKeys.stop), minimise: is(activeKeys.minimise) };
 }
 
+// The local MCP pilot (lib/local-mcp.js): development builds only, and off until settings.local_mcp is true.
+const localMcpPin = localMcp.createPin();
+const localMcpChecks = localMcp.createChecks();
+function localMcpRoutes() {
+  if (process.env.CALL_MD_DEV !== '1') return {};
+  return localMcp.routes({
+    enabled: () => getSettings().local_mcp === true,
+    notFound: (key) => {
+      throw unknownEndpoint(key);
+    },
+    pin: localMcpPin,
+    checks: localMcpChecks,
+    readUpcoming: () => store.readJson(L.upcoming, {}),
+    writeUpcoming: (doc) => {
+      store.writeJson(L.upcoming, doc); // only adds meetings, so every reminder already handled stays handled
+      setTimeout(checkReminders, 300);
+    },
+    log,
+    devPin: true, // until the call page can choose the call to share
+  });
+}
+
 function routes() {
   return {
     ...(process.env.CALL_MD_DEV === '1' ? { 'POST /qa-full-bar': (b) => ({ ok: true, on: (qaFullBar = b.on === true) }) } : {}),
@@ -6768,7 +6791,7 @@ async function boot() {
     await requestQuit({ fromMenu: true });
     if (quitting) return;
   }
-  const { port, token } = await startControlServer(routes(), { log });
+  const { port, token } = await startControlServer({ ...routes(), ...localMcpRoutes() }, { log });
   endpoint = { port, token };
   writeRecorderJson(port, token);
   recorder.publish();

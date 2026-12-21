@@ -1,0 +1,255 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const { useMeetingsDir } = require('./helpers');
+const { startControlServer, unknownEndpoint } = require('../lib/control');
+const LM = require('../lib/local-mcp');
+
+const ID = '2026-12-01-1030-pricing-review';
+const OTHER = '2026-12-02-0900-hiring-sync';
+const SECRETS = ['coll-SECRET-1', 'cs-SECRET-2', 'rts-SECRET-3', 'vid-SECRET-4', 'https://console.videodb.io/player/abc', 'priya@example.com'];
+
+/** A meeting folder with ids, a link and an address in the places they really are. */
+function makeMeeting(root, id = ID, { lines = 3, started = Date.parse('2026-12-01T10:30:00Z') } = {}) {
+  const dir = path.join(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify({ title: 'Pricing review', started_at: new Date(started).toISOString(), duration_sec: 1800, collection_id: SECRETS[0], capture_session_id: SECRETS[1], rtstreams: { mic: SECRETS[2] }, video_id: SECRETS[3], player_url: SECRETS[4] }));
+  const events = [];
+  for (let i = 0; i < lines; i++) events.push({ t: 'transcript', src: i % 2 ? 'them' : 'me', text: `line ${i}`, start: started + i * 1000, end: started + i * 1000 + 900, ts: started + i * 1000 });
+  events.push({ t: 'ended', ts: started + 1800 * 1000, duration_sec: 1800 });
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'summary.md'), [
+    '# Pricing review', '', '**Date:** 1 December 2026', `**Attendees:** Priya (${SECRETS[5]})`, `**Recording:** [Watch the recording](${SECRETS[4]})`,
+    '', '## Overview', '', 'We agreed the new price. See [the doc](https://docs.example.com/x) and www.example.com/y.', '', '## Decisions', '', '- Ship in January',
+  ].join('\n'));
+  return dir;
+}
+
+function clock(start = Date.parse('2026-12-21T09:00:00Z')) {
+  let t = start;
+  const now = () => t;
+  now.add = (ms) => (t += ms);
+  return now;
+}
+
+function noLeaks(value) {
+  const s = JSON.stringify(value);
+  for (const secret of SECRETS) assert.ok(!s.includes(secret), `leaked ${secret}`);
+  assert.ok(!/https?:\/\/|www\./.test(s), 'no links');
+  const tmp = require('os').tmpdir();
+  assert.ok(!s.includes(tmp) && !s.includes(fs.realpathSync(tmp)) && !s.includes('events.jsonl') && !s.includes('.md"'), 'no paths');
+  assert.ok(!s.includes(ID), 'no meeting id');
+}
+
+// ---------------------------------------------------------------- pin
+
+test('the chosen call is shared for 15 minutes, then not at all; choosing another replaces it', () => {
+  const now = clock();
+  const pin = LM.createPin({ now });
+  assert.equal(pin.get(), null);
+  assert.equal(pin.set('../etc'), false, 'only a meeting id');
+  assert.equal(pin.set(ID), true);
+  now.add(LM.PIN_MS - 1);
+  assert.equal(pin.get(), ID);
+  now.add(1);
+  assert.equal(pin.get(), null, 'gone at 15 minutes');
+  pin.set(ID);
+  pin.set(OTHER);
+  assert.equal(pin.get(), OTHER, 'one call at a time');
+});
+
+// ---------------------------------------------------------------- data scope
+
+test('call_context returns title, time, summary and transcript text, never ids, paths, links or addresses', () => {
+  const root = useMeetingsDir();
+  makeMeeting(root);
+  const r = LM.callContext(ID);
+  assert.equal(r.ok, true);
+  assert.equal(r.title, 'Pricing review');
+  assert.equal(r.start, '2026-12-01T10:30:00.000Z');
+  assert.equal(r.end, '2026-12-01T11:00:00.000Z');
+  assert.match(r.summary, /We agreed the new price\. See the doc and/);
+  assert.match(r.summary, /Ship in January/);
+  assert.ok(!/Recording/.test(r.summary));
+  assert.deepEqual(r.transcript.lines, ['[00:00] You: line 0', '[00:01] Them: line 1', '[00:02] You: line 2']);
+  assert.deepEqual(Object.keys(r).sort(), ['end', 'ok', 'start', 'summary', 'title', 'transcript']);
+  noLeaks(r);
+});
+
+test('call_context gives only the fields asked for, and pages a long transcript', () => {
+  const root = useMeetingsDir();
+  makeMeeting(root, ID, { lines: LM.PAGE_LINES + 5 });
+  assert.deepEqual(Object.keys(LM.callContext(ID, { fields: ['title'] })), ['ok', 'title']);
+  assert.equal(LM.callContext(ID, { fields: ['audio'] }).ok, false);
+  const first = LM.callContext(ID, { fields: ['transcript'] });
+  assert.equal(first.transcript.lines.length, LM.PAGE_LINES);
+  assert.equal(first.transcript.next_cursor, String(LM.PAGE_LINES));
+  const second = LM.callContext(ID, { fields: ['transcript'], cursor: first.transcript.next_cursor });
+  assert.equal(second.transcript.lines.length, 5);
+  assert.equal(second.transcript.next_cursor, null);
+  assert.equal(LM.callContext(ID, { cursor: '../1' }).ok, false);
+});
+
+test('call_context never reads through a link, and a call that is gone asks for a choice', { skip: process.platform === 'win32' && 'links need privileges on Windows' }, () => {
+  const root = useMeetingsDir();
+  const dir = makeMeeting(root);
+  const outside = path.join(root, 'outside.md');
+  fs.writeFileSync(outside, 'NOT THE SUMMARY');
+  fs.rmSync(path.join(dir, 'summary.md'));
+  fs.symlinkSync(outside, path.join(dir, 'summary.md'));
+  assert.equal(LM.callContext(ID).summary, null);
+  assert.equal(LM.callContext(OTHER).message, LM.CHOOSE_A_CALL);
+});
+
+// ---------------------------------------------------------------- check
+
+test('a check challenge works once, within 5 minutes', () => {
+  const now = clock();
+  const checks = LM.createChecks({ now });
+  const { challenge, expires_in_sec } = checks.begin();
+  assert.equal(expires_in_sec, 300);
+  assert.match(challenge, /^[0-9a-f]{32}$/);
+  assert.equal(checks.finish('nope', 'read').ok, false);
+  assert.equal(checks.finish(challenge, 'read').ok, true);
+  assert.equal(checks.last().calendar, 'read');
+  assert.equal(checks.finish(challenge, 'read').ok, false, 'used once');
+  const late = checks.begin().challenge;
+  now.add(LM.CHECK_MS);
+  assert.equal(checks.finish(late, 'read').ok, false, 'expired');
+});
+
+// ---------------------------------------------------------------- upcoming
+
+test('save_upcoming_meetings adds the next 24 hours only, keeps every listed meeting and the list\'s source', () => {
+  const now = Date.parse('2026-12-21T09:00:00Z');
+  const at = (h, m = 0) => new Date(now + h * 3600_000 + m * 60_000).toISOString();
+  const previous = { source: 'codex', events: [{ id: 'a', title: 'Standup', start: at(1), end: at(1, 15) }] };
+  const r = LM.addUpcoming(previous, [
+    { id: 'a', title: 'Standup moved?', start: at(2), end: at(2, 15) }, // already listed: the scheduled read wins
+    { id: 'b', title: 'Design', start: at(3), end: at(4), link: 'https://meet.example.com/x', attendees: ['x@example.com'] },
+    { id: 'c', title: 'Too far', start: at(30), end: at(31) },
+    { id: 'd', title: 'Over', start: at(-3), end: at(-2) },
+  ], { now });
+  assert.equal(r.ok, true);
+  assert.equal(r.added, 1);
+  assert.equal(r.left_out, 2);
+  assert.equal(r.doc.source, 'codex');
+  assert.deepEqual(r.doc.events.map((e) => [e.id, e.title]), [['a', 'Standup'], ['b', 'Design']]);
+  assert.equal(r.doc.events[1].link, undefined, 'only id, title, start and end');
+  assert.equal(r.doc.events[1].attendees, undefined);
+  assert.equal(LM.addUpcoming({}, 'nope', { now }).ok, false);
+});
+
+// ---------------------------------------------------------------- routes over the control server
+
+async function serve({ enabled = true, now = clock(Date.now()) } = {}) {
+  const state = { on: enabled, upcoming: {} };
+  const pin = LM.createPin({ now });
+  const routes = LM.routes({
+    enabled: () => state.on,
+    notFound: (key) => {
+      throw unknownEndpoint(key);
+    },
+    pin,
+    checks: LM.createChecks({ now }),
+    readUpcoming: () => state.upcoming,
+    writeUpcoming: (doc) => (state.upcoming = doc),
+    now,
+    devPin: true,
+  });
+  const s = await startControlServer({ 'GET /status': () => ({ ok: true }), ...routes });
+  return { ...s, state, pin, now };
+}
+
+function call(s, route, body, { token = s.token, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body || {}));
+    const req = http.request({ host: '127.0.0.1', port: s.port, path: route, method: 'POST', headers: { host: `127.0.0.1:${s.port}`, ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json', 'content-length': data.length, ...headers } }, (res) => {
+      let d = '';
+      res.on('data', (c) => (d += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(d) }));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+const ROUTES = ['/mcp/check/begin', '/mcp/check/finish', '/mcp/context', '/mcp/upcoming', '/mcp/pin'];
+
+test('every route needs the token and refuses a browser (Origin)', async (t) => {
+  const s = await serve();
+  t.after(() => s.server.close());
+  for (const route of ROUTES) {
+    assert.equal((await call(s, route, {}, { token: null })).status, 401, route);
+    assert.equal((await call(s, route, {}, { token: 'f'.repeat(48) })).status, 401, route);
+    assert.equal((await call(s, route, {}, { headers: { origin: 'https://evil.example' } })).status, 403, route);
+  }
+});
+
+test('with local_mcp off every route answers exactly as an unknown endpoint does', async (t) => {
+  const s = await serve({ enabled: false });
+  t.after(() => s.server.close());
+  const unknown = await call(s, '/nothing-here', {});
+  for (const route of ROUTES) {
+    const r = await call(s, route, { meeting: ID });
+    assert.equal(r.status, 404, route);
+    assert.deepEqual(r.body, { error: `unknown endpoint POST ${route}` }, route);
+  }
+  assert.equal(unknown.status, 404);
+  assert.equal(s.pin.get(), null, 'nothing was pinned while off');
+});
+
+test('on: context needs a chosen call, returns only it, and stops after 15 minutes', async (t) => {
+  const root = useMeetingsDir();
+  makeMeeting(root);
+  makeMeeting(root, OTHER);
+  const s = await serve();
+  t.after(() => s.server.close());
+  const none = await call(s, '/mcp/context', {});
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.body, { ok: false, message: LM.CHOOSE_A_CALL });
+  assert.deepEqual((await call(s, '/mcp/pin', { meeting: ID })).body, { ok: true });
+  const r = await call(s, '/mcp/context', {});
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.title, 'Pricing review');
+  noLeaks(r.body);
+  // No argument picks another call: the body's meeting is ignored.
+  const other = await call(s, '/mcp/context', { meeting: OTHER, id: OTHER });
+  assert.equal(other.status, 200);
+  assert.equal(other.body.title, 'Pricing review');
+  s.now.add(LM.PIN_MS);
+  assert.deepEqual((await call(s, '/mcp/context', {})).body, { ok: false, message: LM.CHOOSE_A_CALL });
+});
+
+test('on: the check and the meetings routes answer without secrets', async (t) => {
+  const s = await serve();
+  t.after(() => s.server.close());
+  const begun = await call(s, '/mcp/check/begin', {});
+  assert.deepEqual(Object.keys(begun.body).sort(), ['challenge', 'expires_in_sec']);
+  assert.ok(!begun.body.challenge.includes(s.token));
+  assert.equal((await call(s, '/mcp/check/finish', { challenge: begun.body.challenge, calendar_result: 'read' })).body.ok, true);
+  const start = new Date(Date.now() + 3600_000).toISOString();
+  const end = new Date(Date.now() + 5400_000).toISOString();
+  const saved = await call(s, '/mcp/upcoming', { events: [{ id: 'x', title: 'Design', start, end }] });
+  assert.deepEqual(saved.body, { ok: true, added: 1, left_out: 0 });
+  assert.equal(s.state.upcoming.events.length, 1);
+  for (const r of [begun, saved]) assert.ok(!JSON.stringify(r.body).includes(s.token));
+});
+
+test('the settings default keeps the pilot off', () => {
+  assert.equal(require('../lib/settings').DEFAULT_SETTINGS.local_mcp, false);
+});
+
+test('main.js adds the routes only in a development build, gated by settings.local_mcp', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const block = main.slice(main.indexOf('function localMcpRoutes()'), main.indexOf('function routes()'));
+  assert.match(block, /if \(process\.env\.CALL_MD_DEV !== '1'\) return \{\};/);
+  assert.match(block, /enabled: \(\) => getSettings\(\)\.local_mcp === true/);
+  assert.match(block, /throw unknownEndpoint\(key\)/);
+  assert.match(main, /startControlServer\(\{ \.\.\.routes\(\), \.\.\.localMcpRoutes\(\) \}/);
+});

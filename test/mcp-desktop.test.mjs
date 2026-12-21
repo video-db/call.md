@@ -1,0 +1,163 @@
+// The local MCP pilot's server for desktop assistants (scripts/mcp-desktop.mjs), its extension manifest and build
+// (build/mcpb/manifest.json, scripts/build-mcpb.mjs): the four tools, whole sessions over standard input and output
+// against a control server with the app's pilot routes, and an extension that runs from its own files.
+// Run with: node --test test/*.test.mjs
+
+import '../recorder/test/temp.cjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
+import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
+import { mcpbFiles, SERVER_FILES, MANIFEST } from '../scripts/build-mcpb.mjs';
+
+const require = createRequire(import.meta.url);
+const { startControlServer, unknownEndpoint } = require('../recorder/lib/control.js');
+const LM = require('../recorder/lib/local-mcp.js');
+const { unzip } = require('../recorder/lib/diagnostics.js');
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVER = path.join(ROOT, 'scripts', 'mcp-desktop.mjs');
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-mcpd-')));
+const ID = '2026-12-01-1030-pricing-review';
+
+process.env.CALL_MD_MEETINGS_DIR = tmp();
+const meeting = path.join(process.env.CALL_MD_MEETINGS_DIR, ID);
+fs.mkdirSync(meeting);
+fs.writeFileSync(path.join(meeting, 'info.json'), JSON.stringify({ title: 'Pricing review', started_at: '2026-12-01T10:30:00Z', collection_id: 'coll-SECRET', player_url: 'https://player.example/x' }));
+fs.writeFileSync(path.join(meeting, 'events.jsonl'), `${JSON.stringify({ t: 'transcript', src: 'me', text: 'hello', start: Date.parse('2026-12-01T10:30:01Z'), end: Date.parse('2026-12-01T10:30:02Z') })}\n`);
+
+/** The app's side: a real control server with the pilot's routes, and recorder.json in a standalone data folder. */
+async function app({ on = true } = {}) {
+  const state = { on };
+  const pin = LM.createPin();
+  const routes = LM.routes({ enabled: () => state.on, notFound: (key) => { throw unknownEndpoint(key); }, pin, checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {}, devPin: true });
+  const s = await startControlServer(routes);
+  const data = tmp();
+  fs.writeFileSync(path.join(data, 'recorder.json'), JSON.stringify({ pid: process.pid, port: s.port, token: s.token }));
+  return { ...s, state, pin, data, env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_STANDALONE_DATA: data } };
+}
+
+/** The server as a host starts it, spoken to over standard input and output. */
+function session(env, server = SERVER) {
+  const child = spawn(process.execPath, [server], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const waiting = new Map();
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    const m = JSON.parse(line);
+    if (waiting.has(m.id)) waiting.get(m.id)(m);
+  });
+  let next = 1;
+  const ask = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = next++;
+      waiting.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  const close = () => new Promise((resolve) => (child.exitCode !== null ? resolve() : (child.once('exit', resolve), child.stdin.end())));
+  return { ask, close };
+}
+
+const textOf = (reply) => reply.result.content[0].text;
+
+test('the desktop server lists exactly its four tools, none of the plugin\'s', () => {
+  const sent = [];
+  const server = createServer({ send: (m) => sent.push(m), tools: DESKTOP_TOOLS, serverInfo: DESKTOP_SERVER_INFO, instructions: 'x', call: async () => null });
+  server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const names = sent[0].result.tools.map((t) => t.name);
+  assert.deepEqual(names, ['begin_check', 'finish_check', 'call_context', 'save_upcoming_meetings']);
+  for (const t of sent[0].result.tools) assert.equal('route' in t || 'body' in t, false);
+  assert.ok(!names.some((n) => TOOLS.some((p) => p.name === n && n !== 'save_upcoming_meetings')), 'no recording, sharing or file tools');
+});
+
+test('it finds the app in the standalone data folder (every system), and reads nothing that is not a plain recorder.json', async (t) => {
+  const a = await app();
+  t.after(() => a.server.close());
+  assert.deepEqual(findApp(a.env), { port: a.port, token: a.token });
+  const bad = tmp();
+  fs.writeFileSync(path.join(bad, 'recorder.json'), JSON.stringify({ port: 'x', token: 'nope' }));
+  assert.equal(findApp({ ...a.env, CALL_MD_STANDALONE_DATA: bad }), null);
+  assert.equal(findApp({ ...a.env, CALL_MD_STANDALONE_DATA: tmp() }), null);
+  const source = fs.readFileSync(SERVER, 'utf8');
+  assert.match(source, /paths\.standaloneDataDir\(env\)/);
+  assert.doesNotMatch(source, /standaloneApp\(|process\.platform|\.listen\(|child_process/, 'no macOS-only lookup, no listener, no commands');
+});
+
+test('a whole session: no call chosen, then the chosen call as text only', async (t) => {
+  const a = await app();
+  const s = session(a.env);
+  t.after(async () => {
+    await s.close();
+    a.server.close();
+  });
+  const init = await s.ask('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  assert.equal(init.result.serverInfo.name, 'call-md-desktop');
+  const none = await s.ask('tools/call', { name: 'call_context', arguments: {} });
+  assert.equal(none.result.isError, true);
+  assert.equal(textOf(none), LM.CHOOSE_A_CALL);
+  a.pin.set(ID);
+  const r = await s.ask('tools/call', { name: 'call_context', arguments: { fields: ['title', 'transcript'] } });
+  assert.equal(r.result.isError, false);
+  const body = JSON.parse(textOf(r));
+  assert.equal(body.title, 'Pricing review');
+  assert.deepEqual(body.transcript.lines, ['[00:01] You: hello']);
+  assert.ok(!/coll-SECRET|https?:|pricing-review|recorder\.json/.test(textOf(r)));
+  assert.ok(!textOf(r).includes(a.token));
+  const wrong = await s.ask('tools/call', { name: 'call_context', arguments: { meeting: ID } });
+  assert.equal(wrong.result.isError, true, 'no argument names a call');
+});
+
+test('with the pilot off, or the app closed, every tool says so and nothing else', async (t) => {
+  const a = await app({ on: false });
+  t.after(() => a.server.close());
+  for (const tool of DESKTOP_TOOLS) {
+    const args = tool.name === 'finish_check' ? { challenge: 'x', calendar_result: 'read' } : tool.name === 'save_upcoming_meetings' ? { events: [] } : {};
+    assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, OFF, tool.name);
+    assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_STANDALONE_DATA: tmp() } })).content[0].text, NOT_OPEN, tool.name);
+  }
+});
+
+test('the extension manifest names the four tools, runs the server it ships, and leaves out every other file', () => {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
+  assert.deepEqual(manifest.tools.map((t) => t.name), DESKTOP_TOOLS.map((t) => t.name));
+  assert.equal(manifest.server.entry_point, 'server/scripts/mcp-desktop.mjs');
+  assert.deepEqual(manifest.server.mcp_config.args, ['${__dirname}/server/scripts/mcp-desktop.mjs']);
+  assert.deepEqual(manifest.compatibility.platforms, ['darwin', 'win32', 'linux']);
+  const { version, files } = mcpbFiles();
+  assert.equal(JSON.parse(files['manifest.json']).version, version);
+  assert.deepEqual(Object.keys(files).sort(), ['LICENSE', 'icon.png', 'manifest.json', ...SERVER_FILES.map((f) => `server/${f}`)].sort());
+});
+
+test('the built extension runs from its own files', async (t) => {
+  const a = await app();
+  const dir = tmp();
+  const { files } = mcpbFiles();
+  const { zip } = require('../recorder/lib/diagnostics.js');
+  for (const [name, data] of Object.entries(unzip(zip(files)))) {
+    fs.mkdirSync(path.join(dir, path.dirname(name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), data);
+  }
+  const s = session(a.env, path.join(dir, 'server', 'scripts', 'mcp-desktop.mjs'));
+  t.after(async () => {
+    await s.close();
+    a.server.close();
+  });
+  const begun = await s.ask('tools/call', { name: 'begin_check', arguments: {} });
+  assert.equal(begun.result.isError, false);
+  const { challenge } = JSON.parse(textOf(begun));
+  const done = await s.ask('tools/call', { name: 'finish_check', arguments: { challenge, calendar_result: 'read' } });
+  assert.equal(done.result.isError, false);
+});
+
+test('the extension build is a release tool: not in the app, and no release build calls it yet', async () => {
+  const { RELEASE_ONLY } = await import('../scripts/build-standalone.mjs');
+  assert.ok(RELEASE_ONLY.has('scripts/build-mcpb.mjs'));
+  for (const f of ['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs', 'scripts/publish-update.mjs']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /build-mcpb\.mjs['"]\)|mcpbFiles|\.mcpb/, f);
+  }
+});

@@ -88,7 +88,7 @@ test('the assembled plugin excludes release tools [RB-06]', (t) => {
     'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/assemble-changelog.mjs', 'scripts/lib/release-version.mjs',
     'scripts/build-linux.mjs', 'scripts/build-standalone.mjs', 'scripts/build-windows.mjs',
     'scripts/lib/publish-target.mjs', 'scripts/lib/signing.mjs', 'scripts/publish-update.mjs',
-    'scripts/release-cleanup.mjs', 'scripts/release-preflight.mjs', 'scripts/check-ui-states.mjs',
+    'scripts/release-cleanup.mjs', 'scripts/release-preflight.mjs', 'scripts/check-ui-states.mjs', 'scripts/build-mcpb.mjs',
   ]) {
     assert.equal(fs.existsSync(path.join(plugin, file)), false, file);
   }

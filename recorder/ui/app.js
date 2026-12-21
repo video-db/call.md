@@ -327,8 +327,9 @@
     return true;
   }
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
-  function go(view, { sample = false } = {}) {
+  function go(view, { sample = false, keepSeeIt = false } = {}) {
     const was = S.view; S.view = view;
+    if (!keepSeeIt) S.seeItRun++;
     closeHelpMenu();
     if (was !== view) {
       closeCallMenu();
@@ -780,11 +781,11 @@
       }
     }
   }
-  function showCalls(focusSearch = false, { keepNote = false } = {}) {
+  function showCalls(focusSearch = false, { keepNote = false, keepSeeIt = false } = {}) {
     const from = S.view, id = S.selected;
     if (!keepNote) S.windowNote = '';
     const run = () => {
-      go('calls'); S.selected = null; S.model = null; S.load++; S.detailStamp = ''; S.playerUrl = null; quoteHide();
+      go('calls', { keepSeeIt }); S.selected = null; S.model = null; S.load++; S.detailStamp = ''; S.playerUrl = null; quoteHide();
       header(); renderList();
       if (focusSearch) { $('call-search').focus(); $('call-search').select(); }
     };
@@ -948,11 +949,11 @@
     body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
-  async function openCall(id) {
-    if (typeof id !== 'string' || !id) { showCalls(); return; }
+  async function openCall(id, { keepSeeIt = false } = {}) {
+    if (typeof id !== 'string' || !id) { showCalls(false, { keepSeeIt }); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call', { sample: id === S.state.education?.sample }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call', { sample: id === S.state.education?.sample, keepSeeIt }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };
@@ -1487,7 +1488,14 @@
     renderWhatsNew();
     $('content').setAttribute('aria-busy', 'false');
     if (from !== 'whats-new') rise();
-    invoke({ type: 'education-page' }).then(() => refreshState()).catch(() => {});
+    invoke({ type: 'education-page' }).then((res) => {
+      if (res && res.ok === false && res.reason === 'recording') {
+        const cur = S.state.recording || {};
+        S.state = { ...S.state, recording: { ...cur, status: cur.status && cur.status !== 'idle' ? cur.status : 'starting' } };
+        if (S.view === 'whats-new') showCalls();
+      }
+      return refreshState();
+    }).catch(() => {});
     if (scrollToNotes) {
       root.requestAnimationFrame(() => {
         const target = $('release-notes') || $('all-changes');
@@ -1503,14 +1511,14 @@
     const run = ++S.seeItRun;
     try {
       const res = await invoke({ type: 'education-see-it', target });
-      if (run !== S.seeItRun || recordingBusy() || !res || typeof res !== 'object' || res.reason === 'recording') return;
+      if (run !== S.seeItRun || recordingBusy() || !res || typeof res !== 'object' || res.reason === 'recording' || res.reason === 'superseded' || res.reason === 'unknown') return;
       if (res.view === 'settings') {
-        if (S.view !== 'settings') showSettings(res.section, settingsRows);
+        if (S.view !== 'settings') showSettings(res.section, settingsRows, { keepSeeIt: true });
         return;
       }
       if (res.view === 'call' && res.id) {
         S.windowNote = '';
-        await openCall(res.id);
+        await openCall(res.id, { keepSeeIt: true });
         if (run !== S.seeItRun || recordingBusy()) return;
         if (res.ok && res.pulse) root.requestAnimationFrame(() => { if (run === S.seeItRun && !recordingBusy()) pulseInWindow(res.pulse); });
         return;
@@ -1518,17 +1526,17 @@
       S.query = $('call-search').value = '';
       S.windowNote = !res.ok && res.note ? text(res.note) : '';
       S.listStamp = '';
-      showCalls(false, { keepNote: Boolean(S.windowNote) });
+      showCalls(false, { keepNote: Boolean(S.windowNote), keepSeeIt: true });
       if (res.ok && res.pulse) root.requestAnimationFrame(() => { if (run === S.seeItRun && !recordingBusy()) pulseInWindow(res.pulse); });
     } catch {
       notice('That action couldn’t be completed. Please try again.');
     }
   }
-  function showSettings(tab, rows) {
+  function showSettings(tab, rows, { keepSeeIt = false } = {}) {
     requestedTab = { ask: 'ai', assistants: 'ai', coach: 'transcript', about: 'account' }[tab] || tab;
     settingsRows = rows;
     S.windowNote = '';
-    go('settings'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; quoteHide(); header();
+    go('settings', { keepSeeIt }); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; quoteHide(); header();
     $('content').className = 'content settings-content'; $('content').setAttribute('aria-busy', 'false');
     paintSettingsShell();
     settingsBounds();
@@ -1594,7 +1602,7 @@
   $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
   $('help-whats-new')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(false); });
   $('help-notes')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(true); });
-  $('settings').addEventListener('click', () => send({ type: 'settings' }));
+  $('settings').addEventListener('click', () => { S.seeItRun++; send({ type: 'settings' }); });
   $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
   $('record').addEventListener('click', () => action({ type: 'record' }));
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
@@ -1610,7 +1618,7 @@
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings catches it first.
-    else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); send({ type: 'settings' }); }
+    else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ',') { e.preventDefault(); S.seeItRun++; send({ type: 'settings' }); }
     else if (e.key === 'Escape') {
       quoteHide();
       if (helpMenuOpen()) { $('nav-help')?.focus({ preventScroll: true }); closeHelpMenu(); }
@@ -1657,6 +1665,15 @@
       else if (message.view === 'whats-new') { if (recordingBusy()) showCalls(); else showWhatsNew(message.notes === true); }
       else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(message.tab, message.rows); }
       else showCalls(message.search === true);
+    } else if (message.type === 'education-interrupt') {
+      const cur = S.state.recording || {};
+      S.state = { ...S.state, recording: { ...cur, status: cur.status && cur.status !== 'idle' ? cur.status : 'starting' } };
+      S.seeItRun++;
+      clearPulse();
+      closeHelpMenu();
+      S.windowNote = '';
+      if (S.view === 'whats-new') showCalls();
+      refreshState();
     } else if (message.type === 'settings-closed') { if (S.view === 'settings') showCalls(); }
     else if (message.type === 'refresh') { refreshState(); if (S.view === 'call') refreshCall(); }
     else if (message.type === 'notice' || message.type === 'error') notice(message.message || 'Please try again.');

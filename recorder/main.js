@@ -2538,6 +2538,7 @@ function askOrConnect(asked, { where = 'controls', call = null, ask = '', from =
 /** The connect card for an assistant (or the choice), on the controls or in the window. Signed out: none. */
 function openConnectCard(asked, { where = 'controls', call = null, ask = '', from = 'controls', choose = false } = {}) {
   if (!auth || !auth.status().signedIn) return null;
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const id = Card.cardAssistant({ asked, saved: getSettings().assistants });
   const question = cleanQuestion(ask);
   connectCard = { id, choose, opened: false, done: false, topic: call || question ? 'call' : askTopic(), call, ask: question, from, where: where === 'window' ? 'window' : 'controls', nudge: id ? claimNudge(id) : null };
@@ -3942,6 +3943,7 @@ function offerGetStarted() {
   appWindow && appWindow.refresh();
 }
 function educationPoint(step) {
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   if (step === '') { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); appWindow && appWindow.refresh(); return { ok: true }; }
   if (!Education.STEPS.some((st) => st.id === step) || educationContext().recording) return { ok: false };
   educationPointer = step;
@@ -3952,6 +3954,7 @@ function educationPoint(step) {
 }
 function educationMark(what, step) {
   if (what === 'replay' && educationContext().recording) return { ok: false, reason: 'recording' };
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   trySettings({ education: e });
@@ -3970,9 +3973,10 @@ function educationInterrupt() {
   educationPointer = null;
   const hadSeeIt = typeof educationSeeItActive !== 'undefined' && Boolean(educationSeeItActive);
   if (typeof educationSeeItActive !== 'undefined') educationSeeItActive = false;
-  if (!was && !hadSeeIt) return;
   setImmediate(() => {
     try {
+      appWindow?.post?.({ type: 'education-interrupt' });
+      if (!was && !hadSeeIt) return;
       if (was) trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
       appWindow?.settingsPost({ type: 'unpoint' });
       appWindow && appWindow.refresh();
@@ -3984,13 +3988,17 @@ function educationInterrupt() {
 async function educationSeeIt(target) {
   if (typeof target !== 'string') return { ok: false, reason: 'unknown' };
   if (educationContext().recording) return { ok: false, reason: 'recording' };
-  const epoch = educationSeeItEpoch;
+  const epoch = ++educationSeeItEpoch;
   if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   const signed = auth ? auth.status() : {};
   const calls = await appData.listCalls(DATA, recorder?.pages);
-  if (epoch !== educationSeeItEpoch || educationContext().recording) return { ok: false, reason: 'recording' };
+  if (epoch !== educationSeeItEpoch || educationContext().recording) {
+    return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
+  }
   const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
-  if (epoch !== educationSeeItEpoch || educationContext().recording) return { ok: false, reason: 'recording' };
+  if (epoch !== educationSeeItEpoch || educationContext().recording) {
+    return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
+  }
   educationSeeItActive = Boolean(res.pulse || res.note || res.view === 'settings');
   if (res.view === 'settings') openSettings({ tab: res.section, pulse: res.pulse, note: res.note });
   return res;
@@ -4088,6 +4096,7 @@ async function appAction(msg) {
     case 'education-dismiss': return educationMark('dismiss');
     case 'education-replay': return educationMark('replay');
     case 'education-page': {
+      if (educationContext().recording) return { ok: false, reason: 'recording' };
       const out = educationMark('page', PLUGIN.version || pkg.version);
       educationSeeItActive = true;
       return out;
@@ -4482,6 +4491,7 @@ function screenPick() {
  */
 function openSettings({ focus = null, tab = null, point = false, pulse = null, note = null } = {}) {
   if (!appWindow) return;
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   appWindow.openSettings({ tab, focus, point, pulse, note });
   if (IS_MAC) app.focus({ steal: true });
 }
@@ -6874,10 +6884,13 @@ async function boot() {
     ? { ok: false, message: 'This is a sample call. Try this on one of your own calls.' }
     : appAction(msg));
   appWindow = createAppWindow({ state: windowState, detail: appCall, onSelect: id => {
+    educationSeeItEpoch++;
     if (SampleCall.isSample(id)) return null; // the Get started sample: nothing to load, count or send
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
+  }, onNavigate: () => {
+    educationSeeItEpoch++;
   }, onView: view => {
     if (view === 'whats-new') educationSeeItActive = true;
     track('callmd_page_viewed', { section: 'app', page_name: view });

@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env, taskbar, onView } = {}) {
+function harness({ select, platform, capturing, screenApi, env, taskbar, onView, onNavigate } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -99,6 +99,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView 
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     ...(onView ? { onView } : {}),
+    ...(onNavigate ? { onNavigate } : {}),
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
   });
   const current = () => created.at(-1);
@@ -722,12 +723,14 @@ test('openSettings maps old tab names and field deep links to their new sections
 
 test('the Get started sample call is never counted as a page view; real views still are', () => {
   const views = [];
-  const h = harness({ onView: (v) => views.push(v) });
+  const navigated = [];
+  const h = harness({ onView: (v) => views.push(v), onNavigate: (v) => navigated.push(v) });
   h.controller.open();
   h.send({ type: 'view', view: 'call', sample: true });
   h.send({ type: 'view', view: 'calls' });
   h.send({ type: 'view', view: 'call' });
   assert.deepEqual(views, ['calls', 'call']);
+  assert.deepEqual(navigated, ['call', 'calls', 'call']);
 });
 
 test('open({ view: whats-new, notes }) opens the What’s new view and hides Settings', () => {

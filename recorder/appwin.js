@@ -14,7 +14,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings', 'whats-new']);
  * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
   let openingTab = null, openingRows;
@@ -336,6 +336,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
+      onNavigate(msg.view);
       // analytics: which page, from the fixed list above; never the Get started sample (lib/sample-call.js), which is made up
       if (msg.sample !== true) onView(msg.view);
       if (view !== 'settings') hideSettings();

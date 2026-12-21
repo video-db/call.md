@@ -496,7 +496,7 @@ test('main.js keeps What’s new next to education in windowState without touchi
   assert.doesNotMatch(appStateBody, /whatsNew|education/, 'appState must remain clean for regex-extracted tests');
   assert.match(main, /const windowState = async \(\) => \{[\s\S]*education: educationView\(\), whatsNew: whatsNewView\(/);
   assert.match(main, /case 'education-replay': return educationMark\('replay'\);/);
-  assert.match(main, /case 'education-page': \{\s*const out = educationMark\('page', PLUGIN\.version \|\| pkg\.version\);\s*educationSeeItActive = true;\s*return out;\s*\}/);
+  assert.match(main, /case 'education-page': \{\s*if \(educationContext\(\)\.recording\) return \{ ok: false, reason: 'recording' \};\s*const out = educationMark\('page', PLUGIN\.version \|\| pkg\.version\);\s*educationSeeItActive = true;\s*return out;\s*\}/);
   assert.match(main, /case 'education-see-it': return typeof msg\.target === 'string' \? educationSeeIt\(msg\.target\) : \{ ok: false, reason: 'unknown' \};/);
 });
 
@@ -512,6 +512,7 @@ test('main.js See it refuses during recording, aborts async lookup on recordingS
   let resolveCalls = null;
   const opened = [];
   const posted = [];
+  const windowPosts = [];
   let refreshes = 0;
   const ctx = vm.createContext({
     Education: E,
@@ -532,7 +533,7 @@ test('main.js See it refuses during recording, aborts async lookup on recordingS
       },
     },
     openSettings: (arg) => opened.push(arg),
-    appWindow: { settingsPost: (m) => posted.push(m), refresh: () => { refreshes++; } },
+    appWindow: { post: (m) => windowPosts.push(m), settingsPost: (m) => posted.push(m), refresh: () => { refreshes++; } },
     log: () => {},
     setImmediate,
     educationPointer: null,
@@ -571,6 +572,23 @@ test('main.js See it refuses during recording, aborts async lookup on recordingS
   await new Promise((r) => setImmediate(r));
   assert.ok(posted.some((m) => m.type === 'unpoint'), 'unpoints Settings on recording start');
   assert.ok(refreshes >= 1, 'refreshes appWindow on recording start');
+
+  // Even with no pointer and no active See it/page (e.g. only Help menu open), accepted start still notifies the window.
+  const postsBefore = windowPosts.length;
+  ctx.educationPointer = null;
+  ctx.educationSeeItActive = false;
+  ctx.educationInterrupt();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(windowPosts.length, postsBefore + 1);
+  assert.equal(windowPosts.at(-1).type, 'education-interrupt');
+
+  // Newer navigation cancels an in-flight See it before openSettings runs.
+  recording = false;
+  const superseded = ctx.educationSeeIt('settings.general.openCalls');
+  ctx.educationSeeItEpoch++; // onNavigate -> Connect
+  resolveCalls([]);
+  assert.deepEqual(plain(await superseded), { ok: false, reason: 'superseded' });
+  assert.equal(opened.length, 0, 'superseded See it never opens Settings');
 });
 
 test('app.js closes What’s new on recording start, blocks See it while recording, and dismisses Help menu on focus-out', async () => {
@@ -616,6 +634,31 @@ test('app.js closes What’s new on recording start, blocks See it while recordi
   await app.byId.get('nav-help').click();
   assert.equal(app.byId.get('help-menu').hidden, true, 'Help menu does not open while recording');
   assert.equal(seeItCalls, 0);
+
+  // Accepted-start notification with only Help menu open closes Help and blocks What's new before the 3 s poll.
+  const idleApp = mountApp(baseState, () => ({ ok: true, view: 'settings', section: 'general', pulse: '#open-calls-row' }));
+  await new Promise((r) => setImmediate(r));
+  await idleApp.byId.get('nav-help').click();
+  assert.equal(idleApp.byId.get('help-menu').hidden, false);
+  idleApp.emit({ type: 'education-interrupt' });
+  assert.equal(idleApp.byId.get('help-menu').hidden, true, 'education-interrupt closes Help menu immediately');
+  idleApp.emit({ type: 'open', view: 'whats-new' });
+  assert.equal(idleApp.byId.get('view-title').textContent, 'Calls', 'stale idle state cannot open What’s new after start');
+
+  // Delayed See it followed by navigating to Connect stays on Connect and never jumps to Settings.
+  let resolveSeeIt = null;
+  const navApp = mountApp(baseState, () => new Promise((r) => { resolveSeeIt = r; }));
+  await new Promise((r) => setImmediate(r));
+  await navApp.byId.get('nav-help').click();
+  await navApp.byId.get('help-whats-new').click();
+  await new Promise((r) => setImmediate(r));
+  const pendingClick = navApp.byId.get('wn-items').querySelectorAll('.wn-see-it')[0].click();
+  await new Promise((r) => setImmediate(r));
+  await navApp.byId.get('nav-connect').click();
+  resolveSeeIt({ ok: true, view: 'settings', section: 'general', pulse: '#open-calls-row' });
+  await pendingClick;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(navApp.byId.get('view-title').textContent, 'Connect', 'stays on Connect after delayed See it resolves');
 });
 
 test('settings.js cancels cold pendingSeeIt on newer navigation, user input, and unpoint', () => {

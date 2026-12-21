@@ -1954,7 +1954,7 @@ try {
     await w.locator('#bar.state-idle #more-btn').click({ timeout: 5000 });
     await doubleClickGap();
     await wait(650);
-    check('UI-MN07', 'idle has no Minimise item or global shortcut and a double-click leaves the full bar open',
+    check('UI-MN07', 'idle has no Shrink item or global shortcut and a double-click leaves the full bar open',
       menu && !menu.includes('Shrink controls') && (await statusC()).hotkeys_registered.minimise === false &&
       (await size()) === 'full');
 
@@ -3545,7 +3545,7 @@ try {
     const hidden = !(await notice()).shown;
     await w3.click('#more-btn', { force: true });
     const back = await noticeUp(2000);
-    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude, then Open Claude during calls with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Minimise controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
+    check('UI-M04', 'during a call with Claude following it, the ⋮ list reads Ask Claude, then Open Claude during calls with "Following this call" (and Show on a Mac); the notice waits behind the open list and comes back after', during.words.join('|') === ['Ask Claude', 'Open Claude during calls', '---', 'Show controls', 'Show in screen shares', ...ENDS.slice(0, -2), 'Shrink controls', ...ENDS.slice(-2)].join('|') && following === (ON_MAC ? 'Following this callShow' : 'Following this call') && hidden && Boolean(back), JSON.stringify({ during, following, hidden, back }));
     await shoot('during-call-notice');
     if (ON_MAC) {
       const shows = count(/the chat would come in front here/g);

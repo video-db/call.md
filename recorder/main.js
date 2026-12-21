@@ -1225,7 +1225,7 @@ function onRecorderState(snap) {
     else if (!duringTicker) duringTicker = setInterval(duringStep, DURING_TICK_MS);
     if (prev === 'idle' && status !== 'idle') {
       stopAgentRuns('recording');
-      whatsNewGone();
+      if (typeof whatsNewGone === 'function') whatsNewGone();
     }
     if (status !== 'recording') dropCard('ended');
     if (!live(status) && confirmingQuit()) setPill('quit', null);
@@ -2920,17 +2920,19 @@ ipcMain.on('widget', (event, msg) => {
       if (sidePanel && Number.isInteger(msg.id)) sidePanel.send({ type: 'tip-go', id: msg.id });
       break;
     case 'whatsnew-shown':
-      if (barWhatsNew && barWhatsNew.version === msg.version && !barWhatsNew.shown) {
-        barWhatsNew.shown = true;
-        barWhatsNew.at = Date.now();
-        educationMark('card', barWhatsNew.version);
+      if (typeof msg.version === 'string' && msg.version && ((barWhatsNew && barWhatsNew.version === msg.version && !barWhatsNew.shown) || (whatsNewOffered === msg.version && !whatsNewSeen.has(msg.version)))) {
+        if (barWhatsNew && barWhatsNew.version === msg.version) {
+          barWhatsNew.shown = true;
+          barWhatsNew.at = Date.now();
+        }
+        markWhatsNewCard(msg.version);
       }
       break;
     case 'whatsnew-gone':
       if (barWhatsNew && (!msg.version || barWhatsNew.version === msg.version)) barWhatsNew = null;
       break;
     case 'whatsnew-action':
-      useWhatsNewCard(String(msg.act || ''), String(msg.version || ''), typeof msg.target === 'string' ? msg.target : '');
+      useWhatsNewCard(typeof msg.act === 'string' ? msg.act : '', typeof msg.version === 'string' ? msg.version : '', typeof msg.target === 'string' ? msg.target : '');
       break;
     case 'tip-shown':
       // A tip about Call.md is on screen (ui/widget-panel.js tipCardSync): it counts now, once.
@@ -3979,11 +3981,38 @@ function educationPoint(step) {
   return { ok: true };
 }
 let barWhatsNew = null; // { version, at, shown }: the one-time bar card sent, until shown/closed/gone
+let whatsNewOffered = null; // kept across interruption so a late whatsnew-shown receipt still lands
+const whatsNewSeen = new Set(); // deduplicates shown/dismissed versions in memory when settings save fails
+const whatsNewUnsaved = new Set(); // versions waiting to persist Education.mark(e, 'card', version)
+let whatsNewSaveTimer = null;
 let whatsNewTimer = null;
 let whatsNewLooking = false;
 let lastSavedCardUntil = 0;
 function barWhatsNewOn() {
   return Boolean(barWhatsNew) && Date.now() - barWhatsNew.at < (barWhatsNew.shown ? 600_000 : 25_000);
+}
+function flushWhatsNewReceipts() {
+  clearTimeout(whatsNewSaveTimer);
+  whatsNewSaveTimer = null;
+  if (!whatsNewUnsaved.size) return true;
+  let e = getSettings().education;
+  for (const v of whatsNewUnsaved) e = Education.mark(e, 'card', v);
+  const ok = trySettings({ education: e }) !== false;
+  if (ok) {
+    whatsNewUnsaved.clear();
+    appWindow && appWindow.refresh();
+    return true;
+  }
+  whatsNewSaveTimer = setTimeout(() => { flushWhatsNewReceipts(); }, 5000);
+  whatsNewSaveTimer.unref();
+  return false;
+}
+function markWhatsNewCard(version) {
+  if (typeof version !== 'string' || !version) return false;
+  whatsNewSeen.add(version);
+  whatsNewUnsaved.add(version);
+  if (whatsNewOffered === version) whatsNewOffered = null;
+  return flushWhatsNewReceipts();
 }
 function whatsNewCardContext(sharing = false) {
   const s = getSettings();
@@ -4000,19 +4029,22 @@ function whatsNewCardContext(sharing = false) {
     cardOpen: listOpen || callCards.length > 0 || barTipOn() || Date.now() < lastSavedCardUntil,
   };
 }
-function whatsNewGone() {
+function whatsNewGone({ notify = true } = {}) {
   clearTimeout(whatsNewTimer);
   whatsNewTimer = null;
   const had = Boolean(barWhatsNew);
   barWhatsNew = null;
   widgetQueue = widgetQueue.filter((m) => !(m && m.type === 'flash' && m.flash && m.flash.slot === 'whatsnew'));
-  if (had) sendWidget({ type: 'flash-clear', slot: 'whatsnew' });
+  if (had && notify) sendWidget({ type: 'flash-clear', slot: 'whatsnew' });
+  return had;
 }
 async function considerWhatsNew() {
+  flushWhatsNewReceipts();
   if (!recorder || !auth || quitting || exiting || !widgetShown() || whatsNewLooking || barWhatsNewOn()) return null;
   const version = PLUGIN.version || pkg.version;
+  if (typeof version !== 'string' || !version || whatsNewSeen.has(version)) return null;
   const { content } = whatsNewBundle(version);
-  const canShow = (sharing) => Education.showCard(getSettings().education, version, content, whatsNewCardContext(sharing));
+  const canShow = (sharing) => !whatsNewSeen.has(version) && Education.showCard(getSettings().education, version, content, whatsNewCardContext(sharing));
   if (!canShow(false)) return null;
   whatsNewLooking = true;
   let sharing;
@@ -4025,6 +4057,7 @@ async function considerWhatsNew() {
   const items = Education.highlightsFor(content, { platform: process.platform, signedIn: Boolean(auth && auth.status().signedIn) });
   if (!items.length) return null;
   barWhatsNew = { version, at: Date.now(), shown: false };
+  whatsNewOffered = version;
   flash({ kind: 'whatsnew', slot: 'whatsnew', version, tag: `What’s new in ${version}`, items });
   return version;
 }
@@ -4034,23 +4067,40 @@ function whatsNewSoon(ms = 800) {
   whatsNewTimer.unref();
 }
 function useWhatsNewCard(act, version, target) {
-  const current = version || (barWhatsNew && barWhatsNew.version) || PLUGIN.version || pkg.version;
+  const action = typeof act === 'string' ? act : '';
+  const current = typeof version === 'string' && version ? version : ((barWhatsNew && barWhatsNew.version) || PLUGIN.version || pkg.version);
+  const tgt = typeof target === 'string' ? target : '';
   whatsNewGone();
-  if (current) educationMark('card', current);
-  if (act === 'notes') {
+  if (current) markWhatsNewCard(current);
+  if (educationContext().recording) return;
+  if (action === 'notes') {
     if (appWindow) appWindow.open(null, { view: 'whats-new', notes: true });
     if (IS_MAC) app.focus({ steal: true });
     return;
   }
-  if (act === 'see-it' && target) educationSeeIt(target, { open: true }).catch(report);
+  if (action === 'see-it' && tgt) educationSeeIt(tgt, { open: true }).catch(report);
 }
 function educationMark(what, step) {
   if (what === 'replay' && educationContext().recording) return { ok: false, reason: 'recording' };
   if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
-  if (what === 'page') whatsNewGone();
+  if (what === 'card') {
+    markWhatsNewCard(step);
+    return { ok: true, next: null };
+  }
+  if (what === 'page') {
+    whatsNewGone();
+    if (typeof step === 'string' && step) {
+      whatsNewSeen.add(step);
+      if (whatsNewOffered === step) whatsNewOffered = null;
+    }
+  }
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
-  trySettings({ education: e });
+  const saved = trySettings({ education: e }) !== false;
+  if (what === 'page' && typeof step === 'string' && step) {
+    if (saved) whatsNewUnsaved.delete(step);
+    else { whatsNewUnsaved.add(step); flushWhatsNewReceipts(); }
+  }
   appWindow && appWindow.refresh();
   return { ok: true, next: what === 'step' ? Education.nextStep(e, step)?.id || null : null };
 }
@@ -4061,7 +4111,7 @@ function educationMark(what, step) {
  * start can still stop at sign-in or fail (educationRecorded ticks Record once capture is really running).
  */
 function educationInterrupt() {
-  whatsNewGone();
+  const hadCard = typeof whatsNewGone === 'function' ? whatsNewGone({ notify: false }) : false;
   if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const was = educationPointer;
   educationPointer = null;
@@ -4070,6 +4120,7 @@ function educationInterrupt() {
   setImmediate(() => {
     try {
       appWindow?.post?.({ type: 'education-interrupt' });
+      if (hadCard) sendWidget({ type: 'flash-clear', slot: 'whatsnew' });
       if (!was && !hadSeeIt) return;
       if (was) trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
       appWindow?.settingsPost({ type: 'unpoint' });

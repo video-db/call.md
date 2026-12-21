@@ -31,5 +31,5 @@ test('the Windows Start Menu shortcut describes Call.md as a meeting workflow, a
   const main = read('main.js');
   assert.match(main, /description: 'Call\.md by VideoDB: meeting workflow for Claude'/);
   assert.doesNotMatch(main, /meeting recorder/);
-  assert.match(main, /have\.description === want\.description\) return;/);
+  assert.match(read('lib/start-menu-link.js'), /have\.description === want\.description/);
 });

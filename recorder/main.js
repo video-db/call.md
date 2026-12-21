@@ -128,6 +128,7 @@ if (OZONE_START.relaunch) {
 const XWAYLAND = Boolean(OZONE) && app.commandLine.getSwitchValue('ozone-platform') === OZONE;
 if (XWAYLAND) windows.useXWayland();
 const Taskbar = require('./lib/taskbar');
+const { ensureStartMenuLink } = require('./lib/start-menu-link');
 const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
@@ -6089,15 +6090,7 @@ function windowsIdentity() {
       .map(quoteArg)
       .join(' ');
     const want = { target: process.execPath, args, appUserModelId: APP_ID, description: 'Call.md by VideoDB: meeting workflow for Claude', icon, iconIndex: 0 };
-    let have = null;
-    try {
-      have = shell.readShortcutLink(link);
-    } catch {
-      have = null;
-    }
-    if (have && have.target === want.target && have.args === want.args && have.appUserModelId === APP_ID && have.icon === icon && have.description === want.description) return;
-    const ok = shell.writeShortcutLink(link, have ? 'replace' : 'create', want);
-    log(ok ? 'info' : 'warn', ok ? 'start menu shortcut written' : 'could not write the start menu shortcut', { link });
+    ensureStartMenuLink({ shell, exists: fs.existsSync, link, want, log });
   } catch (error) {
     log('warn', 'start menu shortcut failed', { error: String(error) });
   }

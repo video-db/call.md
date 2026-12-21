@@ -218,6 +218,7 @@
     mic: 'M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z',
     waveform: 'M56,96v64a8,8,0,0,1-16,0V96a8,8,0,0,1,16,0ZM88,24a8,8,0,0,0-8,8V224a8,8,0,0,0,16,0V32A8,8,0,0,0,88,24Zm40,32a8,8,0,0,0-8,8V192a8,8,0,0,0,16,0V64A8,8,0,0,0,128,56Zm40,32a8,8,0,0,0-8,8v64a8,8,0,0,0,16,0V96A8,8,0,0,0,168,88Zm40-16a8,8,0,0,0-8,8v96a8,8,0,0,0,16,0V80A8,8,0,0,0,208,72Z',
     warn: 'M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z',
+    rewrite: 'M197.67,186.37a8,8,0,0,1,0,11.29C196.58,198.73,170.82,224,128,224c-37.39,0-64.53-22.4-80-39.85V208a8,8,0,0,1-16,0V160a8,8,0,0,1,8-8H88a8,8,0,0,1,0,16H55.44C67.76,183.35,93,208,128,208c36,0,58.14-21.46,58.36-21.68A8,8,0,0,1,197.67,186.37ZM216,40a8,8,0,0,0-8,8V71.85C192.53,54.4,165.39,32,128,32,85.18,32,59.42,57.27,58.34,58.34a8,8,0,0,0,11.3,11.34C69.86,69.46,92,48,128,48c35,0,60.24,24.65,72.56,40H168a8,8,0,0,0,0,16h48a8,8,0,0,0,8-8V48A8,8,0,0,0,216,40Z',
     sparkle: 'M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z',
     // A call's tabs: lines for Summary, three waves for Transcript, a lightbulb for Coach.
     Summary: 'M208,28H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28Zm-4,176H52V52H204ZM76,92A12,12,0,0,1,88,80h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,92Zm0,36a12,12,0,0,1,12-12h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,128Zm0,36a12,12,0,0,1,12-12h48a12,12,0,0,1,0,24H88A12,12,0,0,1,76,164Z',
@@ -285,7 +286,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pendingPulse: '', pendingNotesScroll: false, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pendingPulse: '', pendingNotesScroll: false, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null, rewriteOpen: false, rewriteSettled: false, rewriteSubmitting: false, rewriteDraft: '', rewriteChips: [], summaryAnim: '', prevRewriteState: null, pendingSlideDir: 0, pendingVersionFocus: '', announcedVersionKey: null };
   const recordingBusy = () => {
     const r = S.state.recording || {};
     return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
@@ -386,6 +387,41 @@
     const btn = $('call-more');
     if (btn) { btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
   }
+  const rewriteComposerOpen = () => Boolean(S.rewriteOpen && $('rewrite-composer')?.classList.contains('open'));
+  function closeRewriteComposer(restoreFocus = false) {
+    S.rewriteOpen = false;
+    S.rewriteSettled = false;
+    const comp = $('rewrite-composer'), btn = $('rewrite-btn');
+    if (comp) { comp.classList.remove('open', 'settled'); comp.setAttribute('aria-hidden', 'true'); comp.inert = true; }
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && btn) btn.focus({ preventScroll: true });
+  }
+  function openRewriteComposer() {
+    closeRowMenu();
+    closeCallMenu();
+    closeHelpMenu();
+    const comp = $('rewrite-composer'), btn = $('rewrite-btn');
+    if (!comp || !btn || btn.disabled || btn.classList.contains('faded')) return;
+    S.rewriteOpen = true;
+    S.rewriteSettled = false;
+    comp.classList.remove('settled');
+    comp.classList.add('open');
+    comp.setAttribute('aria-hidden', 'false');
+    comp.inert = false;
+    btn.setAttribute('aria-expanded', 'true');
+    const input = $('rewrite-input');
+    if (input) input.focus({ preventScroll: true });
+    root.requestAnimationFrame(() => {
+      if (S.rewriteOpen && $('rewrite-composer')) {
+        S.rewriteSettled = true;
+        $('rewrite-composer').classList.add('settled');
+      }
+    });
+  }
+  function toggleRewriteComposer() {
+    if (rewriteComposerOpen()) closeRewriteComposer(true);
+    else openRewriteComposer();
+  }
   let navHelpPress = false;
   const helpMenuOpen = () => Boolean($('help-menu') && !$('help-menu').hidden);
   function closeHelpMenu() {
@@ -433,6 +469,7 @@
     closeHelpMenu();
     if (was !== view) {
       closeCallMenu();
+      closeRewriteComposer(false);
       clearPulse();
       clearTimeout(S.shareTimer); clearTimeout(S.vdbTimer);
       send({ type: 'view', view, ...(sample ? { sample: true } : {}) }); // the made-up sample is never counted
@@ -1131,20 +1168,21 @@
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
     }
     const pane = el('section', 'tab-content'); pane.id = 'tab-content'; pane.setAttribute('role', 'tabpanel');
+    const summaryLive = el('div', 'sr'); summaryLive.id = 'summary-live'; summaryLive.setAttribute('aria-live', 'polite'); summaryLive.setAttribute('aria-atomic', 'true');
     const recHead = el('h3', 'rail-head first', 'Recording');
     const player = el('div'); player.id = 'player-slot';
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
     const pins = el('div'); pins.id = 'pins-box'; pins.hidden = true;
     const rest = el('div'); rest.id = 'rail-rest';
     const ask = el('div'); ask.id = 'ask-box';
-    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
+    body.append(strip, tabs, pane, summaryLive); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id, { keepSeeIt = false } = {}) {
     if (typeof id !== 'string' || !id) { showCalls(false, { keepSeeIt }); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call', { sample: id === S.state.education?.sample, keepSeeIt }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call', { sample: id === S.state.education?.sample, keepSeeIt }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; S.rewriteOpen = false; S.rewriteSettled = false; S.rewriteSubmitting = false; S.rewriteDraft = ''; S.rewriteChips = []; S.summaryAnim = ''; S.prevRewriteState = null; S.pendingSlideDir = 0; S.pendingVersionFocus = ''; S.announcedVersionKey = null; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };
@@ -1192,7 +1230,7 @@
   }
   function keepFocus(container) {
     const focused = doc.activeElement;
-    if (!container || !container.contains(focused) || focused.tagName === 'INPUT') return () => {};
+    if (!container || !container.contains(focused) || focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA') return () => {};
     const key = node => [node.tagName, node.getAttribute('aria-label'), node.textContent].join('|');
     const wanted = key(focused);
     const matches = () => [...container.querySelectorAll('button, [tabindex]')].filter(node => key(node) === wanted);
@@ -1268,16 +1306,50 @@
   }
   function renderCall() {
     const m = S.model;
-    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable]);
+    const signedOut = Boolean(S.state.account && (S.state.account.signedIn === false || (S.state.account.email !== undefined && !text(S.state.account.email).trim())));
+    const signature = JSON.stringify([m.title, m.startedAt, m.durationSec, m.windowApp, m.attendees, m.summaryData, m.summary, m.segments, m.metrics, m.mutedNote, m.people, m.coach, m.coachStatus, m.summaryTimedOut, m.pending, m.recording, m.embed, m.ticks, m.pins, m.hasPage, m.pageOffer, m.pagePublishable, m.summaryVersions, m.summaryRewrite, m.summaryRecent, m.summaryEngine, !signedOut, Boolean(S.state.credit && S.state.credit.low), S.state.platform]);
     if (signature === S.detailStamp) return;
     S.detailStamp = signature;
     const restoreFocus = keepFocus($('content'));
     quoteHide();
     renderCallHeader(m);
     renderStatusStrip(m);
-    // Do not disturb a transcript search caret when processing status changes.
-    const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
+    // Do not disturb a transcript search or rewrite draft caret when processing status changes.
+    const focused = doc.activeElement;
+    const editingId = focused && (focused.id === 'transcript-search' || focused.id === 'rewrite-input') ? focused.id : '';
+    const cursorStart = editingId ? focused.selectionStart : 0;
+    const cursorEnd = editingId ? focused.selectionEnd : 0;
     const scroll = $('call-body').scrollTop;
+    const rw = m.summaryRewrite && typeof m.summaryRewrite === 'object' ? m.summaryRewrite : null;
+    const running = Boolean(rw && rw.running);
+    const sv = m.summaryVersions && typeof m.summaryVersions === 'object' ? m.summaryVersions : null;
+    const vList = sv ? list(sv.list) : [];
+    const vCount = sv ? Math.max(Number(sv.count) || 0, vList.length) : 0;
+    const vCurrent = vCount > 0 ? Math.min(Math.max(0, Number(sv.current) || 0), vCount - 1) : 0;
+    const prevRw = S.prevRewriteState;
+    if (running) {
+      S.rewriteOpen = false;
+      S.rewriteSettled = false;
+      S.summaryAnim = '';
+      S.pendingSlideDir = 0;
+    } else if (prevRw && prevRw.id === S.selected) {
+      if ((prevRw.running && (vCount > prevRw.count || vCurrent !== prevRw.current)) || (vCount > prevRw.count && prevRw.count >= 1)) {
+        S.summaryAnim = 'enter';
+        S.pendingSlideDir = 0;
+      } else if (vCurrent !== prevRw.current && vCount === prevRw.count) {
+        const dir = S.pendingSlideDir || (vCurrent > prevRw.current ? 1 : -1);
+        S.summaryAnim = dir > 0 ? 'slide-left' : 'slide-right';
+        S.pendingSlideDir = 0;
+      }
+    }
+    S.prevRewriteState = { id: S.selected, running, count: vCount, current: vCurrent };
+    const vKey = vCount > 1 ? `${vCurrent + 1}/${vCount}` : '1/1';
+    if (S.announcedVersionKey === null) {
+      S.announcedVersionKey = vKey;
+    } else if (!running && vKey !== S.announcedVersionKey) {
+      S.announcedVersionKey = vKey;
+      if (vCount > 1 && $('summary-live')) $('summary-live').textContent = `Version ${vCurrent + 1} of ${vCount}`;
+    }
     // The summary (or the coach's notes) arrives while its tab shows: its lines rise in, then each time glows once.
     const now = { summary: page.summary.summaryState(m).kind, coach: Boolean(m.pending && m.pending.coach) }, was = S.arrival;
     const arrive = Boolean(was) && ((S.tab === 'Summary' && !['ready', 'markdown'].includes(was.summary) && ['ready', 'markdown'].includes(now.summary)) || (S.tab === 'Coach' && was.coach && !now.coach));
@@ -1285,12 +1357,24 @@
     renderTab(arrive); page.rail.render(ctx);
     $('call-body').scrollTop = scroll;
     restoreFocus();
-    if (editing && $('transcript-search')) { $('transcript-search').focus({ preventScroll: true }); $('transcript-search').setSelectionRange(cursor, cursor); }
+    if (S.pendingVersionFocus) {
+      const want = $(`summary-${S.pendingVersionFocus}`);
+      const fallback = $(`summary-${S.pendingVersionFocus === 'prev' ? 'next' : 'prev'}`);
+      const target = want && !want.disabled ? want : fallback && !fallback.disabled ? fallback : null;
+      if (target) target.focus({ preventScroll: true });
+      S.pendingVersionFocus = '';
+    }
+    if (editingId && $(editingId) && !(editingId === 'rewrite-input' && !S.rewriteOpen)) {
+      const node = $(editingId);
+      node.focus({ preventScroll: true });
+      try { node.setSelectionRange(cursorStart, cursorEnd); } catch {}
+    }
   }
   const TABS = ['Summary', 'Transcript', 'Coach'];
   let tabSeq = 0;
   function changeTab(name) {
     if (!TABS.includes(name) || !S.model || name === S.tab) return;
+    if (name !== 'Summary') closeRewriteComposer(false);
     const dir = TABS.indexOf(name) > TABS.indexOf(S.tab) ? 1 : -1, html = doc.documentElement, pane = $('tab-content');
     S.tab = name; quoteHide(); html.style.setProperty('--dir', dir);
     if (name === 'Transcript' && S.state.education?.pointer?.step === 'transcript') stepDone('transcript'); // the step's own action
@@ -1346,7 +1430,7 @@
     pane.append(box);
   }
   /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
-  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page, refreshCall, openRewriteComposer, closeRewriteComposer, toggleRewriteComposer };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {
@@ -1768,7 +1852,7 @@
       }
     }
     header();
-    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') page.rail.updateAsk(ctx);
+    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') { if (S.model) renderCall(); page.rail.updateAsk(ctx); }
     $('content').setAttribute('aria-busy', 'false');
     if (S.pendingNotesScroll && S.view === 'whats-new' && !recordingBusy()) {
       root.requestAnimationFrame(() => { scrollToReleaseNotes(); });
@@ -1817,6 +1901,7 @@
     if (!e.target.closest || !e.target.closest('#nav-help')) navHelpPress = false;
     if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
     if (callMenuOpen() && !e.target.closest('#call-more, #call-more-menu')) closeCallMenu();
+    if (rewriteComposerOpen() && !e.target.closest('#rewrite-composer, #rewrite-btn')) closeRewriteComposer(false);
     if (helpMenuOpen() && !e.target.closest('#help-foot')) closeHelpMenu();
   });
   $('content').addEventListener('scroll', () => { closeRowMenu(); closeCallMenu(); });
@@ -1828,6 +1913,7 @@
     else if (e.key === 'Escape') {
       quoteHide();
       if (helpMenuOpen()) { $('nav-help')?.focus({ preventScroll: true }); closeHelpMenu(); }
+      else if (rewriteComposerOpen()) { e.preventDefault(); closeRewriteComposer(true); }
       else if (callMenuOpen()) { $('call-more')?.focus({ preventScroll: true }); closeCallMenu(); }
       else if (rowMenu) { rowMenu.more.focus({ preventScroll: true }); closeRowMenu(); }
       else if (S.view === 'call' || S.view === 'whats-new') showCalls();

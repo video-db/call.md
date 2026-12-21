@@ -6,9 +6,55 @@
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const { list, text } = F;
 
+  const FIXED_CHIPS = Object.freeze(['Shorter', 'Add risks', 'Owners and dates', 'Action items first']);
+  const SECTION_LABELS = { decisions: 'Decisions', actionItems: 'Action items', keyPoints: 'Key points' };
+  const SECTION_KEYS = ['keyPoints', 'decisions', 'actionItems', 'extra'];
+  const DEFAULT_ORDER = ['decisions', 'actionItems', 'keyPoints', 'extra'];
+  const rowsOf = (rows) => list(rows).filter((row) => row && text(row.text));
+
+  function extraSection(summary) {
+    if (!summary || !summary.extra || typeof summary.extra !== 'object') return null;
+    const title = text(summary.extra.title).trim();
+    const rows = rowsOf(summary.extra.items);
+    return title && rows.length ? { key: 'extra', label: title, rows, action: false } : null;
+  }
+
+  function orderedSections(data) {
+    if (!data || typeof data !== 'object') return [];
+    const seen = new Set();
+    const keys = [];
+    if (Array.isArray(data.order) && data.order.length) {
+      for (const raw of data.order) {
+        if (typeof raw === 'string' && SECTION_KEYS.includes(raw) && !seen.has(raw)) {
+          seen.add(raw);
+          keys.push(raw);
+        }
+      }
+      for (const key of DEFAULT_ORDER) {
+        if (!seen.has(key)) keys.push(key);
+      }
+    } else {
+      keys.push(...DEFAULT_ORDER);
+    }
+    const out = [];
+    for (const key of keys) {
+      if (key === 'extra') {
+        const extra = extraSection(data);
+        if (extra) out.push(extra);
+      } else {
+        const rows = rowsOf(data[key]);
+        if (rows.length) out.push({ key, label: SECTION_LABELS[key], rows, action: key === 'actionItems' });
+      }
+    }
+    return out;
+  }
+
   function summaryState(model) {
     const s = model.summaryData;
-    const supported = s && s.summary && typeof s.summary === 'object' && ['overview', 'decisions', 'actionItems', 'keyPoints'].some(key => list(s.summary[key]).some(row => row && text(row.text)));
+    const supported = s && s.summary && typeof s.summary === 'object' && (
+      ['overview', 'decisions', 'actionItems', 'keyPoints'].some(key => rowsOf(s.summary[key]).length > 0) ||
+      Boolean(extraSection(s.summary))
+    );
     if (s && s.status === 'ready' && supported) return { kind: 'ready', data: s.summary };
     if (model.summary) return { kind: 'markdown', markdown: model.summary };
     if (s && s.status === 'ready' && !supported) return { kind: 'failed', message: 'The saved summary couldn’t be read. Your transcript is still here.' };
@@ -35,14 +81,89 @@
     return { kind: 'processing', label };
   }
 
-  const rowsOf = (rows) => list(rows).filter((row) => row && text(row.text));
-  const SECTIONS = [['decisions', 'Decisions'], ['actionItems', 'Action items'], ['keyPoints', 'Key points']];
   const wordCount = (value) => (text(value).match(/\S+/g) || []).length;
   /** "N min read" for a summary (summaryState): its words at 200 a minute, at least one. */
   function readingMinutes(state) {
-    const words = state.kind === 'ready' ? ['overview', ...SECTIONS.map(([key]) => key)].reduce((n, key) => n + rowsOf(state.data[key]).reduce((m, row) => m + wordCount(row.text), 0), 0)
+    const extraRows = state.kind === 'ready' ? (extraSection(state.data)?.rows || []) : [];
+    const words = state.kind === 'ready'
+      ? ['overview', 'decisions', 'actionItems', 'keyPoints'].reduce((n, key) => n + rowsOf(state.data[key]).reduce((m, row) => m + wordCount(row.text), 0), 0)
+        + extraRows.reduce((m, row) => m + wordCount(row.text), 0)
       : state.kind === 'markdown' ? wordCount(state.markdown) : 0;
     return Math.max(1, Math.ceil(words / 200));
+  }
+
+  /**
+   * The faint line under the Summary heading row: "First summary" on version 1 when there are later versions, or
+   * "Rewritten · “<instruction>”" on a rewrite (extended with " · <language>" when language choices are wired).
+   */
+  function usedLineOf(entry, count, _model) {
+    const instruction = text(entry && entry.instruction).trim();
+    if (instruction) return { kind: 'rewritten', instruction, text: `Rewritten · \u201c${instruction}\u201d` };
+    if (count > 1) return { kind: 'first', instruction: '', text: 'First summary' };
+    return null;
+  }
+
+  function buildUsedLine(el, usedLine) {
+    const used = el('div', 'used');
+    used.id = 'summary-used';
+    used.hidden = !usedLine;
+    if (!usedLine) return used;
+    used.classList.add('show');
+    if (usedLine.kind === 'rewritten') {
+      used.append(el('span', '', 'Rewritten · '), el('span', 'used-q', `\u201c${usedLine.instruction}\u201d`));
+      if (usedLine.suffix) used.append(el('span', '', usedLine.suffix));
+    } else {
+      used.textContent = usedLine.text;
+    }
+    return used;
+  }
+
+  function rewriteControlState(model, appState) {
+    const m = model || {};
+    const s = summaryState(m);
+    const rw = m.summaryRewrite && typeof m.summaryRewrite === 'object' ? m.summaryRewrite : null;
+    const why = rw && typeof rw.why === 'string' ? rw.why : (m.sample ? 'sample' : null);
+    const running = Boolean(rw && rw.running);
+    const showButton = s.kind === 'ready' && Boolean(rw) && why !== 'edited' && why !== 'sample' && !m.sample;
+    const faded = showButton && why === 'signin';
+    const sv = m.summaryVersions && typeof m.summaryVersions === 'object' ? m.summaryVersions : null;
+    const vList = sv ? list(sv.list) : [];
+    const count = sv ? Math.max(Number(sv.count) || 0, vList.length) : 0;
+    const current = count > 0 ? Math.min(Math.max(0, Number(sv.current) || 0), count - 1) : 0;
+    const showVersions = s.kind === 'ready' && count > 1 && !running;
+    const curEntry = count > 0 && vList[current] && typeof vList[current] === 'object' ? vList[current] : null;
+    const usedLine = s.kind !== 'ready' || running ? null : usedLineOf(curEntry, count, m);
+    const recentChips = list(m.summaryRecent).map((v) => text(v).trim()).filter(Boolean).slice(0, 3);
+    const engineId = text(m.summaryEngine && m.summaryEngine.id).trim();
+    const engineNote = text(m.summaryEngine && m.summaryEngine.note).trim();
+    const signedOut = Boolean(appState && appState.account && (appState.account.signedIn === false || (appState.account.email !== undefined && !text(appState.account.email).trim())));
+    const lowCredit = Boolean(!signedOut && appState && appState.credit && appState.credit.low === true && engineId === 'videodb');
+    const isMac = Boolean(appState && appState.platform === 'darwin');
+    return {
+      showButton,
+      faded,
+      title: faded ? 'Sign in to rewrite' : '',
+      canOpen: showButton && !faded && !running && rw.can !== false,
+      running,
+      count,
+      current,
+      showVersions,
+      usedLine,
+      recentChips,
+      engineId,
+      engineNote,
+      lowCredit,
+      shortcut: isMac ? '⌘↩' : 'Ctrl+Enter',
+    };
+  }
+
+  function appendChipText(currentValue, chipLabel) {
+    const cur = text(currentValue).trim();
+    const chip = text(chipLabel).trim();
+    if (!chip) return cur;
+    if (!cur) return chip;
+    const next = /^[A-Z][A-Z0-9]/.test(chip) ? chip : chip.replace(/^./, (m) => m.toLowerCase());
+    return `${cur}, ${next}`;
   }
   /**
    * An action item's owner, only when its words name one as "Owner: Dan" (at the end, or in brackets): { text, owner },
@@ -90,20 +211,229 @@
     line.append(mark, words);
     return line;
   }
-  function structured(ctx, pane, data) {
+  function structured(ctx, pane, data, { running = false } = {}) {
     const { el } = ctx;
+    let i = 0;
+    const add = (node) => {
+      node.style.setProperty('--i', String(i++));
+      pane.append(node);
+    };
     for (const row of rowsOf(data.overview)) {
       const p = el('p', 'outcome', row.text), c = ctx.chip(row.at, text(row.quote)); if (c) p.append(c);
-      pane.append(p);
+      add(p);
     }
-    for (const [key, label] of SECTIONS) {
-      const rows = rowsOf(data[key]);
-      if (!rows.length) continue;
-      const heading = el('h3', '', label); heading.id = `summary-${key}`; heading.tabIndex = -1;
+    for (const sec of orderedSections(data)) {
+      const heading = el('h3', '', sec.label); heading.id = `summary-${sec.key}`; heading.tabIndex = -1;
       const ul = el('ul', 'items');
-      for (const row of rows) ul.append(item(ctx, row, key === 'actionItems'));
-      pane.append(heading, ul);
+      for (const row of sec.rows) {
+        const li = item(ctx, row, sec.action);
+        li.style.setProperty('--i', String(i++));
+        if (running) {
+          const box = li.querySelector('.tick');
+          if (box) box.disabled = true;
+        }
+        ul.append(li);
+      }
+      add(heading);
+      pane.append(ul);
     }
+  }
+  async function switchVersion(ctx, index, dir) {
+    const { S } = ctx;
+    if (!S.selected || !Number.isInteger(index) || index < 0) return;
+    S.pendingSlideDir = dir;
+    S.pendingVersionFocus = dir < 0 ? 'prev' : 'next';
+    try {
+      const reply = await ctx.invoke({ type: 'summary-version', id: S.selected, index });
+      if (reply && reply.ok === false) {
+        S.pendingSlideDir = 0;
+        S.pendingVersionFocus = '';
+        ctx.notice(reply.message || 'That action couldn’t be completed. Please try again.');
+        return;
+      }
+      if (ctx.refreshCall) await ctx.refreshCall();
+    } catch {
+      S.pendingSlideDir = 0;
+      S.pendingVersionFocus = '';
+      ctx.notice('That action couldn’t be completed. Please try again.');
+    }
+  }
+  async function submitRewrite(ctx, textarea, submitBtn) {
+    const { S } = ctx;
+    if (S.rewriteSubmitting || !S.selected) return;
+    const id = S.selected;
+    const instruction = text(textarea.value).trim();
+    const lower = instruction.toLocaleLowerCase();
+    const chips = list(S.rewriteChips).filter((name) => {
+      const label = text(name).trim().toLocaleLowerCase();
+      return label && lower.includes(label);
+    });
+    S.rewriteSubmitting = true;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const reply = await ctx.invoke({ type: 'rewrite-summary', id, instruction, chips });
+      if (S.selected !== id) return;
+      if (reply && reply.ok === false) {
+        if (submitBtn) submitBtn.disabled = false;
+        textarea.focus({ preventScroll: true });
+        ctx.notice(reply.message || 'Couldn’t rewrite the summary. The current one is kept.');
+        return;
+      }
+      S.rewriteDraft = '';
+      S.rewriteChips = [];
+      if (ctx.closeRewriteComposer) ctx.closeRewriteComposer(false);
+      if (ctx.refreshCall) await ctx.refreshCall();
+    } catch {
+      if (S.selected === id) {
+        if (submitBtn) submitBtn.disabled = false;
+        textarea.focus({ preventScroll: true });
+        ctx.notice('Couldn’t rewrite the summary. The current one is kept.');
+      }
+    } finally {
+      if (S.selected === id) S.rewriteSubmitting = false;
+    }
+  }
+  function buildComposer(ctx, ctl) {
+    const { el, button, S } = ctx;
+    if (S.rewriteOpen && !ctl.canOpen) { S.rewriteOpen = false; S.rewriteSettled = false; }
+    const open = Boolean(S.rewriteOpen && ctl.canOpen);
+    const comp = el('div', 'composer');
+    comp.id = 'rewrite-composer';
+    comp.setAttribute('role', 'dialog');
+    comp.setAttribute('aria-label', 'Rewrite the summary');
+    comp.setAttribute('aria-hidden', String(!open));
+    comp.inert = !open;
+    if (open) comp.classList.add('open');
+    if (open && S.rewriteSettled) comp.classList.add('settled');
+    if (ctl.lowCredit) comp.classList.add('low');
+
+    const textarea = el('textarea');
+    textarea.id = 'rewrite-input';
+    textarea.maxLength = 2000;
+    textarea.placeholder = 'What should change? For example: shorter, risks first';
+    textarea.value = typeof S.rewriteDraft === 'string' ? S.rewriteDraft : '';
+    textarea.addEventListener('input', () => {
+      S.rewriteDraft = textarea.value;
+      if (!textarea.value.trim()) S.rewriteChips = [];
+    });
+
+    const chips = el('div', 'chips');
+    chips.id = 'rewrite-chips';
+    const addChip = (label, recent) => {
+      const chip = button(label, recent ? 'chip recent' : 'chip', () => {
+        textarea.value = appendChipText(textarea.value, label);
+        S.rewriteDraft = textarea.value;
+        if (!Array.isArray(S.rewriteChips)) S.rewriteChips = [];
+        if (!S.rewriteChips.includes(label)) S.rewriteChips.push(label);
+        textarea.focus({ preventScroll: true });
+      });
+      chips.append(chip);
+    };
+    for (const label of FIXED_CHIPS) addChip(label, false);
+    for (const label of ctl.recentChips) addChip(label, true);
+
+    const crow = el('div', 'crow');
+    const langSlot = el('div', 'rewrite-lang-slot');
+    langSlot.id = 'rewrite-lang-slot';
+    crow.append(langSlot, el('span', 'shead-grow'));
+    if (ctl.engineNote) {
+      const info = ctx.infoMark(ctl.engineNote);
+      info.id = 'rewrite-cost-info';
+      crow.append(info);
+    }
+    const kbd = el('span', 'rewrite-kbd', ctl.shortcut);
+    kbd.id = 'rewrite-kbd';
+    const cancel = button('Cancel', 'rewrite-cancel', () => {
+      if (ctx.closeRewriteComposer) ctx.closeRewriteComposer(true);
+    });
+    const submit = button('Rewrite', 'button primary', () => submitRewrite(ctx, textarea, submit));
+    submit.id = 'rewrite-submit';
+    submit.disabled = Boolean(S.rewriteSubmitting);
+    crow.append(kbd, cancel, submit);
+
+    textarea.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        submitRewrite(ctx, textarea, submit);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (ctx.closeRewriteComposer) ctx.closeRewriteComposer(true);
+      }
+    });
+
+    const lowrow = el('div', 'lowrow');
+    lowrow.id = 'rewrite-low-credit';
+    lowrow.hidden = !ctl.lowCredit;
+    const addCredit = button('Add credit', 'button tonal', () => ctx.action({ type: 'credits' }));
+    addCredit.id = 'rewrite-add-credit';
+    lowrow.append(el('span', '', 'Credit is low'), el('span', 'shead-grow'), addCredit);
+
+    comp.append(textarea, chips, crow, lowrow);
+    return comp;
+  }
+  function buildSummaryHeader(ctx, minutes, ctl) {
+    const { el, button, S } = ctx;
+    const head = el('div', 'shead');
+    head.append(el('span', 'read', `Summary · ${minutes} min read`));
+
+    const vers = el('span', 'vers');
+    vers.id = 'summary-versions';
+    vers.hidden = !ctl.showVersions;
+    if (ctl.showVersions) vers.classList.add('show');
+    const prev = button('‹', '', () => switchVersion(ctx, ctl.current - 1, -1));
+    prev.id = 'summary-prev';
+    prev.setAttribute('aria-label', 'Previous version');
+    prev.disabled = ctl.current <= 0;
+    const lab = el('span', 'vers-lab', `${ctl.current + 1} of ${ctl.count}`);
+    lab.id = 'summary-version-label';
+    const next = button('›', '', () => switchVersion(ctx, ctl.current + 1, 1));
+    next.id = 'summary-next';
+    next.setAttribute('aria-label', 'Next version');
+    next.disabled = ctl.current >= ctl.count - 1;
+    vers.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' && ctl.current > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        switchVersion(ctx, ctl.current - 1, -1);
+      } else if (e.key === 'ArrowRight' && ctl.current < ctl.count - 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        switchVersion(ctx, ctl.current + 1, 1);
+      }
+    });
+    vers.append(prev, lab, next);
+    head.append(vers);
+
+    const status = el('span', 'rewrite-status');
+    status.id = 'rewrite-status';
+    status.setAttribute('role', 'status');
+    status.hidden = !ctl.running;
+    const spin = el('span', 'status-spin');
+    spin.setAttribute('aria-hidden', 'true');
+    status.append(spin, el('span', '', 'Rewriting…'));
+    head.append(status);
+
+    head.append(el('span', 'shead-grow'));
+
+    if (ctl.showButton) {
+      const btn = button('', ctl.faded ? 'rewrite-btn faded' : 'rewrite-btn', () => {
+        if (!ctl.canOpen) return;
+        if (ctx.toggleRewriteComposer) ctx.toggleRewriteComposer();
+      });
+      btn.id = 'rewrite-btn';
+      btn.disabled = ctl.running;
+      btn.setAttribute('aria-haspopup', 'dialog');
+      btn.setAttribute('aria-expanded', String(Boolean(S.rewriteOpen && ctl.canOpen)));
+      if (ctl.faded) {
+        btn.setAttribute('aria-disabled', 'true');
+        btn.title = ctl.title;
+      }
+      btn.append(ctx.icon('rewrite'), el('span', '', 'Rewrite'));
+      head.append(btn, buildComposer(ctx, ctl));
+    }
+    return head;
   }
   function markdown(ctx, pane, value) {
     const { el } = ctx;
@@ -120,10 +450,21 @@
   }
   function render(ctx, pane) {
     const { el, button, S } = ctx, s = summaryState(S.model);
-    if (s.kind === 'ready' || s.kind === 'markdown') pane.append(el('div', 'read', `Summary · ${readingMinutes(s)} min read`));
-    if (s.kind === 'ready') structured(ctx, pane, s.data);
-    else if (s.kind === 'markdown') markdown(ctx, pane, s.markdown);
-    else if (s.kind === 'pending') ctx.skeleton(pane, [90, 70, 80]); // a shimmer where the summary will be
+    if (s.kind === 'ready') {
+      const ctl = rewriteControlState(S.model, S.state);
+      pane.append(buildSummaryHeader(ctx, readingMinutes(s), ctl));
+      pane.append(buildUsedLine(el, ctl.usedLine));
+      const body = el('div', 'summary-body');
+      body.id = 'summary-body';
+      if (ctl.running) body.classList.add('busy');
+      if (!ctx.RM?.matches && S.summaryAnim) body.classList.add(S.summaryAnim);
+      S.summaryAnim = '';
+      structured(ctx, body, s.data, { running: ctl.running });
+      pane.append(body);
+    } else if (s.kind === 'markdown') {
+      pane.append(el('div', 'read', `Summary · ${readingMinutes(s)} min read`));
+      markdown(ctx, pane, s.markdown);
+    } else if (s.kind === 'pending') ctx.skeleton(pane, [90, 70, 80]); // a shimmer where the summary will be
     else {
       pane.append(el('p', s.kind === 'failed' ? 'failure' : 'quiet', s.message));
       if (s.kind === 'failed' && S.selected) pane.append(button('Try again', 'button tonal', () => ctx.action({ type: 'retry-summary', id: S.selected })));
@@ -131,7 +472,7 @@
     }
   }
 
-  const api = { summaryState, readingMinutes, ownerOf, notesStatus, render };
+  const api = { FIXED_CHIPS, extraSection, orderedSections, summaryState, readingMinutes, ownerOf, notesStatus, usedLineOf, rewriteControlState, appendChipText, render };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) (root.CallPage = root.CallPage || {}).summary = api;
 })(typeof window !== 'undefined' ? window : null);

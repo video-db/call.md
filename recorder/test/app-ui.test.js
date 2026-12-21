@@ -50,12 +50,49 @@ test('call apps show as their tile and plain name', () => {
   assert.deepEqual({ ...UI.appInfo(null) }, { kind: 'other', letter: '', name: '' });
 });
 
+test('app names match known table entries exactly and show unknown names as given without substring mapping', () => {
+  const known = [
+    ['Google Meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['Zoom', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.us', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['Microsoft Teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Microsoft Teams (work or school)', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Webex', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['Webex Meetings', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['GoToMeeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['Slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['FaceTime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['WhatsApp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['Discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['Skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['Jitsi Meet', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+  ];
+  for (const [input, expected] of known) {
+    assert.deepEqual({ ...UI.appInfo(input) }, expected, input);
+  }
+  const nonMeet = ['Webex Meetings', 'Cisco Webex Meetings', 'Teams Meeting', 'GoToMeeting', 'Zoho Meeting', 'Zoomify', 'Custom Dialer'];
+  for (const raw of nonMeet) {
+    const info = UI.appInfo(raw);
+    assert.equal(info.kind, 'other', raw);
+    assert.equal(info.name, raw, raw);
+    assert.equal(UI.rowSubtitle({ people: ['Taylor'], app: raw }).text, `You, Taylor · ${raw}`, raw);
+    assert.equal(UI.rowAvatar({ app: raw, people: [] }).label, raw, raw);
+    assert.equal(UI.liveRowModel({ recording: { active: true, app: raw, title: 'Sync' } }).subtitle, `You · ${raw}`, raw);
+  }
+  const calls = nonMeet.map((app, i) => ({ id: `c${i}`, title: 'Sync', startedAt: 1000 + i, app }));
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet'), []);
+});
+
 test('processing percentages are only shown for finite reported numbers', () => {
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
+  // Main decides the number (lib/progress-display.js); the list shows what it was given, and never 0 or 100.
   assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing 100%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 100 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 0 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'failed' }).kind, 'failed');
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
@@ -267,4 +304,435 @@ test('appAction copy-call-page returns the conflict message with ok: false inste
     assert.deepEqual({ ...await appAction(msg) }, { ok: false, message: conflictMessage });
   }
   assert.deepEqual(copied, []);
+});
+
+test('row avatars prefer a safe app icon, else the first other person initial, else a quiet waveform', () => {
+  const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(UI.safeAppIcon(iconUrl), iconUrl);
+  assert.equal(UI.safeAppIcon('https://example.com/icon.png'), null);
+  assert.equal(UI.safeAppIcon('javascript:alert(1)'), null);
+  assert.equal(UI.safeAppIcon('data:image/svg+xml,<svg/>'), null);
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', appIcon: iconUrl, people: ['Taylor'] }), { kind: 'icon', src: iconUrl, label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: 'Google Meet', appIcon: 'https://evil.example/x.png', people: ['You', 'Speaker A'] }), { kind: 'initial', initial: 'S', tint: UI.rowAvatar({ people: ['Speaker A'] }).tint, label: 'Speaker A' });
+  const jordan = UI.rowAvatar({ app: 'Microsoft Teams', people: ['Jordan', 'Maya'] });
+  assert.equal(jordan.kind, 'initial');
+  assert.equal(jordan.initial, 'J');
+  assert.ok(['sand', 'clay', 'sage', 'dusk', 'stone'].includes(jordan.tint));
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', people: ['You'] }), { kind: 'waveform', tint: 'stone', label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: null, people: [] }), { kind: 'waveform', tint: 'stone', label: 'Call' });
+});
+
+test('row subtitles keep You, list other participants, and append the app name when known', () => {
+  assert.deepEqual(UI.rowSubtitle({ people: [] }), { text: 'You', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['You'], app: 'Zoom' }), { text: 'You · Zoom', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Taylor'], app: null }), { text: 'You, Taylor', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Speaker A'], app: 'Google Meet' }), { text: 'You, Speaker A · Google Meet', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: [{ label: 'Jordan' }, { name: 'Maya' }], app: 'Microsoft Teams' }), { text: 'You, Jordan, Maya · Microsoft Teams', solo: false });
+  // Searching matches displayed app names as well as raw app strings.
+  const calls = [{ id: 'm1', title: 'Sync', startedAt: 1000, app: 'meet' }];
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet').map((c) => c.id), ['m1']);
+});
+
+test('live row model reflects active recording state, calendar match, paused state and search', () => {
+  assert.equal(UI.liveRowModel({ recording: { active: false } }), null);
+  assert.equal(UI.liveRowModel({}), null);
+  const state = {
+    recording: { active: true, paused: false, elapsedSec: 84, calendar_event: { id: 'ev1' } },
+    features: { meetings: { upcoming: [{ id: 'ev1', title: 'Product Weekly' }] } },
+  };
+  assert.deepEqual(UI.liveRowModel(state), {
+    title: 'Product Weekly',
+    subtitle: 'You',
+    solo: true,
+    paused: false,
+    elapsedSec: 84,
+    timeLabel: 'Now',
+  });
+  assert.equal(UI.liveRowModel({ ...state, namesHidden: true }).title, 'Meeting');
+  assert.equal(UI.liveRowModel({ ...state, recording: { ...state.recording, paused: true } }).paused, true);
+  assert.equal(UI.liveRowModel(state, 'product').title, 'Product Weekly');
+  assert.equal(UI.liveRowModel(state, 'missing'), null);
+});
+
+function mountListApp(initialState) {
+  const byId = new Map();
+  const matchesSimple = (node, sel) => {
+    if (!node || !node.tagName || node.tagName === '#text') return false;
+    let rest = sel.trim();
+    if (!rest) return false;
+    const notDisabled = rest.includes(':not(:disabled)');
+    rest = rest.replace(':not(:disabled)', '');
+    if (notDisabled && node.disabled) return false;
+    const attrs = [];
+    rest = rest.replace(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g, (_, name, val) => { attrs.push([name, val]); return ''; });
+    const idMatch = /#([a-zA-Z0-9_-]+)/.exec(rest);
+    if (idMatch) { if (node.id !== idMatch[1]) return false; rest = rest.replace(idMatch[0], ''); }
+    const classes = [...rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
+    rest = rest.replace(/\.[a-zA-Z0-9_-]+/g, '');
+    if (rest && node.tagName !== rest.toUpperCase()) return false;
+    for (const c of classes) if (!node.classList.contains(c)) return false;
+    for (const [k, v] of attrs) {
+      const got = node.getAttribute(k);
+      if (got === null || (v !== undefined && got !== v)) return false;
+    }
+    return true;
+  };
+  const matches = (node, sel) => sel.split(',').some((part) => {
+    const tokens = part.trim().split(/\s+/);
+    if (!matchesSimple(node, tokens[tokens.length - 1])) return false;
+    let cur = node.parentElement;
+    for (let i = tokens.length - 2; i >= 0; i--) {
+      while (cur && !matchesSimple(cur, tokens[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+  let doc;
+  const resetFocusIfRemoved = (node) => {
+    if (doc && doc.activeElement && node && node.contains && node.contains(doc.activeElement)) doc.activeElement = doc.body;
+  };
+  class Node {
+    constructor(tag, id = '') {
+      this.tagName = tag === '#text' ? '#text' : tag.toUpperCase();
+      this._id = id;
+      this.children = [];
+      this.parentElement = null;
+      this.attrs = id ? { id } : {};
+      this.listeners = new Map();
+      this.style = { setProperty() {} };
+      this._classes = new Set();
+      this._text = '';
+      this.value = '';
+      this.hidden = false;
+      this.disabled = false;
+      this.scrollTop = 0;
+      this.tabIndex = tag === 'button' ? 0 : -1;
+      const self = this;
+      this.classList = {
+        add: (...cs) => cs.forEach((c) => { if (c) self._classes.add(c); }),
+        remove: (...cs) => cs.forEach((c) => self._classes.delete(c)),
+        contains: (c) => self._classes.has(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !self._classes.has(c) : Boolean(force);
+          if (on) self._classes.add(c); else self._classes.delete(c);
+          return on;
+        },
+      };
+      this.dataset = new Proxy({}, {
+        get: (_, prop) => self.attrs[`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`],
+        set: (_, prop, val) => { self.attrs[`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`] = String(val); return true; },
+      });
+      if (id) byId.set(id, this);
+    }
+    get id() { return this._id; }
+    set id(v) {
+      if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+      this._id = String(v);
+      this.attrs.id = this._id;
+      if (this._id) byId.set(this._id, this);
+    }
+    get className() { return [...this._classes].join(' '); }
+    set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children.forEach(resetFocusIfRemoved); this._text = String(v); this.children = []; }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children.at(-1) || null; }
+    get isConnected() {
+      let cur = this;
+      while (cur) { if (cur === doc.body) return true; cur = cur.parentElement; }
+      return false;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        const node = typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n;
+        if (node.parentElement) node.remove();
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    prepend(...nodes) {
+      const items = nodes.filter(Boolean).map((n) => (typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n));
+      for (const node of items) { if (node.parentElement) node.remove(); node.parentElement = this; }
+      this.children.unshift(...items);
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(resetFocusIfRemoved);
+      this.children = [];
+      this._text = '';
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      resetFocusIfRemoved(this);
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'id') this.id = String(v);
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    async dispatch(type, ev = {}) {
+      const event = { target: this, stopPropagation() {}, preventDefault() {}, ...ev };
+      for (const fn of this.listeners.get(type) || []) await fn(event);
+    }
+    async click() { await this.dispatch('click'); }
+    focus() { if (doc) doc.activeElement = this; }
+    select() {}
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
+    getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
+    closest(sel) {
+      let cur = this;
+      while (cur) { if (matches(cur, sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    matches(sel) { return matches(this, sel); }
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((c) => c.contains && c.contains(node));
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (matches(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+  const body = new Node('body', 'body');
+  const rootEl = new Node('html');
+  const sidebar = new Node('aside');
+  sidebar.classList.add('sidebar');
+  const toolbar = new Node('div');
+  toolbar.classList.add('toolbar');
+  body.append(sidebar, toolbar);
+  const ids = [
+    'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
+    'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
+    'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
+    'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+    'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
+  ];
+  for (const id of ids) {
+    const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record'].includes(id) ? 'button' : id === 'call-search' ? 'input' : 'div';
+    const n = new Node(tag, id);
+    if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
+    if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
+    else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
+    else if (id === 'record') toolbar.append(n);
+    else body.append(n);
+  }
+  const docListeners = new Map();
+  doc = {
+    documentElement: rootEl,
+    body,
+    activeElement: body,
+    hidden: false,
+    fonts: { ready: Promise.resolve() },
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new Node(tag),
+    createElementNS: (_ns, tag) => new Node(tag),
+    createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    _emit: async (type, ev = {}) => {
+      for (const fn of docListeners.get(type) || []) await fn({ stopPropagation() {}, preventDefault() {}, ...ev });
+    },
+  };
+  let listener = null;
+  let state = structuredClone(initialState);
+  const win = {
+    document: doc,
+    navigator: { platform: 'MacIntel' },
+    innerWidth: 1180,
+    innerHeight: 720,
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    requestIdleCallback: () => 1,
+    addEventListener: () => {},
+    getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
+    CallFormat: require('../ui/call-format'),
+    CallmdInvitees: require('../lib/invitees'),
+    CallmdCalendar: { upcoming: () => [], relative: () => '', range: () => '', people: () => '', tile: () => null, joinable: () => false, clock: { format: () => '' } },
+    CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
+    callmd: {
+      platform: 'darwin',
+      send: () => {},
+      on: (ch, fn) => { if (ch === 'app') listener = fn; },
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : { ok: true }),
+    },
+  };
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+  vm.runInNewContext(src, {
+    window: win,
+    innerWidth: 1180,
+    innerHeight: 720,
+    addEventListener: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    URL,
+    Date,
+    Intl,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+  });
+  return {
+    doc,
+    byId,
+    pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
+    search: async (value) => {
+      const input = byId.get('call-search');
+      input.value = value;
+      await input.dispatch('input');
+    },
+  };
+}
+
+test('filtering out the live row shows No calls match and never enables Record a call while a recording runs', async () => {
+  const idleEmpty = UI.listViewMode({ calls: [], recording: { active: false, status: 'idle' } }, '');
+  assert.equal(idleEmpty.kind, 'empty');
+  assert.equal(idleEmpty.showRecord, true);
+  assert.equal(idleEmpty.canRecord, true);
+
+  const liveFiltered = UI.listViewMode({ calls: [], recording: { active: true, status: 'recording', title: 'Standup' } }, 'budget');
+  assert.equal(liveFiltered.kind, 'no-match');
+  assert.equal(liveFiltered.query, 'budget');
+  assert.equal(liveFiltered.showRecord, false);
+  assert.equal(liveFiltered.canRecord, false);
+
+  for (const status of ['starting', 'signin', 'recording', 'paused', 'stopping']) {
+    const active = status === 'recording' || status === 'paused';
+    const mode = UI.listViewMode({ calls: [], recording: { active, status } }, '');
+    assert.equal(mode.kind, active ? 'rows' : 'empty', status);
+    assert.equal(mode.showRecord, !active, status);
+    assert.equal(mode.canRecord, false, status);
+  }
+  const staleFlag = UI.listViewMode({ calls: [], recording: { active: false, status: 'recording' } }, '');
+  assert.equal(staleFlag.kind, 'empty');
+  assert.equal(staleFlag.showRecord, false);
+  assert.equal(staleFlag.canRecord, false);
+
+  const app = mountListApp({ calls: [], recording: { active: true, status: 'recording', elapsedSec: 12, title: 'Standup' } });
+  await new Promise((r) => setImmediate(r));
+  await app.search('budget');
+  const content = app.byId.get('content');
+  assert.equal(content.querySelectorAll('.empty').length, 0);
+  assert.equal(content.querySelector('.no-match').textContent, 'No calls match “budget”');
+  assert.equal(content.querySelectorAll('.record').length, 0);
+  assert.equal(app.byId.get('record').hidden, true);
+  assert.equal(app.byId.get('record').disabled, true);
+
+  await app.search('');
+  for (const status of ['starting', 'signin', 'recording', 'paused', 'stopping']) {
+    const active = status === 'recording' || status === 'paused';
+    app.pushState({ calls: [], recording: { active, status, elapsedSec: 5, title: 'Standup' } });
+    const enabled = [app.byId.get('record'), ...content.querySelectorAll('.empty .record')].filter((b) => !b.hidden && !b.disabled);
+    assert.equal(enabled.length, 0, `no enabled Record a call during ${status}`);
+  }
+
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  assert.equal(app.byId.get('record').hidden, false);
+  assert.equal(app.byId.get('record').disabled, false);
+  assert.equal(content.querySelector('.empty .record').disabled, false);
+});
+
+test('failed rows always keep Couldn’t process visible beside Open folder on hover, focus and touch, with no more menu', async () => {
+  const now = Date.now();
+  const app = mountListApp({
+    calls: [{ id: 'f1', title: 'Failed sync', startedAt: now, durationSec: 37, state: 'failed', people: [], app: null }],
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  await new Promise((r) => setImmediate(r));
+  const row = app.doc.querySelector('[data-call-id="f1"]');
+  assert.ok(row);
+  const status = row.querySelector('.inline-st.failed');
+  const wrap = row.querySelector('.row-act-wrap');
+  const act = row.querySelector('.row-act');
+  assert.equal(status.textContent, 'Couldn’t process');
+  assert.equal(status.id, 'failed-st-f1');
+  assert.ok(wrap);
+  assert.equal(act.textContent, 'Open folder');
+  assert.equal(act.getAttribute('aria-describedby'), status.id);
+  assert.equal(wrap.contains(act), true);
+  assert.equal(row.querySelectorAll('.row-more').length, 0);
+
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
+  assert.doesNotMatch(css, /\.inline-st\.failed\s*\{\s*display:\s*none/);
+  assert.match(css, /\.call-row\.failed:is\(:hover,\s*:focus-visible,\s*:focus-within\)\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.call-row\.failed\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.call-row\.failed\s*\.row-act\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;/);
+});
+
+test('re-renders keep keyboard focus on Open folder or the row more button by call id without dropping to BODY, and row more is tabbable', async () => {
+  const now = Date.now();
+  const baseCalls = [
+    { id: 'p1', title: 'Uploading call', startedAt: now - 1000, durationSec: 40, state: 'processing', percent: 42, people: [], app: null },
+    { id: 'r1', title: 'Ready call', startedAt: now - 2000, durationSec: 120, state: 'ready', people: ['Priya'], app: 'Zoom' },
+    { id: 'f1', title: 'Failed call', startedAt: now - 3000, durationSec: 37, state: 'failed', people: [], app: null },
+  ];
+  const app = mountListApp({ calls: baseCalls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await new Promise((r) => setImmediate(r));
+
+  const initialMore = app.doc.querySelector('[data-call-id="r1"] .row-more');
+  assert.equal(initialMore.tabIndex, 0, 'row more button stays in natural Tab order');
+  assert.equal(initialMore.getAttribute('aria-expanded'), 'false');
+
+  // Focus Open folder on failed call f1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="f1"] .row-act').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="f1"] .row-act'));
+
+  // Focus ⋯ on ready call r1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="r1"] .row-more').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 68 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+
+  // Open ⋯ menu on r1 (focus moves inside .row-menu), then force re-render.
+  await app.doc.querySelector('[data-call-id="r1"] .row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu').contains(app.doc.activeElement));
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 79 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
 });

@@ -5,6 +5,13 @@
 (function (root) {
   const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
+  const otherPeople = (call) => list(call && (call.people || call.attendees))
+    .map((p) => (typeof p === 'string' ? p : text(p && (p.label || p.name))).trim())
+    .filter((n) => n && !/^you$/i.test(n));
+  const DISC_TINTS = ['sand', 'clay', 'sage', 'dusk', 'stone'];
+  const discTint = (name) => DISC_TINTS[[...text(name)].reduce((a, c) => a + c.charCodeAt(0), 0) % DISC_TINTS.length];
+  const SAFE_ICON_RE = /^data:image\/(?:png|svg\+xml|webp|jpeg);base64,[A-Za-z0-9+/=]+$/;
+  const safeAppIcon = (value) => (typeof value === 'string' && value.length <= 131072 && SAFE_ICON_RE.test(value) ? value : null);
   // Calls group as the prototype: Today, Yesterday, Earlier this week (from Monday), Earlier.
   const dayStart = (value) => { const d = new Date(value); d.setHours(0, 0, 0, 0); return d.getTime(); };
   function groupDate(value, now = Date.now()) {
@@ -27,26 +34,115 @@
     if (group === 'Earlier this week') return d.toLocaleDateString(undefined, { weekday: 'short' });
     return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
   }
-  /** The call app, as its tile and name: Zoom, Google Meet, Microsoft Teams, a Slack huddle, or the app's own name. */
+  /** Known call apps matched exactly (never by substring) so names like Webex Meetings stay as given. */
+  const KNOWN_APPS = new Map([
+    ['zoom', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.us', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.exe', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom workplace', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['us.zoom.xos', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['google meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet.google.com', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['microsoft teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['microsoft teams (work or school)', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['microsoft teams classic', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['ms-teams.exe', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['teams.exe', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['com.microsoft.teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['com.microsoft.teams2', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['slack huddle', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['slack.exe', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['com.tinyspeck.slackmacgap', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['com.slack.slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['webex', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['webex.exe', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['ciscowebexstart.exe', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['cisco-systems.spark', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['webex meetings', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['com.cisco.webexmeetingsapp', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['com.webex.meetingmanager', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['gotomeeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['goto meeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['facetime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['com.apple.facetime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['whatsapp.exe', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['net.whatsapp.whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['desktop.whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['discord.exe', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['com.hnc.discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['skype.exe', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['com.skype.skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['whereby', { kind: 'other', letter: 'W', name: 'Whereby' }],
+    ['jitsi', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+    ['jitsi meet', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+  ]);
+  /** The call app, as its tile and name: exact table lookup, or the app's own name as given. */
   function appInfo(value) {
-    const name = text(value).trim(), lower = name.toLowerCase();
-    if (/zoom/.test(lower)) return { kind: 'zoom', letter: 'Z', name: 'Zoom' };
-    if (/meet/.test(lower)) return { kind: 'meet', letter: 'M', name: 'Google Meet' };
-    if (/teams/.test(lower)) return { kind: 'teams', letter: 'T', name: 'Microsoft Teams' };
-    if (/slack/.test(lower)) return { kind: 'slack', letter: 'S', name: 'Slack huddle' };
-    return { kind: 'other', letter: name ? name.slice(0, 1).toUpperCase() : '', name };
+    const name = text(value).trim();
+    const known = KNOWN_APPS.get(name.toLowerCase());
+    if (known) return { ...known };
+    return { kind: 'other', letter: name ? ([...name][0] || '').toUpperCase() : '', name };
   }
   function visibleCalls(calls, query = '') {
     const q = text(query).trim().toLocaleLowerCase();
-    return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)}`.toLocaleLowerCase().includes(q)))
+    return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)} ${appInfo(c.app).name}`.toLocaleLowerCase().includes(q)))
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
   /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    if (call.state === 'processing') return { text: `Processing${percent(call.percent) === null ? '' : ` ${percent(call.percent)}%`}`, kind: 'processing' };
+    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
+    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
     if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
     return { text: '', kind: 'none' };
+  }
+  /** The row's leading disc: meeting app icon when supplied, else first other person's tinted initial, else waveform. */
+  function rowAvatar(call) {
+    const src = safeAppIcon(call && call.appIcon);
+    const appName = appInfo(call && call.app).name;
+    if (src) return { kind: 'icon', src, label: appName || 'Call' };
+    const first = otherPeople(call)[0];
+    if (first) return { kind: 'initial', initial: ([...first][0] || '').toUpperCase(), tint: discTint(first), label: first };
+    return { kind: 'waveform', tint: 'stone', label: appName || 'Call' };
+  }
+  /** The row's second line: "You" or "You, <others>", followed by " · <app>" when known. */
+  function rowSubtitle(call) {
+    const others = otherPeople(call);
+    const base = others.length ? `You, ${others.join(', ')}` : 'You';
+    const appName = appInfo(call && call.app).name;
+    return { text: appName ? `${base} · ${appName}` : base, solo: !others.length };
+  }
+  /** The live recording row derived purely from toolbar recording state, filtered by search. */
+  function liveRowModel(state, query = '') {
+    const r = state && state.recording;
+    if (!r || !r.active) return null;
+    const eventId = r.calendar_event && r.calendar_event.id;
+    const upcoming = list(state.features && state.features.meetings && state.features.meetings.upcoming);
+    const matched = eventId && !state.namesHidden ? upcoming.find((ev) => ev && ev.id === eventId) : null;
+    const title = text(r.title).trim() || text(matched && matched.title).trim() || 'Meeting';
+    const rawApp = text(r.app).trim() || (matched && matched.link && root && root.CallmdCalendar && root.CallmdCalendar.tile ? root.CallmdCalendar.tile(matched.link) : '');
+    const sub = rowSubtitle({ people: r.people, app: rawApp });
+    const q = text(query).trim().toLocaleLowerCase();
+    if (q && !`${title} ${sub.text} ${text(rawApp)}`.toLocaleLowerCase().includes(q)) return null;
+    return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, timeLabel: 'Now' };
+  }
+  /** Whether the Calls list shows rows, "No calls match" (including when search hides the live row), or the idle empty state. */
+  function listViewMode(state, query = '') {
+    const r = (state && state.recording) || {};
+    const active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
+    const busy = Boolean(active || (typeof r.status === 'string' && r.status !== 'idle'));
+    const visible = visibleCalls(state && state.calls, query);
+    const live = liveRowModel(state, query);
+    const trimmed = text(query).trim();
+    if (visible.length || live) return { kind: 'rows', visible, live, query: trimmed, showRecord: false, canRecord: false };
+    if (trimmed || liveRowModel(state)) return { kind: 'no-match', visible, live, query: trimmed, showRecord: false, canRecord: false };
+    return { kind: 'empty', visible, live, query: '', showRecord: !active, canRecord: !busy };
   }
   function safeEmbed(model) {
     try {
@@ -89,7 +185,7 @@
       ],
     };
   }
-  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, callMenuItems, callHeaderActions };
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, safeAppIcon, rowAvatar, rowSubtitle, liveRowModel, listViewMode, callMenuItems, callHeaderActions };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!root || !root.document || !root.callmd) return;
 
@@ -119,6 +215,9 @@
     clock: 'M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Zm68-84a12,12,0,0,1-12,12H128a12,12,0,0,1-12-12V72a12,12,0,0,1,24,0v44h44A12,12,0,0,1,196,128Z',
     user: 'M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20ZM79.57,196.57a60,60,0,0,1,96.86,0,83.72,83.72,0,0,1-96.86,0ZM100,120a28,28,0,1,1,28,28A28,28,0,0,1,100,120ZM194,179.94a83.48,83.48,0,0,0-29-23.42,52,52,0,1,0-74,0,83.48,83.48,0,0,0-29,23.42,84,84,0,1,1,131.9,0Z',
     check: 'M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z',
+    mic: 'M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z',
+    waveform: 'M56,96v64a8,8,0,0,1-16,0V96a8,8,0,0,1,16,0ZM88,24a8,8,0,0,0-8,8V224a8,8,0,0,0,16,0V32A8,8,0,0,0,88,24Zm40,32a8,8,0,0,0-8,8V192a8,8,0,0,0,16,0V64A8,8,0,0,0,128,56Zm40,32a8,8,0,0,0-8,8v64a8,8,0,0,0,16,0V96A8,8,0,0,0,168,88Zm40-16a8,8,0,0,0-8,8v96a8,8,0,0,0,16,0V80A8,8,0,0,0,208,72Z',
+    warn: 'M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z',
     sparkle: 'M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z',
     // A call's tabs: lines for Summary, three waves for Transcript, a lightbulb for Coach.
     Summary: 'M208,28H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28Zm-4,176H52V52H204ZM76,92A12,12,0,0,1,88,80h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,92Zm0,36a12,12,0,0,1,12-12h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,128Zm0,36a12,12,0,0,1,12-12h48a12,12,0,0,1,0,24H88A12,12,0,0,1,76,164Z',
@@ -355,9 +454,9 @@
     const dot = $('wn-dot');
     if (dot) dot.hidden = !(S.state.whatsNew && S.state.whatsNew.dot === true);
     // Record is on the Calls list; while a call records, every view shows the recording with Stop.
-    const r = S.state.recording || {}, active = Boolean(r.active);
+    const r = S.state.recording || {}, active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
     $('record').hidden = active || S.view !== 'calls';
-    $('record').disabled = r.status === 'stopping' || r.status === 'starting';
+    $('record').disabled = recordingBusy();
     $('rec-pill').hidden = !active;
     $('rec-pill').classList.toggle('paused', Boolean(r.paused));
     $('rec-label').textContent = r.paused ? 'Paused' : 'Recording';
@@ -490,15 +589,41 @@
     glideAt = id; side.classList.add('gliding');
   }
   function empty(title, message, record = false) {
-    const box = el('div', 'empty'), glyph = el('div', 'empty-icon'); glyph.append(icon('calls'));
+    const box = el('div', 'empty'), glyph = el('div', 'empty-icon'); glyph.append(icon('waveform'));
     box.append(glyph, el('h2', '', title), el('p', '', message));
-    if (record) box.append(button('Record a call', 'record', () => action({ type: 'record' })));
+    if (record) {
+      const r = S.state.recording || {};
+      if (!(r.active || r.status === 'recording' || r.status === 'paused')) {
+        const btn = button('Record a call', 'record', () => action({ type: 'record' }));
+        btn.disabled = recordingBusy();
+        const dot = el('span', 'record-dot'); dot.setAttribute('aria-hidden', 'true');
+        btn.prepend(dot);
+        box.append(btn);
+      }
+    }
     return box;
   }
   function glyph(app, small = false) {
     const info = appInfo(app), box = el('span', `app-glyph ${info.kind}${small ? ' small' : ''}`);
     if (info.letter) box.textContent = info.letter; else box.append(icon('video'));
     box.title = info.name || 'Call'; box.setAttribute('aria-hidden', 'true'); return box;
+  }
+  function renderRowAvatar(call) {
+    const wrap = el('span', 'disc-wrap');
+    wrap.setAttribute('aria-hidden', 'true');
+    const av = rowAvatar(call);
+    const disc = el('span', av.kind === 'icon' ? 'app-glyph disc icon-disc' : `app-glyph disc ${av.tint}`);
+    if (av.kind === 'icon') {
+      const img = el('img'); img.src = av.src; img.alt = ''; img.width = 26; img.height = 26;
+      disc.append(img);
+    } else if (av.kind === 'initial') {
+      disc.textContent = av.initial;
+    } else {
+      disc.append(icon('waveform'));
+    }
+    disc.title = av.label;
+    wrap.append(disc);
+    return wrap;
   }
   const calendar = root.CallmdCalendar;
   const pieWindow = 15 * 60_000;
@@ -535,11 +660,9 @@
   }
 
   function meetingLead(names) {
-    const tint = name => ['sand', 'clay', 'sage', 'dusk', 'stone'][[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 5];
-    const lead = el('span', names.length > 1 ? 'cu-lead' : 'cu-lead one');
+    const lead = el('span', 'disc-wrap');
     lead.setAttribute('aria-hidden', 'true');
-    if (names[1]) lead.append(el('span', 'av back ' + tint(names[1])));
-    const front = el('span', 'av ' + (names[0] ? tint(names[0]) : 'stone'));
+    const front = el('span', 'disc ' + (names[0] ? discTint(names[0]) : 'stone'));
     if (names[0]) front.textContent = names[0].trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
     else front.append(icon('calendar'));
     lead.append(front);
@@ -591,9 +714,8 @@
         details = stamp;
         row.firstChild.replaceWith(meetingLead(root.CallmdInvitees.inviteeNames(guests)));
         name.textContent = event.title;
-        const app = calendar.tile(link);
         const line = [calendar.range(start, event.end), calendar.people(guests, count)].filter(Boolean).join(' · ');
-        sub.replaceChildren(...(app ? [glyph(app, true)] : []), el('span', 'cu-details', line));
+        sub.replaceChildren(el('span', 'cu-details', line));
         more.setAttribute('aria-label', `More for ${event.title}`);
       }
       const skipped = list(reminders?.skipped).includes(id);
@@ -692,6 +814,7 @@
   function closeRowMenu() {
     if (!rowMenu) return;
     rowMenu.more.classList.remove('open');
+    rowMenu.more.setAttribute('aria-expanded', 'false');
     rowMenu.menu.remove();
     rowMenu = null;
   }
@@ -708,15 +831,21 @@
     if (more.matches('.cu-more')) menu.classList.add('calendar');
     menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
     if (r.bottom + 4 + menu.offsetHeight > root.innerHeight) menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
-    more.classList.add('open'); rowMenu = { menu, more }; menu.firstChild.focus();
+    more.classList.add('open'); more.setAttribute('aria-expanded', 'true'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
   let focusRow = null;
+  function currentLiveSec() {
+    const r = S.state.recording || {};
+    const base = sec(r.elapsedSec) || 0;
+    return r.active && !r.paused && sec(r.elapsedSec) !== null ? base + (Date.now() - (S.stateAt || Date.now())) / 1000 : base;
+  }
   function renderList() {
-    const visible = visibleCalls(S.state.calls, S.query), content = $('content');
+    const view = listViewMode(S.state, S.query), { visible, live } = view, content = $('content');
     const fresh = (id) => S.justReady.has(id);
-    const stamp = JSON.stringify([visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    const liveKey = live ? [live.title, live.subtitle, live.paused] : null;
+    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
     if (!content.classList.contains('list-content')) {
       content.className = 'content list-content';
       content.replaceChildren();
@@ -736,40 +865,101 @@
       noteBanner.remove();
       noteBanner = null;
     }
-    if (S.listStamp === stamp && !focusRow) return;
+    if (S.listStamp === stamp && !focusRow) {
+      const liveClock = $('live-row-clock');
+      if (liveClock && live) liveClock.textContent = clock(currentLiveSec());
+      return;
+    }
     const scroll = content.scrollTop;
-    const active = doc.activeElement && doc.activeElement.dataset.callId;
+    const activeNode = rowMenu && rowMenu.more && !rowMenu.more.matches('.cu-more') && doc.activeElement && rowMenu.menu.contains(doc.activeElement)
+      ? rowMenu.more
+      : doc.activeElement;
+    const activeRowEl = activeNode && activeNode.closest && content.contains(activeNode) ? activeNode.closest('.call-row[data-call-id]') : null;
+    const activeTarget = activeRowEl
+      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-act') ? 'open-folder' : activeNode.classList.contains('row-more') ? 'more' : 'row' }
+      : null;
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
     for (const child of [...content.children]) if (child !== comingUp && child !== noteBanner) child.remove();
     S.listStamp = stamp;
-    if (!S.state.calls.length) content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', true));
-    else if (!visible.length) {
-      const box = el('div', 'no-match'), q = el('b', '', `“${S.query.trim()}”`);
+    if (view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
+    else if (view.kind === 'no-match') {
+      const box = el('div', 'no-match'), q = el('b', '', `“${view.query}”`);
       box.append(doc.createTextNode('No calls match '), q); content.append(box);
     } else {
       let day = null;
+      if (live) {
+        content.append(el('h2', 'day', 'Today'));
+        day = 'Today';
+        const row = el('div', live.paused ? 'call-row live paused' : 'call-row live');
+        const wrap = el('span', 'disc-wrap live'); wrap.setAttribute('aria-hidden', 'true');
+        const disc = el('span', 'app-glyph disc live'); disc.append(icon('mic'));
+        wrap.append(disc);
+        const title = el('span', 'row-title');
+        title.append(el('strong', '', live.title), el('small', live.solo ? 'solo' : '', live.subtitle));
+        const slot = el('span', 'status-slot');
+        const st = el('span', 'inline-st live');
+        const ldot = el('span', 'ldot'); ldot.setAttribute('aria-hidden', 'true');
+        st.append(ldot, doc.createTextNode(live.paused ? 'Paused' : 'Recording'));
+        slot.append(st);
+        const dur = el('span', 'row-duration', clock(currentLiveSec())); dur.id = 'live-row-clock';
+        row.append(wrap, title, slot, dur, el('span', 'row-time', live.timeLabel));
+        content.append(row);
+      }
       for (const call of visible) {
         const group = groupDate(call.startedAt);
         if (group !== day) { content.append(el('h2', 'day', group)); day = group; }
-        // A row is a button made of parts, so its status can hold a link of its own (Open folder).
-        const row = el('div', arrived(call.id) ? 'call-row enter' : 'call-row'); row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
+        const status = listStatus(call, { justReady: fresh(call.id) });
+        const isFailed = status.kind === 'failed';
+        // A row is a button made of parts, so its status can hold a button of its own (Open folder).
+        const row = el('div', [arrived(call.id) ? 'call-row enter' : 'call-row', isFailed ? 'failed' : ''].filter(Boolean).join(' '));
+        row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
         row.addEventListener('click', () => openCall(call.id));
         row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
-        const who = people(call);
-        const title = el('span', 'row-title'); title.append(el('strong', '', call.title || 'Meeting'), el('small', '', who ? `You, ${who}` : 'You'));
-        const status = listStatus(call, { justReady: fresh(call.id) }), pill = el('span', status.text ? `pill ${status.kind}` : '', status.text);
-        const pct = status.kind === 'processing' && /^(.*?)(\d+)%$/.exec(status.text);
-        if (pct) pill.replaceChildren(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
-        if (status.kind === 'failed') {
-          pill.append(doc.createTextNode(' · '));
-          const link = button('Open folder', 'pill-link', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
-          pill.append(link);
+        const sub = rowSubtitle(call);
+        const title = el('span', 'row-title'); title.append(el('strong', '', call.title || 'Meeting'), el('small', sub.solo ? 'solo' : '', sub.text));
+        const slot = el('span', 'status-slot');
+        if (status.kind === 'processing') {
+          const st = el('span', 'inline-st proc');
+          const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
+          const words = el('span');
+          const pct = /^(.*?)(\d+)%$/.exec(status.text);
+          if (pct) words.append(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
+          else words.textContent = status.text;
+          st.append(arc, words);
+          slot.append(st);
+        } else if (status.kind === 'ready') {
+          const st = el('span', 'inline-st ready');
+          st.append(icon('check'), doc.createTextNode(status.text));
+          slot.append(st);
+        } else if (isFailed) {
+          const st = el('span', 'inline-st failed');
+          st.id = `failed-st-${call.id}`;
+          st.append(icon('warn'), doc.createTextNode(status.text));
+          const actWrap = el('span', 'row-act-wrap');
+          const actInner = el('span');
+          const openDir = button('Open folder', 'row-act', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
+          openDir.setAttribute('aria-describedby', st.id);
+          actInner.append(openDir);
+          actWrap.append(actInner);
+          slot.append(st, actWrap);
         }
-        const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
-        more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.tabIndex = -1; more.append(icon('more'));
-        row.append(glyph(call.app), title, pill, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)), more);
+        row.append(renderRowAvatar(call), title, slot, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)));
+        if (!isFailed) {
+          const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
+          more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); more.append(icon('more'));
+          row.append(more);
+        }
         content.append(row); S.arrived.delete(call.id);
-        if (active === call.id) row.focus({ preventScroll: true });
+        if (activeTarget && activeTarget.id === call.id && !focusRow) {
+          const nextFocus = (activeTarget.action === 'open-folder' && row.querySelector('.row-act'))
+            || (activeTarget.action === 'more' && row.querySelector('.row-more'))
+            || row;
+          nextFocus.focus({ preventScroll: true });
+        }
+      }
+      if (activeTarget && !focusRow && (!doc.activeElement || doc.activeElement === doc.body)) {
+        const firstRow = content.querySelector('.call-row[data-call-id]');
+        if (firstRow) firstRow.focus({ preventScroll: true });
       }
     }
     content.scrollTop = scroll;
@@ -1612,6 +1802,7 @@
   });
   doc.addEventListener('focusin', (e) => {
     if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
+    if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
   });
   doc.addEventListener('pointercancel', () => { navHelpPress = false; }, true);
   $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
@@ -1655,12 +1846,19 @@
         e.preventDefault();
         items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
       }
+    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.closest('.row-menu')) {
+      const items = [...e.target.closest('.row-menu').querySelectorAll('button:not(:disabled)')];
+      const idx = items.indexOf(e.target);
+      if (items.length) {
+        e.preventDefault();
+        items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+      }
     } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.matches('[role=tab]')) {
       const tabs = [...doc.querySelectorAll('[role=tab]')], index = tabs.indexOf(e.target);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
       e.preventDefault(); changeTab(tabs[next].dataset.tab); tabs[next].focus();
-    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.matches('.call-row')) {
-      const rows = [...doc.querySelectorAll('.call-row')], next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.matches('.call-row[data-call-id]')) {
+      const rows = [...doc.querySelectorAll('.call-row[data-call-id]')], next = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
       if (rows[next]) { e.preventDefault(); rows[next].focus(); }
     }
   });
@@ -1711,7 +1909,12 @@
   // The recording's time counts on between state updates.
   setInterval(() => {
     const r = S.state.recording || {};
-    if (r.active && !r.paused && sec(r.elapsedSec) !== null) $('rec-clock').textContent = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
+    if (r.active && !r.paused && sec(r.elapsedSec) !== null) {
+      const elapsed = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
+      $('rec-clock').textContent = elapsed;
+      const liveClock = $('live-row-clock');
+      if (liveClock) liveClock.textContent = elapsed;
+    }
   }, 1000);
   send({ type: 'ready' });
   root.requestIdleCallback(() => send({ type: 'warm-settings' }), { timeout: 1000 });

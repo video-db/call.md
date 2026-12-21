@@ -229,7 +229,14 @@ function addressKey(raw) {
     const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
     const host = u.hostname.replace(/\.+$/, '');
     if (!host) return null;
-    return { host, path: u.pathname, key: `${host}${u.port ? `:${u.port}` : ''}${u.pathname}` };
+    // One trailing slash is not a different address (the root keeps its own), and a path compares decoded: %61 is a.
+    let p = u.pathname.length > 1 ? u.pathname.replace(/\/$/, '') : u.pathname;
+    try {
+      p = decodeURI(p);
+    } catch {
+      // not valid percent-encoding: compared as written
+    }
+    return { host, path: p, key: `${host}${u.port ? `:${u.port}` : ''}${p}` };
   } catch {
     return null;
   }

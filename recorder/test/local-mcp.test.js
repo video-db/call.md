@@ -665,3 +665,18 @@ test('Connect, run: overlapping Adds run one at a time, so a late failure can\'t
   assert.equal(r.state.added.claude, true);
   assert.ok(r.tokens.get('claude'));
 });
+
+test('a call\'s own address matches with or without one trailing slash, and with its path percent-encoded or not, both ways round', () => {
+  for (const [known, said] of [
+    ['https://player.example.net/w/abc', 'player.example.net/w/abc/'],
+    ['https://player.example.net/w/abc/', 'player.example.net/w/abc'],
+    ['https://cdn.example.com/s/abc.m3u8', 'cdn.example.com/s/%61bc.m3u8'],
+    ['https://cdn.example.com/s/%61bc.m3u8', 'cdn.example.com/s/abc.m3u8'],
+  ]) {
+    const scrub = LM.ownLinkScrubber({ export: { player_url: known } });
+    assert.equal(scrub(`see ${said} now`), 'see  now', `${known} vs ${said}`);
+  }
+  assert.equal(LM.addressKey('https://x.example/').path, '/', 'the root keeps its slash');
+  assert.equal(LM.addressKey('https://x.example/a%E0%A4%A').path, '/a%E0%A4%A', 'bad percent-encoding is compared as written, never thrown');
+  assert.equal(LM.ownLinkScrubber({ u: 'https://x.example/abc' })('see x.example/abd'), 'see x.example/abd', 'another path stays');
+});

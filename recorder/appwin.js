@@ -276,7 +276,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     'meetings-setup': 'calendar',
   };
   /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
-  function openSettings({ tab = null, focus = null } = {}) {
+  function openSettings({ tab = null, focus = null, point = false } = {}) {
     openingRows = settings.rows?.();
     openingTab = SETTINGS_FIELD_TABS[focus] || SETTINGS_TAB_ALIASES[tab] || tab || null;
     open(null, { view: 'settings' });
@@ -287,7 +287,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       placeSettings();
     }
     if (tab) settingsMessage({ type: 'focus', tab });
-    if (focus) settingsMessage({ type: 'focus', field: focus });
+    if (focus) settingsMessage({ type: 'focus', field: focus, ...(point ? { point: true } : {}) });
     if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
   }
   function bounds(rect) {
@@ -349,6 +349,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   });
   return {
     open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
+    /** A message for the Settings pane (the Get started pointer's ring: lib/education.js). */
+    settingsPost: (message) => settingsMessage(message),
     /** A message for the page (the streamed answer of Answer in Call.md: lib/answer-here.js). */
     post: (message) => send(message),
     /** The window, for dialogs that belong to it (updates, diagnostics), or null. */

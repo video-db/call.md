@@ -80,6 +80,7 @@ const { SERVERS } = require('./lib/release');
 const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
 const Education = require('./lib/education');
+const SampleCall = require('./lib/sample-call');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
@@ -2109,6 +2110,7 @@ async function askMicrophoneFirst() {
 }
 
 function startRecording(opts) {
+  educationInterrupt(); // recording always wins: a pointer closes at once, the checklist stays
   const r = recorder.start(opts);
   if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 9000 });
   return r;
@@ -3878,6 +3880,61 @@ function askHere(msg) {
   return { ok: true, token, agent: agentId };
 }
 
+/**
+ * First use (lib/education.js): the Get started checklist in the window's sidebar and the one pointer it shows at a
+ * time. The pointer is kept here, not in settings, so a recording can close it at once from anywhere.
+ */
+let educationPointer = null; // the step whose pointer shows, or null
+function educationContext() {
+  const s = getSettings();
+  const status = recorder ? recorder.status : 'idle';
+  return { on: s.show_tips !== false, dnd: dndActive(), recording: status !== 'idle' || Boolean(recorder?.m?.live), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
+}
+function educationView() {
+  const e = getSettings().education;
+  if (!Education.checklistVisible(e)) return null;
+  const state = Education.cleanEducation(e);
+  const step = educationPointer && Education.STEPS.find((st) => st.id === educationPointer);
+  return {
+    steps: Education.STEPS.map((st) => ({ id: st.id, title: st.title, done: Boolean(state.steps[st.id]) })),
+    // A pointer is asked for (a click on a step): Show tips and paused cards don't hide it, a recording or setup does.
+    pointer: step && !Education.quietNow({ ...educationContext(), on: true, dnd: false }) ? { step: step.id, ...Education.TARGETS[step.target], ...Education.POINTERS[step.id] } : null,
+    sample: SampleCall.SAMPLE_ID,
+  };
+}
+/** Offers the checklist once, after setup, when nothing else is going on: it simply appears in the sidebar. */
+function offerGetStarted() {
+  const e = getSettings().education;
+  if (!Education.offerChecklist(e, educationContext())) return;
+  trySettings({ education: Education.mark(e, 'offered') });
+  appWindow && appWindow.refresh();
+}
+function educationPoint(step) {
+  if (step === '') { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); appWindow && appWindow.refresh(); return { ok: true }; }
+  if (!Education.STEPS.some((st) => st.id === step) || Education.quietNow({ ...educationContext(), on: true, dnd: false })) return { ok: false };
+  educationPointer = step;
+  const target = Education.TARGETS[Education.STEPS.find((st) => st.id === step).target];
+  if (target.view === 'settings') openSettings({ tab: target.section, focus: target.field || null, point: true });
+  appWindow && appWindow.refresh();
+  return { ok: true };
+}
+function educationMark(what, step) {
+  const e = Education.mark(getSettings().education, what, step);
+  if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
+  trySettings({ education: e });
+  appWindow && appWindow.refresh();
+  return { ok: true, next: what === 'step' ? Education.nextStep(e, step)?.id || null : null };
+}
+function educationInterrupt() {
+  if (!educationPointer) return;
+  const was = educationPointer;
+  educationPointer = null;
+  // Starting a recording is the Record step's own action: done, not interrupted.
+  trySettings({ education: Education.mark(getSettings().education, was === 'record' ? 'step' : 'interrupt', was) });
+  appWindow?.settingsPost({ type: 'unpoint' });
+  appWindow && appWindow.refresh();
+}
+
 async function appState() {
   const calls = await appData.listCalls(DATA, recorder?.pages);
   const m = recorder && recorder.m;
@@ -3922,6 +3979,7 @@ function callPageState(id) {
   return { hasPage: Boolean(pageUrl), pageUrl, pageOffer, pagePublishable };
 }
 function appCall(id) {
+  if (SampleCall.isSample(id)) return SampleCall.sampleDetail(recorder.reviewOptions());
   const model = appData.callDetail(DATA, id, recorder.reviewOptions());
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
@@ -3949,6 +4007,11 @@ async function appAction(msg) {
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
     case 'tip-action': return { ok: useTip(String(msg.id || ''), String(msg.act || ''), 'window') };
     case 'tip-close': closeTip(String(msg.id || '')); break;
+    case 'education-point': return educationPoint(String(msg.step || ''));
+    case 'education-done': return educationMark('step', String(msg.step || ''));
+    case 'education-skip': return educationMark('skip');
+    case 'education-dismiss': return educationMark('dismiss');
+    case 'education-replay': return educationMark('replay');
     case 'connect':
       if (!['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       openConnectCard(assistant, { where: 'window', from: 'app' }); break;
@@ -4336,9 +4399,9 @@ function screenPick() {
  * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
-function openSettings({ focus = null, tab = null } = {}) {
+function openSettings({ focus = null, tab = null, point = false } = {}) {
   if (!appWindow) return;
-  appWindow.openSettings({ tab, focus });
+  appWindow.openSettings({ tab, focus, point });
   if (IS_MAC) app.focus({ steal: true });
 }
 
@@ -6700,14 +6763,22 @@ async function boot() {
     if (last && P.isMeetingId(last.id) && fs.existsSync(P.meetingDir(DATA, last.id))) recorder.lastMeeting = { ...last, dir: P.meetingDir(DATA, last.id) };
   }
 
-  appWindow = createAppWindow({ state: appState, detail: appCall, onSelect: id => {
+  // The window's state carries Get started (lib/education.js); the made-up sample call refuses every action on it:
+  // nothing on it is shared, sent, exported, ticked or asked.
+  const windowState = async () => ({ ...(await appState()), education: educationView() });
+  const windowAction = (msg) => (SampleCall.isSample(msg && msg.id) && !String(msg.type || '').startsWith('education-')
+    ? { ok: false, message: 'This is a sample call. Try this on one of your own calls.' }
+    : appAction(msg));
+  appWindow = createAppWindow({ state: windowState, detail: appCall, onSelect: id => {
+    if (SampleCall.isSample(id)) return null; // the Get started sample: nothing to load, count or send
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
   }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
+    offerGetStarted();
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
-  }, action: appAction, background: windowBackground, log,
+  }, action: windowAction, background: windowBackground, log,
     taskbar: IS_WIN ? { icon: nativeIcon(trayImages.app), quitting: () => quitting || exiting } : null,
     settings: { rows: settingsRows, onContents: (contents) => { settingsContents = contents; }, onClosed: settingsClosed, capturing: () => capturingKeys } });
   if (IS_WIN) {

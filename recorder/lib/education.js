@@ -14,8 +14,8 @@
 
 /** The checklist, in order. target: a key of TARGETS. */
 const STEPS = Object.freeze([
-  { id: 'record', title: 'Record a call', target: 'bar.record' },
-  { id: 'find', title: 'Find a call', target: 'bar.recent' },
+  { id: 'record', title: 'Record a call', target: 'window.record' },
+  { id: 'find', title: 'Find a call', target: 'calls.search' },
   { id: 'transcript', title: 'Read the transcript', target: 'call.transcript' },
   { id: 'ask', title: 'Ask about a call', target: 'call.ask' },
   { id: 'open-calls', title: 'Choose where calls open', target: 'settings.general.openCalls' },
@@ -27,6 +27,8 @@ const STEPS = Object.freeze([
  * Content naming any other target is dropped when it loads.
  */
 const TARGETS = Object.freeze({
+  'window.record': { surface: 'window', view: 'calls', sel: '#record', platforms: null },
+  'calls.search': { surface: 'window', view: 'calls', sel: '#search-label', platforms: null },
   'bar.record': { surface: 'bar', sel: '#main', platforms: null },
   'bar.recent': { surface: 'bar', sel: '#more-btn', menu: 'recent', platforms: null },
   'call.transcript': { surface: 'window', view: 'call', sel: '#tab-Transcript', platforms: null, sample: true },
@@ -35,10 +37,19 @@ const TARGETS = Object.freeze({
   'calls.comingUp': { surface: 'window', view: 'calls', sel: '.cu', platforms: null },
   'calls.credit': { surface: 'window', view: 'calls', sel: '#credit', platforms: null, needs: 'signedIn' },
   'settings.search': { surface: 'window', view: 'settings', section: 'general', sel: '#settings-search', platforms: null },
-  'settings.general.openCalls': { surface: 'window', view: 'settings', section: 'general', sel: '#open-calls-row', platforms: null },
+  'settings.general.openCalls': { surface: 'window', view: 'settings', section: 'general', field: 'open-calls', sel: '#open-calls-row', platforms: null },
   'settings.appearance.shrink': { surface: 'window', view: 'settings', section: 'appearance', sel: '#minimise-row', platforms: null },
   'settings.ai.chat': { surface: 'window', view: 'settings', section: 'ai', sel: '#answer-here', platforms: null, needs: 'signedIn' },
   'settings.recording.capture': { surface: 'window', view: 'settings', section: 'recording', sel: '#screen-row', platforms: ['darwin', 'win32'] },
+});
+
+/** Each step's pointer: what it says next to its control. */
+const POINTERS = Object.freeze({
+  record: { title: 'Record a call', body: 'Start here, or with your shortcut. Recording always comes first: this guide steps aside.' },
+  find: { title: 'Find a call', body: 'Every call you record is listed here. Search finds any call by its title, people or words.' },
+  transcript: { title: 'Read the transcript', body: 'Every turn of the call, with who said it and when. Click a time to play that moment.' },
+  ask: { title: 'Ask about a call', body: 'Ask your AI app about this call, or chat with it right here. On this sample, try it on your own calls.' },
+  'open-calls': { title: 'Choose where calls open', body: 'After you stop, a call opens in VideoDB or in this app. Pick whichever suits you.' },
 });
 
 const FIRST_RUN = Object.freeze(['none', 'offered', 'skipped', 'done']);
@@ -130,10 +141,11 @@ function offerChecklist(e, ctx) {
   return s.firstRun === 'none' && plain(ctx).setUp === true && !quietNow(ctx);
 }
 
-/** The next unfinished step, or null. */
-function nextStep(e) {
+/** The next unfinished step after `after` (in order, then from the top), or the first unfinished one; null when all are done. */
+function nextStep(e, after = null) {
   const s = cleanEducation(e);
-  return STEPS.find((st) => !s.steps[st.id]) || null;
+  const from = STEPS.findIndex((st) => st.id === after) + 1;
+  return [...STEPS.slice(from), ...STEPS.slice(0, from)].find((st) => !s.steps[st.id]) || null;
 }
 
 /**
@@ -243,6 +255,7 @@ function pageDot(e, version, content, ctx) {
 
 module.exports = {
   MAX_ITEMS,
+  POINTERS,
   STEPS,
   TARGETS,
   atLaunch,

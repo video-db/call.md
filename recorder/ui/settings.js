@@ -998,6 +998,7 @@ window.callmd.on('settings', (msg) => {
   }
   if (!activePane) return;
   if (msg.type === 'changed') refresh();
+  if (msg.type === 'unpoint') { document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); return; }
   if (msg.type !== 'focus') return;
   cancelPendingFocus();
   if (typeof msg.tab === 'string') showTab(msg.tab);
@@ -1007,7 +1008,11 @@ window.callmd.on('settings', (msg) => {
   } else if (msg.field === 'meetings-setup') {
     pendingFocus = () => window.openMeetingSetup();
   } else if (ROWS.has(msg.field)) {
-    pendingFocus = () => focusRow(msg.field);
+    pendingFocus = () => {
+      focusRow(msg.field);
+      // Get started's pointer (lib/education.js): the row keeps a ring until the step moves on or a recording starts.
+      if (msg.point) { document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); $(msg.field)?.closest('.row')?.classList.add('edu-point'); }
+    };
   }
   if (loaded) {
     pendingFocus?.();

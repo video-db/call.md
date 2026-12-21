@@ -322,6 +322,8 @@
     if (credit) { $('credit-amount').textContent = credit.amount; $('credit').classList.toggle('low', credit.low === true); }
     $('search-shortcut').textContent = S.state.platform === 'darwin' ? '⌘K' : 'Ctrl K';
     renderTip();
+    renderGetStarted();
+    placePointer();
   }
   /** The tip at the sidebar's foot (main.js windowTip): drawn again only when it changes, so it rises in once. */
   function renderTip() {
@@ -335,6 +337,91 @@
     const acts = list(tip.actions).filter((a) => a && typeof a.id === 'string').map((a) => button(text(a.label), 'button', () => action({ type: 'tip-action', id: tip.id, act: a.id })));
     box.replaceChildren(close, el('b', 'tip-title', text(tip.title)), el('span', 'tip-line', text(tip.line)), ...acts);
   }
+  /**
+   * Get started (lib/education.js): the checklist above the sidebar's foot, and one pointer at a time on the control a
+   * step is about. A step opens its page first; Next marks it done and points at the next; recording always wins
+   * (main.js closes the pointer). The sample call is opened only from here.
+   */
+  const EDU_VIEW = { record: 'calls', find: 'calls', transcript: 'call', ask: 'call', 'open-calls': 'settings' };
+  function renderGetStarted() {
+    const edu = S.state.education && Array.isArray(S.state.education.steps) ? S.state.education : null, box = $('get-started');
+    const key = edu ? JSON.stringify(edu.steps) : '';
+    if (box.dataset.key === key) return;
+    box.dataset.key = key; box.hidden = !edu;
+    const coach = $('edu-coach'); if (coach.parentNode === box) doc.body.append(coach);
+    if (!edu) { box.replaceChildren(); return; }
+    const done = edu.steps.filter((s) => s.done).length;
+    const head = el('div', 'gs-head');
+    const close = button('', 'gs-close', () => action({ type: 'education-dismiss' }));
+    close.setAttribute('aria-label', 'Close Get started'); close.title = 'Close'; close.append(icon('x'));
+    head.append(el('b', '', 'Get started'), el('span', 'gs-count', `${done}/${edu.steps.length}`), close);
+    const rows = edu.steps.map((s) => {
+      const row = button('', 'gs-step' + (s.done ? ' done' : ''), () => startStep(s.id));
+      const tick = el('span', 'gs-tick'); tick.setAttribute('aria-hidden', 'true'); if (s.done) tick.append(icon('check'));
+      row.append(tick, el('span', '', text(s.title)));
+      row.setAttribute('aria-label', `${text(s.title)}${s.done ? ', done' : ''}`);
+      return row;
+    });
+    const sample = button('', 'gs-sample', () => openCall(text(edu.sample)));
+    sample.append(el('span', 'sample-badge', 'Sample'), el('span', '', 'Sample call'));
+    box.replaceChildren(head, ...rows, sample);
+  }
+  async function startStep(step) {
+    const view = EDU_VIEW[step];
+    if (!view) return;
+    if (view === 'calls' && S.view !== 'calls') showCalls();
+    if (view === 'call' && !(S.view === 'call' && S.selected === S.state.education?.sample)) await openCall(text(S.state.education?.sample));
+    if (view === 'call') changeTab(step === 'transcript' ? 'Summary' : S.tab);
+    await action({ type: 'education-point', step });
+  }
+  async function stepDone(step) {
+    const reply = await invoke({ type: 'education-done', step }).catch(() => null);
+    await refreshState();
+    if (reply && reply.next) startStep(reply.next);
+  }
+  function placePointer() {
+    const p = S.state.education && S.state.education.pointer, spot = $('edu-spot'), coach = $('edu-coach');
+    const target = p && p.view !== 'settings' && p.view === S.view ? doc.querySelector(p.sel) : null;
+    if (!p || (p.view !== 'settings' && !target) || (p.view === 'settings' && S.view !== 'settings')) {
+      spot.hidden = true; coach.hidden = true; coach.dataset.step = ''; return;
+    }
+    const steps = S.state.education.steps, at = steps.findIndex((s) => s.id === p.step);
+    if (coach.dataset.step !== p.step) {
+      coach.dataset.step = p.step;
+      const title = el('b', 'edu-title', text(p.title)); title.id = 'edu-coach-title';
+      const back = button('Back', 'button quiet', () => startStep(steps[at - 1].id)); back.hidden = at <= 0;
+      const next = button(at === steps.length - 1 ? 'Done' : 'Next', 'button primary', () => stepDone(p.step));
+      const skip = button('Skip', 'button quiet', () => action({ type: 'education-skip' }));
+      const acts = el('div', 'edu-acts'); acts.append(skip, el('span', 'edu-gap'), back, next);
+      coach.replaceChildren(el('span', 'edu-step', `Get started · ${at + 1} of ${steps.length}`), title, el('p', 'edu-body', text(p.body)), acts);
+      coach.classList.remove('lift'); void coach.offsetWidth; coach.classList.add('lift');
+    }
+    coach.hidden = false;
+    if (!target) {
+      // Settings is its own page over the main area, so nothing can float above it: the card opens inside the checklist,
+      // and the row itself rings in Settings (settings.js).
+      spot.hidden = true;
+      if (coach.parentNode !== $('get-started')) $('get-started').append(coach);
+      coach.classList.add('docked'); coach.style.left = ''; coach.style.top = '';
+      return;
+    }
+    if (coach.parentNode !== doc.body) doc.body.append(coach);
+    coach.classList.remove('docked');
+    const vw = innerWidth, vh = innerHeight, cw = coach.offsetWidth, ch = coach.offsetHeight;
+    const r = target.getBoundingClientRect(), pad = 6;
+    spot.hidden = false;
+    Object.assign(spot.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
+    const below = r.bottom + 12 + ch < vh;
+    const left = Math.max(12, Math.min(vw - cw - 12, r.left + r.width / 2 - cw / 2));
+    coach.style.left = `${Math.round(left)}px`;
+    coach.style.top = `${Math.round(below ? r.bottom + 12 : Math.max(12, r.top - ch - 12))}px`;
+  }
+  addEventListener('resize', () => placePointer());
+  // The call page draws after its data arrives: the pointer finds its control when it appears.
+  new MutationObserver(() => { if (S.state.education?.pointer) placePointer(); }).observe($('content'), { childList: true, subtree: true });
+  doc.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('edu-coach').hidden) { e.stopPropagation(); action({ type: 'education-point', step: '' }); }
+  }, true);
   /** The sidebar's one highlight slides to the current item; it is placed at once the first time and on a resize. */
   let glideAt = null;
   function placeGlide(id = glideAt, animate = true) {
@@ -868,6 +955,7 @@
       where.append(glyph(m.windowApp, true), doc.createTextNode(app.name));
       parts.push(where);
     }
+    if (m.sample) parts.unshift(el('span', 'sample-badge', 'Sample'));
     const nodes = [];
     parts.forEach((part, i) => {
       if (i > 0) nodes.push(el('span', '', '·'));
@@ -947,6 +1035,7 @@
     if (!TABS.includes(name) || !S.model || name === S.tab) return;
     const dir = TABS.indexOf(name) > TABS.indexOf(S.tab) ? 1 : -1, html = doc.documentElement, pane = $('tab-content');
     S.tab = name; quoteHide(); html.style.setProperty('--dir', dir);
+    if (name === 'Transcript' && S.state.education?.pointer?.step === 'transcript') stepDone('transcript'); // the step's own action
     if (RM.matches || typeof doc.startViewTransition !== 'function') {
       renderTab(); pane.classList.remove('tab-in'); void pane.offsetWidth; pane.classList.add('tab-in'); return;
     }

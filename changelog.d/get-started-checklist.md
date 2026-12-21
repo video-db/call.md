@@ -1,0 +1,1 @@
+- **Get started**: After setup, a short checklist in the Call.md window shows how to record a call, find it, read its transcript, ask about it and choose where calls open, pointing at each control on a sample call. Skip it any time; recording always comes first.

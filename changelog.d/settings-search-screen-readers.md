@@ -1,0 +1,1 @@
+- **Search in Settings.** Screen readers now hear how many results a search found, or that no settings match, once you stop typing. Nothing changes on screen.

@@ -713,6 +713,7 @@ const searchClear = $('settings-search-clear');
 const searchHeading = $('search-heading');
 const searchEmpty = $('search-empty');
 const searchEmptyTitle = $('search-empty-title');
+const searchStatus = $('search-status');
 const searchChapters = new Map();
 for (const t of TABS) {
   const ch = document.createElement('div');
@@ -778,6 +779,17 @@ function syncDrawers(searching) {
     drawer.inert = shown ? false : !wrap.classList.contains('open');
   }
 }
+// Screen readers: the result count in a polite live region (also the field's description). The look is untouched.
+// The count follows the typing by SEARCH_ANNOUNCE_MS, so a screen reader hears the final count, not one per keystroke; an empty query empties it at once.
+const SEARCH_ANNOUNCE_MS = 400;
+let announceTimer = null;
+function announceSearch(total) {
+  clearTimeout(announceTimer);
+  announceTimer = null;
+  if (total === null) { searchStatus.textContent = ''; return; }
+  const text = total === 0 ? 'No settings match' : `${total} ${total === 1 ? 'result' : 'results'}`;
+  announceTimer = setTimeout(() => { announceTimer = null; searchStatus.textContent = text; }, SEARCH_ANNOUNCE_MS);
+}
 function runSearch() {
   const raw = searchInput.value.trim();
   const q = raw.toLowerCase();
@@ -798,6 +810,7 @@ function runSearch() {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
+    announceSearch(null);
     syncDrawers(false);
     return;
   }
@@ -839,6 +852,7 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
+  announceSearch(total);
   syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
 }
@@ -861,6 +875,7 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
   }
+  announceSearch(null);
   syncDrawers(false);
 }
 searchInput.addEventListener('input', runSearch);

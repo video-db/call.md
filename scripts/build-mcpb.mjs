@@ -48,15 +48,27 @@ export function mcpbFiles(root = ROOT, { version } = {}) {
   return { version: v, files };
 }
 
-/** The PEM files to sign with, from the environment, or null. Both or neither. */
+/**
+ * The PEM files to sign with, from the environment, or null. Both or neither. A problem names the variable only, never
+ * its value: a key pasted in place of its path must not reach a log.
+ */
 export function signingFiles(env = process.env) {
-  const cert = typeof env.CALL_MD_MCPB_CERT === 'string' ? env.CALL_MD_MCPB_CERT.trim() : '';
-  const key = typeof env.CALL_MD_MCPB_KEY === 'string' ? env.CALL_MD_MCPB_KEY.trim() : '';
-  if (!cert && !key) return null;
-  if (!cert || !key) throw new Error('Set both CALL_MD_MCPB_CERT and CALL_MD_MCPB_KEY to sign the extension, or neither.');
-  for (const f of [cert, key]) if (!fs.existsSync(f)) throw new Error(`${f} is not there.`);
-  for (const f of [cert, key]) if (path.resolve(f).startsWith(`${ROOT}${path.sep}`)) throw new Error(`${f} is inside the repository; keep signing files outside it.`);
-  return { cert, key };
+  const value = (name) => (typeof env[name] === 'string' ? env[name].trim() : '');
+  const files = { cert: value('CALL_MD_MCPB_CERT'), key: value('CALL_MD_MCPB_KEY') };
+  if (!files.cert && !files.key) return null;
+  if (!files.cert || !files.key) throw new Error('Set both CALL_MD_MCPB_CERT and CALL_MD_MCPB_KEY to sign the extension, or neither.');
+  for (const [field, name] of [['cert', 'CALL_MD_MCPB_CERT'], ['key', 'CALL_MD_MCPB_KEY']]) {
+    const f = files[field];
+    let isFile = false;
+    try {
+      isFile = !/[\r\n]/.test(f) && fs.statSync(f).isFile();
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) throw new Error(`${name} must be the path of a PEM file.`);
+    if (path.resolve(f).startsWith(`${ROOT}${path.sep}`)) throw new Error(`${name} names a file inside the repository; keep signing files outside it.`);
+  }
+  return files;
 }
 
 /**
@@ -71,8 +83,9 @@ export function writeMcpb(file, { root = ROOT, version, env = process.env, run =
   if (!signing) return { file, signed: false };
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
   for (const args of [['sign', file, '--cert', signing.cert, '--key', signing.key], ['verify', file]]) {
+    // The signer's own output stays here: it can repeat paths or key details.
     const r = run(npx, ['--yes', MCPB_CLI, ...args], { encoding: 'utf8', stdio: 'pipe' });
-    if (r.status !== 0) throw new Error(`mcpb ${args[0]} failed: ${`${r.stdout || ''}\n${r.stderr || ''}`.trim().slice(-800)}`);
+    if (r.status !== 0) throw new Error(`mcpb ${args[0]} failed (${r.status === null ? `stopped by ${r.signal || 'a signal'}` : `exit status ${r.status}`}).`);
   }
   return { file, signed: true };
 }

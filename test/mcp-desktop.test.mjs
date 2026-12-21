@@ -177,6 +177,22 @@ test('the extension is signed and verified only with both PEM files set, kept ou
   assert.equal(writeMcpb(path.join(dir, 'b.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run }).signed, true);
   assert.deepEqual(ran, ['sign', 'verify']);
   assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: cert }), /both/);
-  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: MANIFEST, CALL_MD_MCPB_KEY: MANIFEST }), /inside the repository/);
-  assert.throws(() => writeMcpb(path.join(dir, 'c.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: () => ({ status: 1, stderr: 'bad cert' }) }), /mcpb sign failed: bad cert/);
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: MANIFEST, CALL_MD_MCPB_KEY: MANIFEST }), /^Error: CALL_MD_MCPB_CERT names a file inside the repository/);
+  // A key pasted in place of its path: the problem names the variable, never the value.
+  const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----';
+  for (const env of [{ CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: pem }, { CALL_MD_MCPB_CERT: pem, CALL_MD_MCPB_KEY: key }, { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC' }]) {
+    let message = '';
+    try {
+      signingFiles(env);
+    } catch (error) {
+      message = error.message;
+    }
+    assert.match(message, /^CALL_MD_MCPB_(CERT|KEY) must be the path of a PEM file\.$/);
+    assert.ok(!message.includes('MIIE') && !message.includes('BEGIN'));
+  }
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: dir }), /^Error: CALL_MD_MCPB_KEY must be the path of a PEM file\.$/, 'a folder is not a file');
+  // The signer's output never comes through: only the operation and how it ended.
+  const failing = (status, signal = null) => () => ({ status, signal, stdout: `using ${key}`, stderr: 'MIIE bad cert' });
+  assert.throws(() => writeMcpb(path.join(dir, 'c.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: failing(1) }), (error) => error.message === 'mcpb sign failed (exit status 1).');
+  assert.throws(() => writeMcpb(path.join(dir, 'd.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: failing(null, 'SIGTERM') }), (error) => error.message === 'mcpb sign failed (stopped by SIGTERM).');
 });

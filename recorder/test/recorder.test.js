@@ -3403,6 +3403,59 @@ test("the recorder's notices (capture 0.3.4): a silent microphone, no sound, the
   await ctx.rec.shutdown();
 });
 
+test('capture 0.3.10 battery: a low battery says so once per low edge; at the stop the recording ends and is kept, saying so in the approved words', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const client = m.capture.client;
+  const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
+  const said = () => flashed(ctx, /^Battery low\. Plug in to keep recording\.$/).length;
+
+  notice('LOW_BATTERY', { batteryPercent: 18 });
+  assert.equal(said(), 1);
+  assert.ok(m.notices.LOW_BATTERY);
+  notice('LOW_BATTERY', { batteryPercent: 17 });
+  assert.equal(said(), 1, 'once per low-battery edge');
+  notice('LOW_BATTERY', { active: false, batteryPercent: 40 });
+  assert.equal(m.notices.LOW_BATTERY, null);
+  assert.equal(ctx.rec.status, 'recording', 'nothing else changes');
+  notice('LOW_BATTERY', { batteryPercent: 19 });
+  assert.equal(said(), 2, 'a new edge says it again');
+  notice('LOW_BATTERY', { active: false });
+  // A computer without a battery reports none: nothing is said.
+  notice('LOW_BATTERY', { batteryPercent: null });
+  assert.equal(said(), 2);
+  // An end that carries no percent still ends the edge: the next low battery is said (17, then over with no percent, then 19).
+  notice('LOW_BATTERY', { batteryPercent: 17 });
+  assert.equal(said(), 3);
+  notice('LOW_BATTERY', { active: false, batteryPercent: null });
+  assert.equal(m.notices.LOW_BATTERY, null, 'not left latched');
+  notice('LOW_BATTERY', { batteryPercent: 19 });
+  assert.equal(said(), 4, 'the next warning is not suppressed');
+  notice('LOW_BATTERY', { active: false });
+
+  notice('BATTERY_STOPPED', { severity: 'critical', batteryPercent: 5 });
+  await ctx.rec.stopPromise;
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording stopped: battery low\. The call so far is saved\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body.startsWith('\u201cWeekly sync\u201d stopped: battery low. The call so far is saved.')), JSON.stringify(ctx.notes.map((n) => n.body)));
+  assert.ok(eventsOf(m).some((e) => e.t === 'ended' && e.reason === 'battery'));
+  assert.equal(flashed(ctx, /did not start|could not be saved/).length, 0, 'no failure is shown');
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10 battery: a start refused for the battery says so, once, and is not tried again', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'INSUFFICIENT_BATTERY', message: 'Battery too low to start', batteryPercent: 4 }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. The battery is too low\. Plug in, then try again\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === 'Recording did not start. The battery is too low. Plug in, then try again.'));
+  await ctx.rec.shutdown();
+});
+
 test('video quality: 1080p from Settings goes to the recorder; a recorder that refuses it records 720p, and nothing else changes', async () => {
   const ctx = setup();
   patchSettings(ctx.settingsFile, { video_quality: '1080p' });

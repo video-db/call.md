@@ -202,6 +202,10 @@ test('CAPTURE_INTERRUPTED without a Stop of ours still ends as a cancelled start
   }
 });
 
+test('capture 0.3.10: a start refused for the battery reads plainly', () => {
+  assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_BATTERY","message":"Battery too low to start"}')), 'The battery is too low. Plug in, then try again.');
+});
+
 test('a capture process that dies while starting reads plainly', () => {
   assert.equal(friendlyStartError(new Error('SDK not initialized or binary process is not running.')), 'The audio capture stopped while the recording was starting. Try again.');
   assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_STORAGE","message":"Not enough free space"}')), 'Not enough disk space to record. Free some space, then try again.');

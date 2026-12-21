@@ -1,1 +1,1 @@
-- **Battery:** Call.md warns when it's low and saves the call if it runs out.
+- **Battery:** Call.md warns when low, then stops and saves the recording at 5%.

@@ -14,7 +14,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings', 'whats-new']);
  * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, onDismiss = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
   let openingTab = null, openingRows;
@@ -222,6 +222,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         own.on(event, () => { if (pendingShow === own) pendingShow = null; });
       }
     }
+    own.on('hide', () => { if (win === own) onDismiss(); });
+    own.on('minimize', () => { if (win === own) onDismiss(); });
     // The initial taskbar window must never steal focus, even if restored before its page loads.
     if (minimised) win.minimize();
     else own.once('ready-to-show', () => {
@@ -240,6 +242,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       onShown();
     });
     win.on('close', event => {
+      if (win === own) onDismiss();
       if (taskbar && !taskbar.quitting()) {
         event.preventDefault();
         if (!win.isMinimized()) win.minimize();
@@ -248,6 +251,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       closeSettings();
     });
     win.on('closed', () => {
+      if (win === own) onDismiss();
       if (pane) dropSettings(paneContents); // still closing: a window opened next gets a Settings page of its own
       win = null; ready = false; selected = null; loaded = null; view = 'calls'; paneBounds = null;
       clearInterval(refreshTimer); refreshTimer = null;

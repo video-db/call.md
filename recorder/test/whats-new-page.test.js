@@ -764,3 +764,150 @@ test('settings.js cancels cold pendingSeeIt on newer navigation, user input, and
   assert.equal(d.ctx.currentTab, 'general');
   assert.deepEqual(d.pulses, ['edu-pulse'], 'uninterrupted cold See it still pulses on load');
 });
+
+test('delayed See it to Settings never recreates, shows or restores a closed, hidden, minimised or replaced window', async () => {
+  const { EventEmitter } = require('node:events');
+  const windowsMod = require('../windows');
+  const appDataMod = require('../lib/app-data');
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'recorder', 'main.js'), 'utf8');
+  const appwinSrc = fs.readFileSync(path.join(ROOT, 'recorder', 'appwin.js'), 'utf8');
+  const extract = (name) => {
+    const m = mainSrc.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
+    assert.ok(m, `missing ${name}`);
+    return m[0];
+  };
+
+  for (const mode of ['close', 'hide', 'minimize', 'taskbar-close', 'close-reopen']) {
+    const created = [];
+    const actions = [];
+    const openedSettings = [];
+    let resolveCalls = null;
+    class Window extends EventEmitter {
+      constructor(opts) {
+        super();
+        this.options = opts;
+        this.visible = false;
+        this.destroyed = false;
+        this.minimized = false;
+        this.focused = false;
+        this.webContents = new EventEmitter();
+        this.webContents.mainFrame = { frames: [] };
+        this.webContents.send = () => {};
+        this.webContents.setWindowOpenHandler = () => {};
+        this.contentView = { addChildView() {}, removeChildView() {} };
+        created.push(this);
+      }
+      setMenuBarVisibility() {}
+      loadFile() {}
+      isDestroyed() { return this.destroyed; }
+      isVisible() { return this.visible; }
+      isMinimized() { return this.minimized; }
+      isFocused() { return this.focused; }
+      minimize() { this.minimized = true; this.focused = false; this.emit('minimize'); }
+      restore() { actions.push('restore'); this.minimized = false; }
+      show() { actions.push('show'); this.visible = true; }
+      showInactive() { actions.push('showInactive'); this.visible = true; }
+      hide() { this.visible = false; this.focused = false; this.emit('hide'); }
+      focus() { this.focused = true; }
+      setBackgroundColor() {}
+      close() {
+        let prevented = false;
+        this.emit('close', { preventDefault: () => { prevented = true; } });
+        if (!prevented) { this.destroyed = true; this.emit('closed'); }
+      }
+    }
+    class View {
+      constructor() {
+        this.webContents = Object.assign(new EventEmitter(), {
+          destroyed: false, send() {}, setWindowOpenHandler() {}, loadFile() {},
+          isDestroyed() { return this.destroyed; }, focus() {}, close() { this.destroyed = true; this.emit('destroyed'); },
+        });
+      }
+      setBackgroundColor() {}
+      setVisible() {}
+      setBounds() {}
+    }
+    Window.getAllWindows = () => created.filter((w) => !w.isDestroyed());
+    const electronApp = Object.assign(new EventEmitter(), { focus() { actions.push('app-focus'); }, dock: { show() {}, hide() {} } });
+    const ctx = vm.createContext({
+      module: { exports: {} },
+      __dirname: path.join(ROOT, 'recorder'),
+      process: Object.create(process, { platform: { value: 'darwin' } }),
+      Education: E,
+      WhatsNewPage: WN,
+      DATA: '/synthetic',
+      IS_MAC: false,
+      recorder: { status: 'idle', m: null, pages: null, startPromise: null },
+      counting: false,
+      auth: { status: () => ({ signedIn: true }) },
+      getSettings: () => ({ show_tips: true, setup: { done: true }, education: { firstRun: 'offered', steps: {} } }),
+      dndActive: () => false,
+      setupShowing: () => false,
+      appData: { listCalls: () => new Promise((r) => { resolveCalls = r; }) },
+      appWindow: null,
+      app: electronApp,
+      log: () => {},
+      educationPointer: null,
+      educationSeeItEpoch: 0,
+      educationSeeItActive: false,
+      require(id) {
+        if (id === './lib/x11-activation') return { requestActivation: () => null };
+        if (id === 'electron') {
+          return {
+            app: electronApp,
+            BrowserWindow: Window,
+            WebContentsView: View,
+            ipcMain: { handle() {}, on() {} },
+            screen: { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
+          };
+        }
+        if (id === './windows') return windowsMod;
+        if (id === './lib/app-data') return appDataMod;
+        return require(id);
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval: () => ({ unref() {} }),
+      clearInterval: () => {},
+    });
+    vm.runInContext(appwinSrc, ctx);
+    ctx.appWindow = ctx.module.exports.createAppWindow({
+      state: () => ({ calls: [] }),
+      detail: () => ({ ok: false }),
+      action: () => ({ ok: true }),
+      onNavigate: () => { ctx.educationSeeItEpoch++; },
+      onDismiss: () => { ctx.educationSeeItEpoch++; },
+      taskbar: mode === 'taskbar-close' ? { quitting: () => false } : null,
+    });
+    vm.runInContext([extract('educationContext'), extract('educationSeeIt')].join('\n'), ctx);
+    ctx.openSettings = (arg) => { openedSettings.push(arg); ctx.appWindow.openSettings(arg); };
+
+    ctx.appWindow.open();
+    const origin = created[0];
+    origin.emit('ready-to-show');
+    assert.equal(origin.isVisible(), true, mode);
+
+    const inflight = ctx.educationSeeIt('settings.general.openCalls');
+    assert.equal(typeof resolveCalls, 'function', mode);
+
+    if (mode === 'close') origin.close();
+    else if (mode === 'hide') origin.hide();
+    else if (mode === 'minimize') origin.minimize();
+    else if (mode === 'taskbar-close') origin.close();
+    else if (mode === 'close-reopen') {
+      origin.close();
+      ctx.appWindow.open();
+      created[1].emit('ready-to-show');
+    }
+
+    const expectedWindows = mode === 'close-reopen' ? 2 : 1;
+    actions.length = 0;
+    resolveCalls([]);
+    const res = JSON.parse(JSON.stringify(await inflight));
+
+    assert.deepEqual(res, { ok: false, reason: 'superseded' }, mode);
+    assert.equal(openedSettings.length, 0, `${mode}: openSettings must not run`);
+    assert.equal(created.length, expectedWindows, `${mode}: no new window created`);
+    assert.deepEqual(actions, [], `${mode}: no show, showInactive, restore or focus called`);
+  }
+});

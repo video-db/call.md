@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env, taskbar, onView, onNavigate } = {}) {
+function harness({ select, platform, capturing, screenApi, env, taskbar, onView, onNavigate, onDismiss } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -59,6 +59,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView,
     restore() { this.minimized = false; }
     show() { this.visible = true; }
     showInactive() { this.visible = true; this.inactive = true; }
+    hide() { this.visible = false; this.focused = false; this.emit('hide'); }
     focus() { this.focused = true; }
     setBackgroundColor(colour) { this.colour = colour; }
     isFocused() { return Boolean(this.focused); }
@@ -100,6 +101,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView,
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     ...(onView ? { onView } : {}),
     ...(onNavigate ? { onNavigate } : {}),
+    ...(onDismiss ? { onDismiss } : {}),
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
   });
   const current = () => created.at(-1);
@@ -775,4 +777,29 @@ test('openSettings forwards see-it pulse, missing-target note and point flag cle
     ['settings', { type: 'focus', tab: 'general' }],
     ['settings', { type: 'focus', field: 'open-calls', point: true }],
   ]);
+});
+
+test('onDismiss fires when the app window is hidden, minimised, closed or taskbar-minimised', () => {
+  let dismissed = 0;
+  const h = harness({ onDismiss: () => { dismissed++; } });
+  h.controller.open();
+  const w = h.current();
+  w.emit('ready-to-show');
+  w.hide();
+  assert.equal(dismissed, 1, 'hide');
+  w.show();
+  w.minimize();
+  assert.equal(dismissed, 2, 'minimize');
+  w.restore();
+  w.close();
+  assert.ok(dismissed >= 3, 'close');
+
+  let taskbarDismissed = 0;
+  const th = harness({ taskbar: { quitting: () => false }, onDismiss: () => { taskbarDismissed++; } });
+  th.controller.open();
+  const tw = th.current();
+  tw.emit('ready-to-show');
+  tw.close();
+  assert.equal(tw.isMinimized(), true);
+  assert.ok(taskbarDismissed >= 1, 'taskbar close-to-minimise');
 });

@@ -3988,15 +3988,19 @@ function educationInterrupt() {
 async function educationSeeIt(target) {
   if (typeof target !== 'string') return { ok: false, reason: 'unknown' };
   if (educationContext().recording) return { ok: false, reason: 'recording' };
+  const hasWindow = typeof appWindow?.window === 'function';
+  const windowOpen = (w) => Boolean(w && appWindow.window() === w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
+  const originWin = hasWindow ? appWindow.window() : null;
+  if (hasWindow && !windowOpen(originWin)) return { ok: false, reason: 'superseded' };
   const epoch = ++educationSeeItEpoch;
   if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   const signed = auth ? auth.status() : {};
   const calls = await appData.listCalls(DATA, recorder?.pages);
-  if (epoch !== educationSeeItEpoch || educationContext().recording) {
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
     return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
   }
   const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
-  if (epoch !== educationSeeItEpoch || educationContext().recording) {
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
     return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
   }
   educationSeeItActive = Boolean(res.pulse || res.note || res.view === 'settings');
@@ -6890,6 +6894,8 @@ async function boot() {
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
   }, onNavigate: () => {
+    educationSeeItEpoch++;
+  }, onDismiss: () => {
     educationSeeItEpoch++;
   }, onView: view => {
     if (view === 'whats-new') educationSeeItActive = true;

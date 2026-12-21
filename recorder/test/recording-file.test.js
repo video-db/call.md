@@ -126,6 +126,23 @@ test('capture 0.3.10: how many upload tokens a file got is kept beside its meeti
   assert.deepEqual(again.rec.tokensHanded('session-tok'), { 'rec-a': 2, 'rec-b': 4 }, 'a relaunch does not start the count again');
   assert.deepEqual(again.rec.tokensHanded('someone-elses'), {}, 'a stranger\'s capture session keeps nothing');
   assert.match(fs.readFileSync(path.join(dir, 'delivery-tokens.json'), 'utf8'), /^\{\s*"rec-a": 2,\s*"rec-b": 4\s*\}\s*$/);
+
+  // Never written is zero; unreadable is not zero: it is not read as such, and never overwritten from a guess.
+  const file = path.join(dir, 'delivery-tokens.json');
+  fs.rmSync(file);
+  assert.deepEqual(again.rec.tokensHanded('session-tok'), {});
+  assert.equal(again.rec.readTokensHanded('session-tok', 'rec-a'), undefined);
+  fs.mkdirSync(file); // reading it fails with something other than "not there" (as a busy file does)
+  assert.throws(() => again.rec.tokensHanded('session-tok'), (e) => e.code !== 'ENOENT' && e.code !== 'CORRUPT');
+  assert.throws(() => again.rec.readTokensHanded('session-tok', 'rec-a'));
+  assert.throws(() => again.rec.keepTokensHanded('session-tok', 'rec-a', 1), 'a failed read is not turned into a fresh count');
+  assert.ok(fs.statSync(file).isDirectory(), 'and nothing was written over it');
+  fs.rmdirSync(file);
+  // Damaged beyond reading: every token counts as spent, and the next write starts the file afresh.
+  fs.writeFileSync(file, '{"rec-a": 4');
+  assert.equal(again.rec.readTokensHanded('session-tok', 'rec-a'), 99);
+  again.rec.keepTokensHanded('session-tok', 'rec-c', 1);
+  assert.deepEqual(again.rec.tokensHanded('session-tok'), { 'rec-c': 1 });
 });
 
 test('a call recorded into a file: its process is kept after Stop, gets a fresh token, and the video VideoDB makes of the file is the recording [FILE-20]', async () => {

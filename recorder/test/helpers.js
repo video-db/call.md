@@ -457,7 +457,11 @@ class FakeBinaryManager extends EventEmitter {
     if (command === 'switchWindow') return this.client.switchWindow(params);
     if (command === 'setWindowEnabled') return this.client.setWindowEnabled(params);
     if (command === 'listLocalRecordings' && FakeCaptureClient.local) return this.client.listFiles();
-    if (command === 'relayRecording' && FakeCaptureClient.local) return this.client.relay(params);
+    if (command === 'relayRecording' && FakeCaptureClient.local) {
+      const answer = this.client.relay(params); // taken now ...
+      if (FakeCaptureClient.relayAckMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.relayAckMs)); // ... and acknowledged later
+      return answer;
+    }
     throw binaryError('UNKNOWN_COMMAND', `Unknown command '${command}'`);
   }
 }
@@ -857,6 +861,7 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
   FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)

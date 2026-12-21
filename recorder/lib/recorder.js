@@ -551,7 +551,7 @@ class Recorder {
       },
       onFailed: (sessionId, reason) => this.deliveryFailed(sessionId, reason),
       open: () => this.openSender(),
-      tokens: { read: (sessionId, recordingId) => this.tokensHanded(sessionId)[recordingId], write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
+      tokens: { read: (sessionId, recordingId) => this.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
       onMeeting: (signal) => this.onMeetingSignal(null, signal),
       timing: deps.deliveryTiming,
     });
@@ -4835,15 +4835,45 @@ class Recorder {
   tokensHanded(sessionId) {
     const id = this.meetingOfSession(sessionId);
     if (!id) return {};
-    const kept = store.readJson(path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json'), null);
-    return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json');
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return {}; // never written: nothing was handed over yet
+      throw error; // busy or unreadable: the count is not known, and must not be taken for zero
+    }
+    let kept;
+    try {
+      kept = JSON.parse(text);
+    } catch {
+      kept = null;
+    }
+    if (!kept || typeof kept !== 'object' || Array.isArray(kept)) throw Object.assign(new Error('The kept token counts are damaged.'), { code: 'CORRUPT' });
+    return kept;
+  }
+
+  /** What delivery.js asks: the count, 0 when never written, and a damaged file counts as every token spent. */
+  readTokensHanded(sessionId, recordingId) {
+    try {
+      return this.tokensHanded(sessionId)[recordingId];
+    } catch (error) {
+      if (error && error.code === 'CORRUPT') return 99;
+      throw error;
+    }
   }
 
   keepTokensHanded(sessionId, recordingId, n) {
     const id = this.meetingOfSession(sessionId);
     if (!id) return;
-    const file = path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json');
-    store.writeJson(file, { ...this.tokensHanded(sessionId), [recordingId]: n });
+    let kept;
+    try {
+      kept = this.tokensHanded(sessionId); // an unreadable file is not overwritten from a guess: this throws and the count waits
+    } catch (error) {
+      if (!error || error.code !== 'CORRUPT') throw error;
+      kept = {}; // damaged beyond reading: started again from what is known now
+    }
+    store.writeJson(path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json'), { ...kept, [recordingId]: n });
   }
 
   meetingOfSession(sessionId) {

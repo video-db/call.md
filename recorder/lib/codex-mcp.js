@@ -21,7 +21,33 @@ const { execFileSync } = require('child_process');
 const P = require('./paths');
 const { searchFolders } = require('./agent-programs');
 const { configFile, MAX_BYTES } = require('./codex-config');
-const TOML = require('smol-toml');
+const { createRequire } = require('module');
+
+/**
+ * The TOML parser, loaded the first time a config is read, never at startup: in a built app it is in the runtime folder
+ * (beside the plugin, as the VideoDB SDK is), so useRuntime(dir) points here; a development checkout finds it in its own
+ * node_modules. When it can't be loaded, every change is refused ("Couldn't change Codex's settings.") and nothing breaks.
+ */
+let runtimeDir = null;
+let parser = null;
+function useRuntime(dir) {
+  runtimeDir = typeof dir === 'string' && dir ? dir : null;
+  parser = null;
+}
+function tomlParser() {
+  if (parser) return parser;
+  const tries = [runtimeDir && (() => createRequire(path.join(runtimeDir, 'package.json'))('smol-toml')), () => require('smol-toml')];
+  for (const load of tries) {
+    if (!load) continue;
+    try {
+      parser = load();
+      return parser;
+    } catch {
+      // not there: the next place
+    }
+  }
+  throw new Uncertain('the TOML parser is not available');
+}
 
 const NAME = 'call-md';
 const MARK = '# Added by Call.md: remove from Call.md › Connect';
@@ -76,6 +102,7 @@ function findNode({ platform = process.platform, env = process.env, exists = fs.
  */
 /** The document as a TOML 1.0 parser reads it; any parse error (a duplicate table or key included) is Uncertain. */
 function parseToml(text) {
+  const TOML = tomlParser(); // Uncertain when it can't be loaded: the change is refused
   try {
     return TOML.parse(text);
   } catch (error) {
@@ -476,4 +503,4 @@ function memoryNote() {
   return { read: () => v, write: (x) => (v = x || {}) };
 }
 
-module.exports = { NAME, MARK, nodeOk, findNode, lex, parseToml, serverInTree, findEntry, entryText, entryState, addEntry, removeEntry, memoryNote, Uncertain };
+module.exports = { NAME, MARK, useRuntime, nodeOk, findNode, lex, parseToml, serverInTree, findEntry, entryText, entryState, addEntry, removeEntry, memoryNote, Uncertain };

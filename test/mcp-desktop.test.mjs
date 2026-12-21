@@ -214,3 +214,23 @@ test('the app carries the TOML parser Codex\'s config is checked with, pinned, w
   assert.match(pkg.dependencies['smol-toml'], /^\d+\.\d+\.\d+$/, 'an exact version');
   assert.ok(fs.existsSync(path.join(ROOT, 'recorder', 'node_modules', 'smol-toml', 'LICENSE')));
 });
+
+test('in a built app the plugin loads codex-mcp without its parser, then parses through the runtime folder; missing, a change is refused', async (t) => {
+  const { assemble } = await import('../scripts/build-standalone.mjs');
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // A runtime as the builds make it: the VideoDB SDK and the recorder's other packages, smol-toml among them.
+  const runtime = path.join(root, 'runtime-src');
+  fs.mkdirSync(path.join(runtime, 'node_modules', 'videodb'), { recursive: true });
+  fs.writeFileSync(path.join(runtime, 'node_modules', 'videodb', 'package.json'), '{}');
+  fs.cpSync(path.join(ROOT, 'recorder', 'node_modules', 'smol-toml'), path.join(runtime, 'node_modules', 'smol-toml'), { recursive: true });
+  const { appDir } = assemble({ appDir: path.join(root, 'app'), runtime });
+  assert.ok(fs.existsSync(path.join(appDir, 'runtime', 'node_modules', 'smol-toml', 'package.json')), 'packed into the runtime, beside the plugin');
+  assert.equal(fs.existsSync(path.join(appDir, 'plugin', 'recorder', 'node_modules', 'smol-toml')), false, 'not inside the plugin');
+  const fromPlugin = createRequire(path.join(appDir, 'plugin', 'recorder', 'main.js'));
+  const C = fromPlugin('./lib/codex-mcp'); // loading never needs the parser: startup can't break on it
+  assert.throws(() => C.parseToml('a = 1\n'), /TOML parser is not available/, 'from the plugin alone the parser is not found, and that is a refusal');
+  C.useRuntime(path.join(appDir, 'runtime')); // as main.js does with its --runtime folder
+  assert.deepEqual(C.parseToml('a = 1\nwhen = 2026-12-21 15:00:00Z\n').a, 1);
+  assert.throws(() => C.parseToml('model = invalid\n'), /config\.toml/);
+});

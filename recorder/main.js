@@ -158,6 +158,7 @@ const DATA = P.resolveDataDir(process.argv);
 const L = P.layout(DATA);
 const runtimeArg = process.argv.find((a) => a.startsWith('--runtime='));
 const RUNTIME = runtimeArg ? path.resolve(runtimeArg.slice('--runtime='.length)) : L.runtime;
+codexMcp.useRuntime(RUNTIME); // its TOML parser is in the runtime folder, like the VideoDB SDK
 
 store.ensureDir(L.logs);
 // One file per day, kept 7 days and at most 50 MB (lib/log-files.js); every line names the version and this launch.

@@ -3938,9 +3938,14 @@ class Recorder {
       case 'LOW_BATTERY': {
         // Capture 0.3.10: the battery is low (a computer without one never says it). Said once per low-battery edge.
         const percent = num(n.batteryPercent);
+        // Any inactive notice ends the edge, whatever else it carries; only an active one with no battery is ignored.
+        if (!active) {
+          m.notices.LOW_BATTERY = null;
+          break;
+        }
         if ('batteryPercent' in n && n.batteryPercent === null) break;
-        m.notices.LOW_BATTERY = active ? { at: now, percent } : null;
-        if (active && !was) this.warn(m, 'Battery low. Plug in to keep recording.', 'Battery', 15000);
+        m.notices.LOW_BATTERY = { at: now, percent };
+        if (!was) this.warn(m, 'Battery low. Plug in to keep recording.', 'Battery', 15000);
         break;
       }
       case 'BATTERY_STOPPED': {

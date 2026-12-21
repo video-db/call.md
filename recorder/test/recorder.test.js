@@ -3424,6 +3424,14 @@ test('capture 0.3.10 battery: a low battery says so once per low edge; at the st
   // A computer without a battery reports none: nothing is said.
   notice('LOW_BATTERY', { batteryPercent: null });
   assert.equal(said(), 2);
+  // An end that carries no percent still ends the edge: the next low battery is said (17, then over with no percent, then 19).
+  notice('LOW_BATTERY', { batteryPercent: 17 });
+  assert.equal(said(), 3);
+  notice('LOW_BATTERY', { active: false, batteryPercent: null });
+  assert.equal(m.notices.LOW_BATTERY, null, 'not left latched');
+  notice('LOW_BATTERY', { batteryPercent: 19 });
+  assert.equal(said(), 4, 'the next warning is not suppressed');
+  notice('LOW_BATTERY', { active: false });
 
   notice('BATTERY_STOPPED', { severity: 'critical', batteryPercent: 5 });
   await ctx.rec.stopPromise;

@@ -96,6 +96,7 @@ class CaptureCancelled extends Error {
 
 const STORAGE_START_TEXT = 'Not enough disk space to record. Free some space, then try again.';
 const BATTERY_START_TEXT = 'The battery is too low. Plug in, then try again.';
+const WINDOW_START_TEXT = "Call.md can't see that window. Wake the display or choose another window.";
 
 /** VideoDB allows one recorder per machine; say so plainly. */
 function friendlyStartError(error) {
@@ -104,7 +105,10 @@ function friendlyStartError(error) {
   // Capture 0.3.4 checks the disk before it starts: nothing was recorded.
   // Capture 0.3.10 checks the battery before every start: nothing was recorded.
   if (message.includes('INSUFFICIENT_BATTERY')) return BATTERY_START_TEXT;
-  if (message.includes('INSUFFICIENT_STORAGE') || /insufficient storage|not enough (disk )?space/.test(lowered)) return STORAGE_START_TEXT;
+  // Capture 0.3.10 says "Storage is full. Free up space to start recording."; Call.md keeps its own words for it.
+  if (message.includes('INSUFFICIENT_STORAGE') || /insufficient storage|not enough (disk )?space|storage is full/.test(lowered)) return STORAGE_START_TEXT;
+  // Capture 0.3.10 on macOS starts a window recording only once a frame is written: none within 3 s (the display asleep).
+  if (message.includes('NATIVE_START_FAILED')) return WINDOW_START_TEXT;
   if (lowered.includes('another recorder') || lowered.includes('already running') || lowered.includes('lock')) {
     return 'Another VideoDB recorder is already using the microphone. Quit the Call.md desktop app, Pair Programmer or any other VideoDB recorder, then try again.';
   }
@@ -1087,6 +1091,7 @@ module.exports = { CLIENT_NAME,
   friendlyStartError,
   STORAGE_START_TEXT,
   BATTERY_START_TEXT,
+  WINDOW_START_TEXT,
   binaryErrorCode,
   buildChannels,
   capsOf,

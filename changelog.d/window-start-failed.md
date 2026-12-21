@@ -1,0 +1,1 @@
+- **Recording a window that can't be seen**: when a window recording gets no picture, for example while the display is asleep, Call.md says so and what to do instead of a technical message.

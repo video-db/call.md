@@ -207,7 +207,7 @@ test('dotted words stay; only real addresses and address fields are the call\'s 
 });
 
 test('address fields are named in snake_case or camelCase; their bare values go, dotted prose stays', () => {
-  for (const k of ['url', 'stream_url', 'playerUrl', 'recordingURI', 'shareLink', 'share_links', 'pageHREF']) assert.equal(LM.isUrlField(k), true, k);
+  for (const k of ['url', 'stream_url', 'playerUrl', 'recordingURI', 'shareLink', 'streamUrls', 'share_links', 'pageHREF']) assert.equal(LM.isUrlField(k), true, k);
   for (const k of ['unlink', 'title', 'curl', 'urlish', 'description']) assert.equal(LM.isUrlField(k), false, k);
   const root = useMeetingsDir();
   const dir = makeMeeting(root);

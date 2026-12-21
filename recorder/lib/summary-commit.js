@@ -61,11 +61,15 @@ function loadVersions(dir, summaryJson) {
   return versions ? { ok: true, versions, text } : { ok: false, reason: 'unreadable' };
 }
 
-/** The saved history only (never seeded): { current, versions }, null when there is none, false when it can't be used. */
+/**
+ * The saved history only (never seeded): { current, versions }, null when there is none, false when it isn't valid,
+ * or BUSY when it exists but can't be read right now.
+ */
+const BUSY = Object.freeze({ busy: true });
 function savedHistory(dir) {
   const text = readText(path.join(dir, VERSIONS_JSON));
   if (text === null) return null;
-  if (!isText(text)) return false;
+  if (!isText(text)) return BUSY;
   try { return parseVersions(JSON.parse(text)) || false; } catch { return false; }
 }
 
@@ -105,6 +109,7 @@ function markdownOwner(md, versions) {
 function derive(dir, { io = defaultIo() } = {}) {
   const versions = savedHistory(dir);
   if (versions === null) return 'none';
+  if (versions === BUSY) return 'pending';
   if (versions === false) return 'unreadable';
   const entry = versions.versions[versions.current];
   const jsonFile = path.join(dir, SUMMARY.SUMMARY_JSON), mdFile = path.join(dir, 'summary.md');
@@ -143,7 +148,7 @@ function committedJson(dir, { io } = {}) {
   derive(dir, io ? { io } : {});
   const json = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
   const versions = savedHistory(dir);
-  if (!versions) return json;
+  if (!versions || versions === BUSY) return json; // summary.json only ever holds a committed version
   return jsonFor(json, versions.versions[versions.current]);
 }
 
@@ -157,6 +162,7 @@ function committedMarkdown(dir, { io } = {}) {
   const md = readText(path.join(dir, 'summary.md'));
   if (!isText(md)) return '';
   const versions = savedHistory(dir);
+  if (versions === BUSY) return ''; // the pointer can't be read now: wait, rather than risk the wrong version
   if (!versions) return md;
   return markdownOwner(md, versions) === 'behind' ? markdownFor(dir, versions.versions[versions.current], md) : md;
 }

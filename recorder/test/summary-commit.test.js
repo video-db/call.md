@@ -327,3 +327,148 @@ test('the automatic summary never renames over a note added while a busy rename 
   assert.deepEqual([ctx.json().status, ctx.json().reason], ['skipped', 'existing']);
   assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false);
 });
+
+// ---- Codex round 3, on the roll-forward shape: no data loss in any of its six scenarios, or at any failed step
+
+const hashOf = (text) => S.summaryBodyHash(text);
+function history(ctx) { try { return JSON.parse(fs.readFileSync(path.join(ctx.dir, V.VERSIONS_JSON), 'utf8')); } catch { return null; } }
+/** No file is ever deleted, and every version the history had is still in it. */
+function assertNoLoss(ctx, before) {
+  for (const name of ['summary.md', 'summary.json']) assert.ok(fs.existsSync(path.join(ctx.dir, name)), `${name} still there`);
+  const had = before && before[V.VERSIONS_JSON] ? JSON.parse(before[V.VERSIONS_JSON]).versions.map((v) => v.markdown_hash) : [];
+  const now = (history(ctx) || { versions: [] }).versions.map((v) => v.markdown_hash);
+  for (const h of had) assert.ok(now.includes(h), 'no version lost');
+}
+/** Once nothing fails, one read brings everything to one committed version: summary.json and summary.md agree. */
+function assertConverges(ctx) {
+  ctx.rec.summaryIo = null;
+  appData.callDetail(ctx.root, ctx.id);
+  const json = JSON.parse(fs.readFileSync(path.join(ctx.dir, 'summary.json'), 'utf8'));
+  const md = fs.readFileSync(path.join(ctx.dir, 'summary.md'), 'utf8');
+  const h = history(ctx);
+  if (h) assert.equal(json.markdown_hash, h.versions[h.current].markdown_hash, 'summary.json is the pointer\'s version');
+  assert.equal(hashOf(md), json.markdown_hash, 'summary.md is that version too');
+  assert.equal(Commit.committedMarkdown(ctx.dir), md);
+}
+/** io that fails one file's write, with ENOSPC or with EBUSY while its before-hook reads the file. */
+function failAt(target, kind, t) {
+  return {
+    write: (file, text, opts) => {
+      if (path.basename(file) !== target) return store.writeFileAtomic(file, text, undefined, opts);
+      if (kind === 'ENOSPC') throw enospc();
+      const real = fs.readFileSync;
+      const restore = t.mock.method(fs, 'readFileSync', function (f, ...rest) { if (String(f) === String(file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real.call(this, f, ...rest); });
+      try { return store.writeFileAtomic(file, text, undefined, opts); } finally { restore.mock.restore(); }
+    },
+  };
+}
+
+for (const step of [V.VERSIONS_JSON, 'summary.json', 'summary.md']) {
+  for (const kind of ['ENOSPC', 'EBUSY']) {
+    test(`rewrite then switch with ${kind} at ${step}: nothing lost, readers never mixed, and it converges`, async (t) => {
+      const ctx = await ready(t, { replies: [first, rewritten] });
+      let before = ctx.snapshot();
+      ctx.rec.summaryIo = failAt(step, kind, t);
+      await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+      assertNoLoss(ctx, before);
+      if (step === V.VERSIONS_JSON) {
+        assert.deepEqual(ctx.snapshot(), before, 'the pointer failed: nothing changed');
+        assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.']);
+      } else {
+        assert.deepEqual(ctx.failed, [], 'the pointer was written: committed');
+        const md = Commit.committedMarkdown(ctx.dir, { io: failAt(step, kind, t) });
+        assert.ok(/## Risks/.test(md) && !/The team agreed on Friday\./.test(md), 'readers get the whole committed version');
+      }
+      assertConverges(ctx);
+      // And a switch back, failing at the same step.
+      ctx.rec.summaryIo = null;
+      if (step === V.VERSIONS_JSON) await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+      before = ctx.snapshot();
+      ctx.rec.summaryIo = failAt(step, kind, t);
+      const out = ctx.rec.selectSummaryVersion(ctx.id, 0);
+      assertNoLoss(ctx, before);
+      if (step === V.VERSIONS_JSON) { assert.equal(out.ok, false); assert.deepEqual(ctx.snapshot(), before); } else assert.equal(out.ok, true);
+      assertConverges(ctx);
+    });
+  }
+}
+
+test('Codex 1: a rewrite succeeds, then the person writes a note in the body: the note and the whole history stay', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const before = ctx.snapshot();
+  fs.appendFileSync(path.join(ctx.dir, 'summary.md'), '\nA note in the body.\n');
+  for (let i = 0; i < 3; i++) { appData.callDetail(ctx.root, ctx.id); Commit.derive(ctx.dir); }
+  assertNoLoss(ctx, before);
+  assert.equal(ctx.snapshot()[V.VERSIONS_JSON], before[V.VERSIONS_JSON]);
+  assert.equal(ctx.snapshot()['summary.json'], before['summary.json']);
+  assert.match(ctx.snapshot()['summary.md'], /A note in the body\./);
+});
+
+test('Codex 2: the pointer can\'t be read right now: Copy and Share wait instead of showing either version', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t); // pointer at v2, summary.md still v1
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (f, ...rest) { if (String(f).endsWith(V.VERSIONS_JSON)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real.call(this, f, ...rest); });
+  assert.equal(appData.summaryMarkdown(ctx.root, ctx.id), null, 'Copy waits');
+  assert.equal(require('../lib/review').loadMeeting(ctx.dir).summary, '', 'Share and Connect wait');
+  fs.readFileSync.mock.restore();
+  assert.match(appData.summaryMarkdown(ctx.root, ctx.id), /## Risks/, 'then the committed version');
+});
+
+test('Codex 3: EBUSY while rechecking summary.md is never read as an edit: nothing removed, and it finishes later', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  ctx.rec.summaryIo = failAt('summary.md', 'EBUSY', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.deepEqual(ctx.failed, []);
+  assert.equal(ctx.snapshot()['summary.md'], before['summary.md'], 'left as it was, not treated as theirs');
+  assertNoLoss(ctx, before);
+  assertConverges(ctx);
+  assert.match(ctx.snapshot()['summary.md'], /## Risks/);
+});
+
+test('Codex 4: a newer summary.md or history written by someone else meanwhile is never replaced or removed', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t); // summary.md behind
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  ctx.rec.summaryIo = null;
+  // Between derive's read and its rename, someone writes summary.md.
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  const io = { write: (file, text, opts) => { if (file === mdFile) fs.writeFileSync(mdFile, 'Theirs, written meanwhile.\n'); return store.writeFileAtomic(file, text, undefined, opts); } };
+  assert.equal(Commit.derive(ctx.dir, { io }), 'pending');
+  assert.equal(fs.readFileSync(mdFile, 'utf8'), 'Theirs, written meanwhile.\n');
+  assertNoLoss(ctx, null);
+});
+
+test('Codex 5: a malformed history is refused and nothing at all is touched, summary.md included', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const file = path.join(ctx.dir, V.VERSIONS_JSON);
+  const good = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const bad of [{ ...good, current: 7 }, { ...good, versions: good.versions.map((v) => ({ ...v, markdown_hash: undefined })) }, { ...good, versions: [null, ...good.versions] }, { versions: good.versions }]) {
+    fs.writeFileSync(file, JSON.stringify(bad));
+    const before = ctx.snapshot();
+    assert.equal(Commit.derive(ctx.dir), 'unreadable');
+    appData.callDetail(ctx.root, ctx.id);
+    assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'x' }).ok, false);
+    assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, false);
+    assert.deepEqual(ctx.snapshot(), before);
+  }
+});
+
+test('Codex 6: a version missing any array summary.md needs is refused, and switching to it never throws', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const file = path.join(ctx.dir, V.VERSIONS_JSON);
+  const good = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const key of ['overview', 'keyPoints', 'decisions', 'actionItems']) {
+    const bad = { ...good, versions: good.versions.map((v, i) => (i ? v : { ...v, summary: { ...v.summary, [key]: undefined } })) };
+    fs.writeFileSync(file, JSON.stringify(bad));
+    const before = ctx.snapshot();
+    assert.doesNotThrow(() => ctx.rec.selectSummaryVersion(ctx.id, 0));
+    assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, false, key);
+    assert.deepEqual(ctx.snapshot(), before);
+  }
+});

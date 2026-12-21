@@ -21,9 +21,13 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** fs.renameSync, tried again a few times when the system refuses it for a moment. */
-function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
+/**
+ * fs.renameSync, tried again a few times when the system refuses it for a moment. before(), when given, runs before
+ * every attempt and may throw to abort (a file the person may edit is rechecked each time, not only once).
+ */
+function renameRetrying(from, to, { tries = 5, rename = fs.renameSync, before = null } = {}) {
   for (let attempt = 1; ; attempt++) {
+    if (before) before();
     try {
       rename(userPath(from), userPath(to));
       return;
@@ -34,14 +38,17 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
   }
 }
 
-/** Write to a temp file, then rename, so readers never see half a file. */
-function writeFileAtomic(file, data, mode = FILE_MODE) {
+/**
+ * Write to a temp file, then rename, so readers never see half a file. options.before runs before each rename attempt
+ * and may throw to abort, leaving the file as it was (renameRetrying); options.rename stands in for fs.renameSync in tests.
+ */
+function writeFileAtomic(file, data, mode = FILE_MODE, { before = null, rename } = {}) {
   userPath(file);
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
-    renameRetrying(tmp, file);
+    renameRetrying(tmp, file, { before, ...(rename ? { rename } : {}) });
   } catch (error) {
     try {
       fs.unlinkSync(userPath(tmp));

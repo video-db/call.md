@@ -143,6 +143,7 @@ Your meetings are in a folder named Call.md in your home folder: `~/Call.md` on 
     transcript.md   the readable transcript, updated during the call
     summary.md      overview, key points, decisions, action items
     summary.json    summary generation state and transcript references
+    summary-versions.json  earlier summary versions, after a Rewrite (up to five)
     actions.json    the action items you ticked on the call's page
     metrics.md      talk ratio, pace, questions
     coach-review.md the coach's take on the whole call
@@ -156,6 +157,8 @@ Times in `transcript.md` count from the start of the meeting. Times on the call'
 On a Mac, the app from the disk image is `/Applications/Call.md.app`, with its settings, sign-in and logs in `~/Library/Application Support/Call.md`. The plugin's own app is `~/Applications/Call.md.app`; everything else of the plugin's, such as your settings, your sign-in, the recorder's runtime, its logs and the `ask/` folder, is in the plugin's data folder, under `~/.claude/plugins/data/`.
 
 In the data folder, the app's or the plugin's, your sign-in is the encrypted file `auth.enc`. On macOS and Linux the key it is encrypted with is beside it, in `credentials.key`; on Windows, Windows keeps it. Both can be read only by your account on the computer.
+
+One Call.md app per meetings folder: two copies of Call.md writing to the same folder (for example started with different `--data-dir` settings) are not supported. Whenever Call.md puts another summary version in place, the file it replaces is kept beside it as `summary (kept <date> <time> #n).md`, and when it held your edits the call's page tells you once. Call.md never deletes a copy with your edits; older copies of its own text go to the Trash, newest five kept. macOS and Windows use the system Trash or Recycle Bin, and Linux uses the desktop trash if there is one; otherwise the copy is kept.
 
 ## Privacy and data
 

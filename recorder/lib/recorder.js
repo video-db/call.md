@@ -28,6 +28,8 @@ const AI = require('./coach-ai');
 const SUMMARY = require('./summary-ai');
 const { inviteeNames } = require('./invitees');
 const summaryEngines = require('./summary-engines');
+const Versions = require('./summary-versions');
+const Commit = require('./summary-commit');
 const claudeDirect = require('./claude-direct');
 const SP = require('./speakers');
 const { MeetingWatch } = require('./meeting-watch');
@@ -530,6 +532,7 @@ class Recorder {
     });
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.summaryRewrites = new Set(); // calls whose summary is being rewritten (Rewrite on the call's page)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -5217,14 +5220,26 @@ class Recorder {
 
   linkRecordingInSummary(dir, playerUrl) {
     if (!playerUrl) return;
+    // Call.md's own header change waits while a summary version is being put in place (lib/summary-commit.js), so it
+    // can never make that file look touched. The link is in info.json, and every version written later carries it.
+    if (Commit.replacing(dir)) return;
     const file = path.join(dir, 'summary.md');
-    const text = store.readText(file);
-    if (!text) return;
+    const text = Commit.readText(file);
+    if (typeof text !== 'string' || !text) return;
     const line = `**Recording:** [Watch the recording](${playerUrl})`;
     const next = /^\*\*Recording:\*\*.*$/m.test(text)
       ? text.replace(/^\*\*Recording:\*\*.*$/m, line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, `$1\n${line}`);
-    if (next !== text) store.writeFileAtomic(file, next);
+    if (next === text) return;
+    const wasOwn = Commit.isOwnMarkdown(dir, Buffer.from(text, 'utf8'));
+    try {
+      // Rechecked before each rename attempt: an edit made meanwhile wins, and the link waits for the next version.
+      store.writeFileAtomic(file, next, undefined, { before: () => { if (Commit.readText(file) !== text) throw Object.assign(new Error('summary.md changed'), { code: 'SUMMARY_EDITED' }); } });
+    } catch (error) {
+      if (!error || error.code !== 'SUMMARY_EDITED') throw error;
+      return;
+    }
+    if (wasOwn) Commit.recordOwnMarkdown(dir, Buffer.from(next, 'utf8'));
   }
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.
@@ -6067,6 +6082,53 @@ class Recorder {
     return true;
   }
 
+  /**
+   * One summary reply from the chosen engine for promptText: { summary, engine, fallback }, { stop } when Call.md is
+   * closing or summaries were turned off, or { signin, fallback } when VideoDB is needed and no one is signed in.
+   * Claude Code or Codex writes it when chosen; whenever it can't, VideoDB does. Throws on VideoDB's own errors.
+   */
+  async writeSummaryText({ meetingId, info, settings, promptText, sources, stopped, held = {}, rewrite = false }) {
+    let summary = null;
+    let engine = 'videodb';
+    let fallback = {};
+    const chosen = summaryEngines.engineOf(settings);
+    if (chosen === 'claude' || chosen === 'codex') {
+      // The person's own Claude Code or Codex writes it; whenever it can't, VideoDB does, as before.
+      const canSend = () => !stopped() && summaryEngines.engineOf(this.d.getSettings()) === chosen;
+      let reason = 'failed';
+      try {
+        const log = (level, msg, fields) => this.log(level, msg, { meetingId, ...fields });
+        const write = chosen === 'claude' ? this.d.claudeText || claudeText : this.d.codexText;
+        const r = write && canSend() ? await write(promptText, log, canSend) : { ok: false, reason: 'not found' };
+        if (r?.ok === true) {
+          summary = SUMMARY.parseSummary(r.text, sources, { rewrite });
+          reason = 'unreadable';
+        } else if (['not found', 'signed out', 'limit', 'offline', 'timeout'].includes(r?.reason)) {
+          reason = r.reason;
+        }
+      } catch {
+        // A launcher or parser failure must not expose the prompt or prevent VideoDB from trying.
+      }
+      const stop = stopped();
+      if (stop) return { stop };
+      if (summary) engine = chosen;
+      else fallback = held.fallback = { fell_back_from: chosen, fallback_reason: reason };
+    }
+    if (!summary) {
+      const vdb = info.collection_id ? await this.client() : null;
+      const stop = stopped();
+      if (stop) return { stop };
+      if (!vdb) return { signin: true, fallback };
+      const raw = await withTimeout(vdb.generateText(info.collection_id, promptText, {
+        model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
+      }), AI_REVIEW_TIMEOUT_MS, 'The summary');
+      const after = stopped();
+      if (after) return { stop: after };
+      summary = SUMMARY.parseSummary(raw, sources, { rewrite });
+    }
+    return { summary, engine, fallback };
+  }
+
   /** One generation per call, with timestamps and quotes resolved from its saved transcript. */
   summarizeMeeting(meetingId) {
     if (this.summaryJobs.has(meetingId)) return this.summaryJobs.get(meetingId);
@@ -6081,7 +6143,7 @@ class Recorder {
       const info = store.readJson(path.join(dir, 'info.json'), null);
       if (!info || ['recording', 'starting'].includes(info.status)) return null;
       const saveState = state => {
-        const next = { ...state, at: Date.now() };
+        const next = { at: Date.now(), ...state };
         if (['ready', 'skipped', 'failed'].includes(state.status)) {
           this.track('callmd_summary_finished', { status: state.status, error_code: state.reason, custom_prompt: Boolean(SUMMARY.summaryPromptFrom(this.d.getSettings())) });
         }
@@ -6099,63 +6161,196 @@ class Recorder {
         if (this.d.getSettings().summary === false) return { status: 'skipped', reason: 'disabled', message: 'Summaries are off in Settings.' };
         return null;
       };
-      let fallback = {};
+      const held = { fallback: {} }; // a Claude Code or Codex fallback, kept for a VideoDB error too
       try {
         // The calendar meeting's title only, as untrusted data; never its invitees.
         const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info) });
-        let summary = null;
-        let engine = 'videodb';
-        const chosen = summaryEngines.engineOf(settings);
-        if (chosen === 'claude' || chosen === 'codex') {
-          // The person's own Claude Code or Codex writes it; whenever it can't, VideoDB does, as before.
-          const canSend = () => !stopped() && summaryEngines.engineOf(this.d.getSettings()) === chosen;
-          let reason = 'failed';
-          try {
-            const log = (level, msg, fields) => this.log(level, msg, { meetingId, ...fields });
-            const write = chosen === 'claude' ? this.d.claudeText || claudeText : this.d.codexText;
-            const r = write && canSend() ? await write(promptText, log, canSend) : { ok: false, reason: 'not found' };
-            if (r?.ok === true) {
-              summary = SUMMARY.parseSummary(r.text, sources);
-              reason = 'unreadable';
-            } else if (['not found', 'signed out', 'limit', 'offline', 'timeout'].includes(r?.reason)) {
-              reason = r.reason;
-            }
-          } catch {
-            // A launcher or parser failure must not expose the prompt or prevent VideoDB from trying.
-          }
-          const stop = stopped();
-          if (stop) return saveState(stop);
-          if (summary) engine = chosen;
-          else fallback = { fell_back_from: chosen, fallback_reason: reason };
-        }
-        if (!summary) {
-          const vdb = info.collection_id ? await this.client() : null;
-          const stop = stopped();
-          if (stop) return saveState(stop);
-          if (!vdb) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
-          const raw = await withTimeout(vdb.generateText(info.collection_id, promptText, {
-            model: SUMMARY.SUMMARY_MODEL, json: true, maxTokens: SUMMARY.SUMMARY_MAX_TOKENS, temperature: 0.2,
-          }), AI_REVIEW_TIMEOUT_MS, 'The summary');
-          const after = stopped();
-          if (after) return saveState(after);
-          summary = SUMMARY.parseSummary(raw, sources);
-        }
+        const written = await this.writeSummaryText({ meetingId, info, settings, promptText, sources, stopped, held });
+        if (written.stop) return saveState(written.stop);
+        const { fallback } = written;
+        if (written.signin) return saveState({ status: 'failed', ...fallback, reason: 'signin', message: this.credentialMessage('Sign in to VideoDB to write the summary.') });
+        const { summary, engine } = written;
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         const latest = store.readJson(path.join(dir, 'info.json'), info);
-        const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
-        const merged = SUMMARY.mergeSummaryMarkdown(store.readText(markdownFile), generated);
+        const at = Date.now();
+        const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary, new Date(at));
+        const base = store.readText(markdownFile);
+        const merged = SUMMARY.mergeSummaryMarkdown(base, generated);
         if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-        store.writeFileAtomic(markdownFile, merged);
-        const result = saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
+        // Rechecked before every rename attempt: a note the person adds while a busy rename is retried wins.
+        const kept = () => saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
+        try {
+          store.writeFileAtomic(markdownFile, merged, undefined, { before: () => { const now = Commit.readText(markdownFile); if (now && typeof now === 'object') throw now.error; if ((now || '') !== base) throw Object.assign(new Error('summary.md changed'), { code: 'SUMMARY_EDITED' }); }, ...(this.summaryRename ? { rename: this.summaryRename } : {}) });
+        } catch (error) {
+          if (error && error.code === 'SUMMARY_EDITED') return kept();
+          throw error;
+        }
+        const pure = Commit.isPureHeader(dir, merged);
+        const result = saveState({ status: 'ready', at, engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), ...(pure ? { file_hashes: [Commit.fullHash(Buffer.from(merged, 'utf8'))] } : {}), summary });
         return result;
       } catch (error) {
         const credit = credits.asInsufficientCredit(error, this.billingUrl());
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
-        return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
+        return saveState({ status: 'failed', ...held.fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }
     }).finally(() => this.summaryJobs.delete(meetingId));
     this.summaryJobs.set(meetingId, job);
     return job;
+  }
+
+  /**
+   * Whether Rewrite can run on a call now: its summary is ready, Call.md's own (summary.md unedited since it was
+   * written) and nothing else is writing it. { ok, dir, current, versions } or { ok: false, message }.
+   */
+  summaryCommitOptions() {
+    return {
+      ...(this.summaryIo ? { io: this.summaryIo } : {}),
+      ...(typeof this.d?.trash === 'function' ? { trash: this.d.trash } : {}),
+    };
+  }
+
+  summaryRewritable(meetingId) {
+    const dir = P.meetingDir(this.d.dataDir, meetingId);
+    if (this.summaryJobs.has(meetingId)) return { ok: false, reason: 'busy', message: 'The summary is already being written.' };
+    // The derived files are brought forward to the saved history first (lib/summary-commit.js); never back.
+    const derived = Commit.derive(dir, this.summaryCommitOptions());
+    if (derived === 'unreadable') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s earlier summaries.' };
+    if (derived === 'pending') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
+    if (derived === 'edited') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
+    const current = Commit.committedJson(dir);
+    if (current === undefined) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
+    if (current?.status !== 'ready') return { ok: false, reason: 'none', message: 'This call has no written summary to rewrite.' };
+    // Only a readable summary.md that differs is the person's edit; one that can't be read now is a failure, not an edit.
+    const markdown = Commit.readText(path.join(dir, 'summary.md'));
+    if (typeof markdown !== 'string' && markdown !== null) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s summary. Try again.' };
+    const loaded = Commit.loadVersions(dir, current);
+    if (!loaded.ok) return { ok: false, reason: loaded.reason === 'none' ? 'none' : 'unreadable', message: loaded.reason === 'none' ? 'This call has no written summary to rewrite.' : 'Call.md couldn’t read this call’s earlier summaries.' };
+    if (Commit.markdownOwner(markdown, loaded.versions) !== 'current') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
+    return { ok: true, dir, current, markdown, versions: loaded.versions, historyText: loaded.text };
+  }
+
+  /** Whether this call's summary is being rewritten now, for its page's Rewriting… state. */
+  summaryRewriting(meetingId) {
+    return this.summaryRewrites.has(meetingId);
+  }
+
+  /**
+   * Shows one version: ONE atomic write of summary-versions.json, the pointer (lib/summary-commit.js), only while that
+   * file is still exactly as read. summary.json and summary.md then follow it, forward only. { ok: true } once
+   * committed; { ok: true, edited: true } when summary.md became the person's own meanwhile (theirs stays); or
+   * { ok: false, reason: 'error' | 'changed' } with nothing changed.
+   */
+  commitSummaryVersion(ready, versions) {
+    const out = Commit.commitVersions(ready.dir, versions, ready.historyText, this.summaryCommitOptions());
+    if (!out.ok) {
+      this.log('warn', 'summary version not saved', { reason: out.reason, code: out.error?.code || null });
+      return { ok: false, reason: out.reason };
+    }
+    if (out.derived === 'pending') this.log('info', 'summary files follow the new version later', {});
+    return { ok: true, ...(out.derived === 'edited' ? { edited: true } : {}) };
+  }
+
+  /**
+   * Rewrite on a call's page: one more summary written with the person's instruction, on the engine chosen in Settings,
+   * then shown as the newest version (lib/summary-versions.js). It spends what one summary does and asks nothing more.
+   * Returns at once ({ ok } or { ok: false, message }); the page follows through rerenderReview, and a failure keeps the
+   * shown version and says so (d.summaryRewriteFailed).
+   */
+  rewriteSummary(meetingId, { instruction = '', chips = 0 } = {}) {
+    if (this.closed || this.quitting) return { ok: false, message: 'Call.md is closing.' };
+    // Over the limit is refused, never cut: the person sees why, and nothing they typed is silently dropped.
+    if (typeof instruction === 'string' && instruction.replace(/\r\n?/g, '\n').trim().length > Versions.MAX_INSTRUCTION) return { ok: false, message: 'Keep it under 2,000 characters.' };
+    const words = Versions.cleanInstruction(instruction);
+    if (!words) return { ok: false, message: 'Say what should change.' };
+    const ready = this.summaryRewritable(meetingId);
+    if (!ready.ok) return ready;
+    const { dir } = ready;
+    const settings = this.d.getSettings();
+    const engineChosen = summaryEngines.engineOf(settings);
+    const props = { engine: engineChosen, chips: Math.min(Array.isArray(chips) ? chips.length : Number(chips) || 0, 9), version: Math.min(ready.versions.versions.length + 1, Versions.MAX_VERSIONS) };
+    this.track('callmd_summary_rewrite_started', props);
+    this.summaryRewrites.add(meetingId);
+    const finish = (status, reason, message) => {
+      this.track('callmd_summary_rewrite_finished', { ...props, status, ...(reason ? { error_code: reason } : {}) });
+      if (status !== 'ready' && message && typeof this.d.summaryRewriteFailed === 'function') this.d.summaryRewriteFailed(meetingId, message);
+      return { status, reason };
+    };
+    const job = Promise.resolve().then(async () => {
+      const info = store.readJson(path.join(dir, 'info.json'), null);
+      const model = R.buildReview(R.loadMeeting(dir));
+      const sources = SUMMARY.summarySources(model.segments);
+      if (!info || !sources.length) return finish('failed', 'no_speech', 'Couldn’t rewrite the summary. The current one is kept.');
+      const stopped = () => (this.closed || this.quitting ? { status: 'failed', reason: 'interrupted' } : null);
+      try {
+        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), instruction: words });
+        const written = await this.writeSummaryText({ meetingId, info, settings, promptText, sources, stopped, rewrite: true });
+        if (written.stop) return finish('failed', 'interrupted', null);
+        if (written.signin) return finish('failed', 'signin', this.credentialMessage('Sign in to VideoDB to rewrite the summary.'));
+        if (!written.summary) return finish('failed', 'unreadable', 'Couldn’t rewrite the summary. The current one is kept.');
+        // Read again: the person may have chosen another version or edited summary.md while this ran.
+        const now = this.summaryRewritableNow(meetingId);
+        // The person's edit wins quietly; anything else that stops the save (an unreadable history or summary) is a
+        // failure the window reports, and nothing is written.
+        if (!now.ok && now.reason === 'edited') return finish('skipped', 'existing', null);
+        if (!now.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
+        // The body's hash identifies this version's summary.md, whatever header the file has (lib/summary-commit.js).
+        const markdownHash = SUMMARY.summaryBodyHash(SUMMARY.summaryMarkdown({ title: '', startedAt: 0, durationSec: 0 }, written.summary));
+        const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, markdown_hash: markdownHash, instruction: words, ...written.fallback };
+        let hashFailed = false;
+        const nextVersions = Versions.addVersion(now.versions, entry, {
+          hashesOf: (evicted) => {
+            const hashes = Commit.entryByteHashes(dir, evicted);
+            if (!hashes) { hashFailed = true; return []; }
+            return hashes;
+          },
+        });
+        if (hashFailed) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
+        const saved = this.commitSummaryVersion(now, nextVersions);
+        if (!saved.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
+        if (saved.edited) return finish('skipped', 'existing', null);
+        return finish('ready');
+      } catch (error) {
+        const credit = credits.asInsufficientCredit(error, this.billingUrl());
+        this.log('warn', 'summary rewrite failed', { meetingId, reason: credit ? 'credits' : 'error' });
+        return finish('failed', credit ? 'credits' : 'error', credit ? 'Not enough VideoDB credits to rewrite the summary.' : 'Couldn’t rewrite the summary. The current one is kept.');
+      }
+    }).finally(() => {
+      this.summaryRewrites.delete(meetingId);
+      this.summaryJobs.delete(meetingId);
+      this.rewriteChanged(meetingId);
+    });
+    // One writer per call: an automatic summary or Try again never runs alongside a rewrite.
+    this.summaryJobs.set(meetingId, job);
+    this.rewriteChanged(meetingId);
+    return { ok: true, job };
+  }
+
+  /** The call's pages follow a rewrite or another version: the window's (d.summaryRewriteChanged) and the browser's. */
+  rewriteChanged(meetingId) {
+    if (this.closed) return;
+    if (typeof this.d.summaryRewriteChanged === 'function') this.d.summaryRewriteChanged(meetingId);
+    this.rerenderReview(meetingId);
+  }
+
+  /** summaryRewritable without the running-job check, for the rewrite's own job when its reply arrives. */
+  summaryRewritableNow(meetingId) {
+    const job = this.summaryJobs.get(meetingId);
+    this.summaryJobs.delete(meetingId);
+    try { return this.summaryRewritable(meetingId); } finally { if (job) this.summaryJobs.set(meetingId, job); }
+  }
+
+  /** The call's page chose another version: it becomes the summary everywhere (summary.md, summary.json). */
+  selectSummaryVersion(meetingId, index) {
+    const ready = this.summaryRewritable(meetingId);
+    if (!ready.ok) return ready;
+    const versions = Versions.selectVersion(ready.versions, index);
+    if (!versions) return { ok: false, message: 'That version is no longer there.' };
+    if (versions.current === ready.versions.current) return { ok: true };
+    const saved = this.commitSummaryVersion(ready, versions);
+    if (!saved.ok) return { ok: false, message: 'Couldn’t switch to that version. Try again.' };
+    this.track('callmd_summary_version_shown', { version: versions.current + 1, count: versions.versions.length });
+    this.rewriteChanged(meetingId);
+    return { ok: true };
   }
 
   /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. */

@@ -9,6 +9,8 @@ const R = require('./review');
 const speakers = require('./speakers');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
+const Versions = require('./summary-versions');
+const Commit = require('./summary-commit');
 
 function callDir(dataDir, id) {
   if (!P.isMeetingId(id)) return null;
@@ -110,7 +112,9 @@ function ticked(dir, items) {
 function setTick(dataDir, id, item, done) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const items = actionItemsOf(store.readJson(path.join(dir, 'summary.json'), null));
+  const committed = Commit.committedJson(dir);
+  if (committed === undefined) return { ok: false, message: 'Call.md couldn’t save that. Try again.' }; // wait, never guess
+  const items = actionItemsOf(committed);
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
   const kept = ticked(dir, items).filter((t) => t !== item);
   store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
@@ -121,23 +125,55 @@ function callDetail(dataDir, id, options = {}) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
   const now = options.now || Date.now();
-  const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', 'coach.json', ACTIONS_JSON].map(name => {
+  // The summary files are brought forward to the saved version pointer before the call is read (never back).
+  Commit.derive(found.dir);
+  const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', Versions.VERSIONS_JSON, 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
+  // A busy summary file means wait: never a cached model that may say ready, never a guess (lib/summary-commit.js).
+  const readable = Commit.available(found.dir);
   const cached = detailCache.get(found.dir);
-  if (cached && cached.stamp === stamp && now < cached.until) return cached.model;
+  if (readable && cached && cached.stamp === stamp && now < cached.until) return cached.model;
   const model = R.buildReview(R.loadMeeting(found.dir), options);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
-  model.summaryData = store.readJson(path.join(found.dir, 'summary.json'), null);
-  if (model.summaryData?.status === 'ready' && model.summaryData.markdown_hash !== summaryBodyHash(store.readText(path.join(found.dir, 'summary.md')))) {
-    model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
+  // The shown version, even before summary.json caught up. While the pointer or summary.md can't be read, the page
+  // waits (the summary shows as being written) and nothing is cached, so the next refresh tries again.
+  const data = readable ? Commit.committedJson(found.dir) : undefined;
+  let busy = data === undefined;
+  model.summaryData = busy ? { status: 'pending' } : data;
+  if (!busy && model.summaryData?.status === 'ready') {
+    const md = Commit.committedMarkdown(found.dir);
+    if (md === '' || !Commit.available(found.dir)) { busy = true; model.summaryData = { status: 'pending' }; }
+    else if (model.summaryData.markdown_hash !== summaryBodyHash(md)) model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
   }
   model.ticks = ticked(found.dir, actionItemsOf(model.summaryData));
   if (detailCache.size >= 20) detailCache.delete(detailCache.keys().next().value);
   const waits = Object.values(model.waitUntil || {}).filter(v => Number.isFinite(v) && v > now);
-  detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
+  if (!busy) detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
   return model;
+}
+
+/**
+ * A call's summary versions for its page (Rewrite): { count, current, list: [{ at, instruction }] }, or null while it
+ * has no ready summary. A call never rewritten has one version, its summary.json.
+ */
+function summaryVersions(dataDir, id) {
+  const dir = callDir(dataDir, id);
+  if (!dir) return null;
+  const loaded = Commit.loadVersions(dir, Commit.committedJson(dir));
+  return loaded.ok ? Versions.publicVersions(loaded.versions) : null;
+}
+
+/** A hand edit Call.md set aside as "summary (kept <date> <time> #n).md", not yet told to the person: its name, or null. */
+function summaryKeptEdit(dataDir, id) {
+  const dir = callDir(dataDir, id);
+  return dir ? Commit.keptEdit(dir) : null;
+}
+/** The person was told about it. */
+function summaryKeptEditSeen(dataDir, id, name) {
+  const dir = callDir(dataDir, id);
+  return dir ? Commit.keptEditSeen(dir, name) : false;
 }
 
 function askTarget(dataDir, id) {
@@ -155,7 +191,7 @@ function askTarget(dataDir, id) {
  */
 function summaryMarkdown(dataDir, id) {
   const dir = callDir(dataDir, id);
-  const text = dir ? store.readText(path.join(dir, 'summary.md')) : '';
+  const text = dir ? Commit.committedMarkdown(dir) : ''; // never a Rewrite's unfinished text
   if (!text || hasSummaryPlaceholder(text)) return null;
   return `${text.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim()}\n`;
 }
@@ -166,4 +202,4 @@ function seekTime(at, duration) {
 
 const { playerLink } = R; // Copy link and Open recording check a link as the browser call page's Copy link does
 
-module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick };
+module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, summaryVersions, summaryKeptEdit, summaryKeptEditSeen, setTick };

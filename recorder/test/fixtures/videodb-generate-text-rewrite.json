@@ -1,0 +1,181 @@
+{
+ "sdk": "videodb 0.4.3",
+ "recorded_at": "2026-12-21",
+ "sources": [
+  {
+   "id": 0,
+   "at": 3,
+   "quote": "Thanks for joining. Today we decide the onboarding launch date.",
+   "speaker": "You"
+  },
+  {
+   "id": 1,
+   "at": 14,
+   "quote": "Design is done. I can ship the two step setup on Friday.",
+   "speaker": "Them"
+  },
+  {
+   "id": 2,
+   "at": 29,
+   "quote": "Good, then we ship Friday and keep the old flow behind a flag.",
+   "speaker": "You"
+  },
+  {
+   "id": 3,
+   "at": 41,
+   "quote": "One risk: the pricing test starts the same day and may skew activation numbers.",
+   "speaker": "Them"
+  },
+  {
+   "id": 4,
+   "at": 58,
+   "quote": "Noted. Priya, can you move the pricing test to next week?",
+   "speaker": "You"
+  },
+  {
+   "id": 5,
+   "at": 70,
+   "quote": "Yes, I will move it and tell the growth team by Wednesday.",
+   "speaker": "Them"
+  },
+  {
+   "id": 6,
+   "at": 88,
+   "quote": "And Sam owns the release checklist. Anything else?",
+   "speaker": "You"
+  },
+  {
+   "id": 7,
+   "at": 97,
+   "quote": "No, that covers it.",
+   "speaker": "Them"
+  }
+ ],
+ "automatic": {
+  "output": {
+   "actionItems": [
+    {
+     "source": 1,
+     "text": "\"I can ship the two step setup on Friday.\""
+    },
+    {
+     "source": 5,
+     "text": "Move the pricing test to next week and tell the growth team by Wednesday (confirmed: \"Yes, I will move it and tell the growth team by Wednesday\")."
+    },
+    {
+     "source": 6,
+     "text": "Sam owns the release checklist."
+    }
+   ],
+   "decisions": [
+    {
+     "source": 2,
+     "text": "Ship the onboarding two-step setup on Friday and keep the old flow behind a flag."
+    }
+   ],
+   "keyPoints": [
+    {
+     "source": 1,
+     "text": "Design is complete; two-step setup ready to ship on Friday."
+    },
+    {
+     "source": 3,
+     "text": "Risk: the pricing test starts the same day and may skew activation numbers."
+    },
+    {
+     "source": 2,
+     "text": "Plan to keep the old flow behind a flag during rollout."
+    },
+    {
+     "source": 6,
+     "text": "Sam owns the release checklist."
+    }
+   ],
+   "overview": [
+    {
+     "source": 0,
+     "text": "Meeting to decide the onboarding launch date."
+    },
+    {
+     "source": 1,
+     "text": "Design is done and the two-step setup can be shipped on Friday."
+    },
+    {
+     "source": 2,
+     "text": "Decision to ship Friday and keep the old flow behind a flag."
+    }
+   ]
+  }
+ },
+ "rewrite": {
+  "output": {
+   "actionItems": [
+    {
+     "source": 1,
+     "text": "Ship the two-step onboarding setup on Friday (speaker who said \"I can ship\")."
+    },
+    {
+     "source": 2,
+     "text": "Keep the old onboarding flow behind a feature flag."
+    },
+    {
+     "source": 5,
+     "text": "Move the pricing test to next week and tell the growth team by Wednesday — Priya."
+    },
+    {
+     "source": 6,
+     "text": "Maintain the release checklist under Sam's ownership."
+    }
+   ],
+   "decisions": [
+    {
+     "source": 2,
+     "text": "Ship the onboarding flow on Friday and keep the old flow behind a feature flag."
+    },
+    {
+     "source": 6,
+     "text": "Sam owns the release checklist."
+    }
+   ],
+   "extra": {
+    "items": [
+     {
+      "source": 3,
+      "text": "The pricing test starting the same day may skew activation numbers."
+     }
+    ],
+    "title": "Risks"
+   },
+   "keyPoints": [
+    {
+     "source": 1,
+     "text": "Design is done and the two-step setup is ready to ship."
+    },
+    {
+     "source": 3,
+     "text": "A pricing test is scheduled to start the same day and may skew activation numbers."
+    },
+    {
+     "source": 7,
+     "text": "No other items were raised at the end of the call."
+    }
+   ],
+   "order": [
+    "actionItems",
+    "extra",
+    "decisions",
+    "keyPoints"
+   ],
+   "overview": [
+    {
+     "source": 0,
+     "text": "Purpose: decide the onboarding launch date."
+    },
+    {
+     "source": 2,
+     "text": "Decision reached to ship the onboarding two-step setup on Friday."
+    }
+   ]
+  }
+ }
+}

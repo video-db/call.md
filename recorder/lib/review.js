@@ -31,6 +31,7 @@ const path = require('path');
 const store = require('./store');
 const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
+const Commit = require('./summary-commit');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
 const { SERVERS } = require('./release');
@@ -62,8 +63,9 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
     dir,
     info: info || {},
     events: store.readJsonLines(path.join(dir, 'events.jsonl')),
-    summary: store.readText(path.join(dir, 'summary.md')) || '',
-    summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
+    // As committed: a Rewrite's unfinished commit never shows on the page, in Share or to Connect (lib/summary-commit.js).
+    summary: Commit.committedMarkdown(dir, { readOnly: true }), // read-only: only Call.md's main process writes
+    summaryData: Commit.committedJson(dir, { readOnly: true }) ?? null, // the shown version, following summary-versions.json; null while it can't be read
     coach: store.readJson(path.join(dir, COACH_JSON), null),
   };
 }

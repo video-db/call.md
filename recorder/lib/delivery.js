@@ -436,15 +436,17 @@ class Delivery {
     return this.handed.get(recordingId);
   }
 
-  /** Writes a count; one that cannot be written stays in memory (this launch still counts it) and is written again later. */
-  keepCount(sessionId, recordingId, n) {
-    if (!this.d.tokens) return;
+  /** Writes a count. Returns whether it is on disk; one that could not be written is kept to be written again later. */
+  keepCount(sessionId, recordingId, n, { retry = true } = {}) {
+    if (!this.d.tokens) return true;
     try {
       this.d.tokens.write(sessionId, recordingId, n);
       this.dirty.delete(recordingId);
+      return true;
     } catch (error) {
-      this.dirty.set(recordingId, { sessionId, n });
+      if (retry) this.dirty.set(recordingId, { sessionId, n });
       this.log('info', 'recording file: could not keep how many tokens it took, will try again', { error: String((error && error.message) || error) });
+      return false;
     }
   }
 
@@ -509,24 +511,30 @@ class Delivery {
       this.schedule(this.t.lookEveryMs);
       return false;
     }
-    // The budget is reserved before the command goes (and kept, so a restart cannot lose it): a slow answer, or none, can
-    // not let a second hand-over take the file past its budget. A definite refusal gives the reservation back; a late
-    // refusal does too; an answer that never comes keeps it, as the token may well have been taken.
-    if (this.cap) this.reserve(sessionId, job.recordingId, +1);
-    const sent = Promise.resolve().then(() => client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token }));
-    let late = false;
+    // The budget is reserved before the command goes, and the command waits for the reservation to be on disk, so a restart
+    // can not lose it: a slow answer, or none, can not let a second hand-over take the file past its budget. A write that
+    // fails sends nothing and counts nothing (the next try reserves again, so nothing is counted twice). A definite refusal
+    // gives the reservation back; a late refusal does too; an answer that never comes keeps it, as the token may have been taken.
+    if (this.cap && !this.reserve(sessionId, job.recordingId, +1)) {
+      if (this.asked.get(job.recordingId) === request) this.asked.delete(job.recordingId);
+      this.schedule(this.t.lookEveryMs);
+      return false;
+    }
+    let sent = null;
     try {
-      // The token goes to the capture program only, and is never logged.
+      // The token goes to the capture program only, and is never logged. The command goes at once after the checks above
+      // (nothing in between waits), as it always did.
+      sent = client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token });
       await withTimeout(sent, this.t.commandMs, 'relayRecording');
       if (current() && this.job(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
       this.schedule(this.t.lookEveryMs);
       return true;
     } catch (error) {
-      late = codeOf(error) === 'timeout' && error.code === 'timeout';
+      const late = error && error.code === 'timeout';
       // "Already running" and "not finalized" are fine: the capture program is on it, or will ask.
       this.log('info', 'recording file: the token was not taken', { code: codeOf(error) });
       if (this.cap) {
-        if (late) sent.then(() => {}, (answer) => this.refundIfRefused(sessionId, job.recordingId, answer)); // the answer may still come
+        if (late && sent && typeof sent.then === 'function') sent.then(() => {}, (answer) => this.refundIfRefused(sessionId, job.recordingId, answer)); // the answer may still come
         else this.refundIfRefused(sessionId, job.recordingId, error);
       }
       this.schedule(this.t.lookEveryMs);
@@ -540,10 +548,21 @@ class Delivery {
     return code !== null && code !== 'timeout';
   }
 
+  /**
+   * Moves a file's count by one. A reservation (+1) is made only once it is on disk: it returns false, and nothing changes,
+   * when it could not be written. A refund (-1) is made in memory at once and written when the disk lets it (the higher
+   * count on disk meanwhile can only hold a file back, never give it more).
+   */
   reserve(sessionId, recordingId, by) {
     const n = Math.max(0, (this.handed.get(recordingId) ?? 0) + by);
+    if (by > 0) {
+      if (!this.keepCount(sessionId, recordingId, n, { retry: false })) return false; // not written, so not made: nothing to write later
+      this.handed.set(recordingId, n);
+      return true;
+    }
     this.handed.set(recordingId, n);
     this.keepCount(sessionId, recordingId, n);
+    return true;
   }
 
   refundIfRefused(sessionId, recordingId, error) {

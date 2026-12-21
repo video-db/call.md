@@ -15,7 +15,7 @@ const { FakeCaptureClient, tick } = require('./helpers');
 
 const FAST = { commandMs: 100, finishWaitMs: 200, lookEveryMs: 20, tokenEveryMs: 40, shutdownMs: 50, resumeMs: 5, restartMs: 20 };
 
-function build() {
+function build({ onRelease = null } = {}) {
   FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
   const seen = { ready: [], failed: [], tokens: 0 };
@@ -25,7 +25,10 @@ function build() {
     token: async () => {
       seen.tokens += 1;
       const value = `tok-${seen.tokens}`;
-      return () => value;
+      return () => {
+        if (onRelease) onRelease();
+        return value;
+      };
     },
     knows: (id) => id === 'cap-1',
     onState: () => {},
@@ -116,6 +119,23 @@ const SEQUENCES = {
     client.binaryManager.emit('recording-relay-failed', { recordingId: 'r1', sessionId: 'cap-1', retryable: false, retrying: false });
     return outcome(d, seen, [a, b]);
   },
+  // Something queued at the moment the token is validated (a shutdown, say) still comes after the command went: the command
+  // is sent in the same turn as the checks, not a turn later.
+  orderAtValidation: async () => {
+    const order = [];
+    const { d, seen, client } = build({ onRelease: () => queueMicrotask(() => order.push('queued-at-validation')) });
+    const orig = client.binaryManager.sendCommand.bind(client.binaryManager);
+    client.binaryManager.sendCommand = (command, params) => {
+      if (command === 'relayRecording') order.push('relay-sent');
+      return orig(command, params);
+    };
+    const f = file(client, 'r1', { durationSeconds: 300 });
+    d.keep(client, 'cap-1');
+    await tick(200);
+    const first = order.slice(0, 2);
+    const result = await outcome(d, seen, [f]);
+    return { ...result, first };
+  },
   manyAsks: async () => {
     const { d, seen, client } = build();
     const f = file(client, 'r1', { durationSeconds: 300 });
@@ -138,10 +158,11 @@ const GOLDEN = {
   failedMayGo: { tokens: [1], failed: [['cap-1', 'delivery_failed']], ready: [], followed: false },
   failedNoWord: { tokens: [1], failed: [['cap-1', 'delivery_failed']], ready: [], followed: false },
   relayFinalSeveral: { tokens: [1, 0], failed: [['cap-1', 'delivery_failed']], ready: [], followed: false },
+  orderAtValidation: { tokens: [1], failed: [], ready: [], followed: true, first: ['relay-sent', 'queued-at-validation'] },
   manyAsks: { tokens: [7], failed: [], ready: [], followed: true },
 };
 
-test('capture 0.3.9: with the gate off the delivery behaves as it did before the 0.3.10 work, sequence for sequence', async () => {
+test('capture 0.3.9: with the gate off the delivery behaves as it did before the 0.3.10 work, sequence for sequence (the order of what happens included)', async () => {
   const got = {};
   for (const [name, run] of Object.entries(SEQUENCES)) got[name] = await run();
   assert.deepEqual(got, GOLDEN);

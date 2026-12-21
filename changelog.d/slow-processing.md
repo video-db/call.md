@@ -1,0 +1,1 @@
+- **Slow processing**: a recording that is slow to process is never marked failed.

@@ -424,7 +424,7 @@ test('capture 0.3.10: only a count that was never written is zero; anything that
   }
 });
 
-test('capture 0.3.10: a kept count that cannot be read is not taken for zero, and one that cannot be written is still counted [FILE-06i]', async () => {
+test('capture 0.3.10: a kept count that cannot be read is not taken for zero [FILE-06i]', async () => {
   // Busy at first, then readable: nothing is handed over meanwhile, and then the saved 4 holds.
   let reads = 0;
   const { d, seen } = setup();
@@ -438,24 +438,42 @@ test('capture 0.3.10: a kept count that cannot be read is not taken for zero, an
   assert.equal((f.tokens || []).length, 0, 'nothing handed over, before or after: the saved 4 is the cap');
   assert.equal(seen.logs.filter((l) => /could not read how many tokens/.test(l.msg)).length, 1, 'said once');
   await d.shutdown();
+});
 
-  // A count that cannot be written stays in memory: this launch cannot go past the budget, and the write is tried again.
-  let writes = 0;
-  const kept = new Map([['live-cap-1-1', 2]]);
-  const w = setup();
-  w.d.d.tokens = { read: (s, r) => kept.get(r), write: (s, r, n) => { writes += 1; if (writes <= 2) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' }); kept.set(r, n); } };
-  const c2 = new FakeCaptureClient({ sessionToken: 'st' });
-  w.d.watch(c2);
-  const f2 = addFile(c2, 'live-cap-1-1', { durationSeconds: 600 });
-  w.d.keep(c2, 'cap-1');
-  await until(() => (f2.tokens || []).length === 1, 1000, 'token 3');
-  c2.tokenError({ sessionId: 'cap-1' });
-  await until(() => (f2.tokens || []).length === 2, 1000, 'token 4');
-  c2.tokenError({ sessionId: 'cap-1' });
-  await tick(100);
-  assert.equal((f2.tokens || []).length, 2, 'a fifth is not handed over though the writes failed');
-  await until(() => kept.get('live-cap-1-1') === 4, 1000, 'the count is written once the disk lets it');
-  await w.d.shutdown();
+test('capture 0.3.10: a token is not sent until its reservation is on disk, and a restart during failed writes never gets past the budget [FILE-06n]', async () => {
+  const kept = new Map([['live-cap-1-1', 3]]);
+  let broken = true;
+  let attempts = 0;
+  const store = { read: (s, r) => kept.get(r), write: (s, r, n) => { attempts += 1; if (broken) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' }); kept.set(r, n); } };
+
+  const first = setup({ kept: null });
+  first.d.d.tokens = store;
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  first.d.watch(client);
+  const f = addFile(client, 'live-cap-1-1', { durationSeconds: 600 });
+  first.d.keep(client, 'cap-1');
+  await until(() => attempts >= 3, 1000, 'tries to reserve the 4th token');
+  assert.equal((f.tokens || []).length, 0, 'nothing is sent while the reservation cannot be written');
+  assert.equal(kept.get('live-cap-1-1'), 3);
+  await first.d.shutdown();
+
+  // The app starts again with the disk still busy: still nothing is sent.
+  const again = setup({ relaunch: true });
+  again.d.d.tokens = store;
+  const sender = new FakeCaptureClient({ sessionToken: 'st' });
+  again.d.watch(sender);
+  again.d.keep(sender, 'cap-1', { several: true });
+  await tick(150);
+  assert.equal((f.tokens || []).length, 0);
+  assert.equal(kept.get('live-cap-1-1'), 3);
+
+  // The disk recovers: exactly one more token, and the count on disk says so (never 5 accepted for 4 kept).
+  broken = false;
+  await until(() => (f.tokens || []).length === 1, 1500, 'the 4th token, once it is on disk');
+  await tick(150);
+  assert.equal((f.tokens || []).length, 1, 'the budget holds');
+  assert.equal(kept.get('live-cap-1-1'), 4, 'accepted and kept agree');
+  await again.d.shutdown();
 });
 
 test('capture 0.3.10: a final answer for the selected file of several lets the next file go before the call is given up [FILE-06j]', async () => {

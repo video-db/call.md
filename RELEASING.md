@@ -80,13 +80,19 @@ Prepare and check the release on a clean preparation branch created from the rel
 
 ```sh
 node scripts/bump-version.mjs
+node scripts/bump-version.mjs --notes
+git status --short
 git diff --check
 git diff
 npm --prefix recorder test
 node --test test/*.test.mjs
 ```
 
-The bump computes the actual version again. It appends every [changelog.d/](changelog.d/README.md) fragment bullet in memory with `mergeFragments` without deduplicating text, validates section order (`Unreleased` before the first released version), symlink and raw-line rules, starting and next versions, manifests, lockfile, README links and Unreleased notes before modifying anything, writes the updated plugin and marketplace manifests, recorder package and lockfile, README downloads, Ubuntu command and CHANGELOG.md atomically (promoting Unreleased to the numbered heading), and then unlinks the consumed fragment files (you can also run `node scripts/assemble-changelog.mjs` separately beforehand). If deleting a merged fragment fails after `CHANGELOG.md` is written, it throws an error naming the leftover fragment files so they are deleted by hand instead of re-running assembly. It refuses an empty release, invalid fragments or inconsistent starting versions. `node scripts/release-preflight.mjs` rejects any unmerged fragments left in `changelog.d/`. Review the notes and the entire diff. Submit the bump as a `chore` PR into the release branch.
+The bump computes the version again and uses `gh` to find merged pull requests since the last stable tag. It matches each [fragment](changelog.d/README.md) to the change that added its file, even when a later change edited the wording. An unmatched or ambiguous addition, missing or conflicting release labels, or stale metadata stops assembly before files change.
+
+The bump validates the manifests, lockfile, README and guide downloads, Ubuntu commands and changelog order. It updates the versions, promotes Unreleased to the numbered section and removes the consumed fragments. If a deletion fails after the changelog was written, remove the named leftovers by hand. Preflight rejects outstanding fragments.
+
+Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
 
 After the bump PR merges, check the included PRs, computed version and changelog again. Build release files and test binaries only from a clean checkout of the matching release branch head. Set `VERSION` to the version without a leading v. In a clean worktree with the guide configured, run:
 
@@ -134,6 +140,6 @@ gh release create "v$VERSION" --verify-tag --draft --title "Call.md $VERSION" --
 rm "$notes"
 ```
 
-4. Review the version-specific notes, upgrade instructions and four installer links on `artifacts.videodb.io`. The release owner publishes the GitHub Release and announces it. Keep binaries on the distribution service.
+4. Review the version-specific notes, upgrade instructions and four installer links on `artifacts.videodb.io`. `node scripts/bump-version.mjs --notes` renders the manifest version offline, including after tagging. Pass `--notes X.Y.Z` to render an earlier version with saved metadata. Features appear under New, improvements under Improved and fixes under Fixed. Empty sections and other labels are omitted. Review breaking changes and add any required migration instructions to the draft. The Download table uses the same installer URLs as the README. The release owner publishes the GitHub Release and announces it. Keep binaries on the distribution service.
 
 The first public baseline, [v2.0.10](https://github.com/video-db/call.md/tree/v2.0.10), points to the public source snapshot for the already shipped release. Later test changes are outside that tag.

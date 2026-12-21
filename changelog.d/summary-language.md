@@ -1,0 +1,1 @@
+- **Summary language** in Settings › AI & summaries lets you choose one language for new summaries, even when people switch languages during a call. Automatic keeps the current behaviour.

@@ -12,6 +12,35 @@ const S = require('../lib/settings');
 
 const opts = { languages: [{ code: 'auto' }, { code: 'hi' }], maxPrompt: 2000, defaultPrompt: 'Default prompt.' };
 
+test('summary language is separate, validated, and saves its tip history across restarts', t => {
+  const T = require('../lib/tips');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ language: 'hi' }));
+  assert.equal(S.loadSettings(file).summary_language, 'auto');
+  for (const value of ['English', 'en\nignore', null, ['hi']]) {
+    assert.deepEqual(S.sanitizePatch({ summary_language: value }), {});
+    fs.writeFileSync(file, JSON.stringify({ language: 'hi', summary_language: value }));
+    assert.equal(S.loadSettings(file).summary_language, 'auto');
+  }
+  const id = 'summary-language';
+  const seen = () => S.loadSettings(file).tips.seen;
+  for (const call of ['a', 'a', 'b', 'c']) {
+    S.patchSettings(file, { tips: { seen: T.markTip(seen(), id, 'shown', Date.now(), call.repeat(64)) } });
+    assert.equal(seen()[id].shown, call === 'a' ? 1 : 2);
+  }
+  assert.equal(seen()[id].done, true);
+  fs.writeFileSync(file, JSON.stringify({ language: 'hi' }));
+  for (const summary_language of ['en', 'auto']) {
+    S.patchSettings(file, S.sanitizePatch({ summary_language }));
+    const s = S.loadSettings(file);
+    assert.equal(s.summary_language, summary_language);
+    assert.equal(s.language, 'hi');
+    assert.equal(seen()[id].done, true);
+  }
+});
+
 test('the bar shrinks on a fresh profile and after an unmarked full-bar setting', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -480,7 +509,7 @@ test('Settings organises all existing controls across eight sidebar sections wit
     appearance: ['appearance', 'show', 'minimise-bar', 'share'],
     recording: ['call-action', 'muted-apps', 'stop-on-end', 'screen-default', 'screen-audio', 'quality', 'notice', 'quiet-stop', 'limit'],
     transcript: ['language', 'captions', 'names', 'coaching', 'review', 'coach-prompt', 'coach-default'],
-    ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt'],
+    ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt', 'summary-language'],
     calendar: ['meetings-sync', 'meetings-info', 'meetings-more', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
     shortcuts: ['key-record', 'key-stop', 'key-minimise', 'use-suggested', 'use-defaults'],
     account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage', 'version'],

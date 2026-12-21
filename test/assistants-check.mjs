@@ -535,6 +535,43 @@ test('Connect explanations are accessible without expanding the rows', async (t)
   assert.match(await info.evaluate((b) => getComputedStyle(b, '::after').content), /find your calls/);
 });
 
+test('summary language follows the focus box, searches independently and opens focused from the window tip', async t => {
+  const languages = require('../recorder/lib/languages').LANGUAGES;
+  const data = { ...settings({ routes: routes() }), languages };
+  data.settings.language = 'hi';
+  const s = await page(t, 'settings', data);
+  const select = s.locator('#summary-language');
+  assert.equal(await select.inputValue(), 'auto');
+  assert.deepEqual(await select.locator('option').allTextContents(), languages.map(l => l.label));
+  assert.ok((await select.boundingBox()).y > (await s.locator('#summary-prompt').boundingBox()).y);
+  const info = s.locator('#summary-language-info');
+  await info.hover();
+  assert.equal(await info.evaluate(b => getComputedStyle(b, '::after').content), JSON.stringify('Automatic follows the language spoken on the call. A chosen language is used for new summaries, even when people switch languages.'));
+  await s.evaluate(() => {
+    qa.reply = m => {
+      if (m.type === 'feature-on') qa.data.features.summary.on = qa.data.settings.summary = m.on;
+      if (m.type === 'save') {
+        Object.assign(qa.data.settings, m.patch);
+        return { ...qa.data, ok: true };
+      }
+    };
+  });
+  await s.locator('#settings-search').fill('summary language');
+  assert.ok(await select.isVisible());
+  assert.ok(await s.locator('#language').isHidden());
+  await s.evaluate(() => qa.emit({ type: 'focus', field: 'summary-language' }));
+  assert.equal(await select.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'), true);
+  await select.selectOption('en');
+  assert.deepEqual(await s.evaluate(() => qa.sent.find(m => m.type === 'save').patch), { summary_language: 'en' });
+  assert.equal(await s.locator('#language').inputValue(), 'hi');
+  await s.locator('#summary').uncheck();
+  assert.ok(await select.isHidden());
+  await s.locator('#summary').check();
+  assert.equal(await select.inputValue(), 'en');
+  await select.selectOption('auto');
+  assert.equal(await s.evaluate(() => qa.data.settings.summary_language), 'auto');
+});
+
 test('the summary focus grows, hides with the switch and keeps its text', async (t) => {
   const s = await page(t, 'settings', settings({ routes: routes() }));
   await s.evaluate(() => { window.qa.reply = (m) => { if (m.type === 'feature-on') window.qa.data.features[m.feature].on = m.on; }; });
@@ -565,7 +602,7 @@ test('signed-out controls on each platform', async (t) => {
         qa.data.answerHere.ready = false;
         qa.emit({ type: 'changed' });
       }, { state, fix, signedIn });
-      assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+      assert.equal(await s.locator('#summary-card .info:not(#summary-info, #summary-language-info)').count(), 0, 'only summary fallback and language have help');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);
       assert.doesNotMatch(await s.locator('#tab-ai').innerText(), /;|undefined|null/);
@@ -644,7 +681,7 @@ test('Open during calls requires a chosen, set-up assistant and names it', async
       assert.equal(await row.evaluate((el) => getComputedStyle(el, '::after').content), JSON.stringify(hint));
     } else assert.equal(await row.getAttribute('tabindex'), null);
     assert.equal(await s.locator('#open-during-name').textContent(), name ? `Open ${name}` : 'Open');
-    assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+    assert.equal(await s.locator('#summary-card .info:not(#summary-info, #summary-language-info)').count(), 0, 'only summary fallback and language have help');
   }
 });
 

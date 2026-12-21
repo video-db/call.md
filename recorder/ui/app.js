@@ -1169,6 +1169,7 @@
     const linux = root.callmd.platform === 'linux';
     const rows = settingsRows || {};
     const visible = {
+      'summary-language-row': rows.summary,
       'login-row': rows.login, 'update-row': rows.updates, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
       'muted-row': rows.muted && !linux, 'calls-head': !linux, 'calls-card': !linux, 'call-row': !linux, 'stop-row': !linux,
       'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits, 'ai-advanced': rows.credits,
@@ -1231,11 +1232,11 @@
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);
-      }
-      if (group.id === 'summary-card' && rows.summary) {
-        const prompt = el('i', 'sk prompt');
-        prompt.style.height = rows.promptHeight + 'px';
-        card.append(prompt);
+        if (source.querySelector('#summary') && rows.summary) {
+          const prompt = el('i', 'sk prompt');
+          prompt.style.height = rows.promptHeight + 'px';
+          card.append(prompt);
+        }
       }
       if (card.childElementCount) panelWrap.append(card);
     }

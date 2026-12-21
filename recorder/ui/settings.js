@@ -316,7 +316,10 @@ $('summary-prompt').addEventListener('input', () => {
 });
 $('summary-prompt').addEventListener('blur', saveSummaryPrompt);
 $('open-during').addEventListener('change', () => save({ assistants: { open_during: $('open-during').checked } }));
-function summaryFollows() { $('summary-prompt').hidden = !$('summary').checked; }
+function summaryFollows(on) {
+  $('summary-prompt').hidden = !on;
+  $('summary-language-row').hidden = !on;
+}
 // Navigation keeps the page alive. Window teardown can still happen before the hide message.
 function flushPrompts() {
   clearTimeout(promptTimer);
@@ -329,6 +332,7 @@ function flushPrompts() {
   if (Object.keys(patch).length) window.callmd.send('settings', { type: 'save-now', patch });
 }
 window.addEventListener('beforeunload', flushPrompts);
+$('summary-language').addEventListener('change', () => save({ summary_language: $('summary-language').value }));
 $('language').addEventListener('change', () => save({ language: $('language').value }));
 $('reminders').addEventListener('change', () => {
   const minutes = Number($('reminders').value);
@@ -574,16 +578,12 @@ function apply(data, { initial = false } = {}) {
   if (!capturing) keys = { record: (s.hotkeys && s.hotkeys.record) || '', stop: (s.hotkeys && s.hotkeys.stop) || '', minimise: s.hotkeys?.minimise || '' };
   showKeys();
   if (initial) {
-    $('language').replaceChildren(
-      ...data.languages.map((l) => {
-        const o = document.createElement('option');
-        o.value = l.code;
-        o.textContent = l.label;
-        return o;
-      })
-    );
+    for (const id of ['language', 'summary-language']) {
+      $(id).replaceChildren(...data.languages.map(l => new Option(l.label, l.code)));
+    }
   }
   $('language').value = s.language || 'auto';
+  $('summary-language').value = s.summary_language || 'auto';
   $('reminders').value = String(s.reminders.enabled === false ? 0 : s.reminders.lead_minutes || 2);
   $('coaching').checked = s.coaching !== false;
   $('call-action').value = s.detect_calls === false ? 'off' : s.call_action === 'record' ? 'record' : 'ask';
@@ -608,7 +608,7 @@ function apply(data, { initial = false } = {}) {
   $('names').checked = s.speaker_names !== false;
   showMuted(data.mutedApps);
   $('summary').checked = s.summary !== false;
-  summaryFollows();
+  summaryFollows($('summary').checked);
   $('open-during').checked = !$('open-during').disabled && s.assistants?.open_during === true;
   $('review').checked = s.review !== false;
   $('captions').checked = s.captions !== false;
@@ -703,6 +703,7 @@ const FIELD_TABS = {
   'open-calls': 'general',
   'answer-here': 'ai',
   'summary-prompt': 'ai',
+  'summary-language': 'ai',
   'meetings-sync': 'calendar',
   'meetings-setup': 'calendar',
 };
@@ -981,7 +982,7 @@ window.callmd.on('settings', (msg) => {
       $('ask-default').hidden = !msg.rows.credits;
       $('ai-advanced').hidden = !msg.rows.credits;
       $('ask-signed-out').hidden = msg.rows.credits;
-      $('summary-prompt').hidden = !msg.rows.summary;
+      summaryFollows(msg.rows.summary);
       $('summary-info').hidden = !msg.rows.summaryChoice;
       summaryPlaceholder.hidden = !msg.rows.summaryWidth;
       summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
@@ -1016,7 +1017,7 @@ window.callmd.on('settings', (msg) => {
 });
 
 // The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
-const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'minimise-bar']);
+const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'summary-language', 'minimise-bar']);
 function focusRow(id) {
   const control = $(id);
   const tab = control && control.closest('[role="tabpanel"]');

@@ -4152,6 +4152,7 @@ function tipContext(surface) {
     openCalls: callsOpenIn(s),
     summary: s.summary !== false,
     summaryPrompt: s.summary_prompt || '',
+    summaryLanguage: s.summary_language,
   };
 }
 
@@ -4161,14 +4162,20 @@ function tipContext(surface) {
  * can't be told ('unknown') the tip shows.
  */
 let tipLooking = false; // a look at the windows on screen is under way: no second tip meanwhile
-async function considerTip(surface) {
+async function considerTip(surface, summaryOnly = false) {
   const allowed = () => {
     if (!recorder || !auth || quitting || exiting) return false;
     if (surface === 'idle') return recorder.status === 'idle' && widgetShown();
     if (surface === 'call') return widgetShown();
-    return !windowTip && Date.now() - windowTipEnded >= tipMs(TIP_WINDOW_GAP_MS) && windowShows();
+    return !windowTip && (summaryOnly || Date.now() - windowTipEnded >= tipMs(TIP_WINDOW_GAP_MS)) && windowShows();
   };
-  const due = (sharing) => Tips.nextTip({ ...tipContext(surface), sharing }, (getSettings().tips || {}).seen, Date.now());
+  // Meeting ids can include titles. Only keep a digest locally to recognise a repeat visit.
+  let summaryCall;
+  const due = (sharing) => {
+    const id = surface === 'window' && appWindow.readySummary();
+    summaryCall = id ? crypto.createHash('sha256').update(id).digest('hex') : null;
+    return Tips.nextTip({ ...tipContext(surface), sharing, summaryCall, summaryOnly }, (getSettings().tips || {}).seen, Date.now());
+  };
   if (tipLooking || !allowed() || !due(false)) return null;
   tipLooking = true;
   let sharing;
@@ -4180,8 +4187,8 @@ async function considerTip(surface) {
   const tip = allowed() ? due(sharing) : null; // asked again: things may have changed while the windows were read
   if (!tip) return null;
   if (surface === 'window') {
+    if (!tipShown(tip.id, surface, summaryCall)) return null;
     windowTip = tip;
-    tipShown(tip.id, surface);
     appWindow.refresh();
   } else {
     barTip = { id: tip.id, at: Date.now(), shown: false, surface };
@@ -4216,14 +4223,17 @@ function tipCallTimes(on) {
 }
 
 /** A tip is on screen: counted, and the day's idle tip or the call's tip is used up. */
-function tipShown(id, surface) {
+function tipShown(id, surface, summaryCall = null) {
   const now = Date.now();
   const tips = getSettings().tips || {};
-  setSettings({ tips: { seen: Tips.markTip(tips.seen, id, 'shown', now), ...(surface === 'idle' ? { idle_at: now } : {}) } });
+  const seen = Tips.markTip(tips.seen, id, 'shown', now, summaryCall);
+  const saved = trySettings({ tips: { seen, ...(surface === 'idle' ? { idle_at: now } : {}) } });
+  if (!saved && id === 'summary-language') return false;
   if (id === 'connect') setSettings({ assistants: { asked: Card.offered((getSettings().assistants || {}).asked, now) } }); // an unasked offer
   const m = recorder && recorder.m;
   if (m && m.live) tipCall = m.id;
   tipEvent(id, 'shown', surface);
+  return true;
 }
 
 /** A tip went, used, closed or done: it no longer shows anywhere. */
@@ -4265,6 +4275,7 @@ function useTip(id, act, where, clickAt) {
   else if (act === 'open-calls') openSettings({ tab: 'general', focus: 'open-calls' });
   else if (act === 'connect') openConnectCard(null, { where: where === 'window' ? 'window' : 'controls' }); // the connect card, where the tip was
   else if (act === 'meetings') openSettings({ tab: 'assistants', focus: 'meetings-sync' });
+  else if (act === 'summary-language') openSettings({ tab: 'ai', focus: 'summary-language' });
   else if (act === 'summary-focus') openSettings({ tab: 'assistants', focus: 'summary-prompt' });
   return true;
 }
@@ -4280,7 +4291,7 @@ function closeTip(id) {
 /** A tip's feature was used some other way (a pin made, the transcript popped out, the shortcut pressed): it is done. */
 function tipDone(id) {
   const seen = (getSettings().tips || {}).seen || {};
-  if (Tips.isDone(seen[id])) return;
+  if (Tips.isDone(seen[id], id)) return;
   setSettings({ tips: { seen: Tips.markTip(seen, id, 'done', Date.now()) } });
   tipGone(id);
 }
@@ -4468,6 +4479,7 @@ function saveFromSettings(patch) {
   if (hotkeys && hotkeys.record !== before.hotkeys.record) tipDone('shortcut');
   if (rest.open_calls && rest.open_calls !== callsOpenIn(before)) tipDone('open-calls');
   if (rest.summary_prompt) tipDone('summary-focus');
+  if (rest.summary_language || rest.summary === false) tipGone('summary-language');
   if (rest.assistants && rest.assistants.open_during === true) tipDone('live-ask'); // the ⋮ list's switch and Settings'
   if (rest.detect_calls !== undefined && rest.detect_calls !== before.detect_calls && recorder) recorder.publish();
   if (rest.language && rest.language !== before.language && recorder.m) note = 'Saved. The live transcript switches to it after you pause and resume, or in your next recording.';
@@ -4716,7 +4728,11 @@ async function featureMessage(event, msg) {
       if (msg.on === true) verifyMeetings();
       return { ...r, ...settingsData() };
     }
-    if (feature === 'summary') return (setSettings({ summary: msg.on === true }), settingsData());
+    if (feature === 'summary') {
+      const saved = setSettings({ summary: msg.on === true });
+      if (saved.summary === false) tipGone('summary-language');
+      return settingsData();
+    }
     return refused();
   }
   if (msg.type === 'install-copy' || msg.type === 'install-open') {
@@ -6687,7 +6703,7 @@ async function boot() {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
-  }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
+  }, onSummary: () => considerTip('window', true).catch(report), onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)
   }, action: appAction, background: windowBackground, log,

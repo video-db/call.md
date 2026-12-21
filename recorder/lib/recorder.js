@@ -6186,7 +6186,7 @@ class Recorder {
       let fallback = {};
       try {
         // The calendar meeting's title only, as untrusted data; never its invitees.
-        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info) });
+        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: settings.summary_language });
         let summary = null;
         let engine = 'videodb';
         const chosen = summaryEngines.engineOf(settings);

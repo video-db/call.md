@@ -674,7 +674,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .settings-loading .summary-name svg { margin: 0; }
 .settings-loading .summary-card .summary-engines { max-width: none; flex: none; }
 .settings-loading .summary-card .toggle { flex: none; }
-.settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 12px; }
+.settings-loading .summary-card .prompt { display: block; width: 100%; max-width: none; margin: 0 0 13px; }
 .settings-loading .summary-card { display: flow-root; }
 .settings-loading .adv-wrap { margin-top: 8px; }
 .settings-loading .adv-btn { width: 100%; height: 36px; padding: 0 2px; color: var(--muted); display: flex; align-items: center; gap: 6px; font: 580 12.5px/1 var(--font); }

@@ -976,7 +976,7 @@ try {
   const tab = settings.locator('#tab-ai');
   assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'In Call.md']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
-  assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
+  assert.equal(await tab.locator('#summary-card .info:not(#summary-info, #summary-language-info), .badge, .tag, .opens svg').count(), 0, 'only summary fallback and language have help');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
   const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
   assert.equal(loaded.assistants.chatgpt.found, 'codex');
@@ -1196,7 +1196,7 @@ try {
   // The window's tip (lib/tips.js): with no assistant set up to ask in, a few days after the Saved card offered it, the window opening shows "Ask about any call" at
   // the foot of the sidebar, above the credit; × closes it, and the × counts.
   {
-    const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus'];
+    const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus', 'summary-language'];
     const seen = Object.fromEntries(TIPS.filter((t) => t !== 'connect').map((t) => [t, { shown: 1, done: true, closed: 0, last: 0 }]));
     const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
     // The connect tip is the second unasked offer, a few days after the first Saved card's (lib/connect-card.js).

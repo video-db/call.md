@@ -3,7 +3,7 @@
 /* The app window only renders data supplied by main. Titles, transcripts, summary replies and account
  * details are text, never markup. Refreshes update the surrounding text without replacing the player. */
 (function (root) {
-  const { list, text, time, sec, sendingPercent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
+  const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
   // Calls group as the prototype: Today, Yesterday, Earlier this week (from Monday), Earlier.
   const dayStart = (value) => { const d = new Date(value); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -44,7 +44,8 @@
   /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    if (call.state === 'processing') { const p = sendingPercent(call.sending ? 'sending' : '', call.percent); return { text: p === null ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
+    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
+    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
     if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
     return { text: '', kind: 'none' };
   }

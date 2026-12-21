@@ -6,7 +6,7 @@
  * scrubber: the pins sit on a track of the call's length below it. */
 (function (root) {
   const F = root && root.CallFormat ? root.CallFormat : require('./call-format');
-  const { list, text, finite, sec, percent, sendingPercent, clock } = F;
+  const { list, text, finite, sec, percent, clock } = F;
 
   /** Ask's three suggested questions about a call. */
   const ASK_SUGGESTIONS = Object.freeze(['Draft the follow-up email', 'What did we decide, and who owns it?', 'What questions are still open?']);
@@ -81,7 +81,9 @@
           ? 'Summary is ready'
           : null;
     if (recording.status === 'pending') {
-      const p = sendingPercent(recording.delivery && recording.delivery.state, recording.delivery && recording.delivery.percent);
+      // Already decided in main (lib/progress-display.js): a number only while it is being sent.
+      const n = percent(recording.delivery && recording.delivery.percent);
+      const p = n !== null && n > 0 && n < 100 ? n : null;
       return { kind: 'processing', title: p === null ? 'Processing recording' : 'Recording', percent: p, spinner: p === null, note: null, action: null };
     }
     if (recording.status === 'failed') {

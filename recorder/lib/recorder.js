@@ -39,6 +39,7 @@ const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError }
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
 const { Delivery } = require('./delivery');
+const ProgressDisplay = require('./progress-display'); // the number beside Processing: one rule for every surface
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
@@ -4833,7 +4834,7 @@ class Recorder {
   /** info.json's export record while the file is on its way. */
   deliveringRecord(sessionId, since, state = 'finishing') {
     const job = sessionId ? this.delivery.job(sessionId) : null;
-    return { status: 'pending', stage: 'delivering', since, delivery: { ...(job?.uploaded ? { uploaded: true } : {}), state: job ? job.state : state, percent: job ? job.percent : null, ends_at: job && Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
+    return { status: 'pending', stage: 'delivering', since, delivery: { run: ProgressDisplay.RUN, ...(job?.uploaded ? { uploaded: true } : {}), state: job ? job.state : state, percent: job ? job.percent : null, ends_at: job && Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
   }
 
   /** The meeting a capture session belongs to (its id), or null: this app's meetings only. */
@@ -4944,7 +4945,7 @@ class Recorder {
       const exp = info && info.export;
       if (exp && exp.status === 'pending' && exp.stage === 'delivering') {
         const uploaded = job.uploaded || exp.delivery?.uploaded;
-        info.export = { ...exp, delivery: { ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
+        info.export = { ...exp, delivery: { run: ProgressDisplay.RUN, ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
         const moved = uploaded && !exp.delivery?.uploaded;
         if (moved && !info.page_removed && !Pages.readOnlyPage(info)) info.page_pending ||= {};
         store.writeJson(file, info);

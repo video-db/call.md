@@ -3,6 +3,7 @@
 // Read-only models for the app window. Opening a list must not rewrite every call's exports.
 const fs = require('fs');
 const path = require('path');
+const { shownPercent } = require('./progress-display');
 const P = require('./paths');
 const store = require('./store');
 const R = require('./review');
@@ -58,7 +59,6 @@ async function callRow(dataDir, id) {
     const exp = info.export || {};
     const startedAt = Date.parse(info.started_at);
     const ms = Date.parse(info.ended_at) - startedAt;
-    const percent = exp.delivery && exp.delivery.percent;
     const named = speakers.view(speakers.fromEvents(await readLinesAsync(eventsFile))).map(p => p.label);
     row = {
       id, title: typeof info.title === 'string' ? info.title : 'Meeting',
@@ -67,8 +67,8 @@ async function callRow(dataDir, id) {
       state: exp.status === 'ready' ? 'ready' : exp.status === 'failed' ? 'failed' : exp.status === 'pending' || info.status === 'processing' ? 'processing' : 'none',
       people: [...new Set([...named, ...(Array.isArray(info.attendees) ? info.attendees : []).map(a => typeof a === 'string' ? a : a && (a.name || a.email)).filter(Boolean)])],
       app: info.screen && info.screen.app || null,
-      percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null,
-      sending: Boolean(exp.delivery && exp.delivery.state === 'sending'), // a percent is shown only while sending (ui/call-format.js)
+      // The number beside Processing, already decided (lib/progress-display.js): null unless this run is sending it.
+      percent: exp.status === 'pending' ? shownPercent(exp.delivery, { saved: true }) : null,
     };
   }
   const page = info?.page_pending && {

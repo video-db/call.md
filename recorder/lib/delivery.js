@@ -78,6 +78,7 @@ const TOKEN_REPLACEMENTS = 3;
 /** Stages the capture program lists for a file, as job states. */
 const STAGE_STATE = Object.freeze({ recording: 'finishing', finalizing: 'finishing', awaiting_token: 'waiting', uploading: 'sending', uploaded: 'sending', processing: 'sending' });
 
+const { shownPercent, shownEndsAt } = require('./progress-display');
 const withTimeout = (promise, ms, what) => deadline(promise, ms, `${what} timed out`);
 
 /** The error code in a capture program's answer (the SDK hands it over as JSON in the message). */
@@ -173,8 +174,9 @@ class Delivery {
     if (!jobs.length) return null;
     const order = ['sending', 'retrying', 'waiting', 'finishing'];
     const first = jobs.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))[0];
-    const endsAt = first.state === 'sending' && Number.isFinite(first.endsAt) ? first.endsAt : null;
-    return { state: first.state, percent: first.percent, ...(endsAt ? { endsAt } : {}), count: jobs.length };
+    const shown = shownPercent(first);
+    const endsAt = shownEndsAt(first, first.endsAt);
+    return { state: first.state, percent: shown, ...(first.uploaded ? { uploaded: true } : {}), ...(endsAt ? { endsAt } : {}), count: jobs.length };
   }
 
   /** Listens to what a capture process says about files. Every capture process is watched: any of them may be asked for a token. */
@@ -345,9 +347,12 @@ class Delivery {
         // Capture 0.3.4's estimate of the time left, kept as the moment it should be done (null: no estimate).
         const eta = num(p.etaSeconds);
         const endsAt = eta !== null && eta >= 0 ? Date.now() + eta * 1000 : null;
+        const shownBefore = known ? shownPercent(known) : null;
         const job = this.setJob(id, { recordingId: recordingId || (known && known.recordingId), state: 'sending', percent, endsAt }, { quiet: true });
-        // Only the native progress display needs percentage changes.
-        if (!known || known.state !== 'sending' || before === null || percent === null || Math.floor(percent / 5) !== Math.floor(before / 5)) this.tell('onState', id, { ...job });
+        // Told when what the surfaces show changes: a number appearing or going (99.6 rounds to none), or a new 5% step.
+        const shownNow = shownPercent(job);
+        const stepped = shownBefore !== null && shownNow !== null && Math.floor(shownNow / 5) !== Math.floor(shownBefore / 5);
+        if (!known || known.state !== 'sending' || before === null || (shownBefore === null) !== (shownNow === null) || stepped) this.tell('onState', id, { ...job });
         break;
       }
       case 'processing-complete': {

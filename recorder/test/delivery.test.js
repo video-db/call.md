@@ -807,3 +807,31 @@ test('a longer call gets longer to close its file before a new capture process m
   d.closed = true;
   clearTimeout(d.timer);
 });
+
+test('the number beside Processing follows one rule from the recorder to every surface (lib/progress-display.js)', async () => {
+  const { shownPercent, RUN } = require('../lib/progress-display');
+  const { d, seen } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.setJob('cap-1', { recordingId: 'r1', state: 'sending', percent: 70, endsAt: Date.now() + 60_000 });
+  assert.deepEqual([d.summary().percent, Boolean(d.summary().endsAt)], [70, true], 'sending: the number and the time left');
+  // 96 → 99.6 rounds to 100: the number goes, and that is told even within one 5% step.
+  d.setJob('cap-1', { percent: 96 }, { quiet: true });
+  const told = seen.states.length;
+  d.onEvent(client, 'processing-progress', { sessionId: 'cap-1', recordingId: 'r1', percent: 99.6, etaSeconds: 3 });
+  assert.equal(seen.states.length, told + 1, 'published when the number stops showing');
+  assert.equal(d.summary().percent, null);
+  assert.equal(d.summary().endsAt, undefined, 'no time left without a number');
+  // Uploaded (VideoDB has the file): no number and no time left, including for later progress events.
+  d.setJob('cap-1', { percent: 70, uploaded: true });
+  assert.equal(d.summary().percent, null);
+  d.onEvent(client, 'processing-progress', { sessionId: 'cap-1', recordingId: 'r1', percent: 92, etaSeconds: 30 });
+  assert.deepEqual([d.summary().percent, d.summary().endsAt, d.summary().uploaded], [null, undefined, true]);
+  // Saved progress counts only from this run: a quit at 42% shows nothing after a relaunch until a fresh update.
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: RUN }, { saved: true }), 42);
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: 'an-earlier-run' }, { saved: true }), null);
+  assert.equal(shownPercent({ state: 'sending', percent: 42 }, { saved: true }), null, 'saved before runs were recorded');
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: RUN, uploaded: true }, { saved: true }), null);
+  for (const p of [0, 100, 99.6, -3, null, '42']) assert.equal(shownPercent({ state: 'sending', percent: p }), null, String(p));
+  for (const state of ['finishing', 'waiting', 'retrying']) assert.equal(shownPercent({ state, percent: 42 }), null, state);
+  d.close?.();
+});

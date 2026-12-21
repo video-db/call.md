@@ -105,10 +105,9 @@ function friendlyStartError(error) {
   const lowered = message.toLowerCase();
   // Capture 0.3.10 could not use its local storage at startup (it says RECORDING_STATE_ERROR and ends): nothing was recorded.
   if (message.includes('RECORDING_STATE_ERROR')) return STATE_START_TEXT;
-  // Capture 0.3.4 checks the disk before it starts: nothing was recorded.
   // Capture 0.3.10 checks the battery before every start: nothing was recorded.
   if (message.includes('INSUFFICIENT_BATTERY')) return BATTERY_START_TEXT;
-  // Capture 0.3.10 says "Storage is full. Free up space to start recording."; Call.md keeps its own words for it.
+  // Capture 0.3.4 checks the disk before it starts: nothing was recorded. (Capture 0.3.10 says "Storage is full. Free up space to start recording."; Call.md keeps its own words for it.)
   if (message.includes('INSUFFICIENT_STORAGE') || /insufficient storage|not enough (disk )?space|storage is full/.test(lowered)) return STORAGE_START_TEXT;
   // Capture 0.3.10 on macOS starts a window recording only once a frame is written: none within 3 s (the display asleep).
   if (message.includes('NATIVE_START_FAILED')) return WINDOW_START_TEXT;
@@ -632,6 +631,11 @@ class AudioCapture {
             // already gone
           }
           if (cancelled) throw new CaptureCancelled();
+          // The capture program said it cannot use the disk and then never answered: that is the reason, not the silence.
+          if (this.stateError) {
+            this.log('warn', 'the capture program could not use its storage and did not answer the start');
+            throw new Error(STATE_START_TEXT);
+          }
           this.log('warn', 'the capture did not answer the start in time, ended it', { ms: this.startTimeoutMs });
           throw error;
         }

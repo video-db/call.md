@@ -222,6 +222,13 @@ test("capture 0.3.10: storage the capture program cannot use at startup reads in
     FakeCaptureClient.failWith = new Error('SDK not initialized or binary process is not running.');
     await assert.rejects(cap.start('st', 'cap-1'), { message: "Call.md can't save to this disk. Check the disk, then try again." });
     await tick(10);
+    // The same when the start never answers at all: the reason it gave wins over the timeout.
+    const hung = capture({ startTimeoutMs: 60 });
+    FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+    FakeCaptureClient.startHangs = 1;
+    FakeCaptureClient.failWith = null;
+    await assert.rejects(hung.cap.start('st', 'cap-1'), { message: "Call.md can't save to this disk. Check the disk, then try again." });
+    await tick(10);
   } finally {
     clearInterval(keep);
   }

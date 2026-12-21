@@ -3530,6 +3530,20 @@ test("capture 0.3.10: a capture program that cannot use the disk at startup says
   await ctx.rec.shutdown();
 });
 
+test("capture 0.3.10: a capture program that says it cannot use the disk and then never answers the start gives the storage text, not the timeout, and no second try", async () => {
+  const ctx = setup();
+  FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+  FakeCaptureClient.startHangs = 1;
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'one capture process');
+  assert.ok(FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'kill'), 'the hung process was still ended');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't save to this disk\. Check the disk, then try again\.$/).length, 1);
+  assert.equal(flashed(ctx, /time|Could not reach/i).length, 0, 'no timeout text');
+  await ctx.rec.shutdown();
+});
 
 test('video quality: 1080p from Settings goes to the recorder; a recorder that refuses it records 720p, and nothing else changes', async () => {
   const ctx = setup();

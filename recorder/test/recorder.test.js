@@ -1015,6 +1015,8 @@ test('which start failures pass by themselves: timeouts, network and server erro
     new Error('Internal error: Server error: Status: 403 Unauthorized access to session'),
     Object.assign(new Error('Allow Call.md …'), { code: 'permission_needed' }),
     Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
+    new Error(JSON.stringify({ code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' })),
+    new Error("Call.md can't save to this disk. Check the disk, then try again."),
     new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' })),
     new Error('Call.md can\'t see that window. Wake the display or choose another window.'),
     new Error('Not enough disk space to record. Free some space, then try again.'),
@@ -3512,6 +3514,36 @@ test('capture 0.3.10 start errors: a window that cannot be seen says so in the a
   await ctx.rec.shutdown();
 });
 
+
+test("capture 0.3.10: a capture program that cannot use the disk at startup says so in the approved words, once, and is not tried again", async () => {
+  const ctx = setup();
+  FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+  FakeCaptureClient.failWith = new Error('SDK not initialized or binary process is not running.');
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  const text = "Recording did not start. Call.md can't save to this disk. Check the disk, then try again.";
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't save to this disk\. Check the disk, then try again\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === text));
+  await ctx.rec.shutdown();
+});
+
+test("capture 0.3.10: a capture program that says it cannot use the disk and then never answers the start gives the storage text, not the timeout, and no second try", async () => {
+  const ctx = setup();
+  FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+  FakeCaptureClient.startHangs = 1;
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'one capture process');
+  assert.ok(FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'kill'), 'the hung process was still ended');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't save to this disk\. Check the disk, then try again\.$/).length, 1);
+  assert.equal(flashed(ctx, /time|Could not reach/i).length, 0, 'no timeout text');
+  await ctx.rec.shutdown();
+});
 
 test('video quality: 1080p from Settings goes to the recorder; a recorder that refuses it records 720p, and nothing else changes', async () => {
   const ctx = setup();

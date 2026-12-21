@@ -97,15 +97,17 @@ class CaptureCancelled extends Error {
 const STORAGE_START_TEXT = 'Not enough disk space to record. Free some space, then try again.';
 const BATTERY_START_TEXT = 'The battery is too low. Plug in, then try again.';
 const WINDOW_START_TEXT = "Call.md can't see that window. Wake the display or choose another window.";
+const STATE_START_TEXT = "Call.md can't save to this disk. Check the disk, then try again.";
 
 /** VideoDB allows one recorder per machine; say so plainly. */
 function friendlyStartError(error) {
   const message = String((error && error.message) || error || 'Recording could not start.');
   const lowered = message.toLowerCase();
-  // Capture 0.3.4 checks the disk before it starts: nothing was recorded.
+  // Capture 0.3.10 could not use its local storage at startup (it says RECORDING_STATE_ERROR and ends): nothing was recorded.
+  if (message.includes('RECORDING_STATE_ERROR')) return STATE_START_TEXT;
   // Capture 0.3.10 checks the battery before every start: nothing was recorded.
   if (message.includes('INSUFFICIENT_BATTERY')) return BATTERY_START_TEXT;
-  // Capture 0.3.10 says "Storage is full. Free up space to start recording."; Call.md keeps its own words for it.
+  // Capture 0.3.4 checks the disk before it starts: nothing was recorded. (Capture 0.3.10 says "Storage is full. Free up space to start recording."; Call.md keeps its own words for it.)
   if (message.includes('INSUFFICIENT_STORAGE') || /insufficient storage|not enough (disk )?space|storage is full/.test(lowered)) return STORAGE_START_TEXT;
   // Capture 0.3.10 on macOS starts a window recording only once a frame is written: none within 3 s (the display asleep).
   if (message.includes('NATIVE_START_FAILED')) return WINDOW_START_TEXT;
@@ -440,8 +442,10 @@ class AudioCapture {
       throw new CaptureCancelled();
     };
     this.busyElsewhere = false;
+    this.stateError = false;
     client.on('error', (e) => {
       if (saysBusy(e) && this.client === client) this.busyElsewhere = true;
+      if (e && e.code === 'RECORDING_STATE_ERROR' && this.client === client) this.stateError = true;
       this.log('error', 'capture client error', { error: String((e && e.message) || e), ...(e && typeof e.code === 'string' ? { code: e.code } : {}) });
     });
     client.on('recording:error', (e) => this.log('error', 'recording error', { error: String((e && e.error) || e) }));
@@ -627,6 +631,11 @@ class AudioCapture {
             // already gone
           }
           if (cancelled) throw new CaptureCancelled();
+          // The capture program said it cannot use the disk and then never answered: that is the reason, not the silence.
+          if (this.stateError) {
+            this.log('warn', 'the capture program could not use its storage and did not answer the start');
+            throw new Error(STATE_START_TEXT);
+          }
           this.log('warn', 'the capture did not answer the start in time, ended it', { ms: this.startTimeoutMs });
           throw error;
         }
@@ -680,6 +689,8 @@ class AudioCapture {
         await this.shutdown();
         // The capture program ended because another VideoDB recorder runs: say that, not what the failed command said.
         if (this.busyElsewhere) throw await this.busyError();
+        // The capture program could not use its local storage and ended (capture 0.3.10): say that, not that it stopped.
+        if (this.stateError) throw new Error(STATE_START_TEXT);
         const lowered = String((error && error.message) || error).toLowerCase();
         // What the capture program said, as it said it: the code and its own words (no meeting content is in them).
         this.log('warn', 'the capture refused to start', { code: binaryErrorCode(error), error: String((error && error.message) || error).slice(0, 300), channels: channels.map((c) => c.channelId) });
@@ -1092,6 +1103,7 @@ module.exports = { CLIENT_NAME,
   STORAGE_START_TEXT,
   BATTERY_START_TEXT,
   WINDOW_START_TEXT,
+  STATE_START_TEXT,
   binaryErrorCode,
   buildChannels,
   capsOf,

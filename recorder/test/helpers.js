@@ -741,6 +741,7 @@ class FakeCaptureClient extends EventEmitter {
 
   async startSession(cfg) {
     this.begin();
+    if (FakeCaptureClient.errorBeforeStart) this.emit('error', FakeCaptureClient.errorBeforeStart); // e.g. the program says why it ends
     if (FakeCaptureClient.startHangs > 0) {
       // A start the capture program never answers (it waited a minute on VideoDB, then said "Request timeout").
       FakeCaptureClient.startHangs -= 1;
@@ -865,6 +866,7 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
   FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
+  FakeCaptureClient.errorBeforeStart = null; // an 'error' event the program emits as the start is sent
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
   FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)
   FakeCaptureClient.windows = FAKE_WINDOWS;

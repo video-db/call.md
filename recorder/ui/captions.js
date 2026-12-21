@@ -470,6 +470,7 @@
     const tip = kind === 'nudge' && Number.isInteger(f.tip) ? f.tip : null; // the coach tip it shows (addTip's id)
     const id = kind === 'tip' && typeof f.id === 'string' && f.id ? f.id : null; // a tip about Call.md: which (lib/tips.js)
     const version = kind === 'whatsnew' && typeof f.version === 'string' && f.version.trim() ? f.version.trim() : null;
+    const offerId = kind === 'whatsnew' && typeof f.offerId === 'string' && f.offerId.trim() ? f.offerId.trim() : null;
     // inline: its button sits on the line beside the words (Ask's notice), never on a row of its own.
     const msg = {
       kind,
@@ -487,7 +488,7 @@
       ...(f.pageOffer ? { pageOffer: f.pageOffer } : {}),
       ...(tip ? { tip } : {}),
       ...(id ? { id } : {}),
-      ...(kind === 'whatsnew' ? { items, ...(version ? { version } : {}) } : {}),
+      ...(kind === 'whatsnew' ? { items, ...(version ? { version } : {}), ...(offerId ? { offerId } : {}) } : {}),
     };
     const same = (m) => Boolean(m) && m.kind === msg.kind && (kind === 'whatsnew' ? m.version === msg.version : m.text === msg.text);
     if (kind === 'whatsnew' && (same(q.current) || q.waiting.some(same))) return false;

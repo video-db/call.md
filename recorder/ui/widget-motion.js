@@ -68,6 +68,10 @@ panel.addEventListener('animationend', e => {
   if (e.target === panel && e.animationName === 'pop-in' && !runningPop()) finishPop();
 });
 
+panel.addEventListener('transitionend', e => {
+  if (e.target === panel && e.propertyName === 'opacity' && typeof whatsNewCardSync === 'function') whatsNewCardSync();
+});
+
 function panelSize() {
   const cs = getComputedStyle(panel);
   return { width: parseFloat(cs.width) || 0, height: parseFloat(cs.height) || 0 };
@@ -76,7 +80,7 @@ function panelSize() {
 function keyFor(mode) {
   // A question is the same question while its words count down; a toast is a new one when its words change.
   if (mode === 'msg') return `msg|${pill.kind || ''}|${pill.slot || ''}|${pill.tag || ''}`;
-  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.tag || ''}|${flash.text || ''}`;
+  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.offerId || ''}|${flash.tag || ''}|${flash.text || ''}`;
   if (mode === 'setup') return `setup|${pill && pill.step}`;
   return mode;
 }
@@ -217,6 +221,7 @@ function finishMorph(m) {
 }
 
 let listSent = null; // what main was told last (null: nothing yet, so a page that reloads tells it again)
+let panelShowFrame = 0;
 function renderPanel() {
   // The list shows over whatever the panel had (a question, setup, a toast) when it was opened; a new
   // question arriving closes it, and what was there comes back when it closes. The same question sent again (main
@@ -240,6 +245,7 @@ function renderPanel() {
       panel.dataset.tone = '';
     }
     if (!mode) {
+      if (panelShowFrame) { cancelAnimationFrame(panelShowFrame); panelShowFrame = 0; }
       panel.classList.remove('show');
       panelHideTimer = setTimeout(() => {
         panel.hidden = true;
@@ -262,7 +268,13 @@ function renderPanel() {
     setupBox.hidden = mode !== 'setup';
     panel.hidden = false;
     placeMore(mode === 'more'); // once it is on screen, so its width is known
-    requestAnimationFrame(() => panel.classList.add('show'));
+    if (panelShowFrame) cancelAnimationFrame(panelShowFrame);
+    panelShowFrame = requestAnimationFrame(() => {
+      panelShowFrame = 0;
+      if (!panelMode) return;
+      panel.classList.add('show');
+      whatsNewCardSync();
+    });
   }
   if (mode === 'setup' && filledWith !== pill) {
     fillSetup(pill);

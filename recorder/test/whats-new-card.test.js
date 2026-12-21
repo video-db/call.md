@@ -14,7 +14,7 @@ const ITEMS = [
   { id: 'search', title: 'Search across Settings', body: 'Filter all eight sections.', target: 'settings.search' },
 ];
 
-function makeWidgetDom() {
+function makeWidgetDom({ holdFrames = false, opacity = '1', opacityRunning = false } = {}) {
   class El {
     constructor(tag, id = '') {
       this.tagName = tag.toUpperCase();
@@ -91,6 +91,10 @@ function makeWidgetDom() {
   }
 
   const panel = new El('div', 'panel');
+  panel.hidden = true;
+  let currentOpacity = opacity;
+  let currentOpacityRunning = opacityRunning;
+  panel.getAnimations = () => (currentOpacityRunning ? [{ playState: 'running', transitionProperty: 'opacity' }] : []);
   const msgBox = new El('div', 'msg');
   const msgTile = new El('span', 'msg-tile');
   const msgTag = new El('span', 'msg-tag');
@@ -100,6 +104,24 @@ function makeWidgetDom() {
   msgClose.append(new El('span'));
   const sent = [];
   const messages = CAP.createMessages();
+  const frames = new Map();
+  let nextFrame = 1;
+  let showFrame = 0;
+  const raf = (fn) => {
+    if (!holdFrames) { fn(); return 0; }
+    const id = nextFrame++;
+    frames.set(id, fn);
+    return id;
+  };
+  const caf = (id) => { frames.delete(id); };
+  const flushFrames = () => {
+    let safety = 10;
+    while (frames.size && safety-- > 0) {
+      const batch = [...frames.entries()];
+      frames.clear();
+      for (const [, fn] of batch) fn();
+    }
+  };
   const src = fs.readFileSync(path.join(ROOT, 'recorder', 'ui', 'widget-panel.js'), 'utf8');
   const ctx = {
     CAP,
@@ -110,7 +132,9 @@ function makeWidgetDom() {
     pill: null,
     flash: null,
     panelMode: null,
-    state: { visible: true },
+    moreOpen: false,
+    countdown: 0,
+    state: { visible: true, status: 'idle' },
     filledWith: null,
     txBox: new El('div', 'tx'),
     txGrip: new El('div', 'tx-grip'),
@@ -118,15 +142,35 @@ function makeWidgetDom() {
     CallmdTxView: { create: () => ({}) },
     icon: (name) => Object.assign(new El('svg'), { dataset: { displayIcon: name } }),
     setTip: (el, text) => { el.dataset.tip = text; el.setAttribute('aria-label', text); },
+    getComputedStyle: () => ({ opacity: currentOpacity }),
     send: (msg) => sent.push(msg),
     render: () => {
       ctx.flash = CAP.tickMessages(messages, Date.now(), { covered: Boolean(ctx.pill) || ctx.state.visible === false });
-      ctx.panelMode = CAP.panelMode({ pill: ctx.pill, flash: ctx.flash });
+      const mode = CAP.panelMode({ pill: ctx.pill, flash: ctx.flash });
+      if (mode !== ctx.panelMode) {
+        ctx.panelMode = mode;
+        if (!mode) {
+          if (showFrame) { caf(showFrame); showFrame = 0; }
+          panel.classList.remove('show');
+          panel.hidden = true;
+        } else {
+          panel.hidden = false;
+          if (showFrame) caf(showFrame);
+          showFrame = raf(() => {
+            showFrame = 0;
+            if (!ctx.panelMode) return;
+            panel.classList.add('show');
+            ctx.whatsNewCardSync();
+          });
+        }
+      }
+      ctx.whatsNewCardSync();
     },
     setInterval: () => 1,
     setTimeout: () => 1,
     clearTimeout: () => {},
-    requestAnimationFrame: (fn) => fn(),
+    requestAnimationFrame: raf,
+    cancelAnimationFrame: caf,
     Date,
     Number,
     String,
@@ -136,7 +180,15 @@ function makeWidgetDom() {
   };
   ctx.window.CallmdTxView = ctx.CallmdTxView;
   vm.runInNewContext(src, ctx);
-  return { ctx, panel, msgBox, msgTile, msgTag, msgText, msgActions, msgClose, sent, messages };
+  return {
+    ctx, panel, msgBox, msgTile, msgTag, msgText, msgActions, msgClose, sent, messages,
+    flushFrames,
+    queuedFrames: () => frames.size,
+    setOpacity: (op, running = false) => { currentOpacity = op; currentOpacityRunning = running; },
+    emitTransitionEnd: (propertyName = 'opacity') => {
+      if (propertyName === 'opacity') ctx.whatsNewCardSync();
+    },
+  };
 }
 
 test('widget-panel bannerOf and fillMessage render the What’s new bar card with sparkle tile, items and footer', () => {
@@ -169,8 +221,12 @@ test('widget-panel bannerOf and fillMessage render the What’s new bar card wit
   assert.equal(h.msgBox.querySelectorAll('.wn-done')[0].textContent, 'Done');
 
   // Clicking See it sends whatsnew-action with the target and closes the card.
+  h.sent.length = 0;
   rows[0].querySelectorAll('.wn-see')[0].click();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.sent)), [{ type: 'whatsnew-action', act: 'see-it', version: '2.3.0', target: 'settings.ai.chat' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.sent)), [
+    { type: 'whatsnew-action', act: 'see-it', version: '2.3.0', target: 'settings.ai.chat' },
+    { type: 'whatsnew-gone', version: '2.3.0' },
+  ]);
   assert.equal(h.ctx.flash, null);
 });
 
@@ -269,6 +325,7 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
     educationSeeItActive: false,
     barWhatsNew: null,
     whatsNewOffered: null,
+    whatsNewOfferSeq: 0,
     whatsNewSeen: new Set(),
     whatsNewPageSeen: new Set(),
     whatsNewUnsaved: new Map(),
@@ -313,6 +370,7 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
     extract('educationContext'),
     extract('whatsNewView'),
     extract('barWhatsNewOn'),
+    extract('whatsNewOfferMatches'),
     extract('queueWhatsNewReceipt'),
     extract('flushWhatsNewReceipts'),
     extract('markWhatsNewCard'),
@@ -326,7 +384,7 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
   ].join('\n');
   vm.runInContext(block, ctx);
   const shownCase = main.match(/case 'whatsnew-shown':[\s\S]*?break;/)[0];
-  const emitShown = (version) => vm.runInContext(`((msg) => { switch ('whatsnew-shown') { ${shownCase} } })(${JSON.stringify({ version })})`, ctx);
+  const emitShown = (version, offerId) => vm.runInContext(`((msg) => { switch ('whatsnew-shown') { ${shownCase} } })(${JSON.stringify({ version, ...(offerId ? { offerId } : {}) })})`, ctx);
   return {
     ctx,
     flashes,
@@ -429,4 +487,292 @@ test('failed settings write on opening What’s new retries PAGE receipt so the 
     false,
     'dot stays cleared after reload',
   );
+});
+
+test('held frames and starting recording before visible frame send no shown and keep card pending; settled idle frame sends once with offerId', async () => {
+  const h = mainCardHarness();
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const firstFlash = h.flashes[0];
+  assert.equal(firstFlash.offerId, 'wn-1');
+
+  // Hold animation frames so .show is not applied yet.
+  const w = makeWidgetDom({ holdFrames: true, opacity: '0', opacityRunning: true });
+  CAP.pushMessage(w.messages, firstFlash, Date.now());
+  w.ctx.render();
+  assert.equal(w.panel.classList.contains('show'), false);
+  assert.ok(w.queuedFrames() > 0);
+  assert.deepEqual(w.sent, []);
+
+  // Recording starts before the first visible frame arrives: drops card and clears queued show frame.
+  h.setRecording(true);
+  h.ctx.educationInterrupt();
+  w.ctx.state.status = 'starting';
+  CAP.dropMessages(w.messages, 'whatsnew');
+  w.ctx.render();
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'no whatsnew-shown or whatsnew-gone for an unseen card');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'pending', 'card stays pending');
+
+  // Mid-fade interruption (opacity still settling) also sends no shown.
+  w.ctx.state.status = 'idle';
+  CAP.pushMessage(w.messages, { ...firstFlash, offerId: 'wn-mid' }, Date.now());
+  w.ctx.render();
+  w.flushFrames();
+  assert.equal(w.panel.classList.contains('show'), true);
+  assert.deepEqual(w.sent, [], 'mid-fade card does not send shown');
+  w.setOpacity('0.3', true);
+  w.ctx.whatsNewCardSync();
+  assert.deepEqual(w.sent, []);
+  w.ctx.state.status = 'starting';
+  CAP.dropMessages(w.messages, 'whatsnew');
+  w.ctx.render();
+  w.flushFrames();
+  assert.deepEqual(w.sent, []);
+
+  // Normal idle case: offer again, apply .show, settle opacity, then confirm on the visible frame.
+  h.setRecording(false);
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const secondFlash = h.flashes[1];
+  assert.equal(secondFlash.offerId, 'wn-2');
+
+  w.ctx.state.status = 'idle';
+  w.setOpacity('0', true);
+  CAP.pushMessage(w.messages, secondFlash, Date.now());
+  w.ctx.render();
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'still fading in');
+  w.setOpacity('1', false);
+  w.emitTransitionEnd('opacity');
+  assert.deepEqual(w.sent, [], 'waits for confirmation frame after opacity settles');
+  w.flushFrames();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.sent)), [{ type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-2' }]);
+  w.ctx.whatsNewCardSync();
+  w.flushFrames();
+  assert.equal(w.sent.length, 1, 'sent only once');
+
+  // Stale offerId receipt is ignored; matching receipt (even arriving after interruption) marks shown.
+  h.emitShown('2.3.0', 'wn-1');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'pending', 'stale offerId ignored');
+  h.setRecording(true);
+  h.ctx.educationInterrupt();
+  h.emitShown('2.3.0', 'wn-2');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'shown', 'matching late receipt still lands');
+});
+
+test('cold window Card -> Release notes waits for delayed state to scroll once, and cancels on navigation or start', async () => {
+  const makeColdApp = ({ statePromise }) => {
+    const byId = new Map();
+    const scrolls = [];
+    const frames = [];
+    class Node {
+      constructor(tag, id = '') {
+        this.tagName = tag.toUpperCase();
+        this._id = '';
+        this._className = '';
+        this.children = [];
+        this.dataset = {};
+        this.attrs = {};
+        this.style = { setProperty() {}, removeProperty() {} };
+        this.listeners = new Map();
+        this.hidden = false;
+        this.disabled = false;
+        this.value = '';
+        this.scrollTop = 0;
+        this.offsetWidth = 100;
+        this.parentElement = null;
+        this._text = '';
+        this.classList = {
+          _set: new Set(),
+          add: (...cs) => { cs.forEach((c) => { if (c) this.classList._set.add(c); }); this._className = [...this.classList._set].join(' '); },
+          remove: (...cs) => { cs.forEach((c) => this.classList._set.delete(c)); this._className = [...this.classList._set].join(' '); },
+          toggle: (c, force) => {
+            const on = force === undefined ? !this.classList._set.has(c) : Boolean(force);
+            if (on) this.classList._set.add(c); else this.classList._set.delete(c);
+            this._className = [...this.classList._set].join(' ');
+            return on;
+          },
+          contains: (c) => this.classList._set.has(c),
+        };
+        if (id) this.id = id;
+      }
+      get id() { return this._id; }
+      set id(v) { this._id = String(v || ''); if (this._id) byId.set(this._id, this); }
+      get parentNode() { return this.parentElement; }
+      get className() { return this._className; }
+      set className(v) { this._className = String(v || ''); this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean)); }
+      get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+      set textContent(v) { this._text = String(v); this.children = []; }
+      get firstChild() { return this.children[0] || null; }
+      get lastChild() { return this.children.at(-1) || null; }
+      get isConnected() { return Boolean(this.parentElement || this.id === 'content' || this.id === 'body'); }
+      append(...nodes) {
+        for (const n of nodes) {
+          const node = typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n;
+          node.parentElement = this;
+          this.children.push(node);
+        }
+      }
+      prepend(...nodes) {
+        const items = nodes.map((n) => (typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n));
+        for (const node of items) node.parentElement = this;
+        this.children.unshift(...items);
+      }
+      replaceChildren(...nodes) { this.children = []; this._text = ''; this.append(...nodes); }
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+          this.parentElement = null;
+        }
+      }
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') byId.set(String(v), this); }
+      getAttribute(k) { return this.attrs[k] ?? null; }
+      removeAttribute(k) { delete this.attrs[k]; }
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      }
+      async click() {
+        for (const fn of this.listeners.get('click') || []) await fn({ target: this, stopPropagation() {}, preventDefault() {} });
+      }
+      focus() {}
+      select() {}
+      scrollIntoView(opts) { scrolls.push({ id: this.id, opts }); }
+      getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 30, width: 100, height: 30 }; }
+      getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === '[hidden]' && cur.hidden) return cur;
+          if (sel.startsWith('#') && cur.id === sel.slice(1)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (sel.startsWith('#') ? c.id === sel.slice(1) : sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      contains(node) { return node === this || this.children.some((c) => c.contains && c.contains(node)); }
+    }
+    const body = new Node('body', 'body');
+    const sidebar = new Node('aside');
+    sidebar.classList.add('sidebar');
+    body.append(sidebar);
+    for (const id of [
+      'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
+      'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
+      'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
+      'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+      'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
+    ]) {
+      const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record'].includes(id) ? 'button' : 'div';
+      const n = new Node(tag, id);
+      if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
+      if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
+      else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
+      else body.append(n);
+    }
+    let appListener = null;
+    const doc = {
+      documentElement: new Node('html'),
+      body,
+      activeElement: null,
+      hidden: false,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (t) => new Node(t),
+      createElementNS: (_ns, t) => new Node(t),
+      createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }),
+      querySelector: (sel) => (sel === '.sidebar' ? sidebar : body.querySelector(sel)),
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      addEventListener() {},
+    };
+    const win = {
+      document: doc,
+      navigator: { platform: 'MacIntel' },
+      innerWidth: 1200,
+      innerHeight: 760,
+      matchMedia: () => ({ matches: true }),
+      requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
+      requestIdleCallback: () => 1,
+      addEventListener() {},
+      getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
+      CallFormat: require('../ui/call-format'),
+      CallmdInvitees: require('../lib/invitees'),
+      CallmdCalendar: { upcoming: () => [], relative: () => '', range: () => '', people: () => '', tile: () => null, joinable: () => false, clock: { format: () => '' } },
+      CallPage: { summary: require('../ui/call-summary'), transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: require('../ui/call-rail') },
+      callmd: {
+        platform: 'darwin',
+        send() {},
+        on: (ch, fn) => { if (ch === 'app') appListener = fn; },
+        invoke: async (_ch, msg) => (msg.type === 'state' ? statePromise() : { ok: true }),
+      },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'recorder', 'ui', 'app.js'), 'utf8'), {
+      window: win, innerWidth: 1200, innerHeight: 760, addEventListener() {},
+      MutationObserver: class { observe() {} disconnect() {} }, getComputedStyle: win.getComputedStyle,
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      ResizeObserver: class { observe() {} },
+      URL, Date, Math, JSON, Number, String, Boolean, Array, Object, Set, Map, RegExp, Error, Promise, console,
+    });
+    return {
+      byId, scrolls,
+      emit: (m) => appListener(m),
+      flushFrames: () => { while (frames.length) frames.shift()(); },
+    };
+  };
+
+  const fullState = {
+    calls: [], routes: [], recording: { active: false, status: 'idle' },
+    account: { email: 'alex@company.com', signedIn: true }, platform: 'darwin', education: null,
+    whatsNew: { version: '2.3.0', dot: false, items: ITEMS, notes: ['Line one.'], changelog: [{ kind: 'bullet', sub: false, text: 'Release bullet.', runs: [{ text: 'Release bullet.', bold: false }] }] },
+  };
+
+  // Case A: delayed state arrives after the first frame -> scrolls once to #release-notes.
+  let resolveA = null;
+  const a = makeColdApp({ statePromise: () => new Promise((r) => { resolveA = r; }) });
+  a.emit({ type: 'open', view: 'whats-new', notes: true });
+  a.flushFrames();
+  assert.equal(a.scrolls.length, 0, 'section does not exist before state arrives');
+  resolveA(fullState);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  a.flushFrames();
+  assert.equal(a.scrolls.length, 1, 'scrolls once when state renders #release-notes');
+  assert.equal(a.scrolls[0].id, 'release-notes');
+  a.emit({ type: 'state', state: fullState });
+  a.flushFrames();
+  assert.equal(a.scrolls.length, 1, 'never scrolls twice');
+
+  // Case B: user navigates away before state arrives -> cancels pending scroll.
+  let resolveB = null;
+  const b = makeColdApp({ statePromise: () => new Promise((r) => { resolveB = r; }) });
+  b.emit({ type: 'open', view: 'whats-new', notes: true });
+  b.flushFrames();
+  await b.byId.get('nav-connect').click();
+  resolveB(fullState);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  b.flushFrames();
+  assert.equal(b.scrolls.length, 0, 'navigation cancels pending scroll');
+
+  // Case C: accepted recording start arrives before state resolves -> cancels pending scroll.
+  let resolveC = null;
+  const c = makeColdApp({ statePromise: () => new Promise((r) => { resolveC = r; }) });
+  c.emit({ type: 'open', view: 'whats-new', notes: true });
+  c.flushFrames();
+  c.emit({ type: 'education-interrupt' });
+  resolveC(fullState);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  c.flushFrames();
+  assert.equal(c.scrolls.length, 0, 'accepted start cancels pending scroll');
 });

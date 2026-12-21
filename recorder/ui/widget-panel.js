@@ -296,18 +296,60 @@ function tipCardSync() {
 }
 
 /*
- * A one-time What's new card on the bar: main.js marks it shown only once it is visibly on screen in flash mode,
- * never when covered by another card or while the controls are hidden.
+ * A one-time What's new card on the bar: main.js marks it shown only after a visible idle frame where .show is
+ * applied and opacity has settled, rechecking that it is still the same uncovered card before sending.
  */
 let whatsNewCard = null;
+let whatsNewPending = null;
+let whatsNewShowFrame = 0;
+function whatsNewOpacitySettled() {
+  if (panel.hidden || !panel.classList.contains('show') || panel.classList.contains('changing-side')) return false;
+  if (typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(panel);
+    if (cs && cs.opacity !== undefined) {
+      const op = parseFloat(cs.opacity);
+      if (!Number.isFinite(op) || op < 0.99) return false;
+    }
+  }
+  if (typeof panel.getAnimations === 'function') {
+    const fading = panel.getAnimations().some((a) => a.playState === 'running' && (a.transitionProperty === 'opacity' || a.animationName === 'pop-in'));
+    if (fading) return false;
+  }
+  return true;
+}
+function whatsNewCardVisible(card) {
+  if (!card || card.kind !== 'whatsnew' || !card.version) return false;
+  if (flash !== card || panelMode !== 'flash' || pill) return false;
+  if (typeof moreOpen !== 'undefined' && moreOpen) return false;
+  if (state.visible === false || (state.status && state.status !== 'idle')) return false;
+  if (typeof countdown === 'number' && countdown > 0) return false;
+  return whatsNewOpacitySettled();
+}
+function clearPendingWhatsNewShow() {
+  if (whatsNewShowFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(whatsNewShowFrame);
+  whatsNewShowFrame = 0;
+  whatsNewPending = null;
+}
 function whatsNewCardSync() {
   if (whatsNewCard && flash !== whatsNewCard) {
-    send({ type: 'whatsnew-gone', version: whatsNewCard.version });
+    send({ type: 'whatsnew-gone', version: whatsNewCard.version, ...(whatsNewCard.offerId ? { offerId: whatsNewCard.offerId } : {}) });
     whatsNewCard = null;
   }
-  if (!whatsNewCard && flash && flash.kind === 'whatsnew' && flash.version && panelMode === 'flash' && state.visible !== false) {
-    whatsNewCard = flash;
-    send({ type: 'whatsnew-shown', version: flash.version });
+  if (whatsNewPending && !whatsNewCardVisible(whatsNewPending)) clearPendingWhatsNewShow();
+  if (!whatsNewCard && !whatsNewPending && whatsNewCardVisible(flash)) {
+    const candidate = flash;
+    const version = candidate.version;
+    const offerId = candidate.offerId || null;
+    whatsNewPending = candidate;
+    whatsNewShowFrame = requestAnimationFrame(() => {
+      whatsNewShowFrame = 0;
+      if (whatsNewPending !== candidate) return;
+      whatsNewPending = null;
+      if (whatsNewCard || !whatsNewCardVisible(candidate)) return;
+      if (candidate.version !== version || (candidate.offerId || null) !== offerId) return;
+      whatsNewCard = candidate;
+      send({ type: 'whatsnew-shown', version, ...(offerId ? { offerId } : {}) });
+    });
   }
 }
 

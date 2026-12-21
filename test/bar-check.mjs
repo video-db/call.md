@@ -4597,7 +4597,7 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
     { id: 'capture', title: 'Pause just your screen', body: 'Audio keeps recording.', target: 'settings.recording.capture' },
     { id: 'search', title: 'Search across Settings', body: 'Filter all eight sections.', target: 'settings.search' },
   ];
-  const card = { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items };
+  const card = { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', offerId: 'wn-1', tag: 'What’s new in 2.3.0', items };
 
   // Reduce Motion: static card, matching bar card width, sparkle tile, single shown receipt, actions and recording dismissal.
   const page = await fixture(t, 'light', 1);
@@ -4619,6 +4619,7 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
   // Visible while idle: renders at standard 360 px width with no animations under Reduce Motion.
   await page.evaluate(c => { sent.length = 0; emit({ type: 'flash', flash: c }); }, card);
   await page.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+  await page.waitForFunction(() => sent.some(m => m.type === 'whatsnew-shown'));
   const box = await clientBox(page, '#panel');
   assert.equal(Math.round(box.width), 360);
   const details = await page.evaluate(() => ({
@@ -4638,7 +4639,7 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
     rows: 3,
     notes: 'Release notes',
     done: 'Done',
-    shown: [{ type: 'whatsnew-shown', version: '2.3.0' }],
+    shown: [{ type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-1' }],
     runningAnims: 0,
   });
 
@@ -4666,14 +4667,57 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
     await show(page, 'idle');
     await page.evaluate(c => { sent.length = 0; emit({ type: 'flash', flash: c }); }, card);
     await page.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+    await page.waitForFunction(() => sent.some(m => m.type === 'whatsnew-shown'));
     await show(page, status);
     await page.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
     assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'whatsnew-gone')), [
-      { type: 'whatsnew-gone', version: '2.3.0' },
+      { type: 'whatsnew-gone', version: '2.3.0', offerId: 'wn-1' },
     ], `gone on ${status}`);
   }
 
-  // Normal motion at 1.5x: card rises in, settles cleanly, and icons snap inside 0.03 device pixels.
+  // Held frames + recording start before first visible frame: sends neither shown nor gone.
+  const heldPage = await browser.newPage({ colorScheme: 'light', deviceScaleFactor: 1, reducedMotion: 'no-preference', offline: true, viewport: { width: 560, height: 360 } });
+  t.after(() => heldPage.close());
+  heldPage.on('pageerror', e => errors.push(e.message));
+  await heldPage.addInitScript(() => {
+    const handlers = [];
+    window.sent = [];
+    window.emit = msg => handlers.forEach(fn => fn(msg));
+    window.callmd = { on: (_, fn) => handlers.push(fn), send: (_, msg) => sent.push(msg), invoke: async () => [] };
+  });
+  await heldPage.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+  await heldPage.evaluate(() => document.fonts.ready.then(() => true));
+  await show(heldPage, 'idle');
+  const heldResult = await heldPage.evaluate(async (c) => {
+    sent.length = 0;
+    const origRaf = window.requestAnimationFrame.bind(window);
+    const origCaf = window.cancelAnimationFrame.bind(window);
+    const queue = new Map();
+    let seq = 1;
+    window.requestAnimationFrame = (fn) => { const id = seq++; queue.set(id, fn); return id; };
+    window.cancelAnimationFrame = (id) => { queue.delete(id); };
+    emit({ type: 'flash', flash: { ...c, offerId: 'wn-held' } });
+    const queued = queue.size;
+    const showBeforeStart = panel.classList.contains('show');
+    emit({ type: 'state', state: { status: 'starting', visible: true } });
+    window.requestAnimationFrame = origRaf;
+    window.cancelAnimationFrame = origCaf;
+    for (const fn of [...queue.values()]) fn(performance.now());
+    await new Promise(r => origRaf(() => origRaf(r)));
+    await new Promise(r => setTimeout(r, 40));
+    return {
+      queued,
+      showBeforeStart,
+      shown: sent.filter(m => m.type === 'whatsnew-shown'),
+      gone: sent.filter(m => m.type === 'whatsnew-gone'),
+    };
+  }, card);
+  assert.ok(heldResult.queued > 0, 'frame was held');
+  assert.equal(heldResult.showBeforeStart, false, '.show not applied before first frame');
+  assert.deepEqual(heldResult.shown, [], 'no shown sent for unseen card');
+  assert.deepEqual(heldResult.gone, [], 'no gone sent for unseen card');
+
+  // Normal motion at 1.5x: card rises in, sends shown only once opacity settles, and icons snap inside 0.03 device pixels.
   const animPage = await browser.newPage({ colorScheme: 'light', deviceScaleFactor: 1.5, reducedMotion: 'no-preference', offline: true, viewport: { width: 560, height: 360 } });
   t.after(() => animPage.close());
   animPage.on('pageerror', e => errors.push(e.message));
@@ -4686,12 +4730,20 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
   await animPage.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
   await animPage.evaluate(() => document.fonts.ready.then(() => true));
   await show(animPage, 'idle');
-  await animPage.evaluate(c => emit({ type: 'flash', flash: c }), card);
+  await animPage.evaluate(c => emit({ type: 'flash', flash: { ...c, offerId: 'wn-anim' } }), card);
   await animPage.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+  const fadeCheck = await animPage.evaluate(() => ({
+    op: parseFloat(getComputedStyle(panel).opacity),
+    shown: sent.filter(m => m.type === 'whatsnew-shown'),
+  }));
+  if (fadeCheck.op < 0.99) assert.deepEqual(fadeCheck.shown, [], 'never sends shown mid-fade');
   await animPage.waitForFunction(() => {
     const busy = panel.getAnimations({ subtree: true }).some(a => a.playState === 'running');
-    return panel.classList.contains('show') && !busy;
+    return panel.classList.contains('show') && !busy && sent.some(m => m.type === 'whatsnew-shown');
   });
+  assert.deepEqual(await animPage.evaluate(() => sent.filter(m => m.type === 'whatsnew-shown')), [
+    { type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-anim' },
+  ]);
   const iconErrs = await animPage.evaluate(() => [...document.querySelectorAll('#panel svg[data-display-icon]')].map(svg => {
     const r = svg.getBoundingClientRect();
     const dpr = devicePixelRatio;

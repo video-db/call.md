@@ -2920,8 +2920,8 @@ ipcMain.on('widget', (event, msg) => {
       if (sidePanel && Number.isInteger(msg.id)) sidePanel.send({ type: 'tip-go', id: msg.id });
       break;
     case 'whatsnew-shown':
-      if (typeof msg.version === 'string' && msg.version && ((barWhatsNew && barWhatsNew.version === msg.version && !barWhatsNew.shown) || (whatsNewOffered === msg.version && !whatsNewSeen.has(msg.version)))) {
-        if (barWhatsNew && barWhatsNew.version === msg.version) {
+      if (typeof msg.version === 'string' && msg.version && ((barWhatsNew && !barWhatsNew.shown && whatsNewOfferMatches(barWhatsNew, msg.version, msg.offerId)) || (whatsNewOfferMatches(whatsNewOffered, msg.version, msg.offerId) && !whatsNewSeen.has(msg.version)))) {
+        if (barWhatsNew && whatsNewOfferMatches(barWhatsNew, msg.version, msg.offerId)) {
           barWhatsNew.shown = true;
           barWhatsNew.at = Date.now();
         }
@@ -2929,7 +2929,7 @@ ipcMain.on('widget', (event, msg) => {
       }
       break;
     case 'whatsnew-gone':
-      if (barWhatsNew && (!msg.version || barWhatsNew.version === msg.version)) barWhatsNew = null;
+      if (barWhatsNew && (!msg.version || whatsNewOfferMatches(barWhatsNew, msg.version, msg.offerId))) barWhatsNew = null;
       break;
     case 'whatsnew-action':
       useWhatsNewCard(typeof msg.act === 'string' ? msg.act : '', typeof msg.version === 'string' ? msg.version : '', typeof msg.target === 'string' ? msg.target : '');
@@ -3980,8 +3980,12 @@ function educationPoint(step) {
   appWindow && appWindow.refresh();
   return { ok: true };
 }
-let barWhatsNew = null; // { version, at, shown }: the one-time bar card sent, until shown/closed/gone
-let whatsNewOffered = null; // kept across interruption so a late whatsnew-shown receipt still lands
+let barWhatsNew = null; // { version, offerId, at, shown }: the one-time bar card sent, until shown/closed/gone
+let whatsNewOffered = null; // { version, offerId } kept across interruption so a late whatsnew-shown receipt still lands
+let whatsNewOfferSeq = 0;
+function whatsNewOfferMatches(offer, version, offerId) {
+  return Boolean(offer && offer.version === version && (!offer.offerId || !offerId || offer.offerId === offerId));
+}
 const whatsNewSeen = new Set(); // deduplicates shown/dismissed versions in memory when settings save fails
 const whatsNewPageSeen = new Set(); // keeps seenPage cleared in memory for this session when save fails
 const whatsNewUnsaved = new Map(); // version -> 'card' | 'page' waiting to persist via Education.mark
@@ -3996,7 +4000,7 @@ function queueWhatsNewReceipt(version, kind = 'card') {
   if (typeof version !== 'string' || !version) return;
   whatsNewSeen.add(version);
   if (kind === 'page') whatsNewPageSeen.add(version);
-  if (whatsNewOffered === version) whatsNewOffered = null;
+  if (whatsNewOffered && whatsNewOffered.version === version) whatsNewOffered = null;
   if (kind === 'page' || !whatsNewUnsaved.has(version)) {
     whatsNewUnsaved.set(version, kind === 'page' ? 'page' : 'card');
   }
@@ -4064,9 +4068,10 @@ async function considerWhatsNew() {
   if (!recorder || !auth || quitting || exiting || !widgetShown() || barWhatsNewOn() || !canShow(sharing)) return null;
   const items = Education.highlightsFor(content, { platform: process.platform, signedIn: Boolean(auth && auth.status().signedIn) });
   if (!items.length) return null;
-  barWhatsNew = { version, at: Date.now(), shown: false };
-  whatsNewOffered = version;
-  flash({ kind: 'whatsnew', slot: 'whatsnew', version, tag: `What’s new in ${version}`, items });
+  const offerId = `wn-${++whatsNewOfferSeq}`;
+  barWhatsNew = { version, offerId, at: Date.now(), shown: false };
+  whatsNewOffered = { version, offerId };
+  flash({ kind: 'whatsnew', slot: 'whatsnew', version, offerId, tag: `What’s new in ${version}`, items });
   return version;
 }
 function whatsNewSoon(ms = 800) {

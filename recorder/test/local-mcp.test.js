@@ -763,3 +763,20 @@ test('a call\'s own address matches with or without one trailing slash, and with
   assert.equal(LM.addressKey('https://x.example/a%E0%A4%A').path, '/a%E0%A4%A', 'bad percent-encoding is compared as written, never thrown');
   assert.equal(LM.ownLinkScrubber({ u: 'https://x.example/abc' })('see x.example/abd'), 'see x.example/abd', 'another path stays');
 });
+
+test('ChatGPT and Codex, run: its setup changes run one at a time in their own queue, apart from the Claude app\'s', async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const r = pageRun({ openPath: () => held });
+  const claude = r.act({ type: 'local-mcp-add', app: 'claude' }); // waits on Claude's opening
+  assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: true, message: 'Restart ChatGPT or Codex to use it.' }, 'not held up by Claude\'s queue');
+  const off = r.act({ type: 'local-mcp-off', app: 'chatgpt' });
+  const again = r.act({ type: 'local-mcp-add', app: 'chatgpt' });
+  assert.equal((await off).ok, true);
+  assert.equal((await again).ok, true);
+  assert.deepEqual(r.seen.codex.map((c) => c[0]), ['add', 'remove', 'add'], 'Turn off, then Add, in that order');
+  assert.equal(r.state.added.codex, true);
+  assert.ok(r.tokens.get('codex'));
+  release('');
+  assert.deepEqual(await claude, { ok: true });
+});

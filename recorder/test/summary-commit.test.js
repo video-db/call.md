@@ -524,7 +524,8 @@ test('round 4 · core: an instruction over 2,000 characters is refused visibly, 
 test('the summary module never deletes a displaced file: only an extra name of a file kept elsewhere, and backups past five', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'summary-commit.js'), 'utf8');
   const deletes = src.split('\n').filter((l) => /unlink|rmSync|\.remove\(/.test(l));
-  assert.equal(deletes.length, 3, deletes.join('\n'));
+  assert.equal(deletes.length, 4, deletes.join('\n'));
+  assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(from\)\); \/\/ the backup holds the same file now/.test(l)), 'the old name, once hard-linked as a backup');
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(aside\)\); \/\/ summary\.md holds the same file now/.test(l)), 'the moved name, once summary.md is that same file');
   assert.ok(deletes.some((l) => /if \(placed\) \{ try \{ fs\.unlinkSync\(from\)/.test(l)), 'the temp name, once linked as summary.md');
   assert.ok(deletes.some((l) => /path\.join\(dir, old\.name\)/.test(l)), 'backups past the newest five of their kind');
@@ -714,14 +715,16 @@ test('(b) 2: a moved file is never deleted; written to through an open handle af
   ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   ctx.rec.summaryIo = null;
-  const rename = fs.renameSync;
+  const rename = fs.renameSync, link = fs.linkSync;
   let once = false;
-  t.mock.method(fs, 'renameSync', function (from, to) {
-    // The editor appends through its open handle just as the moved file is renamed to a "previous" backup.
+  const appendOnce = (from, to) => {
+    // The editor appends through its open handle just as the moved file is moved to a "previous" backup.
     if (!once && String(from).endsWith(Commit.IN_FLIGHT) && String(to).includes('summary (previous')) { once = true; fs.appendFileSync(from, '\nAppended through an open handle.\n'); }
-    return rename.call(this, from, to);
-  });
+  };
+  t.mock.method(fs, 'linkSync', function (from, to) { appendOnce(from, to); return link.call(this, from, to); });
+  t.mock.method(fs, 'renameSync', function (from, to) { appendOnce(from, to); return rename.call(this, from, to); });
   Commit.derive(ctx.dir);
+  fs.linkSync.mock.restore();
   fs.renameSync.mock.restore();
   const edited = fs.readdirSync(ctx.dir).filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f));
   assert.equal(edited.length, 1);
@@ -810,4 +813,60 @@ test('copy fallback (linkSync ENOTSUP) never deletes the original file, keeping 
   assert.equal(prev.length, 1, 'original kept as a previous backup');
   assert.match(fs.readFileSync(path.join(c2.dir, prev[0]), 'utf8'), /Late fd append\./, 'same inode preserved for open handle');
   assert.ok(realLink);
+});
+
+test('two edits in the same second with an EBUSY listing on the second: defers without replacing #1, saves #2, and keptEdit names #2', async (t) => {
+  const third = { ...first, overview: [{ text: 'Third version.', source: 0 }] };
+  const ctx = await ready(t, { replies: [first, rewritten, third] });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-22T10:15:07Z') });
+  t.after(() => t.mock.timers.reset());
+
+  // First edit saved during v1 -> v2 swap, then acknowledged.
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  ctx.rec.summaryIo = null;
+  const io1 = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), beforeMove: (to) => fs.appendFileSync(to, '\nEdit one.\n') };
+  assert.equal(Commit.derive(ctx.dir, { io: io1 }), 'settled');
+  const edit1 = appData.summaryKeptEdit(ctx.root, ctx.id);
+  assert.match(edit1, / #1\)\.md$/);
+  assert.equal(appData.summaryKeptEditSeen(ctx.root, ctx.id, edit1), true);
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+
+  // Second edit in the same second while readdirSync fails with EBUSY: defers and leaves #1 untouched.
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Third' }).job;
+  ctx.rec.summaryIo = null;
+  const realReaddir = fs.readdirSync;
+  const mRead = t.mock.method(fs, 'readdirSync', function (p, ...rest) {
+    if (String(p) === ctx.dir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return realReaddir.call(this, p, ...rest);
+  });
+  const io2 = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), beforeMove: (to) => fs.appendFileSync(to, '\nEdit two.\n') };
+  assert.equal(Commit.derive(ctx.dir, { io: io2 }), 'pending', 'defers instead of falling back to #1');
+  assert.equal(fs.existsSync(path.join(ctx.dir, Commit.IN_FLIGHT)), true, 'in-flight file kept for retry');
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit1), 'utf8'), /Edit one\./, 'first backup untouched');
+  mRead.mock.restore();
+
+  // Once listing works (still the same second), the second edit settles under #2 and keptEdit names #2.
+  assert.equal(Commit.derive(ctx.dir), 'settled');
+  const edit2 = appData.summaryKeptEdit(ctx.root, ctx.id);
+  assert.match(edit2, / #2\)\.md$/, 'second edit gets higher sequence #2');
+  assert.notEqual(edit2, edit1);
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit1), 'utf8'), /Edit one\./);
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit2), 'utf8'), /Edit two\./);
+
+  // Stale listing causing EEXIST on #1 and #2 bumps to #3 without replacing either existing backup.
+  fs.writeFileSync(path.join(ctx.dir, Commit.IN_FLIGHT), 'Edit three.\n');
+  let staleOnce = true;
+  const mStale = t.mock.method(fs, 'readdirSync', function (p, ...rest) {
+    if (staleOnce && String(p) === ctx.dir) { staleOnce = false; return []; }
+    return realReaddir.call(this, p, ...rest);
+  });
+  assert.equal(Commit.derive(ctx.dir), 'settled');
+  mStale.mock.restore();
+  const edit3 = appData.summaryKeptEdit(ctx.root, ctx.id);
+  assert.match(edit3, / #3\)\.md$/, 'EEXIST bumps sequence past #1 and #2');
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit1), 'utf8'), /Edit one\./);
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit2), 'utf8'), /Edit two\./);
+  assert.match(fs.readFileSync(path.join(ctx.dir, edit3), 'utf8'), /Edit three\./);
 });

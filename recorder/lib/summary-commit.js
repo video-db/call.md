@@ -69,18 +69,41 @@ function backups(dir) {
   return names.map((name) => { const m = BACKUP.exec(name); return m ? { name, kind: m[1], seq: Number(m[3]) } : null; }).filter(Boolean);
 }
 
-/** The next backup's name: local time for people, and a sequence that only grows (the clock may go back). */
-function backupName(dir, kind, when = new Date()) {
-  const list = backups(dir) || [];
-  const seq = list.reduce((n, b) => Math.max(n, b.seq), 0) + 1;
+function stampOf(when) {
   const p = (n) => String(n).padStart(2, '0');
-  const stamp = `${when.getFullYear()}-${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}.${p(when.getMinutes())}.${p(when.getSeconds())}`;
-  return `summary (${kind} ${stamp} #${seq}).md`;
+  return `${when.getFullYear()}-${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}.${p(when.getMinutes())}.${p(when.getSeconds())}`;
+}
+
+/** Moves `from` into a new `#n` backup without ever replacing an existing one; null when the folder can't be listed. */
+function moveToBackup(from, dir, kind, when = new Date()) {
+  const list = backups(dir);
+  if (!list) return null;
+  const stamp = stampOf(when);
+  for (let seq = list.reduce((n, b) => Math.max(n, b.seq), 0) + 1; ; seq++) {
+    const name = `summary (${kind} ${stamp} #${seq}).md`;
+    const dest = path.join(dir, name);
+    try {
+      fs.linkSync(userPath(from), userPath(dest));
+      fs.unlinkSync(userPath(from)); // the backup holds the same file now: only the old name goes
+      return name;
+    } catch (error) {
+      if (error && error.code === 'EEXIST') continue;
+      if (!error || !['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) throw error;
+    }
+    let fd;
+    try { fd = fs.openSync(userPath(dest), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600); }
+    catch (error) { if (error && error.code === 'EEXIST') continue; throw error; }
+    fs.closeSync(fd);
+    fs.renameSync(userPath(from), userPath(dest));
+    return name;
+  }
 }
 
 /** Per kind, the KEEP_BACKUPS with the highest sequence stay; never `keep` (the file just written). */
 function pruneBackups(dir, kind, keep) {
-  const list = (backups(dir) || []).filter((b) => b.kind === kind).sort((a, b) => b.seq - a.seq);
+  const found = backups(dir);
+  if (!found) return;
+  const list = found.filter((b) => b.kind === kind).sort((a, b) => b.seq - a.seq);
   for (const old of list.slice(KEEP_BACKUPS)) {
     if (old.name === keep) continue;
     try { fs.unlinkSync(userPath(path.join(dir, old.name))); } catch { /* left: harmless */ }
@@ -125,14 +148,16 @@ function settleInFlight(dir, expectedHash) {
     moved = readText(aside);
     if (!isText(moved)) return { settled: false, kept: null };
   }
-  let name = backupName(dir, expectedHash && fullHash(moved) === expectedHash ? 'previous' : 'edited');
-  fs.renameSync(userPath(aside), userPath(path.join(dir, name)));
+  let name;
+  try { name = moveToBackup(aside, dir, expectedHash && fullHash(moved) === expectedHash ? 'previous' : 'edited'); }
+  catch { return { settled: false, kept: null }; }
+  if (!name) return { settled: false, kept: null };
   // Written to through an open handle since it was read: then it is a hand edit after all.
   const held = readText(path.join(dir, name));
   if (name.startsWith('summary (previous') && isText(held) && fullHash(held) !== expectedHash) {
-    const edited = backupName(dir, 'edited');
-    fs.renameSync(userPath(path.join(dir, name)), userPath(path.join(dir, edited)));
-    name = edited;
+    let edited = null;
+    try { edited = moveToBackup(path.join(dir, name), dir, 'edited'); } catch { edited = null; }
+    if (edited) name = edited;
   }
   const kind = name.startsWith('summary (edited') ? 'edited' : 'previous';
   pruneBackups(dir, kind, name);
@@ -162,9 +187,10 @@ function replaceMarkdown(dir, text, expected, io) {
       let placed = false;
       try { placed = placeIfAbsent(from, to); } catch (error) { settleInFlight(dir, fullHash(expected)); throw error; }
       if (placed) { try { fs.unlinkSync(from); } catch { /* the temp name of the file now at summary.md */ } }
-      else fs.renameSync(from, userPath(path.join(dir, backupName(dir, 'previous'))));
-      settleInFlight(dir, fullHash(expected));
+      else if (!moveToBackup(from, dir, 'previous')) throw changed();
+      const settled = settleInFlight(dir, fullHash(expected));
       if (!placed) throw changed(); // summary.md is the person's new file: left as it is
+      if (!settled.settled) throw Object.assign(new Error('backup deferred'), { code: 'SUMMARY_DEFERRED' });
     },
   });
 }
@@ -348,7 +374,9 @@ function keptEdit(dir) {
   const v = savedHistory(dir);
   if (v === BUSY) return null;
   const seen = v && Number.isInteger(v.seen_edit_seq) ? v.seen_edit_seq : 0;
-  const newest = (backups(dir) || []).filter((b) => b.kind === 'edited' && b.seq > seen).sort((a, b) => b.seq - a.seq)[0];
+  const found = backups(dir);
+  if (!found) return null;
+  const newest = found.filter((b) => b.kind === 'edited' && b.seq > seen).sort((a, b) => b.seq - a.seq)[0];
   return newest ? newest.name : null;
 }
 

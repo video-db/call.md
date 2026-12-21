@@ -1,0 +1,1 @@
+- **The × on a Saved card** is white on its dark badge in the light theme too, so it stays readable when you point at the card.

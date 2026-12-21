@@ -811,8 +811,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     assert.equal(await p.locator('#summary-live').textContent(), 'Version 4 of 5', 'the old timer never overwrites it');
 
     // A hand edit set aside while a version was put in place: said once on the page, even when nothing else on the
-    // page changed, and acknowledged for that backup by name.
-    const kept = 'summary (edited 2026-12-22 10.15.07 #3).md';
+    // page changed, and acknowledged for that kept copy by name.
+    const kept = 'summary (kept 2026-12-22 10.15.07 #3).md';
     await setModel({ ...v2Model, summaryKeptEdit: kept });
     await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(`Your edits are kept in “${k}”.`), kept);
     assert.ok(await p.evaluate(([id, k]) => window.qa.asked.some((m) => m.type === 'summary-kept-seen' && m.id === id && m.name === k), [callId, kept]));
@@ -820,7 +820,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await setModel({ ...v2Model, summaryKeptEdit: kept });
     assert.equal(await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length), seen, 'said and acknowledged once');
     // An acknowledgement that fails is retried quietly: the notice isn't said again.
-    const kept2 = 'summary (edited 2026-12-22 10.20.00 #4).md';
+    const kept2 = 'summary (kept 2026-12-22 10.20.00 #4).md';
     await p.evaluate(() => { window.qa.keptReply = { ok: false }; });
     await setModel({ ...v2Model, summaryKeptEdit: kept2 });
     await p.waitForFunction((k) => document.getElementById('notice').textContent.includes(k), kept2);

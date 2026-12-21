@@ -738,6 +738,6 @@ test('re-renders keep keyboard focus on Open folder or the row more button by ca
 });
 
 test('a hand edit set aside is said once, in product words, with the file\'s name', () => {
-  assert.equal(UI.keptEditLine('summary (edited 2026-12-22 10.15.07).md'), 'Your edits are kept in “summary (edited 2026-12-22 10.15.07).md”.');
+  assert.equal(UI.keptEditLine('summary (kept 2026-12-22 10.15.07 #3).md'), 'Your edits are kept in “summary (kept 2026-12-22 10.15.07 #3).md”.');
   assert.doesNotMatch(UI.keptEditLine('x'), /error|fail|lost|conflict/i);
 });

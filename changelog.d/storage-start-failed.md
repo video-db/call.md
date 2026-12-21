@@ -1,1 +1,1 @@
-- **Disk can't be used**: Call.md says to check the disk, not a technical message.
+- Starting on a disk Call.md can't save to now says to check the disk.

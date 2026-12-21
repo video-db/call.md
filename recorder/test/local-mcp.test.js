@@ -233,6 +233,8 @@ test('a file Call.md must read before changing it: missing is empty, anything el
   assert.throws(() => t.revoke('claude'));
   assert.equal(fs.readFileSync(file, 'utf8'), '{"claude": "' + 'a'.repeat(48) + '",');
   assert.equal(t.who('a'.repeat(48)), null, 'and it grants nothing');
+  assert.throws(() => t.current('claude'), 'a strict read says so, so a change can stop before it starts');
+  assert.equal(t.get('claude'), null, 'get() alone can\'t tell unreadable from missing');
   fs.rmSync(file);
   fs.mkdirSync(file); // a folder where the file should be: not ENOENT
   assert.throws(() => LM.createTokens({ file }).issue('claude'));

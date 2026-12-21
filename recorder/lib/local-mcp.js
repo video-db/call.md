@@ -114,6 +114,10 @@ function createTokens({ file, read = readJsonStrict, write = (f, v) => store.wri
         return null;
       }
     },
+    /** That assistant's token or null, read strictly: throws when the file can't be read, so a change can stop first. */
+    current(who) {
+      return load()[who] || null;
+    },
     revoke(who) {
       const all = load();
       if (!all[who]) return;

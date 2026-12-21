@@ -5235,6 +5235,8 @@ const SETUP_LAST_MS = 8000; // how long the last setup card stays
 
 function finishSetup() {
   const saved = trySettings({ setup: { done: true } });
+  // Get started (lib/education.js) appears once the last setup card has gone, in a Call.md window that is already open too.
+  if (saved) setTimeout(() => { try { offerGetStarted(); } catch (error) { log('warn', 'could not offer Get started', { error: String(error) }); } }, SETUP_LAST_MS + 500);
   setup.step = 0;
   setup.error = null;
   setPill('setup', null);

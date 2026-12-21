@@ -112,3 +112,9 @@ test('recordingBegan comes only once capture is running: after the start succeed
   assert.equal((recorderSource.match(/this\.d\.recordingBegan\?\.\(\)/g) || []).length, 1, 'only there: not on resume, not in start()');
   assert.match(main, /recordingBegan: \(\) => educationRecorded\(\),/);
 });
+
+test('finishing setup offers Get started after the last setup card, so an open window shows it without reopening', () => {
+  const finish = main.match(/function finishSetup\(\) \{[\s\S]*?\n\}/)[0];
+  assert.match(finish, /if \(saved\) setTimeout\(\(\) => \{ try \{ offerGetStarted\(\); \}/);
+  assert.match(finish, /SETUP_LAST_MS \+ 500\)/);
+});

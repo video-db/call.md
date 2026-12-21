@@ -1,1 +1,1 @@
-- **Low battery**: Call.md says when the battery runs low during a recording. At 5% it saves the call and stops, so nothing is lost, and it says when a recording can't start because the battery is too low.
+- **Battery:** Call.md warns when low, then stops and saves the recording at 5%.

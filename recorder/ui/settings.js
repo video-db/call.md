@@ -713,6 +713,7 @@ const searchClear = $('settings-search-clear');
 const searchHeading = $('search-heading');
 const searchEmpty = $('search-empty');
 const searchEmptyTitle = $('search-empty-title');
+const searchStatus = $('search-status');
 const searchChapters = new Map();
 for (const t of TABS) {
   const ch = document.createElement('div');
@@ -778,6 +779,15 @@ function syncDrawers(searching) {
     drawer.inert = shown ? false : !wrap.classList.contains('open');
   }
 }
+// Screen readers: the result count in a polite live region (also the field's description), and aria-current on the sections that have matches. The look is untouched.
+function announceSearch(total) {
+  searchStatus.textContent = total === null ? '' : total === 0 ? 'No results' : `${total} ${total === 1 ? 'result' : 'results'}`;
+}
+function markSearched(t, on) {
+  const tab = $(`tabbtn-${t}`);
+  if (on) tab.setAttribute('aria-current', 'true');
+  else tab.removeAttribute('aria-current');
+}
 function runSearch() {
   const raw = searchInput.value.trim();
   const q = raw.toLowerCase();
@@ -792,12 +802,14 @@ function runSearch() {
       searchChapters.get(t).hidden = true;
       searchChapters.get(t).classList.remove('first');
       $(`tabbtn-${t}`).classList.remove('dim');
+      markSearched(t, false);
       $(`tab-${t}`).hidden = t !== currentTab;
     }
     if (loaded) {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
+    announceSearch(null);
     syncDrawers(false);
     return;
   }
@@ -831,6 +843,7 @@ function runSearch() {
     if (matches > 0) first = false;
     panel.hidden = matches === 0;
     $(`tabbtn-${t}`).classList.toggle('dim', matches === 0);
+    markSearched(t, matches > 0);
     if (matches > 0) {
       for (const g of panel.querySelectorAll(SEGS)) slideSeg(g, false);
     }
@@ -839,6 +852,7 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
+  announceSearch(total);
   syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
 }
@@ -860,7 +874,9 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).hidden = true;
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
+    markSearched(t, false);
   }
+  announceSearch(null);
   syncDrawers(false);
 }
 searchInput.addEventListener('input', runSearch);

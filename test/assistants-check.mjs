@@ -2726,6 +2726,52 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
   }
 });
 
+test('Settings search announces its result count politely and marks the sections that match, without a visual change', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const status = p.locator('#search-status');
+  const input = p.locator('#settings-search');
+  const current = () => p.evaluate(() => [...document.querySelectorAll('.tabs [role="tab"][aria-current]')].map((b) => b.id.replace('tabbtn-', '')));
+  assert.equal(await status.getAttribute('role'), 'status');
+  assert.equal(await status.getAttribute('aria-live'), 'polite');
+  assert.equal(await input.getAttribute('aria-describedby'), 'search-status');
+  assert.equal(await status.textContent(), '', 'silent until a search');
+  assert.deepEqual(await current(), []);
+
+  await input.fill('silence');
+  const rows = await p.evaluate(() => document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length);
+  assert.equal(await status.textContent(), rows === 1 ? '1 result' : `${rows} results`);
+  assert.ok(rows >= 1);
+  assert.deepEqual(await current(), ['recording'], 'only the section with matches is marked');
+  assert.equal(await p.locator('#tabbtn-general').getAttribute('aria-selected'), 'true', 'tab selection for arrow keys is untouched');
+
+  await input.fill('claude');
+  assert.match(await status.textContent(), /^\d+ results?$/);
+  assert.ok((await current()).length >= 1);
+
+  await input.fill('zzzz');
+  assert.equal(await status.textContent(), 'No results');
+  assert.deepEqual(await current(), []);
+
+  await input.press('Escape');
+  assert.equal(await status.textContent(), '', 'Esc still clears, and the announcement with it');
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(await current(), []);
+
+  await input.fill('zzzz');
+  await p.locator('#search-empty-clear').click();
+  assert.equal(await status.textContent(), '');
+  await input.fill('silence');
+  await p.locator('#settings-search-clear').click();
+  assert.equal(await status.textContent(), '', 'Clear search clears the announcement');
+  assert.deepEqual(await current(), []);
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+  const box = await status.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+  assert.deepEqual(box, [1, 1], 'the live region takes no room');
+});
+
 test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {
   const weights = async (deviceScaleFactor) => {
     const st = await page(t, 'settings', settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), { deviceScaleFactor, pane: true });

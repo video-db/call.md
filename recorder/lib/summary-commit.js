@@ -51,6 +51,28 @@ function writeIfUnchanged(file, text, expected, io) {
 }
 
 /**
+ * summary.md replaced like writeIfUnchanged, but whatever it displaces is kept unless it is exactly the text expected:
+ * the file being replaced is hard-linked aside right before the rename, so an editor's save that lands in the instant
+ * between the last recheck and the rename survives as "summary (kept <time>).md" next to it, never dropped. (Call.md's
+ * own writers are serialised by the lock; another app's editor can't be locked, so this is its safety net.)
+ */
+function replaceMarkdown(file, text, expected, io, now = Date.now) {
+  const aside = `${file}.displaced-${process.pid}-${now()}`;
+  let linked = false;
+  io.write(file, text, { before: () => {
+    const current = readText(file);
+    if (current && typeof current === 'object') throw current.error;
+    if (current !== expected) throw changed();
+    if (!linked) { try { fs.linkSync(userPath(file), userPath(aside)); linked = true; } catch { /* no hard links here: recheck only */ } }
+  } });
+  if (!linked) return;
+  const displaced = readText(aside);
+  if (displaced === expected) { try { fs.unlinkSync(userPath(aside)); } catch { /* a duplicate of the expected text: harmless */ } return; }
+  const kept = path.join(path.dirname(file), `summary (kept ${new Date(now()).toISOString().replace(/[:.]/g, '-')}).md`);
+  try { fs.renameSync(userPath(aside), userPath(kept)); } catch { /* left under its aside name: still kept */ }
+}
+
+/**
  * The call's versions: { ok: true, versions, text } (text: the file as read, null when it doesn't exist yet, in which
  * case version 1 is seeded from summary.json), or { ok: false, reason: 'none' | 'unreadable' }. An unreadable or
  * invalid file is refused and never written over.
@@ -133,7 +155,7 @@ function deriveLocked(dir, io) {
   try {
     if (!sameSummary(json, entry)) writeIfUnchanged(jsonFile, `${JSON.stringify(jsonFor(json, entry), null, 2)}\n`, jsonText, io);
     const owner = markdownOwner(md, versions);
-    if (owner === 'behind') writeIfUnchanged(mdFile, markdownFor(dir, entry, md), md, io);
+    if (owner === 'behind') replaceMarkdown(mdFile, markdownFor(dir, entry, md), md, io);
     // summary.md has followed (or is the person's own now): nothing is pending any more.
     if (versions.pending) {
       const { text, ...rest } = versions;

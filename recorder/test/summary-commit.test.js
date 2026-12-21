@@ -213,7 +213,9 @@ test('an edit between two rename attempts of summary.md wins; the committed vers
 
 test('nothing in the summary module ever deletes a file', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'summary-commit.js'), 'utf8');
-  assert.doesNotMatch(src, /unlink|rmSync|\.remove\(/);
+  // The one unlink drops a hard link Call.md made itself, and only when it holds exactly the expected text.
+  assert.equal((src.match(/unlink|rmSync|\.remove\(/g) || []).length, 1);
+  assert.match(src, /if \(displaced === expected\) \{ try \{ fs\.unlinkSync\(userPath\(aside\)\)/);
 });
 
 test('the history is seeded only when it doesn\'t exist; an unreadable or invalid one is refused and left untouched', async (t) => {
@@ -553,4 +555,24 @@ test('round 4 · core: an instruction over 2,000 characters is refused visibly, 
   const ctx = await ready(t, { replies: [first, rewritten] });
   assert.deepEqual(ctx.rec.rewriteSummary(ctx.id, { instruction: `${'x'.repeat(2000)}, add risks` }), { ok: false, message: 'Keep it under 2,000 characters.' });
   assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'x'.repeat(2000) }).ok, true);
+});
+
+test('round 4 · 4b: an editor\'s save landing in the instant before the rename is kept beside summary.md, never dropped', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t); // summary.md behind
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  const io = { write: (file, text, opts) => store.writeFileAtomic(file, text, undefined, { ...opts, rename: (from, to) => {
+    if (to === mdFile) fs.writeFileSync(to, 'Saved by an editor just now.\n'); // after the recheck, before the rename
+    fs.renameSync(from, to);
+  } }) };
+  assert.equal(Commit.derive(ctx.dir, { io }), 'settled');
+  const kept = fs.readdirSync(ctx.dir).filter((f) => f.startsWith('summary (kept '));
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(ctx.dir, kept[0]), 'utf8'), 'Saved by an editor just now.\n');
+  assert.equal(fs.readdirSync(ctx.dir).some((f) => f.includes('.displaced-')), false);
+  // The ordinary case leaves nothing extra behind.
+  const ctx2 = await ready(t, { replies: [first, rewritten] });
+  await ctx2.rec.rewriteSummary(ctx2.id, { instruction: 'Add risks' }).job;
+  assert.deepEqual(fs.readdirSync(ctx2.dir).filter((f) => /kept|displaced/.test(f)), []);
 });

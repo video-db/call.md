@@ -29,6 +29,19 @@ const OWN_KEYS = Object.freeze(['command', 'args', 'env']);
 
 class Uncertain extends Error {}
 
+/** TOML's bare values: booleans, integers (decimal, hex, octal, binary), floats, inf/nan, dates and times. */
+const SCALAR = [
+  /^(?:true|false)$/,
+  /^[+-]?(?:0|[1-9](?:_?\d)*)$/,
+  /^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/,
+  /^0o[0-7](?:_?[0-7])*$/,
+  /^0b[01](?:_?[01])*$/,
+  /^[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?$/,
+  /^[+-]?(?:inf|nan)$/,
+  /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/,
+  /^\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/,
+];
+
 /** Whether a version text ("v22.12.0") is 22.12 or newer. */
 function nodeOk(version) {
   const m = String(version || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
@@ -201,11 +214,10 @@ function lex(text) {
         fail('bad inline table');
       }
     }
-    // Numbers, booleans, dates and times.
+    // Numbers, booleans, dates and times: only what TOML allows (a bare word such as `invalid` is not a value).
     const s = i;
     while (i < n && !/[\s,\]}#]/.test(text[i])) i++;
-    const v = text.slice(s, i);
-    if (!v || !/^[+\-0-9A-Za-z_.:]+$/.test(v)) fail('bad value');
+    if (!SCALAR.some((re) => re.test(text.slice(s, i)))) fail('bad value');
     return undefined;
   };
   // The whole file is checked before anything is edited: a table or key defined twice is not TOML.

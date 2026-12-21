@@ -126,6 +126,10 @@ test('the whole file is checked before an edit: a table or key defined twice is 
     '[x]\nb = 1\n[x]\nc = 2\n',
     'x.y = 1\n[x.y]\nz = 2\n',
     't = { a = 1, a = 2 }\n',
+    'model = invalid\n',
+    'model = "gpt-5"\nmodel = "gpt-4"\n',
+    'n = 1__0\n',
+    'when = 2026-13\n',
     '[mcp_servers.other]\ncommand = "x"\ncommand = "y"\n',
   ]) {
     const h = home(before);
@@ -135,6 +139,9 @@ test('the whole file is checked before an edit: a table or key defined twice is 
   // Arrays of tables may repeat keys, one per table.
   const h = home('[[p]]\nn = 1\n[[p]]\nn = 2\n');
   assert.deepEqual(add(h), { ok: true });
+  // Every kind of value TOML allows still reads.
+  const ok = home('a = true\nb = -17\nc = 0xDEAD_beef\nd = 0o755\ne = 0b1010\nf = 6.02e23\ng = -inf\nh = 1979-05-27T07:32:00Z\ni = 07:32:00\nj = 1_000\n');
+  assert.deepEqual(add(ok), { ok: true });
 });
 
 test('a key someone added to Call.md\'s env makes the entry not Call.md\'s: refused, never deleted', () => {

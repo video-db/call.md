@@ -225,3 +225,85 @@ test('with both sides muted at once before the first live line the recording clo
   // Both muted, but one was unmuted before the other: never at once.
   assert.equal(T.headGap([muted('me', true, 1), muted('me', false, 3), muted('them', true, 5), muted('them', false, 8), live(13, 15, 'x')], START), 13);
 });
+
+// ------------------------------------------------------------ the label carries indexed only on real evidence
+
+function labelFixture(t, { label, during = () => {}, result = { named: true, indexed: false } }) {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], label });
+  const asked = [];
+  const filled = [];
+  ctx.rec.fillTranscriptHead = (id) => { filled.push(id); return Promise.resolve(null); };
+  ctx.rec.client = async () => ({ apiKey: 'k', labelVideo: async (collection, video, opts) => {
+    asked.push({ video, index: opts.index });
+    during(ctx);
+    return { ...result, indexed: opts.index ? true : result.indexed };
+  } });
+  ctx.rec.scheduleLabelRetry = () => {};
+  ctx.rec.clearLabelRetry = () => {};
+  return { ...ctx, asked, filled };
+}
+const setLabel = (ctx, label) => store.writeJson(path.join(ctx.dir, 'info.json'), { ...ctx.info(), label });
+
+test('naming a video carries indexed forward only from a real true that is still current, and never asks for an index it did not have', async (t) => {
+  // A true label stays true, nothing is indexed again, and the fill runs.
+  const kept = labelFixture(t, { label: { video_id: 'm-1', indexed: true, named: false } });
+  await kept.rec.labelVideo(kept.id, 'm-1');
+  assert.deepEqual(kept.asked, [{ video: 'm-1', index: false }]);
+  assert.equal(kept.info().label.indexed, true);
+  assert.deepEqual(kept.filled, [kept.id]);
+  // The text "false" (or any other value) is not a true: not promoted, no new index, no fill.
+  for (const indexed of ['false', 'true', 1, 'yes']) {
+    const odd = labelFixture(t, { label: { video_id: 'm-1', indexed, named: false } });
+    await odd.rec.labelVideo(odd.id, 'm-1');
+    assert.deepEqual(odd.asked.map((a) => a.index), [false], String(indexed));
+    assert.notEqual(odd.info().label.indexed, true, String(indexed));
+    assert.deepEqual(odd.filled, [], String(indexed));
+  }
+  // A label revoked while the rename was running is not restored.
+  const revoked = labelFixture(t, { label: { video_id: 'm-1', indexed: true, named: false }, during: (ctx) => setLabel(ctx, { video_id: 'm-1', indexed: false, named: false }) });
+  await revoked.rec.labelVideo(revoked.id, 'm-1');
+  assert.equal(revoked.info().label.indexed, false);
+  assert.deepEqual(revoked.filled, []);
+  // Nor one replaced by another video's.
+  const replaced = labelFixture(t, { label: { video_id: 'm-1', indexed: true, named: false }, during: (ctx) => setLabel(ctx, { video_id: 'm-2', indexed: true, named: true }) });
+  await replaced.rec.labelVideo(replaced.id, 'm-1');
+  assert.equal(replaced.info().label.video_id, 'm-1');
+  assert.equal(replaced.info().label.indexed, false);
+  assert.deepEqual(replaced.filled, []);
+  // A video the label says is not indexed (a real false) is indexed by naming, as before, and then filled.
+  const fresh = labelFixture(t, { label: { video_id: 'm-1', indexed: false, named: false } });
+  await fresh.rec.labelVideo(fresh.id, 'm-1');
+  assert.deepEqual(fresh.asked.map((a) => a.index), [true]);
+  assert.equal(fresh.info().label.indexed, true);
+  assert.deepEqual(fresh.filled, [fresh.id]);
+});
+
+// ------------------------------------------------------------ the events file is added to only at a line's end
+
+test('a file whose last line was cut short is not added to, and nothing is marked done', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
+  const file = path.join(ctx.dir, 'events.jsonl');
+  fs.appendFileSync(file, '{"t":"transcript","text":"cut sh');
+  const before = fs.readFileSync(file, 'utf8');
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'not a byte added');
+  assert.equal(ctx.info().transcript_head, undefined);
+  assert.equal(fs.existsSync(path.join(ctx.dir, 'transcript.md')), false);
+});
+
+test('a call is marked done only when every filled line is read back from the file', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
+  const append = store.appendJsonLine;
+  store.appendJsonLine = () => {}; // the write goes nowhere
+  try {
+    assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  } finally {
+    store.appendJsonLine = append;
+  }
+  assert.equal(ctx.info().transcript_head, undefined, 'one line recorded, none saved: not marked');
+  assert.equal(ctx.events().filter((e) => e.filled).length, 0);
+  // The next try finds the lines missing and saves them.
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
+  assert.equal(ctx.events().filter((e) => e.filled).length, 1);
+  assert.equal(ctx.info().transcript_head.lines, 1);
+});

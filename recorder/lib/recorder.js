@@ -5045,7 +5045,11 @@ class Recorder {
     if (info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
       return Promise.resolve(info.label);
     }
-    const alreadyIndexed = Boolean(info.label && info.label.video_id === videoId && info.label.indexed);
+    // Whether this video's spoken words are indexed already, as the label said when this began: only a real true counts, and
+    // only a real false asks for indexing. Anything else is left as it is: it neither counts as indexed nor starts an index.
+    const prior = info.label && info.label.video_id === videoId ? info.label.indexed : undefined;
+    const alreadyIndexed = prior === true;
+    const askIndex = prior === undefined || prior === false;
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -5059,13 +5063,15 @@ class Recorder {
         return name;
       };
       const r = await vdb.labelVideo(info.collection_id, videoId, {
-        name: desiredName(), desiredName, metadata: videoMetadata(info), index: !alreadyIndexed, languageCode: language && language !== 'auto' ? language : null, guard,
+        name: desiredName(), desiredName, metadata: videoMetadata(info), index: askIndex, languageCode: language && language !== 'auto' ? language : null, guard,
       });
       const now = guard();
       // Naming may have finished during the initial update or indexing.
       // Save the index first so a later rename can never repeat it.
       const changed = r.named && name !== videoName(now);
-      const label = { video_id: videoId, named: r.named, indexed: Boolean(r.indexed || alreadyIndexed), at: new Date().toISOString() };
+      // Indexed carries forward only from the label as it is now, for this video: a label revoked or replaced meanwhile is not restored.
+      const carried = alreadyIndexed && now.label?.video_id === videoId && now.label.indexed === true;
+      const label = { video_id: videoId, named: r.named, indexed: r.indexed === true || carried, at: new Date().toISOString() };
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       store.writeJson(infoFile, { ...now, label });
@@ -5150,8 +5156,16 @@ class Recorder {
       const events = store.readJsonLines(eventsFile, { strict: true });
       const lines = T.headLines(words, events, startedAt);
       // A fill that stopped halfway has some of its lines already: only the others are added.
-      const had = new Set(events.filter((e) => e && e.filled).map((e) => `${e.start}|${e.end}|${e.text}`));
-      for (const line of lines) if (!had.has(`${line.start}|${line.end}|${line.text}`)) store.appendJsonLine(eventsFile, line);
+      const keyOf = (e) => `${e.start}|${e.end}|${e.text}`;
+      const had = new Set(events.filter((e) => e && e.filled).map(keyOf));
+      const add = lines.filter((line) => !had.has(keyOf(line)));
+      // A tail without its newline is a line cut short: a new line would join it and both would be lost. Refuse, add nothing.
+      const tail = store.readText(eventsFile, '');
+      if (add.length && tail && !tail.endsWith('\n')) throw new Error('events.jsonl does not end at a line');
+      for (const line of add) store.appendJsonLine(eventsFile, line);
+      // What counts is what is in the file now: every line, read back, before the call is marked done.
+      const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
+      if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
       if (lines.length) {
         const segments = T.segmentsFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
         if (segments.length) {

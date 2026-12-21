@@ -2,8 +2,8 @@
 
 /**
  * "Move Call.md to your Applications folder?" (macOS, a copy run from the disk image or Downloads). Electron's
- * app.moveToApplicationsFolder() copies the app there, puts any copy already there in the Trash, schedules the new
- * copy to open once this process has exited, and then asks this process to quit. Call.md's own before-quit handler
+ * app.moveToApplicationsFolder() copies the app there (Electron handles replacement of an existing copy), schedules the
+ * new copy to open once this process has exited, and then asks this process to quit. Call.md's own before-quit handler
  * (main.js) cancels a quit that comes before the recorder exists, so asking was not enough: the process stayed
  * alive with no window, the copy in Applications never opened, and it opened at some later quit instead. After a
  * successful move this exits for real (exit), which is what lets the scheduled open happen at once.

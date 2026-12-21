@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(meeting, 'events.jsonl'), `${JSON.stringify({ t: 'tra
 async function app({ on = true } = {}) {
   const state = { on };
   const pin = LM.createPin();
-  const routes = LM.routes({ enabled: () => state.on, notFound: (key) => { throw unknownEndpoint(key); }, pin, checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {}, devPin: true });
+  const routes = LM.routes({ enabled: () => state.on, notFound: (key) => { throw unknownEndpoint(key); }, pin, checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} });
   const s = await startControlServer(routes);
   const data = tmp();
   fs.writeFileSync(path.join(data, 'recorder.json'), JSON.stringify({ pid: process.pid, port: s.port, token: s.token }));

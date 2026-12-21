@@ -11,7 +11,10 @@
  * What it may return, and nothing else:
  *   - the one call the person chose in Call.md (a pin that ends after PIN_MS), never another: its title, start and
  *     end, its summary as text and its transcript as plain lines, page by page;
- *   - no audio or video, no file paths, no links, no ids (meeting, collection, session, stream), no account, no token.
+ *   - no audio or video, no file paths, no ids (meeting, collection, session, stream), no account, no token, and no
+ *     recording, video, stream or share link (any VideoDB address, and any address the call's info.json holds) in any
+ *     field. Other links stay as people wrote or said them.
+ * The call is chosen in the app only (the person's own action); no route can choose or change it.
  * What it may change: Call.md's own list of upcoming meetings, adding the next 24 hours an assistant read from the
  * person's calendar. It never removes or replaces what the scheduled meetings refresh saved, and never writes to a
  * calendar.
@@ -93,16 +96,55 @@ function readOwn(dir, name, read) {
   return read(file);
 }
 
-/** Summary text without links, email addresses or the recording line. */
-function cleanSummary(md) {
-  return String(md || '')
-    .split('\n')
-    .filter((line) => !/^\*\*Recording:\*\*/.test(line))
-    .join('\n')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // [text](target) -> text
-    .replace(/<[a-z][a-z0-9+.-]*:[^>\s]*>/gi, '') // <scheme:...>
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '') // bare URLs
-    .replace(/\bwww\.\S+/gi, '')
+const VIDEODB_HOST = /(^|\.)videodb\.io$/i;
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|\b(?:[a-z0-9-]+\.)*videodb\.io(?:[/?#][^\s<>"'`]*)?/gi;
+const TRAILING = /[.,;:!?)\]}]+$/;
+
+/** Every address in info.json (player, stream, export, shared page...), however deep. */
+function addressesIn(value, out = new Set(), depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return out;
+  if (typeof value === 'string') {
+    for (const m of value.match(URL_IN_TEXT) || []) {
+      const u = m.replace(TRAILING, '');
+      out.add(u);
+      out.add(u.split(/[?#]/)[0]);
+    }
+  } else if (typeof value === 'object') for (const v of Object.values(value)) addressesIn(v, out, depth + 1);
+  return out;
+}
+
+/**
+ * A function that takes the call's own links out of a text: any VideoDB address (the recording, its player, streams,
+ * the shared page) and any address the call's info.json holds (a stream on another host). Other links stay.
+ */
+function ownLinkScrubber(info) {
+  const known = addressesIn(info);
+  const own = (raw) => {
+    const u = raw.replace(TRAILING, '');
+    if (known.has(u) || known.has(u.split(/[?#]/)[0])) return true;
+    try {
+      return VIDEODB_HOST.test(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u : `https://${u}`).hostname);
+    } catch {
+      return false;
+    }
+  };
+  return (text) =>
+    String(text || '')
+      .replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (all, _bang, label, target) => (own(target) ? label : all)) // [text](own link) -> text
+      .replace(URL_IN_TEXT, (m) => {
+        const tail = (m.match(TRAILING) || [''])[0];
+        return own(m) ? tail : m;
+      });
+}
+
+/** Summary text without the recording line, email addresses or the call's own links. */
+function cleanSummary(md, scrub = (t) => t) {
+  return scrub(
+    String(md || '')
+      .split('\n')
+      .filter((line) => !/^\*\*Recording:\*\*/.test(line))
+      .join('\n'),
+  )
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '') // addresses
     .trim()
     .slice(0, SUMMARY_CHARS);
@@ -117,7 +159,7 @@ function cleanFields(fields) {
 
 /**
  * The chosen call, as an assistant may see it. meetingId: the pin's call. fields: which of FIELDS (default all).
- * cursor: where the transcript page starts ("0", "200"...). Returns { ok, ... } and never an id, path or link.
+ * cursor: where the transcript page starts ("0", "200"...). Returns { ok, ... } and never an id, a path or the call's own links.
  */
 function callContext(meetingId, { fields, cursor } = {}, { now = Date.now } = {}) {
   if (!P.isMeetingId(meetingId)) return { ok: false, message: CHOOSE_A_CALL };
@@ -139,20 +181,21 @@ function callContext(meetingId, { fields, cursor } = {}, { now = Date.now } = {}
   } catch {
     info = {};
   }
+  const scrub = ownLinkScrubber(info);
   const out = { ok: true };
   const needEvents = want.includes('time') || want.includes('transcript');
   const events = needEvents ? readOwn(dir, 'events.jsonl', (f) => store.readJsonLines(f)) || [] : [];
   const startedAt = Date.parse(info.started_at) || (events[0] && events[0].ts) || null;
-  if (want.includes('title')) out.title = typeof info.title === 'string' && info.title.trim() ? info.title.trim().slice(0, 200) : 'Meeting';
+  if (want.includes('title')) out.title = (typeof info.title === 'string' && scrub(info.title).trim().slice(0, 200)) || 'Meeting';
   if (want.includes('time') && startedAt) {
     const ended = Array.isArray(events) ? events.find((e) => e && e.t === 'ended') : null;
     const endMs = ended && Number.isFinite(ended.ts) ? ended.ts : Number.isFinite(info.duration_sec) ? startedAt + info.duration_sec * 1000 : null;
     out.start = new Date(startedAt).toISOString();
     out.end = endMs && endMs >= startedAt ? new Date(endMs).toISOString() : null;
   }
-  if (want.includes('summary')) out.summary = cleanSummary(readOwn(dir, 'summary.md', (f) => store.readText(f))) || null;
+  if (want.includes('summary')) out.summary = cleanSummary(readOwn(dir, 'summary.md', (f) => store.readText(f)), scrub) || null;
   if (want.includes('transcript')) {
-    const lines = T.renderPlainLines(T.segmentsFrom(Array.isArray(events) ? events : [], startedAt || now()));
+    const lines = T.renderPlainLines(T.segmentsFrom(Array.isArray(events) ? events : [], startedAt || now())).map(scrub);
     const page = [];
     let size = 0;
     let i = Math.min(from, lines.length);
@@ -194,9 +237,9 @@ function addUpcoming(previous, given, { now = Date.now() } = {}) {
  *   pin, checks        createPin(), createChecks()
  *   readUpcoming(), writeUpcoming(doc)   upcoming.json
  *   log(level, msg, data)   never given titles or text
- * devPin: also POST /mcp/pin { meeting }, standing in for the call page's choice until it has one.
+ * No route chooses or changes the shared call: only the app does, from the person's own action (pin.set).
  */
-function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, log = () => {}, now = Date.now, devPin = false }) {
+function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, log = () => {}, now = Date.now }) {
   const gate = (key, fn) => (body) => {
     if (!enabled()) return notFound(key);
     return fn(body || {});
@@ -221,8 +264,7 @@ function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, l
       return { ok: true, added: r.added, left_out: r.left_out };
     }),
   };
-  if (devPin) out['POST /mcp/pin'] = gate('POST /mcp/pin', (b) => ({ ok: pin.set(b.meeting) }));
   return out;
 }
 
-module.exports = { routes, createPin, createChecks, callContext, addUpcoming, cleanSummary, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };
+module.exports = { routes, createPin, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };

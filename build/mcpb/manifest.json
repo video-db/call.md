@@ -4,7 +4,7 @@
   "display_name": "Call.md",
   "version": "0.0.0",
   "description": "Use the call you choose in Call.md in your chats, and add your next day's meetings to Call.md.",
-  "long_description": "Call.md shares only the call you choose in the app, for 15 minutes: its title, time, summary and transcript as text. Never audio, files, links or your account. It can add your next day's meetings to Call.md so it offers to record them; it never changes your calendar. The Call.md app must be open on this computer.",
+  "long_description": "Call.md shares only the call you choose in the app, for 15 minutes: its title, time, summary and transcript as text. Never audio, files, recording or share links, or your account. It can add your next day's meetings to Call.md so it offers to record them; it never changes your calendar. The Call.md app must be open on this computer.",
   "author": { "name": "VideoDB", "url": "https://videodb.io" },
   "homepage": "https://videodb.io",
   "repository": { "type": "git", "url": "https://github.com/video-db/call.md" },

@@ -5956,7 +5956,6 @@ function localMcpRoutes() {
       setTimeout(checkReminders, 300);
     },
     log,
-    devPin: true, // until the call page can choose the call to share
   });
 }
 

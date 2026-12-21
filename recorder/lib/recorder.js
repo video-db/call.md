@@ -320,7 +320,7 @@ function passingStartError(error) {
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
   const message = String(error.message || error);
-  if (/INSUFFICIENT_STORAGE|disk space|permission/i.test(message)) return false;
+  if (/INSUFFICIENT_STORAGE|INSUFFICIENT_BATTERY|disk space|battery is too low|permission/i.test(message)) return false;
   return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|network|request failed|request timeout|timed out|timeout of \d+ms|Status: 5\d\d|Error 5\d\d|live connection/i.test(message);
 }
 
@@ -3902,9 +3902,10 @@ class Recorder {
    * A notice from the capture program (capture 0.3.4), by code: MIC_SILENT
    * (the microphone sends silence: a card, and a dot on the mic button while
    * it lasts), AUDIO_IDLE (the quiet question), LOW_STORAGE (a card and
-   * the minutes left on the bar) and STORAGE_STOPPED (the disk is full: the
+   * the minutes left on the bar), STORAGE_STOPPED (the disk is full: the
    * capture program stopped, so the recording stops and what was recorded is
-   * sent). active false clears one. Unknown codes are left alone.
+   * sent), and from capture 0.3.10 LOW_BATTERY (a card) and BATTERY_STOPPED
+   * (the battery ran down: stopped, saved and sent the same way). active false clears one. Unknown codes are left alone.
    */
   onCaptureNotice(m, n) {
     if (this.m !== m || !m.live || m.stopping || !n || typeof n.code !== 'string') return;
@@ -3933,6 +3934,26 @@ class Recorder {
           this.warn(m, minutes !== null ? `Disk almost full: about ${S.lengthText(Math.max(1, Math.round(minutes)) * 60_000)} left. Free some space.` : 'Disk almost full. Free some space.', 'Disk space', 15000);
         }
         break;
+      }
+      case 'LOW_BATTERY': {
+        // Capture 0.3.10: the battery is low (a computer without one never says it). Said once per low-battery edge.
+        const percent = num(n.batteryPercent);
+        if ('batteryPercent' in n && n.batteryPercent === null) break;
+        m.notices.LOW_BATTERY = active ? { at: now, percent } : null;
+        if (active && !was) this.warn(m, 'Battery low. Plug in to keep recording.', 'Battery', 15000);
+        break;
+      }
+      case 'BATTERY_STOPPED': {
+        // Capture 0.3.10 stopped, saved and is sending what was recorded at 5% or less: the recording ends like a full disk,
+        // and the file is followed as usual (no failure to show).
+        if (!active) break;
+        m.notices.BATTERY_STOPPED = { at: now, percent: num(n.batteryPercent) };
+        this.log('warn', 'the battery ran low, the capture program stopped and saved the recording', { percent: num(n.batteryPercent) });
+        this.stop('battery', {
+          auto: true,
+          text: { flash: 'Recording stopped: battery low. The call so far is saved.', body: `“${clean(m.title, 80)}” stopped: battery low. The call so far is saved.` },
+        }).catch((e) => this.log('error', 'stop failed', { error: String(e) }));
+        return;
       }
       case 'LIVE_UNAVAILABLE':
         // Capture 0.3.6: the live streams will not come; the recording on this computer carries on and is sent.

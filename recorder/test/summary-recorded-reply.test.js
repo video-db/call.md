@@ -105,3 +105,22 @@ test('the real reply, unchanged, through Rewrite: it becomes version 2 in summar
   assert.ok(text.indexOf('## Key Discussion Points') < text.indexOf('## Decisions') && text.indexOf('## Decisions') < text.indexOf('## Action Items'), 'the usual order, whatever order the keys arrived in');
   assert.equal(appData.summaryVersions(root, id).count, 2);
 });
+
+test('a rewrite\'s extra section and order read the same whatever the key order, and from a JSON-string output', async () => {
+  // The recorded reply with what a Rewrite may add, keys placed alphabetically as VideoDB returned them.
+  const real = payload().output;
+  const withRewrite = Object.fromEntries(Object.entries({ ...real, extra: { items: [{ source: 4, text: 'text15' }], title: 'Risks' }, order: ['actionItems', 'extra', 'decisions'] }).sort(([a], [b]) => a.localeCompare(b)));
+  assert.deepEqual(Object.keys(withRewrite), ['actionItems', 'decisions', 'extra', 'keyPoints', 'order', 'overview']);
+  const reversed = Object.fromEntries(Object.entries(withRewrite).reverse());
+  const read = async (output) => S.parseSummary(await vdbReplying({ output }).generateText('collection', 'prompt', { json: true }), sources);
+  const out = await read(withRewrite);
+  assert.deepEqual(out.extra, { title: 'Risks', items: [{ text: 'text15', at: sources[4].at, quote: sources[4].quote }] });
+  assert.deepEqual(out.order, ['actionItems', 'extra', 'decisions', 'keyPoints']);
+  assert.deepEqual(await read(reversed), out, 'key order never matters');
+  assert.deepEqual(await read(JSON.stringify(withRewrite)), out, 'an output sent as a JSON string reads the same');
+  assert.deepEqual(await read(JSON.stringify(reversed)), out);
+  // The section order in summary.md comes from "order", never from where the keys sat in the reply.
+  const text = S.summaryMarkdown({ title: 'Release', startedAt: 0, durationSec: 120 }, out);
+  const at = (h) => text.indexOf(h);
+  assert.ok(at('## Action Items') < at('## Risks') && at('## Risks') < at('## Decisions') && at('## Decisions') < at('## Key Discussion Points'));
+});

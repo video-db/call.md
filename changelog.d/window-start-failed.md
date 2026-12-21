@@ -1,1 +1,1 @@
-- **Window that can't be seen**: Call.md says so, instead of a technical message.
+- A window recording that can't see the window now says what to do.

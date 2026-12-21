@@ -2797,7 +2797,7 @@ test('Settings search announces its result count once, assertively, after typing
   await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
   const status = p.locator('#search-status');
   const input = p.locator('#settings-search');
-  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 2000 });
+  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 3000 });
   // VoiceOver drops polite changes made while a text field has focus, so the settled count is assertive.
   assert.equal(await status.getAttribute('aria-live'), 'assertive');
   assert.equal(await status.getAttribute('aria-atomic'), 'true');
@@ -2826,20 +2826,20 @@ test('Settings search announces its result count once, assertively, after typing
   }));
 
   await input.fill('zzzz');
-  await heard('No settings match');
+  await heard('No results');
   assert.equal(await p.locator('#search-empty-title').textContent(), 'No settings match “zzzz”');
 
   // A count not yet announced is dropped when the search is cleared, and Esc and both Clear buttons still work.
   await input.fill('silence');
   await input.press('Escape');
   assert.equal(await status.textContent(), '', 'Esc empties the region at once');
-  await p.waitForTimeout(600);
+  await p.waitForTimeout(1300);
   assert.equal(await status.textContent(), '', 'a pending count never lands after the search was cleared');
   assert.equal(await input.inputValue(), '');
   assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
 
   await input.fill('zzzz');
-  await heard('No settings match');
+  await heard('No results');
   await p.locator('#search-empty-clear').click();
   assert.equal(await status.textContent(), '');
   await input.fill('silence');
@@ -2878,40 +2878,41 @@ test('Settings search fills the count region once per settled query: empty until
 
   // 1. A typing burst: empty through the settle, then exactly one node, filled no earlier than the settle.
   await input.pressSequentially('silence', { delay: 20 });
-  await p.waitForTimeout(300);
+  await p.waitForTimeout(800);
   assert.equal(await region(), '', 'empty before the settle');
   assert.deepEqual(await log(), [], 'nothing added, nothing cleared, before the settle');
-  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 2000 });
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
   const first = await count();
-  await p.waitForTimeout(1200); // long enough for any second fill
+  await p.waitForTimeout(2000); // long enough for any second fill
   assert.deepEqual((await log()).map((e) => [e.kind, e.text]), [['add', first]], 'one node for the whole burst, nothing mutated in place');
-  assert.ok((await adds())[0].after >= 380, `filled after the 400 ms settle (${(await adds())[0].after} ms)`);
+  assert.ok((await adds())[0].after >= 880, `filled after the 900 ms settle (${(await adds())[0].after} ms)`);
+  assert.match(first, /^(\d+ results|1 result)$/, 'short spoken text');
   assert.equal(await region(), first);
 
   // 2. A background refresh with the same query and count leaves the settled region alone, and one that lands during the settle adds no second fill.
   await p.evaluate(() => qa.emit({ type: 'changed' }));
-  await p.waitForTimeout(900);
+  await p.waitForTimeout(1500);
   assert.deepEqual((await log()).map((e) => e.kind), ['add'], 'no clear and no second fill after a refresh');
   await input.fill('silenc');
   await input.fill('silence');
-  await p.waitForTimeout(150);
+  await p.waitForTimeout(300);
   await p.evaluate(() => qa.emit({ type: 'changed' }));
-  await p.waitForTimeout(1000);
+  await p.waitForTimeout(1800);
   assert.deepEqual((await log()).map((e) => e.kind), ['add', 'clear', 'add'], 'the re-typed query settles once; the refresh in the middle added nothing');
 
   // 3. A NEW query with the same count is announced again: emptied, then filled once.
   const before = (await log()).length;
   await input.fill('silenc');
   assert.equal(await count(), first, 'the shorter query has the same count');
-  await p.waitForTimeout(300);
+  await p.waitForTimeout(500);
   assert.equal(await region(), '', 'emptied on the change');
-  await p.waitForTimeout(1000);
+  await p.waitForTimeout(1800);
   assert.deepEqual((await log()).slice(before).map((e) => [e.kind, e.text ?? null]), [['clear', null], ['add', first]]);
 
   // 4. Esc empties it at once and a pending count never lands.
   await input.fill('silence');
   await input.press('Escape');
-  await p.waitForTimeout(900);
+  await p.waitForTimeout(1500);
   assert.equal(await region(), '');
   assert.equal((await adds()).length, 3, 'nothing was added after Esc');
 });

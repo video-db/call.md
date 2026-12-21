@@ -1,1 +1,1 @@
-- VoiceOver and Orca now announce the Settings search result count once.
+- Settings search now announces the result count once to screen readers.

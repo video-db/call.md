@@ -783,17 +783,18 @@ function syncDrawers(searching) {
 // Screen readers: the result count, in one live region that is in the page from the start and empty until a count is due.
 // - One path: nothing else points at it (no aria-describedby on the field), or Orca reads it twice.
 // - Assertive, not polite: VoiceOver on macOS drops polite changes made while focus is in a text field (it only echoes the typing).
-//   The count is set only after typing has settled, so it interrupts nothing.
+//   The count is set only after typing has settled (SEARCH_ANNOUNCE_MS with no input), so it interrupts nothing and is not interrupted.
+// - Short spoken text ("12 results", "1 result", "No results"); the visible empty state keeps its own wording.
 // - Cleared on every change, then filled once after SEARCH_ANNOUNCE_MS with a new text node, so the same count twice in a row is still a change and no stale count lingers.
 // An empty query empties the region at once and drops a count not yet announced. The look is untouched.
-const SEARCH_ANNOUNCE_MS = 400;
+const SEARCH_ANNOUNCE_MS = 900; // no input for 0.9 s: VoiceOver's typing echo has finished, so the count is not cut off
 let announceTimer = null;
 function announceSearch(total) {
   clearTimeout(announceTimer);
   announceTimer = null;
   searchStatus.replaceChildren();
   if (total === null) return;
-  const text = total === 0 ? 'No settings match' : `${total} ${total === 1 ? 'result' : 'results'}`;
+  const text = total === 0 ? 'No results' : `${total} ${total === 1 ? 'result' : 'results'}`;
   announceTimer = setTimeout(() => { announceTimer = null; searchStatus.replaceChildren(document.createTextNode(text)); }, SEARCH_ANNOUNCE_MS);
 }
 function runSearch() {

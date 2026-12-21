@@ -568,3 +568,11 @@ test('the search count region is in the page from the start, empty, assertive an
   assert.doesNotMatch(html, /aria-(describedby|labelledby|details|owns)="[^"]*search-status/);
   assert.equal((html.match(/id="search-status"/g) || []).length, 1);
 });
+
+test('the search count region is written only by the announce function: no refresh, render or results update touches it', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function announceSearch('), src.indexOf('function runSearch('));
+  assert.equal((src.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, (fn.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, 'every write to the region is inside announceSearch');
+  assert.match(src, /const SEARCH_ANNOUNCE_MS = 900;/);
+  assert.match(fn, /'No results'/);
+});

@@ -213,6 +213,21 @@ test('capture 0.3.10: a window recording that wrote no frame, and the storage-fu
 });
 
 
+test("capture 0.3.10: storage the capture program cannot use at startup reads in Call.md's own words, whether it says so in the answer or in an event before it ends", async () => {
+  const keep = keepAlive();
+  try {
+    assert.equal(friendlyStartError(new Error('{"code":"RECORDING_STATE_ERROR","message":"Cannot open the recording state"}')), "Call.md can't save to this disk. Check the disk, then try again.");
+    const { cap } = capture();
+    FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+    FakeCaptureClient.failWith = new Error('SDK not initialized or binary process is not running.');
+    await assert.rejects(cap.start('st', 'cap-1'), { message: "Call.md can't save to this disk. Check the disk, then try again." });
+    await tick(10);
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+
 test('a capture process that dies while starting reads plainly', () => {
   assert.equal(friendlyStartError(new Error('SDK not initialized or binary process is not running.')), 'The audio capture stopped while the recording was starting. Try again.');
   assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_STORAGE","message":"Not enough free space"}')), 'Not enough disk space to record. Free some space, then try again.');

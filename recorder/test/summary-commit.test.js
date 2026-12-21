@@ -521,14 +521,15 @@ test('round 4 · core: an instruction over 2,000 characters is refused visibly, 
 });
 
 
-test('the summary module never deletes a displaced file: only an extra name of a file kept elsewhere, and backups past five', () => {
+test('the summary module never deletes a displaced file: only an extra name of a file kept elsewhere, empty placeholders, and previous backups past five', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'summary-commit.js'), 'utf8');
   const deletes = src.split('\n').filter((l) => /unlink|rmSync|\.remove\(/.test(l));
-  assert.equal(deletes.length, 4, deletes.join('\n'));
+  assert.equal(deletes.length, 5, deletes.join('\n'));
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(from\)\); \/\/ the backup holds the same file now/.test(l)), 'the old name, once hard-linked as a backup');
+  assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(file\)\); \/\/ 0-byte O_EXCL placeholder/.test(l)), '0-byte O_EXCL placeholder left by an interrupted rename');
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(aside\)\); \/\/ summary\.md holds the same file now/.test(l)), 'the moved name, once summary.md is that same file');
   assert.ok(deletes.some((l) => /if \(placed\) \{ try \{ fs\.unlinkSync\(from\)/.test(l)), 'the temp name, once linked as summary.md');
-  assert.ok(deletes.some((l) => /path\.join\(dir, old\.name\)/.test(l)), 'backups past the newest five of their kind');
+  assert.ok(deletes.some((l) => /path\.join\(dir, old\.name\)/.test(l)), 'previous backups past the newest five');
   assert.equal(fs.existsSync(path.join(__dirname, '..', 'lib', 'file-lock.js')), false);
   assert.match(src, /single-instance lock/);
 });
@@ -674,7 +675,7 @@ test('(b) unknown means don\'t write: a stat that fails, a CRLF save or a new ti
   }
 });
 
-test('(b) backups: a growing sequence, five kept per kind by sequence (not by clock), never the one just written', async (t) => {
+test('(b) backups: a growing sequence, edited copies are always kept, previous keeps the newest five by sequence (not by clock)', async (t) => {
   const ctx = await ready(t, { replies: [first, rewritten] });
   // Seven old "edited" backups, their clock later than now (a clock that went back), and someone's own file.
   const name = (n) => `summary (edited 2030-01-01 10.15.00 #${n}).md`;
@@ -687,7 +688,7 @@ test('(b) backups: a growing sequence, five kept per kind by sequence (not by cl
   Commit.derive(ctx.dir, { io }); // a new edited backup, #8, written now with an earlier clock
   const left = fs.readdirSync(ctx.dir).filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f));
   const seqs = left.map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
-  assert.deepEqual(seqs, [4, 5, 6, 7, 8], 'the five highest sequences, the new one among them');
+  assert.deepEqual(seqs, [1, 2, 3, 4, 5, 6, 7, 8], 'all edited copies are kept');
   assert.ok(fs.existsSync(path.join(ctx.dir, 'summary (edited by me).md')), 'a file not named exactly like a backup is never touched');
   assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), left.find((f) => f.includes('#8)')), 'the notice names the new one');
 });
@@ -869,4 +870,117 @@ test('two edits in the same second with an EBUSY listing on the second: defers w
   assert.match(fs.readFileSync(path.join(ctx.dir, edit1), 'utf8'), /Edit one\./);
   assert.match(fs.readFileSync(path.join(ctx.dir, edit2), 'utf8'), /Edit two\./);
   assert.match(fs.readFileSync(path.join(ctx.dir, edit3), 'utf8'), /Edit three\./);
+});
+
+test('interrupted backup move (link OK, unlink fails, retry): edit 1 survives, no duplicates, no empty files, keptEdit names newest', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const editName = (n) => `summary (edited 2026-12-22 10.15.0${n} #${n}).md`;
+  for (let n = 1; n <= 4; n++) fs.writeFileSync(path.join(ctx.dir, editName(n)), `edit ${n}\n`);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryKeptEditSeen(ctx.root, ctx.id, editName(4)), true);
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+
+  const aside = path.join(ctx.dir, Commit.IN_FLIGHT);
+  fs.writeFileSync(aside, 'edit 5\n');
+  const realUnlink = fs.unlinkSync;
+  let failedOnce = false;
+  const mUnlink = t.mock.method(fs, 'unlinkSync', function (target) {
+    if (!failedOnce && String(target) === aside) {
+      failedOnce = true;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return realUnlink.call(this, target);
+  });
+  assert.equal(Commit.derive(ctx.dir), 'pending', 'defers when removing the extra linked name fails');
+  mUnlink.mock.restore();
+  assert.equal(failedOnce, true);
+  assert.ok(fs.existsSync(path.join(ctx.dir, editName(1))), 'edit 1 still exists');
+
+  assert.equal(Commit.derive(ctx.dir), 'settled');
+  const edited = fs.readdirSync(ctx.dir).filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f));
+  const seqs = edited.map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
+  assert.deepEqual(seqs, [1, 2, 3, 4, 6], 'no duplicate backup after retry (rewrite created previous #5)');
+  assert.equal(fs.existsSync(aside), false);
+  assert.equal(fs.readdirSync(ctx.dir).filter((f) => fs.statSync(path.join(ctx.dir, f)).size === 0).length, 0, 'no empty files');
+  assert.equal(fs.readFileSync(path.join(ctx.dir, editName(1)), 'utf8'), 'edit 1\n');
+  const newest = edited.find((f) => f.includes('#6)'));
+  assert.equal(fs.readFileSync(path.join(ctx.dir, newest), 'utf8'), 'edit 5\n');
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), newest);
+});
+
+test('interrupted copy fallback (ENOTSUP, O_EXCL, rename fails, retry): edit 1 survives, placeholder filled, no duplicates or empty files', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const editName = (n) => `summary (edited 2026-12-22 10.15.0${n} #${n}).md`;
+  for (let n = 1; n <= 4; n++) fs.writeFileSync(path.join(ctx.dir, editName(n)), `edit ${n}\n`);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryKeptEditSeen(ctx.root, ctx.id, editName(4)), true);
+
+  const aside = path.join(ctx.dir, Commit.IN_FLIGHT);
+  fs.writeFileSync(aside, 'edit 5\n');
+  const realRename = fs.renameSync;
+  let renameFailed = false;
+  const mLink = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' }); });
+  const mRename = t.mock.method(fs, 'renameSync', function (from, to) {
+    if (!renameFailed && String(from) === aside && /summary \(edited .* #6\)\.md$/.test(String(to))) {
+      renameFailed = true;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return realRename.call(this, from, to);
+  });
+  assert.equal(Commit.derive(ctx.dir), 'pending', 'defers when rename onto O_EXCL placeholder fails');
+  mRename.mock.restore();
+  assert.equal(renameFailed, true);
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, '0-byte placeholder is never counted as a backup');
+  assert.ok(fs.existsSync(path.join(ctx.dir, editName(1))), 'edit 1 still exists');
+
+  assert.equal(Commit.derive(ctx.dir), 'settled');
+  mLink.mock.restore();
+  const edited = fs.readdirSync(ctx.dir).filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f));
+  const seqs = edited.map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
+  assert.deepEqual(seqs, [1, 2, 3, 4, 6], 'placeholder reused with no duplicate (rewrite created previous #5)');
+  assert.equal(fs.existsSync(aside), false);
+  assert.equal(fs.readdirSync(ctx.dir).filter((f) => fs.statSync(path.join(ctx.dir, f)).size === 0).length, 0, 'no empty files left');
+  assert.equal(fs.readFileSync(path.join(ctx.dir, editName(1)), 'utf8'), 'edit 1\n');
+  const newest = edited.find((f) => f.includes('#6)'));
+  assert.equal(fs.readFileSync(path.join(ctx.dir, newest), 'utf8'), 'edit 5\n');
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), newest);
+
+  // An orphaned 0-byte placeholder blocks previous pruning while present and is cleared on settle.
+  const prevName = (n) => `summary (previous 2026-12-22 10.16.00 #${n}).md`;
+  for (let n = 10; n <= 15; n++) fs.writeFileSync(path.join(ctx.dir, prevName(n)), `prev ${n}\n`);
+  const orphan = path.join(ctx.dir, 'summary (previous 2026-12-22 10.16.00 #9).md');
+  fs.writeFileSync(orphan, '');
+  const realUnlink = fs.unlinkSync;
+  const mBlock = t.mock.method(fs, 'unlinkSync', function (target) {
+    if (String(target) === orphan) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return realUnlink.call(this, target);
+  });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  ctx.rec.summaryIo = null;
+  assert.equal(Commit.derive(ctx.dir), 'pending', 'does not settle or prune while an empty placeholder remains');
+  assert.equal(fs.existsSync(path.join(ctx.dir, prevName(10))), true, 'oldest previous backup untouched while placeholder remains');
+  mBlock.mock.restore();
+  assert.equal(Commit.derive(ctx.dir), 'settled');
+  assert.equal(fs.existsSync(orphan), false, 'orphaned empty placeholder cleared on settle');
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, true);
+  const prevSeqs = fs.readdirSync(ctx.dir).filter((f) => /^summary \(previous .* #\d+\)\.md$/.test(f)).map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
+  assert.deepEqual(prevSeqs, [13, 14, 15, 16, 17], 'once cleared, previous prunes to the top 5 by sequence');
+});
+
+test('edited backups are never pruned while previous keeps the top five by sequence (12 edited plus 7 previous)', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const editName = (n) => `summary (edited 2026-12-22 10.15.00 #${n}).md`;
+  const prevName = (n) => `summary (previous 2030-01-01 10.15.00 #${n}).md`;
+  for (let n = 1; n <= 12; n++) fs.writeFileSync(path.join(ctx.dir, editName(n)), `edit ${n}\n`);
+  for (let n = 13; n <= 18; n++) fs.writeFileSync(path.join(ctx.dir, prevName(n)), `prev ${n}\n`);
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  ctx.rec.summaryIo = null;
+  assert.equal(Commit.derive(ctx.dir), 'settled'); // writes 7th previous backup (#19)
+  const files = fs.readdirSync(ctx.dir);
+  const editedSeqs = files.filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f)).map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
+  const prevSeqs = files.filter((f) => /^summary \(previous .* #\d+\)\.md$/.test(f)).map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
+  assert.deepEqual(editedSeqs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'all 12 edited backups remain');
+  assert.deepEqual(prevSeqs, [15, 16, 17, 18, 19], 'previous keeps only the top 5 by sequence');
 });

@@ -59,14 +59,51 @@ const sameFile = (a, b) => Boolean(a && b && a.size === b.size && a.mtimeMs === 
 const fullHash = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
 
 const IN_FLIGHT = 'summary.md.in-flight'; // the file being replaced, beside it, until the replacement is settled
-const KEEP_BACKUPS = 5; // per kind
+const KEEP_BACKUPS = 5; // for Call.md's own "previous" backups; "edited" backups are never pruned
 // "summary (edited 2026-12-22 10.15.07 #14).md": a hand edit; "previous": Call.md's own text. #n only ever grows.
 const BACKUP = /^summary \((previous|edited) (\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}) #(\d{1,9})\)\.md$/;
 
-function backups(dir) {
+function scanBackups(dir) {
   let names = [];
   try { names = fs.readdirSync(userPath(dir)); } catch { return null; }
-  return names.map((name) => { const m = BACKUP.exec(name); return m ? { name, kind: m[1], seq: Number(m[3]) } : null; }).filter(Boolean);
+  const found = [], empty = [];
+  for (const name of names) {
+    const m = BACKUP.exec(name);
+    if (!m) continue;
+    let st;
+    try { st = fs.statSync(userPath(path.join(dir, name))); } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      return null;
+    }
+    if (!st.isFile()) return null;
+    if (st.size === 0) empty.push({ name, kind: m[1], seq: Number(m[3]) });
+    else found.push({ name, kind: m[1], seq: Number(m[3]), size: st.size, dev: st.dev, ino: st.ino, nlink: st.nlink });
+  }
+  return { backups: found, empty };
+}
+
+function backups(dir) {
+  const scan = scanBackups(dir);
+  return scan ? scan.backups : null;
+}
+
+function dropLinkedName(from) {
+  fs.unlinkSync(userPath(from)); // the backup holds the same file now: only the old name goes
+}
+
+function clearEmptyPlaceholder(file) {
+  const id = identity(file);
+  if (!id || id.size !== 0) return;
+  fs.unlinkSync(userPath(file)); // 0-byte O_EXCL placeholder left by an interrupted rename
+}
+
+function clearEmptyBackups(dir, scan = scanBackups(dir)) {
+  if (!scan) return false;
+  for (const entry of scan.empty) {
+    try { clearEmptyPlaceholder(path.join(dir, entry.name)); }
+    catch (error) { if (!error || error.code !== 'ENOENT') return false; }
+  }
+  return true;
 }
 
 function stampOf(when) {
@@ -74,17 +111,46 @@ function stampOf(when) {
   return `${when.getFullYear()}-${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}.${p(when.getMinutes())}.${p(when.getSeconds())}`;
 }
 
-/** Moves `from` into a new `#n` backup without ever replacing an existing one; null when the folder can't be listed. */
+/** Moves `from` into a new `#n` backup without ever replacing an existing one; reconciles interrupted moves first. */
 function moveToBackup(from, dir, kind, when = new Date()) {
-  const list = backups(dir);
-  if (!list) return null;
+  const scan = scanBackups(dir);
+  if (!scan) return null;
+  const fromText = readText(from);
+  if (!isText(fromText)) return null;
+  let fromStat;
+  try { fromStat = fs.statSync(userPath(from)); } catch { return null; }
+  // Reconcile an interrupted hard-link move before creating any new backup.
+  for (const b of [...scan.backups].sort((a, b) => b.seq - a.seq)) {
+    if (fromStat.nlink < 2 || b.dev !== fromStat.dev || b.ino !== fromStat.ino) continue;
+    const bText = readText(path.join(dir, b.name));
+    if (!isText(bText)) return null;
+    if (bText === fromText) {
+      dropLinkedName(from);
+      return b.name;
+    }
+  }
+  // Ignore empty placeholders for sequence numbering, reuse the matching one, and clear any others.
+  const maxSeq = scan.backups.reduce((n, b) => Math.max(n, b.seq), 0);
+  const reuse = scan.empty.filter((e) => e.kind === kind && e.seq > maxSeq).sort((a, b) => a.seq - b.seq)[0] || null;
+  for (const entry of scan.empty) {
+    if (entry === reuse) continue;
+    try { clearEmptyPlaceholder(path.join(dir, entry.name)); } catch { /* retried on next settle */ }
+  }
+  if (reuse) {
+    const dest = path.join(dir, reuse.name);
+    const id = identity(dest);
+    if (id && id.size === 0) {
+      fs.renameSync(userPath(from), userPath(dest));
+      return reuse.name;
+    }
+  }
   const stamp = stampOf(when);
-  for (let seq = list.reduce((n, b) => Math.max(n, b.seq), 0) + 1; ; seq++) {
+  for (let seq = maxSeq + 1; ; seq++) {
     const name = `summary (${kind} ${stamp} #${seq}).md`;
     const dest = path.join(dir, name);
     try {
       fs.linkSync(userPath(from), userPath(dest));
-      fs.unlinkSync(userPath(from)); // the backup holds the same file now: only the old name goes
+      dropLinkedName(from);
       return name;
     } catch (error) {
       if (error && error.code === 'EEXIST') continue;
@@ -99,11 +165,13 @@ function moveToBackup(from, dir, kind, when = new Date()) {
   }
 }
 
-/** Per kind, the KEEP_BACKUPS with the highest sequence stay; never `keep` (the file just written). */
+/** Only "previous" backups are pruned, keeping the KEEP_BACKUPS highest sequences while no move is unreconciled. */
 function pruneBackups(dir, kind, keep) {
-  const found = backups(dir);
-  if (!found) return;
-  const list = found.filter((b) => b.kind === kind).sort((a, b) => b.seq - a.seq);
+  if (kind !== 'previous') return;
+  if (readText(path.join(dir, IN_FLIGHT)) !== null) return;
+  const scan = scanBackups(dir);
+  if (!scan || scan.empty.length > 0) return;
+  const list = scan.backups.filter((b) => b.kind === 'previous').sort((a, b) => b.seq - a.seq);
   for (const old of list.slice(KEEP_BACKUPS)) {
     if (old.name === keep) continue;
     try { fs.unlinkSync(userPath(path.join(dir, old.name))); } catch { /* left: harmless */ }
@@ -134,7 +202,7 @@ function placeIfAbsent(from, to) {
 function settleInFlight(dir, expectedHash) {
   const aside = path.join(dir, IN_FLIGHT), md = path.join(dir, 'summary.md');
   let moved = readText(aside);
-  if (moved === null) return { settled: true, kept: null };
+  if (moved === null) { clearEmptyBackups(dir); return { settled: true, kept: null }; }
   if (!isText(moved)) return { settled: false, kept: null };
   const now = readText(md);
   if (now && !isText(now)) return { settled: false, kept: null };
@@ -160,7 +228,8 @@ function settleInFlight(dir, expectedHash) {
     if (edited) name = edited;
   }
   const kind = name.startsWith('summary (edited') ? 'edited' : 'previous';
-  pruneBackups(dir, kind, name);
+  if (!clearEmptyBackups(dir)) return { settled: false, kept: null };
+  if (kind === 'previous') pruneBackups(dir, kind, name);
   return { settled: true, kept: kind === 'edited' ? name : null };
 }
 

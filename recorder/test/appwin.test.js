@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env, taskbar, onView } = {}) {
+function harness({ select, platform, capturing, screenApi, env, taskbar, onView, onNavigate, onDismiss } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -59,6 +59,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView 
     restore() { this.minimized = false; }
     show() { this.visible = true; }
     showInactive() { this.visible = true; this.inactive = true; }
+    hide() { this.visible = false; this.focused = false; this.emit('hide'); }
     focus() { this.focused = true; }
     setBackgroundColor(colour) { this.colour = colour; }
     isFocused() { return Boolean(this.focused); }
@@ -99,6 +100,8 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView 
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     ...(onView ? { onView } : {}),
+    ...(onNavigate ? { onNavigate } : {}),
+    ...(onDismiss ? { onDismiss } : {}),
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
   });
   const current = () => created.at(-1);
@@ -722,10 +725,81 @@ test('openSettings maps old tab names and field deep links to their new sections
 
 test('the Get started sample call is never counted as a page view; real views still are', () => {
   const views = [];
-  const h = harness({ onView: (v) => views.push(v) });
+  const navigated = [];
+  const h = harness({ onView: (v) => views.push(v), onNavigate: (v) => navigated.push(v) });
   h.controller.open();
   h.send({ type: 'view', view: 'call', sample: true });
   h.send({ type: 'view', view: 'calls' });
   h.send({ type: 'view', view: 'call' });
   assert.deepEqual(views, ['calls', 'call']);
+  assert.deepEqual(navigated, ['call', 'calls', 'call']);
+});
+
+test('open({ view: whats-new, notes }) opens the What’s new view and hides Settings', () => {
+  const h = harness();
+  h.controller.openSettings({ tab: 'general' });
+  const w = h.current(), v = h.view();
+  w.webContents.emit('did-finish-load');
+  v.webContents.emit('dom-ready');
+  w.sent.length = 0;
+  v.webContents.sent.length = 0;
+
+  h.controller.open(null, { view: 'whats-new', notes: true });
+  const openMsg = w.sent.find(([, m]) => m.type === 'open');
+  same(openMsg, ['app', { type: 'open', id: null, view: 'whats-new', notes: true }]);
+
+  h.send({ type: 'view', view: 'whats-new' });
+  assert.equal(v.visible, false);
+  same(v.webContents.sent.at(-1), ['settings', { type: 'hide' }]);
+});
+
+test('openSettings forwards see-it pulse, missing-target note and point flag cleanly', () => {
+  const h = harness();
+  h.controller.openSettings({ tab: 'general', pulse: '#open-calls-row' });
+  const v = h.view();
+  v.webContents.emit('dom-ready');
+  same(v.webContents.sent, [
+    ['settings', { type: 'show' }],
+    ['settings', { type: 'focus', tab: 'general' }],
+    ['settings', { type: 'see-it', tab: 'general', pulse: '#open-calls-row' }],
+  ]);
+
+  v.webContents.sent.length = 0;
+  h.controller.openSettings({ tab: 'ai', note: 'Sign in to see this' });
+  same(v.webContents.sent, [
+    ['settings', { type: 'focus', tab: 'ai' }],
+    ['settings', { type: 'see-it', tab: 'ai', note: 'Sign in to see this' }],
+  ]);
+
+  v.webContents.sent.length = 0;
+  h.controller.openSettings({ tab: 'general', focus: 'open-calls', point: true });
+  same(v.webContents.sent, [
+    ['settings', { type: 'focus', tab: 'general' }],
+    ['settings', { type: 'focus', field: 'open-calls', point: true }],
+  ]);
+});
+
+test('onDismiss fires when the app window is hidden, minimised, closed or taskbar-minimised', () => {
+  let dismissed = 0;
+  const h = harness({ onDismiss: () => { dismissed++; } });
+  h.controller.open();
+  const w = h.current();
+  w.emit('ready-to-show');
+  w.hide();
+  assert.equal(dismissed, 1, 'hide');
+  w.show();
+  w.minimize();
+  assert.equal(dismissed, 2, 'minimize');
+  w.restore();
+  w.close();
+  assert.ok(dismissed >= 3, 'close');
+
+  let taskbarDismissed = 0;
+  const th = harness({ taskbar: { quitting: () => false }, onDismiss: () => { taskbarDismissed++; } });
+  th.controller.open();
+  const tw = th.current();
+  tw.emit('ready-to-show');
+  tw.close();
+  assert.equal(tw.isMinimized(), true);
+  assert.ok(taskbarDismissed >= 1, 'taskbar close-to-minimise');
 });

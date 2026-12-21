@@ -2,6 +2,8 @@
 /* The window's own palette (theme.css --win-*), with the theme's accents. Type: heavier Linen Rail weights (body 490,
  * controls 560-680, titles and headings 730) with 256-grid Phosphor Bold icons. */
 :root { color-scheme: light dark; --font: Figtree, "Call.md Devanagari", "Call.md Indic", -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --bg: var(--win-bg); --side: var(--win-side); --text: var(--win-text); --muted: var(--win-muted); --faint: var(--win-faint); --edge: var(--win-edge); --hair: var(--win-hair); --fill: var(--win-fill); --hover: var(--win-hover); --selected: var(--win-pick); --sw-on: #ba6343; --pin-fg: #b1411a;
+  /* Shared ember ring tokens for Get started pointers and See it pulses. */
+  --edu-ring: 0 0 0 2px var(--accent); --edu-glow: 0 0 0 6px rgb(201 79 36 / .2);
   /* Motion, as the approved prototype: micro for presses and hovers, comp for controls, view for pages. */
   --ease-out: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.34, 1.32, .64, 1); --ease: var(--ease-out); --t-micro: 160ms; --t-comp: 240ms; --t-view: 380ms; }
 @media (prefers-color-scheme: dark) { :root { --sw-on: #c26340; --pin-fg: #ee825b; } }
@@ -560,7 +562,8 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   *, *::before, *::after { animation: none !important; transition-property: opacity, background-color, color !important; scroll-behavior: auto !important; }
   button:not(:disabled):active, .call-row:active { transform: none; }
   .rv { animation: fade-in var(--t-comp) var(--ease-out) both !important; }
-  .row-menu, .pop-menu, .quote { animation: fade-in 140ms var(--ease-out) both !important; }
+  .row-menu, .pop-menu, .help-menu, .quote { animation: fade-in 140ms var(--ease-out) both !important; }
+  .edu-spot.pulse { animation: none !important; box-shadow: var(--edu-ring), var(--edu-glow) !important; }
   .act-btn.copied svg { animation: none !important; }
   .toast.show { animation: fade-in var(--t-comp) var(--ease-out) both !important; }
   .toast.leaving { animation: toast-out 120ms ease-out both !important; }
@@ -685,7 +688,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
    The Settings loading shell matches settings.html in both densities, so nothing jumps when the real page replaces it. */
 @media (max-resolution: 1.49dppx) {
   :where(strong, b) { font-weight: 630; }
-  .brand, .day, .read, .tab-content h3, .rail h3, .turn .who, .score b, .answer-q, .ctip .h, .no-match b, .avatar, .call-title { font-weight: 670; }
+  .brand, .day, .read, .tab-content h3, .rail h3, .turn .who, .score b, .answer-q, .ctip .h, .no-match b, .avatar, .call-title, .wn-title, .wn-notes-head { font-weight: 670; }
   .nav-item[aria-current], .tip-title, .toolbar h1, .empty h2, .coach-lede h2, .tabs button[aria-selected=true] { font-weight: 620; }
   .connect-card h3 { font-weight: 540; }
   .add-credit, .tab-count, .quote small, .pill, .cu .cu-act, .cu-row.live .cu-when, .cu-row.next.joinable .cu-when:has(.cu-pie:not([hidden])), .cu-lead .av, .app-glyph, .step-n { font-weight: 560; }
@@ -705,8 +708,8 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .gs-close { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
 .gs-close:hover { background: var(--hover); color: var(--text); }
 .gs-close svg { width: 12px; height: 12px; }
-.gs-step, .gs-sample { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 490 12.5px/17px var(--font); text-align: left; cursor: pointer; transition: background-color var(--t-micro) var(--ease-out); }
-.gs-step:hover, .gs-sample:hover { background: var(--hover); }
+.gs-step, .gs-sample, .help-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 490 12.5px/17px var(--font); text-align: left; cursor: pointer; transition: background-color var(--t-micro) var(--ease-out); }
+.gs-step:hover, .gs-sample:hover, .help-menu button:hover, .help-menu button:focus-visible { background: var(--hover); outline: none; }
 .gs-step.done { color: var(--muted); }
 .gs-tick { flex: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); display: grid; place-items: center; color: #fff; }
 .gs-step.done .gs-tick { background: var(--sw-on); box-shadow: none; animation: gs-tick var(--t-comp) var(--ease-spring) both; }
@@ -714,7 +717,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 @keyframes gs-tick { from { transform: scale(.6); } to { transform: scale(1); } }
 .gs-sample { margin-top: 4px; border-top: 1px solid var(--hair); border-radius: 0 0 6px 6px; padding-top: 7px; }
 .sample-badge { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--tonal-bg); color: var(--tonal-fg); font-size: 11px; font-weight: 600; line-height: 16px; }
-.edu-spot { position: fixed; z-index: 40; border-radius: 10px; pointer-events: none; box-shadow: 0 0 0 2px var(--accent), 0 0 0 9999px rgb(20 18 16 / .28); transition: left 240ms var(--ease-out), top 240ms var(--ease-out), width 240ms var(--ease-out), height 240ms var(--ease-out); }
+.edu-spot { position: fixed; z-index: 40; border-radius: 10px; pointer-events: none; box-shadow: var(--edu-ring), 0 0 0 9999px rgb(20 18 16 / .28); transition: left 240ms var(--ease-out), top 240ms var(--ease-out), width 240ms var(--ease-out), height 240ms var(--ease-out); }
 .edu-coach { position: fixed; z-index: 41; width: 280px; padding: 12px 14px 10px; border-radius: 12px; background: var(--win-raised, var(--bg)); color: var(--text); box-shadow: 0 0 0 .5px var(--edge), 0 12px 32px -10px rgb(0 0 0 / .32), 0 2px 6px rgb(0 0 0 / .08); font-size: 13px; line-height: 18px; }
 .edu-coach.lift { animation: edu-lift 260ms var(--ease-out) both; }
 @keyframes edu-lift { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -728,3 +731,33 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .edu-acts .button { min-height: 26px; padding: 0 10px; font-size: 12.5px; }
 .button.quiet { background: transparent; }
 .button.quiet:hover { background: var(--hover); }
+.edu-spot.pulse { transition: none; animation: edu-pulse 900ms ease-in-out 1 both; }
+@keyframes edu-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgb(201 79 36 / 0), 0 0 0 6px rgb(201 79 36 / 0); }
+  22%, 70% { box-shadow: var(--edu-ring), var(--edu-glow); }
+  46%      { box-shadow: 0 0 0 2px rgb(201 79 36 / .28), 0 0 0 4px rgb(201 79 36 / .06); }
+}
+
+/* Help & what's new sidebar-foot menu, What's new page, and See it availability note. */
+.nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.help-foot { position: relative; margin-bottom: 6px; }
+.wn-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; flex: none; }
+.help-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 42; padding: 4px; border-radius: 10px; background: var(--win-raised, var(--bg)); box-shadow: 0 0 0 .5px var(--edge), 0 12px 32px -10px rgb(0 0 0 / .32), 0 2px 6px rgb(0 0 0 / .08); transform-origin: bottom left; animation: help-pop var(--t-comp) var(--ease-spring) both; }
+@keyframes help-pop { from { opacity: 0; transform: scale(.97) translateY(6px); } }
+.whats-new { max-width: 640px; padding: 18px 10px 48px; }
+.wn-title { margin: 0 0 14px; font-size: 21px; line-height: 28px; font-weight: 730; letter-spacing: -.02em; }
+.wn-items { border-top: 1px solid var(--hair); }
+.wn-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--hair); }
+.wn-item-copy { min-width: 0; flex: 1; }
+.wn-item-copy b { display: block; font-size: 14px; font-weight: 640; color: var(--text); }
+.wn-item-copy span { display: block; margin-top: 2px; font-size: 13px; line-height: 18.5px; color: var(--muted); }
+.wn-notes { margin-top: 24px; }
+.wn-notes-head { margin: 0 0 8px; font-size: 11px; line-height: 1.3; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
+.wn-notes-list { list-style: none; margin: 0; padding: 0; }
+.wn-note-subhead { margin: 16px 0 6px; font-size: 13.5px; font-weight: 660; color: var(--text); }
+.wn-note-item { padding: 8px 0; border-bottom: 1px solid var(--hair); font-size: 13.5px; line-height: 19.5px; color: var(--muted); }
+.wn-note-item:last-child { border-bottom: 0; }
+.wn-note-item b { color: var(--text); font-weight: 640; }
+.wn-note-item.sub { padding-left: 16px; font-size: 13px; }
+.see-it-note { max-width: 640px; margin: 10px 10px 12px; padding: 9px 12px; border-radius: 9px; background: var(--fill); color: var(--muted); font-size: 13px; font-weight: 540; display: flex; align-items: center; gap: 8px; }
+.see-it-note svg.icon { color: var(--accent); }

@@ -81,6 +81,7 @@ const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
 const Education = require('./lib/education');
 const SampleCall = require('./lib/sample-call');
+const WhatsNewPage = require('./lib/whats-new-page');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
@@ -2537,6 +2538,7 @@ function askOrConnect(asked, { where = 'controls', call = null, ask = '', from =
 /** The connect card for an assistant (or the choice), on the controls or in the window. Signed out: none. */
 function openConnectCard(asked, { where = 'controls', call = null, ask = '', from = 'controls', choose = false } = {}) {
   if (!auth || !auth.status().signedIn) return null;
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const id = Card.cardAssistant({ asked, saved: getSettings().assistants });
   const question = cleanQuestion(ask);
   connectCard = { id, choose, opened: false, done: false, topic: call || question ? 'call' : askTopic(), call, ask: question, from, where: where === 'window' ? 'window' : 'controls', nudge: id ? claimNudge(id) : null };
@@ -3884,10 +3886,28 @@ function askHere(msg) {
  * time. The pointer is kept here, not in settings, so a recording can close it at once from anywhere.
  */
 let educationPointer = null; // the step whose pointer shows, or null
+let educationSeeItEpoch = 0; // bumped whenever a recording starts, cancelling in-flight See it lookups
+let educationSeeItActive = false; // true once What's new or a See it pulse/note may be showing
 function educationContext() {
   const s = getSettings();
   const status = recorder ? recorder.status : 'idle';
-  return { on: s.show_tips !== false, dnd: dndActive(), recording: status !== 'idle' || Boolean(recorder?.m?.live), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
+  return { on: s.show_tips !== false, dnd: dndActive(), recording: Boolean(typeof counting !== 'undefined' && counting) || status !== 'idle' || Boolean(recorder?.m?.live) || Boolean(recorder?.startPromise), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
+}
+let whatsNewCache = null;
+function whatsNewBundle(version) {
+  if (typeof version !== 'string' || !version) return { content: { version: '', items: [], notes: [] }, changelog: [] };
+  if (!whatsNewCache) whatsNewCache = new Map();
+  if (whatsNewCache.has(version)) return whatsNewCache.get(version);
+  const content = Education.loadContent(version);
+  let changelog = [];
+  try {
+    changelog = WhatsNewPage.parseChangelogSection(fs.readFileSync(path.join(PLUGIN.root, 'CHANGELOG.md'), 'utf8'), version);
+  } catch {
+    changelog = [];
+  }
+  const bundle = { content, changelog };
+  whatsNewCache.set(version, bundle);
+  return bundle;
 }
 function educationView() {
   const e = getSettings().education;
@@ -3902,6 +3922,19 @@ function educationView() {
     sample: SampleCall.SAMPLE_ID,
   };
 }
+function whatsNewView(signedIn = Boolean(auth && auth.status().signedIn)) {
+  const e = getSettings().education;
+  const version = PLUGIN.version || pkg.version;
+  const { content, changelog } = whatsNewBundle(version);
+  const ctx = { platform: process.platform, signedIn: Boolean(signedIn) };
+  return {
+    version,
+    dot: Education.pageDot(e, version, content, ctx),
+    items: Education.highlightsFor(content, ctx),
+    notes: content.notes,
+    changelog,
+  };
+}
 /** Offers the checklist once, after setup, when nothing else is going on: it simply appears in the sidebar. */
 function offerGetStarted() {
   const e = getSettings().education;
@@ -3910,6 +3943,7 @@ function offerGetStarted() {
   appWindow && appWindow.refresh();
 }
 function educationPoint(step) {
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   if (step === '') { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); appWindow && appWindow.refresh(); return { ok: true }; }
   if (!Education.STEPS.some((st) => st.id === step) || educationContext().recording) return { ok: false };
   educationPointer = step;
@@ -3919,6 +3953,8 @@ function educationPoint(step) {
   return { ok: true };
 }
 function educationMark(what, step) {
+  if (what === 'replay' && educationContext().recording) return { ok: false, reason: 'recording' };
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   trySettings({ education: e });
@@ -3932,17 +3968,44 @@ function educationMark(what, step) {
  * start can still stop at sign-in or fail (educationRecorded ticks Record once capture is really running).
  */
 function educationInterrupt() {
-  if (!educationPointer) return;
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
+  const was = educationPointer;
   educationPointer = null;
+  const hadSeeIt = typeof educationSeeItActive !== 'undefined' && Boolean(educationSeeItActive);
+  if (typeof educationSeeItActive !== 'undefined') educationSeeItActive = false;
   setImmediate(() => {
     try {
-      trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
+      appWindow?.post?.({ type: 'education-interrupt' });
+      if (!was && !hadSeeIt) return;
+      if (was) trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
       appWindow?.settingsPost({ type: 'unpoint' });
       appWindow && appWindow.refresh();
     } catch (error) {
       log('warn', 'could not close the Get started pointer', { error: String(error) });
     }
   });
+}
+async function educationSeeIt(target) {
+  if (typeof target !== 'string') return { ok: false, reason: 'unknown' };
+  if (educationContext().recording) return { ok: false, reason: 'recording' };
+  const hasWindow = typeof appWindow?.window === 'function';
+  const windowOpen = (w) => Boolean(w && appWindow.window() === w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
+  const originWin = hasWindow ? appWindow.window() : null;
+  if (hasWindow && !windowOpen(originWin)) return { ok: false, reason: 'superseded' };
+  const epoch = ++educationSeeItEpoch;
+  if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
+  const signed = auth ? auth.status() : {};
+  const calls = await appData.listCalls(DATA, recorder?.pages);
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
+    return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
+  }
+  const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
+    return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
+  }
+  educationSeeItActive = Boolean(res.pulse || res.note || res.view === 'settings');
+  if (res.view === 'settings') openSettings({ tab: res.section, pulse: res.pulse, note: res.note });
+  return res;
 }
 
 /** A recording really began (capture running): Record a call is done, if the checklist is showing. */
@@ -4036,6 +4099,13 @@ async function appAction(msg) {
     case 'education-skip': return educationMark('skip');
     case 'education-dismiss': return educationMark('dismiss');
     case 'education-replay': return educationMark('replay');
+    case 'education-page': {
+      if (educationContext().recording) return { ok: false, reason: 'recording' };
+      const out = educationMark('page', PLUGIN.version || pkg.version);
+      educationSeeItActive = true;
+      return out;
+    }
+    case 'education-see-it': return typeof msg.target === 'string' ? educationSeeIt(msg.target) : { ok: false, reason: 'unknown' };
     case 'connect':
       if (!['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       openConnectCard(assistant, { where: 'window', from: 'app' }); break;
@@ -4423,9 +4493,10 @@ function screenPick() {
  * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
-function openSettings({ focus = null, tab = null, point = false } = {}) {
+function openSettings({ focus = null, tab = null, point = false, pulse = null, note = null } = {}) {
   if (!appWindow) return;
-  appWindow.openSettings({ tab, focus, point });
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
+  appWindow.openSettings({ tab, focus, point, pulse, note });
   if (IS_MAC) app.focus({ steal: true });
 }
 
@@ -6809,16 +6880,27 @@ async function boot() {
 
   // The window's state carries Get started (lib/education.js); the made-up sample call refuses every action on it:
   // nothing on it is shared, sent, exported, ticked or asked.
-  const windowState = async () => ({ ...(await appState()), education: educationView() });
+  const windowState = async () => {
+    const state = await appState();
+    return { ...state, education: educationView(), whatsNew: whatsNewView(Boolean(state.account && state.account.signedIn)) };
+  };
   const windowAction = (msg) => (SampleCall.isSample(msg && msg.id) && !String(msg.type || '').startsWith('education-')
     ? { ok: false, message: 'This is a sample call. Try this on one of your own calls.' }
     : appAction(msg));
   appWindow = createAppWindow({ state: windowState, detail: appCall, onSelect: id => {
+    educationSeeItEpoch++;
     if (SampleCall.isSample(id)) return null; // the Get started sample: nothing to load, count or send
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
-  }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
+  }, onNavigate: () => {
+    educationSeeItEpoch++;
+  }, onDismiss: () => {
+    educationSeeItEpoch++;
+  }, onView: view => {
+    if (view === 'whats-new') educationSeeItActive = true;
+    track('callmd_page_viewed', { section: 'app', page_name: view });
+  }, onShown: () => {
     offerGetStarted();
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)

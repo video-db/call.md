@@ -5,7 +5,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electr
 const windows = require('./windows');
 const { requestActivation } = require('./lib/x11-activation');
 
-const VIEWS = new Set(['calls', 'connect', 'settings']);
+const VIEWS = new Set(['calls', 'connect', 'settings', 'whats-new']);
 
 /**
  * The app window: Calls, a call's page, Connect and Settings. Settings is its own page (ui/settings.html), loaded in a
@@ -14,10 +14,11 @@ const VIEWS = new Set(['calls', 'connect', 'settings']);
  * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, onDismiss = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
   let openingTab = null, openingRows;
+  let openingNotes = false;
   let win = null;
   let selected = null;
   let focusRow = null;
@@ -177,12 +178,13 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
   function sendOpen() {
     const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(openingRows && { rows: openingRows }) } : {};
-    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}) });
-    if (ready) focusRow = null;
+    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}), ...(view === 'whats-new' && openingNotes ? { notes: true } : {}) });
+    if (ready) { focusRow = null; openingNotes = false; }
   }
-  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
+  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null, notes = false } = {}) {
     const started = x11 && !behind && process.hrtime.bigint();
     focusRow = row;
+    openingNotes = Boolean(wanted === 'whats-new' && notes);
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
@@ -220,6 +222,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         own.on(event, () => { if (pendingShow === own) pendingShow = null; });
       }
     }
+    own.on('hide', () => { if (win === own) onDismiss(); });
+    own.on('minimize', () => { if (win === own) onDismiss(); });
     // The initial taskbar window must never steal focus, even if restored before its page loads.
     if (minimised) win.minimize();
     else own.once('ready-to-show', () => {
@@ -238,6 +242,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       onShown();
     });
     win.on('close', event => {
+      if (win === own) onDismiss();
       if (taskbar && !taskbar.quitting()) {
         event.preventDefault();
         if (!win.isMinimized()) win.minimize();
@@ -246,6 +251,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
       closeSettings();
     });
     win.on('closed', () => {
+      if (win === own) onDismiss();
       if (pane) dropSettings(paneContents); // still closing: a window opened next gets a Settings page of its own
       win = null; ready = false; selected = null; loaded = null; view = 'calls'; paneBounds = null;
       clearInterval(refreshTimer); refreshTimer = null;
@@ -275,8 +281,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     'meetings-sync': 'calendar',
     'meetings-setup': 'calendar',
   };
-  /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
-  function openSettings({ tab = null, focus = null, point = false } = {}) {
+  /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }, { point, pulse, note }. */
+  function openSettings({ tab = null, focus = null, point = false, pulse = null, note = null } = {}) {
     openingRows = settings.rows?.();
     openingTab = SETTINGS_FIELD_TABS[focus] || SETTINGS_TAB_ALIASES[tab] || tab || null;
     open(null, { view: 'settings' });
@@ -288,6 +294,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     }
     if (tab) settingsMessage({ type: 'focus', tab });
     if (focus) settingsMessage({ type: 'focus', field: focus, ...(point ? { point: true } : {}) });
+    if (pulse || note) settingsMessage({ type: 'see-it', ...(openingTab && { tab: openingTab }), ...(pulse && { pulse }), ...(note && { note }) });
     if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
   }
   function bounds(rect) {
@@ -333,6 +340,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
+      onNavigate(msg.view);
       // analytics: which page, from the fixed list above; never the Get started sample (lib/sample-call.js), which is made up
       if (msg.sample !== true) onView(msg.view);
       if (view !== 'settings') hideSettings();

@@ -24,10 +24,49 @@ let activePane = !window.callmd.settingsPane;
 let visit = 0;
 // A newer route or user action supersedes a field or setup request waiting for the first model.
 let pendingFocus = null;
-function cancelPendingFocus() { pendingFocus = null; }
+let pendingSeeIt = null;
+let seeItTimer = null;
+let pendingGuide = false; // the pending focus was a guide pointer's, so unpoint cancels it too
+function cancelPendingFocus() {
+  pendingFocus = null;
+  pendingGuide = false;
+  pendingSeeIt = null;
+}
+function clearSeeIt({ keepNote = false } = {}) {
+  for (const node of document.querySelectorAll('.edu-pulse')) node.classList.remove('edu-pulse');
+  clearTimeout(seeItTimer);
+  seeItTimer = null;
+  if (!keepNote) $('see-it-note').hidden = true;
+}
+function applySeeIt({ tab = null, pulse = null, note = null } = {}) {
+  clearSearch({ restoreTab: false });
+  if (tab) showTab(tab);
+  clearSeeIt();
+  document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point'));
+  if (note) {
+    $('see-it-note-text').textContent = note;
+    $('see-it-note').hidden = false;
+    if (mainPane) mainPane.scrollTop = 0;
+    return;
+  }
+  if (!pulse) return;
+  let target = null;
+  try { target = document.querySelector(pulse); } catch { return; }
+  if (!target) return;
+  const adv = target.closest('.adv-wrap');
+  if (adv) setAdvanced(adv, true);
+  if (target.hidden || target.closest('[hidden]')) return;
+  const frame = target.closest('.row, .search-box') || target;
+  frame.scrollIntoView({ block: 'center' });
+  void frame.offsetWidth;
+  frame.classList.add('edu-pulse');
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  seeItTimer = setTimeout(() => clearSeeIt({ keepNote: true }), reduced ? 2400 : 1000);
+}
 document.addEventListener('pointerdown', cancelPendingFocus, true);
 document.addEventListener('keydown', cancelPendingFocus, true);
 document.addEventListener('focusin', cancelPendingFocus, true);
+document.addEventListener('input', cancelPendingFocus, true);
 const panels = document.querySelectorAll('[role="tabpanel"]');
 function pendingValues(pending) {
   document.body.setAttribute('aria-busy', String(pending));
@@ -653,6 +692,11 @@ function apply(data, { initial = false } = {}) {
     if (['ai', 'calendar'].includes(currentTab)) window.settingsAskRefresh?.();
     pendingFocus?.();
     pendingFocus = null;
+    if (pendingSeeIt) {
+      const job = pendingSeeIt;
+      pendingSeeIt = null;
+      applySeeIt(job);
+    }
   }
   if ($('settings-search').value.trim()) runSearch();
 }
@@ -802,6 +846,8 @@ function runSearch() {
     return;
   }
   document.body.classList.add('searching');
+  pendingSeeIt = null;
+  clearSeeIt();
   searchHeading.hidden = false;
   let total = 0;
   let first = true;
@@ -890,6 +936,8 @@ function showTab(name) {
   if (searchInput.value || document.body.classList.contains('searching')) clearSearch({ restoreTab: false });
   if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
   if (name !== currentTab) {
+    pendingSeeIt = null;
+    clearSeeIt();
     if (mainPane) mainPane.scrollTop = 0;
     if (loaded) {
       const panel = $(`tab-${name}`);
@@ -950,10 +998,11 @@ tabRow.addEventListener('keydown', (e) => {
 });
 
 // Get started's ring on a Settings row (main.js educationPoint): one at a time, gone on unpoint or when Settings hides.
-let pendingGuide = false; // the pending focus was a guide pointer's, so unpoint cancels it too
 function clearGuideRing() {
   document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point'));
   if (pendingGuide) { pendingFocus = null; pendingGuide = false; }
+  pendingSeeIt = null;
+  clearSeeIt();
 }
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
@@ -970,6 +1019,8 @@ window.callmd.on('settings', (msg) => {
     activePane = loaded = false;
     visit++;
     pendingFocus = null;
+    pendingSeeIt = null;
+    clearSeeIt();
     pendingValues(true);
     document.body.dataset.hidden = 'true';
     if (mainPane) mainPane.scrollTop = 0;
@@ -998,6 +1049,8 @@ window.callmd.on('settings', (msg) => {
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }
     delete document.body.dataset.hidden;
+    pendingSeeIt = null;
+    clearSeeIt();
     message('');
     currentTab = 'general';
     showTab('general');
@@ -1006,6 +1059,17 @@ window.callmd.on('settings', (msg) => {
   }
   if (!activePane) return;
   if (msg.type === 'changed') refresh();
+  if (msg.type === 'see-it') {
+    const tab = typeof msg.tab === 'string' ? msg.tab : null;
+    if (tab) showTab(tab);
+    pendingSeeIt = { tab, pulse: typeof msg.pulse === 'string' ? msg.pulse : null, note: typeof msg.note === 'string' ? msg.note : null };
+    if (loaded) {
+      const job = pendingSeeIt;
+      pendingSeeIt = null;
+      applySeeIt(job);
+    }
+    return;
+  }
   if (msg.type !== 'focus') return;
   cancelPendingFocus();
   pendingGuide = false;
@@ -1021,7 +1085,7 @@ window.callmd.on('settings', (msg) => {
       pendingGuide = false;
       focusRow(msg.field);
       // Get started's pointer (lib/education.js): the row keeps a ring until the step moves on or a recording starts.
-      if (msg.point) { document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); $(msg.field)?.closest('.row')?.classList.add('edu-point'); }
+      if (msg.point) { clearSeeIt(); document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); $(msg.field)?.closest('.row')?.classList.add('edu-point'); }
     };
   }
   if (loaded) {

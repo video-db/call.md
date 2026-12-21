@@ -1222,6 +1222,9 @@ try {
   // Get started (lib/education.js): the checklist above the sidebar's foot, the sample call opened only from it, one
   // pointer at a time on a real control, the Settings step docked in the checklist with the row ringed, and × closing it.
   {
+    // Dev Electron builds have no macOS TCC capture grants, so close Setup via its real × button before checking pointers.
+    await widget.evaluate(() => window.callmd.send('widget', { type: 'pill-action', id: 'dismiss', slot: 'setup' }));
+    await sleep(150);
     const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
     write(path.join(data, 'settings.json'), { ...saved, education: { firstRun: 'offered', steps: {}, lastVersion: null, highlights: {} } });
     const gone = page.waitForEvent('close'); await page.evaluate(() => window.close()); await gone;
@@ -1267,6 +1270,57 @@ try {
     await page.locator('#get-started .gs-close').click();
     await page.waitForFunction(() => document.getElementById('get-started').hidden);
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).education.dismissed, true, '× closes it for good');
+  }
+  // Help & what's new (lib/whats-new-page.js): sidebar order, menu, Replay guide, What's new page with bundled
+  // CHANGELOG.md rendered without links or raw markdown, and See it pulsing Settings without changing preferences.
+  {
+    await page.waitForFunction(() => !document.getElementById('nav-help').hidden);
+    await page.locator('#nav-help').click();
+    await page.waitForFunction(() => !document.getElementById('help-menu').hidden);
+    const menuItems = await page.evaluate(() => [...document.querySelectorAll('#help-menu button')].map((b) => b.textContent.trim()));
+    assert.deepEqual(menuItems, ['Replay guide', 'What’s new', 'Release notes']);
+    await page.locator('#help-replay').click();
+    await page.waitForFunction(() => !document.getElementById('get-started').hidden);
+    const ordered = await page.evaluate(() => {
+      const gs = document.getElementById('get-started').getBoundingClientRect();
+      const help = document.getElementById('help-foot').getBoundingClientRect();
+      const account = document.querySelector('.account').getBoundingClientRect();
+      return gs.bottom <= help.top + 1 && help.bottom <= account.top + 1;
+    });
+    assert.ok(ordered, 'Get started sits above Help & what’s new, directly above account');
+    await page.locator('#nav-help').click();
+    await page.waitForFunction(() => !document.getElementById('help-menu').hidden);
+    await page.locator('#help-whats-new').click();
+    await page.waitForFunction(() => document.getElementById('whats-new-page') !== null);
+    assert.equal(await page.locator('#view-title').textContent(), 'What’s new');
+    assert.equal(await page.locator('#back').isVisible(), true, 'back arrow shown on What’s new');
+    const st = await page.evaluate(() => window.callmd.invoke('app', { type: 'state' }));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).education.seenPage, st.whatsNew.version, 'seenPage saved');
+    const pageCheck = await page.evaluate(() => {
+      const root = document.getElementById('whats-new-page');
+      return {
+        links: root.querySelectorAll('a').length,
+        bullets: root.querySelectorAll('.wn-note-item').length,
+        rawBold: /\*\*/.test(root.textContent || ''),
+      };
+    });
+    assert.equal(pageCheck.links, 0, 'no underlined link tags');
+    assert.ok(pageCheck.bullets > 0, 'bundled CHANGELOG.md bullets rendered');
+    assert.equal(pageCheck.rawBold, false, 'no raw markdown bold markers');
+    const beforeOpenCalls = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls;
+    const seeSettings = await page.evaluate(() => window.callmd.invoke('app', { type: 'education-see-it', target: 'settings.general.openCalls' }));
+    assert.equal(seeSettings.ok, true);
+    assert.equal(seeSettings.view, 'settings');
+    const s = await settingsPage(); await loadedSettings(s);
+    await s.waitForFunction(() => document.querySelector('#open-calls-row.edu-pulse') !== null);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).open_calls, beforeOpenCalls, 'See it never changes open_calls');
+    const seeCall = await page.evaluate(() => window.callmd.invoke('app', { type: 'education-see-it', target: 'call.transcript' }));
+    assert.equal(seeCall.ok, true);
+    assert.equal(seeCall.view, 'call');
+    assert.equal(seeCall.pulse, '#tab-Transcript');
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
+    await page.locator('#get-started .gs-close').click();
+    await page.waitForFunction(() => document.getElementById('get-started').hidden);
   }
   assert.deepEqual(errors, []);
   await answerHereCheck(...askPage);

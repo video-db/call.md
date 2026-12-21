@@ -729,3 +729,47 @@ test('the Get started sample call is never counted as a page view; real views st
   h.send({ type: 'view', view: 'call' });
   assert.deepEqual(views, ['calls', 'call']);
 });
+
+test('open({ view: whats-new, notes }) opens the What’s new view and hides Settings', () => {
+  const h = harness();
+  h.controller.openSettings({ tab: 'general' });
+  const w = h.current(), v = h.view();
+  w.webContents.emit('did-finish-load');
+  v.webContents.emit('dom-ready');
+  w.sent.length = 0;
+  v.webContents.sent.length = 0;
+
+  h.controller.open(null, { view: 'whats-new', notes: true });
+  const openMsg = w.sent.find(([, m]) => m.type === 'open');
+  same(openMsg, ['app', { type: 'open', id: null, view: 'whats-new', notes: true }]);
+
+  h.send({ type: 'view', view: 'whats-new' });
+  assert.equal(v.visible, false);
+  same(v.webContents.sent.at(-1), ['settings', { type: 'hide' }]);
+});
+
+test('openSettings forwards see-it pulse, missing-target note and point flag cleanly', () => {
+  const h = harness();
+  h.controller.openSettings({ tab: 'general', pulse: '#open-calls-row' });
+  const v = h.view();
+  v.webContents.emit('dom-ready');
+  same(v.webContents.sent, [
+    ['settings', { type: 'show' }],
+    ['settings', { type: 'focus', tab: 'general' }],
+    ['settings', { type: 'see-it', tab: 'general', pulse: '#open-calls-row' }],
+  ]);
+
+  v.webContents.sent.length = 0;
+  h.controller.openSettings({ tab: 'ai', note: 'Sign in to see this' });
+  same(v.webContents.sent, [
+    ['settings', { type: 'focus', tab: 'ai' }],
+    ['settings', { type: 'see-it', tab: 'ai', note: 'Sign in to see this' }],
+  ]);
+
+  v.webContents.sent.length = 0;
+  h.controller.openSettings({ tab: 'general', focus: 'open-calls', point: true });
+  same(v.webContents.sent, [
+    ['settings', { type: 'focus', tab: 'general' }],
+    ['settings', { type: 'focus', field: 'open-calls', point: true }],
+  ]);
+});

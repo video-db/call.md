@@ -5,7 +5,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, screen } = require('electr
 const windows = require('./windows');
 const { requestActivation } = require('./lib/x11-activation');
 
-const VIEWS = new Set(['calls', 'connect', 'settings']);
+const VIEWS = new Set(['calls', 'connect', 'settings', 'whats-new']);
 
 /**
  * The app window: Calls, a call's page, Connect and Settings. Settings is its own page (ui/settings.html), loaded in a
@@ -18,6 +18,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
   let openingTab = null, openingRows;
+  let openingNotes = false;
   let win = null;
   let selected = null;
   let focusRow = null;
@@ -177,12 +178,13 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
   function sendOpen() {
     const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(openingRows && { rows: openingRows }) } : {};
-    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}) });
-    if (ready) focusRow = null;
+    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}), ...(view === 'whats-new' && openingNotes ? { notes: true } : {}) });
+    if (ready) { focusRow = null; openingNotes = false; }
   }
-  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null } = {}) {
+  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null, notes = false } = {}) {
     const started = x11 && !behind && process.hrtime.bigint();
     focusRow = row;
+    openingNotes = Boolean(wanted === 'whats-new' && notes);
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
@@ -275,8 +277,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     'meetings-sync': 'calendar',
     'meetings-setup': 'calendar',
   };
-  /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }. */
-  function openSettings({ tab = null, focus = null, point = false } = {}) {
+  /** Settings in the window's main area, at a section or a field: { tab: 'about' }, { focus: 'detect-calls' }, { point, pulse, note }. */
+  function openSettings({ tab = null, focus = null, point = false, pulse = null, note = null } = {}) {
     openingRows = settings.rows?.();
     openingTab = SETTINGS_FIELD_TABS[focus] || SETTINGS_TAB_ALIASES[tab] || tab || null;
     open(null, { view: 'settings' });
@@ -288,6 +290,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     }
     if (tab) settingsMessage({ type: 'focus', tab });
     if (focus) settingsMessage({ type: 'focus', field: focus, ...(point ? { point: true } : {}) });
+    if (pulse || note) settingsMessage({ type: 'see-it', ...(openingTab && { tab: openingTab }), ...(pulse && { pulse }), ...(note && { note }) });
     if (paneReady && paneAlive() && win.isFocused()) paneContents.focus();
   }
   function bounds(rect) {

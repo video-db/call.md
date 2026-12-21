@@ -7,9 +7,21 @@
 <link rel="preload" href="fonts/FigtreeVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="theme.css">
 <style>
-  /* Get started's pointer on a Settings row (settings.js): a ring that stays until the step moves on. */
-  .row.edu-point { border-radius: 8px; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px rgb(201 79 36 / .16); transition: box-shadow 240ms ease; }
-  @media (prefers-reduced-motion: reduce) { .row.edu-point { transition: none; } }
+  /* Get started's pointer ring and See it's pulse on a Settings row (settings.js). */
+  .row.edu-point { border-radius: 8px; padding-inline: 8px; margin-inline: -6px; border-bottom-color: transparent; box-shadow: var(--edu-ring), var(--edu-glow); transition: box-shadow 240ms ease; }
+  .edu-pulse, .search-box:has(> .edu-pulse), .row:has(> .edu-pulse) { position: relative; z-index: 6; border-radius: 8px; animation: edu-pulse 900ms ease-in-out 1 both; }
+  .row.edu-pulse, .row:has(> .edu-pulse) { padding-inline: 8px; margin-inline: -6px; border-bottom-color: transparent; }
+  .search-box:has(> .edu-pulse) > .edu-pulse, .row:has(> .edu-pulse) > .edu-pulse { animation: none; box-shadow: none; }
+  @keyframes edu-pulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgb(201 79 36 / 0), 0 0 0 6px rgb(201 79 36 / 0); }
+    22%, 70% { box-shadow: var(--edu-ring), var(--edu-glow); }
+    46%      { box-shadow: 0 0 0 2px rgb(201 79 36 / .28), 0 0 0 4px rgb(201 79 36 / .06); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .row.edu-point { transition: none; }
+    .edu-pulse, .search-box:has(> .edu-pulse), .row:has(> .edu-pulse) { animation: none !important; box-shadow: var(--edu-ring), var(--edu-glow) !important; }
+    .search-box:has(> .edu-pulse) > .edu-pulse, .row:has(> .edu-pulse) > .edu-pulse { box-shadow: none !important; }
+  }
   /* Latin text (Figtree, SIL Open Font License: fonts/Figtree-LICENSE.txt). */
   @font-face { font-family: "Figtree"; src: url("fonts/FigtreeVariable.woff2") format("woff2"); font-weight: 360 900; font-display: swap; }
 
@@ -33,6 +45,8 @@
     --edge: rgba(255, 248, 238, 0.1);
     --shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 248, 238, 0.08);
     --accent: #c94f24;
+    --edu-ring: 0 0 0 2px var(--accent);
+    --edu-glow: 0 0 0 6px rgb(201 79 36 / .2);
     --accent-tonal: rgba(201, 79, 36, 0.19);
     --accent-ink: #ee825b;
     --sw-off: #282420;
@@ -58,6 +72,8 @@
       --edge: rgba(30, 24, 18, 0.1);
       --shadow: 0 4px 16px rgba(24, 18, 12, 0.12), 0 0 0 0.5px rgba(24, 18, 12, 0.07);
       --accent: #c94f24;
+    --edu-ring: 0 0 0 2px var(--accent);
+    --edu-glow: 0 0 0 6px rgb(201 79 36 / .2);
       --accent-tonal: rgba(201, 79, 36, 0.11);
       --accent-ink: #b1411a;
       --sw-off: #ebe6df;
@@ -470,6 +486,9 @@
   body[aria-busy=true] .row > .summary-engines { position: static; transform: none; flex: none; max-width: none; }
   body[aria-busy=true] .stack > .sk { top: 44px; transform: none; height: 120px; width: 100%; max-width: none; }
   body[data-hidden] .sk { animation: none; }
+  .see-it-note { max-width: 640px; margin: 0 0 12px; padding: 9px 12px; border-radius: 9px; background: var(--fill); color: var(--muted); font-size: 13px; font-weight: 540; display: flex; align-items: center; gap: 8px; }
+  .see-it-note[hidden] { display: none; }
+  .see-it-note svg { width: 15px; height: 15px; flex: none; fill: currentColor; color: var(--accent); }
   /* Standard-density screens draw variable Figtree heavier than Retina does, so these weights come down a little there. Retina keeps the approved weights. */
   @media (max-resolution: 1.49dppx) {
     .page-title { font-weight: 620; }
@@ -508,6 +527,7 @@
   </nav>
   </aside>
   <main class="settings-main">
+  <div class="see-it-note" id="see-it-note" role="status" hidden><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></svg><span id="see-it-note-text"></span></div>
   <h1 class="page-title" id="search-heading" hidden>Search</h1>
   <section id="tab-general" role="tabpanel" aria-labelledby="tabbtn-general">
   <h1 class="page-title">General</h1>

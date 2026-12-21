@@ -81,6 +81,7 @@ const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
 const Education = require('./lib/education');
 const SampleCall = require('./lib/sample-call');
+const WhatsNewPage = require('./lib/whats-new-page');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
@@ -3889,6 +3890,21 @@ function educationContext() {
   const status = recorder ? recorder.status : 'idle';
   return { on: s.show_tips !== false, dnd: dndActive(), recording: status !== 'idle' || Boolean(recorder?.m?.live), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
 }
+let whatsNewCache = null;
+function whatsNewBundle(version) {
+  if (!whatsNewCache) whatsNewCache = new Map();
+  if (whatsNewCache.has(version)) return whatsNewCache.get(version);
+  const content = Education.loadContent(version);
+  let changelog = [];
+  try {
+    changelog = WhatsNewPage.parseChangelogSection(fs.readFileSync(path.join(PLUGIN.root, 'CHANGELOG.md'), 'utf8'), version);
+  } catch {
+    changelog = [];
+  }
+  const bundle = { content, changelog };
+  whatsNewCache.set(version, bundle);
+  return bundle;
+}
 function educationView() {
   const e = getSettings().education;
   if (!Education.checklistVisible(e)) return null;
@@ -3900,6 +3916,19 @@ function educationView() {
     // controls are for guidance that comes by itself.
     pointer: step && !educationContext().recording ? { step: step.id, ...Education.TARGETS[step.target], ...Education.POINTERS[step.id] } : null,
     sample: SampleCall.SAMPLE_ID,
+  };
+}
+function whatsNewView(signedIn = Boolean(auth && auth.status().signedIn)) {
+  const e = getSettings().education;
+  const version = PLUGIN.version || pkg.version;
+  const { content, changelog } = whatsNewBundle(version);
+  const ctx = { platform: process.platform, signedIn: Boolean(signedIn) };
+  return {
+    version,
+    dot: Education.pageDot(e, version, content, ctx),
+    items: Education.highlightsFor(content, ctx),
+    notes: content.notes,
+    changelog,
   };
 }
 /** Offers the checklist once, after setup, when nothing else is going on: it simply appears in the sidebar. */
@@ -3943,6 +3972,14 @@ function educationInterrupt() {
       log('warn', 'could not close the Get started pointer', { error: String(error) });
     }
   });
+}
+async function educationSeeIt(target) {
+  if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
+  const signed = auth ? auth.status() : {};
+  const calls = await appData.listCalls(DATA, recorder?.pages);
+  const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
+  if (res.view === 'settings') openSettings({ tab: res.section, pulse: res.pulse, note: res.note });
+  return res;
 }
 
 /** A recording really began (capture running): Record a call is done, if the checklist is showing. */
@@ -4036,6 +4073,8 @@ async function appAction(msg) {
     case 'education-skip': return educationMark('skip');
     case 'education-dismiss': return educationMark('dismiss');
     case 'education-replay': return educationMark('replay');
+    case 'education-page': return educationMark('page', PLUGIN.version || pkg.version);
+    case 'education-see-it': return educationSeeIt(String(msg.target || ''));
     case 'connect':
       if (!['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       openConnectCard(assistant, { where: 'window', from: 'app' }); break;
@@ -4423,9 +4462,9 @@ function screenPick() {
  * Settings, in the app window's main area (appwin.js): every Settings entry, a card that opens a tab or a field,
  * and ⌘, come here. The window opens first when it is closed, so Settings works whether or not it was open.
  */
-function openSettings({ focus = null, tab = null, point = false } = {}) {
+function openSettings({ focus = null, tab = null, point = false, pulse = null, note = null } = {}) {
   if (!appWindow) return;
-  appWindow.openSettings({ tab, focus, point });
+  appWindow.openSettings({ tab, focus, point, pulse, note });
   if (IS_MAC) app.focus({ steal: true });
 }
 
@@ -6809,7 +6848,10 @@ async function boot() {
 
   // The window's state carries Get started (lib/education.js); the made-up sample call refuses every action on it:
   // nothing on it is shared, sent, exported, ticked or asked.
-  const windowState = async () => ({ ...(await appState()), education: educationView() });
+  const windowState = async () => {
+    const state = await appState();
+    return { ...state, education: educationView(), whatsNew: whatsNewView(Boolean(state.account && state.account.signedIn)) };
+  };
   const windowAction = (msg) => (SampleCall.isSample(msg && msg.id) && !String(msg.type || '').startsWith('education-')
     ? { ok: false, message: 'This is a sample call. Try this on one of your own calls.' }
     : appAction(msg));

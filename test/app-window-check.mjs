@@ -1255,7 +1255,15 @@ try {
     await shot('get-started-settings'); // in the current theme: changing it goes through Settings, which would leave this page
     await page.locator('#edu-coach .button.primary').click();
     await s.waitForFunction(() => document.querySelector('.row.edu-point') === null);
+    // A pointer cancelled before its row was focused leaves no ring and no late focus; hiding Settings clears a ring.
+    await page.evaluate(async () => { const a = window.callmd.invoke('app', { type: 'education-point', step: 'open-calls' }); await window.callmd.invoke('app', { type: 'education-point', step: '' }); await a; });
+    await sleep(800);
+    assert.equal(await s.evaluate(() => document.querySelector('.row.edu-point') === null), true, 'unpoint cancels a pending ring');
+    await page.evaluate(() => window.callmd.invoke('app', { type: 'education-point', step: 'open-calls' }));
+    await s.waitForFunction(() => document.querySelector('.row.edu-point') !== null);
     const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
+    assert.equal(await s.evaluate(() => document.querySelector('.row.edu-point') === null), true, 'hiding Settings clears the ring');
+    await page.evaluate(() => window.callmd.invoke('app', { type: 'education-point', step: '' }));
     await page.locator('#get-started .gs-close').click();
     await page.waitForFunction(() => document.getElementById('get-started').hidden);
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).education.dismissed, true, '× closes it for good');

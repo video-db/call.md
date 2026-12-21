@@ -2110,7 +2110,6 @@ async function askMicrophoneFirst() {
 }
 
 function startRecording(opts) {
-  educationInterrupt(); // recording always wins: a pointer closes at once, the checklist stays
   const r = recorder.start(opts);
   if (r && r.ok === false && r.message && r.status !== 'insufficient_credit') flash({ kind: 'hint', text: r.message, ms: 9000 });
   return r;
@@ -3897,8 +3896,9 @@ function educationView() {
   const step = educationPointer && Education.STEPS.find((st) => st.id === educationPointer);
   return {
     steps: Education.STEPS.map((st) => ({ id: st.id, title: st.title, done: Boolean(state.steps[st.id]) })),
-    // A pointer is asked for (a click on a step): Show tips and paused cards don't hide it, a recording or setup does.
-    pointer: step && !Education.quietNow({ ...educationContext(), on: true, dnd: false }) ? { step: step.id, ...Education.TARGETS[step.target], ...Education.POINTERS[step.id] } : null,
+    // A pointer is asked for (a click on a step): only a recording hides it. Show tips, paused cards and setup on the
+    // controls are for guidance that comes by itself.
+    pointer: step && !educationContext().recording ? { step: step.id, ...Education.TARGETS[step.target], ...Education.POINTERS[step.id] } : null,
     sample: SampleCall.SAMPLE_ID,
   };
 }
@@ -3911,7 +3911,7 @@ function offerGetStarted() {
 }
 function educationPoint(step) {
   if (step === '') { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); appWindow && appWindow.refresh(); return { ok: true }; }
-  if (!Education.STEPS.some((st) => st.id === step) || Education.quietNow({ ...educationContext(), on: true, dnd: false })) return { ok: false };
+  if (!Education.STEPS.some((st) => st.id === step) || educationContext().recording) return { ok: false };
   educationPointer = step;
   const target = Education.TARGETS[Education.STEPS.find((st) => st.id === step).target];
   if (target.view === 'settings') openSettings({ tab: target.section, focus: target.field || null, point: true });
@@ -3925,14 +3925,25 @@ function educationMark(what, step) {
   appWindow && appWindow.refresh();
   return { ok: true, next: what === 'step' ? Education.nextStep(e, step)?.id || null : null };
 }
+/**
+ * A recording start was accepted (recorder.js calls this for every source: the bar, the shortcut, a reminder, Join and
+ * record, the window, a menu and POST /start). Recording always wins and is never delayed: only the in-memory pointer
+ * closes here; saving the step and telling the windows happen after the start has gone ahead.
+ */
 function educationInterrupt() {
   if (!educationPointer) return;
   const was = educationPointer;
   educationPointer = null;
-  // Starting a recording is the Record step's own action: done, not interrupted.
-  trySettings({ education: Education.mark(getSettings().education, was === 'record' ? 'step' : 'interrupt', was) });
-  appWindow?.settingsPost({ type: 'unpoint' });
-  appWindow && appWindow.refresh();
+  setImmediate(() => {
+    try {
+      // Starting a recording is the Record step's own action: done, not interrupted.
+      trySettings({ education: Education.mark(getSettings().education, was === 'record' ? 'step' : 'interrupt', was) });
+      appWindow?.settingsPost({ type: 'unpoint' });
+      appWindow && appWindow.refresh();
+    } catch (error) {
+      log('warn', 'could not close the Get started pointer', { error: String(error) });
+    }
+  });
 }
 
 async function appState() {
@@ -6692,7 +6703,7 @@ async function boot() {
     dataDir: DATA,
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
-    recordingStarted: () => callOffQuit('a recording started'),
+    recordingStarted: () => { callOffQuit('a recording started'); educationInterrupt(); },
     saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.

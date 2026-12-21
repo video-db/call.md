@@ -949,9 +949,17 @@ tabRow.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
+// Get started's ring on a Settings row (main.js educationPoint): one at a time, gone on unpoint or when Settings hides.
+let pendingGuide = false; // the pending focus was a guide pointer's, so unpoint cancels it too
+function clearGuideRing() {
+  document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point'));
+  if (pendingGuide) { pendingFocus = null; pendingGuide = false; }
+}
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
+  if (msg.type === 'unpoint') { clearGuideRing(); return; }
   if (msg.type === 'hide') {
+    clearGuideRing();
     flushPrompts();
     endCapture();
     closeOptions();
@@ -998,9 +1006,9 @@ window.callmd.on('settings', (msg) => {
   }
   if (!activePane) return;
   if (msg.type === 'changed') refresh();
-  if (msg.type === 'unpoint') { document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); return; }
   if (msg.type !== 'focus') return;
   cancelPendingFocus();
+  pendingGuide = false;
   if (typeof msg.tab === 'string') showTab(msg.tab);
   if (msg.field && FIELD_TABS[msg.field]) showTab(FIELD_TABS[msg.field]);
   if (msg.field === 'detect-calls') {
@@ -1008,7 +1016,9 @@ window.callmd.on('settings', (msg) => {
   } else if (msg.field === 'meetings-setup') {
     pendingFocus = () => window.openMeetingSetup();
   } else if (ROWS.has(msg.field)) {
+    pendingGuide = msg.point === true;
     pendingFocus = () => {
+      pendingGuide = false;
       focusRow(msg.field);
       // Get started's pointer (lib/education.js): the row keeps a ring until the step moves on or a recording starts.
       if (msg.point) { document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point')); $(msg.field)?.closest('.row')?.classList.add('edu-point'); }

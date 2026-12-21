@@ -283,12 +283,12 @@
     if (btn) { btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
   }
   /** The view changes: main is told, so Settings (its own page over the main area) closes when it is left. */
-  function go(view) {
+  function go(view, { sample = false } = {}) {
     const was = S.view; S.view = view;
     if (was !== view) {
       closeCallMenu();
       clearTimeout(S.shareTimer); clearTimeout(S.vdbTimer);
-      send({ type: 'view', view });
+      send({ type: 'view', view, ...(sample ? { sample: true } : {}) }); // the made-up sample is never counted
     }
   }
   function header() {
@@ -886,7 +886,7 @@
     if (typeof id !== 'string' || !id) { showCalls(); return; }
     const fromList = S.view === 'calls' && [...$('content').querySelectorAll('.call-row')].some(r => r.dataset.callId === id);
     const run = async () => {
-      go('call'); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
+      go('call', { sample: id === S.state.education?.sample }); S.selected = id; S.model = null; S.talkOpen = null; S.pinsOpen = true; S.askTarget = 'ask'; S.arrival = null; counts.delete('player'); S.tab = 'Summary'; S.transcriptQuery = ''; S.ticks = new Map(); S.detailStamp = ''; quoteHide();
       header(); $('content').className = 'content'; $('content').replaceChildren(empty('Opening call…', '')); $('content').setAttribute('aria-busy', 'true');
       await refreshCall(true);
     };

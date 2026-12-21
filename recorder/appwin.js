@@ -333,7 +333,8 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
-      onView(msg.view); // analytics: which page, from the fixed list above
+      // analytics: which page, from the fixed list above; never the Get started sample (lib/sample-call.js), which is made up
+      if (msg.sample !== true) onView(msg.view);
       if (view !== 'settings') hideSettings();
       return;
     }

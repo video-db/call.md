@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) {
+function harness({ select, platform, capturing, screenApi, env, taskbar, onView } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -98,6 +98,7 @@ function harness({ select, platform, capturing, screenApi, env, taskbar } = {}) 
     detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
+    ...(onView ? { onView } : {}),
     settings: { onContents: c => settingsEvents.push(['contents', c]), onClosed: () => settingsEvents.push(['closed']), capturing: capturing || (() => false) },
   });
   const current = () => created.at(-1);
@@ -717,4 +718,14 @@ test('openSettings maps old tab names and field deep links to their new sections
     const openMsg = w.sent.find(([, m]) => m.type === 'open');
     assert.equal(openMsg[1].tab, expectedTab, JSON.stringify(opts));
   }
+});
+
+test('the Get started sample call is never counted as a page view; real views still are', () => {
+  const views = [];
+  const h = harness({ onView: (v) => views.push(v) });
+  h.controller.open();
+  h.send({ type: 'view', view: 'call', sample: true });
+  h.send({ type: 'view', view: 'calls' });
+  h.send({ type: 'view', view: 'call' });
+  assert.deepEqual(views, ['calls', 'call']);
 });

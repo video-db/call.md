@@ -37,6 +37,7 @@ function finishPop() {
   if (!hasPopClass()) return;
   panel.classList.remove('pop-more', 'pop-back');
   settlePanel();
+  if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
 }
 
 function rearmPopClear() {
@@ -66,10 +67,11 @@ function rearmPopClear() {
 
 panel.addEventListener('animationend', e => {
   if (e.target === panel && e.animationName === 'pop-in' && !runningPop()) finishPop();
+  if ((e.animationName === 'words-in' || e.animationName === 'pop-in') && typeof whatsNewCardSync === 'function') whatsNewCardSync();
 });
 
 panel.addEventListener('transitionend', e => {
-  if (e.target === panel && e.propertyName === 'opacity' && typeof whatsNewCardSync === 'function') whatsNewCardSync();
+  if (e.propertyName === 'opacity' && typeof whatsNewCardSync === 'function') whatsNewCardSync();
 });
 
 function panelSize() {
@@ -80,7 +82,7 @@ function panelSize() {
 function keyFor(mode) {
   // A question is the same question while its words count down; a toast is a new one when its words change.
   if (mode === 'msg') return `msg|${pill.kind || ''}|${pill.slot || ''}|${pill.tag || ''}`;
-  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.offerId || ''}|${flash.tag || ''}|${flash.text || ''}`;
+  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.tag || ''}|${flash.text || ''}`;
   if (mode === 'setup') return `setup|${pill && pill.step}`;
   return mode;
 }
@@ -153,6 +155,7 @@ function easePanelSize(from) {
   morphTimer2 = setTimeout(() => {
     clearPanelSize();
     settlePanel();
+    if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
   }, MORPH_MS);
 }
 
@@ -217,6 +220,7 @@ function finishMorph(m) {
     panel.style.height = '';
     panel.classList.remove('morphing');
     settlePanel();
+    if (typeof whatsNewCardSync === 'function') whatsNewCardSync();
   }, MORPH_MS);
 }
 

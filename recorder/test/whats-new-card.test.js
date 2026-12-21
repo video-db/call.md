@@ -94,8 +94,14 @@ function makeWidgetDom({ holdFrames = false, opacity = '1', opacityRunning = fal
   panel.hidden = true;
   let currentOpacity = opacity;
   let currentOpacityRunning = opacityRunning;
+  let msgOpacity = opacity;
+  let msgOpacityRunning = opacityRunning;
+  let listOpacity = opacity;
+  let listAnimating = opacityRunning;
   panel.getAnimations = () => (currentOpacityRunning ? [{ playState: 'running', transitionProperty: 'opacity' }] : []);
   const msgBox = new El('div', 'msg');
+  msgBox.getAnimations = () => (msgOpacityRunning ? [{ playState: 'running', transitionProperty: 'opacity' }] : []);
+  const animList = () => (listAnimating ? [{ playState: 'running', animationName: 'words-in' }] : []);
   const msgTile = new El('span', 'msg-tile');
   const msgTag = new El('span', 'msg-tag');
   const msgText = new El('span', 'msg-text');
@@ -142,13 +148,18 @@ function makeWidgetDom({ holdFrames = false, opacity = '1', opacityRunning = fal
     CallmdTxView: { create: () => ({}) },
     icon: (name) => Object.assign(new El('svg'), { dataset: { displayIcon: name } }),
     setTip: (el, text) => { el.dataset.tip = text; el.setAttribute('aria-label', text); },
-    getComputedStyle: () => ({ opacity: currentOpacity }),
+    getComputedStyle: (el) => {
+      if (el === msgBox) return { opacity: msgOpacity };
+      if (el && el.classList && (el.classList.contains('wn-list') || el.classList.contains('wn-foot'))) return { opacity: listOpacity };
+      return { opacity: currentOpacity };
+    },
     send: (msg) => sent.push(msg),
-    render: () => {
-      ctx.flash = CAP.tickMessages(messages, Date.now(), { covered: Boolean(ctx.pill) || ctx.state.visible === false });
+    render: (now = Date.now(), opts = {}) => {
+      ctx.flash = CAP.tickMessages(messages, now, { held: Boolean(opts.held), covered: Boolean(ctx.pill) || ctx.state.visible === false });
       const mode = CAP.panelMode({ pill: ctx.pill, flash: ctx.flash });
       if (mode !== ctx.panelMode) {
         ctx.panelMode = mode;
+        ctx.filledWith = null;
         if (!mode) {
           if (showFrame) { caf(showFrame); showFrame = 0; }
           panel.classList.remove('show');
@@ -163,6 +174,14 @@ function makeWidgetDom({ holdFrames = false, opacity = '1', opacityRunning = fal
             ctx.whatsNewCardSync();
           });
         }
+      }
+      if (mode === 'flash' && ctx.filledWith !== ctx.flash) {
+        ctx.fillMessage(ctx.flash, { isPill: false });
+        for (const cls of ['.wn-list', '.wn-foot']) {
+          const node = msgBox.querySelector(cls);
+          if (node) node.getAnimations = animList;
+        }
+        ctx.filledWith = ctx.flash;
       }
       ctx.whatsNewCardSync();
     },
@@ -184,7 +203,20 @@ function makeWidgetDom({ holdFrames = false, opacity = '1', opacityRunning = fal
     ctx, panel, msgBox, msgTile, msgTag, msgText, msgActions, msgClose, sent, messages,
     flushFrames,
     queuedFrames: () => frames.size,
-    setOpacity: (op, running = false) => { currentOpacity = op; currentOpacityRunning = running; },
+    setOpacity: (op, running = false) => {
+      currentOpacity = op; currentOpacityRunning = running;
+      msgOpacity = op; msgOpacityRunning = running;
+      listOpacity = op; listAnimating = running;
+    },
+    setContentState: (opts = {}) => {
+      if ('panelOpacity' in opts) currentOpacity = opts.panelOpacity;
+      if ('panelRunning' in opts) currentOpacityRunning = opts.panelRunning;
+      if ('msgOpacity' in opts) msgOpacity = opts.msgOpacity;
+      if ('msgRunning' in opts) msgOpacityRunning = opts.msgRunning;
+      if ('listOpacity' in opts) listOpacity = opts.listOpacity;
+      if ('listAnimating' in opts) listAnimating = opts.listAnimating;
+      if ('morphing' in opts) panel.classList.toggle('morphing', Boolean(opts.morphing));
+    },
     emitTransitionEnd: (propertyName = 'opacity') => {
       if (propertyName === 'opacity') ctx.whatsNewCardSync();
     },
@@ -201,7 +233,6 @@ test('widget-panel bannerOf and fillMessage render the What’s new bar card wit
 
   CAP.pushMessage(h.messages, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items: ITEMS }, Date.now());
   h.ctx.render();
-  h.ctx.fillMessage(h.ctx.flash, { isPill: false });
 
   assert.equal(h.panel.dataset.kind, 'whatsnew');
   assert.equal(h.panel.classList.contains('banner'), true);
@@ -281,7 +312,7 @@ test('app.js handles open messages carrying See it pulse and missing-target note
   assert.match(appSrc, /showCalls\(message\.search === true, \{ keepNote: Boolean\(note\) \}\)/);
 });
 
-function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
+function mainCardHarness({ failSaves = 0, callsList = null, now = null } = {}) {
   const main = fs.readFileSync(path.join(ROOT, 'recorder', 'main.js'), 'utf8');
   const extract = (name) => {
     const m = main.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
@@ -359,7 +390,7 @@ function mainCardHarness({ failSaves = 0, callsList = null } = {}) {
     setTimeout: () => ({ unref() {} }),
     clearTimeout: () => {},
     setImmediate,
-    Date,
+    Date: now ? { now } : Date,
     Map,
     Set,
     Boolean,
@@ -775,4 +806,122 @@ test('cold window Card -> Release notes waits for delayed state to scroll once, 
   await new Promise((r) => setImmediate(r));
   c.flushFrames();
   assert.equal(c.scrolls.length, 0, 'accepted start cancels pending scroll');
+});
+
+test('queued card morphing behind an alert sends no shown when recording starts at +2 frames; normal settled content sends once', async () => {
+  const h = mainCardHarness();
+  const w = makeWidgetDom({ holdFrames: true, opacity: '1', opacityRunning: false });
+
+  // Alert is currently visible with panel opacity at 1.
+  CAP.pushMessage(w.messages, { kind: 'alert', tag: 'Live agent', text: 'Connection lost' }, Date.now());
+  w.ctx.render();
+  w.flushFrames();
+  assert.equal(w.panel.classList.contains('show'), true);
+
+  // Queue What's new behind the alert.
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const firstFlash = h.flashes[0];
+  CAP.pushMessage(w.messages, firstFlash, Date.now());
+  w.ctx.render();
+  assert.equal(w.ctx.flash.kind, 'alert');
+  assert.deepEqual(w.sent, []);
+
+  // Dismiss the alert: panel stays at opacity 1 while morphing and msg/list fade in from 0.
+  CAP.dismissMessage(w.messages);
+  w.setContentState({ panelOpacity: '1', panelRunning: false, msgOpacity: '0', msgRunning: true, listOpacity: '0', listAnimating: true, morphing: true });
+  w.ctx.render();
+  w.flushFrames();
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'no shown while morphing with invisible message/list');
+
+  // Recording starts 2 frames later: card drops, zero receipts sent, offer remains pending.
+  h.setRecording(true);
+  h.ctx.educationInterrupt();
+  w.ctx.state.status = 'starting';
+  CAP.dropMessages(w.messages, 'whatsnew');
+  w.setContentState({ morphing: false });
+  w.ctx.render();
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'no whatsnew-shown or whatsnew-gone for an unseen morphed card');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'pending');
+
+  // Normal case: alert dismissed, card morphs, waits until morph ends AND msg/list settle at opacity 1.
+  h.setRecording(false);
+  w.ctx.state.status = 'idle';
+  CAP.pushMessage(w.messages, { kind: 'alert', tag: 'Live agent', text: 'Connection lost' }, Date.now());
+  w.ctx.render();
+  w.flushFrames();
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const secondFlash = h.flashes[1];
+  CAP.pushMessage(w.messages, secondFlash, Date.now());
+  CAP.dismissMessage(w.messages);
+  w.setContentState({ panelOpacity: '1', panelRunning: false, msgOpacity: '0', msgRunning: true, listOpacity: '0', listAnimating: true, morphing: true });
+  w.ctx.render();
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'still morphing');
+
+  // Morph flag clears but list is still animating words-in: must still wait.
+  w.setContentState({ morphing: false, msgOpacity: '1', msgRunning: false, listOpacity: '0.4', listAnimating: true });
+  w.emitTransitionEnd('opacity');
+  w.flushFrames();
+  assert.deepEqual(w.sent, [], 'waits for list content opacity to settle');
+
+  // List settles at opacity 1: schedules confirmation frame, then sends once.
+  w.setContentState({ listOpacity: '1', listAnimating: false });
+  w.emitTransitionEnd('opacity');
+  assert.deepEqual(w.sent, [], 'waits for next-frame confirmation');
+  w.flushFrames();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.sent)), [{ type: 'whatsnew-shown', version: '2.3.0', offerId: secondFlash.offerId }]);
+  h.emitShown('2.3.0', secondFlash.offerId);
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'shown');
+});
+
+test('More held open 30 s with wn-1 queued behind alert replaces with wn-2 on close, accepts receipt, and never repeats after recording', async () => {
+  let now = 1_000_000;
+  const h = mainCardHarness({ now: () => now });
+  const w = makeWidgetDom({ holdFrames: true, opacity: '1', opacityRunning: false });
+
+  // Alert shows, then wn-1 is offered and queued behind it.
+  CAP.pushMessage(w.messages, { kind: 'alert', tag: 'Live agent', text: 'Connection lost' }, now);
+  w.ctx.render(now);
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const firstFlash = h.flashes[0];
+  assert.equal(firstFlash.offerId, 'wn-1');
+  CAP.pushMessage(w.messages, firstFlash, now);
+  w.ctx.render(now);
+  assert.equal(w.messages.waiting.length, 1);
+  assert.equal(w.messages.waiting[0].offerId, 'wn-1');
+
+  // Hold More open for 30 s (past barWhatsNewOn's 25 s window).
+  h.ctx.listOpen = true;
+  w.ctx.moreOpen = true;
+  now += 30_000;
+  w.ctx.render(now, { held: true });
+
+  // Close More and wait 800 ms: main offers wn-2; queue replaces wn-1 in place.
+  h.ctx.listOpen = false;
+  w.ctx.moreOpen = false;
+  now += 800;
+  assert.equal(await h.ctx.considerWhatsNew(), '2.3.0');
+  const secondFlash = h.flashes[1];
+  assert.equal(secondFlash.offerId, 'wn-2');
+  CAP.pushMessage(w.messages, secondFlash, now);
+  assert.equal(w.messages.waiting.length, 1, 'single queued card');
+  assert.equal(w.messages.waiting[0].offerId, 'wn-2', 'stale wn-1 replaced by wn-2');
+
+  // Dismiss the alert: wn-2 displays visibly, sends wn-2 shown once, and main accepts it.
+  CAP.dismissMessage(w.messages);
+  w.setContentState({ panelOpacity: '1', msgOpacity: '1', listOpacity: '1', morphing: false, panelRunning: false, msgRunning: false, listAnimating: false });
+  w.ctx.render(now);
+  w.flushFrames();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.sent)), [{ type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-2' }]);
+  h.emitShown('2.3.0', 'wn-2');
+  assert.equal(h.getSettings().education.highlights['2.3.0'], 'shown', 'receipt accepted');
+
+  // Recording starts and returns to idle: card never repeats.
+  h.setRecording(true);
+  h.ctx.educationInterrupt();
+  h.setRecording(false);
+  assert.equal(await h.ctx.considerWhatsNew(), null, 'no repeat after recording');
+  assert.equal(h.flashes.length, 2);
 });

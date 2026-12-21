@@ -4744,6 +4744,54 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
   assert.deepEqual(await animPage.evaluate(() => sent.filter(m => m.type === 'whatsnew-shown')), [
     { type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-anim' },
   ]);
+
+  // Alert -> queued What's new -> alert dismissed -> recording starts at +2 frames during morph: no shown/gone sent.
+  await show(animPage, 'starting');
+  await animPage.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
+  await show(animPage, 'idle');
+  await animPage.waitForFunction(() => panel.hidden);
+  await animPage.evaluate(() => {
+    sent.length = 0;
+    emit({ type: 'flash', flash: { kind: 'alert', tag: 'Live agent', text: 'Connection lost' } });
+  });
+  await animPage.locator('#panel.toast.show').waitFor();
+  await animPage.waitForFunction(() => parseFloat(getComputedStyle(panel).opacity) >= 0.99 && !panel.classList.contains('morphing'));
+  await animPage.evaluate(c => emit({ type: 'flash', flash: { ...c, offerId: 'wn-morph-abort' } }), card);
+  await animPage.evaluate(() => { document.querySelector('#panel.toast')?.click(); });
+  await animPage.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const morphShown = await animPage.evaluate(() => sent.filter(m => m.type === 'whatsnew-shown'));
+  assert.deepEqual(morphShown, [], 'no shown while morphing behind dismissed alert');
+  await show(animPage, 'starting');
+  await animPage.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
+  await animPage.waitForTimeout(460);
+  assert.deepEqual(await animPage.evaluate(() => sent.filter(m => m.type === 'whatsnew-shown' || m.type === 'whatsnew-gone')), [], 'no shown or gone after +2 frame abort');
+
+  // Normal alert -> queued What's new -> alert dismissed: waits for morph + words-in to settle before sending shown once.
+  await show(animPage, 'idle');
+  await animPage.waitForFunction(() => panel.hidden);
+  await animPage.evaluate(() => {
+    sent.length = 0;
+    emit({ type: 'flash', flash: { kind: 'alert', tag: 'Live agent', text: 'Connection lost' } });
+  });
+  await animPage.locator('#panel.toast.show').waitFor();
+  await animPage.waitForFunction(() => parseFloat(getComputedStyle(panel).opacity) >= 0.99 && !panel.classList.contains('morphing'));
+  await animPage.evaluate(c => emit({ type: 'flash', flash: { ...c, offerId: 'wn-morph-ok' } }), card);
+  await animPage.evaluate(() => { document.querySelector('#panel.toast')?.click(); });
+  await animPage.waitForFunction(() => {
+    const busy = panel.getAnimations({ subtree: true }).some(a => a.playState === 'running');
+    return !panel.classList.contains('morphing') && !busy && sent.some(m => m.type === 'whatsnew-shown');
+  });
+  const morphOk = await animPage.evaluate(() => ({
+    shown: sent.filter(m => m.type === 'whatsnew-shown'),
+    msgOp: getComputedStyle(document.getElementById('msg')).opacity,
+    listOp: getComputedStyle(document.querySelector('#panel .wn-list')).opacity,
+  }));
+  assert.deepEqual(morphOk, {
+    shown: [{ type: 'whatsnew-shown', version: '2.3.0', offerId: 'wn-morph-ok' }],
+    msgOp: '1',
+    listOp: '1',
+  });
+
   const iconErrs = await animPage.evaluate(() => [...document.querySelectorAll('#panel svg[data-display-icon]')].map(svg => {
     const r = svg.getBoundingClientRect();
     const dpr = devicePixelRatio;

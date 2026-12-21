@@ -832,6 +832,15 @@ test('a What’s new bar card waits behind Saved, stays untimed, deduplicates by
   assert.equal(q.waiting[0].items.length, 3, 'caps at three items');
   assert.equal(q.waiting[0].ms, 0, 'untimed card has no drain clock');
 
+  // A newer offerId for the same version replaces the queued entry in place instead of keeping the stale id.
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', offerId: 'wn-1', tag: 'What’s new in 2.3.0', items }, T0 + 100), true);
+  assert.equal(q.waiting.length, 1);
+  assert.equal(q.waiting[0].offerId, 'wn-1');
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', offerId: 'wn-1', tag: 'What’s new in 2.3.0', items }, T0 + 200), false, 'same offerId still dedupes');
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', offerId: 'wn-2', tag: 'What’s new in 2.3.0', items }, T0 + 300), true, 'newer offerId replaces queued entry');
+  assert.equal(q.waiting.length, 1, 'still a single queued card');
+  assert.equal(q.waiting[0].offerId, 'wn-2');
+
   // After Saved clears, What's new shows and stays open across long ticks while idle.
   C.dismissMessage(q);
   assert.equal(C.tickMessages(q, T0 + 1000).kind, 'whatsnew');

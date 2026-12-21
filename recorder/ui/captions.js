@@ -491,7 +491,19 @@
       ...(kind === 'whatsnew' ? { items, ...(version ? { version } : {}), ...(offerId ? { offerId } : {}) } : {}),
     };
     const same = (m) => Boolean(m) && m.kind === msg.kind && (kind === 'whatsnew' ? m.version === msg.version : m.text === msg.text);
-    if (kind === 'whatsnew' && (same(q.current) || q.waiting.some(same))) return false;
+    if (kind === 'whatsnew') {
+      if (same(q.current)) {
+        if (!offerId || q.current.offerId === offerId) return false;
+        q.current = msg;
+        return true;
+      }
+      const idx = q.waiting.findIndex(same);
+      if (idx !== -1) {
+        if (!offerId || q.waiting[idx].offerId === offerId) return false;
+        q.waiting[idx] = msg;
+        return true;
+      }
+    }
     if (slot) {
       q.waiting = q.waiting.filter((m) => m.slot !== slot);
       if (q.current && q.current.slot === slot) {

@@ -296,26 +296,36 @@ function tipCardSync() {
 }
 
 /*
- * A one-time What's new card on the bar: main.js marks it shown only after a visible idle frame where .show is
- * applied and opacity has settled, rechecking that it is still the same uncovered card before sending.
+ * A one-time What's new card on the bar: main.js marks it shown only after a visible idle frame where the card's
+ * own content (message, highlight list and footer) has finished morphing and settled at full opacity, rechecking
+ * on the next frame that it is still the same uncovered card before sending.
  */
 let whatsNewCard = null;
 let whatsNewPending = null;
 let whatsNewShowFrame = 0;
-function whatsNewOpacitySettled() {
-  if (panel.hidden || !panel.classList.contains('show') || panel.classList.contains('changing-side')) return false;
+function whatsNewElementSettled(el) {
+  if (!el || el.hidden) return false;
   if (typeof getComputedStyle === 'function') {
-    const cs = getComputedStyle(panel);
+    const cs = getComputedStyle(el);
     if (cs && cs.opacity !== undefined) {
       const op = parseFloat(cs.opacity);
       if (!Number.isFinite(op) || op < 0.99) return false;
     }
   }
-  if (typeof panel.getAnimations === 'function') {
-    const fading = panel.getAnimations().some((a) => a.playState === 'running' && (a.transitionProperty === 'opacity' || a.animationName === 'pop-in'));
-    if (fading) return false;
+  if (typeof el.getAnimations === 'function') {
+    const busy = el.getAnimations().some((a) => a.playState === 'running' && (a.transitionProperty === 'opacity' || a.animationName === 'words-in' || a.animationName === 'pop-in'));
+    if (busy) return false;
   }
   return true;
+}
+function whatsNewContentVisible() {
+  if (panel.hidden || !panel.classList.contains('show') || panel.classList.contains('changing-side') || panel.classList.contains('morphing') || panel.classList.contains('pop-more') || panel.classList.contains('pop-back')) {
+    return false;
+  }
+  const list = msgBox && typeof msgBox.querySelector === 'function' ? msgBox.querySelector('.wn-list') : null;
+  if (!list) return false;
+  const foot = msgBox.querySelector('.wn-foot');
+  return whatsNewElementSettled(panel) && whatsNewElementSettled(msgBox) && whatsNewElementSettled(list) && (!foot || whatsNewElementSettled(foot));
 }
 function whatsNewCardVisible(card) {
   if (!card || card.kind !== 'whatsnew' || !card.version) return false;
@@ -323,7 +333,7 @@ function whatsNewCardVisible(card) {
   if (typeof moreOpen !== 'undefined' && moreOpen) return false;
   if (state.visible === false || (state.status && state.status !== 'idle')) return false;
   if (typeof countdown === 'number' && countdown > 0) return false;
-  return whatsNewOpacitySettled();
+  return whatsNewContentVisible();
 }
 function clearPendingWhatsNewShow() {
   if (whatsNewShowFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(whatsNewShowFrame);

@@ -140,9 +140,70 @@ test('replay survives a settings merge: every step is written false, then cleane
 });
 
 test('bundled content loads by version; missing, broken or mismatched files are a quiet release', () => {
-  const files = { '/c/2.3.0.json': JSON.stringify({ version: '2.3.0', items: [{ id: 'a', title: 'A', target: 'settings.search' }] }), '/c/2.3.1.json': '{oops', '/c/2.3.2.json': JSON.stringify({ version: '2.3.9', items: [] }) };
+  const path = require('path');
+  const fs = require('fs');
+  const dir = path.join(path.sep, 'c');
+  const files = {
+    [path.join(dir, '2.3.0.json')]: JSON.stringify({ version: '2.3.0', items: [{ id: 'a', title: 'A', target: 'settings.search' }] }),
+    [path.join(dir, '2.3.1.json')]: '{oops',
+    [path.join(dir, '2.3.2.json')]: JSON.stringify({ version: '2.3.9', items: [] }),
+  };
   const read = (p) => { if (!(p in files)) throw new Error('ENOENT'); return files[p]; };
-  assert.equal(E.loadContent('2.3.0', '/c', read).items.length, 1);
-  for (const v of ['2.3.1', '2.3.2', '2.3.3']) assert.deepEqual(E.loadContent(v, '/c', read), { version: v, items: [], notes: [] });
-  assert.equal(E.loadContent('2.3.0').version, '2.3.0', 'the real bundled file reads');
+  assert.deepEqual(E.loadContent('2.3.0', dir, read).items.map((i) => i.id), ['a']);
+  for (const v of ['2.3.1', '2.3.2', '2.3.3']) assert.deepEqual(E.loadContent(v, dir, read), { version: v, items: [], notes: [] });
+  // The real bundled file is there, reads, and is what loadContent returns (not the quiet fallback for a missing file).
+  const bundled = path.join(__dirname, '..', 'lib', 'whats-new', '2.3.0.json');
+  assert.ok(fs.existsSync(bundled), 'the 2.3.0 file is bundled');
+  assert.deepEqual(E.loadContent('2.3.0'), E.cleanContent(JSON.parse(fs.readFileSync(bundled, 'utf8'))));
+});
+
+test('an existing install migrated to done never shows the checklist; only offered and unfinished does', () => {
+  const migrated = E.atLaunch(undefined, { version: '2.3.0', fresh: false, prior: '2.2.0', setUp: true });
+  assert.equal(migrated.firstRun, 'done');
+  assert.deepEqual(migrated.steps, {});
+  assert.equal(E.checklistVisible(migrated), false);
+  assert.equal(E.checklistVisible(E.mark({}, 'offered')), true);
+  assert.equal(E.checklistVisible(E.mark(migrated, 'replay')), true, 'Replay brings it back');
+});
+
+test('a downgrade quiets a version still pending, so no card shows', () => {
+  let s = E.atLaunch(undefined, { version: '2.3.0', fresh: false, prior: '2.2.0', setUp: true });
+  assert.equal(s.highlights['2.3.0'], 'pending');
+  s = E.atLaunch(s, { version: '2.4.0', fresh: false, setUp: true });
+  s = E.atLaunch(s, { version: '2.3.0', fresh: false, setUp: true });
+  assert.equal(s.highlights['2.3.0'], 'quiet');
+  const items = { version: '2.3.0', items: [{ id: 'a', title: 'A', target: 'settings.search' }] };
+  assert.equal(E.showCard(s, '2.3.0', items, { platform: 'darwin' }), false);
+});
+
+test('values that are not strings are never coerced: a saved object with a throwing toString cleans safely', () => {
+  const bad = { toString: null };
+  assert.doesNotThrow(() => E.cleanEducation({ lastVersion: bad, seenPage: bad, highlights: { '2.3.0': 'pending' } }));
+  assert.equal(E.cleanEducation({ lastVersion: bad }).lastVersion, null);
+  assert.equal(E.compareVersions(bad, '2.3.0'), -1);
+  assert.doesNotThrow(() => E.atLaunch({ lastVersion: bad }, { version: bad, fresh: false, setUp: true }));
+  assert.doesNotThrow(() => E.cleanContent({ version: '2.3.0', items: [{ id: bad, title: 'A', target: bad }, { id: 'b', title: 'B', target: bad }] }));
+  assert.deepEqual(E.cleanContent({ version: '2.3.0', items: [{ id: 'b', title: 'B', target: bad }] }).items, []);
+  // Settings load at boot with such a value saved (JSON can hold an own toString of null): no throw, and it cleans away.
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { loadSettings } = require('../lib/settings');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-education-'));
+  try {
+    const file = path.join(dir, 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ education: { lastVersion: { toString: null }, seenPage: { toString: null }, firstRun: 'done' } }));
+    let loaded;
+    assert.doesNotThrow(() => { loaded = loadSettings(file); });
+    assert.equal(loaded.education.lastVersion, null);
+    assert.equal(loaded.education.firstRun, 'done');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('only targets the allowlist owns count: inherited names such as constructor are unknown', () => {
+  for (const id of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.deepEqual(E.targetState(id, {}), { ok: false, reason: 'unknown' }, id);
+  assert.deepEqual(E.targetState({ toString: null }, {}), { ok: false, reason: 'unknown' });
+  assert.equal(E.cleanContent({ version: '2.3.0', items: [{ id: 'a', title: 'A', target: 'constructor' }] }).items.length, 0);
 });

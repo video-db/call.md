@@ -44,6 +44,8 @@ const TARGETS = Object.freeze({
 const FIRST_RUN = Object.freeze(['none', 'offered', 'skipped', 'done']);
 const RECEIPT = Object.freeze(['pending', 'shown', 'quiet']);
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+/** A version string, x.y.z. Only strings are tested: anything else (an object whose toString throws) is not a version. */
+const isVersion = (v) => typeof v === 'string' && VERSION.test(v);
 const ITEM_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const MAX_ITEMS = 3;
 const TEXT_MAX = 120;
@@ -52,8 +54,8 @@ const plain = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
 
 /** -1, 0 or 1 for two x.y.z versions; anything else sorts first. */
 function compareVersions(a, b) {
-  const pa = VERSION.test(a) ? a.split('.').map(Number) : [-1, -1, -1];
-  const pb = VERSION.test(b) ? b.split('.').map(Number) : [-1, -1, -1];
+  const pa = isVersion(a) ? a.split('.').map(Number) : [-1, -1, -1];
+  const pb = isVersion(b) ? b.split('.').map(Number) : [-1, -1, -1];
   for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
   return 0;
 }
@@ -68,7 +70,7 @@ function cleanEducation(e) {
   const steps = {};
   for (const s of STEPS) if (plain(x.steps)[s.id] === true) steps[s.id] = true;
   const receipts = Object.entries(plain(x.highlights))
-    .filter(([v, r]) => VERSION.test(v) && RECEIPT.includes(r))
+    .filter(([v, r]) => isVersion(v) && RECEIPT.includes(r))
     .sort(([a], [b]) => compareVersions(b, a))
     .slice(0, 12);
   return {
@@ -76,9 +78,9 @@ function cleanEducation(e) {
     steps,
     dismissed: x.dismissed === true,
     interrupted: x.interrupted === true,
-    lastVersion: VERSION.test(x.lastVersion) ? x.lastVersion : null,
+    lastVersion: isVersion(x.lastVersion) ? x.lastVersion : null,
     highlights: Object.fromEntries(receipts),
-    seenPage: VERSION.test(x.seenPage) ? x.seenPage : null,
+    seenPage: isVersion(x.seenPage) ? x.seenPage : null,
   };
 }
 
@@ -90,15 +92,17 @@ function cleanEducation(e) {
  */
 function atLaunch(e, { version, fresh, prior, setUp }) {
   const s = cleanEducation(e);
-  if (!VERSION.test(version)) return s;
+  if (!isVersion(version)) return s;
   // Education first shipped in 2.3.0: a set-up install with no education saved ran an earlier version, even where that
   // version wasn't recorded (Windows and Linux before 2.3.0).
   const earlier = !s.lastVersion && setUp && Object.keys(plain(e)).length === 0 ? '0.0.0' : null;
-  const before = s.lastVersion || (VERSION.test(prior) ? prior : earlier);
+  const before = s.lastVersion || (isVersion(prior) ? prior : earlier);
   const next = { ...s, lastVersion: version, highlights: { ...s.highlights } };
   if (fresh) return { ...next, highlights: { ...next.highlights, [version]: 'quiet' } };
   if (s.firstRun === 'none' && setUp) next.firstRun = 'done'; // an existing install: no automatic checklist
-  if (before && compareVersions(version, before) > 0 && !next.highlights[version]) next.highlights[version] = 'pending';
+  const order = before ? compareVersions(version, before) : 0;
+  if (order > 0 && !next.highlights[version]) next.highlights[version] = 'pending';
+  else if (order < 0 && next.highlights[version] === 'pending') next.highlights[version] = 'quiet'; // a downgrade never shows a card
   else if (!next.highlights[version]) next.highlights[version] = 'quiet';
   return cleanEducation(next);
 }
@@ -113,10 +117,10 @@ function quietNow(ctx) {
   return c.on === false || c.dnd === true || c.recording === true || c.sharing === true || c.setupOpen === true || c.cardOpen === true || c.question === true;
 }
 
-/** Whether the checklist shows in the sidebar: offered and not finished, skipped or closed. */
+/** Whether the checklist shows in the sidebar: offered (or replayed), not closed, and not finished. */
 function checklistVisible(e) {
   const s = cleanEducation(e);
-  if (s.dismissed || s.firstRun === 'skipped' || s.firstRun === 'none') return false;
+  if (s.dismissed || s.firstRun !== 'offered') return false;
   return STEPS.some((st) => !s.steps[st.id]);
 }
 
@@ -158,9 +162,9 @@ function mark(e, what, arg) {
       // Each step set false, not left out: settings merge patches, so a missing key would keep the old true.
       return { ...s, firstRun: 'offered', steps: Object.fromEntries(STEPS.map((st) => [st.id, false])), dismissed: false, interrupted: false };
     case 'card':
-      return VERSION.test(arg) && s.highlights[arg] === 'pending' ? { ...s, highlights: { ...s.highlights, [arg]: 'shown' } } : s;
+      return isVersion(arg) && s.highlights[arg] === 'pending' ? { ...s, highlights: { ...s.highlights, [arg]: 'shown' } } : s;
     case 'page':
-      return VERSION.test(arg) ? { ...s, seenPage: arg, highlights: s.highlights[arg] === 'pending' ? { ...s.highlights, [arg]: 'shown' } : s.highlights } : s;
+      return isVersion(arg) ? { ...s, seenPage: arg, highlights: s.highlights[arg] === 'pending' ? { ...s.highlights, [arg]: 'shown' } : s.highlights } : s;
     default:
       return s;
   }
@@ -174,13 +178,14 @@ const text = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice
  */
 function cleanContent(raw) {
   const r = plain(raw);
-  if (!VERSION.test(r.version)) return null;
+  if (!isVersion(r.version)) return null;
   const items = [];
   const ids = new Set();
   for (const it of Array.isArray(r.items) ? r.items : []) {
     const i = plain(it);
     const title = text(i.title);
-    if (!ITEM_ID.test(i.id) || ids.has(i.id) || !title || !Object.hasOwn(TARGETS, i.target)) continue;
+    // Strings only: a key or id that isn't one is never coerced (its toString could throw).
+    if (typeof i.id !== 'string' || !ITEM_ID.test(i.id) || ids.has(i.id) || !title || typeof i.target !== 'string' || !Object.hasOwn(TARGETS, i.target)) continue;
     ids.add(i.id);
     items.push({ id: i.id, title, body: text(i.body), target: i.target });
     if (items.length === MAX_ITEMS) break;
@@ -194,8 +199,8 @@ function cleanContent(raw) {
  * then opens the nearest page with one line instead of pointing at nothing, and never changes a setting.
  */
 function targetState(id, ctx) {
+  if (typeof id !== 'string' || !Object.hasOwn(TARGETS, id)) return { ok: false, reason: 'unknown' };
   const t = TARGETS[id];
-  if (!t) return { ok: false, reason: 'unknown' };
   const c = plain(ctx);
   if (t.platforms && !t.platforms.includes(c.platform)) return { ok: false, reason: 'platform' };
   if (t.needs === 'signedIn' && c.signedIn !== true) return { ok: false, reason: 'signedIn' };
@@ -215,7 +220,7 @@ function highlightsFor(content, ctx) {
  */
 function loadContent(version, dir = require('path').join(__dirname, 'whats-new'), read = (p) => require('fs').readFileSync(p, 'utf8')) {
   const quiet = { version, items: [], notes: [] };
-  if (!VERSION.test(version)) return quiet;
+  if (!isVersion(version)) return quiet;
   try {
     const c = cleanContent(JSON.parse(read(require('path').join(dir, `${version}.json`))));
     return c && c.version === version ? c : quiet;

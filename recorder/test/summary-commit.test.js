@@ -155,7 +155,7 @@ test('the history is seeded only when it doesn\'t exist; an unreadable or invali
   for (const broken of ['{ not json', JSON.stringify({ versions: [], current: 0 }), JSON.stringify({ versions: [{ summary: { overview: [{ text: 'x' }] } }], current: 3 })]) {
     fs.writeFileSync(file, broken);
     const before = ctx.snapshot();
-    assert.deepEqual(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }), { ok: false, message: 'Call.md couldn’t read this call’s earlier summaries.' });
+    assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).message, 'Call.md couldn’t read this call’s earlier summaries.');
     assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, false);
     assert.equal(appData.summaryVersions(ctx.root, ctx.id), null);
     assert.deepEqual(ctx.snapshot(), before, 'nothing overwritten');
@@ -216,4 +216,28 @@ test('the version index in analytics never passes the number of versions kept', 
   const versions = ctx.tracked.filter(([n]) => n === 'callmd_summary_rewrite_started').map(([, p]) => p.version);
   assert.deepEqual(versions, [2, 3, 4, 5, 5, 5, 5]);
   assert.ok(versions.every((v) => v <= V.MAX_VERSIONS));
+});
+
+test('a busy history or summary read when the reply arrives fails the rewrite, reports it, and writes nothing', async (t) => {
+  for (const name of [V.VERSIONS_JSON, 'summary.md']) {
+    const ctx = await ready(t, { replies: [first, rewritten, { ...rewritten, overview: [{ text: 'Third.', source: 0 }] }] });
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job; // [v1, v2]
+    const before = ctx.snapshot();
+    const read = fs.readFileSync;
+    let armed = false, thrown = 0;
+    // Busy only on the first read after the reply arrives (the completion check), as on Windows with a scanner.
+    const client = ctx.rec.client;
+    ctx.rec.client = async () => { const c = await client(); return { generateText: async (...a) => { const r = await c.generateText(...a); armed = true; return r; } }; };
+    t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+      if (armed && !thrown && String(file).endsWith(name)) { thrown++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }
+      return read.call(this, file, ...rest);
+    });
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Shorter' }).job;
+    fs.readFileSync.mock.restore();
+    assert.equal(thrown, 1, `${name}: the completion read was the busy one`);
+    assert.deepEqual(ctx.snapshot(), before, `${name}: nothing written, the history is still [v1, v2]`);
+    assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.'], name);
+    assert.ok(ctx.tracked.some(([n, p]) => n === 'callmd_summary_rewrite_finished' && p.status === 'failed'), 'never reported as ready');
+    assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.instruction), [null, 'Add risks']);
+  }
 });

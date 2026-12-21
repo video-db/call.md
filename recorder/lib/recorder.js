@@ -6182,15 +6182,17 @@ class Recorder {
    */
   summaryRewritable(meetingId) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
-    if (this.summaryJobs.has(meetingId)) return { ok: false, message: 'The summary is already being written.' };
+    if (this.summaryJobs.has(meetingId)) return { ok: false, reason: 'busy', message: 'The summary is already being written.' };
     // A commit interrupted earlier (a crash, a full disk) is finished or undone first (lib/summary-commit.js).
-    if (['pending', 'unreadable'].includes(Commit.recoverSummary(dir))) return { ok: false, message: 'Call.md couldn’t finish saving this summary. Try again.' };
+    if (['pending', 'unreadable'].includes(Commit.recoverSummary(dir))) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
     const current = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
-    if (current?.status !== 'ready') return { ok: false, message: 'This call has no written summary to rewrite.' };
+    if (current?.status !== 'ready') return { ok: false, reason: 'none', message: 'This call has no written summary to rewrite.' };
+    // Only a readable summary.md that differs is the person's edit; one that can't be read now is a failure, not an edit.
     const markdown = Commit.readText(path.join(dir, 'summary.md'));
-    if (typeof markdown !== 'string' || current.markdown_hash !== SUMMARY.summaryBodyHash(markdown)) return { ok: false, message: 'Your saved summary is kept.' };
+    if (typeof markdown !== 'string' && markdown !== null) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s summary. Try again.' };
+    if (current.markdown_hash !== SUMMARY.summaryBodyHash(markdown || '')) return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
     const loaded = Commit.loadVersions(dir, current);
-    if (!loaded.ok) return { ok: false, message: loaded.reason === 'none' ? 'This call has no written summary to rewrite.' : 'Call.md couldn’t read this call’s earlier summaries.' };
+    if (!loaded.ok) return { ok: false, reason: loaded.reason === 'none' ? 'none' : 'unreadable', message: loaded.reason === 'none' ? 'This call has no written summary to rewrite.' : 'Call.md couldn’t read this call’s earlier summaries.' };
     return { ok: true, dir, current, markdown, versions: loaded.versions };
   }
 
@@ -6256,7 +6258,10 @@ class Recorder {
         if (!written.summary) return finish('failed', 'unreadable', 'Couldn’t rewrite the summary. The current one is kept.');
         // Read again: the person may have chosen another version or edited summary.md while this ran.
         const now = this.summaryRewritableNow(meetingId);
-        if (!now.ok) return finish('skipped', 'existing', null);
+        // The person's edit wins quietly; anything else that stops the save (an unreadable history or summary) is a
+        // failure the window reports, and nothing is written.
+        if (!now.ok && now.reason === 'edited') return finish('skipped', 'existing', null);
+        if (!now.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
         const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, instruction: words };
         const saved = this.commitSummaryVersion(now, Versions.addVersion(now.versions, entry), written.fallback);
         if (!saved.ok && saved.reason === 'edited') return finish('skipped', 'existing', null);

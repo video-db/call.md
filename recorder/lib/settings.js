@@ -91,6 +91,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   last_version: null, // the version that ran last: after an update, a Screen Recording entry that stopped working is cleared (lib/after-update.js)
   screen_reset_team: null, // Mac: the Developer ID team whose stale Screen Recording entry was cleared once, even with no last_version (lib/after-update.js)
   old_app_checked: false, // Call.md 1.x looked for once, and its permission entries cleared if it was there (lib/after-update.js)
+  local_mcp: false, // the local MCP pilot (lib/local-mcp.js): development builds only, set in settings.json by hand; no switch yet
 });
 
 /**

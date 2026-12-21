@@ -574,5 +574,6 @@ test('the search count region is written only by the announce function: no refre
   const fn = src.slice(src.indexOf('function announceSearch('), src.indexOf('function runSearch('));
   assert.equal((src.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, (fn.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, 'every write to the region is inside announceSearch');
   assert.match(src, /const SEARCH_ANNOUNCE_MS = 900;/);
-  assert.match(fn, /'No results'/);
+  assert.match(src, /total === 0 \? 'No results'/);
+  assert.match(src, /announceSearch\(total, typed === true\)/, 'only an input event (typed) may start the wait');
 });

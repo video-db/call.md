@@ -21,6 +21,7 @@ const { execFileSync } = require('child_process');
 const P = require('./paths');
 const { searchFolders } = require('./agent-programs');
 const { configFile, MAX_BYTES } = require('./codex-config');
+const TOML = require('smol-toml');
 
 const NAME = 'call-md';
 const MARK = '# Added by Call.md: remove from Call.md › Connect';
@@ -29,18 +30,12 @@ const OWN_KEYS = Object.freeze(['command', 'args', 'env']);
 
 class Uncertain extends Error {}
 
-/** TOML's bare values: booleans, integers (decimal, hex, octal, binary), floats, inf/nan, dates and times. */
-const SCALAR = [
-  /^(?:true|false)$/,
-  /^[+-]?(?:0|[1-9](?:_?\d)*)$/,
-  /^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/,
-  /^0o[0-7](?:_?[0-7])*$/,
-  /^0b[01](?:_?[01])*$/,
-  /^[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?$/,
-  /^[+-]?(?:inf|nan)$/,
-  /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/,
-  /^\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/,
-];
+/**
+ * Whether a date is on the calendar (2026-02-29 is not). The TOML parser checks a date's form; this checks its day.
+ */
+function realDate(y, m, d) {
+  return m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
 
 /** Whether a version text ("v22.12.0") is 22.12 or newer. */
 function nodeOk(version) {
@@ -80,6 +75,13 @@ function findNode({ platform = process.platform, env = process.env, exists = fs.
  * blank lines. Throws Uncertain on anything that isn't TOML as far as this reads it.
  */
 function lex(text) {
+  // The whole document is parsed by a TOML 1.0 parser first: anything it refuses, Call.md refuses. This lexer only finds
+  // where each statement is, so Call.md can change its own bytes and nothing else.
+  try {
+    TOML.parse(text);
+  } catch (error) {
+    throw new Uncertain(`config.toml: ${String((error && error.message) || error).split('\n')[0].slice(0, 120)}`);
+  }
   let i = 0;
   const n = text.length;
   const out = [];
@@ -214,10 +216,18 @@ function lex(text) {
         fail('bad inline table');
       }
     }
-    // Numbers, booleans, dates and times: only what TOML allows (a bare word such as `invalid` is not a value).
+    // Numbers, booleans, dates and times (the TOML parser has already checked them): read to their end, a date and its
+    // time joined by a space too, and a date checked against the calendar.
     const s = i;
     while (i < n && !/[\s,\]}#]/.test(text[i])) i++;
-    if (!SCALAR.some((re) => re.test(text.slice(s, i)))) fail('bad value');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text.slice(s, i)) && text[i] === ' ' && /^\d{2}:\d{2}/.test(text.slice(i + 1, i + 6))) {
+      i++;
+      while (i < n && !/[\s,\]}#]/.test(text[i])) i++;
+    }
+    const v = text.slice(s, i);
+    if (!v) fail('bad value');
+    const date = v.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (date && !realDate(Number(date[1]), Number(date[2]), Number(date[3]))) fail('a date not on the calendar');
     return undefined;
   };
   // The whole file is checked before anything is edited: a table or key defined twice is not TOML.

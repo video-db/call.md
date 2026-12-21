@@ -130,6 +130,10 @@ test('the whole file is checked before an edit: a table or key defined twice is 
     'model = "gpt-5"\nmodel = "gpt-4"\n',
     'n = 1__0\n',
     'when = 2026-13\n',
+    'when = 2026-02-29\n',
+    'when = 2026-13-01\n',
+    't = 24:75:99\n',
+    't = 2026-12-21T15:00:00+33:00\n',
     '[mcp_servers.other]\ncommand = "x"\ncommand = "y"\n',
   ]) {
     const h = home(before);
@@ -140,7 +144,7 @@ test('the whole file is checked before an edit: a table or key defined twice is 
   const h = home('[[p]]\nn = 1\n[[p]]\nn = 2\n');
   assert.deepEqual(add(h), { ok: true });
   // Every kind of value TOML allows still reads.
-  const ok = home('a = true\nb = -17\nc = 0xDEAD_beef\nd = 0o755\ne = 0b1010\nf = 6.02e23\ng = -inf\nh = 1979-05-27T07:32:00Z\ni = 07:32:00\nj = 1_000\n');
+  const ok = home('a = true\nb = -17\nc = 0xDEAD_beef\nd = 0o755\ne = 0b1010\nf = 6.02e23\ng = -inf\nh = 1979-05-27T07:32:00Z\ni = 07:32:00\nj = 1_000\nk = 2026-12-21 15:00:00Z\nl = 2024-02-29\nm = [2026-12-21 15:00:00Z, 2]\n');
   assert.deepEqual(add(ok), { ok: true });
 });
 

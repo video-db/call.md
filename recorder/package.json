@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "electron": "42.11.18",
+    "smol-toml": "1.9.1",
     "videodb": "file:vendor/videodb-0.4.3-f10a5eb.tgz"
   },
   "scripts": {

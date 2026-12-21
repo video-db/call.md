@@ -106,6 +106,55 @@ test('the call\'s own links never come back, in the title, summary or transcript
   assert.match(r.summary, /- Shared  and <>/);
 });
 
+test('fail closed: when info.json can\'t be read or checked, nothing of the call comes back, never unscrubbed text', () => {
+  const root = useMeetingsDir();
+  const dir = makeMeeting(root);
+  fs.appendFileSync(path.join(dir, 'summary.md'), `\n- Stream: ${STREAM}?token=t0k\n`);
+  const good = fs.readFileSync(path.join(dir, 'info.json'), 'utf8');
+  const tooDeep = (() => { let v = { stream_url: STREAM }; for (let i = 0; i < LM.MAX_DEPTH + 2; i++) v = { d: v }; return JSON.stringify({ title: 'Pricing review', x: v }); })();
+  for (const [name, write] of [
+    ['missing', () => fs.rmSync(path.join(dir, 'info.json'))],
+    ['empty (busy or half written)', () => fs.writeFileSync(path.join(dir, 'info.json'), '')],
+    ['not JSON', () => fs.writeFileSync(path.join(dir, 'info.json'), good.slice(0, 40))],
+    ['not an object', () => fs.writeFileSync(path.join(dir, 'info.json'), '["x"]')],
+    ['nested past the limit', () => fs.writeFileSync(path.join(dir, 'info.json'), tooDeep)],
+  ]) {
+    write();
+    const r = LM.callContext(ID);
+    assert.deepEqual(r, { ok: false, message: LM.NOT_NOW }, name);
+    fs.writeFileSync(path.join(dir, 'info.json'), good);
+  }
+  assert.equal(LM.callContext(ID).ok, true);
+  noLeaks(LM.callContext(ID));
+});
+
+test('the call\'s own links are matched however their host is spelled, wherever info.json keeps them', () => {
+  const root = useMeetingsDir();
+  const dir = makeMeeting(root);
+  const info = JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'));
+  // Seven levels down, and a host with non-ASCII letters (kept as written in info.json, said in its punycode form).
+  let deep = { url: 'https://media.example.org/r/7/clip.mp4?sig=s3cr3t' };
+  for (let i = 0; i < 7; i++) deep = { inner: deep };
+  info.deep = deep;
+  info.mirror = 'https://bücher.example/v/1.m3u8?sig=s3cr3t';
+  fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
+  const started = Date.parse(info.started_at);
+  const said = [
+    'HTTPS://CDN.EXAMPLE.NET/hls/abc/index.m3u8?token=t0k',
+    'https://cdn.example.net./hls/abc/index.m3u8?token=t0k',
+    'cdn.example.net/hls/abc/index.m3u8?token=t0k',
+    'https://media.example.org/r/7/clip.mp4?sig=s3cr3t',
+    'https://xn--bcher-kva.example/v/1.m3u8?sig=s3cr3t',
+    'https://PLAYER.VIDEODB.IO./watch/1',
+    'https://acme.example.com/pricing',
+  ];
+  fs.appendFileSync(path.join(dir, 'events.jsonl'), said.map((text, i) => JSON.stringify({ t: 'transcript', src: 'them', text: `see ${text} now`, start: started + (10 + i) * 1000, end: started + (10 + i) * 1000 + 900 })).join('\n') + '\n');
+  const r = LM.callContext(ID, { fields: ['transcript'] });
+  const lines = r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, ''));
+  assert.deepEqual(lines, ['see  now', 'see  now', 'see  now', 'see  now', 'see  now', 'see  now', 'see https://acme.example.com/pricing now']);
+  assert.ok(!JSON.stringify(r).includes('s3cr3t') && !JSON.stringify(r).includes('t0k'));
+});
+
 test('call_context gives only the fields asked for, and pages a long transcript', () => {
   const root = useMeetingsDir();
   makeMeeting(root, ID, { lines: LM.PAGE_LINES + 5 });

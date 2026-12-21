@@ -96,45 +96,72 @@ function readOwn(dir, name, read) {
   return read(file);
 }
 
-const VIDEODB_HOST = /(^|\.)videodb\.io$/i;
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|\b(?:[a-z0-9-]+\.)*videodb\.io(?:[/?#][^\s<>"'`]*)?/gi;
+const VIDEODB_HOST = /(^|\.)videodb\.io$/;
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|\b(?:[a-z0-9-]+\.)*videodb\.io\.?(?:[/?#][^\s<>"'`]*)?/gi;
 const TRAILING = /[.,;:!?)\]}]+$/;
+const MAX_DEPTH = 64; // deeper than any info.json Call.md writes: past it, nothing is returned
+const NOT_NOW = 'Call.md can’t read that call right now. Try again in a moment.';
 
-/** Every address in info.json (player, stream, export, shared page...), however deep. */
-function addressesIn(value, out = new Set(), depth = 0) {
-  if (depth > 6 || value === null || value === undefined) return out;
-  if (typeof value === 'string') {
-    for (const m of value.match(URL_IN_TEXT) || []) {
-      const u = m.replace(TRAILING, '');
-      out.add(u);
-      out.add(u.split(/[?#]/)[0]);
-    }
-  } else if (typeof value === 'object') for (const v of Object.values(value)) addressesIn(v, out, depth + 1);
+class Unreadable extends Error {}
+
+/**
+ * An address as compared: scheme, host and path, with the host as URL parsing gives it (lower case, punycode) and no
+ * trailing dot, and the query and fragment left out (they carry the tokens). null when it isn't an address.
+ */
+function addressKey(raw) {
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+    const host = u.hostname.replace(/\.+$/, '');
+    if (!host) return null;
+    return { host, path: u.pathname, key: `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}${u.pathname}` };
+  } catch {
+    return null;
+  }
+}
+
+/** Every address in info.json (player, stream, export, shared page...), at any depth. Throws Unreadable past MAX_DEPTH. */
+function addressesIn(info) {
+  const out = new Map();
+  const stack = [[info, 0]];
+  while (stack.length) {
+    const [value, depth] = stack.pop();
+    if (depth > MAX_DEPTH) throw new Unreadable('info.json is nested too deep');
+    if (typeof value === 'string') {
+      for (const m of value.match(URL_IN_TEXT) || []) {
+        const k = addressKey(m.replace(TRAILING, ''));
+        if (k) out.set(k.key, k);
+      }
+    } else if (value && typeof value === 'object') for (const v of Object.values(value)) stack.push([v, depth + 1]);
+  }
   return out;
 }
 
+const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
  * A function that takes the call's own links out of a text: any VideoDB address (the recording, its player, streams,
- * the shared page) and any address the call's info.json holds (a stream on another host). Other links stay.
+ * the shared page) and any address the call's info.json holds (a stream on another host), however its host is
+ * spelled (case, a trailing dot, punycode) and with or without its scheme. Other links stay. Throws Unreadable when
+ * info.json can't be checked.
  */
 function ownLinkScrubber(info) {
   const known = addressesIn(info);
   const own = (raw) => {
-    const u = raw.replace(TRAILING, '');
-    if (known.has(u) || known.has(u.split(/[?#]/)[0])) return true;
-    try {
-      return VIDEODB_HOST.test(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u : `https://${u}`).hostname);
-    } catch {
-      return false;
-    }
+    const k = addressKey(raw.replace(TRAILING, ''));
+    return Boolean(k) && (known.has(k.key) || VIDEODB_HOST.test(k.host));
   };
-  return (text) =>
-    String(text || '')
+  // A known address written without its scheme (host/path...), on any host: matched by host and path.
+  const bare = [...known.values()].filter((k) => k.path.length > 1 && !VIDEODB_HOST.test(k.host)).map((k) => new RegExp(`(?:\\b[a-z][a-z0-9+.-]*:\\/\\/)?\\b${escape(k.host)}\\.?(?::\\d+)?${escape(k.path)}[^\\s<>"'\`]*`, 'gi'));
+  return (text) => {
+    let t = String(text || '')
       .replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (all, _bang, label, target) => (own(target) ? label : all)) // [text](own link) -> text
       .replace(URL_IN_TEXT, (m) => {
         const tail = (m.match(TRAILING) || [''])[0];
         return own(m) ? tail : m;
       });
+    for (const re of bare) t = t.replace(re, (m) => (m.match(TRAILING) || [''])[0]);
+    return t;
+  };
 }
 
 /** Summary text without the recording line, email addresses or the call's own links. */
@@ -174,14 +201,20 @@ function callContext(meetingId, { fields, cursor } = {}, { now = Date.now } = {}
   } catch {
     return { ok: false, message: CHOOSE_A_CALL };
   }
-  const infoText = readOwn(dir, 'info.json', (f) => store.readText(f));
-  let info = {};
+  // Fail closed: without info.json, read and checked, nothing is returned (its links couldn't be taken out).
+  let info = null;
   try {
-    info = JSON.parse(infoText) || {};
+    info = JSON.parse(readOwn(dir, 'info.json', (f) => store.readText(f)));
   } catch {
-    info = {};
+    info = null;
   }
-  const scrub = ownLinkScrubber(info);
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return { ok: false, message: NOT_NOW };
+  let scrub;
+  try {
+    scrub = ownLinkScrubber(info);
+  } catch {
+    return { ok: false, message: NOT_NOW };
+  }
   const out = { ok: true };
   const needEvents = want.includes('time') || want.includes('transcript');
   const events = needEvents ? readOwn(dir, 'events.jsonl', (f) => store.readJsonLines(f)) || [] : [];
@@ -267,4 +300,4 @@ function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, l
   return out;
 }
 
-module.exports = { routes, createPin, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };
+module.exports = { routes, createPin, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };

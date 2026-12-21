@@ -3996,6 +3996,7 @@ async function appAction(msg) {
       // shows its own install dialog. Each step is checked; a step that fails undoes the ones before it.
       if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'This Call.md can’t add it. Update Call.md, then try again.' };
       const had = Boolean(localMcpTokens.get('claude')); // Add again keeps the token the installed extension has
+      const before = localMcpAdded().claude;
       let file;
       try {
         file = localMcpBundle(localMcpTokens.issue('claude'));
@@ -4008,9 +4009,19 @@ async function appAction(msg) {
         if (!had) localMcpUndoAdd('claude', file);
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
-      const problem = QA_NO_BROWSER ? '' : await shell.openPath(file);
+      let problem = '';
+      try {
+        problem = QA_NO_BROWSER ? '' : await shell.openPath(file);
+      } catch (error) {
+        problem = String((error && error.message) || error || 'failed');
+      }
       if (problem) {
+        // Claude never saw it: a first Add is taken back whole (setting, copy and key); Add again leaves what works.
         log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        if (!had) {
+          trySettings({ local_mcp: { claude: before } });
+          localMcpUndoAdd('claude', file);
+        }
         return { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' };
       }
       return { ok: true };

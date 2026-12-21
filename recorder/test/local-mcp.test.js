@@ -490,7 +490,7 @@ test('main.js declares each function once, so no later one shadows another', () 
  * in a VM with the rest stood in for (a real token store in a temporary folder). A shadowing function would run
  * instead and fail these. failSettings: trySettings answers false, as when settings.json can't be written.
  */
-function pageRun({ added = { claude: false, codex: false }, opens = 'app', exists = true, failSettings = false, failTokens = false } = {}) {
+function pageRun({ added = { claude: false, codex: false }, opens = 'app', exists = true, failSettings = false, failTokens = false, openPath = null } = {}) {
   const vm = require('vm');
   const A = require('../lib/assistants');
   const P = require('../lib/paths');
@@ -511,7 +511,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     assistantRoutes: () => ['claude', 'chatgpt'].map((id) => ({ id, name: id === 'claude' ? 'Claude' : 'ChatGPT', app: true, opens, state: 'none' })),
     appData: { callInfo: () => (exists ? { info: {} } : null), askTarget: () => ({ sessionId: 'cs-1' }) },
     askOrConnect: (assistant, opts) => seen.connect.push(`${assistant}:${opts.call && opts.call.sessionId}`),
-    shell: { openExternal: (u) => (seen.opened.push(u), Promise.resolve()), openPath: (f) => (seen.openedPath.push(f), Promise.resolve('')) },
+    shell: { openExternal: (u) => (seen.opened.push(u), Promise.resolve()), openPath: (f) => (seen.openedPath.push(f), openPath ? openPath(f) : Promise.resolve('')) },
     openWeb: () => {},
   });
   vm.runInContext([...declarations(main, 'askClaudeHere'), ...declarations(main, 'localMcpBundle'), ...declarations(main, 'localMcpUndoAdd'), 'const LOCAL_MCP_NOT_SAVED = "x";', ...declarations(main, 'appAction')].join('\n'), context);
@@ -585,6 +585,22 @@ test('Connect, run: a save that fails is never reported as done, and Add leaves 
   assert.equal(offFail.tokens.who(t2), null, 'revoked even so');
   assert.equal(offFail.pin.get('claude'), null);
   assert.ok(token);
+});
+
+test('Connect, run: when Claude can\'t be opened, a first Add is taken back whole; Add again leaves what works', async () => {
+  for (const openPath of [() => Promise.resolve('No application knows how to open it'), () => Promise.reject(new Error('spawn failed'))]) {
+    const r = pageRun({ openPath });
+    assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'claude' }), { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' });
+    assert.equal(r.tokens.get('claude'), null, 'the new key is taken back');
+    assert.equal(fs.existsSync(path.join(r.dir, 'extension', 'call-md.mcpb')), false, 'and the copy');
+    assert.equal(r.state.added.claude, false, 'and the setting');
+  }
+  const again = pageRun({ added: { claude: true, codex: false }, openPath: () => Promise.resolve('busy') });
+  const token = again.tokens.issue('claude');
+  assert.equal((await again.act({ type: 'local-mcp-add', app: 'claude' })).ok, false);
+  assert.equal(again.tokens.get('claude'), token, 'the working key stays');
+  assert.equal(again.state.added.claude, true);
+  assert.ok(fs.existsSync(path.join(again.dir, 'extension', 'call-md.mcpb')));
 });
 
 test('the question Claude opens with reads the shared call through call_context and carries the person\'s words only', () => {

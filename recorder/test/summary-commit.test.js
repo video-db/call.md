@@ -759,3 +759,55 @@ test('(b) notice: found from the backup file itself, so a crash before it was no
   assert.equal(appData.summaryKeptEditSeen(ctx.root, ctx.id, b), true);
   assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
 });
+
+test('copy fallback (linkSync ENOTSUP) never deletes the original file, keeping an append after the copy in a backup', async (t) => {
+  // Case A: append lands right after COPYFILE_EXCL copies summary.md.in-flight to summary.md.
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  ctx.rec.summaryIo = null;
+  const mdFile = path.join(ctx.dir, 'summary.md'), aside = path.join(ctx.dir, Commit.IN_FLIGHT);
+  fs.renameSync(mdFile, aside);
+  const realLink = fs.linkSync, realCopy = fs.copyFileSync;
+  const mLink = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' }); });
+  let copied = false;
+  const mCopy = t.mock.method(fs, 'copyFileSync', function (from, to, flags) {
+    realCopy.call(this, from, to, flags);
+    if (!copied && String(from) === aside && String(to) === mdFile) {
+      copied = true;
+      fs.appendFileSync(aside, '\nAppended after copy.\n');
+    }
+  });
+  Commit.derive(ctx.dir);
+  mCopy.mock.restore();
+  mLink.mock.restore();
+  assert.equal(copied, true, 'copy fallback ran');
+  assert.match(fs.readFileSync(mdFile, 'utf8'), /The team agreed on Friday\./, 'summary.md restored');
+  assert.equal(fs.existsSync(aside), false);
+  const edited = fs.readdirSync(ctx.dir).filter((f) => /^summary \(edited .* #\d+\)\.md$/.test(f));
+  assert.equal(edited.length, 1, 'original kept as an edited backup');
+  assert.match(fs.readFileSync(path.join(ctx.dir, edited[0]), 'utf8'), /Appended after copy\./);
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), edited[0]);
+
+  // Case B: an open file handle writes after settleInFlight returns; the kept backup is the same inode.
+  const c2 = await ready(t, { replies: [first, rewritten] });
+  c2.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await c2.rec.rewriteSummary(c2.id, { instruction: 'Add risks' }).job;
+  c2.rec.summaryIo = null;
+  const md2 = path.join(c2.dir, 'summary.md'), aside2 = path.join(c2.dir, Commit.IN_FLIGHT);
+  fs.renameSync(md2, aside2);
+  const fd = fs.openSync(aside2, 'a');
+  const mLink2 = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' }); });
+  try {
+    Commit.derive(c2.dir);
+    fs.writeSync(fd, '\nLate fd append.\n');
+  } finally {
+    fs.closeSync(fd);
+    mLink2.mock.restore();
+  }
+  assert.equal(fs.existsSync(aside2), false);
+  const prev = fs.readdirSync(c2.dir).filter((f) => /^summary \(previous .* #\d+\)\.md$/.test(f));
+  assert.equal(prev.length, 1, 'original kept as a previous backup');
+  assert.match(fs.readFileSync(path.join(c2.dir, prev[0]), 'utf8'), /Late fd append\./, 'same inode preserved for open handle');
+  assert.ok(realLink);
+});

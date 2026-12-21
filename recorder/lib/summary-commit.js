@@ -87,13 +87,13 @@ function pruneBackups(dir, kind, keep) {
   }
 }
 
-/** Puts `from` at `to` only if `to` doesn't exist (a hard link, else an exclusive copy); true when it did. */
+/** Puts `from` at `to` only if `to` doesn't exist ('linked' for a hard link, 'copied' for an exclusive copy, else false). */
 function placeIfAbsent(from, to) {
-  try { fs.linkSync(userPath(from), userPath(to)); return true; } catch (error) {
+  try { fs.linkSync(userPath(from), userPath(to)); return 'linked'; } catch (error) {
     if (error && error.code === 'EEXIST') return false;
     if (!error || !['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) throw error;
   }
-  try { fs.copyFileSync(userPath(from), userPath(to), fs.constants.COPYFILE_EXCL); return true; } catch (error) {
+  try { fs.copyFileSync(userPath(from), userPath(to), fs.constants.COPYFILE_EXCL); return 'copied'; } catch (error) {
     if (error && error.code === 'EEXIST') return false;
     throw error;
   }
@@ -102,21 +102,28 @@ function placeIfAbsent(from, to) {
 /**
  * The moved-aside file of a replacement, settled; it is never deleted. Called right after the swap, and on every read
  * (a crash between steps):
- * - summary.md missing: the swap never finished, so it goes back (placed only if summary.md is still absent);
+ * - summary.md missing: the swap never finished, so it goes back (placed only if summary.md is still absent); only a
+ *   hard link removes the extra name — a copy is a different file, so the original stays as a backup;
  * - otherwise it is kept beside summary.md: "summary (previous …).md" when it is exactly Call.md's expected text,
  *   "summary (edited …).md" when it isn't (a hand edit), decided from what the kept file holds after it was moved.
  * Unknown (it can't be read): left where it is, tried again later. Returns { settled, kept: the edited backup or null }.
  */
 function settleInFlight(dir, expectedHash) {
   const aside = path.join(dir, IN_FLIGHT), md = path.join(dir, 'summary.md');
-  const moved = readText(aside);
+  let moved = readText(aside);
   if (moved === null) return { settled: true, kept: null };
   if (!isText(moved)) return { settled: false, kept: null };
   const now = readText(md);
   if (now && !isText(now)) return { settled: false, kept: null };
-  if (now === null && placeIfAbsent(aside, md)) {
-    fs.unlinkSync(userPath(aside)); // summary.md holds the same file now: only the extra name goes
-    return { settled: true, kept: null };
+  if (now === null) {
+    let how;
+    try { how = placeIfAbsent(aside, md); } catch { return { settled: false, kept: null }; }
+    if (how === 'linked') {
+      fs.unlinkSync(userPath(aside)); // summary.md holds the same file now: only the extra name goes
+      return { settled: true, kept: null };
+    }
+    moved = readText(aside);
+    if (!isText(moved)) return { settled: false, kept: null };
   }
   let name = backupName(dir, expectedHash && fullHash(moved) === expectedHash ? 'previous' : 'edited');
   fs.renameSync(userPath(aside), userPath(path.join(dir, name)));

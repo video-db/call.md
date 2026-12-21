@@ -118,15 +118,89 @@ test('a rewrite\'s extra section and order read the same whatever the key order,
   const withRewrite = Object.fromEntries(Object.entries({ ...real, extra: { items: [{ source: 4, text: 'text15' }], title: 'Risks' }, order: ['actionItems', 'extra', 'decisions'] }).sort(([a], [b]) => a.localeCompare(b)));
   assert.deepEqual(Object.keys(withRewrite), ['actionItems', 'decisions', 'extra', 'keyPoints', 'order', 'overview']);
   const reversed = Object.fromEntries(Object.entries(withRewrite).reverse());
-  const read = async (output) => S.parseSummary(await vdbReplying({ output }).generateText('collection', 'prompt', { json: true }), sources);
+  const read = async (output, rewrite = true) => S.parseSummary(await vdbReplying({ output }).generateText('collection', 'prompt', { json: true }), sources, { rewrite });
   const out = await read(withRewrite);
   assert.deepEqual(out.extra, { title: 'Risks', items: [{ text: 'text15', at: sources[4].at, quote: sources[4].quote }] });
   assert.deepEqual(out.order, ['actionItems', 'extra', 'decisions', 'keyPoints']);
   assert.deepEqual(await read(reversed), out, 'key order never matters');
   assert.deepEqual(await read(JSON.stringify(withRewrite)), out, 'an output sent as a JSON string reads the same');
   assert.deepEqual(await read(JSON.stringify(reversed)), out);
+  const automatic = await read(withRewrite, false);
+  assert.equal(automatic.extra, undefined, 'an automatic summary ignores extra');
+  assert.equal(automatic.order, undefined, 'and order');
   // The section order in summary.md comes from "order", never from where the keys sat in the reply.
   const text = S.summaryMarkdown({ title: 'Release', startedAt: 0, durationSec: 120 }, out);
   const at = (h) => text.indexOf(h);
   assert.ok(at('## Action Items') < at('## Risks') && at('## Risks') < at('## Decisions') && at('## Decisions') < at('## Key Discussion Points'));
+});
+
+// The REAL reply to the Rewrite prompt (test/fixtures/videodb-generate-text-rewrite.json): recorded with the dev key
+// through the videodb Node SDK 0.4.3 on a synthetic 8-line call (its sources are in the file), ids and urls redacted,
+// text as returned. Its extra section is one object, and its order leaves out the overview.
+const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'videodb-generate-text-rewrite.json'), 'utf8'));
+const realReply = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'videodb-generate-text-rewrite.json'), 'utf8')).rewrite;
+
+test('the real Rewrite reply: output is an object with one extra object and an order without the overview', () => {
+  const out = real.rewrite.output;
+  assert.deepEqual(Object.keys(real.rewrite), ['output']);
+  assert.deepEqual(Object.keys(out).sort(), ['actionItems', 'decisions', 'extra', 'keyPoints', 'order', 'overview']);
+  assert.equal(Array.isArray(out.extra), false);
+  assert.deepEqual(Object.keys(out.extra).sort(), ['items', 'title']);
+  assert.deepEqual(out.order, ['actionItems', 'extra', 'decisions', 'keyPoints']);
+  assert.equal(out.order.includes('overview'), false);
+});
+
+test('the real Rewrite reply, unchanged through the wrapper, keeps its extra section and order; the overview still leads', async () => {
+  const raw = await vdbReplying(realReply()).generateText('collection', 'prompt', { model: S.SUMMARY_MODEL, json: true });
+  const out = S.parseSummary(raw, real.sources, { rewrite: true });
+  assert.equal(out.extra.title, 'Risks');
+  assert.equal(out.extra.items.length, real.rewrite.output.extra.items.length);
+  for (const item of out.extra.items) assert.ok(real.sources.some((s) => s.at === item.at && s.quote === item.quote), 'cited to a real line');
+  assert.deepEqual(out.order, ['actionItems', 'extra', 'decisions', 'keyPoints']);
+  const text = S.summaryMarkdown({ title: 'Onboarding launch', startedAt: 0, durationSec: 100 }, out);
+  const at = (h) => text.indexOf(h);
+  assert.ok(at('## Overview') >= 0 && at('## Overview') < at('## Action Items'), 'the overview is never part of the order and always comes first');
+  assert.ok(at('## Action Items') < at('## Risks') && at('## Risks') < at('## Decisions') && at('## Decisions') < at('## Key Discussion Points'));
+  // A section the order leaves out still shows, after the ones it lists.
+  const partial = S.parseSummary({ ...raw, order: ['extra'] }, real.sources, { rewrite: true });
+  assert.deepEqual(partial.order, ['extra', 'keyPoints', 'decisions', 'actionItems']);
+  const partialText = S.summaryMarkdown({ title: 'x', startedAt: 0, durationSec: 1 }, partial);
+  for (const h of ['## Overview', '## Risks', '## Key Discussion Points', '## Decisions', '## Action Items']) assert.ok(partialText.includes(h), h);
+  // An automatic summary reading the same reply ignores both.
+  const automatic = S.parseSummary(raw, real.sources);
+  assert.equal(automatic.extra, undefined);
+  assert.equal(automatic.order, undefined);
+  // The real automatic reply recorded alongside reads too.
+  assert.ok(S.parseSummary(await vdbReplying(real.automatic).generateText('collection', 'prompt', { json: true }), real.sources).overview.length >= 1);
+});
+
+test('the real Rewrite reply, unchanged, through rewriteSummary: summary.json and summary.md follow its sections', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-recorded-'));
+  useMeetingsDir(root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = '2026-12-10-0900-launch';
+  const dir = path.join(root, id);
+  fs.mkdirSync(dir);
+  const startedAt = Date.parse('2026-12-10T09:00:00Z');
+  store.writeJson(path.join(dir, 'info.json'), { title: 'Onboarding launch', started_at: new Date(startedAt).toISOString(), duration_sec: 100, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' } });
+  for (const row of real.sources) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: startedAt + row.at * 1000, src: row.speaker === 'You' ? 'me' : 'them', start: row.at, end: row.at + 5, text: row.quote });
+  store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown({ title: 'Onboarding launch', startedAt, durationSec: 100 }));
+  let reply = real.automatic;
+  const rec = Object.create(Recorder.prototype);
+  Object.assign(rec, {
+    d: { dataDir: root, getSettings: () => ({ summary: true, review: false, coaching: false }), track() {} },
+    summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
+    client: async () => vdbReplying(reply), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},
+  });
+  await rec.summarizeMeeting(id);
+  assert.equal(store.readJson(path.join(dir, 'summary.json')).summary.extra, undefined);
+  reply = realReply();
+  await rec.rewriteSummary(id, { instruction: 'Add risks. Put action items first. Owners and dates.' }).job;
+  const state = store.readJson(path.join(dir, 'summary.json'));
+  assert.equal(state.summary.extra.title, 'Risks');
+  assert.deepEqual(state.summary.order, ['actionItems', 'extra', 'decisions', 'keyPoints']);
+  const text = fs.readFileSync(path.join(dir, 'summary.md'), 'utf8');
+  assert.equal(state.markdown_hash, S.summaryBodyHash(text));
+  assert.ok(text.indexOf('## Overview') < text.indexOf('## Action Items') && text.indexOf('## Action Items') < text.indexOf('## Risks'));
+  assert.equal(appData.summaryVersions(root, id).count, 2);
 });

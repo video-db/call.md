@@ -29,7 +29,7 @@ function createSidePanel({
   contentProtected = () => true, background = () => '#18191b', platform = process.platform,
   area = () => screen.getPrimaryDisplay().workArea, frame = null, onPlace = () => {},
   snapshot = () => null, onDock = () => {}, onPin = () => {}, onUnpin = () => {},
-  onTipSeen = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {},
+  onTipSeen = () => {}, onRaised = () => {}, onMenu = () => {}, onCopy = () => false, onStop = () => {}, onAsk = () => {},
 }) {
   const compositor = windows.placedByCompositor(platform);
   let win = null;
@@ -135,13 +135,22 @@ function createSidePanel({
     const reveal = platform === 'linux' && !compositor && popOutAt !== undefined
       && require('node:fs').existsSync('/usr/bin/python3');
     const own = (win = new BrowserWindow({
+      // Above Calls, Settings and other apps while a call is recorded or paused, like the controls, and unlike them
+      // focusable (Search and Ask take typing). A native panel on macOS, so a click or typing in it does not make
+      // Call.md the active app; no taskbar button on Windows, as it belongs to the controls.
+      alwaysOnTop: true,
+      ...(platform === 'win32' && { skipTaskbar: true }),
+      ...(platform === 'darwin' && { type: 'panel' }),
       ...(reveal && { type: 'utility' }),
       ...bounds, ...limits, resizable: true, frame: false, show: false,
       title: 'Call.md transcript', backgroundColor: background(), acceptFirstMouse: true,
       webPreferences: windows.webPreferences({ spellcheck: false }),
     }));
     own.setMenuBarVisibility(false);
+    windows.floatOnTop(own, platform, 0); // under the controls (1) and the call cards (2)
     own.setContentProtection(contentProtected());
+    // A click on it raises it over the controls; they go back over it, still without taking focus.
+    own.on('focus', () => { if (own === win) onRaised(); });
     windows.lockNavigation(own);
     if (platform === 'win32') placeWindowsPanel(own, bounds, work, saved);
     function scheduleSave() {
@@ -188,8 +197,14 @@ function createSidePanel({
         make();
         win.setBounds(bounds);
         if (minimized) win.minimize();
-        else win.showInactive();
+        else {
+          win.showInactive();
+          backOver(win); // the replacement is a new window, on top of the controls until they are raised again
+        }
       };
+      // The helper restacks the transcript to the top after it was shown, so the controls and cards go back over it
+      // then too. Never for a window that was stopped, hidden or replaced meanwhile.
+      const restacked = () => backOver(own);
       const firstPaint = setTimeout(fallback, 5000);
       own.once('closed', () => clearTimeout(firstPaint));
       own.once('ready-to-show', () => {
@@ -197,10 +212,15 @@ function createSidePanel({
         for (const event of events) own.removeListener(event, cancel);
         if (win !== own || own.isDestroyed()) return;
         // Even a cancelled request needs its ordinary window type back.
-        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback);
+        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback, undefined, restacked);
       });
     }
     own.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+  }
+
+  /** The controls and call cards over the transcript again (without focus), if this window is still the shown one. */
+  function backOver(own) {
+    if (own === win && !own.isDestroyed() && own.isVisible()) onRaised();
   }
 
   function retire() {
@@ -259,6 +279,7 @@ function createSidePanel({
       if (win.isVisible() || win.isMinimized()) return;
       if (compositor) win.show(); // Wayland decides focus. showInactive is unsupported.
       else win.showInactive();
+      onRaised(); // a window shown last is on top of the controls where they overlap
     },
     hide() {
       if (!win || win.isDestroyed()) return;

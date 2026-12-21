@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { AudioCapture, friendlyStartError } = require('../lib/capture');
+const { AudioCapture, friendlyStartError, isInterrupted, atLeast } = require('../lib/capture');
 const { FakeCaptureClient, tick, until } = require('./helpers');
 
 const keepAlive = () => setInterval(() => {}, 20);
@@ -115,6 +115,87 @@ test('a start called off during the permission prompt never starts recording (RE
     const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
     assert.ok(!calls.includes('start'));
     assert.ok(calls.includes('shutdown'));
+    await tick(10);
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test('0.3.10: a Stop while the start waits reaches the capture program once, and the start ends as cancelled', async () => {
+  const keep = keepAlive();
+  try {
+    const { cap } = capture({ orderedStop: true });
+    FakeCaptureClient.startUntilStop = true;
+    let cancel = () => {};
+    let cancelled = false;
+    const starting = cap.start('st', 'cap-1', {
+      isCancelled: () => cancelled,
+      onCancel: (f) => {
+        cancel = () => { cancelled = true; f(); f(); }; // a second call must not send a second stop
+        return () => {};
+      },
+    });
+    await until(() => FakeCaptureClient.instances.length === 1 && FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'start-wait'), 500, 'the start waits');
+    cancel();
+    await assert.rejects(starting, /cancelled/);
+    const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+    assert.equal(calls.filter((c) => c === 'stop').length, 1, 'one stop');
+    assert.ok(calls.indexOf('start-wait') < calls.indexOf('stop'), 'after the start, in input order');
+    assert.ok(calls.includes('shutdown'));
+    await tick(10);
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test('before 0.3.10 a Stop while the start waits sends nothing; the start is ended after it answers', async () => {
+  const keep = keepAlive();
+  try {
+    const { cap } = capture({ orderedStop: false });
+    let cancelled = false;
+    let heard = 0;
+    FakeCaptureClient.startDelayMs = 300;
+    const starting = cap.start('st', 'cap-1', { isCancelled: () => cancelled, onCancel: () => { heard += 1; return () => {}; } });
+    await until(() => FakeCaptureClient.instances.length === 1 && FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'start'), 500, 'the start');
+    cancelled = true;
+    await assert.rejects(starting, /cancelled/);
+    const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+    assert.equal(heard, 0, 'no stop is wired');
+    assert.equal(calls.filter((c) => c === 'stop').length, 1, 'the one stop after the start');
+    await tick(10);
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test('capture 0.3.10: every path shares one stop and one shutdown; before it, each call is sent as before', async () => {
+  const keep = keepAlive();
+  try {
+    for (const [orderedStop, stops, shutdowns] of [[true, 1, 1], [false, 2, 2]]) {
+      const { cap } = capture({ orderedStop });
+      await cap.start('st', 'cap-1');
+      const client = cap.client;
+      await Promise.all([cap.stopClient(client), cap.stopClient(client)]);
+      await Promise.all([cap.quietShutdown(client), cap.quietShutdown(client)]);
+      const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+      assert.equal(calls.filter((c) => c === 'stop').length, stops, `stops with orderedStop ${orderedStop}`);
+      assert.equal(calls.filter((c) => c === 'shutdown').length, shutdowns, `shutdowns with orderedStop ${orderedStop}`);
+    }
+  } finally {
+    clearInterval(keep);
+  }
+});
+
+test('CAPTURE_INTERRUPTED without a Stop of ours still ends as a cancelled start, not a failed one', async () => {
+  const keep = keepAlive();
+  try {
+    const { cap } = capture({ orderedStop: true });
+    FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'CAPTURE_INTERRUPTED', message: 'stopped while starting' }));
+    await assert.rejects(cap.start('st', 'cap-1'), (e) => e.code === 'cancelled');
+    assert.ok(isInterrupted(FakeCaptureClient.failWith));
+    assert.equal(isInterrupted(new Error('Request timeout')), false);
+    assert.equal(atLeast('0.3.10', '0.3.10'), true);
+    assert.equal(atLeast('0.3.9', '0.3.10'), false);
     await tick(10);
   } finally {
     clearInterval(keep);

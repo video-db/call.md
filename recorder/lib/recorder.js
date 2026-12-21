@@ -226,6 +226,11 @@ function startToken() {
       token.error = error;
       for (const f of [...listeners]) f();
     },
+    /** Calls f once when the start is called off; returns the way to stop listening. */
+    onCancel(f) {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
     race(promise) {
       if (token.cancelled) return Promise.reject(cancelledError());
       let off;
@@ -309,6 +314,8 @@ function startErrorCode(error) {
 function passingStartError(error) {
   if (!error || isAuthError(error)) return false;
   if (error.code === 'timeout') return true;
+  // A stop that reached the start is a Stop, never a failure to try again.
+  if (error.code === 'cancelled' || error.code === 'CAPTURE_INTERRUPTED' || /CAPTURE_INTERRUPTED/.test(String(error.message || ''))) return false;
   if (typeof error.code === 'string' && /^(permission_needed|recorder_busy|cancelled|insufficient_credit)$/.test(error.code)) return false;
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
@@ -792,6 +799,11 @@ class Recorder {
     this.startPromise = this.runStart(opts, pending)
       .catch((error) => {
         if (pending.cancelled && pending.reason !== 'failed') return this.cancelledStart(pending);
+        // The capture program ended the start itself (capture 0.3.10: a stop reached it first): a called-off start, not a failure.
+        if (!pending.cancelled && error && (error.code === 'cancelled' || error.code === 'CAPTURE_INTERRUPTED' || /CAPTURE_INTERRUPTED/.test(String(error.message || '')))) {
+          pending.cancel('user');
+          return this.cancelledStart(pending);
+        }
         // Failing at the sign-in step: the sign-in question on the controls already gives the reason.
         return this.failStart(pending.cancelled && pending.error ? pending.error : error, { quiet: pending.step === 'signin' });
       })
@@ -1053,6 +1065,7 @@ class Recorder {
             noMic ? 'capture_again' : 'capture',
             m.capture.start(token, sessionId, {
               isCancelled: () => pending.cancelled,
+              onCancel: (f) => pending.onCancel(f),
               appPermissions: () => this.appPermissions(),
               chooseWindow,
               windows: darwin,

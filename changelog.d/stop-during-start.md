@@ -1,0 +1,1 @@
+- **Stop while a recording is starting**: stopping before Recording shows ends the start right away and says "Recording cancelled.", with nothing left running.

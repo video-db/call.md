@@ -257,12 +257,12 @@ function addressesIn(info) {
 function ownLinkScrubber(info) {
   const known = addressesIn(info);
   const own = (raw) => {
-    const k = addressKey(raw.replace(TRAILING, ''));
+    // Only the candidate is normalised (NFC, then as a URL): the text around it stays exactly as written.
+    const k = addressKey(raw.normalize('NFC').replace(TRAILING, ''));
     return Boolean(k) && (known.has(k.key) || VIDEODB_HOST.test(k.host));
   };
   return (text) =>
     String(text || '')
-      .normalize('NFC')
       .replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (all, _bang, label, target) => (own(target) ? label : all)) // [text](own link) -> text
       .replace(ADDRESS, (m) => (own(m) ? (m.match(TRAILING) || [''])[0] : m));
 }

@@ -193,16 +193,16 @@ test('dotted words stay; only real addresses and address fields are the call\'s 
   const root = useMeetingsDir();
   const dir = makeMeeting(root);
   const info = JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'));
-  info.title = 'Call.md 2.3.0 README.md';
+  info.title = 'Call.md 2.3.0 review of README.md';
   info.mirror_url = 'player.example.net/v/9?sig=s3cr3t'; // a field named for an address: its value, even without a scheme
   info.note = 'see https://bücher.example/v/3.m3u8?sig=s3cr3t';
   fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
   const started = Date.parse(info.started_at);
-  const said = ['Call.md 2.3.0 README.md and notes.txt', 'player.example.net/v/9?sig=s3cr3t', 'bu\u0308cher.example/v/3.m3u8?sig=s3cr3t', 'https://bu\u0308cher.example/v/3.m3u8?sig=s3cr3t.'];
+  const said = ['Call.md 2.3.0 review of README.md, file.txt and notes.txt', 'player.example.net/v/9?sig=s3cr3t', 'bu\u0308cher.example/v/3.m3u8?sig=s3cr3t', 'https://bu\u0308cher.example/v/3.m3u8?sig=s3cr3t.', 'Zu\u0308rich stays as written'];
   fs.appendFileSync(path.join(dir, 'events.jsonl'), said.map((text, i) => JSON.stringify({ t: 'transcript', src: 'them', text, start: started + (20 + i) * 1000, end: started + (20 + i) * 1000 + 900 })).join('\n') + '\n');
   const r = LM.callContext(ID, { fields: ['title', 'transcript'] });
-  assert.equal(r.title, 'Call.md 2.3.0 README.md', 'a title with dotted words is never taken for links');
-  assert.deepEqual(r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, '')), ['Call.md 2.3.0 README.md and notes.txt', '', '', '.']);
+  assert.equal(r.title, 'Call.md 2.3.0 review of README.md', 'a title with dotted words is never taken for links');
+  assert.deepEqual(r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, '')), ['Call.md 2.3.0 review of README.md, file.txt and notes.txt', '', '', '.', 'Zu\u0308rich stays as written'], 'only the call\'s own address goes; the text around it keeps its own form');
   assert.ok(!JSON.stringify(r).includes('s3cr3t'));
 });
 

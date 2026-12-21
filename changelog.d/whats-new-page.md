@@ -1,1 +1,1 @@
-- **Help & what’s new**: Reach Replay guide, What’s new and formatted Release notes from the foot of the Call.md window sidebar, with See it pointers to new controls.
+- See what’s new and replay the guide from Help in the Call.md window.

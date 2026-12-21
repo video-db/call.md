@@ -7016,6 +7016,7 @@ async function boot() {
     // Rewrite on a call's page: its Rewriting… state comes and goes, and a failure is said in the window.
     summaryRewriteChanged: () => { if (appWindow) appWindow.refresh(); },
     summaryRewriteFailed: (id, message) => { if (appWindow) appWindow.post({ type: 'notice', message }); },
+    trash: (p) => shell.trashItem(p),
     saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.

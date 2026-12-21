@@ -17,7 +17,8 @@
  *   hash and the file's identity). Once it has followed, or the file has been touched since, any other text in it,
  *   an older version restored by the person included, is theirs;
  * - summary.md is replaced by moving the old file aside first and keeping it as "summary (kept <date> <time> #n).md",
- *   never renaming it again; copies whose full bytes do not match a version in history are never pruned.
+ *   never renaming it again; copies whose full bytes do not match a version in history are never pruned, and older
+ *   matching copies move to the system Trash when injected (never deleted directly).
  *
  * One writer: only Call.md's main process writes these files. The app holds Electron's single-instance lock, and the
  * CLI and MCP server only read them. Every write here is synchronous, so within that process no two can interleave.
@@ -76,6 +77,7 @@ const KEEP_BACKUPS = 5; // newest matching kept copies retained; non-matching ke
 const MAX_FILE_HASHES = 16;
 // "summary (kept 2026-12-22 10.15.07 #14).md": moved once, never renamed again; #n only ever grows.
 const BACKUP = /^summary \(kept (\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}) #(\d{1,9})\)\.md$/;
+const pruneJobs = new Map(); // one active async prune per call folder, coalescing repeated triggers
 
 function scanBackups(dir) {
   let names = [];
@@ -300,43 +302,108 @@ function recordOwnMarkdown(dir, bytes, { io = defaultIo() } = {}) {
   return saved;
 }
 
-/** Prunes matching kept copies beyond KEEP_BACKUPS and drops unused own_hashes digests only after reading every kept file. */
-function pruneBackups(dir, keep, { io = defaultIo(), writeLedger = true } = {}) {
-  if (readBytes(path.join(dir, IN_FLIGHT)) !== null) return null;
-  const history = savedHistory(dir, { withText: true });
-  if (!history || history === BUSY) return null;
-  if (history.own_hashes !== undefined && !validOwnHashes(history.own_hashes)) return null;
+function isGoneOnStat(file) {
+  try {
+    fs.statSync(userPath(file));
+    return false;
+  } catch (error) {
+    return Boolean(error && error.code === 'ENOENT');
+  }
+}
+
+/** One async prune pass: moves older matching kept copies to Trash, shrinking own_hashes only after confirmed ENOENT. */
+async function pruneOnce(dir, { trash, io = defaultIo(), keep = null }) {
+  if (typeof trash !== 'function') return;
+  if (readBytes(path.join(dir, IN_FLIGHT)) !== null) return;
+  const history = savedHistory(dir);
+  if (!history || history === BUSY) return;
+  if (history.own_hashes !== undefined && !validOwnHashes(history.own_hashes)) return;
   const scan = scanBackups(dir);
-  if (!scan || scan.empty.length > 0) return null;
+  if (!scan || scan.empty.length > 0) return;
   const versionHashes = liveVersionByteHashes(dir, history.versions);
-  if (!versionHashes) return null;
+  if (!versionHashes) return;
   const validHashes = new Set([...versionHashes, ...(history.own_hashes || [])]);
   const entries = [];
   for (const b of scan.backups) {
     const bytes = readBytes(path.join(dir, b.name));
-    if (!Buffer.isBuffer(bytes)) return null;
+    if (!Buffer.isBuffer(bytes)) return;
     entries.push({ ...b, hash: fullHash(bytes) });
   }
-  const matching = entries.filter((b) => validHashes.has(b.hash)).sort((a, b) => b.seq - a.seq);
-  const gone = new Set();
-  for (const old of matching.slice(KEEP_BACKUPS)) {
-    if (old.name === keep) continue;
-    try {
-      fs.unlinkSync(userPath(path.join(dir, old.name)));
-      gone.add(old.name);
-    } catch (error) {
-      if (error && error.code === 'ENOENT') gone.add(old.name);
+  const toTrash = entries
+    .filter((b) => validHashes.has(b.hash))
+    .sort((a, b) => b.seq - a.seq)
+    .slice(KEEP_BACKUPS)
+    .filter((old) => old.name !== keep);
+  const confirmedGone = new Set();
+  const retainedHashes = new Set();
+  for (const old of toTrash) {
+    if (readBytes(path.join(dir, IN_FLIGHT)) !== null) {
+      retainedHashes.add(old.hash);
+      continue;
     }
+    const target = path.join(dir, old.name);
+    let resolved = false;
+    try {
+      await trash(userPath(target));
+      resolved = true;
+    } catch {
+      resolved = false;
+    }
+    if (resolved && isGoneOnStat(target)) confirmedGone.add(old.name);
+    else retainedHashes.add(old.hash);
   }
-  const remainingFileHashes = new Set(entries.filter((b) => !gone.has(b.name)).map((b) => b.hash));
-  const prevOwn = history.own_hashes || [];
-  const nextOwn = prevOwn.filter((h) => remainingFileHashes.has(h) || versionHashes.has(h));
-  if (writeLedger && nextOwn.length !== prevOwn.length) {
-    const { text, ...rest } = history;
+  if (confirmedGone.size === 0) return;
+  if (readBytes(path.join(dir, IN_FLIGHT)) !== null) return;
+  const nowHistory = savedHistory(dir, { withText: true });
+  if (!nowHistory || nowHistory === BUSY || nowHistory.pending) return;
+  if (!Array.isArray(nowHistory.own_hashes) || !nowHistory.own_hashes.length || !validOwnHashes(nowHistory.own_hashes)) return;
+  const nowScan = scanBackups(dir);
+  if (!nowScan || nowScan.empty.length > 0) return;
+  const nowVersionHashes = liveVersionByteHashes(dir, nowHistory.versions);
+  if (!nowVersionHashes) return;
+  const remainingFileHashes = new Set();
+  for (const b of nowScan.backups) {
+    const bytes = readBytes(path.join(dir, b.name));
+    if (!Buffer.isBuffer(bytes)) return;
+    remainingFileHashes.add(fullHash(bytes));
+  }
+  const nextOwn = nowHistory.own_hashes.filter((h) => remainingFileHashes.has(h) || nowVersionHashes.has(h) || retainedHashes.has(h));
+  if (nextOwn.length !== nowHistory.own_hashes.length) {
+    const { text, ...rest } = nowHistory;
     if (nextOwn.length) rest.own_hashes = nextOwn; else delete rest.own_hashes;
-    try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); } catch { /* best effort */ }
+    try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); } catch { /* retried on next prune */ }
   }
-  return nextOwn;
+}
+
+/** Moves older matching kept copies to Trash asynchronously; coalesced to one active prune per call folder. */
+function pruneBackups(dir, { trash = null, io = defaultIo(), keep = null } = {}) {
+  if (typeof trash !== 'function') return Promise.resolve(false);
+  const key = path.resolve(userPath(dir));
+  const active = pruneJobs.get(key);
+  if (active) {
+    active.next = { trash, io, keep: null };
+    return active.promise;
+  }
+  const job = { promise: null, next: null };
+  job.promise = (async () => {
+    let current = { trash, io, keep };
+    while (current) {
+      job.next = null;
+      try { await pruneOnce(dir, current); } catch { /* silent */ }
+      current = job.next;
+    }
+    return true;
+  })().finally(() => {
+    pruneJobs.delete(key);
+  });
+  pruneJobs.set(key, job);
+  return job.promise;
+}
+
+/** Resolves once any in-flight prune for `dir` (and coalesced follow-up pass) has finished. */
+function pruneIdle(dir) {
+  const active = pruneJobs.get(path.resolve(userPath(dir)));
+  return active ? active.promise : Promise.resolve(true);
 }
 
 /** Puts `from` at `to` only if `to` doesn't exist ('linked' for a hard link, 'copied' for an exclusive copy, else false). */
@@ -359,25 +426,25 @@ function placeIfAbsent(from, to) {
  * - otherwise it is moved ONCE beside summary.md as "summary (kept <date> <time> #n).md".
  * Unknown (it can't be read): left where it is, tried again later. Returns { settled }.
  */
-function settleInFlight(dir, { writeLedger = true } = {}) {
+function settleInFlight(dir) {
   const aside = path.join(dir, IN_FLIGHT), md = path.join(dir, 'summary.md');
   let moved = readBytes(aside);
   if (moved === null) {
     clearEmptyBackups(dir);
-    return { settled: true, ownHashes: pruneBackups(dir, null, { writeLedger }) };
+    return { settled: true };
   }
-  if (!Buffer.isBuffer(moved)) return { settled: false, ownHashes: null };
+  if (!Buffer.isBuffer(moved)) return { settled: false };
   const now = readBytes(md);
-  if (now !== null && !Buffer.isBuffer(now)) return { settled: false, ownHashes: null };
+  if (now !== null && !Buffer.isBuffer(now)) return { settled: false };
   let sameAsMd = false;
   if (now === null) {
     let how;
-    try { how = placeIfAbsent(aside, md); } catch { return { settled: false, ownHashes: null }; }
+    try { how = placeIfAbsent(aside, md); } catch { return { settled: false }; }
     if (how === 'linked') {
       sameAsMd = true;
     } else {
       moved = readBytes(aside);
-      if (!Buffer.isBuffer(moved)) return { settled: false, ownHashes: null };
+      if (!Buffer.isBuffer(moved)) return { settled: false };
     }
   } else {
     const asideStat = statFile(aside), mdStat = statFile(md);
@@ -388,14 +455,14 @@ function settleInFlight(dir, { writeLedger = true } = {}) {
   if (sameAsMd) {
     try {
       fs.unlinkSync(userPath(aside)); // summary.md holds the same file now: only the extra name goes
-      return { settled: true, ownHashes: null };
-    } catch { return { settled: false, ownHashes: null }; }
+      return { settled: true };
+    } catch { return { settled: false }; }
   }
   let name;
-  try { name = moveToBackup(aside, dir); } catch { return { settled: false, ownHashes: null }; }
-  if (!name) return { settled: false, ownHashes: null };
-  if (!clearEmptyBackups(dir)) return { settled: false, ownHashes: null };
-  return { settled: true, ownHashes: pruneBackups(dir, name, { writeLedger }) };
+  try { name = moveToBackup(aside, dir); } catch { return { settled: false }; }
+  if (!name) return { settled: false };
+  if (!clearEmptyBackups(dir)) return { settled: false };
+  return { settled: true, name };
 }
 
 /**
@@ -406,7 +473,6 @@ function settleInFlight(dir, { writeLedger = true } = {}) {
  */
 function replaceMarkdown(dir, text, expected, io) {
   const file = path.join(dir, 'summary.md');
-  let outOwn = null;
   io.write(file, text, {
     before: () => {
       const now = readText(file);
@@ -420,16 +486,14 @@ function replaceMarkdown(dir, text, expected, io) {
       fs.renameSync(userPath(to), userPath(aside)); // busy: nothing moved, tried again or given up
       if (io.afterMove) io.afterMove(to);
       let placed = false;
-      try { placed = placeIfAbsent(from, to); } catch (error) { settleInFlight(dir, { writeLedger: false }); throw error; }
+      try { placed = placeIfAbsent(from, to); } catch (error) { settleInFlight(dir); throw error; }
       if (placed) { try { fs.unlinkSync(from); } catch { /* the temp name of the file now at summary.md */ } }
       else if (!moveToBackup(from, dir)) throw changed();
-      const settled = settleInFlight(dir, { writeLedger: false });
-      outOwn = settled.ownHashes;
+      const settled = settleInFlight(dir);
       if (!placed) throw changed(); // summary.md is the person's new file: left as it is
       if (!settled.settled) throw Object.assign(new Error('backup deferred'), { code: 'SUMMARY_DEFERRED' });
     },
   });
-  return outOwn;
 }
 
 /**
@@ -503,8 +567,13 @@ function markdownOwner(md, versions, file = null) {
  * history), 'unreadable' (a history that can't be used: nothing touched), 'settled', 'edited' (summary.md is the
  * person's own: left as it is), or 'pending' (a write failed or a file couldn't be read: the next read tries again).
  */
-function derive(dir, { io = defaultIo() } = {}) {
-  try { return deriveSync(dir, io); } catch { return 'pending'; } // never throws to a reader
+function derive(dir, { io = defaultIo(), trash = null } = {}) {
+  let out;
+  try { out = deriveSync(dir, io); } catch { return 'pending'; } // never throws to a reader
+  if (typeof trash === 'function' && (out === 'settled' || out === 'edited')) {
+    pruneBackups(dir, { io, trash }).catch(() => {});
+  }
+  return out;
 }
 function deriveSync(dir, io) {
   const versions = savedHistory(dir, { withText: true });
@@ -513,9 +582,8 @@ function deriveSync(dir, io) {
   if (versions === false) return 'unreadable';
   const entry = versions.versions[versions.current];
   // A replacement interrupted earlier is settled first (moved back, or kept beside summary.md).
-  const inFlight = settleInFlight(dir, { writeLedger: false });
+  const inFlight = settleInFlight(dir);
   if (!inFlight.settled) return 'pending';
-  let latestOwn = inFlight.ownHashes;
   const jsonFile = path.join(dir, SUMMARY.SUMMARY_JSON), mdFile = path.join(dir, 'summary.md');
   const jsonText = readText(jsonFile), md = readText(mdFile), mdId = identity(mdFile);
   if ((jsonText && !isText(jsonText)) || (md && !isText(md))) return 'pending';
@@ -530,7 +598,7 @@ function deriveSync(dir, io) {
       const preHashes = versionByteHashes(dir, versions);
       const wasOwn = Boolean(preHashes && preHashes.has(fullHash(Buffer.from(md, 'utf8'))));
       const nextMd = markdownFor(dir, entry, md);
-      latestOwn = replaceMarkdown(dir, nextMd, md, io);
+      replaceMarkdown(dir, nextMd, md, io);
       if (wasOwn) wroteHash = fullHash(Buffer.from(nextMd, 'utf8'));
     }
     // summary.md has followed (or is the person's own now): nothing is pending. (A hand edit set aside is found from
@@ -540,16 +608,7 @@ function deriveSync(dir, io) {
       const nextVersions = wroteHash
         ? rest.versions.map((item, i) => (i === rest.current ? { ...item, file_hashes: addHash(item.file_hashes, wroteHash) } : item))
         : rest.versions;
-      const nextPayload = { ...rest, versions: nextVersions, pending: null };
-      if (latestOwn !== null) {
-        if (latestOwn.length) nextPayload.own_hashes = latestOwn;
-        else delete nextPayload.own_hashes;
-      }
-      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(nextPayload, null, 2)}\n`, text, io);
-    } else if (latestOwn !== null && latestOwn.length !== (versions.own_hashes || []).length) {
-      const { text, ...rest } = versions;
-      if (latestOwn.length) rest.own_hashes = latestOwn; else delete rest.own_hashes;
-      try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); } catch { /* best effort */ }
+      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, versions: nextVersions, pending: null }, null, 2)}\n`, text, io);
     }
     return owner === 'theirs' ? 'edited' : 'settled';
   } catch {
@@ -563,7 +622,7 @@ function deriveSync(dir, io) {
  * { ok: true, derived } once committed (derived: what derive said), or { ok: false, reason: 'error' | 'changed' } with
  * nothing changed at all.
  */
-function commitVersions(dir, versions, expected, { io = defaultIo() } = {}) {
+function commitVersions(dir, versions, expected, { io = defaultIo(), trash = null } = {}) {
   // pending: the version summary.md shows now, recorded with the file's identity, so only this very file follows.
   let pending = null;
   if (typeof versions.pending === 'string') {
@@ -577,7 +636,7 @@ function commitVersions(dir, versions, expected, { io = defaultIo() } = {}) {
   } catch (error) {
     return { ok: false, reason: error && error.code === 'SUMMARY_CHANGED' ? 'changed' : 'error', error };
   }
-  return { ok: true, derived: derive(dir, { io }) };
+  return { ok: true, derived: derive(dir, { io, trash }) };
 }
 
 /**
@@ -666,4 +725,4 @@ function keptEditSeen(dir, name, { io = defaultIo() } = {}) {
   try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, seen_edit_seq: seen }, null, 2)}\n`, text, io); return true; } catch { return false; }
 }
 
-module.exports = { IN_FLIGHT, KEEP_BACKUPS, BACKUP, fullHash, entryByteHashes, isPureHeader, isOwnMarkdown, recordOwnMarkdown, keptEdit, keptEditSeen, replacing, readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };
+module.exports = { IN_FLIGHT, KEEP_BACKUPS, BACKUP, fullHash, entryByteHashes, isPureHeader, isOwnMarkdown, recordOwnMarkdown, pruneBackups, pruneIdle, keptEdit, keptEditSeen, replacing, readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };

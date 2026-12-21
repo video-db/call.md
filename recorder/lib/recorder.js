@@ -6202,11 +6202,18 @@ class Recorder {
    * Whether Rewrite can run on a call now: its summary is ready, Call.md's own (summary.md unedited since it was
    * written) and nothing else is writing it. { ok, dir, current, versions } or { ok: false, message }.
    */
+  summaryCommitOptions() {
+    return {
+      ...(this.summaryIo ? { io: this.summaryIo } : {}),
+      ...(typeof this.d?.trash === 'function' ? { trash: this.d.trash } : {}),
+    };
+  }
+
   summaryRewritable(meetingId) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     if (this.summaryJobs.has(meetingId)) return { ok: false, reason: 'busy', message: 'The summary is already being written.' };
     // The derived files are brought forward to the saved history first (lib/summary-commit.js); never back.
-    const derived = Commit.derive(dir, this.summaryIo ? { io: this.summaryIo } : {});
+    const derived = Commit.derive(dir, this.summaryCommitOptions());
     if (derived === 'unreadable') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s earlier summaries.' };
     if (derived === 'pending') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
     if (derived === 'edited') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
@@ -6234,7 +6241,7 @@ class Recorder {
    * { ok: false, reason: 'error' | 'changed' } with nothing changed.
    */
   commitSummaryVersion(ready, versions) {
-    const out = Commit.commitVersions(ready.dir, versions, ready.historyText, this.summaryIo ? { io: this.summaryIo } : {});
+    const out = Commit.commitVersions(ready.dir, versions, ready.historyText, this.summaryCommitOptions());
     if (!out.ok) {
       this.log('warn', 'summary version not saved', { reason: out.reason, code: out.error?.code || null });
       return { ok: false, reason: out.reason };

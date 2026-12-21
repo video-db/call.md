@@ -28,10 +28,25 @@ const rewritten = { ...first, overview: [{ text: 'Friday ship, one risk.', sourc
 const FILES = ['summary.md', 'summary.json', V.VERSIONS_JSON];
 const enospc = () => Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
 
-function fixture(t, { replies = [first], settings: patch = {}, codex = null } = {}) {
+function makeTrash(root) {
+  const dir = path.join(root, '.trash');
+  const items = [];
+  let seq = 0;
+  const trash = async (file) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const to = path.join(dir, `${++seq}-${path.basename(file)}`);
+    fs.renameSync(file, to);
+    items.push({ from: file, to });
+  };
+  return { dir, items, trash };
+}
+
+function fixture(t, { replies = [first], settings: patch = {}, codex = null, trash = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-commit-'));
   useMeetingsDir(root);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const trashBox = trash === true ? makeTrash(root) : null;
+  const trashFn = trash === true ? trashBox.trash : (typeof trash === 'function' ? trash : null);
   const id = '2026-12-10-0900-release';
   const dir = path.join(root, id);
   fs.mkdirSync(dir);
@@ -45,7 +60,7 @@ function fixture(t, { replies = [first], settings: patch = {}, codex = null } = 
   const make = () => {
     const rec = Object.create(Recorder.prototype);
     Object.assign(rec, {
-      d: { dataDir: root, getSettings: () => settings, track: (n, p) => tracked.push([n, p]), summaryRewriteFailed: (mid, m) => failed.push(m), ...(codex ? { codexText: codex } : {}) },
+      d: { dataDir: root, getSettings: () => settings, track: (n, p) => tracked.push([n, p]), summaryRewriteFailed: (mid, m) => failed.push(m), ...(codex ? { codexText: codex } : {}), ...(trashFn ? { trash: trashFn } : {}) },
       summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
       client: async () => ({ generateText: async () => (queue.length > 1 ? queue.shift() : queue[0]) }),
       log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},
@@ -53,7 +68,7 @@ function fixture(t, { replies = [first], settings: patch = {}, codex = null } = 
     return rec;
   };
   const snapshot = () => Object.fromEntries(FILES.map((f) => [f, fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null]));
-  return { rec: make(), restart: make, id, dir, root, settings, tracked, failed, queue, snapshot, json: () => store.readJson(path.join(dir, 'summary.json')) };
+  return { rec: make(), restart: make, id, dir, root, settings, tracked, failed, queue, snapshot, trash: trashBox, json: () => store.readJson(path.join(dir, 'summary.json')) };
 }
 
 /** io that fails the writes `fail(file, n)` says to (n counts writes to that file), else writes as Call.md does. */
@@ -521,15 +536,15 @@ test('round 4 · core: an instruction over 2,000 characters is refused visibly, 
 });
 
 
-test('the summary module never deletes a displaced file: only an extra name of a file kept elsewhere, empty placeholders, and matching kept copies past five', () => {
+test('the summary module never deletes a displaced file: only extra names of files kept elsewhere and empty placeholders (pruned copies go to Trash)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'summary-commit.js'), 'utf8');
   const deletes = src.split('\n').filter((l) => /unlink|rmSync|\.remove\(/.test(l));
-  assert.equal(deletes.length, 5, deletes.join('\n'));
+  assert.equal(deletes.length, 4, deletes.join('\n'));
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(from\)\); \/\/ the backup holds the same file now/.test(l)), 'the old name, once hard-linked as a kept file');
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(file\)\); \/\/ 0-byte O_EXCL placeholder/.test(l)), '0-byte O_EXCL placeholder left by an interrupted rename');
   assert.ok(deletes.some((l) => /fs\.unlinkSync\(userPath\(aside\)\); \/\/ summary\.md holds the same file now/.test(l)), 'the moved name, once summary.md is that same file');
   assert.ok(deletes.some((l) => /if \(placed\) \{ try \{ fs\.unlinkSync\(from\)/.test(l)), 'the temp name, once linked as summary.md');
-  assert.ok(deletes.some((l) => /path\.join\(dir, old\.name\)/.test(l)), 'matching kept copies past the newest five');
+  assert.equal(/require\(['"]electron['"]\)/.test(src), false, 'never import electron into lib');
   assert.equal(fs.existsSync(path.join(__dirname, '..', 'lib', 'file-lock.js')), false);
   assert.match(src, /single-instance lock/);
 });
@@ -917,7 +932,7 @@ test('interrupted backup move (link OK, unlink fails, retry): edit 1 survives, n
 });
 
 test('interrupted copy fallback (ENOTSUP, O_EXCL, rename fails, retry): edit 1 survives, placeholder filled, no duplicates or empty files', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
   const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
   const editName = (n) => `summary (kept 2026-12-22 10.15.0${n} #${n}).md`;
   for (let n = 1; n <= 4; n++) fs.writeFileSync(path.join(ctx.dir, editName(n)), `edit ${n}\n`);
@@ -967,23 +982,25 @@ test('interrupted copy fallback (ENOTSUP, O_EXCL, rename fails, retry): edit 1 s
   ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
   ctx.rec.summaryIo = null;
-  assert.equal(Commit.derive(ctx.dir), 'pending', 'does not settle or prune while an empty placeholder remains');
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'pending', 'does not settle or prune while an empty placeholder remains');
   assert.equal(fs.existsSync(path.join(ctx.dir, ownName(10))), true, 'oldest matching copy untouched while placeholder remains');
   mBlock.mock.restore();
-  assert.equal(Commit.derive(ctx.dir), 'settled');
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled');
+  await Commit.pruneIdle(ctx.dir);
   assert.equal(fs.existsSync(orphan), false, 'orphaned empty placeholder cleared on settle');
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, true);
+  await Commit.pruneIdle(ctx.dir);
   const ownSeqs = fs.readdirSync(ctx.dir)
     .filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f))
     .map((f) => ({ seq: Number(/#(\d+)\)/.exec(f)[1]), text: fs.readFileSync(path.join(ctx.dir, f), 'utf8') }))
     .filter((e) => !/^edit \d+\n$/.test(e.text))
     .map((e) => e.seq)
     .sort((a, b) => a - b);
-  assert.deepEqual(ownSeqs, [13, 14, 15, 16, 17], 'once cleared, matching kept copies prune to the top 5 by sequence');
+  assert.deepEqual(ownSeqs, [13, 14, 15, 16, 17], 'once cleared, matching kept copies move to Trash leaving the top 5 by sequence');
 });
 
-test('12 hand-edited kept files plus 5 newest matching are retained; a 6th matching file is pruned', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
+test('12 hand-edited kept files plus 5 newest matching are retained; a 6th matching file goes to Trash', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
   const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
   const keptName = (stamp, n) => `summary (kept ${stamp} #${n}).md`;
   for (let n = 1; n <= 12; n++) fs.writeFileSync(path.join(ctx.dir, keptName('2026-12-22 10.15.00', n)), `edit ${n}\n`);
@@ -991,7 +1008,8 @@ test('12 hand-edited kept files plus 5 newest matching are retained; a 6th match
   ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   ctx.rec.summaryIo = null;
-  assert.equal(Commit.derive(ctx.dir), 'settled'); // writes 7th matching copy (#19)
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled'); // writes 7th matching copy (#19)
+  await Commit.pruneIdle(ctx.dir);
   const files = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
   const editedSeqs = [], ownSeqs = [];
   for (const f of files) {
@@ -1004,8 +1022,9 @@ test('12 hand-edited kept files plus 5 newest matching are retained; a 6th match
   assert.deepEqual(editedSeqs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'all 12 hand-edited kept copies remain');
   assert.deepEqual(ownSeqs, [15, 16, 17, 18, 19], 'only the newest 5 matching copies remain');
 
-  // Adding a 6th matching copy (#20) prunes the oldest matching copy (#15) while retaining all 12 edits.
+  // Adding a 6th matching copy (#20) moves the oldest matching copy (#15) to Trash while retaining all 12 edits.
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  await Commit.pruneIdle(ctx.dir);
   const after = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
   const afterEditSeqs = [], afterOwnSeqs = [];
   for (const f of after) {
@@ -1015,10 +1034,11 @@ test('12 hand-edited kept files plus 5 newest matching are retained; a 6th match
   }
   assert.deepEqual(afterEditSeqs.sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(afterOwnSeqs.sort((a, b) => a - b), [16, 17, 18, 19, 20]);
+  assert.equal(ctx.trash.items.length, 3, '3 older matching copies moved to Trash');
 });
 
 test('Codex replay: append through old handle during move with ENOTSUP/O_EXCL/EBUSY survives 6+ later switches', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
   const mdFile = path.join(ctx.dir, 'summary.md'), aside = path.join(ctx.dir, Commit.IN_FLIGHT);
@@ -1039,7 +1059,7 @@ test('Codex replay: append through old handle during move with ENOTSUP/O_EXCL/EB
     assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, true);
     mRename.mock.restore();
     assert.equal(failedOnce, true);
-    assert.equal(Commit.derive(ctx.dir), 'settled');
+    assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled');
     fs.writeSync(fd, '\nAppended again after settle.\n');
   } finally {
     fs.closeSync(fd);
@@ -1049,12 +1069,13 @@ test('Codex replay: append through old handle during move with ENOTSUP/O_EXCL/EB
   assert.ok(noticed && /^summary \(kept .* #\d+\)\.md$/.test(noticed), 'kept edit noticed under neutral name');
   // Run 6 more switches (creating 6 more matching kept copies) and confirm the edited copy survives untouched.
   for (let i = 0; i < 6; i++) assert.equal(ctx.rec.selectSummaryVersion(ctx.id, i % 2).ok, true);
+  await Commit.pruneIdle(ctx.dir);
   const savedPath = path.join(ctx.dir, noticed);
   assert.equal(fs.existsSync(savedPath), true, 'edited kept file survives 6+ later switches');
   const body = fs.readFileSync(savedPath, 'utf8');
   assert.match(body, /Appended through old handle during move\./);
   assert.match(body, /Appended again after settle\./);
-  // Matching kept copies were pruned to 5 while the edited kept file remained.
+  // Matching kept copies moved to Trash beyond 5 while the edited kept file remained.
   const allKept = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
   assert.equal(allKept.length, 6, '5 matching kept copies + 1 edited kept copy');
 });
@@ -1102,7 +1123,7 @@ test('failed unlink leaves exactly one name on retry (both moveToBackup and rest
 });
 
 test('an unreadable or unstatable kept file defers pruning until readable again', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
   const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   const name = (n) => `summary (kept 2026-12-22 10.20.00 #${n}).md`;
@@ -1115,7 +1136,8 @@ test('an unreadable or unstatable kept file defers pruning until readable again'
     if (String(target) === blocked) throw Object.assign(new Error('denied'), { code: 'EACCES' });
     return realRead.call(this, target, ...rest);
   });
-  assert.equal(Commit.derive(ctx.dir), 'settled');
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled');
+  await Commit.pruneIdle(ctx.dir);
   mRead.mock.restore();
   assert.equal(fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).length, 8, 'nothing pruned while one kept file cannot be read');
 
@@ -1125,18 +1147,20 @@ test('an unreadable or unstatable kept file defers pruning until readable again'
     if (String(target) === blocked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
     return realStat.call(this, target, ...rest);
   });
-  assert.equal(Commit.derive(ctx.dir), 'settled');
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled');
+  await Commit.pruneIdle(ctx.dir);
   mStat.mock.restore();
   assert.equal(fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).length, 8, 'nothing pruned while one kept file cannot be stat\'d');
 
-  // Once readable again, pruning reduces matching kept files to the newest 5.
-  assert.equal(Commit.derive(ctx.dir), 'settled');
+  // Once readable again, pruning moves older matching kept files to Trash, leaving the newest 5.
+  assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'settled');
+  await Commit.pruneIdle(ctx.dir);
   const leftSeqs = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).map((f) => Number(/#(\d+)\)/.exec(f)[1])).sort((a, b) => a - b);
   assert.deepEqual(leftSeqs, [4, 5, 6, 7, 8]);
 });
 
 test('byte-for-byte: a one-character edit in body, title, footer, or line endings is never pruned', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
   const v1 = fs.readFileSync(path.join(ctx.dir, 'summary.md'), 'utf8');
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   const variants = [
@@ -1149,6 +1173,7 @@ test('byte-for-byte: a one-character edit in body, title, footer, or line ending
   for (const [name, text] of variants) fs.writeFileSync(path.join(ctx.dir, name), text);
   assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), variants[4][0], 'non-matching kept file is noticed');
   for (let i = 0; i < 6; i++) assert.equal(ctx.rec.selectSummaryVersion(ctx.id, i % 2).ok, true);
+  await Commit.pruneIdle(ctx.dir);
   for (const [name, text] of variants) {
     assert.equal(fs.existsSync(path.join(ctx.dir, name)), true, `${name} must never be pruned`);
     assert.equal(fs.readFileSync(path.join(ctx.dir, name), 'utf8'), text);
@@ -1160,22 +1185,23 @@ test('byte-for-byte: a one-character edit in body, title, footer, or line ending
 test('own_hashes ledger: 10 rewrites with switches and no hand edit give no notice ever and keep at most 5 copies', async (t) => {
   const version = (n) => ({ ...first, overview: [{ text: `Rewrite ${n}.`, source: 0 }] });
   const replies = [first, ...Array.from({ length: 10 }, (_, i) => version(i + 2))];
-  const ctx = await ready(t, { replies });
+  const ctx = await ready(t, { replies, trash: true });
   const keptFiles = () => fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
-  const check = (step) => {
+  const check = async (step) => {
+    await Commit.pruneIdle(ctx.dir);
     assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `${step}: never show a false kept-edit notice`);
     assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS, `${step}: kept copies stay <= ${Commit.KEEP_BACKUPS} (got ${keptFiles().length})`);
   };
   for (let n = 1; n <= 10; n++) {
     await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
-    check(`after rewrite ${n}`);
+    await check(`after rewrite ${n}`);
     if (n % 2 === 0) {
       assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
-      check(`after switch to v1 (${n})`);
+      await check(`after switch to v1 (${n})`);
       assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 2).ok, true);
-      check(`after switch to index 2 (${n})`);
+      await check(`after switch to index 2 (${n})`);
       assert.equal(ctx.rec.selectSummaryVersion(ctx.id, appData.summaryVersions(ctx.root, ctx.id).count - 1).ok, true);
-      check(`after switch back to latest (${n})`);
+      await check(`after switch back to latest (${n})`);
     }
   }
   assert.equal(keptFiles().length, Commit.KEEP_BACKUPS);
@@ -1184,19 +1210,21 @@ test('own_hashes ledger: 10 rewrites with switches and no hand edit give no noti
 test('own_hashes ledger: 10 rewrites with switches and one hand edit notices only that file and keeps it', async (t) => {
   const version = (n) => ({ ...first, overview: [{ text: `Edit run ${n}.`, source: 0 }] });
   const replies = [first, ...Array.from({ length: 10 }, (_, i) => version(i + 2))];
-  const ctx = await ready(t, { replies });
+  const ctx = await ready(t, { replies, trash: true });
   const keptFiles = () => fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
   // Produce one real hand edit during the v1 -> v2 swap.
   ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'ask 1' }).job;
   ctx.rec.summaryIo = null;
   const io = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), beforeMove: (to) => fs.appendFileSync(to, '\nMy one hand edit.\n') };
-  assert.equal(Commit.derive(ctx.dir, { io }), 'settled');
+  assert.equal(Commit.derive(ctx.dir, { io, trash: ctx.trash.trash }), 'settled');
+  await Commit.pruneIdle(ctx.dir);
   const editedName = appData.summaryKeptEdit(ctx.root, ctx.id);
   assert.ok(editedName && /^summary \(kept .* #\d+\)\.md$/.test(editedName));
   // Leave the hand edit unacknowledged across evictions: it remains the only noticed file.
   for (let n = 2; n <= 6; n++) {
     await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+    await Commit.pruneIdle(ctx.dir);
     assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), editedName, `rewrite ${n}: still only the hand edit`);
     assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS + 1);
   }
@@ -1205,8 +1233,10 @@ test('own_hashes ledger: 10 rewrites with switches and one hand edit notices onl
   // Continue past 10 total rewrites and version switches: no other notice fires and the edited copy stays.
   for (let n = 7; n <= 10; n++) {
     await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+    await Commit.pruneIdle(ctx.dir);
     assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `rewrite ${n}: no false notice`);
     assert.equal(ctx.rec.selectSummaryVersion(ctx.id, n % 3).ok, true);
+    await Commit.pruneIdle(ctx.dir);
     assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `switch ${n}: no false notice`);
     assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS + 1);
   }
@@ -1218,13 +1248,17 @@ test('own_hashes ledger: 10 rewrites with switches and one hand edit notices onl
 test('own_hashes ledger: shrinks as evicted copies are pruned, and an invalid ledger defers pruning and notices', async (t) => {
   const version = (n) => ({ ...first, overview: [{ text: `Ledger v${n}.`, source: 0 }] });
   const replies = [first, ...Array.from({ length: 6 }, (_, i) => version(i + 2))];
-  const ctx = await ready(t, { replies });
+  const ctx = await ready(t, { replies, trash: true });
   const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
-  for (let n = 2; n <= 5; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+  for (let n = 2; n <= 5; n++) {
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+    await Commit.pruneIdle(ctx.dir);
+  }
   assert.equal(history(ctx).own_hashes, undefined, 'no evictions yet');
 
   // Evict v2 while its kept copy (#2) is still among the newest 5 on disk.
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'v6' }).job;
+  await Commit.pruneIdle(ctx.dir);
   const v2Copy = fs.readdirSync(ctx.dir).find((f) => /^summary \(kept .* #2\)\.md$/.test(f));
   assert.ok(v2Copy, '#2 (v2) still on disk');
   const v2Hash = Commit.fullHash(fs.readFileSync(path.join(ctx.dir, v2Copy)));
@@ -1233,24 +1267,27 @@ test('own_hashes ledger: shrinks as evicted copies are pruned, and an invalid le
 
   // Evict v3 while both #2 (v2) and #3 (v3) stay among the newest 5 on disk.
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'v7' }).job;
+  await Commit.pruneIdle(ctx.dir);
   const v3Copy = fs.readdirSync(ctx.dir).find((f) => /^summary \(kept .* #3\)\.md$/.test(f));
   assert.ok(v3Copy, '#3 (v3) still on disk');
   const v3Hash = Commit.fullHash(fs.readFileSync(path.join(ctx.dir, v3Copy)));
   const afterV7 = history(ctx).own_hashes || [];
   assert.ok(afterV7.includes(v2Hash) && afterV7.includes(v3Hash), 'both evicted digests tracked');
-  assert.ok(afterV7.length > afterV6.length);
+  assert.equal(afterV7.length, 2, 'Phase 2 keeps only evicted digests present on disk');
 
-  // Switch once -> #2 (v2) is pruned, so v2Hash drops from own_hashes while v3Hash remains.
+  // Switch once -> #2 (v2) moves to Trash, so v2Hash drops from own_hashes while v3Hash remains.
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
-  assert.equal(fs.existsSync(path.join(ctx.dir, v2Copy)), false, '#2 pruned');
+  await Commit.pruneIdle(ctx.dir);
+  assert.equal(fs.existsSync(path.join(ctx.dir, v2Copy)), false, '#2 moved to Trash');
   const afterPrune1 = history(ctx).own_hashes || [];
   assert.equal(afterPrune1.includes(v2Hash), false, 'pruned v2 digest dropped from ledger');
   assert.equal(afterPrune1.includes(v3Hash), true, 'still-present v3 digest kept in ledger');
   assert.ok(afterPrune1.length < afterV7.length, 'ledger shrank after prune');
 
-  // One more switch -> #3 (v3) is pruned too, so own_hashes shrinks to empty and is omitted.
+  // One more switch -> #3 (v3) moves to Trash too, so own_hashes shrinks to empty and is omitted.
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 4).ok, true);
-  assert.equal(fs.existsSync(path.join(ctx.dir, v3Copy)), false, '#3 pruned');
+  await Commit.pruneIdle(ctx.dir);
+  assert.equal(fs.existsSync(path.join(ctx.dir, v3Copy)), false, '#3 moved to Trash');
   assert.equal(history(ctx).own_hashes, undefined, 'ledger emptied once no evicted copy remains');
   assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
 
@@ -1265,8 +1302,149 @@ test('own_hashes ledger: shrinks as evicted copies are pruned, and an invalid le
     const raw = { ...saved, own_hashes: bad };
     assert.equal(V.parseVersions(raw), null);
     fs.writeFileSync(file, JSON.stringify(raw, null, 2));
-    assert.equal(Commit.derive(ctx.dir), 'unreadable');
+    assert.equal(Commit.derive(ctx.dir, { trash: ctx.trash.trash }), 'unreadable');
+    await Commit.pruneIdle(ctx.dir);
     assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
     assert.equal(fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).length, beforeCount, 'nothing pruned with invalid ledger');
   }
+});
+
+test('trash: resolves asynchronously without blocking and coalesces rapid triggers to one active prune per folder', async (t) => {
+  let active = 0, maxActive = 0, calls = 0;
+  const ctx = await ready(t, {
+    replies: [first, rewritten],
+    trash: async (file) => {
+      calls++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 15));
+      const trashDir = path.join(path.dirname(file), '..', '.trash');
+      fs.mkdirSync(trashDir, { recursive: true });
+      fs.renameSync(file, path.join(trashDir, `${calls}-${path.basename(file)}`));
+      active--;
+    },
+  });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  for (let i = 0; i < 8; i++) assert.equal(ctx.rec.selectSummaryVersion(ctx.id, i % 2).ok, true);
+  // Switches return immediately without blocking on async trash.
+  assert.equal(active <= 1, true);
+  await Commit.pruneIdle(ctx.dir);
+  assert.equal(maxActive, 1, 'at most one active prune pass per call folder');
+  const left = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
+  assert.equal(left.length, Commit.KEEP_BACKUPS);
+  assert.ok(calls >= 4, 'older copies moved to Trash');
+  assert.equal(fs.readdirSync(path.join(ctx.root, '.trash')).length, calls, 'all moved copies exist intact in Trash');
+});
+
+test('trash: rejection keeps the file and own_hashes digest and stays silent', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `Reject v${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 6 }, (_, i) => version(i + 2))];
+  let rejected = 0;
+  const ctx = await ready(t, {
+    replies,
+    trash: async () => { rejected++; throw new Error('no trash daemon'); },
+  });
+  for (let n = 2; n <= 7; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  await Commit.pruneIdle(ctx.dir);
+  assert.ok(rejected > 0, 'trash was attempted and rejected');
+  const kept = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
+  assert.equal(kept.length, 7, 'all kept copies stay on disk after rejection');
+  assert.ok(Array.isArray(history(ctx).own_hashes) && history(ctx).own_hashes.length >= 2, 'own_hashes digests retained');
+  assert.deepEqual(ctx.failed, [], 'trash rejection stays silent');
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, 'no false kept-edit notice');
+});
+
+test('trash: without trash injected (CLI, MCP, Linux without trash), keeps every copy and digest', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `NoTrash v${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 6 }, (_, i) => version(i + 2))];
+  const ctx = await ready(t, { replies }); // no trash option
+  for (let n = 2; n <= 7; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  await Commit.pruneIdle(ctx.dir);
+  const kept = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
+  assert.equal(kept.length, 7, 'all copies stay when no trash is available');
+  assert.ok(Array.isArray(history(ctx).own_hashes) && history(ctx).own_hashes.length >= 2, 'own_hashes digests stay');
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+});
+
+test('trash: own_hashes shrinks only after trash resolves and stat confirms ENOENT', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `Confirm v${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 6 }, (_, i) => version(i + 2))];
+  let mode = 'noop';
+  let releasePending = null, pendingStarted = null;
+  const started = new Promise((r) => { pendingStarted = r; });
+  const trashDir = () => path.join(ctx.root, '.trash');
+  let heldOnce = false;
+  const ctx = await ready(t, {
+    replies,
+    trash: async (file) => {
+      if (mode === 'hold' && !heldOnce) {
+        heldOnce = true;
+        pendingStarted();
+        await new Promise((r) => { releasePending = r; });
+        fs.mkdirSync(trashDir(), { recursive: true });
+        fs.renameSync(file, path.join(trashDir(), path.basename(file)));
+        return;
+      }
+      if (mode === 'noop') return; // resolves without removing the file
+      fs.mkdirSync(trashDir(), { recursive: true });
+      fs.renameSync(file, path.join(trashDir(), path.basename(file)));
+    },
+  });
+  for (let n = 2; n <= 7; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+  await Commit.pruneIdle(ctx.dir);
+  const v2Copy = fs.readdirSync(ctx.dir).find((f) => /^summary \(kept .* #2\)\.md$/.test(f));
+  const v2Hash = Commit.fullHash(fs.readFileSync(path.join(ctx.dir, v2Copy)));
+
+  // 1. Resolve with file still present (no ENOENT): digest stays.
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  await Commit.pruneIdle(ctx.dir);
+  assert.equal(fs.existsSync(path.join(ctx.dir, v2Copy)), true);
+  assert.equal((history(ctx).own_hashes || []).includes(v2Hash), true, 'digest retained when stat does not report ENOENT');
+
+  // 2. While trash is still pending: digest stays.
+  mode = 'hold';
+  const p = Commit.pruneBackups(ctx.dir, { trash: ctx.rec.d.trash });
+  await started;
+  assert.equal((history(ctx).own_hashes || []).includes(v2Hash), true, 'digest retained while trash is pending');
+  releasePending();
+  await p;
+
+  // 3. Once trash resolved and ENOENT was confirmed: digest drops.
+  assert.equal(fs.existsSync(path.join(ctx.dir, v2Copy)), false);
+  assert.equal((history(ctx).own_hashes || []).includes(v2Hash), false, 'digest dropped after resolved trash and ENOENT');
+});
+
+test('trash: Codex race (append after pruneBackups read) moves the appended copy to Trash instead of deleting it', async (t) => {
+  const trashBox = { dir: '', items: [] };
+  const ctx = await ready(t, { replies: [first, rewritten], trash: true });
+  trashBox.dir = ctx.trash.dir;
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
+  const targetName = 'summary (kept 2026-12-22 10.40.00 #2).md';
+  const targetPath = path.join(ctx.dir, targetName);
+  fs.writeFileSync(targetPath, v1Bytes);
+  for (let n = 3; n <= 7; n++) fs.writeFileSync(path.join(ctx.dir, `summary (kept 2026-12-22 10.40.00 #${n}).md`), v1Bytes);
+
+  const fd = fs.openSync(targetPath, 'a');
+  let appended = false;
+  const trashWithRace = async (file) => {
+    if (!appended && path.basename(file) === targetName) {
+      appended = true;
+      // Append lands after pruneBackups already read matching bytes, right before trash moves the file.
+      fs.writeSync(fd, '\nAppended between read and trash.\n');
+    }
+    return ctx.trash.trash(file);
+  };
+  try {
+    await Commit.pruneBackups(ctx.dir, { trash: trashWithRace });
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(appended, true, 'race append ran between read and trash');
+  assert.equal(fs.existsSync(targetPath), false, 'moved out of call folder');
+  const trashed = ctx.trash.items.find((e) => path.basename(e.from) === targetName);
+  assert.ok(trashed && fs.existsSync(trashed.to), 'file exists in Trash, never deleted');
+  assert.match(fs.readFileSync(trashed.to, 'utf8'), /Appended between read and trash\./, 'appended edit survived in Trash');
 });

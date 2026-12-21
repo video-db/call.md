@@ -499,6 +499,24 @@ test('capture 0.3.10: one file final (retryable false) next to one that can stil
     assert.deepEqual(seen.failed, [], `${order}: still pending until the capture program itself says final`);
     await d.shutdown();
   }
+
+  // The same with B's tokens already spent when the call is first looked at: still pending, either order, and no token.
+  for (const order of ['final first', 'waiting first']) {
+    const kept = new Map([['live-cap-1-2', 4]]);
+    const { d, seen } = setup({ kept });
+    const client = new FakeCaptureClient({ sessionToken: 'st' });
+    d.watch(client);
+    const file = (recordingId, extra) => ({ recordingId, sessionId: 'cap-1', durationSeconds: 120, partial: false, partialReason: null, error: null, result: null, owner: client, ...extra });
+    const finalFile = file('live-cap-1-1', { stage: 'failed', retryable: false, durationSeconds: 600, error: 'Server rejected media' });
+    const spent = file('live-cap-1-2', { stage: 'awaiting_token' });
+    FakeCaptureClient.files.push(...(order === 'final first' ? [finalFile, spent] : [spent, finalFile]));
+    d.keep(client, 'cap-1', { several: true });
+    await tick(300);
+    assert.deepEqual(seen.failed, [], `${order} (spent): the call stays pending`);
+    assert.equal((spent.tokens || []).length, 0, `${order} (spent): no token beyond the budget`);
+    assert.ok(d.job('cap-1'));
+    await d.shutdown();
+  }
 });
 
 test('capture 0.3.10: a final answer for the selected file of several lets the next file go before the call is given up [FILE-06j]', async () => {

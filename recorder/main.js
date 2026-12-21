@@ -5941,10 +5941,12 @@ function hotkeysRegistered() {
 // The local MCP pilot (lib/local-mcp.js): development builds only, and off until settings.local_mcp is true.
 const localMcpPin = localMcp.createPin();
 const localMcpChecks = localMcp.createChecks();
+// Each assistant's own token, written into its own setup when it is added; never the name a request gives.
+const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
 function localMcpRoutes() {
   if (process.env.CALL_MD_DEV !== '1') return {};
   return localMcp.routes({
-    enabled: () => getSettings().local_mcp === true,
+    identify: (token) => (getSettings().local_mcp === true ? localMcpTokens.who(token) : null),
     notFound: (key) => {
       throw unknownEndpoint(key);
     },

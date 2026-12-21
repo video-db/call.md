@@ -37,11 +37,13 @@ fs.writeFileSync(path.join(meeting, 'events.jsonl'), `${JSON.stringify({ t: 'tra
 async function app({ on = true } = {}) {
   const state = { on };
   const pin = LM.createPin();
-  const routes = LM.routes({ enabled: () => state.on, notFound: (key) => { throw unknownEndpoint(key); }, pin, checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} });
+  const tokens = LM.createTokens({ file: path.join(tmp(), 'local-mcp.json') });
+  const token = tokens.issue('claude');
+  const routes = LM.routes({ identify: (t) => (state.on ? tokens.who(t) : null), notFound: (key) => { throw unknownEndpoint(key); }, pin, checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} });
   const s = await startControlServer(routes);
   const data = tmp();
   fs.writeFileSync(path.join(data, 'recorder.json'), JSON.stringify({ pid: process.pid, port: s.port, token: s.token }));
-  return { ...s, state, pin, data, env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_STANDALONE_DATA: data } };
+  return { ...s, state, pin, data, tokens, env: { ...process.env, CALL_MD_DEV: '1', CALL_MD_STANDALONE_DATA: data, CALL_MD_ASSISTANT_TOKEN: token } };
 }
 
 /** The server as a host starts it, spoken to over standard input and output. */
@@ -100,7 +102,7 @@ test('a whole session: no call chosen, then the chosen call as text only', async
   const none = await s.ask('tools/call', { name: 'call_context', arguments: {} });
   assert.equal(none.result.isError, true);
   assert.equal(textOf(none), LM.CHOOSE_A_CALL);
-  a.pin.set(ID);
+  a.pin.set(ID, 'claude');
   const r = await s.ask('tools/call', { name: 'call_context', arguments: { fields: ['title', 'transcript'] } });
   assert.equal(r.result.isError, false);
   const body = JSON.parse(textOf(r));
@@ -119,6 +121,7 @@ test('with the pilot off, or the app closed, every tool says so and nothing else
     const args = tool.name === 'finish_check' ? { challenge: 'x', calendar_result: 'read' } : tool.name === 'save_upcoming_meetings' ? { events: [] } : {};
     assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, OFF, tool.name);
     assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_STANDALONE_DATA: tmp() } })).content[0].text, NOT_OPEN, tool.name);
+    assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_ASSISTANT_TOKEN: '' } })).content[0].text, OFF, `${tool.name}: no token of its own`);
   }
 });
 

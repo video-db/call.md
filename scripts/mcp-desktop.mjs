@@ -100,6 +100,8 @@ export const DESKTOP_TOOLS = [
 ];
 
 export const OFF = 'Call.md has this turned off.';
+/** This app's own credential, which Call.md wrote into its setup when it was added on Connect. */
+export const TOKEN_ENV = 'CALL_MD_ASSISTANT_TOKEN';
 export const NOT_OPEN = 'Call.md isn\'t open on this computer. Open Call.md, then try again.';
 const TIMEOUT_MS = 15_000;
 const MAX_REPLY = 1024 * 1024;
@@ -164,11 +166,13 @@ const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], is
 export async function callDesktopTool(tool, args, { env = process.env, find = findApp, send = post } = {}) {
   const problem = argumentProblem(tool, args);
   if (problem) return text(problem, true);
+  const token = typeof env[TOKEN_ENV] === 'string' ? env[TOKEN_ENV].trim() : '';
+  if (!token) return text(OFF, true); // not added on Connect: nothing to ask with
   const app = find(env);
   if (!app) return text(NOT_OPEN, true);
-  const r = await send(app, tool.route, tool.body(args || {}));
+  const r = await send(app, tool.route, { ...tool.body(args || {}), assistant_token: token });
   if (r.error) return text(NOT_OPEN, true);
-  if (r.status === 404) return text(OFF, true); // a release, or a build with the pilot off
+  if (r.status === 404) return text(OFF, true); // not added, turned off, or a build without it
   if (r.status === 401) return text(NOT_OPEN, true); // recorder.json from an earlier run
   if (r.status !== 200 || !r.body || typeof r.body !== 'object') return text('Call.md could not do that.', true);
   if (r.body.ok === false) return text(String(r.body.message || 'Call.md could not do that.'), true);

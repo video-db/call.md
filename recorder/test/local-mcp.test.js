@@ -50,19 +50,45 @@ function noLeaks(value) {
 
 // ---------------------------------------------------------------- pin
 
-test('the chosen call is shared for 15 minutes, then not at all; choosing another replaces it', () => {
+test('each assistant\'s grant: 15 minutes on its own timer, one call each, and only for that assistant', () => {
   const now = clock();
   const pin = LM.createPin({ now });
-  assert.equal(pin.get(), null);
-  assert.equal(pin.set('../etc'), false, 'only a meeting id');
-  assert.equal(pin.set(ID), true);
-  now.add(LM.PIN_MS - 1);
-  assert.equal(pin.get(), ID);
+  assert.equal(pin.get('claude'), null);
+  assert.equal(pin.set('../etc', 'claude'), false, 'only a meeting id');
+  assert.equal(pin.set(ID, 'someone'), false, 'only an assistant Call.md knows');
+  assert.equal(pin.set(ID, 'claude'), true);
+  assert.equal(pin.get('codex'), null, 'Claude\'s grant is not Codex\'s');
+  now.add(5 * 60_000);
+  pin.set(ID, 'codex');
+  now.add(LM.PIN_MS - 5 * 60_000 - 1);
+  assert.equal(pin.get('claude'), ID);
   now.add(1);
-  assert.equal(pin.get(), null, 'gone at 15 minutes');
-  pin.set(ID);
-  pin.set(OTHER);
-  assert.equal(pin.get(), OTHER, 'one call at a time');
+  assert.equal(pin.get('claude'), null, 'Claude\'s ends at its 15 minutes');
+  assert.equal(pin.get('codex'), ID, 'Codex\'s runs on its own timer');
+  assert.deepEqual(Object.keys(pin.held()), ['codex']);
+  pin.set(OTHER, 'codex');
+  assert.equal(pin.get('codex'), OTHER, 'one call at a time for each');
+  pin.revoke('codex');
+  assert.equal(pin.get('codex'), null, 'turned off: its grant is gone');
+});
+
+test('tokens: one per assistant, saved only where this account can read, revoked for good; a request is whose token it carries', () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-tokens-'));
+  const file = path.join(dir, 'local-mcp.json');
+  const t = LM.createTokens({ file });
+  const claude = t.issue('claude');
+  assert.match(claude, /^[0-9a-f]{48}$/);
+  assert.equal(t.issue('claude'), claude, 'the same token until it is revoked');
+  const codex = t.issue('codex');
+  assert.notEqual(codex, claude);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(t.who(claude), 'claude');
+  assert.equal(t.who(codex), 'codex');
+  for (const bad of [undefined, '', 'claude', claude.toUpperCase(), `${claude}0`, codex.replace(/.$/, (c) => (c === '0' ? '1' : '0'))]) assert.equal(t.who(bad), null, String(bad));
+  t.revoke('claude');
+  assert.equal(t.who(claude), null);
+  assert.notEqual(t.issue('claude'), claude, 'a new one after Turn off');
+  assert.throws(() => LM.createTokens({ file, write: () => {} }).issue('codex') && LM.createTokens({ file, write: () => {} }).revoke('codex'), /not saved/, 'a save that didn\'t happen is never reported as done');
 });
 
 // ---------------------------------------------------------------- data scope
@@ -230,10 +256,15 @@ test('save_upcoming_meetings adds the next 24 hours only, keeps every listed mee
 // ---------------------------------------------------------------- routes over the control server
 
 async function serve({ enabled = true, now = clock(Date.now()) } = {}) {
-  const state = { on: enabled, upcoming: {} };
+  const state = { on: enabled, upcoming: {}, off: new Set() };
   const pin = LM.createPin({ now });
+  const tokens = LM.createTokens({ file: path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-tokens-')), 'local-mcp.json') });
+  const tok = { claude: tokens.issue('claude'), codex: tokens.issue('codex') };
   const routes = LM.routes({
-    enabled: () => state.on,
+    identify: (t) => {
+      const who = state.on ? tokens.who(t) : null;
+      return who && !state.off.has(who) ? who : null;
+    },
     notFound: (key) => {
       throw unknownEndpoint(key);
     },
@@ -244,12 +275,13 @@ async function serve({ enabled = true, now = clock(Date.now()) } = {}) {
     now,
   });
   const s = await startControlServer({ 'GET /status': () => ({ ok: true }), ...routes });
-  return { ...s, state, pin, now };
+  return { ...s, state, pin, now, tokens, tok };
 }
 
-function call(s, route, body, { token = s.token, headers = {} } = {}) {
+/** A request as an assistant makes it: the recorder.json bearer, and its own token (as: 'claude', 'codex' or null). */
+function call(s, route, body, { token = s.token, headers = {}, as = 'claude' } = {}) {
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(body || {}));
+    const data = Buffer.from(JSON.stringify({ ...(as && s.tok ? { assistant_token: s.tok[as] } : {}), ...(body || {}) }));
     const req = http.request({ host: '127.0.0.1', port: s.port, path: route, method: 'POST', headers: { host: `127.0.0.1:${s.port}`, ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json', 'content-length': data.length, ...headers } }, (res) => {
       let d = '';
       res.on('data', (c) => (d += c));
@@ -282,7 +314,7 @@ test('with local_mcp off every route answers exactly as an unknown endpoint does
     assert.deepEqual(r.body, { error: `unknown endpoint POST ${route}` }, route);
   }
   assert.equal(unknown.status, 404);
-  assert.equal(s.pin.get(), null, 'nothing was pinned while off');
+  assert.equal(s.pin.get('claude'), null, 'nothing was pinned while off');
 });
 
 test('on: context needs a chosen call, returns only it, and stops after 15 minutes', async (t) => {
@@ -294,7 +326,7 @@ test('on: context needs a chosen call, returns only it, and stops after 15 minut
   const none = await call(s, '/mcp/context', {});
   assert.equal(none.status, 200);
   assert.deepEqual(none.body, { ok: false, message: LM.CHOOSE_A_CALL });
-  s.pin.set(ID); // the person's own action in the app
+  s.pin.set(ID, 'claude'); // the person's own action in the app
   const r = await call(s, '/mcp/context', {});
   assert.equal(r.body.ok, true);
   assert.equal(r.body.title, 'Pricing review');
@@ -313,14 +345,37 @@ test('no route can choose or change the shared call, whatever it is sent, and th
   makeMeeting(root, OTHER);
   const s = await serve();
   t.after(() => s.server.close());
-  s.pin.set(ID);
+  s.pin.set(ID, 'claude');
   for (const route of ['/mcp/pin', '/mcp/select', '/mcp/share']) assert.equal((await call(s, route, { meeting: OTHER })).status, 404, route);
   const tries = { meeting: OTHER, meeting_id: OTHER, id: OTHER, call: OTHER, pin: OTHER, challenge: OTHER, events: [], fields: ['title'] };
   for (const route of ROUTES) await call(s, route, tries);
-  assert.equal(s.pin.get(), ID);
+  assert.equal(s.pin.get('claude'), ID);
   assert.equal((await call(s, '/mcp/context', { meeting: OTHER })).body.title, 'Pricing review');
   assert.ok(!/['"]POST \/mcp\/pin['"]/.test(fs.readFileSync(path.join(__dirname, '..', 'lib', 'local-mcp.js'), 'utf8')));
   assert.ok(!/devPin|\/mcp\/pin/.test(fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8')));
+});
+
+test('a request is from the assistant whose token it carries: no token, an unknown or a turned-off one gets 404, and each reads only its own grant', async (t) => {
+  const root = useMeetingsDir();
+  makeMeeting(root);
+  const s = await serve();
+  t.after(() => s.server.close());
+  for (const route of ROUTES) {
+    for (const [label, opts] of [['no token', { as: null }], ['unknown token', { as: null, body: { assistant_token: 'a'.repeat(48) } }]]) {
+      const r = await call(s, route, opts.body || {}, { as: opts.as });
+      assert.equal(r.status, 404, `${route}: ${label}`);
+      assert.deepEqual(r.body, { error: `unknown endpoint POST ${route}` });
+    }
+  }
+  s.pin.set(ID, 'claude');
+  assert.equal((await call(s, '/mcp/context', {}, { as: 'claude' })).body.title, 'Pricing review');
+  assert.deepEqual((await call(s, '/mcp/context', {}, { as: 'codex' })).body, { ok: false, message: LM.CHOOSE_A_CALL }, 'Codex can\'t read Claude\'s call');
+  // A name in the body changes nothing: only the token says who is asking.
+  assert.deepEqual((await call(s, '/mcp/context', { client: 'claude', assistant: 'claude' }, { as: 'codex' })).body, { ok: false, message: LM.CHOOSE_A_CALL });
+  s.state.off.add('claude');
+  assert.equal((await call(s, '/mcp/context', {}, { as: 'claude' })).status, 404, 'turned off: its token answers nothing');
+  s.tokens.revoke('codex');
+  assert.equal((await call(s, '/mcp/check/begin', {}, { as: 'codex' })).status, 404, 'a revoked token answers nothing');
 });
 
 test('on: the check and the meetings routes answer without secrets', async (t) => {
@@ -346,7 +401,7 @@ test('main.js adds the routes only in a development build, gated by settings.loc
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const block = main.slice(main.indexOf('function localMcpRoutes()'), main.indexOf('function routes()'));
   assert.match(block, /if \(process\.env\.CALL_MD_DEV !== '1'\) return \{\};/);
-  assert.match(block, /enabled: \(\) => getSettings\(\)\.local_mcp === true/);
+  assert.match(block, /identify: \(token\) => \(getSettings\(\)\.local_mcp === true \? localMcpTokens\.who\(token\) : null\)/);
   assert.match(block, /throw unknownEndpoint\(key\)/);
   assert.match(main, /startControlServer\(\{ \.\.\.routes\(\), \.\.\.localMcpRoutes\(\) \}/);
 });

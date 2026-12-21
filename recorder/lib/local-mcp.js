@@ -39,21 +39,91 @@ const FIELDS = Object.freeze(['title', 'time', 'summary', 'transcript']);
 const CALENDAR_RESULTS = Object.freeze(['read', 'not_connected', 'failed']);
 const CHOOSE_A_CALL = 'Choose a call in Call.md first. It shares only the call you choose, for 15 minutes.';
 
-/** The one chosen call. Choosing another replaces it; it ends by itself after PIN_MS. */
+/** The desktop assistants, each with a credential of its own (createTokens). */
+const ASSISTANTS = Object.freeze(['claude', 'codex']);
+
+/**
+ * What each assistant may read: one call each, for PIN_MS from when the person allowed it, on its own timer.
+ * Allowing another call for that assistant replaces its grant; Turn off (revoke) ends it at once. get(who): the call,
+ * only while that assistant's own grant lasts.
+ */
 function createPin({ now = Date.now } = {}) {
-  let held = null;
+  const grants = new Map();
+  const live = (who) => {
+    const g = grants.get(who);
+    if (g && now() >= g.until) grants.delete(who);
+    return grants.get(who) || null;
+  };
   return {
-    set(meetingId) {
-      if (!P.isMeetingId(meetingId)) return false;
-      held = { id: meetingId, until: now() + PIN_MS };
+    set(meetingId, who) {
+      if (!P.isMeetingId(meetingId) || !ASSISTANTS.includes(who)) return false;
+      grants.set(who, { id: meetingId, until: now() + PIN_MS });
       return true;
     },
-    get() {
-      if (held && now() >= held.until) held = null;
-      return held ? held.id : null;
+    get(who) {
+      const g = live(who);
+      return g ? g.id : null;
+    },
+    /** { claude: { id, until }, codex: ... } for the grants that last, for the call page's row. */
+    held() {
+      const out = {};
+      for (const a of ASSISTANTS) if (live(a)) out[a] = { ...grants.get(a) };
+      return out;
+    },
+    revoke(who) {
+      grants.delete(who);
     },
     clear() {
-      held = null;
+      grants.clear();
+    },
+  };
+}
+
+/**
+ * Each assistant's own credential: a random token Call.md writes into that assistant's own setup (the Claude
+ * extension's config, Codex's table), kept here in a file only this account can read. A request is from the assistant
+ * whose token it carries, never from the name it gives. issue and revoke throw when the file can't be written and read
+ * back, so a caller never reports a change that didn't happen.
+ */
+function createTokens({ file, read = (f) => store.readJson(f, null), write = (f, v) => store.writeJson(f, v) } = {}) {
+  const load = () => {
+    const v = read(file);
+    const out = {};
+    if (v && typeof v === 'object') for (const a of ASSISTANTS) if (typeof v[a] === 'string' && /^[0-9a-f]{48}$/.test(v[a])) out[a] = v[a];
+    return out;
+  };
+  const save = (next) => {
+    write(file, next);
+    const back = load();
+    if (ASSISTANTS.some((a) => (back[a] || null) !== (next[a] || null))) throw new Error('the tokens file was not saved');
+  };
+  return {
+    /** That assistant's token: the one it has, or a new one. */
+    issue(who) {
+      if (!ASSISTANTS.includes(who)) throw new Error('unknown assistant');
+      const all = load();
+      if (all[who]) return all[who];
+      const next = { ...all, [who]: crypto.randomBytes(24).toString('hex') };
+      save(next);
+      return next[who];
+    },
+    get(who) {
+      return load()[who] || null;
+    },
+    revoke(who) {
+      const all = load();
+      if (!all[who]) return;
+      const next = { ...all };
+      delete next[who];
+      save(next);
+    },
+    /** Whose token this is, or null. Compared in constant time. */
+    who(token) {
+      if (typeof token !== 'string' || !/^[0-9a-f]{48}$/.test(token)) return null;
+      const given = Buffer.from(token);
+      const all = load();
+      for (const a of ASSISTANTS) if (all[a] && crypto.timingSafeEqual(Buffer.from(all[a]), given)) return a;
+      return null;
     },
   };
 }
@@ -261,17 +331,21 @@ function addUpcoming(previous, given, { now = Date.now() } = {}) {
 
 /**
  * The routes, for lib/control.js. deps:
- *   enabled()          settings.local_mcp, read on every request
+ *   identify(token)    the assistant whose token it is, while it is added and on; else null
  *   notFound(key)      throws what the control server answers for an unknown endpoint
  *   pin, checks        createPin(), createChecks()
  *   readUpcoming(), writeUpcoming(doc)   upcoming.json
  *   log(level, msg, data)   never given titles or text
  * No route chooses or changes the shared call: only the app does, from the person's own action (pin.set).
  */
-function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, log = () => {}, now = Date.now }) {
+function routes({ identify, notFound, pin, checks, readUpcoming, writeUpcoming, log = () => {}, now = Date.now }) {
+  // Every request names its assistant by its token (body.assistant_token); identify answers only for one that is added
+  // and on. Anything else gets what an unknown endpoint gets. The token goes no further than here.
   const gate = (key, fn) => (body) => {
-    if (!enabled()) return notFound(key);
-    return fn(body || {});
+    const { assistant_token: token, ...b } = body && typeof body === 'object' ? body : {};
+    const who = identify(token);
+    if (!who) return notFound(key);
+    return fn(b, who);
   };
   const out = {
     'POST /mcp/check/begin': gate('POST /mcp/check/begin', () => checks.begin()),
@@ -280,8 +354,8 @@ function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, l
       log('info', 'local MCP check', { ok: r.ok });
       return r;
     }),
-    'POST /mcp/context': gate('POST /mcp/context', (b) => {
-      const id = pin.get();
+    'POST /mcp/context': gate('POST /mcp/context', (b, who) => {
+      const id = pin.get(who);
       if (!id) return { ok: false, message: CHOOSE_A_CALL };
       return callContext(id, { fields: b.fields, cursor: b.cursor }, { now });
     }),
@@ -296,4 +370,4 @@ function routes({ enabled, notFound, pin, checks, readUpcoming, writeUpcoming, l
   return out;
 }
 
-module.exports = { routes, createPin, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };
+module.exports = { ASSISTANTS, routes, createPin, createTokens, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };

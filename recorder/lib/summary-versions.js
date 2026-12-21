@@ -35,9 +35,12 @@ function isSummary(s) {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+const { randomUUID } = require('node:crypto');
+const ID = /^[A-Za-z0-9-]{8,64}$/;
 function cleanEntry(entry) {
   if (!entry || typeof entry !== 'object' || !isSummary(entry.summary) || typeof entry.markdown_hash !== 'string' || !HASH.test(entry.markdown_hash)) return null;
-  const out = { at: Number.isFinite(entry.at) ? entry.at : 0, engine: typeof entry.engine === 'string' ? entry.engine : 'videodb', summary: entry.summary, markdown_hash: entry.markdown_hash };
+  // id: unique per version created, so two rewrites with the same words are still two versions to the page.
+  const out = { id: typeof entry.id === 'string' && ID.test(entry.id) ? entry.id : `h${entry.markdown_hash.slice(0, 15)}-${Number.isFinite(entry.at) ? entry.at : 0}`, at: Number.isFinite(entry.at) ? entry.at : 0, engine: typeof entry.engine === 'string' ? entry.engine : 'videodb', summary: entry.summary, markdown_hash: entry.markdown_hash };
   if (typeof entry.model === 'string') out.model = entry.model;
   for (const key of ['fell_back_from', 'fallback_reason']) if (typeof entry[key] === 'string' && entry[key]) out[key] = entry[key];
   const instruction = cleanInstruction(entry.instruction);
@@ -54,21 +57,25 @@ function parseVersions(saved) {
   const list = saved.versions.map(cleanEntry);
   if (!list.length || list.length > MAX_VERSIONS || list.some((v) => !v)) return null;
   if (!Number.isInteger(saved.current) || saved.current < 0 || saved.current >= list.length) return null;
-  // pending: the Markdown body hash summary.md had when this pointer was written, until summary.md has followed it.
-  if (saved.pending !== undefined && saved.pending !== null && !(typeof saved.pending === 'string' && HASH.test(saved.pending))) return null;
-  return { current: saved.current, versions: list, pending: saved.pending || null };
+  // pending: summary.md as it was when this pointer was written (its body hash and the file's identity), until it has
+  // followed. A string is a pointer not yet written (only the hash known).
+  const pending = saved.pending;
+  const validPending = pending === undefined || pending === null || (typeof pending === 'string' && HASH.test(pending))
+    || (pending && typeof pending === 'object' && [pending.hash, pending.text].every((h) => typeof h === 'string' && HASH.test(h)) && ['size', 'mtimeMs', 'ino'].every((k) => Number.isFinite(pending[k])));
+  if (!validPending) return null;
+  return { current: saved.current, versions: list, pending: pending || null };
 }
 
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
 function seedVersions(summaryJson) {
   if (!summaryJson || summaryJson.status !== 'ready' || !isSummary(summaryJson.summary)) return null;
-  const first = cleanEntry({ at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, markdown_hash: summaryJson.markdown_hash, instruction: null });
+  const first = cleanEntry({ id: `v1-${String(summaryJson.markdown_hash).slice(0, 16)}`, at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, markdown_hash: summaryJson.markdown_hash, instruction: null });
   return first ? { current: 0, versions: [first] } : null;
 }
 
 /** A new version, shown at once. Past MAX_VERSIONS the oldest rewrite goes; the first summary never does. */
 function addVersion(state, entry) {
-  const clean = cleanEntry(entry);
+  const clean = cleanEntry({ ...entry, id: randomUUID() }); // a new id for every version created
   if (!state || !clean) return state;
   const shown = state.versions[state.current];
   const versions = [...state.versions];
@@ -93,7 +100,7 @@ function selectVersion(state, index) {
 function publicVersions(state) {
   if (!state) return null;
   // id: a stable name for each version (its body hash, shortened), so the page sees a replaced version as new.
-  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ id: v.markdown_hash.slice(0, 16), at: v.at, instruction: v.instruction })) };
+  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ id: v.id, at: v.at, instruction: v.instruction })) };
 }
 
 /** The last instructions used, newest first, each once, for the composer's recent chips. */

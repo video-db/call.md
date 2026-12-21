@@ -69,7 +69,7 @@ test('versions: the first summary seeds version 1; past five the oldest rewrite 
   const summary = (n) => ({ overview: [{ text: `v${n}`, at: 0, quote: '' }], keyPoints: [], decisions: [], actionItems: [] });
   const hash = (n) => n.toString(16).padStart(64, '0');
   let state = V.seedVersions({ status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1), markdown_hash: hash(1) });
-  assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ id: hash(1).slice(0, 16), at: 1, instruction: null }] });
+  assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ id: `v1-${hash(1).slice(0, 16)}`, at: 1, instruction: null }] });
   for (let n = 2; n <= 7; n++) state = V.addVersion(state, { at: n, engine: 'codex', summary: summary(n), markdown_hash: hash(n), instruction: `ask ${n}` });
   assert.equal(state.versions.length, V.MAX_VERSIONS);
   assert.deepEqual(state.versions.map((v) => v.summary.overview[0].text), ['v1', 'v4', 'v5', 'v6', 'v7']);

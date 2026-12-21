@@ -130,19 +130,21 @@ function callDetail(dataDir, id, options = {}) {
   const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', Versions.VERSIONS_JSON, 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
+  // A busy summary file means wait: never a cached model that may say ready, never a guess (lib/summary-commit.js).
+  const readable = Commit.available(found.dir);
   const cached = detailCache.get(found.dir);
-  if (cached && cached.stamp === stamp && now < cached.until) return cached.model;
+  if (readable && cached && cached.stamp === stamp && now < cached.until) return cached.model;
   const model = R.buildReview(R.loadMeeting(found.dir), options);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
   // The shown version, even before summary.json caught up. While the pointer or summary.md can't be read, the page
   // waits (the summary shows as being written) and nothing is cached, so the next refresh tries again.
-  const data = Commit.committedJson(found.dir);
+  const data = readable ? Commit.committedJson(found.dir) : undefined;
   let busy = data === undefined;
   model.summaryData = busy ? { status: 'pending' } : data;
   if (!busy && model.summaryData?.status === 'ready') {
     const md = Commit.committedMarkdown(found.dir);
-    if (md === '' && fs.existsSync(P.userPath(path.join(found.dir, 'summary.md')))) busy = true;
+    if (md === '' || !Commit.available(found.dir)) { busy = true; model.summaryData = { status: 'pending' }; }
     else if (model.summaryData.markdown_hash !== summaryBodyHash(md)) model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
   }
   model.ticks = ticked(found.dir, actionItemsOf(model.summaryData));

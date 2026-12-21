@@ -3928,20 +3928,33 @@ function educationMark(what, step) {
 /**
  * A recording start was accepted (recorder.js calls this for every source: the bar, the shortcut, a reminder, Join and
  * record, the window, a menu and POST /start). Recording always wins and is never delayed: only the in-memory pointer
- * closes here; saving the step and telling the windows happen after the start has gone ahead.
+ * closes here; saving and telling the windows happen after the start has gone ahead. Nothing is ticked yet: an accepted
+ * start can still stop at sign-in or fail (educationRecorded ticks Record once capture is really running).
  */
 function educationInterrupt() {
   if (!educationPointer) return;
-  const was = educationPointer;
   educationPointer = null;
   setImmediate(() => {
     try {
-      // Starting a recording is the Record step's own action: done, not interrupted.
-      trySettings({ education: Education.mark(getSettings().education, was === 'record' ? 'step' : 'interrupt', was) });
+      trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
       appWindow?.settingsPost({ type: 'unpoint' });
       appWindow && appWindow.refresh();
     } catch (error) {
       log('warn', 'could not close the Get started pointer', { error: String(error) });
+    }
+  });
+}
+
+/** A recording really began (capture running): Record a call is done, if the checklist is showing. */
+function educationRecorded() {
+  setImmediate(() => {
+    try {
+      const e = getSettings().education;
+      if (!Education.checklistVisible(e) || Education.cleanEducation(e).steps.record) return;
+      trySettings({ education: Education.mark(e, 'step', 'record') });
+      appWindow && appWindow.refresh();
+    } catch (error) {
+      log('warn', 'could not tick Record a call', { error: String(error) });
     }
   });
 }
@@ -6704,6 +6717,7 @@ async function boot() {
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
     recordingStarted: () => { callOffQuit('a recording started'); educationInterrupt(); },
+    recordingBegan: () => educationRecorded(),
     saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.

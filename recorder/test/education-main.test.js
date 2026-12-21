@@ -22,6 +22,7 @@ function interruptContext(pointer, { failSettings = false } = {}) {
     log: (level, what) => calls.push(['log', what]),
   });
   vm.runInContext(main.match(/function educationInterrupt\(\) \{[\s\S]*?\n\}/)[0], context);
+  vm.runInContext(main.match(/function educationRecorded\(\) \{[\s\S]*?\n\}/)[0], context);
   return { context, calls };
 }
 
@@ -31,7 +32,7 @@ test('an accepted start closes the pointer at once and does no settings or windo
   assert.equal(context.educationPointer, null, 'the pointer is closed in memory at once');
   assert.deepEqual(calls, [], 'nothing fallible runs before the start goes ahead');
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(calls[1], ['trySettings', { record: true }, false], 'Record a call counts as done');
+  assert.deepEqual(calls[1], ['trySettings', {}, true], 'an accepted start only closes the pointer: nothing is ticked yet');
   assert.deepEqual(calls.slice(2), [['settingsPost', 'unpoint'], 'refresh']);
 });
 
@@ -60,4 +61,54 @@ test('every start source shares one hook: recorder.start calls recordingStarted 
   assert.ok(callback > 0);
   let at = -1;
   while ((at = start.indexOf('return { ok: false', at + 1)) !== -1) assert.ok(at < callback, 'a refused start never reaches the callback');
+});
+
+function recordedContext(education) {
+  const calls = [];
+  const context = vm.createContext({
+    Education, setImmediate,
+    getSettings: () => ({ education }),
+    trySettings: (patch) => calls.push(patch.education.steps),
+    appWindow: { refresh: () => calls.push('refresh') },
+    log: (level, what) => calls.push(['log', what]),
+  });
+  vm.runInContext(main.match(/function educationRecorded\(\) \{[\s\S]*?\n\}/)[0], context);
+  return { context, calls };
+}
+
+test('signed out, POST /start is accepted then stops at sign-in: the pointer closes, Record a call is not ticked', async () => {
+  // recorder.start accepts it (status 'signin'), calling recordingStarted; capture never runs, so recordingBegan never comes.
+  const { context, calls } = interruptContext('record');
+  context.educationInterrupt();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(context.educationPointer, null);
+  assert.deepEqual(calls[1], ['trySettings', {}, true], 'not ticked');
+});
+
+test('a recording that really begins ticks Record a call once, only while the checklist shows', async () => {
+  let { context, calls } = recordedContext({ firstRun: 'offered', steps: {} });
+  context.educationRecorded();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [{ record: true }, 'refresh']);
+  ({ context, calls } = recordedContext({ firstRun: 'offered', steps: { record: true } }));
+  context.educationRecorded();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [], 'already ticked: nothing');
+  for (const education of [null, { firstRun: 'done', steps: {} }, { firstRun: 'offered', dismissed: true, steps: {} }]) {
+    ({ context, calls } = recordedContext(education));
+    context.educationRecorded();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(calls, [], 'an existing profile or a closed checklist never gets one');
+  }
+});
+
+test('recordingBegan comes only once capture is running: after the start succeeds, never on a refused, failed or signed-out start', () => {
+  const run = recorderSource.slice(recorderSource.indexOf('  async runStart('));
+  const began = run.indexOf('this.d.recordingBegan?.()');
+  assert.ok(began > 0, 'runStart calls it');
+  const failed = run.lastIndexOf('throw error;', began);
+  const recording = run.lastIndexOf("this.setStatus('recording');", began);
+  assert.ok(failed > 0 && failed < recording && recording < began, 'it follows the failure path and the switch to recording');
+  assert.equal((recorderSource.match(/this\.d\.recordingBegan\?\.\(\)/g) || []).length, 1, 'only there: not on resume, not in start()');
+  assert.match(main, /recordingBegan: \(\) => educationRecorded\(\),/);
 });

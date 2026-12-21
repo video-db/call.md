@@ -1,1 +1,1 @@
-- **ChatGPT and Codex can read a call you allow**: for 15 minutes, added from Connect.
+- ChatGPT and Codex can read a call you allow, for 15 minutes.

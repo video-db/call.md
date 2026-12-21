@@ -158,3 +158,42 @@ test('unsafe ids, empty or oversized images and failing helpers give null; helpe
   assert.match(src, /execFile\(cmd, args, \{[^}]*windowsHide: true, shell: false/);
   assert.doesNotMatch(src, /\bexec\(\s*`|execSync|spawnSync|shell: true/);
 });
+
+test('after the deadline no new helper, scan or getFileIcon starts (the caller got null; the search stops too)', async () => {
+  const started = [];
+  const slow = (what, value) => async (...args) => { started.push([what, Date.now(), ...args.slice(0, 1)]); await new Promise((r) => setTimeout(r, 60)); return value; };
+  const exe = 'C:\\Apps\\x.exe';
+  const icons = createAppIcons({
+    platform: 'win32', home: 'C:\\Users\\alex', env: {}, lookupMs: 100,
+    exec: slow('exec', ''), // nothing running: then both App Paths hives, each slow
+    readFile: slow('readFile', Buffer.from('')), readdir: slow('readdir', []), remove: async () => {},
+    stat: slow('stat', { isFile: () => true, isDirectory: () => false, size: 10 }),
+    getFileIcon: slow('getFileIcon', { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,eA==' }),
+  });
+  const t0 = Date.now();
+  assert.equal(await icons.iconFor('x.exe'), null);
+  const expiredAt = Date.now();
+  assert.ok(expiredAt - t0 < 400);
+  await new Promise((r) => setTimeout(r, 400)); // anything still queued would start in here
+  const late = started.filter(([, at]) => at > expiredAt + 5);
+  assert.deepEqual(late, [], `started after the deadline: ${JSON.stringify(late)}`);
+  assert.ok(!started.some(([what]) => what === 'getFileIcon'), 'the icon read never started');
+  void exe;
+});
+
+test('only a full PNG signature and an SVG document root count as icons', async () => {
+  const { isPng, isSvgDocument } = require('../lib/app-icon');
+  assert.equal(isPng(Buffer.from([0x89, 0x50, 0x4e, 0x47])), false, 'four bytes alone');
+  assert.equal(isPng(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), false, 'the signature with nothing after it');
+  assert.equal(isPng(PNG_BYTES), true);
+  assert.equal(isSvgDocument('<html><body><p>hi</p><svg viewBox="0 0 1 1"/></body></html>'), false, 'HTML with an inline <svg>');
+  assert.equal(isSvgDocument('<!DOCTYPE html><svg/>'), true, 'a doctype is allowed before the root');
+  assert.equal(isSvgDocument('\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">\n<svg xmlns="http://www.w3.org/2000/svg"/>'), true);
+  assert.equal(isSvgDocument('<div><svg/></div>'), false);
+  assert.equal(isSvgDocument('<svgfoo/>'), false);
+  // And through the Linux lookup: neither is cached as an icon.
+  for (const [name, bytes] of [['/opt/a/short.png', Buffer.from([0x89, 0x50, 0x4e, 0x47])], ['/opt/a/page.svg', '<html><body><svg/></body></html>']]) {
+    const f = fakes({ dirs: { '/usr/share/applications': ['app.desktop'] }, files: { '/usr/share/applications/app.desktop': `[Desktop Entry]\nIcon=${name}\n`, [name]: bytes } });
+    assert.equal(await createAppIcons({ ...f.deps, platform: 'linux' }).iconFor('app'), null, name);
+  }
+});

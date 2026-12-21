@@ -2809,18 +2809,12 @@ test('Settings search announces its result count once, assertively, after typing
   assert.equal(await status.textContent(), '', 'silent until a search');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
 
-  // One typing burst fills the region exactly once: cleared on every keystroke, filled after the settle with a new text node.
-  await p.evaluate(() => {
-    const log = window.__announced = [];
-    new MutationObserver(() => log.push(document.getElementById('search-status').textContent)).observe(document.getElementById('search-status'), { childList: true, characterData: true, subtree: true });
-  });
   // Typing: nothing is announced per keystroke; the count follows once typing stops.
   await input.pressSequentially('silence', { delay: 20 });
   assert.equal(await status.textContent(), '', 'not announced while typing');
   const rows = await p.evaluate(() => document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length);
   assert.ok(rows >= 1);
   await heard(rows === 1 ? '1 result' : `${rows} results`);
-  assert.deepEqual((await p.evaluate(() => window.__announced)).filter(Boolean), [rows === 1 ? '1 result' : `${rows} results`], 'announced once for the whole burst');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0, 'no per-section signal');
   assert.equal(await p.locator('#tabbtn-general').getAttribute('aria-selected'), 'true', 'tab selection for arrow keys is untouched');
   assert.equal(await p.locator('.tabs [role="tab"][aria-selected="true"]').count(), 1);
@@ -2855,6 +2849,71 @@ test('Settings search announces its result count once, assertively, after typing
   assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
   const box = await status.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
   assert.deepEqual(box, [1, 1], 'the live region takes no room');
+});
+
+test('Settings search fills the count region once per settled query: empty until the settle, equal counts and refreshes counted', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const input = p.locator('#settings-search');
+  // The ACTUAL nodes: every text node added to the region and every removal, with times from the last keystroke.
+  await p.evaluate(() => {
+    const region = document.getElementById('search-status');
+    const log = window.__live = [];
+    window.__lastKey = performance.now();
+    document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+        for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear', after: Math.round(performance.now() - window.__lastKey) });
+        if (r.type === 'characterData') log.push({ kind: 'mutated-in-place', text: r.target.textContent });
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  const log = () => p.evaluate(() => window.__live);
+  const adds = async () => (await log()).filter((e) => e.kind === 'add');
+  const region = () => p.locator('#search-status').textContent();
+  const count = () => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 1 ? '1 result' : `${n} results`; });
+
+  // 1. A typing burst: empty through the settle, then exactly one node, filled no earlier than the settle.
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(300);
+  assert.equal(await region(), '', 'empty before the settle');
+  assert.deepEqual(await log(), [], 'nothing added, nothing cleared, before the settle');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 2000 });
+  const first = await count();
+  await p.waitForTimeout(1200); // long enough for any second fill
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text]), [['add', first]], 'one node for the whole burst, nothing mutated in place');
+  assert.ok((await adds())[0].after >= 380, `filled after the 400 ms settle (${(await adds())[0].after} ms)`);
+  assert.equal(await region(), first);
+
+  // 2. A background refresh with the same query and count leaves the settled region alone, and one that lands during the settle adds no second fill.
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(900);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add'], 'no clear and no second fill after a refresh');
+  await input.fill('silenc');
+  await input.fill('silence');
+  await p.waitForTimeout(150);
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(1000);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add', 'clear', 'add'], 'the re-typed query settles once; the refresh in the middle added nothing');
+
+  // 3. A NEW query with the same count is announced again: emptied, then filled once.
+  const before = (await log()).length;
+  await input.fill('silenc');
+  assert.equal(await count(), first, 'the shorter query has the same count');
+  await p.waitForTimeout(300);
+  assert.equal(await region(), '', 'emptied on the change');
+  await p.waitForTimeout(1000);
+  assert.deepEqual((await log()).slice(before).map((e) => [e.kind, e.text ?? null]), [['clear', null], ['add', first]]);
+
+  // 4. Esc empties it at once and a pending count never lands.
+  await input.fill('silence');
+  await input.press('Escape');
+  await p.waitForTimeout(900);
+  assert.equal(await region(), '');
+  assert.equal((await adds()).length, 3, 'nothing was added after Esc');
 });
 
 test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {

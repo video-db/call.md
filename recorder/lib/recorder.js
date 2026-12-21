@@ -3965,8 +3965,9 @@ class Recorder {
         // Capture 0.3.10: this computer cannot keep up. Nothing the person can do mid-call, and the recording carries on:
         // the log only, at the edges.
         m.notices.SYSTEM_OVERLOADED = active ? { at: now } : null;
+        // One line per transition, and nothing else: no generic notice entry, and nothing published (nothing shown changed).
         if (active !== was) this.log('warn', active ? 'this computer is overloaded, the capture program says it may drop frames' : 'the overload is over');
-        break;
+        return;
       case 'LIVE_UNAVAILABLE':
         // Capture 0.3.6: the live streams will not come; the recording on this computer carries on and is sent.
         m.notices.LIVE_UNAVAILABLE = active ? { at: now } : null;

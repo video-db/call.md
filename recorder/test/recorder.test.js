@@ -3465,12 +3465,25 @@ test('capture 0.3.10 system notices: an overloaded computer is a log line at its
   const client = m.capture.client;
   const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
   const before = flashed(ctx, /./).length;
+  const logsAbout = () => ctx.logs.filter((l) => /overload|recorder notice/.test(l.msg) && (!l.code || l.code === 'SYSTEM_OVERLOADED')).length;
+  const logs0 = logsAbout();
+  let published = 0;
+  const publish = ctx.rec.publish.bind(ctx.rec);
+  ctx.rec.publish = (...a) => {
+    published += 1;
+    return publish(...a);
+  };
 
   notice('SYSTEM_OVERLOADED');
   notice('SYSTEM_OVERLOADED');
+  assert.equal(logsAbout() - logs0, 1, 'two identical notices: one line in all, the generic notice entry included');
   assert.equal(ctx.logs.filter((l) => /this computer is overloaded/.test(l.msg)).length, 1, 'logged at the edge only');
   notice('SYSTEM_OVERLOADED', { active: false });
+  notice('SYSTEM_OVERLOADED', { active: false });
+  assert.equal(logsAbout() - logs0, 2, 'and one line when it ends, however often it is said');
   assert.equal(ctx.logs.filter((l) => /the overload is over/.test(l.msg)).length, 1);
+  assert.equal(published, 0, 'nothing was published: nothing shown changed');
+  ctx.rec.publish = publish;
   assert.equal(flashed(ctx, /./).length, before, 'nothing is shown');
   assert.equal(ctx.rec.status, 'recording');
   assert.equal(ctx.notes.length, 0);

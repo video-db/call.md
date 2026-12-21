@@ -1771,6 +1771,10 @@ function aiChanged() {
 const isSetUp = (state) => state === 'setup' || state === 'connected';
 /** Ask's default, chosen in Settings or by the first pick, with its state and the other one's; before one is chosen
  * { use: null, states: { claude, chatgpt } }. */
+/** True when a page that showed no default asked, and a default has been chosen since (the draft is not for it). */
+function askUnsetIsStale(msg) {
+  return msg.unset === true && Boolean(chosenAssistant().use);
+}
 function chosenAssistant() {
   const saved = getSettings().assistants || {};
   const use = Card.cardAssistant({ saved });
@@ -3840,6 +3844,8 @@ let askHereDone = Promise.resolve();
 function askHere(msg) {
   const state = answerHereState();
   if (!state.on) return { ok: false, message: 'Answer in Call.md is off.' };
+  // The page names the agent it shows. If Settings changed before the page heard, nothing goes to either agent: the page refreshes.
+  if (typeof msg.agent === 'string' && msg.agent !== state.agent) return { ok: false, mismatch: true };
   const dir = typeof msg.id === 'string' ? appData.callDir(DATA, msg.id) : null;
   // One clean line, at most 2,000 characters; nothing readable is no question.
   const question = answerHere.cleanQuestion(msg.question);
@@ -4052,6 +4058,8 @@ async function appAction(msg) {
       return { ok: true };
     }
     case 'ask': {
+      // The page showed no default (unset), but Settings has set one since: nothing is asked, and the page's refresh follows (ok, so no notice).
+      if (askUnsetIsStale(msg)) return { ok: true, stale: true };
       // assistant null: none picked yet, so the window's card offers Claude and ChatGPT with the question kept.
       if (assistant !== null && !['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       if (msg.check === true && !assistant) return { ok: false };

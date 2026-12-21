@@ -316,6 +316,50 @@ test('changing from no default to ChatGPT clears a draft written for Claude', as
   await draftGone(p, input);
 });
 
+// Signed in, local chat on, no default: both targets are visible and the app tab says Claude, but Enter sends the question unset.
+const unsetBoth = async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null, answerHere: { on: true } });
+  await open(p, 'first');
+  assert.equal(await p.locator('#ask-target').isVisible(), true);
+  assert.equal(await p.locator('#ask-target-app').innerText(), 'Claude');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  return p;
+};
+const cloudAsks = (p) => p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask'));
+
+test('with both targets visible and no default, choosing Claude keeps the draft and Enter asks Claude', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.fill('Draft the tab said was for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'claude' } }));
+  assert.equal(await input.inputValue(), 'Draft the tab said was for Claude');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), [{ type: 'ask', assistant: 'claude', id: 'first', question: 'Draft the tab said was for Claude' }]);
+});
+
+test('with both targets visible and no default, choosing ChatGPT clears the draft', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft the tab said was for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await p.locator('#ask-target-app').innerText(), 'ChatGPT');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), []);
+});
+
+test('with both targets visible and no default, Enter names no assistant, so main offers the choice card', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.fill('Which dates?');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), [{ type: 'ask', assistant: null, unset: true, id: 'first', question: 'Which dates?' }]);
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here')), [], 'nothing goes to the local agent');
+});
+
 test('changing the local chat engine invalidates pending and in-flight consent', async (t) => {
   const p = await call(t);
   await question(p);

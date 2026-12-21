@@ -476,6 +476,31 @@ test('capture 0.3.10: a token is not sent until its reservation is on disk, and 
   await again.d.shutdown();
 });
 
+test('capture 0.3.10: one file final (retryable false) next to one that can still go: the call stays pending whichever is listed first, and right after the other\'s last token [FILE-06y]', async () => {
+  for (const order of ['final first', 'waiting first']) {
+    const kept = new Map([['live-cap-1-2', 3]]); // B has had three tokens: the next is its 4th
+    const { d, seen } = setup({ kept });
+    const client = new FakeCaptureClient({ sessionToken: 'st' });
+    d.watch(client);
+    const file = (recordingId, extra) => ({ recordingId, sessionId: 'cap-1', durationSeconds: 120, partial: false, partialReason: null, error: null, result: null, owner: client, ...extra });
+    const finalFile = file('live-cap-1-1', { stage: 'failed', retryable: false, durationSeconds: 600, error: 'Server rejected media' });
+    const waiting = file('live-cap-1-2', { stage: 'awaiting_token' });
+    FakeCaptureClient.files.push(...(order === 'final first' ? [finalFile, waiting] : [waiting, finalFile]));
+    d.keep(client, 'cap-1', { several: true });
+    await until(() => (waiting.tokens || []).length === 1, 1500, `${order}: the file that can still go gets its token`);
+    assert.equal(kept.get('live-cap-1-2'), 4, `${order}: that was its 4th`);
+    await tick(250); // right after the 4th token, B uploading and A final: nothing is told
+    assert.deepEqual(seen.failed, [], `${order}: the call stays pending`);
+    assert.ok(d.job('cap-1'), `${order}: and is still followed`);
+    // And with the 4th spent and the file waiting again, there are no more tokens but still no verdict of ours.
+    waiting.stage = 'awaiting_token';
+    await tick(250);
+    assert.equal((waiting.tokens || []).length, 1, `${order}: no fifth token`);
+    assert.deepEqual(seen.failed, [], `${order}: still pending until the capture program itself says final`);
+    await d.shutdown();
+  }
+});
+
 test('capture 0.3.10: a final answer for the selected file of several lets the next file go before the call is given up [FILE-06j]', async () => {
   const { d, seen } = setup();
   const client = new FakeCaptureClient({ sessionToken: 'st' });

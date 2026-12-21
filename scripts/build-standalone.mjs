@@ -43,6 +43,7 @@ import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
+import { writeMcpb, MCPB_IN_APP } from './build-mcpb.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -189,6 +190,8 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
       return !tracked.has(relative) || SKIPPED_NAMES.has(path.basename(file)) || RELEASE_ONLY.has(relative);
     });
   }
+  // Claude Desktop's extension, made from the same files as the app; Connect's Add opens it (scripts/build-mcpb.mjs).
+  writeMcpb(path.join(plugin, MCPB_IN_APP), { root: pluginRoot, version });
 
   const modules = path.join(runtime, 'node_modules');
   const out = path.join(appDir, 'runtime');

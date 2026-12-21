@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
 import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
-import { mcpbFiles, SERVER_FILES, MANIFEST } from '../scripts/build-mcpb.mjs';
+import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles } from '../scripts/build-mcpb.mjs';
 
 const require = createRequire(import.meta.url);
 const { startControlServer, unknownEndpoint } = require('../recorder/lib/control.js');
@@ -157,10 +157,26 @@ test('the built extension runs from its own files', async (t) => {
   assert.equal(done.result.isError, false);
 });
 
-test('the extension build is a release tool: not in the app, and no release build calls it yet', async () => {
+test('the extension build is a release tool, and every release build puts the extension in the app', async () => {
   const { RELEASE_ONLY } = await import('../scripts/build-standalone.mjs');
   assert.ok(RELEASE_ONLY.has('scripts/build-mcpb.mjs'));
-  for (const f of ['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs', 'scripts/publish-update.mjs']) {
-    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /build-mcpb\.mjs['"]\)|mcpbFiles|\.mcpb/, f);
-  }
+  assert.match(fs.readFileSync(path.join(ROOT, 'scripts', 'build-standalone.mjs'), 'utf8'), /writeMcpb\(path\.join\(plugin, MCPB_IN_APP\), \{ root: pluginRoot, version \}\)/);
+  for (const f of ['scripts/build-windows.mjs', 'scripts/build-linux.mjs']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /assemble\(\{ appDir, runtime/, `${f} goes through assemble()`);
+});
+
+test('the extension is signed and verified only with both PEM files set, kept outside the repository', () => {
+  const dir = tmp();
+  const cert = path.join(dir, 'cert.pem');
+  const key = path.join(dir, 'key.pem');
+  fs.writeFileSync(cert, 'c');
+  fs.writeFileSync(key, 'k');
+  const ran = [];
+  const run = (cmd, args) => (ran.push(args.slice(2, 3)[0]), { status: 0 });
+  assert.equal(writeMcpb(path.join(dir, 'a.mcpb'), { env: {}, run }).signed, false);
+  assert.deepEqual(ran, []);
+  assert.equal(writeMcpb(path.join(dir, 'b.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run }).signed, true);
+  assert.deepEqual(ran, ['sign', 'verify']);
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: cert }), /both/);
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: MANIFEST, CALL_MD_MCPB_KEY: MANIFEST }), /inside the repository/);
+  assert.throws(() => writeMcpb(path.join(dir, 'c.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: () => ({ status: 1, stderr: 'bad cert' }) }), /mcpb sign failed: bad cert/);
 });

@@ -472,3 +472,85 @@ test('Codex 6: a version missing any array summary.md needs is refused, and swit
     assert.deepEqual(ctx.snapshot(), before);
   }
 });
+
+// ---- Codex round 4 (9605d24)
+
+test('round 4 · 1: the version shown is never the one evicted at the cap; summary.md still follows the new one', async (t) => {
+  const reply = (n) => ({ ...first, overview: [{ text: `Version ${n}.`, source: 0 }] });
+  const ctx = await ready(t, { replies: [first, reply(2), reply(3), reply(4), reply(5), reply(6)] });
+  for (let n = 2; n <= 5; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job; // 5 versions
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, true); // v2 shown
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t); // summary.md stays on v2 for now
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'ask 6' }).job;
+  const list = appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.instruction);
+  assert.deepEqual(list, [null, 'ask 2', 'ask 4', 'ask 5', 'ask 6'], 'v3 went, not the shown v2');
+  assertConverges(ctx);
+  assert.match(fs.readFileSync(path.join(ctx.dir, 'summary.md'), 'utf8'), /Version 6\./);
+});
+
+test('round 4 · 2: once summary.md has followed, an older version the person restores is theirs and stays', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const v1 = ctx.snapshot()['summary.md'];
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(history(ctx).pending, null, 'settled: nothing pending');
+  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), v1); // they put version 1 back by hand
+  assert.equal(Commit.derive(ctx.dir), 'edited');
+  appData.callDetail(ctx.root, ctx.id);
+  assert.equal(fs.readFileSync(path.join(ctx.dir, 'summary.md'), 'utf8'), v1, 'never overwritten');
+});
+
+test('round 4 · 3: while the pointer can\'t be read, ticks and the page wait instead of using summary.json', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (f, ...rest) { if (String(f).endsWith(V.VERSIONS_JSON)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real.call(this, f, ...rest); });
+  assert.equal(Commit.committedJson(ctx.dir), undefined);
+  assert.deepEqual(appData.setTick(ctx.root, ctx.id, 'Check the release Thursday.', true), { ok: false, message: 'Call.md couldn’t save that. Try again.' });
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'pending', 'the page waits');
+  fs.readFileSync.mock.restore();
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready', 'not cached: the next read shows it');
+  assert.equal(appData.setTick(ctx.root, ctx.id, 'Check the release Thursday.', true).ok, true);
+});
+
+test('round 4 · 4: Call.md\'s writers take a lock; another process holding it means no write at all, and a dead one\'s lock is taken over', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const lock = path.join(ctx.dir, 'summary-versions.lock');
+  fs.writeFileSync(lock, 'another process\n'); // held, fresh
+  const before = ctx.snapshot();
+  assert.deepEqual(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }), { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' });
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, false);
+  assert.deepEqual(ctx.snapshot(), before, 'nothing written while another process holds it');
+  // Taken while a rewrite was already running: its save is refused at the end, and said so.
+  fs.rmSync(lock);
+  const running = ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' });
+  fs.writeFileSync(lock, 'another process\n');
+  await running.job;
+  assert.deepEqual(ctx.snapshot(), before);
+  assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.']);
+  assert.equal(Commit.derive(ctx.dir), 'pending');
+  const old = (Date.now() - 120_000) / 1000;
+  fs.utimesSync(lock, old, old); // its process died long ago
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+  assert.equal(fs.existsSync(lock), false, 'released after use');
+});
+
+test('round 4 · 5: re-heading a lagging summary.md to "# Release ## Overview for team" is still Call.md\'s: it moves forward, header kept', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t); // summary.md stays on v1
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  fs.writeFileSync(mdFile, fs.readFileSync(mdFile, 'utf8').replace(/^# Release$/m, '# Release ## Overview for team'));
+  assert.equal(Commit.markdownOwner(fs.readFileSync(mdFile, 'utf8'), V.parseVersions(history(ctx))), 'behind');
+  assert.doesNotMatch(Commit.committedMarkdown(ctx.dir, { io: failAt('summary.md', 'ENOSPC', t) }), /The team agreed on Friday\./, 'v1 never shows');
+  assertConverges(ctx);
+  const md = fs.readFileSync(mdFile, 'utf8');
+  assert.match(md, /^# Release ## Overview for team$/m);
+  assert.match(md, /## Risks/);
+});
+
+test('round 4 · core: an instruction over 2,000 characters is refused visibly, never cut', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  assert.deepEqual(ctx.rec.rewriteSummary(ctx.id, { instruction: `${'x'.repeat(2000)}, add risks` }), { ok: false, message: 'Keep it under 2,000 characters.' });
+  assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'x'.repeat(2000) }).ok, true);
+});

@@ -108,9 +108,10 @@ function summaryOrder(order, summary) {
   if (!Array.isArray(order)) return null;
   const has = (key) => key === 'extra' ? Boolean(summary.extra) : Array.isArray(summary[key]) && summary[key].length > 0;
   const asked = [...new Set(order.filter(key => ORDERABLE.includes(key) && has(key)))];
-  const all = [...asked, ...ORDERABLE.filter(key => has(key) && !asked.includes(key))];
-  const usual = ORDERABLE.filter(has);
-  return all.join() === usual.join() ? null : all;
+  if (!asked.length) return null;
+  // An order the reply gives is kept as given, even when it matches one default: the page's and summary.md's
+  // defaults differ, so "the usual order" isn't one thing to strip back to.
+  return [...asked, ...ORDERABLE.filter(key => has(key) && !asked.includes(key))];
 }
 
 const markdownText = text => String(text).replace(/([\\`*_{}\[\]<>])/g, '\\$1');
@@ -150,7 +151,9 @@ function hasSummaryPlaceholder(text) {
 }
 function summaryBodyHash(text) {
   text = normalizeSummaryText(text);
-  const at = text.indexOf('## Overview');
+  // The same standalone heading markdownFor and mergeSummaryMarkdown use: "## Overview" inside a title line (a
+  // header the person edited) is never mistaken for where the body starts.
+  const at = text.search(OVERVIEW);
   const body = at < 0 ? text : text.slice(at);
   return createHash('sha256').update(body.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim()).digest('hex');
 }

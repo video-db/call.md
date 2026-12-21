@@ -54,7 +54,9 @@ function parseVersions(saved) {
   const list = saved.versions.map(cleanEntry);
   if (!list.length || list.length > MAX_VERSIONS || list.some((v) => !v)) return null;
   if (!Number.isInteger(saved.current) || saved.current < 0 || saved.current >= list.length) return null;
-  return { current: saved.current, versions: list };
+  // pending: the Markdown body hash summary.md had when this pointer was written, until summary.md has followed it.
+  if (saved.pending !== undefined && saved.pending !== null && !(typeof saved.pending === 'string' && HASH.test(saved.pending))) return null;
+  return { current: saved.current, versions: list, pending: saved.pending || null };
 }
 
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
@@ -68,21 +70,30 @@ function seedVersions(summaryJson) {
 function addVersion(state, entry) {
   const clean = cleanEntry(entry);
   if (!state || !clean) return state;
-  const versions = [...state.versions, clean];
-  while (versions.length > MAX_VERSIONS) versions.splice(1, 1);
-  return { current: versions.length - 1, versions };
+  const shown = state.versions[state.current];
+  const versions = [...state.versions];
+  // Past MAX_VERSIONS the oldest rewrite goes, but never the first summary and never the one shown now: summary.md
+  // holds it until it follows the new version, and its hash must stay known until then.
+  while (versions.length + 1 > MAX_VERSIONS) {
+    const i = versions.findIndex((v, k) => k > 0 && v !== shown);
+    if (i < 0) break;
+    versions.splice(i, 1);
+  }
+  versions.push(clean);
+  return { current: versions.length - 1, versions, pending: shown.markdown_hash };
 }
 
 /** The same versions with another one shown, or null for an index that isn't there. */
 function selectVersion(state, index) {
   if (!state || !Number.isInteger(index) || index < 0 || index >= state.versions.length) return null;
-  return { current: index, versions: state.versions };
+  return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash };
 }
 
 /** For the call's page: { count, current, list: [{ at, instruction }] }, never the summaries themselves. */
 function publicVersions(state) {
   if (!state) return null;
-  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ at: v.at, instruction: v.instruction })) };
+  // id: a stable name for each version (its body hash, shortened), so the page sees a replaced version as new.
+  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ id: v.markdown_hash.slice(0, 16), at: v.at, instruction: v.instruction })) };
 }
 
 /** The last instructions used, newest first, each once, for the composer's recent chips. */

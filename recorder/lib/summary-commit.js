@@ -12,7 +12,10 @@
  * - once it is written, the derived files are only brought forward to it, at any later read (also after a restart);
  * - summary.md is replaced only while its body is one Call.md wrote (its hash is one of the versions'), and its
  *   exact text is rechecked before every rename attempt, so the person's own edits always win and are never touched;
- * - every write rechecks the exact text it read, so nothing written by someone else meanwhile is overwritten.
+ * - every write rechecks the exact text it read, so nothing written by someone else meanwhile is overwritten, and
+ *   Call.md's own writers (a second Call.md process, its MCP server) take a lock (lib/file-lock.js) around them;
+ * - summary.md follows the pointer only from the version it showed when the pointer was written ("pending"): once it
+ *   has followed, any other text in it, an older version restored by the person included, is theirs.
  */
 
 const fs = require('fs');
@@ -21,6 +24,10 @@ const store = require('./store');
 const { userPath } = require('./paths');
 const { VERSIONS_JSON, parseVersions, seedVersions } = require('./summary-versions');
 const SUMMARY = require('./summary-ai');
+const { withLock } = require('./file-lock');
+
+const LOCK = 'summary-versions.lock';
+const locked = (dir, fn, busy) => withLock(path.join(dir, LOCK), fn, { busy });
 
 /** A file's text, null when it doesn't exist, or { error } when it can't be read (never mistaken for missing). */
 function readText(file) {
@@ -66,11 +73,14 @@ function loadVersions(dir, summaryJson) {
  * or BUSY when it exists but can't be read right now.
  */
 const BUSY = Object.freeze({ busy: true });
-function savedHistory(dir) {
+function savedHistory(dir, { withText = false } = {}) {
   const text = readText(path.join(dir, VERSIONS_JSON));
   if (text === null) return null;
   if (!isText(text)) return BUSY;
-  try { return parseVersions(JSON.parse(text)) || false; } catch { return false; }
+  let versions = null;
+  try { versions = parseVersions(JSON.parse(text)); } catch { versions = null; }
+  if (!versions) return false;
+  return withText ? { ...versions, text } : versions;
 }
 
 /** summary.md for `entry` under the header the file has now (title, date, recording link: theirs or Call.md's). */
@@ -98,7 +108,7 @@ function markdownOwner(md, versions) {
   if (!isText(md)) return 'theirs';
   const hash = SUMMARY.summaryBodyHash(md);
   if (hash === versions.versions[versions.current].markdown_hash) return 'current';
-  return versions.versions.some((v) => v.markdown_hash === hash) ? 'behind' : 'theirs';
+  return versions.pending && hash === versions.pending ? 'behind' : 'theirs';
 }
 
 /**
@@ -107,7 +117,10 @@ function markdownOwner(md, versions) {
  * person's own: left as it is), or 'pending' (a write failed or a file couldn't be read: the next read tries again).
  */
 function derive(dir, { io = defaultIo() } = {}) {
-  const versions = savedHistory(dir);
+  return locked(dir, () => deriveLocked(dir, io), 'pending');
+}
+function deriveLocked(dir, io) {
+  const versions = savedHistory(dir, { withText: true });
   if (versions === null) return 'none';
   if (versions === BUSY) return 'pending';
   if (versions === false) return 'unreadable';
@@ -120,9 +133,13 @@ function derive(dir, { io = defaultIo() } = {}) {
   try {
     if (!sameSummary(json, entry)) writeIfUnchanged(jsonFile, `${JSON.stringify(jsonFor(json, entry), null, 2)}\n`, jsonText, io);
     const owner = markdownOwner(md, versions);
-    if (owner === 'theirs') return 'edited';
     if (owner === 'behind') writeIfUnchanged(mdFile, markdownFor(dir, entry, md), md, io);
-    return 'settled';
+    // summary.md has followed (or is the person's own now): nothing is pending any more.
+    if (versions.pending) {
+      const { text, ...rest } = versions;
+      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, pending: null }, null, 2)}\n`, text, io);
+    }
+    return owner === 'theirs' ? 'edited' : 'settled';
   } catch {
     return 'pending'; // a full disk, a busy file, or a file changed meanwhile: left as it is, tried again later
   }
@@ -135,20 +152,26 @@ function derive(dir, { io = defaultIo() } = {}) {
  * nothing changed at all.
  */
 function commitVersions(dir, versions, expected, { io = defaultIo() } = {}) {
-  try {
-    writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(versions, null, 2)}\n`, expected, io);
-  } catch (error) {
-    return { ok: false, reason: error && error.code === 'SUMMARY_CHANGED' ? 'changed' : 'error', error };
-  }
-  return { ok: true, derived: derive(dir, { io }) };
+  return locked(dir, () => {
+    try {
+      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(versions, null, 2)}\n`, expected, io);
+    } catch (error) {
+      return { ok: false, reason: error && error.code === 'SUMMARY_CHANGED' ? 'changed' : 'error', error };
+    }
+    return { ok: true, derived: deriveLocked(dir, io) };
+  }, { ok: false, reason: 'busy' });
 }
 
-/** summary.json as committed: the saved pointer's version (even before the file has caught up), else the file. */
+/**
+ * summary.json as committed: the saved pointer's version (even before the file has caught up), else the file.
+ * undefined while the pointer exists but can't be read: callers wait and try again rather than guess.
+ */
 function committedJson(dir, { io } = {}) {
   derive(dir, io ? { io } : {});
   const json = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
   const versions = savedHistory(dir);
-  if (!versions || versions === BUSY) return json; // summary.json only ever holds a committed version
+  if (versions === BUSY) return undefined;
+  if (!versions) return json;
   return jsonFor(json, versions.versions[versions.current]);
 }
 

@@ -112,7 +112,9 @@ function ticked(dir, items) {
 function setTick(dataDir, id, item, done) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const items = actionItemsOf(Commit.committedJson(dir));
+  const committed = Commit.committedJson(dir);
+  if (committed === undefined) return { ok: false, message: 'Call.md couldn’t save that. Try again.' }; // wait, never guess
+  const items = actionItemsOf(committed);
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
   const kept = ticked(dir, items).filter((t) => t !== item);
   store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
@@ -133,14 +135,20 @@ function callDetail(dataDir, id, options = {}) {
   const model = R.buildReview(R.loadMeeting(found.dir), options);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
-  model.summaryData = Commit.committedJson(found.dir); // the shown version, even before summary.json caught up
-  if (model.summaryData?.status === 'ready' && model.summaryData.markdown_hash !== summaryBodyHash(Commit.committedMarkdown(found.dir))) {
-    model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
+  // The shown version, even before summary.json caught up. While the pointer or summary.md can't be read, the page
+  // waits (the summary shows as being written) and nothing is cached, so the next refresh tries again.
+  const data = Commit.committedJson(found.dir);
+  let busy = data === undefined;
+  model.summaryData = busy ? { status: 'pending' } : data;
+  if (!busy && model.summaryData?.status === 'ready') {
+    const md = Commit.committedMarkdown(found.dir);
+    if (md === '' && fs.existsSync(P.userPath(path.join(found.dir, 'summary.md')))) busy = true;
+    else if (model.summaryData.markdown_hash !== summaryBodyHash(md)) model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
   }
   model.ticks = ticked(found.dir, actionItemsOf(model.summaryData));
   if (detailCache.size >= 20) detailCache.delete(detailCache.keys().next().value);
   const waits = Object.values(model.waitUntil || {}).filter(v => Number.isFinite(v) && v > now);
-  detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
+  if (!busy) detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
   return model;
 }
 

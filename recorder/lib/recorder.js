@@ -6203,6 +6203,7 @@ class Recorder {
     if (derived === 'pending') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
     if (derived === 'edited') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
     const current = Commit.committedJson(dir);
+    if (current === undefined) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
     if (current?.status !== 'ready') return { ok: false, reason: 'none', message: 'This call has no written summary to rewrite.' };
     // Only a readable summary.md that differs is the person's edit; one that can't be read now is a failure, not an edit.
     const markdown = Commit.readText(path.join(dir, 'summary.md'));
@@ -6242,6 +6243,8 @@ class Recorder {
    */
   rewriteSummary(meetingId, { instruction = '', chips = 0 } = {}) {
     if (this.closed || this.quitting) return { ok: false, message: 'Call.md is closing.' };
+    // Over the limit is refused, never cut: the person sees why, and nothing they typed is silently dropped.
+    if (typeof instruction === 'string' && instruction.replace(/\r\n?/g, '\n').trim().length > Versions.MAX_INSTRUCTION) return { ok: false, message: 'Keep it under 2,000 characters.' };
     const words = Versions.cleanInstruction(instruction);
     if (!words) return { ok: false, message: 'Say what should change.' };
     const ready = this.summaryRewritable(meetingId);

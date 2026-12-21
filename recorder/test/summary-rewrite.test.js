@@ -67,9 +67,10 @@ async function ready(t, opts) {
 
 test('versions: the first summary seeds version 1; past five the oldest rewrite goes, never the first', () => {
   const summary = (n) => ({ overview: [{ text: `v${n}`, at: 0, quote: '' }], keyPoints: [], decisions: [], actionItems: [] });
-  let state = V.seedVersions({ status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1) });
+  const hash = (n) => n.toString(16).padStart(64, '0');
+  let state = V.seedVersions({ status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1), markdown_hash: hash(1) });
   assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ at: 1, instruction: null }] });
-  for (let n = 2; n <= 7; n++) state = V.addVersion(state, { at: n, engine: 'codex', summary: summary(n), instruction: `ask ${n}` });
+  for (let n = 2; n <= 7; n++) state = V.addVersion(state, { at: n, engine: 'codex', summary: summary(n), markdown_hash: hash(n), instruction: `ask ${n}` });
   assert.equal(state.versions.length, V.MAX_VERSIONS);
   assert.deepEqual(state.versions.map((v) => v.summary.overview[0].text), ['v1', 'v4', 'v5', 'v6', 'v7']);
   assert.equal(state.current, 4);
@@ -82,10 +83,14 @@ test('versions: the first summary seeds version 1; past five the oldest rewrite 
   // Nothing to start from: no versions. A damaged file is refused as a whole, never trimmed or reseeded.
   assert.equal(V.seedVersions({ status: 'failed' }), null);
   assert.equal(V.parseVersions({ versions: 'junk' }), null);
-  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }], current: 9 }), null);
-  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }, { nope: 1 }], current: 0 }), null);
-  assert.equal(V.parseVersions({ versions: Array.from({ length: 6 }, (_, i) => ({ summary: summary(i) })), current: 0 }), null);
-  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }], current: 0 }).versions.length, 1);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2), markdown_hash: hash(2) }], current: 9 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2), markdown_hash: hash(2) }, { nope: 1 }], current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: Array.from({ length: 6 }, (_, i) => ({ summary: summary(i), markdown_hash: hash(i) })), current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2), markdown_hash: hash(2) }], current: 0 }).versions.length, 1);
+  // Every entry carries its Markdown body's hash, and every array summary.md is written from.
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }], current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: { ...summary(2), actionItems: undefined }, markdown_hash: hash(2) }], current: 0 }), null);
+  assert.equal(V.seedVersions({ status: 'ready', summary: summary(1) }), null, 'no hash, no seed');
 });
 
 test('instructions: cleaned and capped; recent ones newest first, each once, three at most', () => {
@@ -274,16 +279,4 @@ test('six rewrites keep five versions with the first one, and summary.md always 
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
   assert.match(ctx.text(), /The team agreed on Friday\./);
   assert.equal(ctx.state().markdown_hash, S.summaryBodyHash(ctx.text()));
-});
-
-test('replaceSummaryMarkdown only replaces the summary Call.md wrote', () => {
-  const meta = { title: 'Release', startedAt: Date.parse('2026-12-10T09:00:00Z'), durationSec: 60 };
-  const a = md.renderSummaryMarkdown(meta, { overview: 'A', keyPoints: [], decisions: [], actionItems: [] });
-  const b = md.renderSummaryMarkdown({ ...meta, title: 'Renamed' }, { overview: 'B', keyPoints: [], decisions: [], actionItems: [] });
-  const out = S.replaceSummaryMarkdown(a, b, S.summaryBodyHash(a));
-  assert.match(out, /^# Release\n/, 'the header stays');
-  assert.match(out, /## Overview\n\nB\n/);
-  assert.equal(S.replaceSummaryMarkdown(a + '\nmine', b, S.summaryBodyHash(a)), null);
-  assert.equal(S.replaceSummaryMarkdown('', b, S.summaryBodyHash('')), null);
-  assert.equal(S.replaceSummaryMarkdown(a, b, undefined), null);
 });

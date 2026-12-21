@@ -65,7 +65,7 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
     events: store.readJsonLines(path.join(dir, 'events.jsonl')),
     // As committed: a Rewrite's unfinished commit never shows on the page, in Share or to Connect (lib/summary-commit.js).
     summary: Commit.committedMarkdown(dir),
-    summaryData: store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null),
+    summaryData: Commit.committedJson(dir), // the shown version, following summary-versions.json
     coach: store.readJson(path.join(dir, COACH_JSON), null),
   };
 }

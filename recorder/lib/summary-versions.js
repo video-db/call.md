@@ -2,8 +2,8 @@
 
 /**
  * A call's summary versions, for Rewrite on its page (pure: no files, no time). summary-versions.json in the call's
- * folder keeps up to MAX_VERSIONS, the first summary always among them; the one shown is copied to summary.json and
- * summary.md, so Copy summary, Share and Connect read whichever the person chose without knowing about versions.
+ * folder keeps up to MAX_VERSIONS, the first summary always among them, each with its Markdown body's hash; "current"
+ * points at the one shown. lib/summary-commit.js writes it and derives summary.json and summary.md from it.
  */
 
 const VERSIONS_JSON = 'summary-versions.json';
@@ -27,16 +27,19 @@ const SECTION_KEYS = ['keyPoints', 'decisions', 'actionItems', 'extra'];
  */
 function isSummary(s) {
   if (!isObject(s) || !isRows(s.overview) || !s.overview.length) return false;
-  if (!['keyPoints', 'decisions', 'actionItems'].every((k) => s[k] === undefined || isRows(s[k]))) return false;
+  // Every array summaryMarkdown and the page read must be there: a version missing one can't be shown.
+  if (!['keyPoints', 'decisions', 'actionItems'].every((k) => isRows(s[k]))) return false;
   if (s.extra !== undefined && !(isObject(s.extra) && typeof s.extra.title === 'string' && s.extra.title.trim() && isRows(s.extra.items) && s.extra.items.length)) return false;
   if (s.order !== undefined && !(Array.isArray(s.order) && s.order.every((k) => SECTION_KEYS.includes(k)) && new Set(s.order).size === s.order.length)) return false;
   return true;
 }
 
+const HASH = /^[0-9a-f]{64}$/;
 function cleanEntry(entry) {
-  if (!entry || typeof entry !== 'object' || !isSummary(entry.summary)) return null;
-  const out = { at: Number.isFinite(entry.at) ? entry.at : 0, engine: typeof entry.engine === 'string' ? entry.engine : 'videodb', summary: entry.summary };
+  if (!entry || typeof entry !== 'object' || !isSummary(entry.summary) || typeof entry.markdown_hash !== 'string' || !HASH.test(entry.markdown_hash)) return null;
+  const out = { at: Number.isFinite(entry.at) ? entry.at : 0, engine: typeof entry.engine === 'string' ? entry.engine : 'videodb', summary: entry.summary, markdown_hash: entry.markdown_hash };
   if (typeof entry.model === 'string') out.model = entry.model;
+  for (const key of ['fell_back_from', 'fallback_reason']) if (typeof entry[key] === 'string' && entry[key]) out[key] = entry[key];
   const instruction = cleanInstruction(entry.instruction);
   out.instruction = instruction || null;
   return out;
@@ -57,7 +60,8 @@ function parseVersions(saved) {
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
 function seedVersions(summaryJson) {
   if (!summaryJson || summaryJson.status !== 'ready' || !isSummary(summaryJson.summary)) return null;
-  return { current: 0, versions: [cleanEntry({ at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, instruction: null })] };
+  const first = cleanEntry({ at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, markdown_hash: summaryJson.markdown_hash, instruction: null });
+  return first ? { current: 0, versions: [first] } : null;
 }
 
 /** A new version, shown at once. Past MAX_VERSIONS the oldest rewrite goes; the first summary never does. */

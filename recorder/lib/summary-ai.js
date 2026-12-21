@@ -165,18 +165,4 @@ function mergeSummaryMarkdown(current, generated) {
   return kept.slice(0, kept.search(OVERVIEW)) + (from >= 0 ? written.slice(from) : written);
 }
 
-/**
- * summary.md with another written summary in place of the current one (a rewrite, or another version chosen): the
- * header above the Overview heading kept, everything from it replaced. Only while the file is still the summary Call.md
- * wrote (its body matches writtenHash); a person's edits are never replaced, and that is null.
- */
-function replaceSummaryMarkdown(current, generated, writtenHash) {
-  if (!current || typeof writtenHash !== 'string' || summaryBodyHash(current) !== writtenHash) return null;
-  const kept = normalizeSummaryText(current);
-  const written = normalizeSummaryText(generated);
-  const at = kept.search(OVERVIEW), from = written.search(OVERVIEW);
-  if (at < 0 || from < 0) return null;
-  return kept.slice(0, at) + written.slice(from);
-}
-
-module.exports = { MAX_SUMMARY_PROMPT, ORDERABLE, replaceSummaryMarkdown, summaryOrder, SUMMARY_MODEL, SUMMARY_MAX_TOKENS, SUMMARY_JSON, summaryPromptFrom, summaryTitleFrom, summarySources, summaryPrompt, parseSummary, summaryMarkdown, hasSummaryPlaceholder, mergeSummaryMarkdown, summaryBodyHash, normalizeSummaryText };
+module.exports = { MAX_SUMMARY_PROMPT, ORDERABLE, summaryOrder, SUMMARY_MODEL, SUMMARY_MAX_TOKENS, SUMMARY_JSON, summaryPromptFrom, summaryTitleFrom, summarySources, summaryPrompt, parseSummary, summaryMarkdown, hasSummaryPlaceholder, mergeSummaryMarkdown, summaryBodyHash, normalizeSummaryText };

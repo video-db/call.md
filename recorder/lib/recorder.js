@@ -5220,9 +5220,6 @@ class Recorder {
 
   linkRecordingInSummary(dir, playerUrl) {
     if (!playerUrl) return;
-    // A summary version still being committed (lib/summary-commit.js) is settled first; if it can't be yet, the link
-    // waits (info.json keeps it, and the next version written carries it) rather than touch an uncommitted file.
-    if (Commit.recoverSummary(dir) === 'pending') return;
     const file = path.join(dir, 'summary.md');
     const text = Commit.readText(file);
     if (typeof text !== 'string' || !text) return;
@@ -6200,17 +6197,20 @@ class Recorder {
   summaryRewritable(meetingId) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     if (this.summaryJobs.has(meetingId)) return { ok: false, reason: 'busy', message: 'The summary is already being written.' };
-    // A commit interrupted earlier (a crash, a full disk) is finished or undone first (lib/summary-commit.js).
-    if (['pending', 'unreadable'].includes(Commit.recoverSummary(dir))) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
-    const current = store.readJson(path.join(dir, SUMMARY.SUMMARY_JSON), null);
+    // The derived files are brought forward to the saved history first (lib/summary-commit.js); never back.
+    const derived = Commit.derive(dir, this.summaryIo ? { io: this.summaryIo } : {});
+    if (derived === 'unreadable') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s earlier summaries.' };
+    if (derived === 'pending') return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t finish saving this summary. Try again.' };
+    if (derived === 'edited') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
+    const current = Commit.committedJson(dir);
     if (current?.status !== 'ready') return { ok: false, reason: 'none', message: 'This call has no written summary to rewrite.' };
     // Only a readable summary.md that differs is the person's edit; one that can't be read now is a failure, not an edit.
     const markdown = Commit.readText(path.join(dir, 'summary.md'));
     if (typeof markdown !== 'string' && markdown !== null) return { ok: false, reason: 'unreadable', message: 'Call.md couldn’t read this call’s summary. Try again.' };
-    if (current.markdown_hash !== SUMMARY.summaryBodyHash(markdown || '')) return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
     const loaded = Commit.loadVersions(dir, current);
     if (!loaded.ok) return { ok: false, reason: loaded.reason === 'none' ? 'none' : 'unreadable', message: loaded.reason === 'none' ? 'This call has no written summary to rewrite.' : 'Call.md couldn’t read this call’s earlier summaries.' };
-    return { ok: true, dir, current, markdown, versions: loaded.versions };
+    if (Commit.markdownOwner(markdown, loaded.versions) !== 'current') return { ok: false, reason: 'edited', message: 'Your saved summary is kept.' };
+    return { ok: true, dir, current, markdown, versions: loaded.versions, historyText: loaded.text };
   }
 
   /** Whether this call's summary is being rewritten now, for its page's Rewriting… state. */
@@ -6219,23 +6219,19 @@ class Recorder {
   }
 
   /**
-   * Shows one version: summary.md, summary.json and summary-versions.json written as one commit (lib/summary-commit.js),
-   * only while summary.md is still exactly the text checked in ready.markdown, so the person's edits always win.
-   * { ok: true } or { ok: false, reason: 'edited' | 'error' }.
+   * Shows one version: ONE atomic write of summary-versions.json, the pointer (lib/summary-commit.js), only while that
+   * file is still exactly as read. summary.json and summary.md then follow it, forward only. { ok: true } once
+   * committed; { ok: true, edited: true } when summary.md became the person's own meanwhile (theirs stays); or
+   * { ok: false, reason: 'error' | 'changed' } with nothing changed.
    */
-  commitSummaryVersion(ready, versions, extra = {}) {
-    const { dir, current, markdown } = ready;
-    const entry = versions.versions[versions.current];
-    const info = store.readJson(path.join(dir, 'info.json'), {});
-    const generated = SUMMARY.summaryMarkdown({ title: info.title, startedAt: Date.parse(info.started_at), durationSec: info.duration_sec, attendees: info.attendees, playerUrl: info.export?.player_url, recordingPending: info.export?.status === 'pending' }, entry.summary);
-    const replaced = SUMMARY.replaceSummaryMarkdown(markdown, generated, current.markdown_hash);
-    if (replaced === null) return { ok: false, reason: 'edited' };
-    const json = { ...current, ...extra, status: 'ready', at: Date.now(), engine: entry.engine, model: entry.model, summary: entry.summary, markdown_hash: SUMMARY.summaryBodyHash(replaced) };
-    for (const key of ['fell_back_from', 'fallback_reason']) if (!(key in extra)) delete json[key];
-    const next = { md: replaced, json: `${JSON.stringify(json, null, 2)}\n`, versions: `${JSON.stringify(versions, null, 2)}\n` };
-    const out = Commit.commitSummary(dir, next, { expectMarkdown: markdown, ...(this.summaryIo ? { io: this.summaryIo } : {}) });
-    if (!out.ok && out.reason === 'error') this.log('warn', 'summary version not saved', { reason: out.error?.code || 'error', recovered: out.recovered });
-    return out.ok ? { ok: true } : { ok: false, reason: out.reason };
+  commitSummaryVersion(ready, versions) {
+    const out = Commit.commitVersions(ready.dir, versions, ready.historyText, this.summaryIo ? { io: this.summaryIo } : {});
+    if (!out.ok) {
+      this.log('warn', 'summary version not saved', { reason: out.reason, code: out.error?.code || null });
+      return { ok: false, reason: out.reason };
+    }
+    if (out.derived === 'pending') this.log('info', 'summary files follow the new version later', {});
+    return { ok: true, ...(out.derived === 'edited' ? { edited: true } : {}) };
   }
 
   /**
@@ -6279,10 +6275,12 @@ class Recorder {
         // failure the window reports, and nothing is written.
         if (!now.ok && now.reason === 'edited') return finish('skipped', 'existing', null);
         if (!now.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
-        const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, instruction: words };
-        const saved = this.commitSummaryVersion(now, Versions.addVersion(now.versions, entry), written.fallback);
-        if (!saved.ok && saved.reason === 'edited') return finish('skipped', 'existing', null);
+        // The body's hash identifies this version's summary.md, whatever header the file has (lib/summary-commit.js).
+        const markdownHash = SUMMARY.summaryBodyHash(SUMMARY.summaryMarkdown({ title: '', startedAt: 0, durationSec: 0 }, written.summary));
+        const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, markdown_hash: markdownHash, instruction: words, ...written.fallback };
+        const saved = this.commitSummaryVersion(now, Versions.addVersion(now.versions, entry));
         if (!saved.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
+        if (saved.edited) return finish('skipped', 'existing', null);
         return finish('ready');
       } catch (error) {
         const credit = credits.asInsufficientCredit(error, this.billingUrl());
@@ -6322,7 +6320,7 @@ class Recorder {
     if (!versions) return { ok: false, message: 'That version is no longer there.' };
     if (versions.current === ready.versions.current) return { ok: true };
     const saved = this.commitSummaryVersion(ready, versions);
-    if (!saved.ok) return { ok: false, message: saved.reason === 'edited' ? 'Your saved summary is kept.' : 'Couldn’t switch to that version. Try again.' };
+    if (!saved.ok) return { ok: false, message: 'Couldn’t switch to that version. Try again.' };
     this.track('callmd_summary_version_shown', { version: versions.current + 1, count: versions.versions.length });
     this.rewriteChanged(meetingId);
     return { ok: true };

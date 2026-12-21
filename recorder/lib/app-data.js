@@ -112,7 +112,7 @@ function ticked(dir, items) {
 function setTick(dataDir, id, item, done) {
   const dir = callDir(dataDir, id);
   if (!dir || typeof item !== 'string' || typeof done !== 'boolean') return { ok: false };
-  const items = actionItemsOf(store.readJson(path.join(dir, 'summary.json'), null));
+  const items = actionItemsOf(Commit.committedJson(dir));
   if (!items.includes(item)) return { ok: false, message: 'This action item is no longer in the summary.' };
   const kept = ticked(dir, items).filter((t) => t !== item);
   store.writeJson(path.join(dir, ACTIONS_JSON), { done: done ? [...kept, item] : kept });
@@ -123,8 +123,8 @@ function callDetail(dataDir, id, options = {}) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
   const now = options.now || Date.now();
-  // A summary commit interrupted earlier (a crash, a full disk) is finished or undone before the call is read.
-  Commit.recoverSummary(found.dir);
+  // The summary files are brought forward to the saved version pointer before the call is read (never back).
+  Commit.derive(found.dir);
   const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', Versions.VERSIONS_JSON, 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
@@ -133,8 +133,8 @@ function callDetail(dataDir, id, options = {}) {
   const model = R.buildReview(R.loadMeeting(found.dir), options);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
-  model.summaryData = store.readJson(path.join(found.dir, 'summary.json'), null);
-  if (model.summaryData?.status === 'ready' && model.summaryData.markdown_hash !== summaryBodyHash(store.readText(path.join(found.dir, 'summary.md')))) {
+  model.summaryData = Commit.committedJson(found.dir); // the shown version, even before summary.json caught up
+  if (model.summaryData?.status === 'ready' && model.summaryData.markdown_hash !== summaryBodyHash(Commit.committedMarkdown(found.dir))) {
     model.summaryData = { status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' };
   }
   model.ticks = ticked(found.dir, actionItemsOf(model.summaryData));
@@ -151,7 +151,7 @@ function callDetail(dataDir, id, options = {}) {
 function summaryVersions(dataDir, id) {
   const dir = callDir(dataDir, id);
   if (!dir) return null;
-  const loaded = Commit.loadVersions(dir, store.readJson(path.join(dir, 'summary.json'), null));
+  const loaded = Commit.loadVersions(dir, Commit.committedJson(dir));
   return loaded.ok ? Versions.publicVersions(loaded.versions) : null;
 }
 

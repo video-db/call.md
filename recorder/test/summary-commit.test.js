@@ -1,10 +1,9 @@
 'use strict';
 require('./temp.cjs');
 
-// A summary version is one commit across summary.md, summary.json and summary-versions.json (lib/summary-commit.js):
-// a failed write puts everything back, a failed roll-back is finished on the next read (also after a restart), the
-// history is seeded only when it doesn't exist, a hand edit to summary.md wins at every rename attempt, and only a
-// Rewrite may add an extra section or an order, on every engine.
+// Summary versions are roll-forward only (lib/summary-commit.js): summary-versions.json is the pointer, written in one
+// atomic step; summary.json and summary.md follow it forward and readers follow the pointer. Nothing is ever rolled
+// back or deleted, the person's own summary.md always wins, and only a Rewrite may add an extra section or an order.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -26,7 +25,7 @@ const sources = S.summarySources([
 ]);
 const first = { overview: [{ text: 'The team agreed on Friday.', source: 0 }], decisions: [{ text: 'Ship Friday.', source: 0 }], actionItems: [{ text: 'Check the release Thursday.', source: 1 }] };
 const rewritten = { ...first, overview: [{ text: 'Friday ship, one risk.', source: 0 }], extra: { title: 'Risks', items: [{ text: 'Pricing may collide.', source: 2 }] }, order: ['extra', 'actionItems'] };
-const FILES = ['summary.md', 'summary.json', V.VERSIONS_JSON, Commit.JOURNAL];
+const FILES = ['summary.md', 'summary.json', V.VERSIONS_JSON];
 const enospc = () => Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
 
 function fixture(t, { replies = [first], settings: patch = {}, codex = null } = {}) {
@@ -67,7 +66,6 @@ function failingIo(fail) {
       if (fail(path.basename(file), n)) throw enospc();
       return store.writeFileAtomic(file, text, undefined, opts);
     },
-    remove: (file) => fs.unlinkSync(file),
   };
 }
 
@@ -78,75 +76,144 @@ async function ready(t, opts) {
   return ctx;
 }
 
-for (const target of ['summary.md', V.VERSIONS_JSON, 'summary.json', Commit.JOURNAL]) {
-  test(`a full disk at ${target} during a rewrite leaves every file exactly as it was, version 1 included`, async (t) => {
+const read = (dir, name) => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return null; } };
+const plain = (text) => String(text).replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim();
+
+test('a full disk at the pointer (summary-versions.json) changes nothing, says so, and works once there is room', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  ctx.rec.summaryIo = failingIo((file) => file === V.VERSIONS_JSON);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.deepEqual(ctx.snapshot(), before);
+  assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.']);
+  ctx.rec.summaryIo = null;
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+  assert.equal(ctx.json().markdown_hash, S.summaryBodyHash(ctx.snapshot()['summary.md']));
+});
+
+for (const lagging of ['summary.json', 'summary.md']) {
+  test(`a full disk at ${lagging} after the pointer is written: the new version is committed, readers follow it, the files catch up later, nothing is lost`, async (t) => {
     const ctx = await ready(t, { replies: [first, rewritten] });
-    const before = ctx.snapshot();
-    ctx.rec.summaryIo = failingIo((file) => file === target);
+    const v1 = ctx.snapshot();
+    ctx.rec.summaryIo = failingIo((file) => file === lagging);
     await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-    assert.deepEqual(ctx.snapshot(), before);
-    assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.']);
-    assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 1);
-    // And it works once there is room again.
+    assert.deepEqual(ctx.failed, [], 'committed: reported as written');
+    const stuck = ctx.snapshot();
+    assert.equal(stuck[lagging], v1[lagging], `${lagging} is behind`);
+    // Every reader follows the pointer while a file is behind (the disk is still full: the readers' own writes fail too).
+    const full = { io: failingIo(() => true) };
+    assert.equal(Commit.committedJson(ctx.dir, full).summary.extra.title, 'Risks');
+    assert.match(Commit.committedMarkdown(ctx.dir, full), /## Risks/);
+    // Room again: the next read brings the files forward; version 1 is still in the history.
     ctx.rec.summaryIo = null;
-    await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-    assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
-    assert.equal(ctx.json().markdown_hash, S.summaryBodyHash(ctx.snapshot()['summary.md']));
+    assert.match(appData.summaryMarkdown(ctx.root, ctx.id), /## Risks/);
+    assert.match(require('../lib/review').loadMeeting(ctx.dir).summary, /## Risks/);
+    assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready');
+    const after = ctx.snapshot();
+    assert.equal(JSON.parse(after['summary.json']).markdown_hash, S.summaryBodyHash(after['summary.md']));
+    assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.instruction), [null, 'Add risks']);
+    assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+    assert.equal(plain(read(ctx.dir, 'summary.md')), plain(v1['summary.md']), 'version 1 comes back intact');
   });
 }
 
-test('a failed switch between versions puts summary.md and the history back', async (t) => {
+test('a failed switch changes nothing', async (t) => {
   const ctx = await ready(t, { replies: [first, rewritten] });
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   const before = ctx.snapshot();
-  ctx.rec.summaryIo = failingIo((file) => file === 'summary.json');
+  ctx.rec.summaryIo = failingIo((file) => file === V.VERSIONS_JSON);
   assert.deepEqual(ctx.rec.selectSummaryVersion(ctx.id, 0), { ok: false, message: 'Couldn’t switch to that version. Try again.' });
   assert.deepEqual(ctx.snapshot(), before);
-  assert.equal(appData.summaryVersions(ctx.root, ctx.id).current, 1);
 });
 
-test('when putting back fails too, the journal stays, and the next read after a restart undoes the commit', async (t) => {
+test('after a rewrite, the person\'s own note in summary.md: their file and the new version both stay, nothing goes back', async (t) => {
   const ctx = await ready(t, { replies: [first, rewritten] });
-  const before = ctx.snapshot();
-  // The disk fills after summary.md is written: the history fails, and so does restoring summary.md.
-  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const stuck = ctx.snapshot();
-  assert.notEqual(stuck[Commit.JOURNAL], null, 'the journal is kept to finish later');
-  assert.notEqual(stuck['summary.md'], before['summary.md'], 'summary.md could not be put back yet');
-  // A restart: a new recorder, and the call page reading the call, with room on the disk again.
-  const rec = ctx.restart();
+  const done = ctx.snapshot();
+  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), `${done['summary.md']}\nMy own notes.\n`);
+  assert.equal(Commit.derive(ctx.dir), 'edited');
   appData.callDetail(ctx.root, ctx.id);
-  assert.deepEqual(ctx.snapshot(), before, 'everything is as it was before the rewrite');
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready', 'the summary shows, not "Your saved summary is kept"');
-  ctx.queue.splice(0, ctx.queue.length, rewritten);
-  await rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const after = ctx.snapshot();
+  assert.match(after['summary.md'], /My own notes\./);
+  assert.equal(after['summary.json'], done['summary.json']);
+  assert.equal(after[V.VERSIONS_JSON], done[V.VERSIONS_JSON]);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing', 'their file is the summary now');
+  assert.match(appData.summaryMarkdown(ctx.root, ctx.id), /My own notes\./, 'Copy gives their text');
+  assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'x' }).message, 'Your saved summary is kept.');
+});
+
+test('a recording link in the header, before or after the files caught up: kept, and the version still shows', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failingIo((file) => file === 'summary.md'); // summary.md stays behind at v1
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  ctx.rec.summaryIo = null;
+  ctx.rec.linkRecordingInSummary(ctx.dir, 'https://console.videodb.io/player/linked');
+  assert.match(read(ctx.dir, 'summary.md'), /player\/linked/);
+  const detail = appData.callDetail(ctx.root, ctx.id);
+  assert.equal(detail.summaryData.status, 'ready');
+  const md = read(ctx.dir, 'summary.md');
+  assert.match(md, /player\/linked/, 'the link stays');
+  assert.match(md, /## Risks/, 'the body caught up under it');
   assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
 });
 
-test('a crash after all three files were written only removes the journal on recovery', async (t) => {
+test('readers never get a mix: summary.md behind and unreadable now, or re-headed while the disk is full', async (t) => {
   const ctx = await ready(t, { replies: [first, rewritten] });
-  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), remove: (f) => { if (f.endsWith(Commit.JOURNAL)) throw enospc(); fs.unlinkSync(f); } };
+  ctx.rec.summaryIo = failingIo((file) => file === 'summary.md' || file === 'summary.json');
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const written = ctx.snapshot();
-  assert.notEqual(written[Commit.JOURNAL], null);
-  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
-  assert.deepEqual(ctx.snapshot(), { ...written, [Commit.JOURNAL]: null });
-  assert.equal(ctx.json().summary.extra.title, 'Risks');
+  const full = { io: failingIo(() => true) };
+  // summary.md can't be read right now: readers get nothing rather than a guess.
+  const fsRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) { if (String(file).endsWith('summary.md')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return fsRead.call(this, file, ...rest); });
+  assert.equal(Commit.committedMarkdown(ctx.dir, full), '');
+  fs.readFileSync.mock.restore();
+  // Re-headed by the person while it is behind, disk still full: the committed version under their header.
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  fs.writeFileSync(mdFile, fs.readFileSync(mdFile, 'utf8').replace(/^# Release$/m, '# Release (mine)'));
+  const out = Commit.committedMarkdown(ctx.dir, full);
+  assert.match(out, /^# Release \(mine\)$/m);
+  assert.match(out, /## Risks/);
+  assert.doesNotMatch(out, /The team agreed on Friday\./, 'never the old body');
 });
 
-test('recovery never replaces a summary.md the person edited after a commit was interrupted', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  const before = ctx.snapshot();
-  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
+test('a history replaced meanwhile (v3 from elsewhere) is never written over: the commit stops and changes nothing', async (t) => {
+  const third = { ...first, overview: [{ text: 'Third version.', source: 0 }] };
+  const ctx = await ready(t, { replies: [first, rewritten, third] });
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), 'My own notes.\n');
-  assert.equal(Commit.recoverSummary(ctx.dir), 'rolled-back');
-  const after = ctx.snapshot();
-  assert.equal(after['summary.md'], 'My own notes.\n');
-  assert.equal(after['summary.json'], before['summary.json']);
-  assert.equal(after[Commit.JOURNAL], null);
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing', 'their text is the summary now');
+  const ready2 = ctx.rec.summaryRewritable(ctx.id);
+  assert.equal(ready2.ok, true);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Third' }).job;
+  const v3 = ctx.snapshot();
+  // A commit prepared against v2's history arrives after v3 was written.
+  const out = ctx.rec.commitSummaryVersion(ready2, V.selectVersion(ready2.versions, 0));
+  assert.deepEqual(out, { ok: false, reason: 'changed' });
+  assert.deepEqual(ctx.snapshot(), v3);
+});
+
+test('an edit between two rename attempts of summary.md wins; the committed version waits behind it', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  let attempts = 0;
+  const busyOnce = (from, to) => {
+    attempts++;
+    if (attempts === 1) {
+      fs.writeFileSync(to, 'Edited while Call.md was saving.\n');
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    fs.renameSync(from, to);
+  };
+  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, { ...o, ...(f.endsWith('summary.md') ? { rename: busyOnce } : {}) }) };
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(attempts, 1, 'no second rename over the edit');
+  assert.equal(read(ctx.dir, 'summary.md'), 'Edited while Call.md was saving.\n');
+  assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing');
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2, 'the rewrite itself is kept in the history');
+});
+
+test('nothing in the summary module ever deletes a file', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'summary-commit.js'), 'utf8');
+  assert.doesNotMatch(src, /unlink|rmSync|\.remove\(/);
 });
 
 test('the history is seeded only when it doesn\'t exist; an unreadable or invalid one is refused and left untouched', async (t) => {
@@ -169,30 +236,6 @@ test('the history is seeded only when it doesn\'t exist; an unreadable or invali
   // Missing: seeded from summary.json, as for any call never rewritten.
   await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
   assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
-});
-
-test('an edit to summary.md between two rename attempts aborts the commit, and the edit wins', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  const before = ctx.snapshot();
-  let attempts = 0;
-  const busyOnce = (from, to) => {
-    attempts++;
-    if (attempts === 1) {
-      fs.writeFileSync(to, 'Edited while Call.md was saving.\n'); // the person saves in their editor
-      throw Object.assign(new Error('busy'), { code: 'EBUSY' }); // and the system refuses the first rename for a moment
-    }
-    fs.renameSync(from, to);
-  };
-  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, { ...o, ...(f.endsWith('summary.md') ? { rename: busyOnce } : {}) }), remove: (f) => fs.unlinkSync(f) };
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  assert.equal(attempts, 1, 'the second attempt never renames over the edit');
-  const after = ctx.snapshot();
-  assert.equal(after['summary.md'], 'Edited while Call.md was saving.\n');
-  assert.equal(after['summary.json'], before['summary.json']);
-  assert.equal(after[V.VERSIONS_JSON], null);
-  assert.equal(after[Commit.JOURNAL], null);
-  assert.deepEqual(ctx.failed, [], 'their edit is not a failure to report');
-  assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false, 'no temp file left');
 });
 
 test('only a Rewrite keeps an extra section and order: automatic summaries ignore them on VideoDB and on Codex', async (t) => {
@@ -242,66 +285,6 @@ test('a busy history or summary read when the reply arrives fails the rewrite, r
   }
 });
 
-// ---- round 2
-
-test('an interrupted commit whose new summary.md the person re-headed is finished, never rolled back: the history stays', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const mdFile = path.join(ctx.dir, 'summary.md');
-  const headed = fs.readFileSync(mdFile, 'utf8').replace(/^# Release$/m, '# Release (renamed by me)');
-  fs.writeFileSync(mdFile, headed);
-  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
-  assert.equal(fs.readFileSync(mdFile, 'utf8'), headed, 'their header stays');
-  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2, 'the history is kept, not deleted');
-  assert.equal(ctx.json().markdown_hash, S.summaryBodyHash(headed), 'summary.json matches the body under their header');
-  assert.equal(ctx.json().summary.extra.title, 'Risks');
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready');
-});
-
-test('a stale journal is never replayed over a later version: it is dropped and the files stay as they are', async (t) => {
-  const third = { ...first, overview: [{ text: 'Third version.', source: 0 }] };
-  const ctx = await ready(t, { replies: [first, rewritten, third] });
-  const v1 = ctx.snapshot();
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const v2 = ctx.snapshot();
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Third' }).job;
-  const v3 = ctx.snapshot();
-  const pick = (snap) => ({ md: snap['summary.md'], versions: snap[V.VERSIONS_JSON], json: snap['summary.json'] });
-  // A journal left from the v1 → v2 commit, now over v3.
-  fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: pick(v1), next: pick(v2) }));
-  assert.equal(Commit.recoverSummary(ctx.dir), 'stale');
-  assert.deepEqual(ctx.snapshot(), v3, 'v3 untouched, and the journal gone');
-  // The same through a read of the call, and through the next Rewrite.
-  fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: pick(v1), next: pick(v2) }));
-  appData.callDetail(ctx.root, ctx.id);
-  assert.deepEqual(ctx.snapshot(), v3);
-  assert.match(ctx.snapshot()['summary.md'], /Third version\./);
-});
-
-test('Copy summary, Share and Connect never get a commit\'s unfinished text', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  const before = ctx.snapshot();
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const after = ctx.snapshot();
-  const plant = () => {
-    // Mid-commit as a crash leaves it: the new summary.md written, the history and summary.json not yet.
-    for (const [name, text] of [['summary.md', after['summary.md']], ['summary.json', before['summary.json']]]) fs.writeFileSync(path.join(ctx.dir, name), text);
-    fs.rmSync(path.join(ctx.dir, V.VERSIONS_JSON), { force: true });
-    fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: { md: before['summary.md'], versions: null, json: before['summary.json'] }, next: { md: after['summary.md'], versions: after[V.VERSIONS_JSON], json: after['summary.json'] } }));
-  };
-  const plain = (text) => text.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim();
-  plant();
-  assert.doesNotMatch(appData.summaryMarkdown(ctx.root, ctx.id), /## Risks/, 'Copy summary');
-  plant();
-  assert.equal(require('../lib/review').loadMeeting(ctx.dir).summary, before['summary.md'], 'the page, Share and Connect read loadMeeting');
-  // When the commit can't be settled yet (the disk is still full), readers get the text from before it.
-  plant();
-  const stuck = { write: () => { throw enospc(); }, remove: () => { throw enospc(); } };
-  assert.equal(plain(Commit.committedMarkdown(ctx.dir, { io: stuck })), plain(before['summary.md']));
-  assert.doesNotMatch(Commit.committedMarkdown(ctx.dir, { io: stuck }), /## Risks/);
-});
-
 test('a history with a null or malformed item anywhere is invalid: refused and left untouched', async (t) => {
   const ok = { overview: [{ text: 'x', at: 1, quote: 'q' }], keyPoints: [], decisions: [], actionItems: [] };
   const bad = [
@@ -310,12 +293,14 @@ test('a history with a null or malformed item anywhere is invalid: refused and l
     { ...ok, extra: { title: 'Risks', items: [null] } }, { ...ok, extra: { title: '', items: [{ text: 'x', at: 1 }] } }, { ...ok, extra: [] },
     { ...ok, order: ['overview'] }, { ...ok, order: ['decisions', 'decisions'] },
   ];
-  assert.ok(V.parseVersions({ versions: [{ summary: ok }], current: 0 }));
-  for (const summary of bad) assert.equal(V.parseVersions({ versions: [{ summary: ok }, { summary }], current: 0 }), null, JSON.stringify(summary));
+  const h = 'a'.repeat(64);
+  assert.ok(V.parseVersions({ versions: [{ summary: ok, markdown_hash: h }], current: 0 }));
+  for (const summary of bad) assert.equal(V.parseVersions({ versions: [{ summary: ok, markdown_hash: h }, { summary, markdown_hash: h }], current: 0 }), null, JSON.stringify(summary));
   assert.equal(V.parseVersions({ versions: [null], current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: { overview: ok.overview }, markdown_hash: h }], current: 0 }), null, 'missing arrays summary.md needs');
   const ctx = await ready(t, { replies: [first, rewritten] });
   const file = path.join(ctx.dir, V.VERSIONS_JSON);
-  fs.writeFileSync(file, JSON.stringify({ versions: [{ summary: ok }, { summary: { ...ok, overview: [null] } }], current: 0 }));
+  fs.writeFileSync(file, JSON.stringify({ versions: [{ summary: ok, markdown_hash: h }, { summary: { ...ok, overview: [null] }, markdown_hash: h }], current: 0 }));
   const before = ctx.snapshot();
   assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).ok, false);
   assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, false);
@@ -341,67 +326,4 @@ test('the automatic summary never renames over a note added while a busy rename 
   assert.doesNotMatch(fs.readFileSync(mdFile, 'utf8'), /The team agreed on Friday/);
   assert.deepEqual([ctx.json().status, ctx.json().reason], ['skipped', 'existing']);
   assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false);
-});
-
-// ---- round 3: a completed commit is only ever finished, never undone
-
-function journalStuck(ctx) {
-  // The commit itself succeeds, but removing its journal is refused (EBUSY): the journal stays behind.
-  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), remove: (f) => { if (f.endsWith(Commit.JOURNAL)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); fs.unlinkSync(f); } };
-}
-
-test('a completed rewrite whose journal stayed, then a recording link in the header: recovery keeps v2, its history and the link', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  journalStuck(ctx);
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  assert.notEqual(ctx.snapshot()[Commit.JOURNAL], null);
-  const done = ctx.snapshot();
-  // linkRecordingInSummary's change, made before anything recovered (as Codex ran it): only the header moves.
-  const mdFile = path.join(ctx.dir, 'summary.md');
-  const linked = done['summary.md'].replace(/^(\*\*Duration:\*\*.*)$/m, '$1\n**Recording:** [Watch the recording](https://console.videodb.io/player/linked)');
-  fs.writeFileSync(mdFile, linked);
-  appData.callDetail(ctx.root, ctx.id);
-  const after = ctx.snapshot();
-  assert.equal(after['summary.md'], linked, 'the link stays');
-  assert.equal(after['summary.json'], done['summary.json'], 'v2 stays');
-  assert.equal(after[V.VERSIONS_JSON], done[V.VERSIONS_JSON], 'the history stays');
-  assert.equal(after[Commit.JOURNAL], null);
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready', 'shown, not "Your saved summary is kept"');
-  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
-});
-
-test('a completed rewrite whose journal stayed, then the person\'s own edit: their edit and the completed version both stay', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  journalStuck(ctx);
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const done = ctx.snapshot();
-  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), `${done['summary.md']}\nMy own notes.\n`);
-  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
-  const after = ctx.snapshot();
-  assert.match(after['summary.md'], /My own notes\./);
-  assert.equal(after['summary.json'], done['summary.json'], 'the completed v2 is never put back to v1');
-  assert.equal(after[V.VERSIONS_JSON], done[V.VERSIONS_JSON]);
-  assert.equal(after[Commit.JOURNAL], null);
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing', 'their file is the summary now');
-});
-
-test('the recording link waits while a commit can\'t be settled, and goes in once it is', async (t) => {
-  const ctx = await ready(t, { replies: [first, rewritten] });
-  journalStuck(ctx);
-  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
-  const mdFile = path.join(ctx.dir, 'summary.md');
-  const before = fs.readFileSync(mdFile, 'utf8');
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', function (file, ...rest) {
-    if (String(file).endsWith(V.VERSIONS_JSON)) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-    return read.call(this, file, ...rest);
-  });
-  ctx.rec.linkRecordingInSummary(ctx.dir, 'https://console.videodb.io/player/linked');
-  fs.readFileSync.mock.restore();
-  assert.equal(fs.readFileSync(mdFile, 'utf8'), before, 'nothing written while the commit is pending');
-  ctx.rec.linkRecordingInSummary(ctx.dir, 'https://console.videodb.io/player/linked');
-  assert.match(fs.readFileSync(mdFile, 'utf8'), /\[Watch the recording\]\(https:\/\/console\.videodb\.io\/player\/linked\)/);
-  assert.equal(ctx.snapshot()[Commit.JOURNAL], null);
-  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready');
-  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
 });

@@ -457,7 +457,12 @@ class FakeBinaryManager extends EventEmitter {
     if (command === 'switchWindow') return this.client.switchWindow(params);
     if (command === 'setWindowEnabled') return this.client.setWindowEnabled(params);
     if (command === 'listLocalRecordings' && FakeCaptureClient.local) return this.client.listFiles();
-    if (command === 'relayRecording' && FakeCaptureClient.local) return this.client.relay(params);
+    if (command === 'relayRecording' && FakeCaptureClient.local) {
+      const answer = this.client.relay(params); // taken now ...
+      if (FakeCaptureClient.relayAckMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.relayAckMs)); // ... and acknowledged later
+      if (FakeCaptureClient.relayLateRefusal) throw binaryError(FakeCaptureClient.relayLateRefusal, 'refused, late'); // or refused after all
+      return answer;
+    }
     throw binaryError('UNKNOWN_COMMAND', `Unknown command '${command}'`);
   }
 }
@@ -645,7 +650,7 @@ class FakeCaptureClient extends EventEmitter {
 
   listFiles() {
     this.begin();
-    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result });
+    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, retryable }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, ...(retryable === undefined ? {} : { retryable }) });
     return { recordings: FakeCaptureClient.files.map(host) };
   }
 
@@ -656,7 +661,8 @@ class FakeCaptureClient extends EventEmitter {
     if (!f) throw binaryError('RELAY_REJECTED', 'No such recording');
     if (typeof params.uploadToken !== 'string' || !params.uploadToken) throw binaryError('RELAY_REJECTED', 'Fresh uploadToken required');
     if (f.stage === 'recording' || f.stage === 'finalizing') throw binaryError('RELAY_REJECTED', 'Recording is not finalized');
-    if (f.sender === this && f.stage === 'uploading') throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    if (f.sender === this && f.stage === 'uploading' && !f.wantsToken) throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    f.wantsToken = false;
     f.tokens = [...(f.tokens || []), params.uploadToken];
     if (f.stage !== 'complete') f.stage = 'uploading';
     f.sender = this;
@@ -691,6 +697,14 @@ class FakeCaptureClient extends EventEmitter {
     if (!retrying && !retryable) f.stage = 'failed';
     f.error = error;
     this.binaryManager.emit('recording-relay-failed', { recordingId: f.recordingId, sessionId: f.sessionId, error, retryable, retrying, fileRetained: true });
+  }
+
+  /** Capture 0.3.10: VideoDB rejected the same token twice; the capture program waits for a fresh one. */
+  tokenError({ sessionId = this.sessionId, error = 'Token rejected', staleListing = false } = {}) {
+    const f = this.fileOf(sessionId);
+    f.wantsToken = true; // the capture program waits for a fresh token, as it says
+    if (f.stage === 'uploading' && !staleListing) f.stage = 'awaiting_token'; // (a listing may still say uploading for a moment)
+    this.binaryManager.emit('recording-token-error', { recordingId: f.recordingId, sessionId: f.sessionId, error, fileRetained: true, stage: 'uploading' });
   }
 
   fileFailed({ sessionId = this.sessionId, error = 'Writer failed' } = {}) {
@@ -848,6 +862,8 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
+  FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
   FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)

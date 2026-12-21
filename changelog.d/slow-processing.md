@@ -1,0 +1,1 @@
+- A slow recording is no longer marked failed while it is still processing.

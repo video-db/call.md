@@ -759,7 +759,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     // Version 2 arrives: custom order, extra section with dot rows, Rewritten subline, aria-live once.
     const v2Model = {
       summaryData: { status: 'ready', summary: v2Summary },
-      summaryVersions: { count: 2, current: 1, list: [{ at: 1000, instruction: null }, { at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryVersions: { count: 2, current: 1, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
       summaryRewrite: { can: true, running: false, why: null },
     };
     await setModel(v2Model);
@@ -779,7 +779,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-version' && m.id === id && m.index === 0), callId));
     await setModel({
       summaryData: { status: 'ready', summary: v1Summary },
-      summaryVersions: { count: 2, current: 0, list: [{ at: 1000, instruction: null }, { at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryVersions: { count: 2, current: 0, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
       summaryRewrite: { can: true, running: false, why: null },
     });
     await p.waitForFunction(() => document.getElementById('summary-version-label').textContent === '1 of 2');
@@ -791,6 +791,16 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     }
     await p.locator('#summary-versions').dispatchEvent('keydown', { key: 'ArrowRight' });
     assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-version' && m.id === id && m.index === 1), callId));
+
+    // At the cap of five, a new version replaces one: the count stays, yet it rises in and is announced again.
+    const five = (ids, current) => ({ summaryData: { status: 'ready', summary: v2Summary }, summaryVersions: { count: 5, current, list: ids.map((id, i) => ({ id, at: 1000 + i, instruction: i ? `ask ${i}` : null })) }, summaryRewrite: { can: true, running: false, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c2', 'c3', 'c4', 'c5'], 4));
+    await p.waitForFunction(() => document.getElementById('summary-version-label').textContent === '5 of 5');
+    await setModel({ ...five(['v1aaaaaaaaaaaaaa', 'c2', 'c3', 'c4', 'c5'], 4), summaryRewrite: { can: false, running: true, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c3', 'c4', 'c5', 'c6'], 4));
+    await p.waitForFunction(() => document.getElementById('summary-live').textContent === 'Version 5 of 5' && document.getElementById('summary-used').textContent.includes('ask 4'));
+    const entered = await p.evaluate(() => document.getElementById('summary-body').classList.contains('enter') || matchMedia('(prefers-reduced-motion: reduce)').matches);
+    assert.ok(entered, 'the replacing version rises in');
 
     // Failure notice keeps current version intact.
     await setModel({ ...v2Model, summaryRewrite: { can: false, running: true, why: null } });

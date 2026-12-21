@@ -228,6 +228,7 @@ test('Summary.render builds safe text nodes without innerHTML and omits the lang
       setAttribute: (k, v) => attrs.set(k, String(v)),
       getAttribute: (k) => attrs.get(k) || null,
       addEventListener: (k, fn) => listeners.set(k, fn),
+      click: () => { const fn = listeners.get('click'); if (fn) fn({ preventDefault() {}, stopPropagation() {} }); },
       querySelector: () => null,
       append: (...kids) => node.children.push(...kids.filter(Boolean)),
       focus: () => {},
@@ -288,4 +289,18 @@ test('Summary.render builds safe text nodes without innerHTML and omits the lang
   assert.deepEqual(Summary.usedLineOf({ at: 2, instruction: 'Shorter', language: 'es' }, 2, {}), { kind: 'rewritten', instruction: 'Shorter', text: 'Rewritten · “Shorter”' });
   assert.deepEqual(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 2, {}), { kind: 'first', instruction: '', text: 'First summary' });
   assert.equal(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 1, {}), null);
+  // A chip that would take the words past 2,000 characters is refused, and said; the words stay as they were.
+  const notices = [];
+  ctx.notice = (m) => notices.push(m);
+  const textarea = all.find((n) => n.tagName === 'TEXTAREA');
+  const addRisks = all.find((n) => n.id === 'rewrite-chips').children.find((n) => n.textContent === 'Add risks');
+  textarea.value = 'x'.repeat(1995);
+  addRisks.click();
+  assert.equal(textarea.value, 'x'.repeat(1995));
+  assert.deepEqual(notices, ['Keep it under 2,000 characters.']);
+  textarea.value = 'Shorter';
+  addRisks.click();
+  assert.equal(textarea.value, 'Shorter, add risks', 'within the limit it is added as before');
+  // An explicit keyPoints-first order (as the reply gave it) is shown as given.
+  assert.deepEqual(Summary.orderedSections({ order: ['keyPoints', 'decisions', 'actionItems'], keyPoints: [{ text: 'K' }], decisions: [{ text: 'D' }], actionItems: [{ text: 'A' }] }).map((x) => x.key), ['keyPoints', 'decisions', 'actionItems']);
 });

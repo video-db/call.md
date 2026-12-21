@@ -7,6 +7,8 @@
   const { list, text } = F;
 
   const FIXED_CHIPS = Object.freeze(['Shorter', 'Add risks', 'Owners and dates', 'Action items first']);
+  const MAX_INSTRUCTION = 2000; // as main allows (lib/summary-versions.js): over it is refused and said, never cut
+  const TOO_LONG = 'Keep it under 2,000 characters.';
   const SECTION_LABELS = { decisions: 'Decisions', actionItems: 'Action items', keyPoints: 'Key points' };
   const SECTION_KEYS = ['keyPoints', 'decisions', 'actionItems', 'extra'];
   const DEFAULT_ORDER = ['decisions', 'actionItems', 'keyPoints', 'extra'];
@@ -263,6 +265,7 @@
     if (S.rewriteSubmitting || !S.selected) return;
     const id = S.selected;
     const instruction = text(textarea.value).trim();
+    if (instruction.length > MAX_INSTRUCTION) { ctx.notice(TOO_LONG); textarea.focus({ preventScroll: true }); return; }
     const lower = instruction.toLocaleLowerCase();
     const chips = list(S.rewriteChips).filter((name) => {
       const label = text(name).trim().toLocaleLowerCase();
@@ -321,7 +324,10 @@
     chips.id = 'rewrite-chips';
     const addChip = (label, recent) => {
       const chip = button(label, recent ? 'chip recent' : 'chip', () => {
-        textarea.value = appendChipText(textarea.value, label);
+        const next = appendChipText(textarea.value, label);
+        // A chip never pushes the words past the limit unseen: the text stays as it was, and the reason is said.
+        if (next.length > MAX_INSTRUCTION) { ctx.notice(TOO_LONG); textarea.focus({ preventScroll: true }); return; }
+        textarea.value = next;
         S.rewriteDraft = textarea.value;
         if (!Array.isArray(S.rewriteChips)) S.rewriteChips = [];
         if (!S.rewriteChips.includes(label)) S.rewriteChips.push(label);

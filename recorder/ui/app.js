@@ -1326,6 +1326,8 @@
     const vList = sv ? list(sv.list) : [];
     const vCount = sv ? Math.max(Number(sv.count) || 0, vList.length) : 0;
     const vCurrent = vCount > 0 ? Math.min(Math.max(0, Number(sv.current) || 0), vCount - 1) : 0;
+    const vIds = vList.map((v) => (v && typeof v.id === 'string' ? v.id : '')).filter(Boolean);
+    const vId = (vList[vCurrent] && typeof vList[vCurrent].id === 'string' && vList[vCurrent].id) || '';
     const prevRw = S.prevRewriteState;
     if (running) {
       S.rewriteOpen = false;
@@ -1333,22 +1335,28 @@
       S.summaryAnim = '';
       S.pendingSlideDir = 0;
     } else if (prevRw && prevRw.id === S.selected) {
-      if ((prevRw.running && (vCount > prevRw.count || vCurrent !== prevRw.current)) || (vCount > prevRw.count && prevRw.count >= 1)) {
+      // By the versions' ids, not their count: at the cap of five a new version replaces one and the count stays.
+      const isNew = vId && vId !== prevRw.vid && !(prevRw.ids || []).includes(vId);
+      if (isNew || (prevRw.running && vCurrent !== prevRw.current)) {
         S.summaryAnim = 'enter';
         S.pendingSlideDir = 0;
-      } else if (vCurrent !== prevRw.current && vCount === prevRw.count) {
+      } else if (vId !== prevRw.vid || vCurrent !== prevRw.current) {
         const dir = S.pendingSlideDir || (vCurrent > prevRw.current ? 1 : -1);
         S.summaryAnim = dir > 0 ? 'slide-left' : 'slide-right';
         S.pendingSlideDir = 0;
       }
     }
-    S.prevRewriteState = { id: S.selected, running, count: vCount, current: vCurrent };
-    const vKey = vCount > 1 ? `${vCurrent + 1}/${vCount}` : '1/1';
+    S.prevRewriteState = { id: S.selected, running, count: vCount, current: vCurrent, vid: vId, ids: vIds };
+    const vKey = vCount > 1 ? `${vId || vCurrent + 1}/${vCurrent + 1}/${vCount}` : '1/1';
     if (S.announcedVersionKey === null) {
       S.announcedVersionKey = vKey;
     } else if (!running && vKey !== S.announcedVersionKey) {
       S.announcedVersionKey = vKey;
-      if (vCount > 1 && $('summary-live')) $('summary-live').textContent = `Version ${vCurrent + 1} of ${vCount}`;
+      const live = $('summary-live'), said = `Version ${vCurrent + 1} of ${vCount}`;
+      if (vCount > 1 && live) {
+        // A version that replaced another at the cap reads the same "n of m": clear first so it's announced again.
+        if (live.textContent === said) { live.textContent = ''; setTimeout(() => { if (live.isConnected) live.textContent = said; }, 60); } else live.textContent = said;
+      }
     }
     // The summary (or the coach's notes) arrives while its tab shows: its lines rise in, then each time glows once.
     const now = { summary: page.summary.summaryState(m).kind, coach: Boolean(m.pending && m.pending.coach) }, was = S.arrival;

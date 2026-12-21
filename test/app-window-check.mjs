@@ -801,6 +801,12 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await p.waitForFunction(() => document.getElementById('summary-live').textContent === 'Version 5 of 5' && document.getElementById('summary-used').textContent.includes('ask 4'));
     const entered = await p.evaluate(() => document.getElementById('summary-body').classList.contains('enter') || matchMedia('(prefers-reduced-motion: reduce)').matches);
     assert.ok(entered, 'the replacing version rises in');
+    // A replacement, then a switch to 4 of 5 within the 60 ms re-announcement: "Version 4 of 5" stays.
+    await setModel({ ...five(['v1aaaaaaaaaaaaaa', 'c3', 'c4', 'c5', 'c6'], 4), summaryRewrite: { can: false, running: true, why: null } });
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c4', 'c5', 'c6', 'c7'], 4));
+    await setModel(five(['v1aaaaaaaaaaaaaa', 'c4', 'c5', 'c6', 'c7'], 3));
+    await p.waitForTimeout(150);
+    assert.equal(await p.locator('#summary-live').textContent(), 'Version 4 of 5', 'the old timer never overwrites it');
 
     // Failure notice keeps current version intact.
     await setModel({ ...v2Model, summaryRewrite: { can: false, running: true, why: null } });

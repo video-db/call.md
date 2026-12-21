@@ -1353,9 +1353,16 @@
     } else if (!running && vKey !== S.announcedVersionKey) {
       S.announcedVersionKey = vKey;
       const live = $('summary-live'), said = `Version ${vCurrent + 1} of ${vCount}`;
+      // Any re-announcement still waiting is for a version no longer shown: cancelled, so it can't overwrite this one.
+      clearTimeout(S.liveTimer);
       if (vCount > 1 && live) {
-        // A version that replaced another at the cap reads the same "n of m": clear first so it's announced again.
-        if (live.textContent === said) { live.textContent = ''; setTimeout(() => { if (live.isConnected) live.textContent = said; }, 60); } else live.textContent = said;
+        // A version that replaced another at the cap reads the same "n of m": clear first so it's announced again,
+        // but only if that version, on that call, is still the one shown when the timer fires.
+        if (live.textContent === said) {
+          live.textContent = '';
+          const call = S.selected, key = vKey;
+          S.liveTimer = setTimeout(() => { if (live.isConnected && S.selected === call && S.announcedVersionKey === key) live.textContent = said; }, 60);
+        } else live.textContent = said;
       }
     }
     // The summary (or the coach's notes) arrives while its tab shows: its lines rise in, then each time glows once.

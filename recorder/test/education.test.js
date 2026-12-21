@@ -215,3 +215,8 @@ test('the next step follows the one just done, then wraps to the first left', ()
   s = E.mark(E.mark(s, 'step', 'ask'), 'step', 'open-calls');
   assert.equal(E.nextStep(s, 'open-calls').id, 'record', 'wraps to the first left');
 });
+
+test('every allowlisted target is one See it can show: no bar menus it cannot open', () => {
+  assert.equal(Object.hasOwn(E.TARGETS, 'bar.recent'), false);
+  for (const [id, t] of Object.entries(E.TARGETS)) assert.ok(t.surface === 'window' || id === 'bar.record', id);
+});

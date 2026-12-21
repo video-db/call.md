@@ -30,7 +30,6 @@ const TARGETS = Object.freeze({
   'window.record': { surface: 'window', view: 'calls', sel: '#record', platforms: null },
   'calls.search': { surface: 'window', view: 'calls', sel: '#search-label', platforms: null },
   'bar.record': { surface: 'bar', sel: '#main', platforms: null },
-  'bar.recent': { surface: 'bar', sel: '#more-btn', menu: 'recent', platforms: null },
   'call.transcript': { surface: 'window', view: 'call', sel: '#tab-Transcript', platforms: null, sample: true },
   'call.ask': { surface: 'window', view: 'call', sel: '#ask-box', platforms: null, sample: true },
   'call.share': { surface: 'window', view: 'call', sel: '#share-call', platforms: null, sample: true },

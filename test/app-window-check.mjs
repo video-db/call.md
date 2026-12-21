@@ -344,6 +344,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
       { id: 'f1', title: 'Meeting at 11:12 AM', startedAt: now - 180 * min, durationSec: 37, state: 'failed', people: [], app: null },
       { id: 'y1', title: 'Meeting at 6:57 PM', startedAt: now - day, durationSec: 60, state: 'ready', people: [], app: 'Zoom' },
       { id: 'e1', title: 'Launch call with Jordan', startedAt: now - 5 * day, durationSec: 720, state: 'ready', people: ['Jordan', 'Maya'], app: 'Microsoft Teams' },
+      { id: 'w1', title: 'Vendor check-in', startedAt: now - 6 * day, durationSec: 540, state: 'ready', people: ['Nadia'], app: 'Webex Meetings' },
+      { id: 't1', title: 'Support handoff', startedAt: now - 7 * day, durationSec: 420, state: 'ready', people: ['Sam'], app: 'Teams Meeting' },
     ];
     const meetings = {
       on: true,
@@ -381,6 +383,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
         failedText: failed.querySelector('.inline-st.failed').textContent,
         spkDisc: spk.querySelector('.disc').textContent,
         spkSub: spk.querySelector('.row-title small').textContent,
+        webexSub: document.querySelector('[data-call-id="w1"] .row-title small').textContent,
+        teamsSub: document.querySelector('[data-call-id="t1"] .row-title small').textContent,
         iconImg: Boolean(iconRow.querySelector('.disc.icon-disc img')),
         soloWave: Boolean(document.querySelector('[data-call-id="p1"] .disc.stone svg')),
       };
@@ -397,6 +401,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(liveInfo.failedText, 'Couldn’t process');
     assert.equal(liveInfo.spkDisc, 'S', 'uses the first other person initial');
     assert.equal(liveInfo.spkSub, 'You, Speaker A · Google Meet');
+    assert.equal(liveInfo.webexSub, 'You, Nadia · Webex Meetings');
+    assert.equal(liveInfo.teamsSub, 'You, Sam · Teams Meeting');
     assert.equal(liveInfo.iconImg, true, 'appIcon hook renders an image disc');
     assert.equal(liveInfo.soloWave, true, 'solo row without app icon uses the quiet waveform disc');
 

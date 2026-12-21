@@ -34,14 +34,60 @@
     if (group === 'Earlier this week') return d.toLocaleDateString(undefined, { weekday: 'short' });
     return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
   }
-  /** The call app, as its tile and name: Zoom, Google Meet, Microsoft Teams, a Slack huddle, or the app's own name. */
+  /** Known call apps matched exactly (never by substring) so names like Webex Meetings stay as given. */
+  const KNOWN_APPS = new Map([
+    ['zoom', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.us', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.exe', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom workplace', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['us.zoom.xos', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['google meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet.google.com', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['microsoft teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['microsoft teams (work or school)', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['microsoft teams classic', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['ms-teams.exe', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['teams.exe', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['com.microsoft.teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['com.microsoft.teams2', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['slack huddle', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['slack.exe', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['com.tinyspeck.slackmacgap', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['com.slack.slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['webex', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['webex.exe', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['ciscowebexstart.exe', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['cisco-systems.spark', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['webex meetings', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['com.cisco.webexmeetingsapp', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['com.webex.meetingmanager', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['gotomeeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['goto meeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['facetime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['com.apple.facetime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['whatsapp.exe', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['net.whatsapp.whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['desktop.whatsapp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['discord.exe', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['com.hnc.discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['skype.exe', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['com.skype.skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['whereby', { kind: 'other', letter: 'W', name: 'Whereby' }],
+    ['jitsi', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+    ['jitsi meet', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+  ]);
+  /** The call app, as its tile and name: exact table lookup, or the app's own name as given. */
   function appInfo(value) {
-    const name = text(value).trim(), lower = name.toLowerCase();
-    if (/zoom/.test(lower)) return { kind: 'zoom', letter: 'Z', name: 'Zoom' };
-    if (/meet/.test(lower)) return { kind: 'meet', letter: 'M', name: 'Google Meet' };
-    if (/teams/.test(lower)) return { kind: 'teams', letter: 'T', name: 'Microsoft Teams' };
-    if (/slack/.test(lower)) return { kind: 'slack', letter: 'S', name: 'Slack huddle' };
-    return { kind: 'other', letter: name ? name.slice(0, 1).toUpperCase() : '', name };
+    const name = text(value).trim();
+    const known = KNOWN_APPS.get(name.toLowerCase());
+    if (known) return { ...known };
+    return { kind: 'other', letter: name ? ([...name][0] || '').toUpperCase() : '', name };
   }
   function visibleCalls(calls, query = '') {
     const q = text(query).trim().toLocaleLowerCase();

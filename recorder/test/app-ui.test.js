@@ -50,6 +50,40 @@ test('call apps show as their tile and plain name', () => {
   assert.deepEqual({ ...UI.appInfo(null) }, { kind: 'other', letter: '', name: '' });
 });
 
+test('app names match known table entries exactly and show unknown names as given without substring mapping', () => {
+  const known = [
+    ['Google Meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['Zoom', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.us', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['Microsoft Teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Microsoft Teams (work or school)', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Webex', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['Webex Meetings', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['GoToMeeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['Slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['FaceTime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['WhatsApp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['Discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['Skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['Jitsi Meet', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+  ];
+  for (const [input, expected] of known) {
+    assert.deepEqual({ ...UI.appInfo(input) }, expected, input);
+  }
+  const nonMeet = ['Webex Meetings', 'Cisco Webex Meetings', 'Teams Meeting', 'GoToMeeting', 'Zoho Meeting', 'Zoomify', 'Custom Dialer'];
+  for (const raw of nonMeet) {
+    const info = UI.appInfo(raw);
+    assert.equal(info.kind, 'other', raw);
+    assert.equal(info.name, raw, raw);
+    assert.equal(UI.rowSubtitle({ people: ['Taylor'], app: raw }).text, `You, Taylor · ${raw}`, raw);
+    assert.equal(UI.rowAvatar({ app: raw, people: [] }).label, raw, raw);
+    assert.equal(UI.liveRowModel({ recording: { active: true, app: raw, title: 'Sync' } }).subtitle, `You · ${raw}`, raw);
+  }
+  const calls = nonMeet.map((app, i) => ({ id: `c${i}`, title: 'Sync', startedAt: 1000 + i, app }));
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet'), []);
+});
+
 test('processing percentages are only shown for finite reported numbers', () => {
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');

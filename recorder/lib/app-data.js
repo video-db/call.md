@@ -10,6 +10,7 @@ const speakers = require('./speakers');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
 const Versions = require('./summary-versions');
+const Commit = require('./summary-commit');
 
 function callDir(dataDir, id) {
   if (!P.isMeetingId(id)) return null;
@@ -122,6 +123,8 @@ function callDetail(dataDir, id, options = {}) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
   const now = options.now || Date.now();
+  // A summary commit interrupted earlier (a crash, a full disk) is finished or undone before the call is read.
+  Commit.recoverSummary(found.dir);
   const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', Versions.VERSIONS_JSON, 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
@@ -148,7 +151,8 @@ function callDetail(dataDir, id, options = {}) {
 function summaryVersions(dataDir, id) {
   const dir = callDir(dataDir, id);
   if (!dir) return null;
-  return Versions.publicVersions(Versions.readVersions(store.readJson(path.join(dir, Versions.VERSIONS_JSON), null), store.readJson(path.join(dir, 'summary.json'), null)));
+  const loaded = Commit.loadVersions(dir, store.readJson(path.join(dir, 'summary.json'), null));
+  return loaded.ok ? Versions.publicVersions(loaded.versions) : null;
 }
 
 function askTarget(dataDir, id) {

@@ -71,7 +71,8 @@ function summaryPrompt(sources, userPrompt = '', { title = '', instruction = '' 
   ].filter(Boolean).join('\n');
 }
 
-function parseSummary(raw, sources) {
+/** A reply as a summary. Only a Rewrite (rewrite: true) may add its extra section and order; otherwise both are ignored. */
+function parseSummary(raw, sources, { rewrite = false } = {}) {
   const reply = extractJson(raw);
   if (!reply || typeof reply !== 'object') return null;
   const byId = new Map(sources.map(s => [s.id, s]));
@@ -83,7 +84,8 @@ function parseSummary(raw, sources) {
     });
   }
   if (!summary.overview.length) return null;
-  // Only a rewrite asks for these; a reply that adds them unasked is read the same way, within the same limits.
+  // Only a rewrite asks for these: an automatic summary ignores them even when a reply adds them unasked.
+  if (!rewrite) return summary;
   const extra = reply.extra && typeof reply.extra === 'object' && !Array.isArray(reply.extra) ? reply.extra : null;
   const extraTitle = extra ? clean(extra.title, MAX_EXTRA_TITLE) : '';
   if (extraTitle) {

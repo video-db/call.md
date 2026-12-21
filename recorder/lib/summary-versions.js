@@ -29,18 +29,21 @@ function cleanEntry(entry) {
 }
 
 /**
- * The versions as saved, or, for a call that has none yet, its ready summary.json as version 1. null when there is no
- * ready summary to start from. A damaged file never loses the summary that summary.json shows.
+ * Saved versions, strictly: every entry valid, at most MAX_VERSIONS, a current one among them. null for anything else,
+ * so a damaged file is refused and kept as it is (never quietly trimmed or reseeded over).
  */
-function readVersions(saved, summaryJson) {
-  const list = saved && Array.isArray(saved.versions) ? saved.versions.map(cleanEntry).filter(Boolean).slice(0, MAX_VERSIONS) : [];
-  if (list.length) {
-    const current = Number.isInteger(saved.current) && saved.current >= 0 && saved.current < list.length ? saved.current : list.length - 1;
-    return { current, versions: list };
-  }
+function parseVersions(saved) {
+  if (!saved || typeof saved !== 'object' || !Array.isArray(saved.versions)) return null;
+  const list = saved.versions.map(cleanEntry);
+  if (!list.length || list.length > MAX_VERSIONS || list.some((v) => !v)) return null;
+  if (!Number.isInteger(saved.current) || saved.current < 0 || saved.current >= list.length) return null;
+  return { current: saved.current, versions: list };
+}
+
+/** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
+function seedVersions(summaryJson) {
   if (!summaryJson || summaryJson.status !== 'ready' || !isSummary(summaryJson.summary)) return null;
-  const first = cleanEntry({ at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, instruction: null });
-  return { current: 0, versions: [first] };
+  return { current: 0, versions: [cleanEntry({ at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, instruction: null })] };
 }
 
 /** A new version, shown at once. Past MAX_VERSIONS the oldest rewrite goes; the first summary never does. */
@@ -71,4 +74,4 @@ function recentInstructions(recent, instruction) {
   return (words ? [words, ...kept] : kept).slice(0, MAX_RECENT);
 }
 
-module.exports = { VERSIONS_JSON, MAX_VERSIONS, MAX_INSTRUCTION, MAX_RECENT, cleanInstruction, readVersions, addVersion, selectVersion, publicVersions, recentInstructions };
+module.exports = { VERSIONS_JSON, MAX_VERSIONS, MAX_INSTRUCTION, MAX_RECENT, cleanInstruction, parseVersions, seedVersions, addVersion, selectVersion, publicVersions, recentInstructions };

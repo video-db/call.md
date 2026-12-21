@@ -1,0 +1,219 @@
+'use strict';
+require('./temp.cjs');
+
+// A summary version is one commit across summary.md, summary.json and summary-versions.json (lib/summary-commit.js):
+// a failed write puts everything back, a failed roll-back is finished on the next read (also after a restart), the
+// history is seeded only when it doesn't exist, a hand edit to summary.md wins at every rename attempt, and only a
+// Rewrite may add an extra section or an order, on every engine.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const S = require('../lib/summary-ai');
+const V = require('../lib/summary-versions');
+const Commit = require('../lib/summary-commit');
+const md = require('../lib/export-md');
+const store = require('../lib/store');
+const appData = require('../lib/app-data');
+const { Recorder } = require('../lib/recorder');
+const { useMeetingsDir } = require('./helpers');
+
+const sources = S.summarySources([
+  { start: 3, src: 'me', text: 'We agreed to ship Friday.' },
+  { start: 22, src: 'them', text: 'I will check the release on Thursday.' },
+  { start: 41, src: 'them', text: 'The pricing test might collide with the launch.' },
+]);
+const first = { overview: [{ text: 'The team agreed on Friday.', source: 0 }], decisions: [{ text: 'Ship Friday.', source: 0 }], actionItems: [{ text: 'Check the release Thursday.', source: 1 }] };
+const rewritten = { ...first, overview: [{ text: 'Friday ship, one risk.', source: 0 }], extra: { title: 'Risks', items: [{ text: 'Pricing may collide.', source: 2 }] }, order: ['extra', 'actionItems'] };
+const FILES = ['summary.md', 'summary.json', V.VERSIONS_JSON, Commit.JOURNAL];
+const enospc = () => Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+
+function fixture(t, { replies = [first], settings: patch = {}, codex = null } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-commit-'));
+  useMeetingsDir(root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = '2026-12-10-0900-release';
+  const dir = path.join(root, id);
+  fs.mkdirSync(dir);
+  const startedAt = Date.parse('2026-12-10T09:00:00Z');
+  store.writeJson(path.join(dir, 'info.json'), { title: 'Release', started_at: new Date(startedAt).toISOString(), duration_sec: 60, status: 'complete', collection_id: 'collection', export: { status: 'ready', player_url: 'https://console.videodb.io/player/test' } });
+  for (const row of sources) store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: startedAt + row.at * 1000, src: row.id ? 'them' : 'me', start: row.at, end: row.at + 5, text: row.quote });
+  store.writeFileAtomic(path.join(dir, 'summary.md'), md.renderSummaryMarkdown({ title: 'Release', startedAt, durationSec: 60 }));
+  const settings = { summary: true, review: false, coaching: false, ...patch };
+  const tracked = [], failed = [];
+  const queue = [...replies];
+  const make = () => {
+    const rec = Object.create(Recorder.prototype);
+    Object.assign(rec, {
+      d: { dataDir: root, getSettings: () => settings, track: (n, p) => tracked.push([n, p]), summaryRewriteFailed: (mid, m) => failed.push(m), ...(codex ? { codexText: codex } : {}) },
+      summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
+      client: async () => ({ generateText: async () => (queue.length > 1 ? queue.shift() : queue[0]) }),
+      log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},
+    });
+    return rec;
+  };
+  const snapshot = () => Object.fromEntries(FILES.map((f) => [f, fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null]));
+  return { rec: make(), restart: make, id, dir, root, settings, tracked, failed, queue, snapshot, json: () => store.readJson(path.join(dir, 'summary.json')) };
+}
+
+/** io that fails the writes `fail(file, n)` says to (n counts writes to that file), else writes as Call.md does. */
+function failingIo(fail) {
+  const counts = new Map();
+  return {
+    write: (file, text, opts) => {
+      const n = (counts.get(path.basename(file)) || 0) + 1;
+      counts.set(path.basename(file), n);
+      if (fail(path.basename(file), n)) throw enospc();
+      return store.writeFileAtomic(file, text, undefined, opts);
+    },
+    remove: (file) => fs.unlinkSync(file),
+  };
+}
+
+async function ready(t, opts) {
+  const ctx = fixture(t, opts);
+  await ctx.rec.summarizeMeeting(ctx.id);
+  assert.equal(ctx.json().status, 'ready');
+  return ctx;
+}
+
+for (const target of ['summary.md', V.VERSIONS_JSON, 'summary.json', Commit.JOURNAL]) {
+  test(`a full disk at ${target} during a rewrite leaves every file exactly as it was, version 1 included`, async (t) => {
+    const ctx = await ready(t, { replies: [first, rewritten] });
+    const before = ctx.snapshot();
+    ctx.rec.summaryIo = failingIo((file) => file === target);
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+    assert.deepEqual(ctx.snapshot(), before);
+    assert.deepEqual(ctx.failed, ['Couldn’t save the rewritten summary. The current one is kept.']);
+    assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 1);
+    // And it works once there is room again.
+    ctx.rec.summaryIo = null;
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+    assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+    assert.equal(ctx.json().markdown_hash, S.summaryBodyHash(ctx.snapshot()['summary.md']));
+  });
+}
+
+test('a failed switch between versions puts summary.md and the history back', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const before = ctx.snapshot();
+  ctx.rec.summaryIo = failingIo((file) => file === 'summary.json');
+  assert.deepEqual(ctx.rec.selectSummaryVersion(ctx.id, 0), { ok: false, message: 'Couldn’t switch to that version. Try again.' });
+  assert.deepEqual(ctx.snapshot(), before);
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).current, 1);
+});
+
+test('when putting back fails too, the journal stays, and the next read after a restart undoes the commit', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  // The disk fills after summary.md is written: the history fails, and so does restoring summary.md.
+  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const stuck = ctx.snapshot();
+  assert.notEqual(stuck[Commit.JOURNAL], null, 'the journal is kept to finish later');
+  assert.notEqual(stuck['summary.md'], before['summary.md'], 'summary.md could not be put back yet');
+  // A restart: a new recorder, and the call page reading the call, with room on the disk again.
+  const rec = ctx.restart();
+  appData.callDetail(ctx.root, ctx.id);
+  assert.deepEqual(ctx.snapshot(), before, 'everything is as it was before the rewrite');
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready', 'the summary shows, not "Your saved summary is kept"');
+  ctx.queue.splice(0, ctx.queue.length, rewritten);
+  await rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+});
+
+test('a crash after all three files were written only removes the journal on recovery', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), remove: (f) => { if (f.endsWith(Commit.JOURNAL)) throw enospc(); fs.unlinkSync(f); } };
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const written = ctx.snapshot();
+  assert.notEqual(written[Commit.JOURNAL], null);
+  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
+  assert.deepEqual(ctx.snapshot(), { ...written, [Commit.JOURNAL]: null });
+  assert.equal(ctx.json().summary.extra.title, 'Risks');
+});
+
+test('recovery never replaces a summary.md the person edited after a commit was interrupted', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), 'My own notes.\n');
+  assert.equal(Commit.recoverSummary(ctx.dir), 'rolled-back');
+  const after = ctx.snapshot();
+  assert.equal(after['summary.md'], 'My own notes.\n');
+  assert.equal(after['summary.json'], before['summary.json']);
+  assert.equal(after[Commit.JOURNAL], null);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing', 'their text is the summary now');
+});
+
+test('the history is seeded only when it doesn\'t exist; an unreadable or invalid one is refused and left untouched', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const file = path.join(ctx.dir, V.VERSIONS_JSON);
+  for (const broken of ['{ not json', JSON.stringify({ versions: [], current: 0 }), JSON.stringify({ versions: [{ summary: { overview: [{ text: 'x' }] } }], current: 3 })]) {
+    fs.writeFileSync(file, broken);
+    const before = ctx.snapshot();
+    assert.deepEqual(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }), { ok: false, message: 'Call.md couldn’t read this call’s earlier summaries.' });
+    assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, false);
+    assert.equal(appData.summaryVersions(ctx.root, ctx.id), null);
+    assert.deepEqual(ctx.snapshot(), before, 'nothing overwritten');
+  }
+  // Unreadable (a folder where the file should be): the same.
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).ok, false);
+  assert.ok(fs.statSync(file).isDirectory());
+  fs.rmdirSync(file);
+  // Missing: seeded from summary.json, as for any call never rewritten.
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+});
+
+test('an edit to summary.md between two rename attempts aborts the commit, and the edit wins', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  let attempts = 0;
+  const busyOnce = (from, to) => {
+    attempts++;
+    if (attempts === 1) {
+      fs.writeFileSync(to, 'Edited while Call.md was saving.\n'); // the person saves in their editor
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' }); // and the system refuses the first rename for a moment
+    }
+    fs.renameSync(from, to);
+  };
+  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, { ...o, ...(f.endsWith('summary.md') ? { rename: busyOnce } : {}) }), remove: (f) => fs.unlinkSync(f) };
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.equal(attempts, 1, 'the second attempt never renames over the edit');
+  const after = ctx.snapshot();
+  assert.equal(after['summary.md'], 'Edited while Call.md was saving.\n');
+  assert.equal(after['summary.json'], before['summary.json']);
+  assert.equal(after[V.VERSIONS_JSON], null);
+  assert.equal(after[Commit.JOURNAL], null);
+  assert.deepEqual(ctx.failed, [], 'their edit is not a failure to report');
+  assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false, 'no temp file left');
+});
+
+test('only a Rewrite keeps an extra section and order: automatic summaries ignore them on VideoDB and on Codex', async (t) => {
+  const vdb = await ready(t, { replies: [rewritten] });
+  assert.equal(vdb.json().summary.extra, undefined);
+  assert.equal(vdb.json().summary.order, undefined);
+  assert.doesNotMatch(vdb.snapshot()['summary.md'], /## Risks/);
+  const codex = async () => ({ ok: true, text: JSON.stringify(rewritten) });
+  const viaCodex = await ready(t, { settings: { summary_engine: 'codex' }, codex });
+  assert.equal(viaCodex.json().engine, 'codex');
+  assert.equal(viaCodex.json().summary.extra, undefined);
+  assert.equal(viaCodex.json().summary.order, undefined);
+  await viaCodex.rec.rewriteSummary(viaCodex.id, { instruction: 'Add risks' }).job;
+  assert.equal(viaCodex.json().summary.extra.title, 'Risks', 'a Rewrite on Codex keeps them');
+  assert.deepEqual(viaCodex.json().summary.order, ['extra', 'actionItems', 'decisions']);
+});
+
+test('the version index in analytics never passes the number of versions kept', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  for (let n = 0; n < 7; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+  const versions = ctx.tracked.filter(([n]) => n === 'callmd_summary_rewrite_started').map(([, p]) => p.version);
+  assert.deepEqual(versions, [2, 3, 4, 5, 5, 5, 5]);
+  assert.ok(versions.every((v) => v <= V.MAX_VERSIONS));
+});

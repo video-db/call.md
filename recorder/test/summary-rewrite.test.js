@@ -67,7 +67,7 @@ async function ready(t, opts) {
 
 test('versions: the first summary seeds version 1; past five the oldest rewrite goes, never the first', () => {
   const summary = (n) => ({ overview: [{ text: `v${n}`, at: 0, quote: '' }], keyPoints: [], decisions: [], actionItems: [] });
-  let state = V.readVersions(null, { status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1) });
+  let state = V.seedVersions({ status: 'ready', at: 1, engine: 'videodb', model: 'pro', summary: summary(1) });
   assert.deepEqual(V.publicVersions(state), { count: 1, current: 0, list: [{ at: 1, instruction: null }] });
   for (let n = 2; n <= 7; n++) state = V.addVersion(state, { at: n, engine: 'codex', summary: summary(n), instruction: `ask ${n}` });
   assert.equal(state.versions.length, V.MAX_VERSIONS);
@@ -79,10 +79,13 @@ test('versions: the first summary seeds version 1; past five the oldest rewrite 
   assert.equal(V.selectVersion(state, 1.5), null);
   // The page gets instructions and times, never the summaries.
   assert.equal(JSON.stringify(V.publicVersions(state)).includes('v7'), false);
-  // Nothing to start from, or a damaged file: no versions, and the shown summary is never lost.
-  assert.equal(V.readVersions(null, { status: 'failed' }), null);
-  assert.equal(V.readVersions({ versions: 'junk' }, { status: 'ready', summary: summary(1) }).versions[0].summary.overview[0].text, 'v1');
-  assert.equal(V.readVersions({ versions: [{ summary: summary(2) }], current: 9 }, null).current, 0);
+  // Nothing to start from: no versions. A damaged file is refused as a whole, never trimmed or reseeded.
+  assert.equal(V.seedVersions({ status: 'failed' }), null);
+  assert.equal(V.parseVersions({ versions: 'junk' }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }], current: 9 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }, { nope: 1 }], current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: Array.from({ length: 6 }, (_, i) => ({ summary: summary(i) })), current: 0 }), null);
+  assert.equal(V.parseVersions({ versions: [{ summary: summary(2) }], current: 0 }).versions.length, 1);
 });
 
 test('instructions: cleaned and capped; recent ones newest first, each once, three at most', () => {
@@ -112,18 +115,23 @@ test('the automatic summary prompt is unchanged; a rewrite adds the instruction,
 });
 
 test('a reply\'s extra section and order: cited, capped, one section, and only real keys', () => {
-  const out = S.parseSummary(rewritten, sources);
+  const out = S.parseSummary(rewritten, sources, { rewrite: true });
   assert.deepEqual(out.extra, { title: 'Risks', items: [{ text: 'Pricing test may collide with the launch.', at: 41, quote: 'The pricing test might collide with the launch.' }] });
   assert.deepEqual(out.order, ['actionItems', 'extra', 'decisions']);
-  const loose = S.parseSummary({ ...first, extra: { title: 'T'.repeat(90), items: [{ text: 'made up', source: 99 }, { text: 'ok', source: 1 }] }, order: ['extra', 'extra', 'overview', 'keyPoints', 'bogus'] }, sources);
+  const loose = S.parseSummary({ ...first, extra: { title: 'T'.repeat(90), items: [{ text: 'made up', source: 99 }, { text: 'ok', source: 1 }] }, order: ['extra', 'extra', 'overview', 'keyPoints', 'bogus'] }, sources, { rewrite: true });
   assert.equal(loose.extra.title.length, 40);
   assert.equal(loose.extra.items.length, 1);
   // keyPoints is empty, so it is left out; the rest follow in the usual order.
   assert.deepEqual(loose.order, ['extra', 'decisions', 'actionItems']);
-  assert.equal(S.parseSummary({ ...first, extra: { title: 'Risks', items: [{ text: 'x', source: 99 }] } }, sources).extra, undefined);
-  assert.equal(S.parseSummary({ ...first, extra: { items: [{ text: 'x', source: 1 }] } }, sources).extra, undefined);
-  assert.equal(S.parseSummary({ ...first, order: ['decisions', 'actionItems'] }, sources).order, undefined, 'the usual order is not saved');
-  assert.equal(S.parseSummary({ ...first, order: 'decisions' }, sources).order, undefined);
+  assert.equal(S.parseSummary({ ...first, extra: { title: 'Risks', items: [{ text: 'x', source: 99 }] } }, sources, { rewrite: true }).extra, undefined);
+  assert.equal(S.parseSummary({ ...first, extra: { items: [{ text: 'x', source: 1 }] } }, sources, { rewrite: true }).extra, undefined);
+  assert.equal(S.parseSummary({ ...first, order: ['decisions', 'actionItems'] }, sources, { rewrite: true }).order, undefined, 'the usual order is not saved');
+  assert.equal(S.parseSummary({ ...first, order: 'decisions' }, sources, { rewrite: true }).order, undefined);
+  // An automatic summary ignores both, even when a reply adds them unasked.
+  const automatic = S.parseSummary(rewritten, sources);
+  assert.equal(automatic.extra, undefined);
+  assert.equal(automatic.order, undefined);
+  assert.deepEqual(automatic.actionItems, out.actionItems);
 });
 
 test('summary.md follows the order and adds the extra section; without them it is byte for byte as before', () => {
@@ -138,7 +146,7 @@ test('summary.md follows the order and adds the extra section; without them it i
   assert.ok(at('## Action Items') < at('## Risks') && at('## Risks') < at('## Key Discussion Points') && at('## Key Discussion Points') < at('## Decisions'));
   assert.match(asked, /## Risks\n\n- R\n/);
   // The title is escaped like the rest of the text.
-  assert.match(S.summaryMarkdown(meta, { ...S.parseSummary(rewritten, sources), extra: { title: 'Risks <b>', items: [{ text: 'x', at: 41 }] } }), /## Risks \\<b\\>/);
+  assert.match(S.summaryMarkdown(meta, { ...S.parseSummary(rewritten, sources, { rewrite: true }), extra: { title: 'Risks <b>', items: [{ text: 'x', at: 41 }] } }), /## Risks \\<b\\>/);
 });
 
 test('a rewrite becomes version 2 everywhere: summary.json, summary.md (header kept), the versions file and the page model', async (t) => {

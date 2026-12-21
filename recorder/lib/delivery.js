@@ -115,7 +115,7 @@ class Delivery {
     this.recording = null; // the capture process of the recording that runs now
     this.live = null; // and its capture session: its files get no token until it stopped
     this.asked = new Map(); // recording id -> { at, client }: when it last got a token, and from which capture process
-    this.exhausted = new Set(); // recording ids that got every token they may: the capture program's asks for them are not answered
+    this.exhausted = new Set(); // recording ids that got every token they may (said once in the log): their asks are not answered
     this.handed = new Map(); // recording id -> how many tokens the capture program took for it (kept by d.tokens, when given)
     this.looking = null; // the look under way: one at a time
     this.timer = null;
@@ -283,7 +283,7 @@ class Delivery {
     if (!id) return;
     // The call that is recording now: its files wait until it has stopped (see the rules above).
     if (id === this.live) return;
-    // A file that got every token it may keeps asking, maybe: said once, not again.
+    // A file that got every token it may keeps asking, maybe: not answered, and not logged again.
     if (recordingId && this.exhausted.has(recordingId) && (name === 'recording-token-needed' || name === 'recording-token-error')) return;
     // A meeting with several files follows one of them (look chooses): the others say nothing here.
     const other = Boolean(known && known.several && known.recordingId && recordingId && known.recordingId !== recordingId);
@@ -305,7 +305,7 @@ class Delivery {
         if (known && known.recordingId && (!recordingId || recordingId === known.recordingId)) {
           // The file this meeting follows (also after a launch, when the list had to choose it): it gets the token itself.
           this.log('info', 'recording file: the token was rejected, handing over a new one');
-          this.relay(client, id, { asked: true, waiting: true }).catch((error) => this.log('warn', 'recording file: could not hand over a token', { error: String(error) }));
+          this.relay(client, id, { asked: true }).catch((error) => this.log('warn', 'recording file: could not hand over a token', { error: String(error) }));
           break;
         }
       // Not followed yet: the list says which file this meeting sends, as for a token the capture program asks for.
@@ -413,19 +413,17 @@ class Delivery {
    * one for the same file at most every tokenEveryMs. Signed out, or VideoDB
    * not reachable: tried again later.
    */
-  async relay(client, sessionId, { asked = false, waiting = false } = {}) {
+  async relay(client, sessionId, { asked = false } = {}) {
     const job = this.jobs.get(sessionId);
     if (!job || !job.recordingId || !client || this.closed) return false;
     if (this.handedOf(sessionId, job.recordingId) > TOKEN_REPLACEMENTS) {
-      // The capture program took this file's first token and every replacement. None is sent, whoever asks. When it is
-      // waiting for one again (it said its token was rejected, or the list says the file waits) the file stays on this
-      // computer and the call shows the existing could-not-be-processed state. A bare ask is not proof it still waits
-      // (it may come just after a token was taken), so the list decides.
-      if (waiting) {
-        this.log('warn', 'recording file: no more tokens for it, the capture program could not take it in');
+      // The capture program took this file's first token and every replacement. None is sent, whoever asks, and the call
+      // stays as it is (processing): a file that was only slow is never failed here. It ends only when the capture program
+      // itself says the file is final (recording-relay-failed with retryable false, or its failed listing).
+      if (!this.exhausted.has(job.recordingId)) {
         this.exhausted.add(job.recordingId);
-        this.finish(sessionId, 'onFailed', 'delivery_failed');
-      } else if (asked) this.look(client).catch(() => {});
+        this.log('warn', 'recording file: no more tokens for it, waiting for the capture program');
+      }
       return false;
     }
     const last = this.asked.get(job.recordingId);
@@ -538,7 +536,7 @@ class Delivery {
         // Failed with a file: a new token starts the sending again, once. Without a file, it is gone.
         if (num(e.durationSeconds) !== null && job.gaveUp !== recordingId) {
           this.setJob(sessionId, { recordingId, lengthSec, partial, state: 'waiting' }, { quiet: true });
-          if (await this.relay(client, sessionId, { waiting: true }) && this.job(sessionId)?.recordingId === recordingId) {
+          if (await this.relay(client, sessionId) && this.job(sessionId)?.recordingId === recordingId) {
             this.setJob(sessionId, { gaveUp: recordingId }, { quiet: true });
           }
         } else this.finish(sessionId, 'onFailed', num(e.durationSeconds) === null ? 'file_failed' : 'delivery_failed');
@@ -560,7 +558,7 @@ class Delivery {
       // A token when the file waits for one, and once for a capture process that never got one for it
       // (a new process takes a file up only when it is handed a token).
       const last = this.asked.get(recordingId);
-      if (stage === 'awaiting_token' || !last || last.client !== client) await this.relay(client, sessionId, { waiting: stage === 'awaiting_token' });
+      if (stage === 'awaiting_token' || !last || last.client !== client) await this.relay(client, sessionId);
     }
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {

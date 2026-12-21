@@ -188,7 +188,7 @@ test('trouble on the way: "still trying" is shown and waited out; "gave up for n
 
 const accepted = () => FakeCaptureClient.files.map((f) => (f.tokens || []).length);
 
-test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once; the first token and three replacements are the most a file gets, by any path [FILE-06b]', async () => {
+test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once; the first token and three replacements are the most a file gets, by any path, and the call stays processing [FILE-06b]', async () => {
   const { d, seen } = setup();
   const client = await recorded(d);
   d.keep(client, 'cap-1');
@@ -202,11 +202,17 @@ test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once; t
   // The capture program waits again, and asks (and the look finds it waiting): neither gets a fifth token.
   FakeCaptureClient.files[0].stage = 'awaiting_token';
   client.binaryManager.emit('recording-token-needed', { recordingId: FakeCaptureClient.files[0].recordingId, sessionId: 'cap-1', stage: 'awaiting_token' });
-  await until(() => seen.failed.length === 1, 1000, 'the end of the tries');
-  await tick(80);
+  client.tokenError();
+  await until(() => seen.logs.some((l) => /no more tokens for it/.test(l.msg)), 1000, 'the cap');
+  await tick(120);
   assert.deepEqual(accepted(), [4], 'no fifth accepted token, not from the asking nor from the polling');
-  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']], 'the call shows the existing could-not-be-processed state');
+  assert.deepEqual(seen.failed, [], 'the call is not failed by us: it stays processing');
+  assert.ok(d.job('cap-1'), 'the file is still followed');
+  assert.equal(seen.logs.filter((l) => /no more tokens for it/.test(l.msg)).length, 1, 'said once');
   assert.ok(!JSON.stringify(seen.logs).includes('tok-'), 'no token is logged');
+  // It ends only when the capture program itself says the file is final.
+  client.relayFailed({ retrying: false, retryable: false });
+  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']]);
   await d.shutdown();
 });
 
@@ -230,11 +236,12 @@ test('capture 0.3.10: the cap on a file\'s tokens survives a relaunch, which doe
   again.d.watch(sender);
   FakeCaptureClient.files[0].stage = 'awaiting_token';
   again.d.keep(sender, 'cap-1', { several: true });
-  await until(() => again.seen.failed.length === 1, 1000, 'the file is not handed a fresh count');
+  await until(() => again.seen.logs.some((l) => /no more tokens for it/.test(l.msg)), 1000, 'the kept cap is honoured');
   await tick(120);
-  assert.deepEqual(accepted(), [4]);
-  assert.deepEqual(again.seen.failed, [['cap-1', 'delivery_failed']]);
-  assert.equal(again.seen.failed.length, 1, 'said once, however often the capture program asks');
+  assert.deepEqual(accepted(), [4], 'no fresh count after the relaunch');
+  assert.deepEqual(again.seen.failed, [], 'and the call stays processing');
+  assert.ok(again.d.job('cap-1'));
+  assert.equal(again.seen.logs.filter((l) => /no more tokens for it/.test(l.msg)).length, 1, 'said once, however often the capture program asks');
   await again.d.shutdown();
 });
 

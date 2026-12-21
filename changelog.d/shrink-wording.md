@@ -1,0 +1,1 @@
+- **Shrink controls.** The ⋮ item and the shortcut in Settings › Shortcuts now say **Shrink**, like **Shrink while recording**. Searching Settings for "minimise" still finds them. The Windows Start Menu shortcut describes Call.md as a meeting workflow.

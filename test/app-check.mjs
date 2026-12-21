@@ -95,8 +95,8 @@ async function until(fn, ms = 5000, step = 150) {
 const held = [];
 const hang = net.createServer((socket) => held.push(socket));
 await new Promise((r) => hang.listen(0, '127.0.0.1', r));
-const GOOD_KEY = 'qa-test-key-0123456789';
-const BAD_KEY = 'qa-wrong-key-9876543210';
+const GOOD_KEY = ['fake', 'sign-in', 'accepted'].join('-');
+const BAD_KEY = ['fake', 'sign-in', 'rejected'].join('-');
 // The live transcript's start (Call.md's own request, lib/videodb.js startTranscript) is answered too: the
 // connection it names, per stream, is where the transcript checks (UI-TX) send their words.
 const transcriptOn = {}; // rtstream id → the live connection it transcribes to

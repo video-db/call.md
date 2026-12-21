@@ -151,7 +151,7 @@
   [role="tabpanel"] > :not(.page-title, [hidden]) ~ .seg-head { margin-top: 18px; }
   #tab-ai .lede { margin: 0 2px 10px; color: var(--muted); font-size: 13px; }
   #ask-default { padding-top: 0; }
-  #summary-card:has(#summary-prompt:not([hidden])) { padding-bottom: 12px; }
+  .feat:has(#summary-prompt:not([hidden])) { padding-bottom: 12px; }
   #tab-ai .row { opacity: 1; }
   #tab-ai input:disabled { opacity: .45; }
   .feat .row { flex-wrap: wrap; }
@@ -185,7 +185,7 @@
   /* Inside Call.md: each feature names the engine it uses in a labelled switcher, shown while its switch is on and
      only when more than VideoDB can run it. Each engine's state is on its chip; what to do about it is one note below. */
   .feat { border-bottom: 1px solid var(--hair); }
-  .feat:last-child { border-bottom: 0; }
+  .feat:last-child, .feat:has(+ #summary-language-row[hidden]) { border-bottom: 0; }
   .feat .row { border-bottom: 0; }
   .engines { display: inline-flex; align-items: center; gap: 2px; height: var(--ctl-h); padding: 2px; border-radius: var(--ctl-r); background: var(--fill); animation: agents-in .16s ease-out; }
   .engines:not(:has(> button)), .feat:has(.row > input:not(:checked)) .engines { display: none; } /* the sliding thumb alone is no switcher */
@@ -321,7 +321,7 @@
   input[type=text] { width: 184px; height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--ctl-r); background: var(--fill); color: var(--text); font: 500 12px var(--mono); }
   select { appearance: none; -webkit-appearance: none; width: auto; height: 26px; padding: 0 24px 0 9px; border: 0; border-radius: 6px; background: var(--fill); color: var(--text); font: 560 12px/26px var(--font); }
   select:not(:disabled):hover { background: var(--fill-hover); }
-  select:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 1px; }
+  select:focus-visible, #summary-language:focus { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 1px; }
   .sel-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
   .sel-wrap .sel-caret { position: absolute; right: 7px; width: 12px; height: 12px; fill: currentColor; color: var(--muted); pointer-events: none; }
   /* Windows draws a select's open list itself, white unless told: give the options the menus' colours, or light text lands on white. */
@@ -440,7 +440,7 @@
   html.win .settings-main::-webkit-scrollbar { width: 8px; }
   html.win .settings-main::-webkit-scrollbar-thumb { background: var(--pick); border: 2px solid var(--bg); border-radius: 4px; }
   html.win button { font-family: inherit; }
-  html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  html.win #summary-language:focus, html.win select:focus-visible, html.win input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The coach prompt is as tall as its text, from 120 to 300 px; longer text scrolls inside it. */
   #tab-transcript textarea { field-sizing: content; max-height: 300px; resize: none; }
   /* Mask controls in place, keeping each row's actual height and label. */
@@ -613,6 +613,10 @@
       <div class="row" data-search="summary after each call videodb codex claude code focus"><span><label for="summary">Summary after each call</label><button class="info" id="summary-info" type="button" data-tip="If Call.md can't use the app you chose, VideoDB writes the summary" aria-label="If Call.md can't use the app you chose, VideoDB writes the summary" hidden><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></svg></button></span><span class="engines" role="radiogroup" aria-label="Summary after each call uses"></span><input id="summary" type="checkbox" role="switch"></div>
       <div class="engine-note" hidden></div>
     <textarea id="summary-prompt" aria-label="Summary focus" rows="3" maxlength="2000" spellcheck="true" placeholder="For example:&#10;Lead with the decisions and who owns each next step.&#10;List risks and open questions.&#10;Keep it short."></textarea>
+    </div>
+    <div class="row" id="summary-language-row" data-search="summary language">
+      <span class="explain"><label for="summary-language">Summary language</label><button class="info" id="summary-language-info" type="button" data-tip="Automatic follows the language spoken on the call. A chosen language is used for new summaries, even when people switch languages."></button></span>
+      <select id="summary-language" aria-describedby="summary-language-info"></select>
     </div>
   </div>
   <div class="adv-wrap" id="ai-advanced" hidden>

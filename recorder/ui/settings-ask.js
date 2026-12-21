@@ -188,7 +188,7 @@
     }));
     drawNote(box.querySelector('.engine-note'), f === 'summary' ? null : noteFor(f, model)); // Summary never opens a card
     if (f === 'summary') {
-      $('summary-prompt').hidden = !sw.checked;
+      summaryFollows(sw.checked);
       $('summary-info').hidden = !shown.length; // the fallback is worth saying only when there's a choice
     }
   }

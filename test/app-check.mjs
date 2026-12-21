@@ -2044,7 +2044,7 @@ try {
 // tip is used up at launch, so each case starts its own idle moment (idle_at 0, then the controls shown).
 const dataT = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-app-tips-'));
 const TIP_MINUTE = 2000;
-const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus'];
+const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus', 'summary-language'];
 const onlyDue = (...ids) => Object.fromEntries(TIPS.filter((id) => !ids.includes(id)).map((id) => [id, { shown: 1, done: true, closed: 0, last: 0 }]));
 const settingsT = () => JSON.parse(fs.readFileSync(path.join(dataT, 'settings.json'), 'utf8'));
 /** Settings changed as the person's own use would leave them (the app reads settings.json each time). */

@@ -1,0 +1,1 @@
+- Screen readers announce the Settings search result count once, not twice.

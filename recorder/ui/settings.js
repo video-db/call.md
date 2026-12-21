@@ -780,7 +780,7 @@ function syncDrawers(searching) {
     drawer.inert = shown ? false : !wrap.classList.contains('open');
   }
 }
-// Screen readers: the result count in a polite live region (also the field's description). The look is untouched.
+// Screen readers: the result count in one polite live region. Nothing else points at it (no aria-describedby on the field), or it is read twice. The look is untouched.
 // The count follows the typing by SEARCH_ANNOUNCE_MS, so a screen reader hears the final count, not one per keystroke; an empty query empties it at once.
 const SEARCH_ANNOUNCE_MS = 400;
 let announceTimer = null;

@@ -2800,7 +2800,10 @@ test('Settings search announces its result count politely, once typing stops, an
   const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 2000 });
   assert.equal(await status.getAttribute('role'), 'status');
   assert.equal(await status.getAttribute('aria-live'), 'polite');
-  assert.equal(await input.getAttribute('aria-describedby'), 'search-status');
+  // One announcement path: the live region alone. Nothing refers to it, or a screen reader reads the count twice.
+  assert.equal(await input.getAttribute('aria-describedby'), null);
+  assert.equal(await p.evaluate(() => [...document.querySelectorAll('[aria-describedby],[aria-labelledby],[aria-owns],[aria-controls],[aria-details]')].filter((n) => ['aria-describedby', 'aria-labelledby', 'aria-owns', 'aria-controls', 'aria-details'].some((a) => (n.getAttribute(a) || '').split(/\s+/).includes('search-status'))).length), 0);
+  assert.equal(await p.locator('.search-wrap [role="status"], .search-wrap [aria-live], .search-wrap [role="alert"]').count(), 1, 'one live region in the search block');
   assert.equal(await status.textContent(), '', 'silent until a search');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
 

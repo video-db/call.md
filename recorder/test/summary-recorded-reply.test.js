@@ -204,3 +204,21 @@ test('the real Rewrite reply, unchanged, through rewriteSummary: summary.json an
   assert.ok(text.indexOf('## Overview') < text.indexOf('## Action Items') && text.indexOf('## Action Items') < text.indexOf('## Risks'));
   assert.equal(appData.summaryVersions(root, id).count, 2);
 });
+
+test('the real reply\'s exact order, ["actionItems","extra","decisions","keyPoints"]: the overview it leaves out still leads, and names the app doesn\'t know are ignored', async () => {
+  const exact = ['actionItems', 'extra', 'decisions', 'keyPoints'];
+  assert.deepEqual(real.rewrite.output.order, exact, 'the recorded value');
+  const raw = await vdbReplying(realReply()).generateText('collection', 'prompt', { json: true });
+  const out = S.parseSummary(raw, real.sources, { rewrite: true });
+  assert.deepEqual(out.order, exact);
+  assert.ok(out.overview.length > 0, 'the overview the order leaves out is still there');
+  const text = S.summaryMarkdown({ title: 'x', startedAt: 0, durationSec: 1 }, out);
+  const headings = text.match(/^## .+$/gm);
+  assert.deepEqual(headings, ['## Overview', '## Action Items', '## Risks', '## Decisions', '## Key Discussion Points']);
+  // Unknown names and "overview" itself are dropped; every known section still shows, unlisted ones after the listed.
+  const odd = S.parseSummary({ ...raw, order: ['risks', 'extra', 'overview', 42, null, 'summary', 'decisions'] }, real.sources, { rewrite: true });
+  assert.deepEqual(odd.order, ['extra', 'decisions', 'keyPoints', 'actionItems']);
+  assert.deepEqual(S.summaryMarkdown({ title: 'x', startedAt: 0, durationSec: 1 }, odd).match(/^## .+$/gm), ['## Overview', '## Risks', '## Decisions', '## Key Discussion Points', '## Action Items']);
+  // An order naming only unknown sections is the usual order.
+  assert.equal(S.parseSummary({ ...raw, extra: undefined, order: ['risks'] }, real.sources, { rewrite: true }).order, undefined);
+});

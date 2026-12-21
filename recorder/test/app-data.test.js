@@ -125,4 +125,6 @@ test('the list row shows a number only from this run\'s live sending: never an e
   assert.equal(await row({ run: 'an-earlier-run', state: 'sending', percent: 42 }), null, 'quit at 42% and relaunched: none until a fresh update');
   assert.equal(await row({ run: RUN, state: 'sending', percent: 70, uploaded: true }), null, 'uploaded: none');
   assert.equal(await row({ run: RUN, state: 'sending', percent: 99.6 }), null, 'never a rounded 100');
+  // The exact state the hidden check found after a relaunch (12 of 12 looks showed "Processing 73%"): none now.
+  assert.equal(await row({ state: 'sending', percent: 73 }), null);
 });

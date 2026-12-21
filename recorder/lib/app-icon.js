@@ -4,24 +4,33 @@
  * The real icon of the app a call was detected in, for the Meeting detected card: read from this computer only,
  * never fetched. By the id the capture program gives:
  *   macOS    a bundle id ('us.zoom.xos'): the app's bundle, found with Spotlight (mdfind) or in the Applications
- *            folders; its .icns (Info.plist CFBundleIconFile) made a 64 px PNG with the system's sips, else (an app
- *            whose icon is only in its asset catalog) Electron's getFileIcon;
+ *            folders; its .icns (Info.plist CFBundleIconFile) made a 64 px PNG with the system's sips. An app
+ *            whose icon is only in its asset catalog gets the neutral icon: Electron's getFileIcon gives every
+ *            bundle the same generic placeholder there ('normal'), or crashes its helper ('large');
  *   Windows  an executable ('zoom.exe'): the running process's file (or its App Paths entry), and its icon through
- *            getFileIcon. Every helper runs hidden (windowsHide);
+ *            getFileIcon;
  *   Linux    a desktop id ('zoom', 'com.slack.slack'): its .desktop file in the XDG and Flatpak application folders,
- *            and the Icon= it names, as a file or from the icon theme (PNG or SVG).
- * The result is a data: URL, or null when nothing is found (the card then shows a neutral Phosphor icon). One lookup
- * per app per run: results, including null, are kept in memory.
+ *            and the Icon= it names, read as the PNG or SVG file itself.
+ *
+ * Every lookup has ONE overall deadline (a hung helper or getFileIcon gives null), all file work is asynchronous so
+ * the main process never waits on a disk scan, and helpers run with execFile and an argument array, never a shell,
+ * hidden on Windows. Paths found in .desktop files, App Paths or process listings are resolved and checked before
+ * anything is read: a regular file of the expected kind and size. Results are cached (bounded by count and bytes),
+ * and concurrent lookups for one app share one search. A miss is null: the card shows a neutral Phosphor icon.
  */
 
 const path = require('path');
 
 const ICON_PX = 64; // drawn at 32 px; twice that for high-density screens
-const MAX_DATA_URL = 200_000; // an icon larger than this is not used
-const EXEC_MS = 1500;
-const SAFE_ID = /^[A-Za-z0-9._ -]{1,128}$/; // ids reach a command line only as arguments, and only these characters
-
+const MAX_ICON_BYTES = 150_000; // an icon file or result larger than this is not used
+const MAX_DATA_URL = 200_000;
+const EXEC_MS = 1500; // one helper program
+const LOOKUP_MS = 3000; // the whole lookup, whatever it waits on
+const CACHE_ENTRIES = 64;
+const CACHE_BYTES = 2_000_000;
+const SAFE_ID = /^[A-Za-z0-9._ -]{1,128}$/; // ids reach a helper only as arguments, and only these characters
 const THEME_SIZES = ['256x256', '128x128', '96x96', '64x64', '48x48', 'scalable'];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 function defaults() {
   const fs = require('fs');
@@ -31,157 +40,190 @@ function defaults() {
     platform: process.platform,
     env: process.env,
     home: os.homedir(),
-    readFile: (f) => fs.readFileSync(f),
-    readText: (f) => fs.readFileSync(f, 'utf8'),
-    readdir: (d) => fs.readdirSync(d),
-    remove: (f) => { try { fs.unlinkSync(f); } catch { /* a temp file: gone already */ } },
+    readFile: (f) => fs.promises.readFile(f),
+    readdir: (d) => fs.promises.readdir(d),
+    stat: (f) => fs.promises.stat(f),
+    remove: (f) => fs.promises.unlink(f).catch(() => {}),
     tmpFile: () => path.join(os.tmpdir(), `callmd-icon-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.png`),
-    exists: (f) => fs.existsSync(f),
+    // execFile with an argument array: no shell, ever. Hidden on Windows. A helper that runs too long is killed.
     exec: (cmd, args) => new Promise((resolve) => {
-      execFile(cmd, args, { timeout: EXEC_MS, windowsHide: true, encoding: 'utf8', maxBuffer: 256 * 1024 }, (error, stdout) => resolve(error ? '' : String(stdout || '')));
+      execFile(cmd, args, { timeout: EXEC_MS, windowsHide: true, shell: false, encoding: 'utf8', maxBuffer: 256 * 1024 }, (error, stdout) => resolve(error ? '' : String(stdout || '')));
     }),
     getFileIcon: null, // Electron's app.getFileIcon, given by main.js
+    lookupMs: LOOKUP_MS,
   };
 }
 
 /** The app's icon finder. deps override defaults() (tests give fakes for every OS). */
 function createAppIcons(deps = {}) {
   const d = { ...defaults(), ...deps };
-  const cache = new Map();
+  const P = d.platform === 'win32' ? path.win32 : path.posix; // the paths of the OS looked at
+  const cache = new Map(); // key -> url | null, oldest first
+  let cacheBytes = 0;
+  const inFlight = new Map(); // key -> Promise
 
-  const tryText = (f) => { try { return d.readText(f); } catch { return null; } };
-  const tryDir = (dir) => { try { return d.readdir(dir); } catch { return []; } };
+  const text = async (f) => { try { return (await d.readFile(f)).toString('utf8'); } catch { return null; } };
+  const list = async (dir) => { try { return await d.readdir(dir); } catch { return []; } };
+  /** A path, resolved, that is a regular file within maxBytes (and not empty): its stat, else null. */
+  async function regularFile(f, maxBytes = MAX_ICON_BYTES) {
+    if (typeof f !== 'string' || !P.isAbsolute(f)) return null;
+    const p = P.resolve(f);
+    try { const st = await d.stat(p); return st.isFile() && st.size > 0 && st.size <= maxBytes ? p : null; } catch { return null; }
+  }
+  async function isDir(f) { try { return (await d.stat(P.resolve(f))).isDirectory(); } catch { return false; } }
 
-  async function fromImage(file) {
+  async function fromNative(file, size) {
     if (!d.getFileIcon) return null;
     try {
-      const img = await d.getFileIcon(file, { size: 'large' });
+      const img = await d.getFileIcon(file, { size });
       if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) return null;
-      const sized = typeof img.resize === 'function' ? img.resize({ width: ICON_PX, height: ICON_PX, quality: 'best' }) : img;
-      return sized.toDataURL();
+      return img.toDataURL();
     } catch { return null; }
   }
 
   // ---- macOS
-  /** The bundle's own .icns as a 64 px PNG data: URL, through sips (a system tool; no window), or null. */
   async function macIcns(app) {
-    const plist = tryText(path.join(app, 'Contents', 'Info.plist'));
+    const plist = await text(P.join(app, 'Contents', 'Info.plist'));
     const m = plist && /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/.exec(plist);
     if (!m) return null;
     const name = m[1].endsWith('.icns') ? m[1] : `${m[1]}.icns`;
-    if (name.includes('/') || name.includes('..')) return null;
-    const icns = path.join(app, 'Contents', 'Resources', name);
-    if (!d.exists(icns)) return null;
+    const resources = P.join(app, 'Contents', 'Resources');
+    const icns = P.resolve(resources, name);
+    if (P.dirname(icns) !== resources) return null; // a name that leaves Resources/ is never read
+    if (!(await regularFile(icns, 5_000_000))) return null;
     const out = d.tmpFile();
     try {
       await d.exec('/usr/bin/sips', ['-s', 'format', 'png', '-Z', String(ICON_PX), icns, '--out', out]);
-      return `data:image/png;base64,${d.readFile(out).toString('base64')}`;
-    } catch { return null; } finally { d.remove(out); }
+      const png = await d.readFile(out);
+      return png.length && png.subarray(0, 4).equals(PNG_MAGIC) ? `data:image/png;base64,${png.toString('base64')}` : null;
+    } catch { return null; } finally { await d.remove(out); }
   }
-
   async function macBundle(id) {
-    const found = (await d.exec('/usr/bin/mdfind', [`kMDItemCFBundleIdentifier == "${id}"`])).split('\n').map((l) => l.trim()).find((l) => l.endsWith('.app'));
-    if (found) return found;
-    const dirs = ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(d.home, 'Applications')];
-    for (const dir of dirs) {
-      for (const name of tryDir(dir)) {
+    const found = (await d.exec('/usr/bin/mdfind', [`kMDItemCFBundleIdentifier == "${id}"`])).split('\n').map((l) => l.trim()).find((l) => l.endsWith('.app') && P.isAbsolute(l));
+    if (found && (await isDir(found))) return P.resolve(found);
+    for (const dir of ['/Applications', '/System/Applications', '/System/Applications/Utilities', P.join(d.home, 'Applications')]) {
+      for (const name of await list(dir)) {
         if (!name.endsWith('.app')) continue;
-        const plist = tryText(path.join(dir, name, 'Contents', 'Info.plist'));
+        const plist = await text(P.join(dir, name, 'Contents', 'Info.plist'));
         const m = plist && /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/.exec(plist);
-        if (m && m[1].toLowerCase() === id.toLowerCase()) return path.join(dir, name);
+        if (m && m[1].toLowerCase() === id.toLowerCase()) return P.join(dir, name);
       }
     }
     return null;
   }
 
   // ---- Windows
+  const exeFile = async (p) => (typeof p === 'string' && /\.exe$/i.test(p.trim()) ? regularFile(p.trim(), 500_000_000) : null);
   async function winExe(id) {
     if (!/\.exe$/i.test(id)) return null; // a package family name: no file to read an icon from here
     const base = id.replace(/\.exe$/i, '');
     const running = (await d.exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Name '${base}' -ErrorAction SilentlyContinue | Select-Object -First 1).Path`])).trim();
-    if (running && /\.exe$/i.test(running)) return running;
+    const fromProcess = await exeFile(running);
+    if (fromProcess) return fromProcess;
     for (const hive of ['HKCU', 'HKLM']) {
       const out = await d.exec('reg.exe', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${id}`, '/ve']);
       const m = /REG_(?:EXPAND_)?SZ\s+"?([^"\r\n]+\.exe)"?/i.exec(out);
-      if (m) return m[1];
+      const fromReg = m && (await exeFile(m[1]));
+      if (fromReg) return fromReg;
     }
     return null;
   }
 
   // ---- Linux
   function xdgDirs() {
-    const data = (d.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter(Boolean);
-    const home = d.env.XDG_DATA_HOME || path.join(d.home, '.local', 'share');
-    return [home, path.join(home, 'flatpak', 'exports', 'share'), '/var/lib/flatpak/exports/share', ...data, '/var/lib/snapd/desktop'];
+    const data = (d.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter((p) => p && P.isAbsolute(p));
+    const home = d.env.XDG_DATA_HOME && P.isAbsolute(d.env.XDG_DATA_HOME) ? d.env.XDG_DATA_HOME : P.join(d.home, '.local', 'share');
+    return [home, P.join(home, 'flatpak', 'exports', 'share'), '/var/lib/flatpak/exports/share', ...data, '/var/lib/snapd/desktop'];
   }
-  function desktopFile(id) {
+  async function desktopFile(id) {
     const want = id.toLowerCase();
     let byField = null;
     for (const root of xdgDirs()) {
-      const dir = path.join(root, 'applications');
-      for (const name of tryDir(dir)) {
-        if (!name.endsWith('.desktop')) continue;
+      const dir = P.join(root, 'applications');
+      for (const name of await list(dir)) {
+        if (!name.endsWith('.desktop') || name.includes('/')) continue;
         const stem = name.slice(0, -'.desktop'.length).toLowerCase();
-        if (stem === want) return path.join(dir, name);
+        if (stem === want) return P.join(dir, name);
         if (!byField) {
-          const text = tryText(path.join(dir, name)) || '';
-          const wm = /^StartupWMClass=(.+)$/m.exec(text), exec = /^Exec=(\S+)/m.exec(text);
-          if ((wm && wm[1].trim().toLowerCase() === want) || (exec && path.basename(exec[1]).toLowerCase() === want)) byField = path.join(dir, name);
+          const t = (await text(P.join(dir, name))) || '';
+          const wm = /^StartupWMClass=(.+)$/m.exec(t), exec = /^Exec=(\S+)/m.exec(t);
+          if ((wm && wm[1].trim().toLowerCase() === want) || (exec && P.basename(exec[1]).toLowerCase() === want)) byField = P.join(dir, name);
         }
       }
     }
     return byField;
   }
-  function themeIcon(icon) {
-    if (path.isAbsolute(icon)) return d.exists(icon) ? icon : null;
-    const roots = xdgDirs().map((r) => path.join(r, 'icons'));
-    roots.unshift(path.join(d.home, '.icons'));
+  async function themeIcon(icon) {
+    if (P.isAbsolute(icon)) return /\.(png|svg)$/i.test(icon) ? regularFile(icon) : null;
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(icon)) return null; // a theme name, never a path
+    const roots = [P.join(d.home, '.icons'), ...xdgDirs().map((r) => P.join(r, 'icons'))];
     for (const root of roots) {
       for (const size of THEME_SIZES) {
         for (const ext of size === 'scalable' ? ['.svg'] : ['.png', '.svg']) {
-          const f = path.join(root, 'hicolor', size, 'apps', icon + ext);
-          if (d.exists(f)) return f;
+          const f = await regularFile(P.join(root, 'hicolor', size, 'apps', icon + ext));
+          if (f) return f;
         }
       }
     }
-    for (const ext of ['.png', '.svg']) if (d.exists(path.join('/usr/share/pixmaps', icon + ext))) return path.join('/usr/share/pixmaps', icon + ext);
+    for (const ext of ['.png', '.svg']) { const f = await regularFile(P.join('/usr/share/pixmaps', icon + ext)); if (f) return f; }
     return null;
   }
   async function linuxIcon(id) {
-    const desktop = desktopFile(id);
-    const text = desktop && tryText(desktop);
-    const m = text && /^Icon=(.+)$/m.exec(text);
-    const file = m && themeIcon(m[1].trim());
+    const desktop = await desktopFile(id);
+    const t = desktop && (await text(desktop));
+    const m = t && /^Icon=(.+)$/m.exec(t);
+    const file = m && (await themeIcon(m[1].trim()));
     if (!file) return null;
-    if (file.endsWith('.svg')) {
-      const svg = tryText(file);
-      return svg && /<svg[\s>]/.test(svg) ? `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` : null;
-    }
-    const fromNative = await fromImage(file);
-    if (fromNative) return fromNative;
-    try { return `data:image/png;base64,${d.readFile(file).toString('base64')}`; } catch { return null; }
+    // The file itself: getFileIcon on a PNG gives the PNG type's icon, not the app's artwork.
+    let bytes;
+    try { bytes = await d.readFile(file); } catch { return null; }
+    if (!bytes || !bytes.length) return null;
+    if (/\.png$/i.test(file)) return bytes.subarray(0, 4).equals(PNG_MAGIC) ? `data:image/png;base64,${bytes.toString('base64')}` : null;
+    const svg = bytes.toString('utf8');
+    return /<svg[\s>]/.test(svg) ? `data:image/svg+xml;base64,${bytes.toString('base64')}` : null;
   }
 
   async function lookup(id) {
-    if (d.platform === 'darwin') { const app = await macBundle(id); return app ? (await macIcns(app)) || fromImage(app) : null; }
-    if (d.platform === 'win32') { const exe = await winExe(id); return exe ? fromImage(exe) : null; }
+    if (d.platform === 'darwin') { const app = await macBundle(id); return app ? macIcns(app) : null; }
+    if (d.platform === 'win32') { const exe = await winExe(id); return exe ? fromNative(exe, 'large') : null; }
     if (d.platform === 'linux') return linuxIcon(id);
     return null;
   }
 
-  /** The icon for an app id: a data: URL, or null. Never throws, never asks twice. */
-  async function iconFor(id) {
-    if (typeof id !== 'string' || !SAFE_ID.test(id)) return null;
-    const key = id.toLowerCase();
-    if (cache.has(key)) return cache.get(key);
-    let url = null;
-    try { url = await lookup(id); } catch { url = null; }
-    if (typeof url !== 'string' || !url.startsWith('data:image/') || url.length > MAX_DATA_URL) url = null;
-    cache.set(key, url);
-    return url;
+  /** One lookup within the deadline; null when it passes, fails or finds nothing. */
+  function bounded(id) {
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), d.lookupMs); });
+    return Promise.race([lookup(id).catch(() => null), deadline]).finally(() => clearTimeout(timer));
   }
 
-  return { iconFor };
+  function remember(key, url) {
+    const size = url ? url.length : 0;
+    cache.set(key, url);
+    cacheBytes += size;
+    for (const [k, v] of cache) {
+      if (cache.size <= CACHE_ENTRIES && cacheBytes <= CACHE_BYTES) break;
+      cache.delete(k);
+      cacheBytes -= v ? v.length : 0;
+    }
+  }
+
+  /** The icon for an app id: a data: URL, or null. Never throws; one search per app at a time; cached. */
+  function iconFor(id) {
+    if (typeof id !== 'string' || !SAFE_ID.test(id)) return Promise.resolve(null);
+    const key = id.toLowerCase();
+    if (cache.has(key)) { const url = cache.get(key); cache.delete(key); cache.set(key, url); return Promise.resolve(url); } // most recent last
+    if (inFlight.has(key)) return inFlight.get(key);
+    const job = bounded(id).then((url) => {
+      const ok = typeof url === 'string' && url.startsWith('data:image/') && url.length <= MAX_DATA_URL ? url : null;
+      remember(key, ok);
+      return ok;
+    }).finally(() => inFlight.delete(key));
+    inFlight.set(key, job);
+    return job;
+  }
+
+  return { iconFor, _cacheSize: () => ({ entries: cache.size, bytes: cacheBytes }) };
 }
 
-module.exports = { createAppIcons, SAFE_ID, MAX_DATA_URL };
+module.exports = { createAppIcons, SAFE_ID, MAX_DATA_URL, LOOKUP_MS, CACHE_ENTRIES, CACHE_BYTES };

@@ -292,6 +292,8 @@
   /** The desktop apps the Allow row speaks for: Connect's row id, its assistant, the row's name and the short one. */
   const LOCAL_APPS = [['claude', 'claude', 'Claude app', 'Claude'], ['chatgpt', 'codex', 'ChatGPT and Codex', 'ChatGPT']];
   let allowTimer = null;
+  /** The ⓘ's name for these apps: Connect's name for one, Desktop apps for both. */
+  const allowName = (list) => (list.length > 1 ? 'Desktop apps' : list[0][2]);
   /**
    * The Allow row atop Ask, once a desktop app is added on Connect (state.localMcp): the only way a call is shared
    * (main grants each app 15 minutes on its own timer). One app: its name and Allow. Both: Allow opens Claude app,
@@ -317,6 +319,7 @@
     marks.classList.toggle('off', !reading.length);
     if (!reading.length) {
       const label = el('span', 'allow-label', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][2]);
+      if (ctx.infoMark) label.append(' ', ctx.infoMark(`Lets ${allowName(apps)} on this computer read this call for 15 minutes.`));
       const go = button('Allow', 'button tonal small');
       if (apps.length > 1) go.addEventListener('click', () => ctx.openMenu && ctx.openMenu(go, [...apps.map(([, who, name]) => [name, () => allow([who])]), ['Both', () => allow(apps.map(([, who]) => who))]]));
       else go.addEventListener('click', () => allow([apps[0][1]]));
@@ -327,6 +330,7 @@
     const soonest = Math.min(...reading.map(([, who]) => grants[who].until));
     const left = Math.max(1, Math.ceil((soonest - now) / 60000));
     const label = el('span', 'allow-label', `${reading.map((a) => a[3]).join(' and ')} can read · ${left} min`); label.setAttribute('role', 'status');
+    if (ctx.infoMark) label.append(' ', ctx.infoMark(`${allowName(reading)} can read this call's title, time, summary and transcript until then.`));
     const stop = button('Stop', 'button small', () => ctx.action({ type: 'local-unshare', id: S.selected }));
     row.append(marks, label, stop);
     const others = apps.filter((a) => !reading.includes(a));

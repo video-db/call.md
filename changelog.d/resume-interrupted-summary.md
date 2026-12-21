@@ -1,1 +1,0 @@
-- **A summary cut short by Quit or a crash is written when Call.md opens again.** The call page no longer stays on "Call.md closed before the summary finished" with the overview not written. Call.md finishes the summary and coach insights quietly in the background, once.

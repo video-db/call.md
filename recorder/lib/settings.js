@@ -10,6 +10,7 @@ const { defaultHotkeys } = require('./keys');
 const { DEFAULT_RECORDING_LIMIT_MIN, RECORDING_LIMITS_MIN, DEFAULT_QUIET_STOP_MIN, QUIET_STOP_CHOICES_MIN } = require('./schedule');
 const { DEFAULT_INVITE_NOTE, INVITE_NOTE_CHOICES } = require('./consent');
 const { cleanSeen } = require('./tips');
+const { cleanEducation } = require('./education');
 const { migrateAssistants } = require('./assistants');
 const { cleanAsked } = require('./connect-card');
 
@@ -69,6 +70,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   // One-time notes already given ({ hidden_told }), and the tips' counts: seen { [id]: { shown, done, closed, last } },
   // idle_at when the last tip on the idle controls showed (lib/tips.js).
   tips: { seen: {}, idle_at: 0 },
+  // First use and What's new (lib/education.js): the checklist's progress and each version's highlights. null until
+  // 2.3.0 first runs, which is how an install set up before then is told apart from a new one.
+  education: null,
   auth: {},
   collection_id: null,
   signin_prompted: false,
@@ -245,6 +249,7 @@ function fromSaved(saved) {
   delete merged.calendar; // an earlier build's Google Calendar connection: no longer used, and gone at the next save
   merged.transcript = { ...DEFAULT_SETTINGS.transcript, ...sanitizeTranscript(merged.transcript) }; // a broken value is the default
   merged.tips = sanitizeTips(merged.tips);
+  merged.education = merged.education == null ? null : cleanEducation(merged.education);
   return merged;
 }
 

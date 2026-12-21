@@ -79,6 +79,7 @@ const { BILLING_URL, creditFoot } = require('./lib/credits');
 const { SERVERS } = require('./lib/release');
 const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
+const Education = require('./lib/education');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
@@ -6530,6 +6531,22 @@ async function boot() {
   // For the starter inside the macOS app, and Restart on Windows: where this recorder is (see boot/boot.js).
   store.writeJson(path.join(DATA, 'launch.json'), { main: __filename, version: PLUGIN.version, runtime: RUNTIME, at: new Date().toISOString() });
   trayImages = trayPngs();
+
+  // First use and What's new (lib/education.js): a new install is offered the Get started checklist once setup is
+  // done; an update marks this version's bundled highlights pending until they show once.
+  try {
+    const before = SETTINGS_AT_LAUNCH || {};
+    const fresh = !(before.welcomed || (before.setup || {}).done || before.last_version);
+    const education = Education.atLaunch(getSettings().education, {
+      version: PLUGIN.version || '0',
+      fresh,
+      prior: before.last_version || null,
+      setUp: Boolean((before.setup || {}).done),
+    });
+    trySettings({ education });
+  } catch (error) {
+    log('warn', 'could not prepare first use and What\'s new', { error: String(error) });
+  }
 
   // After an update, a Screen Recording entry made for an earlier build that no longer works is cleared,
   // so macOS asks again instead of showing Call.md switched on while it cannot record (lib/after-update.js).

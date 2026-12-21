@@ -1,0 +1,1 @@
+- **Ask on a call's page.** With no default AI app chosen, the Ask switcher shows the Ask sparkle and “AI app” instead of Claude, so it no longer suggests a choice you haven't made.

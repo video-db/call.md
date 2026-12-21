@@ -321,11 +321,38 @@ const unsetBoth = async (t) => {
   const p = await page(t, 'app', { account, routes: routes(), askDefault: null, answerHere: { on: true } });
   await open(p, 'first');
   assert.equal(await p.locator('#ask-target').isVisible(), true);
-  assert.equal(await p.locator('#ask-target-app').innerText(), 'Claude');
+  assert.equal(await p.locator('#ask-target-app').innerText(), 'AI app');
   assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
   return p;
 };
 const cloudAsks = (p) => p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask'));
+
+test('with no default the app segment is the Ask sparkle named "AI app", in either selection, and never names a provider', async (t) => {
+  const p = await unsetBoth(t);
+  const seg = p.locator('#ask-target-app');
+  const brandless = async (label) => {
+    assert.equal(await seg.innerText(), 'AI app', label);
+    assert.equal(await seg.locator('.target-mark svg').count(), 1, label);
+    assert.equal(await seg.getAttribute('data-mark'), 'sparkle', label);
+    const text = await p.evaluate(() => [document.getElementById('ask-target').textContent, document.getElementById('ask-input').placeholder, document.getElementById('ask-target-app').getAttribute('aria-label') || ''].join('|'));
+    assert.doesNotMatch(text.replace('Claude Code', ''), /Claude|ChatGPT|OpenAI|Anthropic/, label);
+    assert.equal(await p.locator('#ask-input').getAttribute('placeholder') === 'Ask about this call' || await p.locator('#ask-box').getAttribute('data-mode') === 'here', true, label);
+  };
+  await brandless('app selected');
+  assert.equal(await seg.getAttribute('aria-checked'), 'true');
+  await p.locator('#ask-target-here').click();
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+  assert.equal(await seg.getAttribute('aria-checked'), 'false');
+  await brandless('local selected');
+  // Choosing Claude or ChatGPT shows its mark and name, as before.
+  for (const [id, name] of [['claude', 'Claude'], ['chatgpt', 'ChatGPT']]) {
+    await p.evaluate((d) => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: d } }), id);
+    assert.equal(await seg.innerText(), name);
+    assert.equal(await seg.getAttribute('data-mark'), id);
+  }
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: null } }));
+  await brandless('unset again');
+});
 
 test('with both targets visible and no default, choosing Claude keeps the draft and Enter asks Claude', async (t) => {
   const p = await unsetBoth(t);

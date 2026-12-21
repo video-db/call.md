@@ -179,10 +179,13 @@
     box.append(wrap);
   }
   const CODEX_MARK = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></svg>';
+  // The Ask sparkle (Phosphor, bold like the window's other icons): the app segment's mark while no default AI app is chosen.
+  const SPARKLE_MARK = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false"><path d="M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z"/></svg>';
   function targetMark(doc, id) {
     const span = doc.createElement('span'); span.className = 'target-mark'; span.setAttribute('aria-hidden', 'true');
     // Only these bundled brand assets are markup; no values from a call enter innerHTML.
     if (id === 'codex') span.innerHTML = CODEX_MARK;
+    else if (id === 'sparkle') span.innerHTML = SPARKLE_MARK;
     else if (typeof MARKS !== 'undefined' && (id === 'claude' || id === 'chatgpt')) span.innerHTML = MARKS[id];
     return span;
   }
@@ -192,12 +195,13 @@
     const engine = engineId === 'claude' ? 'Claude Code' : 'Codex';
     const signedIn = Boolean(state && state.account && state.account.signedIn);
     const mode = !here ? 'ask' : (!signedIn ? 'here' : (selectedMode === 'here' ? 'here' : 'ask'));
-    const appLabel = assistant.name || 'Claude', appId = assistant.id || 'claude';
+    // No default AI app: the segment is the Ask sparkle named "AI app", never a provider. appId stays 'claude' for routing and for the draft rule (unset to Claude keeps the draft).
+    const appLabel = assistant.name || 'AI app', appId = assistant.id || 'claude', appMarkId = assistant.id || 'sparkle';
     const hereLabel = engine, hereMarkId = engineId;
     const placeholder = mode === 'here'
       ? (later ? 'Available after the call' : `Ask ${hereLabel} about this call`)
       : (assistant.name ? `Ask ${assistant.name} about this call` : 'Ask about this call');
-    return { visible: signedIn || here, signedIn, here, later, showSwitch: signedIn && here, mode, appId, appLabel, hereLabel, hereMarkId, placeholder };
+    return { visible: signedIn || here, signedIn, here, later, showSwitch: signedIn && here, mode, appId, appMarkId, appLabel, hereLabel, hereMarkId, placeholder };
   }
   /**
    * Unified Ask section: one question field with an optional Claude/ChatGPT vs Codex/Claude Code switch when local
@@ -212,7 +216,7 @@
     if (ctx.infoMark) label.append(ctx.infoMark('Nothing is shared until you ask'));
     const switcher = el('div', 'ask-target'); switcher.id = 'ask-target'; switcher.setAttribute('role', 'radiogroup'); switcher.setAttribute('aria-label', 'Ask with');
     const appBtn = button('', 'target-btn'); appBtn.id = 'ask-target-app'; appBtn.setAttribute('role', 'radio'); appBtn.dataset.target = 'ask';
-    appBtn.append(targetMark(doc, 'claude'), el('span', '', 'Claude'));
+    appBtn.append(targetMark(doc, 'sparkle'), el('span', '', 'AI app'));
     const hereBtn = button('', 'target-btn'); hereBtn.id = 'ask-target-here'; hereBtn.setAttribute('role', 'radio'); hereBtn.dataset.target = 'here';
     hereBtn.append(targetMark(doc, 'codex'), el('span', '', 'Codex'));
     switcher.append(appBtn, hereBtn);
@@ -314,9 +318,9 @@
       appBtn.classList.toggle('on', t.mode === 'ask');
       appBtn.setAttribute('aria-checked', String(t.mode === 'ask'));
       appBtn.disabled = busy;
-      if (appBtn.dataset.mark !== t.appId) {
-        appBtn.dataset.mark = t.appId;
-        appBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.appId));
+      if (appBtn.dataset.mark !== t.appMarkId) {
+        appBtn.dataset.mark = t.appMarkId;
+        appBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.appMarkId));
       }
       const lbl = appBtn.querySelector('span:last-child'); if (lbl) lbl.textContent = t.appLabel;
     }

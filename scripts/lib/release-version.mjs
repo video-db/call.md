@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import paths from '../../recorder/lib/paths.js';
 
@@ -119,7 +119,9 @@ export function readFragments(root) {
       lines.push(line);
     }
     if (!lines.length) throw Error('Empty changelog fragment: ' + name);
-    out.push({ name, path: file, text: lines.join('\n') });
+    if (lines.length !== 1) throw Error('Expected one outcome per changelog fragment: ' + name);
+    if (/github\.com\/video-db\/call\.md\/pull\/|#\d+\b/i.test(lines[0])) throw Error('Remove PR references from changelog fragment: ' + name);
+    out.push({ name, path: file, text: lines[0] });
   }
   return out;
 }
@@ -150,19 +152,21 @@ export function mergeFragments(changelog, fragments = []) {
   return eol === '\r\n' ? merged.replaceAll('\n', '\r\n') : merged;
 }
 
-export function assembleChangelog(root, { check = false } = {}) {
+export function assembleChangelog(root, { check = false, getSources } = {}) {
   const fragments = readFragments(root);
   const changelogPath = join(root, 'CHANGELOG.md');
   const changelog = readFileSync(changelogPath, 'utf8');
   const merged = mergeFragments(changelog, fragments);
   if (check || !fragments.length) return { updated: false, fragments, changelog: merged };
+  const entries = collectNotes(root, merged, fragments, getSources?.());
   verifyFragmentTargets(root, fragments);
+  saveNotes(root, 'Unreleased', entries);
   writeAtomic(changelogPath, merged);
   unlinkFragments(root, fragments);
   return { updated: true, fragments, changelog: merged };
 }
 
-export function versionProblems({ plugin, marketplace, changelog, recorder, lock, readme, fragments = [] }) {
+export function versionProblems({ plugin, marketplace, changelog, recorder, lock, readme, guide, fragments = [] }) {
   const problems = [];
   const version = plugin.version;
   const listed = (marketplace.plugins || []).map(p => p.version);
@@ -176,6 +180,10 @@ export function versionProblems({ plugin, marketplace, changelog, recorder, lock
     }
     if (!readme.includes('./call.md-' + version + '-linux-x64.deb')) problems.push('Check README install command');
   }
+  if (guide !== undefined) {
+    if (!guide.includes('](' + downloads(version).Ubuntu + ')')) problems.push('Check guide Ubuntu download link');
+    if (!guide.includes('sudo apt install ./call.md-' + version + '-linux-x64.deb')) problems.push('Check guide install command');
+  }
   if (fragments?.length) problems.push('Unmerged changelog fragments in changelog.d: ' + fragments.map(f => f.name).join(', '));
   return problems;
 }
@@ -183,10 +191,10 @@ export function versionProblems({ plugin, marketplace, changelog, recorder, lock
 export function readRelease(root) {
   const read = name => readFileSync(join(root, name), 'utf8');
   const [plugin, marketplace, recorder, lock] = manifests.map(name => JSON.parse(read(name)));
-  return { plugin, marketplace, recorder, lock, readme: read('README.md'), changelog: read('CHANGELOG.md'), fragments: readFragments(root) };
+  return { plugin, marketplace, recorder, lock, readme: read('README.md'), guide: read('docs/guide.md'), changelog: read('CHANGELOG.md'), fragments: readFragments(root) };
 }
 
-export function bump(root, { base, next }) {
+export function bump(root, { base, next, sources }) {
   if (!next) throw Error('No product changes to release');
   const files = readRelease(root);
   const { plugin, marketplace, recorder, lock, fragments } = files;
@@ -201,10 +209,12 @@ export function bump(root, { base, next }) {
   const errors = versionProblems({ ...files, changelog: '## ' + headings[2], fragments: [] });
   if (errors.length) throw Error(errors.join('\n'));
   const oldLinks = downloads(base);
-  for (const [platform, url] of Object.entries(downloads(next))) {
-    files.readme = files.readme.replaceAll(oldLinks[platform], url);
+  for (const doc of ['readme', 'guide']) {
+    for (const [platform, url] of Object.entries(downloads(next))) {
+      files[doc] = files[doc].replaceAll(oldLinks[platform], url);
+    }
+    files[doc] = files[doc].replaceAll('./call.md-' + base + '-linux-x64.deb', './call.md-' + next + '-linux-x64.deb');
   }
-  files.readme = files.readme.replaceAll('./call.md-' + base + '-linux-x64.deb', './call.md-' + next + '-linux-x64.deb');
   files.changelog = changelog.replace(/^## Unreleased(?=\r?$)/m, '## ' + next);
   plugin.version = recorder.version = lock.version = lock.packages[''].version = next;
   for (const item of marketplace.plugins) item.version = next;
@@ -215,18 +225,89 @@ export function bump(root, { base, next }) {
   const market = readFileSync(join(root, manifests[1]), 'utf8')
     .replaceAll('"version": "' + base + '"', '"version": "' + next + '"');
   if (json(JSON.parse(market)) !== json(marketplace)) throw Error('Unexpected marketplace formatting');
-  const output = [json(plugin), market, json(recorder), json(lock), files.readme, files.changelog];
+  const entries = collectNotes(root, changelog, fragments, sources);
+  const output = [json(plugin), market, json(recorder), json(lock), files.readme, files.guide, files.changelog];
   verifyFragmentTargets(root, fragments);
-  [...manifests, 'README.md', 'CHANGELOG.md'].forEach((name, i) => writeAtomic(join(root, name), output[i]));
+  saveNotes(root, next, entries);
+  [...manifests, 'README.md', 'docs/guide.md', 'CHANGELOG.md'].forEach((name, i) => writeAtomic(join(root, name), output[i]));
+  const pending = notesPath(root, 'Unreleased');
+  if (existsSync(pending)) unlinkSync(pending);
   unlinkFragments(root, fragments);
 }
 
-export function releaseNotes(changelog, version) {
+const groups = new Map([['feature', 'New'], ['improvement', 'Improved'], ['fix', 'Fixed']]);
+const repo = 'https://github.com/video-db/call.md';
+
+function notesPath(root, version) {
+  if (version !== 'Unreleased' && !/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a stable X.Y.Z release');
+  const dir = join(root, 'docs', 'release-notes');
+  if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw Error('Expected docs/release-notes to be a directory');
+  return join(dir, version + '.json');
+}
+
+function saveNotes(root, version, entries) {
+  const file = notesPath(root, version);
+  mkdirSync(join(root, 'docs', 'release-notes'), { recursive: true });
+  writeAtomic(file, JSON.stringify({ version, entries }, null, 2) + '\n');
+}
+
+function loadNotes(file, version) {
+  if (!existsSync(file)) throw Error('Missing release notes metadata for ' + version);
+  const notes = JSON.parse(readFileSync(file, 'utf8'));
+  if (notes?.version !== version || !Array.isArray(notes.entries)) throw Error('Invalid release notes metadata for ' + version);
+  return notes.entries;
+}
+
+// Check by position, not by text as a key. Different PRs can have identical outcomes.
+function checkNotes(changelog, version, entries) {
   const section = changelog.replaceAll('\r\n', '\n').split(/^## /m).slice(1).find(s => s.split('\n')[0] === version);
   const body = section?.slice(version.length).trim();
-  if (!body) throw Error('Missing notes for ' + version);
-  const links = Object.entries(downloads(version)).map(([name, url]) => '[' + name + '](' + url + ')');
-  const notes = body.replace(/\]\((?![a-z]+:|#|\/)([^)]+)\)/gi,
-    '](' + 'https://github.com/video-db/call.md/blob/v' + version + '/$1)');
-  return notes + '\n\n## Downloads\n\n' + links.join(' · ');
+  if (!body || entries.map(e => e?.text).join('\n') !== body) {
+    throw Error('Missing or stale PR metadata for ' + version + ' in CHANGELOG.md');
+  }
+  for (const { fragment, text, number, type } of entries) {
+    if (!fragment || !/^- \S[^\r\n]*$/.test(text) || !Number.isSafeInteger(number) || number < 1 ||
+        (!groups.has(type) && !['breaking', 'chore', 'docs'].includes(type))) {
+      throw Error('Invalid PR or release type for ' + fragment);
+    }
+  }
+}
+
+function collectNotes(root, changelog, fragments, sources) {
+  const pending = notesPath(root, 'Unreleased');
+  const entries = existsSync(pending) ? loadNotes(pending, 'Unreleased') : [];
+  for (const { fragment, number, type } of entries) {
+    const source = sources?.get(fragment);
+    if (source?.number !== number || source?.type !== type) {
+      throw Error('Stale PR or release type for changelog.d/' + fragment);
+    }
+  }
+  const assembled = new Set(entries.map(e => e.fragment));
+  for (const { name, text } of fragments) {
+    if (assembled.has(name)) throw Error('Already assembled changelog.d/' + name);
+    const source = sources?.get(name);
+    if (!source) throw Error('No merged PR added changelog.d/' + name);
+    entries.push({ fragment: name, text, number: source.number, type: source.type });
+  }
+  checkNotes(changelog, 'Unreleased', entries);
+  return entries;
+}
+
+// Rendering after tagging must work without the original fragments, git history or a live GitHub lookup.
+export function releaseNotes(root, version = JSON.parse(readFileSync(join(root, manifests[0]), 'utf8')).version) {
+  if (version === 'Unreleased') throw Error('Expected a stable X.Y.Z release');
+  const entries = loadNotes(notesPath(root, version), version);
+  checkNotes(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), version, entries);
+  const sections = [];
+  for (const [type, title] of groups) {
+    const bullets = entries.filter(e => e.type === type).map(({ text, number }) => {
+      const line = text.replace(/\]\((?![a-z]+:|#|\/)([^)]+)\)/gi, '](' + repo + '/blob/v' + version + '/$1)');
+      return line + ' ([#' + number + '](' + repo + '/pull/' + number + '))';
+    });
+    if (bullets.length) sections.push('## ' + title + '\n' + bullets.join('\n'));
+  }
+  const rows = Object.entries(downloads(version)).map(([name, url]) =>
+    '| ' + name + ' | [' + url.split('/').at(-1) + '](' + url + ') |');
+  sections.push('## Download\n| Platform | Installer |\n|---|---|\n' + rows.join('\n'));
+  return sections.join('\n\n');
 }

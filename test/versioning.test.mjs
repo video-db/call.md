@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { decision, nextVersion, mergedPulls } from '../scripts/next-version.mjs';
+import { decision, nextVersion, mergedPulls, releasePlan } from '../scripts/next-version.mjs';
 import { assembleChangelog, bump, downloads, readRelease, releaseNotes } from '../scripts/lib/release-version.mjs';
 import { versionProblems } from '../scripts/release-preflight.mjs';
 
@@ -55,10 +55,21 @@ test('use the tagged history, including nested PRs and excluding unrelated merge
   assert.throws(() => mergedPulls(new Set(['raw']), ['raw'], pulls), /No merged PR/);
 });
 
+const sources = (...names) => new Map([
+  ['guide.md', { number: 1, type: 'feature' }],
+  ...names.map((name, i) => [name, { number: i + 2, type: 'fix' }]),
+]);
+const assemble = (root, ...names) => assembleChangelog(root, { getSources: () => sources(...names) });
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'version-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (path, data) => writeFileSync(join(root, path), typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  mkdirSync(join(root, 'docs/release-notes'), { recursive: true });
+  put('docs/guide.md', '[Ubuntu](' + downloads('2.0.10').Ubuntu + ')\nsudo apt install ./call.md-2.0.10-linux-x64.deb\nIntroduced in 2.0.10');
+  put('docs/release-notes/Unreleased.json', { version: 'Unreleased', entries: [
+    { fragment: 'guide.md', text: '- [See notes](docs/guide.md)', type: 'feature', number: 1 },
+  ] });
   mkdirSync(join(root, 'recorder'));
   mkdirSync(join(root, '.claude-plugin'));
   const version = '2.0.10';
@@ -75,16 +86,20 @@ function fixture(t) {
 test('freeze updates all product versions and preflight accepts the result', t => {
   const { root } = fixture(t);
   assert.match(versionProblems(readRelease(root))[0], /CHANGELOG/);
-  bump(root, plan('feature'));
+  bump(root, { ...plan('feature'), sources: sources() });
   const files = readRelease(root);
   assert.equal(files.plugin.version, '2.1.0');
   assert.deepEqual(versionProblems(files), []);
   assert.equal(files.lock.packages.dependency.version, '2.0.10');
   assert.match(files.readme, /Introduced in 2.0.10/);
-  const notes = releaseNotes(files.changelog, '2.1.0');
+  assert.ok(files.guide.includes(downloads('2.1.0').Ubuntu));
+  assert.match(files.guide, /sudo apt install \.\/call\.md-2\.1\.0-linux-x64\.deb/);
+  assert.match(files.guide, /Introduced in 2.0.10/);
+  assert.equal(existsSync(join(root, 'docs/release-notes/Unreleased.json')), false);
+  const notes = releaseNotes(root);
   assert.match(notes, /blob\/v2.1.0\/docs\/guide.md/);
   assert.equal(notes.match(/artifacts\.videodb\.io/g).length, 4);
-  assert.doesNotMatch(notes, /Earlier/);
+  assert.doesNotMatch(notes, /Earlier|## Improved|## Fixed/);
   assert.match(files.changelog, /## 2\.0\.10/);
   assert.throws(() => bump(root, plan('feature')), /Unreleased/);
   files.lock.packages[''].version = '2.0.9';
@@ -119,7 +134,7 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
   assert.equal(existsSync(join(root, 'changelog.d/a-first.md')), true);
   assert.doesNotMatch(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /First entry/);
 
-  const applied = assembleChangelog(root);
+  const applied = assemble(root, 'a-first.md', 'b-second.md');
   assert.equal(applied.updated, true);
   assert.equal(existsSync(join(root, 'changelog.d/a-first.md')), false);
   assert.equal(existsSync(join(root, 'changelog.d/b-second.md')), false);
@@ -127,13 +142,16 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
   const updated = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   assert.match(updated, /## Unreleased\n\n- \[See notes\]\(docs\/guide\.md\)\n- First entry\.\n- Second entry\.\n\n## 2\.0\.10/);
 
+  rmSync(join(root, 'docs/release-notes/Unreleased.json'));
   put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
   put('changelog.d/fresh.md', '- Added above base.\n');
-  assembleChangelog(root);
+  assemble(root, 'fresh.md');
   assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /^# Changelog\n\n## Unreleased\n\n- Added above base\.\n\n## 2\.0\.10/);
 
   for (const [content, expected] of [
     ['## Heading not allowed\n- Item\n', /Remove headings/],
+    ['- First.\n- Second.\n', /one outcome/],
+    ['- Fix something (#123)\n', /Remove PR references/],
     ['Missing bullet prefix.\n', /"- " bullet/],
     ['* Star bullet.\n', /"- " bullet/],
     ['- Valid first.\n* Star bullet on second line.\n', /"- " bullet/],
@@ -151,7 +169,7 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
 
   put('changelog.d/crlf.md', '- Trailing spaces and CR.   \r\n');
   assert.equal(assembleChangelog(root, { check: true }).fragments[0].text, '- Trailing spaces and CR.');
-  assembleChangelog(root);
+  assemble(root, 'fresh.md', 'crlf.md');
   assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /- Added above base\.\n- Trailing spaces and CR\.\n/);
 
   for (const badFile of ['changelog.d/notes.txt', 'changelog.d/.gitkeep']) {
@@ -187,6 +205,7 @@ test('rejects a symlinked changelog.d directory without deleting target files', 
 test('mergeFragments preserves repeated bullets from separate fragments and checks section order first', t => {
   const { root, put } = fixture(t);
   mkdirSync(join(root, 'changelog.d'));
+  rmSync(join(root, 'docs/release-notes/Unreleased.json'));
   put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n\n## Unreleased\n\n- Pending\n');
   put('changelog.d/dup-a.md', '- Fix crash on launch.\n');
   assert.throws(() => assembleChangelog(root), /Expected Unreleased before the first released version/);
@@ -194,8 +213,11 @@ test('mergeFragments preserves repeated bullets from separate fragments and chec
   assert.match(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), /^# Changelog\n\n## 2\.0\.10/);
 
   put('CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n- Earlier pending\n\n## 2.0.10\n\n- Earlier\n');
+  put('docs/release-notes/Unreleased.json', { version: 'Unreleased', entries: [
+    { fragment: 'earlier.md', text: '- Earlier pending', type: 'fix', number: 2 },
+  ] });
   put('changelog.d/dup-b.md', '- Fix crash on launch.\n');
-  assembleChangelog(root);
+  assemble(root, 'earlier.md', 'dup-a.md', 'dup-b.md');
   assert.equal(existsSync(join(root, 'changelog.d/dup-a.md')), false);
   assert.equal(existsSync(join(root, 'changelog.d/dup-b.md')), false);
   const updated = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
@@ -206,6 +228,7 @@ test('failed fragment deletion after writing CHANGELOG.md names leftover files f
   const { root, put } = fixture(t);
   const dir = join(root, 'changelog.d');
   mkdirSync(dir);
+  rmSync(join(root, 'docs/release-notes/Unreleased.json'));
   put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
   put('changelog.d/a-first.md', '- First entry.\n');
   put('changelog.d/b-second.md', '- Second entry.\n');
@@ -214,7 +237,7 @@ test('failed fragment deletion after writing CHANGELOG.md names leftover files f
     chmodSync(dir, 0o555);
     try {
       assert.throws(
-        () => assembleChangelog(root),
+        () => assemble(root, 'a-first.md', 'b-second.md'),
         (err) => {
           assert.match(err.message, /changelog\.d\/a-first\.md/);
           assert.match(err.message, /changelog\.d\/b-second\.md/);
@@ -235,6 +258,7 @@ test('failed fragment deletion after writing CHANGELOG.md names leftover files f
 test('bump consumes changelog.d fragments atomically and versionProblems flags unmerged ones', t => {
   const { root, put } = fixture(t);
   mkdirSync(join(root, 'changelog.d'));
+  rmSync(join(root, 'docs/release-notes/Unreleased.json'));
   put('CHANGELOG.md', '# Changelog\n\n## 2.0.10\n\n- Earlier\n');
   put('changelog.d/fix-reminder.md', '- Reminders stay open after transient errors.\n');
   assert.ok(versionProblems(readRelease(root)).some(p => p.includes('Unmerged changelog fragments') && p.includes('fix-reminder.md')));
@@ -248,7 +272,7 @@ test('bump consumes changelog.d fragments atomically and versionProblems flags u
   const goodReadme = Object.values(downloads('2.0.10')).map(link => '[Get](' + link + ')').join('\n') +
     '\nsudo apt install ./call.md-2.0.10-linux-x64.deb';
   put('README.md', goodReadme);
-  bump(root, plan('fix'));
+  bump(root, { ...plan('fix'), sources: sources('fix-reminder.md') });
   const files = readRelease(root);
   assert.equal(files.plugin.version, '2.0.11');
   assert.equal(files.fragments.length, 0);
@@ -261,4 +285,100 @@ test('bump consumes changelog.d fragments atomically and versionProblems flags u
     encoding: 'utf8',
   });
   assert.match(out, /No pending changelog fragments|Checked/);
+});
+
+test('release plan attributes an addition to its nested PR, ignoring edits and unrelated merges', () => {
+  const pulls = [
+    [7, 'outer', 'chore'], [8, 'inner', 'fix'], [9, 'edit', 'improvement'], [10, 'elsewhere', 'feature'],
+  ];
+  const run = (cmd, args) => {
+    if (cmd === 'gh') return pulls.map(([number, merge_commit_sha, ...labels]) =>
+      JSON.stringify({ number, merge_commit_sha, labels: labels.map(name => ({ name })) })).join('\n');
+    switch (args[0]) {
+      case 'rev-parse': return 'false';
+      case 'tag': return 'v2.0.10';
+      case 'rev-list': return args.includes('--first-parent') ? 'edit\nouter' : 'edit\nouter\ninner';
+      case 'diff':
+        assert.ok(args.includes('--diff-filter=A'));
+        assert.ok(!args.includes('elsewhere'));
+        return args.includes('edit') ? '' : 'changelog.d/reminder.md\0';
+      case 'merge-base': return args.at(-1).endsWith('^1') ? 'base' : 'inner';
+      default: assert.fail(args.join(' '));
+    }
+  };
+  assert.deepEqual(releasePlan(run).sources.get('reminder.md'), { number: 8, type: 'fix', sha: 'inner' });
+  pulls[1].push('improvement');
+  assert.throws(() => releasePlan(run), /#8 needs exactly one type label/);
+  pulls[1].pop();
+  pulls.push([11, 'inner', 'fix']);
+  assert.throws(() => releasePlan(run), /Ambiguous PRs.*reminder.md/);
+});
+
+test('standalone assembly and bump preserve each PR, group outcomes and link the four versioned installers', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  put('changelog.d/first.md', '- The bar stays visible.\n');
+  const mapping = new Map([
+    ...sources(),
+    ['first.md', { number: 22, type: 'fix' }],
+    ['next.md', { number: 23, type: 'improvement' }],
+    ['other.md', { number: 24, type: 'fix' }],
+    ['internal.md', { number: 25, type: 'chore' }],
+    ['docs.md', { number: 26, type: 'docs' }],
+  ]);
+  assembleChangelog(root, { getSources: () => mapping });
+  put('changelog.d/next.md', '- Search works across settings.\n');
+  put('changelog.d/other.md', '- The bar stays visible.\n');
+  put('changelog.d/internal.md', '- Maintenance.\n');
+  put('changelog.d/docs.md', '- Documentation.\n');
+  bump(root, { ...plan('feature', 'improvement', 'fix'), sources: mapping });
+  assert.doesNotMatch(readRelease(root).changelog, /#\d+|\/pull\//);
+  const notes = releaseNotes(root);
+  const pr = n => '([#' + n + '](https://github.com/video-db/call.md/pull/' + n + '))';
+  assert.deepEqual(notes.split('\n\n'), [
+    '## New\n- [See notes](https://github.com/video-db/call.md/blob/v2.1.0/docs/guide.md) ' + pr(1),
+    '## Improved\n- Search works across settings. ' + pr(23),
+    '## Fixed\n- The bar stays visible. ' + pr(22) + '\n- The bar stays visible. ' + pr(24),
+    ['## Download', '| Platform | Installer |', '|---|---|',
+      ...Object.entries(downloads('2.1.0')).map(([name, url]) => '| ' + name + ' | [' + url.split('/').at(-1) + '](' + url + ') |')].join('\n'),
+  ]);
+  for (const suffix of ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe', 'linux-x64.deb']) {
+    const filename = 'call.md-2.1.0-' + suffix;
+    assert.ok(notes.includes('[' + filename + '](https://artifacts.videodb.io/call.md/v2.1.0/' + filename + ')'));
+  }
+  put('.claude-plugin/plugin.json', { version: '2.1.1' });
+  assert.equal(releaseNotes(root, '2.1.0'), notes);
+  assert.throws(() => releaseNotes(root), /Missing release notes metadata/);
+  assert.throws(() => releaseNotes(root, '../guide'), /stable/);
+  put('docs/release-notes/2.1.0.json', { version: '2.1.0', entries: [] });
+  assert.throws(() => releaseNotes(root, '2.1.0'), /stale PR metadata/);
+});
+
+test('freeze rejects a relabelled or already assembled fragment before changing files', t => {
+  const { root, put } = fixture(t);
+  const mapping = sources();
+  mapping.get('guide.md').type = 'fix';
+  const before = readRelease(root);
+  assert.throws(() => bump(root, { ...plan('fix'), sources: mapping }), /Stale PR or release type/);
+  assert.deepEqual(readRelease(root), before);
+  mkdirSync(join(root, 'changelog.d'));
+  put('changelog.d/guide.md', '- A leftover.\n');
+  assert.throws(() => assemble(root), /Already assembled/);
+  assert.equal(readRelease(root).changelog, before.changelog);
+});
+
+test('unknown fragment origin or stale guide leaves the release files and fragments intact', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  put('changelog.d/missing.md', '- Controls stay visible.\n');
+  const before = readRelease(root);
+  assert.throws(() => assemble(root), /No merged PR added changelog.d\/missing.md/);
+  assert.throws(() => bump(root, { ...plan('fix'), sources: sources() }), /No merged PR added changelog.d\/missing.md/);
+  assert.deepEqual(readRelease(root), before);
+  assert.equal(existsSync(join(root, 'docs/release-notes/2.0.11.json')), false);
+  for (const guide of [before.guide.replace(downloads('2.0.10').Ubuntu, 'old'), before.guide.replace('./call.md-', './old-')]) {
+    put('docs/guide.md', guide);
+    assert.throws(() => bump(root, { ...plan('fix'), sources: sources('missing.md') }), /guide/);
+    assert.deepEqual(readRelease(root), { ...before, guide });
+  }
 });

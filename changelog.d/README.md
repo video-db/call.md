@@ -17,4 +17,6 @@ Use a short descriptive filename such as `calendar-reminders.md`. Lead with the 
 
 ## Release assembly
 
-Run `node scripts/assemble-changelog.mjs` during release freeze (or let `node scripts/bump-version.mjs` consume pending fragments automatically) to append every fragment here into `CHANGELOG.md` without deduplicating text, write atomically, and remove the consumed fragment files. If deleting a fragment fails after `CHANGELOG.md` is updated, the command names the leftover files so you can delete them by hand instead of re-running assembly. Run `node scripts/assemble-changelog.mjs --check` to validate fragment formatting without modifying files.
+Run `node scripts/assemble-changelog.mjs --check` offline to validate the format and flag long entries without changing files. Review the wording and word count before merging.
+
+At freeze, follow the [release guide](../RELEASING.md#freeze-and-build). The bump consumes fragments automatically. If you run `node scripts/assemble-changelog.mjs` separately, commit `docs/release-notes/Unreleased.json` with the changelog and fragment deletions. Assembly uses Git history and GitHub labels to record which pull request added each fragment. It preserves duplicate outcomes and keeps pull request links out of `CHANGELOG.md`. If deletion fails after assembly, remove only the named leftover fragments by hand.

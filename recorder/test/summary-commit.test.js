@@ -342,3 +342,66 @@ test('the automatic summary never renames over a note added while a busy rename 
   assert.deepEqual([ctx.json().status, ctx.json().reason], ['skipped', 'existing']);
   assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false);
 });
+
+// ---- round 3: a completed commit is only ever finished, never undone
+
+function journalStuck(ctx) {
+  // The commit itself succeeds, but removing its journal is refused (EBUSY): the journal stays behind.
+  ctx.rec.summaryIo = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), remove: (f) => { if (f.endsWith(Commit.JOURNAL)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); fs.unlinkSync(f); } };
+}
+
+test('a completed rewrite whose journal stayed, then a recording link in the header: recovery keeps v2, its history and the link', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  journalStuck(ctx);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  assert.notEqual(ctx.snapshot()[Commit.JOURNAL], null);
+  const done = ctx.snapshot();
+  // linkRecordingInSummary's change, made before anything recovered (as Codex ran it): only the header moves.
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  const linked = done['summary.md'].replace(/^(\*\*Duration:\*\*.*)$/m, '$1\n**Recording:** [Watch the recording](https://console.videodb.io/player/linked)');
+  fs.writeFileSync(mdFile, linked);
+  appData.callDetail(ctx.root, ctx.id);
+  const after = ctx.snapshot();
+  assert.equal(after['summary.md'], linked, 'the link stays');
+  assert.equal(after['summary.json'], done['summary.json'], 'v2 stays');
+  assert.equal(after[V.VERSIONS_JSON], done[V.VERSIONS_JSON], 'the history stays');
+  assert.equal(after[Commit.JOURNAL], null);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready', 'shown, not "Your saved summary is kept"');
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+});
+
+test('a completed rewrite whose journal stayed, then the person\'s own edit: their edit and the completed version both stay', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  journalStuck(ctx);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const done = ctx.snapshot();
+  fs.writeFileSync(path.join(ctx.dir, 'summary.md'), `${done['summary.md']}\nMy own notes.\n`);
+  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
+  const after = ctx.snapshot();
+  assert.match(after['summary.md'], /My own notes\./);
+  assert.equal(after['summary.json'], done['summary.json'], 'the completed v2 is never put back to v1');
+  assert.equal(after[V.VERSIONS_JSON], done[V.VERSIONS_JSON]);
+  assert.equal(after[Commit.JOURNAL], null);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.reason, 'existing', 'their file is the summary now');
+});
+
+test('the recording link waits while a commit can\'t be settled, and goes in once it is', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  journalStuck(ctx);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  const before = fs.readFileSync(mdFile, 'utf8');
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+    if (String(file).endsWith(V.VERSIONS_JSON)) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read.call(this, file, ...rest);
+  });
+  ctx.rec.linkRecordingInSummary(ctx.dir, 'https://console.videodb.io/player/linked');
+  fs.readFileSync.mock.restore();
+  assert.equal(fs.readFileSync(mdFile, 'utf8'), before, 'nothing written while the commit is pending');
+  ctx.rec.linkRecordingInSummary(ctx.dir, 'https://console.videodb.io/player/linked');
+  assert.match(fs.readFileSync(mdFile, 'utf8'), /\[Watch the recording\]\(https:\/\/console\.videodb\.io\/player\/linked\)/);
+  assert.equal(ctx.snapshot()[Commit.JOURNAL], null);
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready');
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2);
+});

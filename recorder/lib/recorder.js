@@ -5220,14 +5220,23 @@ class Recorder {
 
   linkRecordingInSummary(dir, playerUrl) {
     if (!playerUrl) return;
+    // A summary version still being committed (lib/summary-commit.js) is settled first; if it can't be yet, the link
+    // waits (info.json keeps it, and the next version written carries it) rather than touch an uncommitted file.
+    if (Commit.recoverSummary(dir) === 'pending') return;
     const file = path.join(dir, 'summary.md');
-    const text = store.readText(file);
-    if (!text) return;
+    const text = Commit.readText(file);
+    if (typeof text !== 'string' || !text) return;
     const line = `**Recording:** [Watch the recording](${playerUrl})`;
     const next = /^\*\*Recording:\*\*.*$/m.test(text)
       ? text.replace(/^\*\*Recording:\*\*.*$/m, line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, `$1\n${line}`);
-    if (next !== text) store.writeFileAtomic(file, next);
+    if (next === text) return;
+    try {
+      // Rechecked before each rename attempt: an edit made meanwhile wins, and the link waits for the next version.
+      store.writeFileAtomic(file, next, undefined, { before: () => { if (Commit.readText(file) !== text) throw Object.assign(new Error('summary.md changed'), { code: 'SUMMARY_EDITED' }); } });
+    } catch (error) {
+      if (!error || error.code !== 'SUMMARY_EDITED') throw error;
+    }
   }
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.

@@ -53,6 +53,9 @@ function defaultIo() {
  */
 function direction(now, prev, next) {
   for (const key of ['versions', 'json']) if (now[key] !== prev[key] && now[key] !== next[key]) return 'stale';
+  // summary.json is written last: once it holds the new text, the commit is done, whatever summary.md says now (a
+  // recording link added to its header, the person's own edits). Only finish it; never undo it.
+  if (now.json === next.json) return 'forward';
   if (now.md === next.md || now.md === prev.md) return 'back';
   if (typeof now.md === 'string' && typeof next.md === 'string' && summaryBodyHash(now.md) === summaryBodyHash(next.md)) return 'forward';
   return 'back'; // the person's own summary.md: only the other two files go back

@@ -6110,7 +6110,14 @@ const codexProblem = (reason) => CODEX_PROBLEM[reason] || 'Couldn’t change Cod
  * then the setting, each checked; a step that fails undoes the ones before it (a token Codex already had stays).
  */
 function addCodexEntry() {
-  const had = Boolean(localMcpTokens.get('codex'));
+  // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
+  let had;
+  try {
+    had = Boolean(localMcpTokens.current('codex'));
+  } catch (error) {
+    log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  }
   let token;
   try {
     token = localMcpTokens.issue('codex');
@@ -6146,6 +6153,8 @@ function removeCodexEntry() {
   if (!r.ok && r.reason !== 'other') return { ok: false, message: codexProblem(r.reason) };
   if (!trySettings({ local_mcp: { codex: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
   if (appWindow) appWindow.refresh();
+  // Off, and its key revoked; the entry there isn't Call.md's to remove, so the person is told where it is.
+  if (!r.ok) return { ok: false, message: codexProblem('other') };
   return { ok: true, message: 'ChatGPT can’t read your calls now.' };
 }
 /** Codex's entry, brought up to date at launch: the app or Node.js may have moved since it was added. */

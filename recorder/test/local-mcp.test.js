@@ -676,6 +676,28 @@ test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing h
   assert.equal(linked.tokens.who(t2), null, 'revoked even so');
 });
 
+test('ChatGPT and Codex, run: Turn off with an entry that isn\'t Call.md\'s revokes and says where it is; Add again reads strictly first', async () => {
+  const other = pageRun({ added: { claude: false, codex: true }, codex: { remove: { ok: false, reason: 'other' } } });
+  const token = other.tokens.issue('codex');
+  other.pin.set(ID, 'codex');
+  assert.deepEqual(await other.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'codex:other' });
+  assert.equal(other.tokens.who(token), null, 'revoked');
+  assert.equal(other.pin.get('codex'), null);
+  assert.equal(other.state.added.codex, false, 'and turned off');
+  const busy = pageRun({ added: { claude: false, codex: true } });
+  const t2 = busy.tokens.issue('codex');
+  const file = path.join(busy.dir, 'local-mcp.json');
+  const good = fs.readFileSync(file);
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.deepEqual(await busy.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: false, message: 'x' });
+  assert.deepEqual(busy.seen.codex, [], 'Codex\'s config isn\'t touched');
+  fs.rmSync(file, { recursive: true });
+  fs.writeFileSync(file, good);
+  assert.equal(busy.tokens.get('codex'), t2, 'the working key stays');
+  assert.equal(busy.state.added.codex, true);
+});
+
 test('ChatGPT, run: when the question can\'t be put on the clipboard, nothing opens and the window says so', async () => {
   const r = pageRun({ added: { claude: false, codex: true }, clipboardWorks: false });
   r.pin.set(ID, 'codex');

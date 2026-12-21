@@ -1094,6 +1094,7 @@ class Recorder {
       throw error;
     }
     this.setStatus('recording');
+    this.d.recordingBegan?.(); // capture is running: a recording has really begun (not just a start that was accepted)
     this.log('info', 'recording started', { meeting: m.id, source: m.source, window: Boolean(m.info.screen) });
     this.track('callmd_recording_started', {
       source: startSource(m.source),

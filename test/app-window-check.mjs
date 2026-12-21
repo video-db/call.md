@@ -1219,6 +1219,55 @@ try {
     assert.deepEqual([counts.shown, counts.closed, counts.done], [1, 1, false], 'shown once, closed once');
     assert.deepEqual(fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => l.includes('"msg":"tip"')).map((l) => JSON.parse(l)).map((e) => `${e.id}:${e.what}`), ['connect:shown', 'connect:closed']);
   }
+  // Get started (lib/education.js): the checklist above the sidebar's foot, the sample call opened only from it, one
+  // pointer at a time on a real control, the Settings step docked in the checklist with the row ringed, and × closing it.
+  {
+    const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
+    write(path.join(data, 'settings.json'), { ...saved, education: { firstRun: 'offered', steps: {}, lastVersion: null, highlights: {} } });
+    const gone = page.waitForEvent('close'); await page.evaluate(() => window.close()); await gone;
+    await widget.evaluate(() => window.callmd.invoke('widget', { type: 'recent-run', action: 'all-calls' }));
+    for (let i = 0; i < 40; i++) { page = context.pages().find(p => !p.isClosed() && p.url().endsWith('/app.html')); if (page) break; await sleep(100); }
+    assert.ok(page, 'the window opens again');
+    await page.emulateMedia({ colorScheme: null });
+    await page.waitForFunction(() => !document.getElementById('get-started').hidden);
+    const list = await page.evaluate(() => [...document.querySelectorAll('#get-started .gs-step')].map((b) => b.textContent));
+    assert.deepEqual(list, ['Record a call', 'Find a call', 'Read the transcript', 'Ask about a call', 'Choose where calls open']);
+    const st = await page.evaluate(() => window.callmd.invoke('app', { type: 'state' }));
+    assert.ok(!st.calls.some((c) => c.id === 'sample'), 'the sample is never in Calls');
+    assert.equal((await page.evaluate(() => window.callmd.invoke('app', { type: 'share-call', id: 'sample' }))).ok, false, 'nothing on the sample is shared');
+    for (const mode of ['dark', 'light']) { await settingsTheme(mode); await page.waitForFunction(() => !document.getElementById('get-started').hidden); await shot(`get-started-${mode}`); }
+    await page.locator('#get-started .gs-step', { hasText: 'Read the transcript' }).click();
+    await page.waitForFunction(() => !document.getElementById('edu-coach').hidden && !document.getElementById('edu-spot').hidden);
+    assert.equal(await page.locator('.call-header .sample-badge, #call-meta .sample-badge').count() > 0, true, 'the sample is marked');
+    const ring = await page.evaluate(() => { const s = document.getElementById('edu-spot').getBoundingClientRect(), t = document.getElementById('tab-Transcript').getBoundingClientRect(); return Math.abs(s.left + 6 - t.left) < 2 && Math.abs(s.width - 12 - t.width) < 2; });
+    assert.ok(ring, 'the spotlight sits on the Transcript tab');
+    await shot('get-started-transcript'); // in the current theme: changing it goes through Settings, which would leave this page
+    await page.locator('#tab-Transcript').click();
+    await page.waitForFunction(() => document.getElementById('edu-coach').dataset.step === 'ask');
+    await shot('get-started-ask'); // in the current theme: changing it goes through Settings, which would leave this page
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).education.steps.transcript, true, 'its own action ticks the step');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('edu-coach').hidden);
+    await page.locator('#get-started .gs-step', { hasText: 'Choose where calls open' }).click();
+    const s = await settingsPage(); await loadedSettings(s);
+    await s.waitForFunction(() => document.querySelector('.row.edu-point') !== null);
+    await page.waitForFunction(() => document.getElementById('edu-coach').classList.contains('docked'));
+    await shot('get-started-settings'); // in the current theme: changing it goes through Settings, which would leave this page
+    await page.locator('#edu-coach .button.primary').click();
+    await s.waitForFunction(() => document.querySelector('.row.edu-point') === null);
+    // A pointer cancelled before its row was focused leaves no ring and no late focus; hiding Settings clears a ring.
+    await page.evaluate(async () => { const a = window.callmd.invoke('app', { type: 'education-point', step: 'open-calls' }); await window.callmd.invoke('app', { type: 'education-point', step: '' }); await a; });
+    await sleep(800);
+    assert.equal(await s.evaluate(() => document.querySelector('.row.edu-point') === null), true, 'unpoint cancels a pending ring');
+    await page.evaluate(() => window.callmd.invoke('app', { type: 'education-point', step: 'open-calls' }));
+    await s.waitForFunction(() => document.querySelector('.row.edu-point') !== null);
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
+    assert.equal(await s.evaluate(() => document.querySelector('.row.edu-point') === null), true, 'hiding Settings clears the ring');
+    await page.evaluate(() => window.callmd.invoke('app', { type: 'education-point', step: '' }));
+    await page.locator('#get-started .gs-close').click();
+    await page.waitForFunction(() => document.getElementById('get-started').hidden);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).education.dismissed, true, '× closes it for good');
+  }
   assert.deepEqual(errors, []);
   await answerHereCheck(...askPage);
   // The same pages on Windows and Linux, with nothing installed, signed in and out (main's own answers, changed).

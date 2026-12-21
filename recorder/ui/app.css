@@ -696,3 +696,35 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   .settings-loading h2 { font-weight: 620; }
   .settings-loading section div { font-weight: 500; }
 }
+
+/* Get started (lib/education.js): the checklist above the sidebar's foot, and one pointer at a time. */
+.get-started { margin: 0 0 10px; padding: 8px 6px 6px; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 .5px var(--edge); font-size: 12.5px; line-height: 17px; animation: rise-in var(--t-comp) var(--ease-out) both; }
+.gs-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 6px; }
+.gs-head b { font-weight: 650; }
+.gs-count { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto; }
+.gs-close { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.gs-close:hover { background: var(--hover); color: var(--text); }
+.gs-close svg { width: 12px; height: 12px; }
+.gs-step, .gs-sample { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 490 12.5px/17px var(--font); text-align: left; cursor: pointer; transition: background-color var(--t-micro) var(--ease-out); }
+.gs-step:hover, .gs-sample:hover { background: var(--hover); }
+.gs-step.done { color: var(--muted); }
+.gs-tick { flex: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); display: grid; place-items: center; color: #fff; }
+.gs-step.done .gs-tick { background: var(--sw-on); box-shadow: none; animation: gs-tick var(--t-comp) var(--ease-spring) both; }
+.gs-tick svg { width: 9px; height: 9px; }
+@keyframes gs-tick { from { transform: scale(.6); } to { transform: scale(1); } }
+.gs-sample { margin-top: 4px; border-top: 1px solid var(--hair); border-radius: 0 0 6px 6px; padding-top: 7px; }
+.sample-badge { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--tonal-bg); color: var(--tonal-fg); font-size: 11px; font-weight: 600; line-height: 16px; }
+.edu-spot { position: fixed; z-index: 40; border-radius: 10px; pointer-events: none; box-shadow: 0 0 0 2px var(--accent), 0 0 0 9999px rgb(20 18 16 / .28); transition: left 240ms var(--ease-out), top 240ms var(--ease-out), width 240ms var(--ease-out), height 240ms var(--ease-out); }
+.edu-coach { position: fixed; z-index: 41; width: 280px; padding: 12px 14px 10px; border-radius: 12px; background: var(--win-raised, var(--bg)); color: var(--text); box-shadow: 0 0 0 .5px var(--edge), 0 12px 32px -10px rgb(0 0 0 / .32), 0 2px 6px rgb(0 0 0 / .08); font-size: 13px; line-height: 18px; }
+.edu-coach.lift { animation: edu-lift 260ms var(--ease-out) both; }
+@keyframes edu-lift { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.edu-coach.docked { position: static; width: auto; margin: 6px 0 2px; padding: 10px; box-shadow: 0 0 0 .5px var(--edge); }
+.edu-step { display: block; color: var(--accent); font-size: 11.5px; font-weight: 600; margin-bottom: 2px; }
+.edu-title { display: block; font-weight: 650; }
+.edu-body { margin: 4px 0 10px; color: var(--muted); }
+.edu-acts { display: flex; align-items: center; gap: 6px; }
+.edu-gap { flex: 1; }
+@media (prefers-reduced-motion: reduce) { .edu-spot { transition: none; } .edu-coach.lift, .gs-step.done .gs-tick, .get-started { animation: none; } }
+.edu-acts .button { min-height: 26px; padding: 0 10px; font-size: 12.5px; }
+.button.quiet { background: transparent; }
+.button.quiet:hover { background: var(--hover); }

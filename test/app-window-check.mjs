@@ -808,6 +808,14 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await p.waitForTimeout(150);
     assert.equal(await p.locator('#summary-live').textContent(), 'Version 4 of 5', 'the old timer never overwrites it');
 
+    // A hand edit set aside while a version was put in place: said once on the page, then the note is cleared.
+    await setModel({ ...v2Model, summaryKeptEdit: 'summary (edited 2026-12-22 10.15.07).md' });
+    await p.waitForFunction(() => document.getElementById('notice').textContent.includes('Your edits are kept in “summary (edited 2026-12-22 10.15.07).md”.'));
+    assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-kept-seen' && m.id === id), callId));
+    const seen = await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length);
+    await setModel({ ...v2Model, summaryKeptEdit: 'summary (edited 2026-12-22 10.15.07).md' });
+    assert.equal(await p.evaluate(() => window.qa.asked.filter((m) => m.type === 'summary-kept-seen').length), seen, 'said once');
+
     // Failure notice keeps current version intact.
     await setModel({ ...v2Model, summaryRewrite: { can: false, running: true, why: null } });
     await p.waitForFunction(() => !document.getElementById('rewrite-status').hidden);

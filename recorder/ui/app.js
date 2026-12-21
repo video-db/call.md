@@ -95,6 +95,10 @@
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
   /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
+  /** The once-only note for a hand edit set aside as a backup (lib/summary-commit.js): product words, no "error". */
+  function keptEditLine(name) {
+    return `Your edits are kept in “${text(name).slice(0, 80)}”.`;
+  }
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
     // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
@@ -185,7 +189,7 @@
       ],
     };
   }
-  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, safeAppIcon, rowAvatar, rowSubtitle, liveRowModel, listViewMode, callMenuItems, callHeaderActions };
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, keptEditLine, safeEmbed, safeAppIcon, rowAvatar, rowSubtitle, liveRowModel, listViewMode, callMenuItems, callHeaderActions };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!root || !root.document || !root.callmd) return;
 
@@ -1345,6 +1349,13 @@
         S.summaryAnim = dir > 0 ? 'slide-left' : 'slide-right';
         S.pendingSlideDir = 0;
       }
+    }
+    // A hand edit Call.md set aside while it put a summary version in place: said once, calmly; the file stays.
+    const keptEdit = typeof m.summaryKeptEdit === 'string' && m.summaryKeptEdit ? m.summaryKeptEdit : null;
+    if (keptEdit && S.keptEditTold !== `${S.selected}|${keptEdit}`) {
+      S.keptEditTold = `${S.selected}|${keptEdit}`;
+      notice(keptEditLine(keptEdit));
+      invoke({ type: 'summary-kept-seen', id: S.selected }).catch(() => {});
     }
     S.prevRewriteState = { id: S.selected, running, count: vCount, current: vCurrent, vid: vId, ids: vIds };
     const vKey = vCount > 1 ? `${vId || vCurrent + 1}/${vCurrent + 1}/${vCount}` : '1/1';

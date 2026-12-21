@@ -1290,6 +1290,13 @@ try {
     assert.ok(ordered, 'Get started sits above Help & what’s new, directly above account');
     await page.locator('#nav-help').click();
     await page.waitForFunction(() => !document.getElementById('help-menu').hidden);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(() => !document.getElementById('help-menu').hidden && document.activeElement.id === 'help-notes');
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(() => document.getElementById('help-menu').hidden && document.getElementById('nav-help').getAttribute('aria-expanded') === 'false');
+    await page.locator('#nav-help').click();
+    await page.waitForFunction(() => !document.getElementById('help-menu').hidden);
     await page.locator('#help-whats-new').click();
     await page.waitForFunction(() => document.getElementById('whats-new-page') !== null);
     assert.equal(await page.locator('#view-title').textContent(), 'What’s new');

@@ -3885,13 +3885,16 @@ function askHere(msg) {
  * time. The pointer is kept here, not in settings, so a recording can close it at once from anywhere.
  */
 let educationPointer = null; // the step whose pointer shows, or null
+let educationSeeItEpoch = 0; // bumped whenever a recording starts, cancelling in-flight See it lookups
+let educationSeeItActive = false; // true once What's new or a See it pulse/note may be showing
 function educationContext() {
   const s = getSettings();
   const status = recorder ? recorder.status : 'idle';
-  return { on: s.show_tips !== false, dnd: dndActive(), recording: status !== 'idle' || Boolean(recorder?.m?.live), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
+  return { on: s.show_tips !== false, dnd: dndActive(), recording: Boolean(typeof counting !== 'undefined' && counting) || status !== 'idle' || Boolean(recorder?.m?.live) || Boolean(recorder?.startPromise), setupOpen: setupShowing(), setUp: Boolean((s.setup || {}).done) };
 }
 let whatsNewCache = null;
 function whatsNewBundle(version) {
+  if (typeof version !== 'string' || !version) return { content: { version: '', items: [], notes: [] }, changelog: [] };
   if (!whatsNewCache) whatsNewCache = new Map();
   if (whatsNewCache.has(version)) return whatsNewCache.get(version);
   const content = Education.loadContent(version);
@@ -3948,6 +3951,7 @@ function educationPoint(step) {
   return { ok: true };
 }
 function educationMark(what, step) {
+  if (what === 'replay' && educationContext().recording) return { ok: false, reason: 'recording' };
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   trySettings({ education: e });
@@ -3961,11 +3965,15 @@ function educationMark(what, step) {
  * start can still stop at sign-in or fail (educationRecorded ticks Record once capture is really running).
  */
 function educationInterrupt() {
-  if (!educationPointer) return;
+  if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
+  const was = educationPointer;
   educationPointer = null;
+  const hadSeeIt = typeof educationSeeItActive !== 'undefined' && Boolean(educationSeeItActive);
+  if (typeof educationSeeItActive !== 'undefined') educationSeeItActive = false;
+  if (!was && !hadSeeIt) return;
   setImmediate(() => {
     try {
-      trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
+      if (was) trySettings({ education: Education.mark(getSettings().education, 'interrupt') });
       appWindow?.settingsPost({ type: 'unpoint' });
       appWindow && appWindow.refresh();
     } catch (error) {
@@ -3974,10 +3982,16 @@ function educationInterrupt() {
   });
 }
 async function educationSeeIt(target) {
+  if (typeof target !== 'string') return { ok: false, reason: 'unknown' };
+  if (educationContext().recording) return { ok: false, reason: 'recording' };
+  const epoch = educationSeeItEpoch;
   if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   const signed = auth ? auth.status() : {};
   const calls = await appData.listCalls(DATA, recorder?.pages);
+  if (epoch !== educationSeeItEpoch || educationContext().recording) return { ok: false, reason: 'recording' };
   const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
+  if (epoch !== educationSeeItEpoch || educationContext().recording) return { ok: false, reason: 'recording' };
+  educationSeeItActive = Boolean(res.pulse || res.note || res.view === 'settings');
   if (res.view === 'settings') openSettings({ tab: res.section, pulse: res.pulse, note: res.note });
   return res;
 }
@@ -4073,8 +4087,12 @@ async function appAction(msg) {
     case 'education-skip': return educationMark('skip');
     case 'education-dismiss': return educationMark('dismiss');
     case 'education-replay': return educationMark('replay');
-    case 'education-page': return educationMark('page', PLUGIN.version || pkg.version);
-    case 'education-see-it': return educationSeeIt(String(msg.target || ''));
+    case 'education-page': {
+      const out = educationMark('page', PLUGIN.version || pkg.version);
+      educationSeeItActive = true;
+      return out;
+    }
+    case 'education-see-it': return typeof msg.target === 'string' ? educationSeeIt(msg.target) : { ok: false, reason: 'unknown' };
     case 'connect':
       if (!['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       openConnectCard(assistant, { where: 'window', from: 'app' }); break;
@@ -6860,7 +6878,10 @@ async function boot() {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
-  }, onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
+  }, onView: view => {
+    if (view === 'whats-new') educationSeeItActive = true;
+    track('callmd_page_viewed', { section: 'app', page_name: view });
+  }, onShown: () => {
     offerGetStarted();
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)

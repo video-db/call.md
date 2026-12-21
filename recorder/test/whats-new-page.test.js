@@ -239,8 +239,12 @@ function makeDom() {
       if (!this.listeners.has(type)) this.listeners.set(type, []);
       this.listeners.get(type).push(fn);
     }
+    async dispatch(type, ev = {}) {
+      const event = { target: this, stopPropagation() {}, preventDefault() {}, ...ev };
+      for (const fn of this.listeners.get(type) || []) await fn(event);
+    }
     async click() {
-      for (const fn of this.listeners.get('click') || []) await fn({ target: this, stopPropagation() {}, preventDefault() {} });
+      await this.dispatch('click');
     }
     focus() {}
     select() {}
@@ -300,6 +304,7 @@ function makeDom() {
     else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
     else body.append(n);
   }
+  const docListeners = new Map();
   const doc = {
     documentElement: rootEl,
     body,
@@ -312,7 +317,13 @@ function makeDom() {
     createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }),
     querySelector: (sel) => (sel === '.sidebar' ? sidebar : body.querySelector(sel)),
     querySelectorAll: (sel) => body.querySelectorAll(sel),
-    addEventListener: () => {},
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    _emit: async (type, ev = {}) => {
+      for (const fn of docListeners.get(type) || []) await fn({ stopPropagation() {}, preventDefault() {}, ...ev });
+    },
   };
   return { doc, byId, Node };
 }
@@ -399,7 +410,7 @@ function mountApp(initialState, seeItHandler = () => ({ ok: false })) {
     Promise,
     console,
   });
-  return { byId, invoked, sent, emit: (m) => { if (m && m.type === 'state' && m.state) currentState = structuredClone(m.state); appListener(m); }, getState: () => currentState };
+  return { doc, byId, invoked, sent, emit: (m) => { if (m && m.type === 'state' && m.state) currentState = structuredClone(m.state); appListener(m); }, getState: () => currentState };
 }
 
 test('app.js Help menu, Replay guide, dot clearing, empty page, shared #edu-spot pulse and missing note work end-to-end', async () => {
@@ -485,6 +496,228 @@ test('main.js keeps What’s new next to education in windowState without touchi
   assert.doesNotMatch(appStateBody, /whatsNew|education/, 'appState must remain clean for regex-extracted tests');
   assert.match(main, /const windowState = async \(\) => \{[\s\S]*education: educationView\(\), whatsNew: whatsNewView\(/);
   assert.match(main, /case 'education-replay': return educationMark\('replay'\);/);
-  assert.match(main, /case 'education-page': return educationMark\('page', PLUGIN\.version \|\| pkg\.version\);/);
-  assert.match(main, /case 'education-see-it': return educationSeeIt\(String\(msg\.target \|\| ''\)\);/);
+  assert.match(main, /case 'education-page': \{\s*const out = educationMark\('page', PLUGIN\.version \|\| pkg\.version\);\s*educationSeeItActive = true;\s*return out;\s*\}/);
+  assert.match(main, /case 'education-see-it': return typeof msg\.target === 'string' \? educationSeeIt\(msg\.target\) : \{ ok: false, reason: 'unknown' \};/);
+});
+
+test('main.js See it refuses during recording, aborts async lookup on recordingStarted, and rejects non-string targets', async () => {
+  const main = fs.readFileSync(path.join(ROOT, 'recorder', 'main.js'), 'utf8');
+  const extract = (name) => {
+    const m = main.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
+    assert.ok(m, `missing ${name}`);
+    return m[0];
+  };
+  let recording = true;
+  let callsRead = 0;
+  let resolveCalls = null;
+  const opened = [];
+  const posted = [];
+  let refreshes = 0;
+  const ctx = vm.createContext({
+    Education: E,
+    WhatsNewPage: WN,
+    DATA: '/synthetic',
+    recorder: { get status() { return recording ? 'recording' : 'idle'; }, m: null, pages: null, startPromise: null },
+    counting: false,
+    auth: { status: () => ({ signedIn: true }) },
+    process: { platform: 'darwin' },
+    getSettings: () => ({ show_tips: true, setup: { done: true }, education: { firstRun: 'offered', steps: {} } }),
+    dndActive: () => false,
+    setupShowing: () => false,
+    trySettings: () => true,
+    appData: {
+      listCalls: () => {
+        callsRead++;
+        return new Promise((r) => { resolveCalls = r; });
+      },
+    },
+    openSettings: (arg) => opened.push(arg),
+    appWindow: { settingsPost: (m) => posted.push(m), refresh: () => { refreshes++; } },
+    log: () => {},
+    setImmediate,
+    educationPointer: null,
+    educationSeeItEpoch: 0,
+    educationSeeItActive: false,
+  });
+  vm.runInContext([
+    extract('educationContext'),
+    extract('educationInterrupt'),
+    extract('educationSeeIt'),
+  ].join('\n'), ctx);
+
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  // Non-string target never throws.
+  assert.deepEqual(plain(await ctx.educationSeeIt({ toString: null })), { ok: false, reason: 'unknown' });
+  assert.equal(callsRead, 0);
+
+  // Active recording refuses before async listCalls.
+  assert.deepEqual(plain(await ctx.educationSeeIt('settings.general.openCalls')), { ok: false, reason: 'recording' });
+  assert.equal(callsRead, 0);
+  assert.equal(opened.length, 0);
+
+  // Recording starts mid-await: educationInterrupt cancels pending See it and unpoints Settings.
+  recording = false;
+  const inflight = ctx.educationSeeIt('settings.general.openCalls');
+  assert.equal(callsRead, 1);
+  recording = true;
+  ctx.educationInterrupt();
+  resolveCalls([]);
+  assert.deepEqual(plain(await inflight), { ok: false, reason: 'recording' });
+  assert.equal(opened.length, 0, 'must not open Settings after recording starts mid-lookup');
+
+  // An active What's new / See it view is also unpointed when recording starts even with no checklist pointer.
+  ctx.educationSeeItActive = true;
+  ctx.educationInterrupt();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(posted.some((m) => m.type === 'unpoint'), 'unpoints Settings on recording start');
+  assert.ok(refreshes >= 1, 'refreshes appWindow on recording start');
+});
+
+test('app.js closes What’s new on recording start, blocks See it while recording, and dismisses Help menu on focus-out', async () => {
+  const baseState = {
+    calls: [],
+    routes: [],
+    recording: { active: false, status: 'idle' },
+    account: { email: 'alex@company.com', signedIn: true },
+    platform: 'darwin',
+    education: null,
+    whatsNew: { version: '2.3.0', dot: true, items: sampleContent.items, notes: [], changelog: [] },
+  };
+  let seeItCalls = 0;
+  const app = mountApp(baseState, () => { seeItCalls++; return { ok: true, view: 'settings', section: 'general', pulse: '#open-calls-row' }; });
+  await new Promise((r) => setImmediate(r));
+
+  // Focus leaving #help-menu dismisses it (e.g., tabbing past Release notes to Settings).
+  await app.byId.get('nav-help').click();
+  assert.equal(app.byId.get('help-menu').hidden, false);
+  await app.byId.get('help-menu').dispatch('focusout', { relatedTarget: app.byId.get('help-whats-new') });
+  assert.equal(app.byId.get('help-menu').hidden, false, 'stays open while focus stays inside menu');
+  await app.byId.get('help-menu').dispatch('focusout', { relatedTarget: app.byId.get('settings') });
+  assert.equal(app.byId.get('help-menu').hidden, true, 'closes when keyboard focus moves outside menu');
+  assert.equal(app.byId.get('nav-help').getAttribute('aria-expanded'), 'false');
+
+  // Reopen via focusin check as well.
+  await app.byId.get('nav-help').click();
+  assert.equal(app.byId.get('help-menu').hidden, false);
+  await app.doc._emit('focusin', { target: app.byId.get('settings') });
+  assert.equal(app.byId.get('help-menu').hidden, true, 'closes on document focusin outside menu');
+
+  // Starting a recording leaves What's new and blocks reopening or running See it.
+  await app.byId.get('nav-help').click();
+  await app.byId.get('help-whats-new').click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(app.byId.get('view-title').textContent, 'What’s new');
+  app.emit({ type: 'state', state: { ...baseState, recording: { active: true, status: 'recording' } } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(app.byId.get('view-title').textContent, 'Calls', 'leaves What’s new when recording starts');
+  assert.equal(app.byId.get('edu-spot').hidden, true);
+  app.emit({ type: 'open', view: 'whats-new' });
+  assert.equal(app.byId.get('view-title').textContent, 'Calls', 'stays out of What’s new while recording');
+  await app.byId.get('nav-help').click();
+  assert.equal(app.byId.get('help-menu').hidden, true, 'Help menu does not open while recording');
+  assert.equal(seeItCalls, 0);
+});
+
+test('settings.js cancels cold pendingSeeIt on newer navigation, user input, and unpoint', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'recorder', 'ui', 'settings.js'), 'utf8');
+  // Exercise the exact settings.js pendingSeeIt / cancelPendingFocus / see-it / focus / apply lifecycle.
+  const slice = (re) => {
+    const m = src.match(re);
+    assert.ok(m, `missing ${re}`);
+    return m[0];
+  };
+  const runHarness = () => {
+    let settingsListener = null;
+    const docListeners = new Map();
+    const pulses = [];
+    const tabs = [];
+    const noteEl = { hidden: true };
+    const noteText = { textContent: '' };
+    const openCallsRow = {
+      hidden: false,
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); pulses.push(c); },
+        remove(c) { this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      closest(sel) { return sel === '.row, .search-box' ? this : null; },
+      scrollIntoView() {},
+      offsetWidth: 10,
+    };
+    const ctx = vm.createContext({
+      window: {
+        matchMedia: () => ({ matches: false }),
+        callmd: { send: () => {}, on: (ch, fn) => { if (ch === 'settings') settingsListener = fn; } },
+      },
+      document: {
+        body: { dataset: {}, classList: { contains: () => false, remove() {} } },
+        activeElement: null,
+        querySelector: (sel) => (sel === '#open-calls-row' ? openCallsRow : null),
+        querySelectorAll: (sel) => (sel === '.edu-pulse' && openCallsRow.classList.contains('edu-pulse') ? [openCallsRow] : []),
+        addEventListener: (type, fn) => {
+          if (!docListeners.has(type)) docListeners.set(type, []);
+          docListeners.get(type).push(fn);
+        },
+      },
+      $: (id) => (id === 'see-it-note' ? noteEl : id === 'see-it-note-text' ? noteText : openCallsRow),
+      TAB_ALIASES: {},
+      TABS: ['general', 'appearance', 'ai'],
+      FIELD_TABS: {},
+      ROWS: new Set(['open-calls']),
+      activePane: true,
+      loaded: false,
+      currentTab: 'general',
+      mainPane: { scrollTop: 0 },
+      searchInput: { value: '' },
+      clearSearch: () => {},
+      setAdvanced: () => {},
+      refresh: () => {},
+      flushPrompts: () => {},
+      endCapture: () => {},
+      closeOptions: () => {},
+      pendingValues: () => {},
+      message: () => {},
+      focusRow: () => {},
+      placeThumb: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      window_open: () => {},
+    });
+    const pendingBlock = slice(/let pendingFocus = null;[\s\S]*?document\.addEventListener\('input', cancelPendingFocus, true\);/);
+    const guideBlock = slice(/function clearGuideRing\(\) \{[\s\S]*?if \(loaded\) \{\s*pendingFocus\?\.\(\);\s*pendingFocus = null;\s*\}\s*\}\);/);
+    const showTabFn = `function showTab(name) { cancelPendingFocus(); if (name !== currentTab) { pendingSeeIt = null; clearSeeIt(); } currentTab = name; }`;
+    vm.runInContext(`${showTabFn}\n${pendingBlock}\n${guideBlock}`, ctx);
+    const finishLoad = () => vm.runInContext(`loaded = true; if (pendingSeeIt) { const job = pendingSeeIt; pendingSeeIt = null; applySeeIt(job); }`, ctx);
+    return { ctx, emit: (m) => settingsListener(m), docEmit: (t) => (docListeners.get(t) || []).forEach((fn) => fn()), finishLoad, pulses, tabs, openCallsRow };
+  };
+
+  // Case A: cold See it -> General, then newer focus -> Appearance before load completes.
+  const a = runHarness();
+  a.emit({ type: 'see-it', tab: 'general', pulse: '#open-calls-row' });
+  a.emit({ type: 'focus', tab: 'appearance' });
+  a.finishLoad();
+  assert.equal(a.ctx.currentTab, 'appearance', 'stays on newer Appearance route');
+  assert.equal(a.pulses.length, 0, 'stale See it never pulses after newer focus');
+
+  // Case B: cold See it -> General, then user input before load completes.
+  const b = runHarness();
+  b.emit({ type: 'see-it', tab: 'general', pulse: '#open-calls-row' });
+  b.docEmit('keydown');
+  b.finishLoad();
+  assert.equal(b.pulses.length, 0, 'user keydown cancels pending See it');
+
+  // Case C: cold See it -> General, then unpoint before load completes.
+  const c = runHarness();
+  c.emit({ type: 'see-it', tab: 'general', pulse: '#open-calls-row' });
+  c.emit({ type: 'unpoint' });
+  c.finishLoad();
+  assert.equal(c.pulses.length, 0, 'unpoint cancels pending See it');
+
+  // Case D: cold See it -> General with no interruption still pulses on load.
+  const d = runHarness();
+  d.emit({ type: 'see-it', tab: 'general', pulse: '#open-calls-row' });
+  d.finishLoad();
+  assert.equal(d.ctx.currentTab, 'general');
+  assert.deepEqual(d.pulses, ['edu-pulse'], 'uninterrupted cold See it still pulses on load');
 });

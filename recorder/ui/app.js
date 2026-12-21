@@ -186,7 +186,11 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const recordingBusy = () => {
+    const r = S.state.recording || {};
+    return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
+  };
   // A notice rises in; a thin line under it drains for the time it has left, and stops while the pointer is on it.
   function notice(message) {
     const box = $('notice'), line = el('i', 'toast-line'); line.setAttribute('aria-hidden', 'true');
@@ -283,15 +287,19 @@
     const btn = $('call-more');
     if (btn) { btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
   }
+  let navHelpPress = false;
   const helpMenuOpen = () => Boolean($('help-menu') && !$('help-menu').hidden);
   function closeHelpMenu() {
+    navHelpPress = false;
     const menu = $('help-menu'), btn = $('nav-help');
     if (menu) menu.hidden = true;
     if (btn) btn.setAttribute('aria-expanded', 'false');
   }
   function toggleHelpMenu() {
+    navHelpPress = false;
     const menu = $('help-menu'), btn = $('nav-help');
     if (!menu || !btn) return;
+    if (recordingBusy()) { closeHelpMenu(); return; }
     const opening = menu.hidden;
     closeRowMenu();
     closeCallMenu();
@@ -1470,6 +1478,7 @@
     restoreFocus();
   }
   function showWhatsNew(scrollToNotes = false) {
+    if (recordingBusy()) return;
     const from = S.view;
     S.windowNote = '';
     go('whats-new'); S.selected = null; S.model = null; S.load++; S.playerUrl = null; S.listStamp = ''; S.connectStamp = ''; S.whatsNewStamp = ''; quoteHide();
@@ -1490,9 +1499,11 @@
     }
   }
   async function runSeeIt(target) {
+    if (recordingBusy()) return;
+    const run = ++S.seeItRun;
     try {
       const res = await invoke({ type: 'education-see-it', target });
-      if (!res || typeof res !== 'object') return;
+      if (run !== S.seeItRun || recordingBusy() || !res || typeof res !== 'object' || res.reason === 'recording') return;
       if (res.view === 'settings') {
         if (S.view !== 'settings') showSettings(res.section, settingsRows);
         return;
@@ -1500,14 +1511,15 @@
       if (res.view === 'call' && res.id) {
         S.windowNote = '';
         await openCall(res.id);
-        if (res.ok && res.pulse) root.requestAnimationFrame(() => pulseInWindow(res.pulse));
+        if (run !== S.seeItRun || recordingBusy()) return;
+        if (res.ok && res.pulse) root.requestAnimationFrame(() => { if (run === S.seeItRun && !recordingBusy()) pulseInWindow(res.pulse); });
         return;
       }
       S.query = $('call-search').value = '';
       S.windowNote = !res.ok && res.note ? text(res.note) : '';
       S.listStamp = '';
       showCalls(false, { keepNote: Boolean(S.windowNote) });
-      if (res.ok && res.pulse) root.requestAnimationFrame(() => pulseInWindow(res.pulse));
+      if (res.ok && res.pulse) root.requestAnimationFrame(() => { if (run === S.seeItRun && !recordingBusy()) pulseInWindow(res.pulse); });
     } catch {
       notice('That action couldn’t be completed. Please try again.');
     }
@@ -1539,7 +1551,17 @@
         setTimeout(() => { S.justReady.delete(call.id); if (S.view === 'calls') renderList(); }, 3200);
       }
     }
-    if (S.state.recording && S.state.recording.active) clearPulse();
+    if (recordingBusy()) {
+      S.seeItRun++;
+      clearPulse();
+      closeHelpMenu();
+      S.windowNote = '';
+      if (S.view === 'whats-new') {
+        showCalls();
+        $('content').setAttribute('aria-busy', 'false');
+        return;
+      }
+    }
     header();
     if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') page.rail.updateAsk(ctx);
     $('content').setAttribute('aria-busy', 'false');
@@ -1552,8 +1574,24 @@
   }
   $('nav-calls').addEventListener('click', () => showCalls()); $('back').addEventListener('click', () => showCalls());
   $('nav-connect').addEventListener('click', showConnect);
+  $('nav-help')?.addEventListener('pointerdown', () => { navHelpPress = true; });
   $('nav-help')?.addEventListener('click', toggleHelpMenu);
-  $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); action({ type: 'education-replay' }); });
+  $('help-menu')?.addEventListener('focusout', (e) => {
+    if (!helpMenuOpen() || navHelpPress) return;
+    if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('#help-menu')) return;
+    if (!e.relatedTarget) {
+      Promise.resolve().then(() => {
+        if (helpMenuOpen() && !navHelpPress && !(doc.activeElement && doc.activeElement.closest && doc.activeElement.closest('#help-menu'))) closeHelpMenu();
+      });
+      return;
+    }
+    closeHelpMenu();
+  });
+  doc.addEventListener('focusin', (e) => {
+    if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
+  });
+  doc.addEventListener('pointercancel', () => { navHelpPress = false; }, true);
+  $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
   $('help-whats-new')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(false); });
   $('help-notes')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(true); });
   $('settings').addEventListener('click', () => send({ type: 'settings' }));
@@ -1562,11 +1600,13 @@
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; if (S.query) S.windowNote = ''; renderList(); });
   doc.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest || !e.target.closest('#nav-help')) navHelpPress = false;
     if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
     if (callMenuOpen() && !e.target.closest('#call-more, #call-more-menu')) closeCallMenu();
     if (helpMenuOpen() && !e.target.closest('#help-foot')) closeHelpMenu();
   });
   $('content').addEventListener('scroll', () => { closeRowMenu(); closeCallMenu(); });
+  doc.addEventListener('keydown', () => { navHelpPress = false; }, true);
   doc.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showCalls(true); }
     // ⌘, (Ctrl+, on Windows and Linux) opens Settings here; on a Mac the menu's Settings catches it first.
@@ -1614,7 +1654,7 @@
         showCalls();
       } else if (message.id) openCall(message.id);
       else if (message.view === 'connect') showConnect();
-      else if (message.view === 'whats-new') showWhatsNew(message.notes === true);
+      else if (message.view === 'whats-new') { if (recordingBusy()) showCalls(); else showWhatsNew(message.notes === true); }
       else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(message.tab, message.rows); }
       else showCalls(message.search === true);
     } else if (message.type === 'settings-closed') { if (S.view === 'settings') showCalls(); }

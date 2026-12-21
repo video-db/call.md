@@ -26,7 +26,12 @@ let visit = 0;
 let pendingFocus = null;
 let pendingSeeIt = null;
 let seeItTimer = null;
-function cancelPendingFocus() { pendingFocus = null; }
+let pendingGuide = false; // the pending focus was a guide pointer's, so unpoint cancels it too
+function cancelPendingFocus() {
+  pendingFocus = null;
+  pendingGuide = false;
+  pendingSeeIt = null;
+}
 function clearSeeIt({ keepNote = false } = {}) {
   for (const node of document.querySelectorAll('.edu-pulse')) node.classList.remove('edu-pulse');
   clearTimeout(seeItTimer);
@@ -61,6 +66,7 @@ function applySeeIt({ tab = null, pulse = null, note = null } = {}) {
 document.addEventListener('pointerdown', cancelPendingFocus, true);
 document.addEventListener('keydown', cancelPendingFocus, true);
 document.addEventListener('focusin', cancelPendingFocus, true);
+document.addEventListener('input', cancelPendingFocus, true);
 const panels = document.querySelectorAll('[role="tabpanel"]');
 function pendingValues(pending) {
   document.body.setAttribute('aria-busy', String(pending));
@@ -840,6 +846,7 @@ function runSearch() {
     return;
   }
   document.body.classList.add('searching');
+  pendingSeeIt = null;
   clearSeeIt();
   searchHeading.hidden = false;
   let total = 0;
@@ -929,6 +936,7 @@ function showTab(name) {
   if (searchInput.value || document.body.classList.contains('searching')) clearSearch({ restoreTab: false });
   if (name !== currentTab && activePane) window.callmd.send('settings', { type: 'tab', tab: name });
   if (name !== currentTab) {
+    pendingSeeIt = null;
     clearSeeIt();
     if (mainPane) mainPane.scrollTop = 0;
     if (loaded) {
@@ -990,10 +998,11 @@ tabRow.addEventListener('keydown', (e) => {
 });
 
 // Get started's ring on a Settings row (main.js educationPoint): one at a time, gone on unpoint or when Settings hides.
-let pendingGuide = false; // the pending focus was a guide pointer's, so unpoint cancels it too
 function clearGuideRing() {
   document.querySelectorAll('.edu-point').forEach((r) => r.classList.remove('edu-point'));
   if (pendingGuide) { pendingFocus = null; pendingGuide = false; }
+  pendingSeeIt = null;
+  clearSeeIt();
 }
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
@@ -1040,6 +1049,7 @@ window.callmd.on('settings', (msg) => {
       $('summary-prompt').style.height = msg.rows.promptHeight + 'px';
     }
     delete document.body.dataset.hidden;
+    pendingSeeIt = null;
     clearSeeIt();
     message('');
     currentTab = 'general';
@@ -1050,8 +1060,9 @@ window.callmd.on('settings', (msg) => {
   if (!activePane) return;
   if (msg.type === 'changed') refresh();
   if (msg.type === 'see-it') {
-    pendingSeeIt = { tab: typeof msg.tab === 'string' ? msg.tab : null, pulse: typeof msg.pulse === 'string' ? msg.pulse : null, note: typeof msg.note === 'string' ? msg.note : null };
-    if (pendingSeeIt.tab) showTab(pendingSeeIt.tab);
+    const tab = typeof msg.tab === 'string' ? msg.tab : null;
+    if (tab) showTab(tab);
+    pendingSeeIt = { tab, pulse: typeof msg.pulse === 'string' ? msg.pulse : null, note: typeof msg.note === 'string' ? msg.note : null };
     if (loaded) {
       const job = pendingSeeIt;
       pendingSeeIt = null;
@@ -1080,11 +1091,6 @@ window.callmd.on('settings', (msg) => {
   if (loaded) {
     pendingFocus?.();
     pendingFocus = null;
-    if (pendingSeeIt) {
-      const job = pendingSeeIt;
-      pendingSeeIt = null;
-      applySeeIt(job);
-    }
   }
 });
 

@@ -3372,7 +3372,7 @@ try {
     let n = 0;
     const meeting = (event, payload = {}) => fs.writeFileSync(path.join(data3, 'qa-meeting-event.json'), JSON.stringify({ n: ++n, event, payload }));
     let cardPage = null;
-    const cardText = () => (cardPage ? cardPage.evaluate(() => [...document.querySelectorAll('.card:not(.out)')].map((c) => `${c.querySelector('.t1 .name').textContent}|${c.querySelector('.t2').textContent}|${c.querySelector('.act').textContent}`)).catch(() => []) : Promise.resolve([]));
+    const cardText = () => (cardPage ? cardPage.evaluate(() => [...document.querySelectorAll('.card:not(.out)')].map((c) => `${c.querySelector('.t1 .name').textContent}|${c.querySelector('.t2') ? c.querySelector('.t2').textContent : ''}|${c.querySelector('.act').textContent}`)).catch(() => []) : Promise.resolve([]));
     // The call watch may still be starting, and the card's window opens with its first card: the signal is said
     // again until the card shows.
     const shown = await until(async () => {
@@ -3382,7 +3382,7 @@ try {
       const t = await cardText();
       return t.length ? t : null;
     }, 20000, 50);
-    check('UI-K01', 'between recordings another app\'s call shows the call card: "Meeting detected", the app, and Record', Boolean(shown) && shown[0] === 'Meeting detected|Zoom is using your microphone|Record', JSON.stringify(shown));
+    check('UI-K01', 'between recordings another app\'s call shows the call card: "Meeting detected" and Record, with no second line', Boolean(shown) && shown[0] === 'Meeting detected||Record', JSON.stringify(shown));
     await cardPage.click('.card:not(.out) .act', { force: true });
     const rec = await until(async () => ((await st3()).status === 'recording' ? await st3() : null), 10000);
     const gone = await until(async () => ((await cardText()).length === 0 ? true : null), 3000);

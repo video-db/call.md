@@ -1,0 +1,1 @@
+- **Meeting detected** shows only its title and **Record**. The line naming the app and the microphone or camera is gone, and a screen reader still hears it.

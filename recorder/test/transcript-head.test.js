@@ -446,3 +446,70 @@ test('a rename retry never asks for an index or replaces a newer label of anothe
   assert.deepEqual(d.asked, [{ video: 'm-1', index: false }, { video: 'm-1', index: false }]);
   assert.equal(d.info().label.named, true);
 });
+
+// ------------------------------------------------------------ the real shape of VideoDB's words
+
+// recorder/test/fixtures/video-word-timestamps.json is what VideoDB's getTranscript() returned for the words of a
+// recorded synthetic call, through the Node SDK Call.md bundles: { text, wordTimestamps }, 42 of the call's 168 items.
+// Each item is { end, speaker, start, text } (speaker "A" on spoken words), or { end, start, text } with no speaker on
+// the "-" tokens (the first item among them, 0 to 0.24 s). There is no `word` key. The call's words were replaced with
+// word1, word2...; keys, key order, types, "-" tokens, speaker labels and timings are as returned. (The fakes above use
+// { word } because that is how a words array reaches headLines; this file is what arrives from VideoDB.)
+const REAL = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'video-word-timestamps.json'), 'utf8'));
+const SPOKEN = REAL.wordTimestamps.filter((w) => /[\p{L}\p{N}]/u.test(w.text));
+const realVdb = (items = REAL.wordTimestamps) => {
+  const { VideoDB } = require('../lib/videodb');
+  const vdb = Object.create(VideoDB.prototype);
+  vdb.conn = { getCollection: async () => ({ getVideo: async () => ({ getTranscript: async () => ({ text: REAL.text, wordTimestamps: items }) }) }) };
+  return vdb;
+};
+
+test('the fixture has the real shape: text and an optional speaker, no word, "-" tokens without a speaker', () => {
+  assert.deepEqual(Object.keys(REAL), ['text', 'wordTimestamps']);
+  assert.equal(REAL.wordTimestamps.length, 42);
+  const keySets = new Set(REAL.wordTimestamps.map((w) => Object.keys(w).join()));
+  assert.deepEqual([...keySets].sort(), ['end,speaker,start,text', 'end,start,text']);
+  assert.equal(REAL.wordTimestamps.some((w) => 'word' in w), false);
+  assert.deepEqual(REAL.wordTimestamps[0], { end: 0.24, start: 0, text: '-' });
+  const dashes = REAL.wordTimestamps.filter((w) => w.text === '-');
+  assert.equal(dashes.length, 15);
+  assert.ok(dashes.every((w) => !('speaker' in w)));
+  assert.ok(SPOKEN.every((w) => w.speaker === 'A' && /^word\d+$/.test(w.text)));
+});
+
+test('VideoDB\'s real words become words: the text is read, "-" tokens are left out, the speaker goes along', async () => {
+  const words = await realVdb().videoWords('c', 'v', () => {});
+  assert.equal(words.length, SPOKEN.length);
+  assert.deepEqual(words.map((w) => w.word), SPOKEN.map((w) => w.text));
+  assert.ok(words.every((w) => w.speaker === 'A' && Number.isFinite(w.start) && Number.isFinite(w.end) && w.word !== '-'));
+  assert.deepEqual(words[0], { word: 'word1', start: 0.24, end: 0.52, speaker: 'A' });
+  // The older shape ({ word }) still reads, and an item with neither is left out.
+  const old = realVdb([{ word: 'Hi', start: 1, end: 2 }, { start: 3, end: 4 }, { text: '-', start: 5, end: 6 }]);
+  assert.deepEqual(await old.videoWords('c', 'v', () => {}), [{ word: 'Hi', start: 1, end: 2 }]);
+});
+
+test('a call whose words arrive in the real shape gets its first seconds filled in', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Something later.')], vdbWords: async (guard) => realVdb().videoWords('c-1', 'm-1', guard) });
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
+  const filled = ctx.events().filter((e) => e.filled);
+  assert.equal(filled.length, 1);
+  assert.equal(filled[0].text, SPOKEN.map((w) => w.text).join(' '), 'every spoken word in order, no "-"');
+  assert.equal(filled[0].src, 'them');
+  assert.equal(filled[0].start, START + 240);
+  assert.equal(filled[0].end, START + 8400);
+  assert.match(fs.readFileSync(path.join(ctx.dir, 'transcript.md'), 'utf8'), /word1 word2[\s\S]*word27[\s\S]*Something later\./);
+  assert.equal(ctx.info().transcript_head.lines, 1);
+});
+
+test('the real words stop where the live transcript begins, and a voice change or a silence starts a new line', async () => {
+  const words = await realVdb().videoWords('c', 'v', () => {});
+  // The live transcript began 5 s in: only the words before it.
+  const early = T.headLines(words, [live(5, 9, 'Something later.')], START);
+  assert.equal(early.length, 1);
+  assert.deepEqual(early[0].text.split(' '), SPOKEN.filter((w) => w.start < 4.5).map((w) => w.text));
+  // The same words with another voice from the 15th word on, and a 3 s silence before the 21st.
+  const changed = SPOKEN.map((w, i) => ({ ...w, speaker: i >= 14 ? 'B' : 'A', start: w.start + (i >= 20 ? 3 : 0), end: w.end + (i >= 20 ? 3 : 0) }));
+  const parts = T.headLines(await realVdb(changed).videoWords('c', 'v', () => {}), [live(20, 24, 'Something later.')], START);
+  assert.deepEqual(parts.map((l) => l.text.split(' ').length), [14, 6, 7], 'voice A, voice B, then B again after the silence');
+  assert.ok(parts.every((l) => l.src === 'them' && !/-/.test(l.text)));
+});

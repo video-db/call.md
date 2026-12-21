@@ -641,7 +641,11 @@ class VideoDB {
     guard(); // the last look before the read: getTranscript is plain, never with force, and the caller has seen it is indexed
     const transcript = await video.getTranscript();
     const words = transcript && Array.isArray(transcript.wordTimestamps) ? transcript.wordTimestamps : [];
-    return words.map((w) => ({ word: String(w.word ?? ''), start: Number(w.start), end: Number(w.end) }));
+    // VideoDB's items are { start, end, text, speaker? } (text is the word; older shapes said word). A token with no letter
+    // or digit ("-") is left out, so it never lands in a line.
+    return words
+      .map((w) => ({ word: String((w && (typeof w.text === 'string' ? w.text : w.word)) ?? '').trim(), start: Number(w && w.start), end: Number(w && w.end), ...(w && typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) }))
+      .filter((w) => /[\p{L}\p{N}]/u.test(w.word));
   }
 
   async assetLength(collectionId, assetId, guard = () => {}) {

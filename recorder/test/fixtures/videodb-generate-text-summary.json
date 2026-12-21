@@ -1,0 +1,79 @@
+{
+  "_note": "Structure of ONE real collection.generateText(prompt,\"pro\",\"json\",{maxTokens,temperature}) reply (a synthetic 10-line neutral transcript, the Call.md summary prompt). All string values are replaced by text<N>; keys, nesting, order, numbers, booleans and null are as returned.",
+  "replyTopLevelType": "object",
+  "replyTopLevelKeys": [
+    "output"
+  ],
+  "outputType": "object",
+  "outputIsStringHoldingJson": false,
+  "reply": {
+    "output": {
+      "actionItems": [
+        {
+          "source": 7,
+          "text": "text1"
+        },
+        {
+          "source": 5,
+          "text": "text2"
+        }
+      ],
+      "decisions": [
+        {
+          "source": 3,
+          "text": "text3"
+        },
+        {
+          "source": 5,
+          "text": "text4"
+        },
+        {
+          "source": 6,
+          "text": "text5"
+        },
+        {
+          "source": 8,
+          "text": "text6"
+        }
+      ],
+      "keyPoints": [
+        {
+          "source": 2,
+          "text": "text7"
+        },
+        {
+          "source": 3,
+          "text": "text8"
+        },
+        {
+          "source": 4,
+          "text": "text9"
+        },
+        {
+          "source": 5,
+          "text": "text10"
+        },
+        {
+          "source": 7,
+          "text": "text11"
+        },
+        {
+          "source": 8,
+          "text": "text12"
+        }
+      ],
+      "overview": [
+        {
+          "source": 1,
+          "text": "text13"
+        },
+        {
+          "source": 6,
+          "text": "text14"
+        }
+      ]
+    }
+  },
+  "outputParsedStructure": null,
+  "callMs": 21289
+}

@@ -83,6 +83,7 @@ const CONSOLE_HOST = SERVERS.console ? new URL(SERVERS.console).host : null;
 const { afterUpdate, resetEarlierBuild, resetOldApp } = require('./lib/after-update');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
+const { offerMove } = require('./lib/mac-move');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
 const { trayMenu, controlsMenu, appMenu, HELP_LINKS, recentCallsMenuItems, header: menuHeader, menuSymbolImage } = require('./lib/menus');
 const Q = require('./lib/prompts');
@@ -6780,28 +6781,14 @@ async function boot() {
   if (SETTINGS_AT_LAUNCH?.share_usage === false) analytics.setConsent(false);
   // A run sharing usage data with no consent generation saved yet (a first launch, an update to 2.0.10) saves its own.
   if (consent.sharing() && !savedGeneration) setSettings({ analytics_generation: consent.generation() });
-  // A Mac copy run from the disk image or Downloads cannot update itself or open at login: offer to move it.
-  const movePath = IS_MAC ? app.getPath('exe') : '';
-  if (IS_MAC && INSTALLED && !app.isInApplicationsFolder() && getSettings().move_declined !== movePath) {
-    app.focus({ steal: true });
-    const { response } = await dialog.showMessageBox({
-      type: 'question',
-      message: 'Move Call.md to your Applications folder?',
-      detail: 'Call.md updates itself and opens at login only from there.',
-      buttons: ['Move to Applications', 'Not Now'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      try {
-        if (app.moveToApplicationsFolder()) return; // it reopens from Applications
-      } catch (error) {
-        log('warn', 'could not move to Applications', { error: String(error) });
-      }
-    } else {
-      setSettings({ move_declined: movePath }); // Not Now: not asked again for this copy
-    }
-  }
+  // A Mac copy run from the disk image or Downloads cannot update itself or open at login: offer to move it. After a
+  // successful move the copy in Applications opens once this process has exited, so this one exits for real here
+  // (lib/mac-move.js): a quit Electron asks for would only be cancelled by the before-quit handler below.
+  const moved = await offerMove({
+    isMac: IS_MAC, installed: INSTALLED, app, dialog, getSettings, setSettings, log,
+    exit: () => { exiting = true; app.exit(0); },
+  });
+  if (moved === 'moved') return;
   applyAppearance(); // Settings and the call card: System, Light or Dark
   nativeTheme.on('updated', () => {
     if (appWindow) appWindow.setBackground();

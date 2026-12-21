@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { diskImageConfig, diskImageName, checkArch, archiveName, assemble } from '../scripts/build-standalone.mjs';
 import { readAnalyticsKey, analyticsKeyLine, KEY_PATTERN } from '../scripts/lib/analytics-key.mjs';
 import { publish } from '../scripts/publish-update.mjs';
-import { MAC_BUNDLE_ID } from '../scripts/lib/common.mjs';
+import { MAC_BUNDLE_ID, PLUGIN_VERSION } from '../scripts/lib/common.mjs';
 
 const require = createRequire(import.meta.url);
 const { FEED_BASE, FEED_URL, verifiedPayload } = require('../recorder/lib/updates.js');
@@ -80,9 +80,10 @@ test('the assembled plugin excludes release tools [RB-06]', (t) => {
   const sdk = path.join(runtime, 'node_modules', 'videodb');
   fs.mkdirSync(sdk, { recursive: true });
   fs.writeFileSync(path.join(sdk, 'package.json'), '{}');
-  const { appDir } = assemble({ appDir: path.join(root, 'app'), runtime });
+  const { appDir, extension } = assemble({ appDir: path.join(root, 'app'), runtime });
   const plugin = path.join(appDir, 'plugin');
   assert.ok(fs.existsSync(path.join(plugin, 'scripts/lib/common.mjs')));
+  assert.equal(extension.signed, false, 'unsigned without CALL_MD_MCPB_CERT and CALL_MD_MCPB_KEY');
   for (const file of [
     'package.json', 'package-lock.json', 'node_modules', 'tools/ui-states',
     'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/assemble-changelog.mjs', 'scripts/lib/release-version.mjs',
@@ -92,6 +93,11 @@ test('the assembled plugin excludes release tools [RB-06]', (t) => {
   ]) {
     assert.equal(fs.existsSync(path.join(plugin, file)), false, file);
   }
+  // Claude Desktop's extension is in every build, at the place main.js opens it from, with the app's version.
+  const { unzip } = require('../recorder/lib/diagnostics.js');
+  const files = unzip(fs.readFileSync(path.join(plugin, 'extension', 'call-md.mcpb')));
+  assert.equal(JSON.parse(files['manifest.json']).version, PLUGIN_VERSION);
+  assert.ok(files['server/scripts/mcp-desktop.mjs']);
 });
 
 test('published files carry the artifacts publisher\'s names, {project}-{version}-mac-{arch}.{ext}, so the feed points at an update package [RB-07]', async () => {

@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
 import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
-import { mcpbFiles, SERVER_FILES, MANIFEST } from '../scripts/build-mcpb.mjs';
+import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles, extensionLine } from '../scripts/build-mcpb.mjs';
 
 const require = createRequire(import.meta.url);
 const { startControlServer, unknownEndpoint } = require('../recorder/lib/control.js');
@@ -157,10 +157,49 @@ test('the built extension runs from its own files', async (t) => {
   assert.equal(done.result.isError, false);
 });
 
-test('the extension build is a release tool: not in the app, and no release build calls it yet', async () => {
+test('the extension build is a release tool, and every release build puts the extension in the app', async () => {
   const { RELEASE_ONLY } = await import('../scripts/build-standalone.mjs');
   assert.ok(RELEASE_ONLY.has('scripts/build-mcpb.mjs'));
-  for (const f of ['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs', 'scripts/publish-update.mjs']) {
-    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /build-mcpb\.mjs['"]\)|mcpbFiles|\.mcpb/, f);
+  assert.match(fs.readFileSync(path.join(ROOT, 'scripts', 'build-standalone.mjs'), 'utf8'), /writeMcpb\(path\.join\(plugin, MCPB_IN_APP\), \{ root: pluginRoot, version \}\)/);
+  for (const f of ['scripts/build-windows.mjs', 'scripts/build-linux.mjs']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /assemble\(\{ appDir, runtime/, `${f} goes through assemble()`);
+  for (const f of ['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /say\(extensionLine\(extension\)\);/, `${f} says whether the extension is signed`);
+  assert.equal(extensionLine({ signed: false }), 'Claude Desktop extension: unsigned.');
+  assert.equal(extensionLine({ signed: true }), 'Claude Desktop extension: signed with CALL_MD_MCPB_CERT.');
+  assert.match(fs.readFileSync(path.join(ROOT, 'RELEASING.md'), 'utf8'), /2\.2\.0 ships it unsigned.*never export the Apple Developer ID key/);
+});
+
+test('the extension is signed and verified only with both PEM files set, kept outside the repository', () => {
+  const dir = tmp();
+  const cert = path.join(dir, 'cert.pem');
+  const key = path.join(dir, 'key.pem');
+  fs.writeFileSync(cert, 'c');
+  fs.writeFileSync(key, 'k');
+  const ran = [];
+  const run = (cmd, args) => (ran.push(args.slice(2, 3)[0]), { status: 0 });
+  assert.equal(writeMcpb(path.join(dir, 'a.mcpb'), { env: {}, run }).signed, false);
+  assert.deepEqual(ran, []);
+  assert.equal(writeMcpb(path.join(dir, 'b.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run }).signed, true);
+  assert.deepEqual(ran, ['sign', 'verify']);
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: cert }), /both/);
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: MANIFEST, CALL_MD_MCPB_KEY: MANIFEST }), /^Error: CALL_MD_MCPB_CERT names a file inside the repository/);
+  // A key pasted in place of its path: the problem names the variable, never the value.
+  // Built at run time from plainly fake parts, so no file holds anything shaped like a key.
+  const marker = (word) => `${'-'.repeat(5)}${word} ${['PRIVATE', 'KEY'].join(' ')}${'-'.repeat(5)}`;
+  const body = `NOT-A-KEY-${'x'.repeat(8)}`;
+  const pem = [marker('BEGIN'), body, marker('END')].join('\n');
+  for (const env of [{ CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: pem }, { CALL_MD_MCPB_CERT: pem, CALL_MD_MCPB_KEY: key }, { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: body }]) {
+    let message = '';
+    try {
+      signingFiles(env);
+    } catch (error) {
+      message = error.message;
+    }
+    assert.match(message, /^CALL_MD_MCPB_(CERT|KEY) must be the path of a PEM file\.$/);
+    assert.ok(!message.includes(body) && !message.includes(marker('BEGIN')), 'the value is never echoed');
   }
+  assert.throws(() => signingFiles({ CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: dir }), /^Error: CALL_MD_MCPB_KEY must be the path of a PEM file\.$/, 'a folder is not a file');
+  // The signer's output never comes through: only the operation and how it ended.
+  const failing = (status, signal = null) => () => ({ status, signal, stdout: `using ${key}`, stderr: `${body} bad cert` });
+  assert.throws(() => writeMcpb(path.join(dir, 'c.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: failing(1) }), (error) => error.message === 'mcpb sign failed (exit status 1).');
+  assert.throws(() => writeMcpb(path.join(dir, 'd.mcpb'), { env: { CALL_MD_MCPB_CERT: cert, CALL_MD_MCPB_KEY: key }, run: failing(null, 'SIGTERM') }), (error) => error.message === 'mcpb sign failed (stopped by SIGTERM).');
 });

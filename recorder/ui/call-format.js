@@ -9,6 +9,11 @@
   const time = (value) => finite(value) ? value : typeof value === 'string' ? Date.parse(value) : NaN;
   const sec = (value) => finite(value) && value >= 0 ? value : null;
   const percent = (value) => finite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null;
+  /**
+   * The number to show beside "Processing": only while the recording is still being sent and below 100%. After it
+   * is sent, VideoDB's own processing has no number, so none is shown (never a "100%" that looks stuck).
+   */
+  const sendingPercent = (state, value) => { const p = percent(value); return state === 'sending' && p !== null && p > 0 && p < 100 ? p : null; };
   /** A position in the recording, as the player shows it: "4:58", "1:02:05". */
   const clock = (value) => {
     const n = Math.floor(sec(value) || 0);
@@ -26,7 +31,7 @@
     const minutes = Math.round(value / 60);
     return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
   };
-  const api = { list, text, finite, time, sec, percent, clock, stamp, duration };
+  const api = { list, text, finite, time, sec, percent, sendingPercent, clock, stamp, duration };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.CallFormat = api;
 })(typeof window !== 'undefined' ? window : null);

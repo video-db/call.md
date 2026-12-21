@@ -306,6 +306,163 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
   }
 }
 /**
+ * Calls list refresh (Option B): live recording row at the top of Today (even when empty), pill-free inline status
+ * (sending < 100%, indeterminate Processing, Ready settle, Couldn't process with single Open folder action), warm
+ * 5-tint discs with app-icon hook, " · <app>" subtitles, hairline day headers, Coming up and empty state.
+ */
+async function callsListRefreshCheck() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-list-refresh-'));
+  fs.writeFileSync(path.join(dir, 'preload.cjs'), `const qa = window.qa = { state: null, sent: [], handlers: [] };
+qa.emit = (message) => qa.handlers.forEach((handler) => handler(message));
+window.callmd = {
+  platform: 'darwin',
+  send(channel, message) { qa.sent.push(message); },
+  on(channel, handler) { if (channel === 'app') qa.handlers.push(handler); },
+  invoke(channel, message) { qa.sent.push(message); return Promise.resolve(message.type === 'state' ? qa.state : { ok: true }); },
+};`);
+  fs.writeFileSync(path.join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron');
+app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPreferences: { preload: ${JSON.stringify(path.join(dir, 'preload.cjs'))}, contextIsolation: false, sandbox: false } })
+  .loadFile(${JSON.stringify(path.join(ROOT, 'recorder', 'ui', 'app.html'))}));`);
+  const harnessPort = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const harness = spawn(process.env.ELECTRON, [`--remote-debugging-port=${harnessPort}`, path.join(dir, 'main.cjs')], { stdio: 'ignore' });
+  let cdp;
+  try {
+    for (let i = 0; i < 60; i++) { try { cdp = await chromium.connectOverCDP(`http://127.0.0.1:${harnessPort}`); break; } catch { await sleep(250); } }
+    assert.ok(cdp, 'the calls list check window starts');
+    let p;
+    for (let i = 0; i < 40 && !(p = cdp.contexts()[0]?.pages().find(x => x.url().endsWith('/app.html'))); i++) await sleep(100);
+    assert.ok(p);
+    const pageErrors = []; p.on('pageerror', error => pageErrors.push(String(error)));
+    await p.waitForFunction(() => window.qa && window.qa.handlers.length);
+    const now = Date.now();
+    const min = 60_000, day = 86_400_000;
+    const svgIcon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2d8cff"/><circle cx="12" cy="12" r="5" fill="#fff"/></svg>').toString('base64');
+    const calls = [
+      { id: 'p1', title: 'Meeting at 10:44 PM', startedAt: now - 4 * min, durationSec: 62, state: 'processing', sending: false, percent: 100, people: [], app: null },
+      { id: 'r1', title: 'Email automation and storage migration', startedAt: now - 90 * min, durationSec: 1500, state: 'ready', people: ['Speaker A'], app: 'Google Meet' },
+      { id: 'r2', title: 'Zoom architecture check', startedAt: now - 120 * min, durationSec: 480, state: 'ready', people: ['Priya'], app: 'Zoom', appIcon: svgIcon },
+      { id: 'f1', title: 'Meeting at 11:12 AM', startedAt: now - 180 * min, durationSec: 37, state: 'failed', people: [], app: null },
+      { id: 'y1', title: 'Meeting at 6:57 PM', startedAt: now - day, durationSec: 60, state: 'ready', people: [], app: 'Zoom' },
+      { id: 'e1', title: 'Launch call with Jordan', startedAt: now - 5 * day, durationSec: 720, state: 'ready', people: ['Jordan', 'Maya'], app: 'Microsoft Teams' },
+    ];
+    const meetings = {
+      on: true,
+      run: { state: 'ok', lastSuccess: { at: now - 2 * min, count: 2 }, nextAt: null },
+      upcoming: [
+        { id: 'ev1', title: 'Product Weekly', start: now + 12 * min, end: now + 42 * min, link: 'https://meet.google.com/abc-defg-hij', attendees: [{ name: 'Maya Lin' }, { name: 'Samir Rao' }], attendeeCount: 2 },
+        { id: 'ev2', title: 'Customer Onboarding Review', start: now + day, end: now + day + 30 * min, link: 'https://zoom.us/j/123456', attendees: [{ name: 'Jordan Lee' }, { name: 'Priya Nair' }], attendeeCount: 2 },
+      ],
+    };
+    const baseState = { account: { signedIn: true, email: 'alex@company.com' }, platform: 'darwin', features: { meetings }, calls, recording: { active: false, status: 'idle', elapsedSec: 0 } };
+    const push = (patch) => p.evaluate((next) => { window.qa.state = next; window.qa.emit({ type: 'state', state: next }); }, { ...baseState, ...patch });
+    const save = async (name) => { if (!shots) return; await sleep(220); await p.screenshot({ path: path.join(shots, `${name}.png`) }); };
+
+    // 1. Live recording row + Coming up + Processing (no stuck 100%) + Failed + Avatars + hairline day headers.
+    await push({ recording: { active: true, paused: false, status: 'recording', elapsedSec: 84, title: 'Meeting at 10:48 PM' } });
+    await p.locator('.call-row.live').waitFor();
+    const liveInfo = await p.evaluate(() => {
+      const row = document.querySelector('.call-row.live');
+      const dayHead = row.previousElementSibling;
+      const afterStyle = getComputedStyle(dayHead, '::after');
+      const proc = document.querySelector('[data-call-id="p1"] .inline-st.proc');
+      const failed = document.querySelector('[data-call-id="f1"]');
+      const spk = document.querySelector('[data-call-id="r1"]');
+      const iconRow = document.querySelector('[data-call-id="r2"]');
+      return {
+        dayText: dayHead.textContent,
+        hasHairline: afterStyle.height === '1px' && afterStyle.content !== 'none',
+        liveRole: row.getAttribute('role'),
+        liveHasRing: Boolean(row.querySelector('.disc-wrap.live')),
+        liveText: row.innerText,
+        liveTime: row.querySelector('.row-time').textContent,
+        procText: proc.textContent,
+        procBg: getComputedStyle(proc).backgroundColor,
+        failedMore: failed.querySelectorAll('.row-more').length,
+        failedText: failed.querySelector('.inline-st.failed').textContent,
+        spkDisc: spk.querySelector('.disc').textContent,
+        spkSub: spk.querySelector('.row-title small').textContent,
+        iconImg: Boolean(iconRow.querySelector('.disc.icon-disc img')),
+        soloWave: Boolean(document.querySelector('[data-call-id="p1"] .disc.stone svg')),
+      };
+    });
+    assert.equal(liveInfo.dayText, 'Today');
+    assert.equal(liveInfo.hasHairline, true, 'day headers draw an extending hairline');
+    assert.equal(liveInfo.liveRole, null, 'live row is not clickable');
+    assert.equal(liveInfo.liveHasRing, true, 'live row shows the ember ring');
+    assert.match(liveInfo.liveText, /Recording/);
+    assert.equal(liveInfo.liveTime, 'Now');
+    assert.equal(liveInfo.procText, 'Processing', 'no stuck 100% when not sending');
+    assert.equal(liveInfo.procBg, 'rgba(0, 0, 0, 0)', 'processing status is pill-free');
+    assert.equal(liveInfo.failedMore, 0, 'failed row keeps Open folder as its single action');
+    assert.equal(liveInfo.failedText, 'Couldn’t process');
+    assert.equal(liveInfo.spkDisc, 'S', 'uses the first other person initial');
+    assert.equal(liveInfo.spkSub, 'You, Speaker A · Google Meet');
+    assert.equal(liveInfo.iconImg, true, 'appIcon hook renders an image disc');
+    assert.equal(liveInfo.soloWave, true, 'solo row without app icon uses the quiet waveform disc');
+
+    const clockBefore = await p.locator('#live-row-clock').textContent();
+    await p.waitForFunction((before) => {
+      const el = document.getElementById('live-row-clock');
+      return Boolean(el && el.textContent !== before);
+    }, clockBefore, { timeout: 4000 });
+    const clockAfter = await p.locator('#live-row-clock').textContent();
+    assert.notEqual(clockAfter, clockBefore, 'live row elapsed time counts up');
+
+    const callsBeforeClick = await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'call').length);
+    await p.locator('.call-row.live').click();
+    assert.equal(await p.locator('#view-title').textContent(), 'Calls', 'clicking live row stays on Calls');
+    assert.equal(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'call').length), callsBeforeClick);
+    await p.mouse.move(0, 0);
+
+    for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-live-${scheme}`); }
+
+    // 2. Processing 42% while sending (and still no number when sending at 100%), plus Coming up with attendee initials.
+    const sendingCalls = calls.map((c) => c.id === 'p1' ? { ...c, sending: true, percent: 42 } : c.id === 'y1' ? { ...c, state: 'processing', sending: true, percent: 100 } : c);
+    await push({ calls: sendingCalls });
+    await p.waitForFunction(() => /42%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
+    assert.equal(await p.locator('[data-call-id="y1"] .inline-st.proc').textContent(), 'Processing', 'sending at 100% shows no number');
+    assert.equal(await p.locator('[data-call-id="p1"] .inline-st.proc').evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+    await p.mouse.move(0, 0);
+    for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
+
+    // 3. Failed row hover + keyboard reveal Open folder and invoke open-folder.
+    await p.emulateMedia({ colorScheme: 'dark' });
+    const failedRow = p.locator('[data-call-id="f1"]');
+    await failedRow.hover();
+    assert.equal(await failedRow.locator('.row-act').isVisible(), true);
+    await save('calls-list-failed-hover-dark');
+    await failedRow.locator('.row-act').click();
+    assert.equal(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'open-folder' && m.id === 'f1')), true, 'Open folder invokes open-folder for the failed row');
+
+    // 4. Ready settle (brief check without pill) and Coming up not-connected card.
+    const readyCalls = calls.map((c) => c.id === 'p1' ? { ...c, state: 'ready', sending: false, percent: 100 } : c);
+    await push({ calls: readyCalls, features: { meetings: { on: false, configured: false } } });
+    await p.waitForFunction(() => document.querySelector('[data-call-id="p1"] .inline-st.ready')?.textContent === 'Ready');
+    assert.equal(await p.locator('[data-call-id="p1"] .inline-st.ready').evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+    assert.equal(await p.locator('.cu-row.setup').count(), 1, 'Coming up shows Connect your calendar');
+    for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-setup-ready-${scheme}`); }
+
+    // 5. Live row with no saved calls shows Today + live row instead of empty state.
+    await push({ calls: [], recording: { active: true, paused: false, status: 'recording', elapsedSec: 12, title: 'Meeting' } });
+    await p.locator('.call-row.live').waitFor();
+    assert.equal(await p.locator('.empty').count(), 0, 'first live recording replaces empty state');
+
+    // 6. Empty state when idle with no calls.
+    await push({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, features: { meetings: { on: false, configured: false } } });
+    await p.locator('.empty').waitFor();
+    assert.match(await p.locator('.empty h2').textContent(), /Your calls will show up here/);
+    for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-empty-${scheme}`); }
+
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    if (cdp) await cdp.close().catch(() => {});
+    harness.kill('SIGTERM');
+    await Promise.race([new Promise(resolve => harness.exitCode !== null || harness.signalCode !== null ? resolve() : harness.once('exit', resolve)), sleep(5000)]);
+    if (harness.exitCode === null && harness.signalCode === null) harness.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+/**
  * Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and signed out: the
  * real pages in a window of their own, whose stand-in bridge answers with what main sent this check, the platform, the
  * apps found and the account changed. Detection differs on each system; what the pages draw from it must not break.
@@ -1331,6 +1488,7 @@ try {
   }
   assert.deepEqual(errors, []);
   await answerHereCheck(...askPage);
+  await callsListRefreshCheck();
   // The same pages on Windows and Linux, with nothing installed, signed in and out (main's own answers, changed).
   {
     await page.locator('#settings').click();
@@ -1339,7 +1497,7 @@ try {
     const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
     await platformCheck(settingsData, await page.evaluate(() => window.callmd.invoke('app', { type: 'state' })));
   }
-  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open finished calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
+  console.log('PASS native app: Settings › Assistants and the Connect page on Windows and Linux with nothing installed, signed in and out, Settings Open finished calls in and the Meetings row, Show tips in Settings and the window\'s tip with its ×, list, search, Calls list refresh (live row, pill-free processing/sending/ready/failed, avatars, Coming up, empty), motion (page and tab View Transitions, sidebar highlight, tab underline), source quotes, transcript escaping, tabs, Connect, processing-to-ready, scoped seeking, isolated iframe, themes, the call page (processing steps, jump chips, owner, ticks kept, Copy summary, Copy link, Ask with a suggestion and a typed question, pins on the track and in the rail, time chips and pins seek, transcript bubbles, Coach), Settings in the window (gear, ⌘, underlined tabs with arrow keys, tab routing, leaving saves, window closed, Answers), deleted call, the credit balance in the sidebar foot (unknown, shown, Add credit, low), Answer in Call.md on a call\'s page (on, off, during a recording, each state of the answer, said once, Reduce Motion), Who spoke (compact, open by share, two speakers)');
 } finally {
   if (browser) await browser.close().catch(() => {});
   api.close();

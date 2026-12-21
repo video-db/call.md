@@ -54,8 +54,13 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing 100%');
+  // A number only while the recording is still being sent, below 100%: after that VideoDB's own processing has no
+  // number, and a "100%" would look stuck.
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 42.4 }).text, 'Processing 42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing', 'not sending: no number');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 100 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 900 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 0 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'failed' }).kind, 'failed');
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
@@ -267,4 +272,59 @@ test('appAction copy-call-page returns the conflict message with ok: false inste
     assert.deepEqual({ ...await appAction(msg) }, { ok: false, message: conflictMessage });
   }
   assert.deepEqual(copied, []);
+});
+
+test('row avatars prefer a safe app icon, else the first other person initial, else a quiet waveform', () => {
+  const Format = require('../ui/call-format');
+  assert.equal(Format.sendingPercent('sending', 42.4), 42);
+  assert.equal(Format.sendingPercent('sending', 0), null);
+  assert.equal(Format.sendingPercent('sending', 100), null);
+  assert.equal(Format.sendingPercent('sending', 900), null);
+  assert.equal(Format.sendingPercent('ready', 42), null);
+
+  const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(UI.safeAppIcon(iconUrl), iconUrl);
+  assert.equal(UI.safeAppIcon('https://example.com/icon.png'), null);
+  assert.equal(UI.safeAppIcon('javascript:alert(1)'), null);
+  assert.equal(UI.safeAppIcon('data:image/svg+xml,<svg/>'), null);
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', appIcon: iconUrl, people: ['Taylor'] }), { kind: 'icon', src: iconUrl, label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: 'Google Meet', appIcon: 'https://evil.example/x.png', people: ['You', 'Speaker A'] }), { kind: 'initial', initial: 'S', tint: UI.rowAvatar({ people: ['Speaker A'] }).tint, label: 'Speaker A' });
+  const jordan = UI.rowAvatar({ app: 'Microsoft Teams', people: ['Jordan', 'Maya'] });
+  assert.equal(jordan.kind, 'initial');
+  assert.equal(jordan.initial, 'J');
+  assert.ok(['sand', 'clay', 'sage', 'dusk', 'stone'].includes(jordan.tint));
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', people: ['You'] }), { kind: 'waveform', tint: 'stone', label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: null, people: [] }), { kind: 'waveform', tint: 'stone', label: 'Call' });
+});
+
+test('row subtitles keep You, list other participants, and append the app name when known', () => {
+  assert.deepEqual(UI.rowSubtitle({ people: [] }), { text: 'You', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['You'], app: 'Zoom' }), { text: 'You · Zoom', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Taylor'], app: null }), { text: 'You, Taylor', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Speaker A'], app: 'Google Meet' }), { text: 'You, Speaker A · Google Meet', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: [{ label: 'Jordan' }, { name: 'Maya' }], app: 'Microsoft Teams' }), { text: 'You, Jordan, Maya · Microsoft Teams', solo: false });
+  // Searching matches displayed app names as well as raw app strings.
+  const calls = [{ id: 'm1', title: 'Sync', startedAt: 1000, app: 'meet' }];
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet').map((c) => c.id), ['m1']);
+});
+
+test('live row model reflects active recording state, calendar match, paused state and search', () => {
+  assert.equal(UI.liveRowModel({ recording: { active: false } }), null);
+  assert.equal(UI.liveRowModel({}), null);
+  const state = {
+    recording: { active: true, paused: false, elapsedSec: 84, calendar_event: { id: 'ev1' } },
+    features: { meetings: { upcoming: [{ id: 'ev1', title: 'Product Weekly' }] } },
+  };
+  assert.deepEqual(UI.liveRowModel(state), {
+    title: 'Product Weekly',
+    subtitle: 'You',
+    solo: true,
+    paused: false,
+    elapsedSec: 84,
+    timeLabel: 'Now',
+  });
+  assert.equal(UI.liveRowModel({ ...state, namesHidden: true }).title, 'Meeting');
+  assert.equal(UI.liveRowModel({ ...state, recording: { ...state.recording, paused: true } }).paused, true);
+  assert.equal(UI.liveRowModel(state, 'product').title, 'Product Weekly');
+  assert.equal(UI.liveRowModel(state, 'missing'), null);
 });

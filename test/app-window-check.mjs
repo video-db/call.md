@@ -454,7 +454,10 @@ try {
   assert.deepEqual(await page.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files']);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.row-menu').count(), 0);
-  assert.match(await page.locator('.call-row').innerText(), /42%/);
+  // The fixture's 42% was saved by another run (the check writes it before Call.md starts): not live, so no number
+  // shows until a fresh update arrives (lib/progress-display.js), never a stale or stuck percent.
+  assert.match(await page.locator('.call-row').innerText(), /Processing/);
+  assert.doesNotMatch(await page.locator('.call-row').innerText(), /\d+%/);
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
   assert.equal(await page.locator('#call-search').evaluate(el => document.activeElement === el), true);
   await page.locator('#call-search').fill('Taylor');
@@ -550,7 +553,8 @@ try {
   // hairline sections, an owner only from "Owner: …", tonal-ember ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
   assert.equal(await page.locator('.steps').count(), 0);
   assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
-  await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
+  // The same saved 42% on the call page: the calm spinner, no number.
+  await page.waitForFunction(() => /Processing recording/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && !/\d+%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || ''));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
   assert.equal(await page.locator('.jump').count(), 0, 'no jump chip row in Summary');

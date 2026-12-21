@@ -70,9 +70,12 @@ test('the whole way: the kept process closes the file, gets a fresh token when i
 
   client.progress(3);
   client.progress(4);
+  client.progress(4.2);
   client.progress(41);
-  assert.deepEqual(d.summary(), { state: 'sending', percent: 41, count: 1 });
-  assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 41], 'told when it moves on a step of five, not on every percent');
+  client.progress(42);
+  client.progress(44);
+  assert.deepEqual(d.summary(), { state: 'sending', percent: 44, count: 1 });
+  assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 4, 41, 42, 44], 'told whenever the shown whole percent changes, including 42 -> 44');
 
   client.delivered({ videoId: 'm-9', playerUrl: 'https://console.videodb.io/player?url=x', streamUrl: 'https://stream.example/x.m3u8' });
   assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null }]]);
@@ -806,4 +809,66 @@ test('a longer call gets longer to close its file before a new capture process m
   assert.equal(d.finishBudget(d.job('cap-hour')), 1000 + 900_000, 'a quarter of an hour on top of the short budget');
   d.closed = true;
   clearTimeout(d.timer);
+});
+
+test('the number beside Processing follows one rule from the recorder to every surface (lib/progress-display.js)', async () => {
+  const { shownPercent, RUN } = require('../lib/progress-display');
+  const { d, seen } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.setJob('cap-1', { recordingId: 'r1', state: 'sending', percent: 70, endsAt: Date.now() + 60_000 });
+  assert.deepEqual([d.summary().percent, Boolean(d.summary().endsAt)], [70, true], 'sending: the number and the time left');
+  // 96 → 99.6 rounds to 100: the number goes, and that is told even within one 5% step.
+  d.setJob('cap-1', { percent: 96 }, { quiet: true });
+  const told = seen.states.length;
+  d.onEvent(client, 'processing-progress', { sessionId: 'cap-1', recordingId: 'r1', percent: 99.6, etaSeconds: 3 });
+  assert.equal(seen.states.length, told + 1, 'published when the number stops showing');
+  assert.equal(d.summary().percent, null);
+  assert.equal(d.summary().endsAt, undefined, 'no time left without a number');
+  // Uploaded (VideoDB has the file): no number and no time left, including for later progress events.
+  d.setJob('cap-1', { percent: 70, uploaded: true });
+  assert.equal(d.summary().percent, null);
+  d.onEvent(client, 'processing-progress', { sessionId: 'cap-1', recordingId: 'r1', percent: 92, etaSeconds: 30 });
+  assert.deepEqual([d.summary().percent, d.summary().endsAt, d.summary().uploaded], [null, undefined, true]);
+  // Saved progress counts only from this run: a quit at 42% shows nothing after a relaunch until a fresh update.
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: RUN }, { saved: true }), 42);
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: 'an-earlier-run' }, { saved: true }), null);
+  assert.equal(shownPercent({ state: 'sending', percent: 42 }, { saved: true }), null, 'saved before runs were recorded');
+  assert.equal(shownPercent({ state: 'sending', percent: 42, run: RUN, uploaded: true }, { saved: true }), null);
+  for (const p of [0, 100, 99.6, -3, null, '42']) assert.equal(shownPercent({ state: 'sending', percent: p }), null, String(p));
+  for (const state of ['finishing', 'waiting', 'retrying']) assert.equal(shownPercent({ state, percent: 42 }), null, state);
+  d.close?.();
+});
+
+test('switching to another file after a failure clears the old percent and time left and publishes the reset', async () => {
+  const { d, seen } = setup({ ours: ['cap-1', 'cap-2'] });
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  const a = addFile(client, 'live-cap-1-a', { durationSeconds: 600, stage: 'uploading' });
+  const b = addFile(client, 'live-cap-1-b', { durationSeconds: 120, stage: 'awaiting_token' });
+  d.keep(client, 'cap-1', { several: true });
+  await until(() => d.job('cap-1')?.recordingId === 'live-cap-1-a', 1000, 'file A selected');
+  client.binaryManager.emit('processing-progress', { sessionId: 'cap-1', recordingId: 'live-cap-1-a', percent: 92, etaSeconds: 20 });
+  assert.equal(d.summary().percent, 92);
+  assert.ok(Number.isFinite(d.summary().endsAt));
+
+  const statesBeforeFail = seen.states.length;
+  Object.assign(a, { stage: 'failed', retryable: false });
+  client.binaryManager.emit('recording-relay-failed', { recordingId: 'live-cap-1-a', sessionId: 'cap-1', retryable: false, retrying: false });
+  await until(() => (b.tokens || []).length === 1 && d.job('cap-1')?.recordingId === 'live-cap-1-b' && d.job('cap-1')?.state === 'sending', 1000, 'file B takes its first token');
+  const jobB = d.job('cap-1');
+  assert.deepEqual([jobB.recordingId, jobB.state, jobB.percent, jobB.endsAt], ['live-cap-1-b', 'sending', null, null]);
+  assert.deepEqual(d.summary(), { state: 'sending', percent: null, count: 1 }, 'no stale 92% or time left before file B reports progress');
+  assert.ok(seen.states.slice(statesBeforeFail).some((s) => s[0] === 'cap-1' && s[2] === null), 'reset published to listeners');
+
+  // Direct runLook switch from a failed file A at 92% to an uploading file B also clears and publishes.
+  const c2 = new FakeCaptureClient({ sessionToken: 'st' });
+  const f1 = addFile(c2, 'live-cap-2-a', { sessionId: 'cap-2', durationSeconds: 600, stage: 'failed', retryable: false });
+  addFile(c2, 'live-cap-2-b', { sessionId: 'cap-2', durationSeconds: 120, stage: 'uploading' });
+  d.setJob('cap-2', { several: true, recordingId: f1.recordingId, state: 'sending', percent: 92, endsAt: Date.now() + 10_000 }, { quiet: true });
+  const statesBeforeLook = seen.states.length;
+  await d.runLook(c2);
+  const job2 = d.job('cap-2');
+  assert.deepEqual([job2.recordingId, job2.percent, job2.endsAt], ['live-cap-2-b', null, null]);
+  assert.ok(seen.states.slice(statesBeforeLook).some((s) => s[0] === 'cap-2' && s[2] === null), 'direct runLook switch publishes reset');
+  await d.shutdown();
 });

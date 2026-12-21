@@ -78,6 +78,7 @@ const TOKEN_REPLACEMENTS = 3;
 /** Stages the capture program lists for a file, as job states. */
 const STAGE_STATE = Object.freeze({ recording: 'finishing', finalizing: 'finishing', awaiting_token: 'waiting', uploading: 'sending', uploaded: 'sending', processing: 'sending' });
 
+const { shownPercent, shownEndsAt } = require('./progress-display');
 const withTimeout = (promise, ms, what) => deadline(promise, ms, `${what} timed out`);
 
 /** The error code in a capture program's answer (the SDK hands it over as JSON in the message). */
@@ -173,8 +174,9 @@ class Delivery {
     if (!jobs.length) return null;
     const order = ['sending', 'retrying', 'waiting', 'finishing'];
     const first = jobs.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))[0];
-    const endsAt = first.state === 'sending' && Number.isFinite(first.endsAt) ? first.endsAt : null;
-    return { state: first.state, percent: first.percent, ...(endsAt ? { endsAt } : {}), count: jobs.length };
+    const shown = shownPercent(first);
+    const endsAt = shownEndsAt(first, first.endsAt);
+    return { state: first.state, percent: shown, ...(first.uploaded ? { uploaded: true } : {}), ...(endsAt ? { endsAt } : {}), count: jobs.length };
   }
 
   /** Listens to what a capture process says about files. Every capture process is watched: any of them may be asked for a token. */
@@ -236,16 +238,37 @@ class Delivery {
 
   /** A meeting whose file is still to come (after a launch): it is waited for, and sent once a capture process runs. */
   expect(sessionId, known = {}) {
-    if (this.closed || !sessionId || this.jobs.has(sessionId)) return;
+    if (this.closed || !sessionId) return;
+    if (this.jobs.has(sessionId)) {
+      if (known.uploaded && !this.jobs.get(sessionId).uploaded) this.setJob(sessionId, { uploaded: true }, { quiet: true });
+      return;
+    }
     // After a launch nobody knows how many files a call left, so the capture process is asked first.
-    this.setJob(sessionId, { state: 'waiting', recordingId: null, several: true, since: Date.now(), ...(known.lengthSec ? { lengthSec: known.lengthSec } : {}) }, { quiet: true });
+    this.setJob(sessionId, {
+      state: 'waiting',
+      recordingId: null,
+      several: true,
+      since: Date.now(),
+      ...(known.lengthSec ? { lengthSec: known.lengthSec } : {}),
+      ...(known.uploaded ? { uploaded: true } : {}),
+    }, { quiet: true });
     this.schedule(this.t.resumeMs);
   }
 
   setJob(sessionId, patch, { quiet = false } = {}) {
-    const job = { sessionId, recordingId: null, state: 'waiting', percent: null, lengthSec: null, partial: null, since: Date.now(), ...(this.jobs.get(sessionId) || {}), ...patch };
+    const prev = this.jobs.get(sessionId) || null;
+    const savedUploaded = !prev && patch.uploaded === undefined && typeof this.d.uploaded === 'function' && this.d.uploaded(sessionId) === true;
+    const switched = Boolean(prev && prev.recordingId && Object.prototype.hasOwnProperty.call(patch, 'recordingId') && patch.recordingId !== prev.recordingId);
+    const reset = switched ? { percent: null, endsAt: null } : null;
+    const job = {
+      sessionId, recordingId: null, state: 'waiting', percent: null, endsAt: null, lengthSec: null, partial: null, since: Date.now(),
+      ...(savedUploaded ? { uploaded: true } : {}),
+      ...(prev || {}),
+      ...reset,
+      ...patch,
+    };
     this.jobs.set(sessionId, job);
-    if (!quiet) this.tell('onState', sessionId, { ...job });
+    if (!quiet || switched) this.tell('onState', sessionId, { ...job });
     return job;
   }
 
@@ -341,13 +364,14 @@ class Delivery {
       case 'processing-progress': {
         if (other) break;
         const percent = num(p.percent);
-        const before = known ? known.percent : null;
         // Capture 0.3.4's estimate of the time left, kept as the moment it should be done (null: no estimate).
         const eta = num(p.etaSeconds);
         const endsAt = eta !== null && eta >= 0 ? Date.now() + eta * 1000 : null;
+        const shownBefore = known ? shownPercent(known) : null;
         const job = this.setJob(id, { recordingId: recordingId || (known && known.recordingId), state: 'sending', percent, endsAt }, { quiet: true });
-        // Only the native progress display needs percentage changes.
-        if (!known || known.state !== 'sending' || before === null || percent === null || Math.floor(percent / 5) !== Math.floor(before / 5)) this.tell('onState', id, { ...job });
+        // Told whenever the job enters sending or what the surfaces show changes (42 -> 44, or 99.6 rounding to none).
+        const shownNow = shownPercent(job);
+        if (!known || known.state !== 'sending' || shownBefore !== shownNow) this.tell('onState', id, { ...job });
         break;
       }
       case 'processing-complete': {
@@ -376,7 +400,7 @@ class Delivery {
           const gone = this.dead.get(id) || new Set();
           gone.add(recordingId || known.recordingId);
           this.dead.set(id, gone);
-          this.setJob(id, { state: 'waiting' }, { quiet: true });
+          this.setJob(id, { recordingId: null, state: 'waiting' });
           this.look(client).catch(() => {});
         } else {
           this.log('warn', 'recording file: could not be delivered');
@@ -386,7 +410,7 @@ class Delivery {
       case 'local-recording-failed':
         if (known && known.several) {
           // Another file of this meeting may still be fine: the list decides.
-          this.setJob(id, { state: 'waiting', stuck: false }, { quiet: true });
+          this.setJob(id, { recordingId: null, state: 'waiting', stuck: false }, { quiet: true });
           this.look(client).catch(() => {});
           break;
         }

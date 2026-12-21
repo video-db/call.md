@@ -90,6 +90,7 @@ function header(s) {
   return s.signedIn ? 'Ready to record' : 'Not signed in';
 }
 
+const { shownPercent } = require('./progress-display');
 /**
  * A recording file on its way to VideoDB from this computer, as one line
  * under the first: quitting or restarting now puts it off until the next
@@ -101,9 +102,10 @@ function sendingLine(s) {
   // Processing, as Record.md says it: never sending or where the recording is.
   const which = Number(v.count) > 1 ? `${v.count} recordings` : 'the last recording';
   if (v.state === 'retrying') return `Waiting for a connection to process ${which}`;
-  const percent = Number.isFinite(Number(v.percent)) && v.percent !== null ? Math.round(Number(v.percent)) : null;
-  const line = v.state === 'sending' && percent !== null && percent > 0 && percent < 100 ? `Processing ${which}: ${percent}%` : `Processing ${which}`;
-  const left = timeLeft(v.endsAt, Number.isFinite(s.now) ? s.now : Date.now());
+  // v comes from the delivery's summary, already through lib/progress-display.js: a percent only while it shows.
+  const percent = shownPercent(v);
+  const line = percent !== null ? `Processing ${which}: ${percent}%` : `Processing ${which}`;
+  const left = percent !== null ? timeLeft(v.endsAt, Number.isFinite(s.now) ? s.now : Date.now()) : null;
   return left ? `${line} · ${left}` : line;
 }
 

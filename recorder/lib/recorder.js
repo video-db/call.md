@@ -39,6 +39,7 @@ const { VideoDB, closeSocket, terminate, watchSocket, isAuthError, isGoneError }
 const { playable, playbackLinks } = require('./player');
 const { AudioCapture, PermissionNeeded, MicUnavailable, CLIENT_NAME, SCREEN_OPTIONAL, platformSupport, windowSupport, WINDOW_RECORDING, withCapturePin } = require('./capture');
 const { Delivery } = require('./delivery');
+const ProgressDisplay = require('./progress-display'); // the number beside Processing: one rule for every surface
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
@@ -545,6 +546,7 @@ class Recorder {
       canSend: sessionId => this.ownsDelivery(sessionId),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
+      uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
       onReady: (sessionId, record) => {
         this.deliveryReady(sessionId, record).catch((e) => this.log('warn', 'taking in a delivered recording failed', { error: String(e) }));
@@ -4833,7 +4835,7 @@ class Recorder {
   /** info.json's export record while the file is on its way. */
   deliveringRecord(sessionId, since, state = 'finishing') {
     const job = sessionId ? this.delivery.job(sessionId) : null;
-    return { status: 'pending', stage: 'delivering', since, delivery: { ...(job?.uploaded ? { uploaded: true } : {}), state: job ? job.state : state, percent: job ? job.percent : null, ends_at: job && Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
+    return { status: 'pending', stage: 'delivering', since, delivery: { run: ProgressDisplay.RUN, ...(job?.uploaded ? { uploaded: true } : {}), state: job ? job.state : state, percent: job ? job.percent : null, ends_at: job && Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
   }
 
   /** The meeting a capture session belongs to (its id), or null: this app's meetings only. */
@@ -4916,6 +4918,12 @@ class Recorder {
     return Date.now() - since < DELIVERY_WAIT_MS;
   }
 
+  savedDeliveryUploaded(sessionId) {
+    const id = this.folderOfSession(sessionId);
+    const info = id && store.readJson(this.pages.file(id), null);
+    return Boolean(info?.export?.status === 'pending' && info.export.stage === 'delivering' && info.export.delivery?.uploaded === true);
+  }
+
   /**
    * A look at a meeting whose recording is a file: nothing to ask VideoDB
    * for. The delivery is told to wait for it, which also starts a capture
@@ -4930,7 +4938,7 @@ class Recorder {
     }
     if (info.capture_session_id) {
       this.sessions.set(info.capture_session_id, meetingId);
-      this.delivery.expect(info.capture_session_id);
+      this.delivery.expect(info.capture_session_id, { uploaded: exp.delivery?.uploaded === true });
     }
     return { status: 'pending', stage: 'delivering' };
   }
@@ -4943,8 +4951,11 @@ class Recorder {
       const info = store.readJson(file, null);
       const exp = info && info.export;
       if (exp && exp.status === 'pending' && exp.stage === 'delivering') {
-        const uploaded = job.uploaded || exp.delivery?.uploaded;
-        info.export = { ...exp, delivery: { ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
+        const uploaded = Boolean(job.uploaded || exp.delivery?.uploaded);
+        if (uploaded && !job.uploaded && this.delivery.job(sessionId)) {
+          this.delivery.setJob(sessionId, { uploaded: true }, { quiet: true });
+        }
+        info.export = { ...exp, delivery: { run: ProgressDisplay.RUN, ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
         const moved = uploaded && !exp.delivery?.uploaded;
         if (moved && !info.page_removed && !Pages.readOnlyPage(info)) info.page_pending ||= {};
         store.writeJson(file, info);

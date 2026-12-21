@@ -11,7 +11,8 @@ const { summaryBodyHash } = require('../lib/summary-ai');
 const root = P.meetingsRoot();
 const id = '2026-12-09-0900-design';
 const dir = P.meetingDir('', id);
-const info = { meeting_id: id, title: 'Design <script>', started_at: '2026-12-09T09:00:00Z', ended_at: '2026-12-09T09:01:00Z', duration_sec: 45, status: 'ended', collection_id: 'c123', capture_session_id: 'session123', rtstreams: { me: 'm123', them: 't123' }, export: { status: 'pending', delivery: { percent: 42 } } };
+const { RUN } = require('../lib/progress-display');
+const info = { meeting_id: id, title: 'Design <script>', started_at: '2026-12-09T09:00:00Z', ended_at: '2026-12-09T09:01:00Z', duration_sec: 45, status: 'ended', collection_id: 'c123', capture_session_id: 'session123', rtstreams: { me: 'm123', them: 't123' }, export: { status: 'pending', delivery: { run: RUN, state: 'sending', percent: 42 } } };
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
 fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
@@ -112,3 +113,18 @@ test('the Calls list reads asynchronously, and rereads a call only when its file
   } finally { fs.promises.readFile = read; }
 });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('the list row shows a number only from this run\'s live sending: never an earlier run\'s, never after upload', async (t) => {
+  const { RUN } = require('../lib/progress-display');
+  const row = async (delivery) => {
+    fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify({ ...info, export: { status: 'pending', delivery }, note: Math.random() }));
+    return (await D.listCalls('')).find((c) => c.id === id).percent;
+  };
+  t.after(() => fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info)));
+  assert.equal(await row({ run: RUN, state: 'sending', percent: 42 }), 42, 'sending now: the number');
+  assert.equal(await row({ run: 'an-earlier-run', state: 'sending', percent: 42 }), null, 'quit at 42% and relaunched: none until a fresh update');
+  assert.equal(await row({ run: RUN, state: 'sending', percent: 70, uploaded: true }), null, 'uploaded: none');
+  assert.equal(await row({ run: RUN, state: 'sending', percent: 99.6 }), null, 'never a rounded 100');
+  // The exact state the hidden check found after a relaunch (12 of 12 looks showed "Processing 73%"): none now.
+  assert.equal(await row({ state: 'sending', percent: 73 }), null);
+});

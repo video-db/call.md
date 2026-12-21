@@ -44,7 +44,8 @@
   /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    if (call.state === 'processing') return { text: `Processing${percent(call.percent) === null ? '' : ` ${percent(call.percent)}%`}`, kind: 'processing' };
+    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
+    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
     if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
     return { text: '', kind: 'none' };
   }

@@ -2790,7 +2790,7 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
   }
 });
 
-test('Settings search announces its result count politely, once typing stops, and leaves the tabs\' state alone', async (t) => {
+test('Settings search announces its result count once, assertively, after typing settles, and leaves the tabs\' state alone', async (t) => {
   const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
   const p = await page(t, 'settings', base, { pane: true });
   await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
@@ -2798,21 +2798,29 @@ test('Settings search announces its result count politely, once typing stops, an
   const status = p.locator('#search-status');
   const input = p.locator('#settings-search');
   const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 2000 });
-  assert.equal(await status.getAttribute('role'), 'status');
-  assert.equal(await status.getAttribute('aria-live'), 'polite');
+  // VoiceOver drops polite changes made while a text field has focus, so the settled count is assertive.
+  assert.equal(await status.getAttribute('aria-live'), 'assertive');
+  assert.equal(await status.getAttribute('aria-atomic'), 'true');
   // One announcement path: the live region alone. Nothing refers to it, or a screen reader reads the count twice.
   assert.equal(await input.getAttribute('aria-describedby'), null);
   assert.equal(await p.evaluate(() => [...document.querySelectorAll('[aria-describedby],[aria-labelledby],[aria-owns],[aria-controls],[aria-details]')].filter((n) => ['aria-describedby', 'aria-labelledby', 'aria-owns', 'aria-controls', 'aria-details'].some((a) => (n.getAttribute(a) || '').split(/\s+/).includes('search-status'))).length), 0);
   assert.equal(await p.locator('.search-wrap [role="status"], .search-wrap [aria-live], .search-wrap [role="alert"]').count(), 1, 'one live region in the search block');
+  assert.equal(await status.evaluate((el) => el.childNodes.length), 0, 'present and empty from the start');
   assert.equal(await status.textContent(), '', 'silent until a search');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
 
+  // One typing burst fills the region exactly once: cleared on every keystroke, filled after the settle with a new text node.
+  await p.evaluate(() => {
+    const log = window.__announced = [];
+    new MutationObserver(() => log.push(document.getElementById('search-status').textContent)).observe(document.getElementById('search-status'), { childList: true, characterData: true, subtree: true });
+  });
   // Typing: nothing is announced per keystroke; the count follows once typing stops.
   await input.pressSequentially('silence', { delay: 20 });
   assert.equal(await status.textContent(), '', 'not announced while typing');
   const rows = await p.evaluate(() => document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length);
   assert.ok(rows >= 1);
   await heard(rows === 1 ? '1 result' : `${rows} results`);
+  assert.deepEqual((await p.evaluate(() => window.__announced)).filter(Boolean), [rows === 1 ? '1 result' : `${rows} results`], 'announced once for the whole burst');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0, 'no per-section signal');
   assert.equal(await p.locator('#tabbtn-general').getAttribute('aria-selected'), 'true', 'tab selection for arrow keys is untouched');
   assert.equal(await p.locator('.tabs [role="tab"][aria-selected="true"]').count(), 1);

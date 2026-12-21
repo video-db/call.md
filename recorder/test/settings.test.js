@@ -561,3 +561,10 @@ test('Settings organises all existing controls across eight sidebar sections wit
     }
   }
 });
+
+test('the search count region is in the page from the start, empty, assertive and the only thing that announces it', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.html'), 'utf8');
+  assert.match(html, /<div id="search-status" class="sr-only" aria-live="assertive" aria-atomic="true"><\/div>/);
+  assert.doesNotMatch(html, /aria-(describedby|labelledby|details|owns)="[^"]*search-status/);
+  assert.equal((html.match(/id="search-status"/g) || []).length, 1);
+});

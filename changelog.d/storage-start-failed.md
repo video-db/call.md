@@ -1,1 +1,1 @@
-- **A disk Call.md can't save to**: when the recorder can't use the disk at startup, Call.md says so and to check the disk, instead of a technical message.
+- **Disk can't be used**: Call.md says to check the disk, not a technical message.

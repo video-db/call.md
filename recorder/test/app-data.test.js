@@ -17,7 +17,7 @@ fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
 fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
 
 test('list shows saved call facts, real progress and pause-adjusted duration', async () => {
-  assert.deepEqual((await D.listCalls('')).find(c => c.id === id), { id, title: info.title, startedAt: Date.parse(info.started_at), durationSec: 45, state: 'processing', percent: 42, sending: false, people: [], app: null });
+  assert.deepEqual((await D.listCalls('')).find(c => c.id === id), { id, title: info.title, startedAt: Date.parse(info.started_at), durationSec: 45, state: 'processing', percent: 42, people: [], app: null });
 });
 test('unknown calls, path traversal and symlink folders cannot become app models', () => {
   for (const value of ['../secrets', '/etc', null, {}, '2026-12-09-0900-missing']) {

@@ -338,7 +338,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     const min = 60_000, day = 86_400_000;
     const svgIcon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2d8cff"/><circle cx="12" cy="12" r="5" fill="#fff"/></svg>').toString('base64');
     const calls = [
-      { id: 'p1', title: 'Meeting at 10:44 PM', startedAt: now - 4 * min, durationSec: 62, state: 'processing', sending: false, percent: 100, people: [], app: null },
+      { id: 'p1', title: 'Meeting at 10:44 PM', startedAt: now - 4 * min, durationSec: 62, state: 'processing', percent: 100, people: [], app: null },
       { id: 'r1', title: 'Email automation and storage migration', startedAt: now - 90 * min, durationSec: 1500, state: 'ready', people: ['Speaker A'], app: 'Google Meet' },
       { id: 'r2', title: 'Zoom architecture check', startedAt: now - 120 * min, durationSec: 480, state: 'ready', people: ['Priya'], app: 'Zoom', appIcon: svgIcon },
       { id: 'f1', title: 'Meeting at 11:12 AM', startedAt: now - 180 * min, durationSec: 37, state: 'failed', people: [], app: null },
@@ -391,7 +391,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(liveInfo.liveHasRing, true, 'live row shows the ember ring');
     assert.match(liveInfo.liveText, /Recording/);
     assert.equal(liveInfo.liveTime, 'Now');
-    assert.equal(liveInfo.procText, 'Processing', 'no stuck 100% when not sending');
+    assert.equal(liveInfo.procText, 'Processing', 'no stuck 100%');
     assert.equal(liveInfo.procBg, 'rgba(0, 0, 0, 0)', 'processing status is pill-free');
     assert.equal(liveInfo.failedMore, 0, 'failed row keeps Open folder as its single action');
     assert.equal(liveInfo.failedText, 'Couldn’t process');
@@ -416,12 +416,16 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
 
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-live-${scheme}`); }
 
-    // 2. Processing 42% while sending (and still no number when sending at 100%), plus Coming up with attendee initials.
-    const sendingCalls = calls.map((c) => c.id === 'p1' ? { ...c, sending: true, percent: 42 } : c.id === 'y1' ? { ...c, state: 'processing', sending: true, percent: 100 } : c);
+    // 2. Processing 42% (single space, no flex double gap; no number at 0 or 100%), plus Coming up with attendee initials.
+    const sendingCalls = calls.map((c) => c.id === 'p1' ? { ...c, percent: 42 } : c.id === 'y1' ? { ...c, state: 'processing', percent: 0 } : c);
     await push({ calls: sendingCalls });
     await p.waitForFunction(() => /42%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
-    assert.equal(await p.locator('[data-call-id="y1"] .inline-st.proc').textContent(), 'Processing', 'sending at 100% shows no number');
-    assert.equal(await p.locator('[data-call-id="p1"] .inline-st.proc').evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+    assert.equal(await p.locator('[data-call-id="y1"] .inline-st.proc').textContent(), 'Processing', '0% shows no number');
+    const procLayout = await p.locator('[data-call-id="p1"] .inline-st.proc').evaluate((n) => ({
+      bg: getComputedStyle(n).backgroundColor,
+      children: n.children.length,
+    }));
+    assert.deepEqual(procLayout, { bg: 'rgba(0, 0, 0, 0)', children: 2 }, 'processing wraps words and number in one flex child so spacing stays a single space');
     await p.mouse.move(0, 0);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
 
@@ -435,7 +439,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'open-folder' && m.id === 'f1')), true, 'Open folder invokes open-folder for the failed row');
 
     // 4. Ready settle (brief check without pill) and Coming up not-connected card.
-    const readyCalls = calls.map((c) => c.id === 'p1' ? { ...c, state: 'ready', sending: false, percent: 100 } : c);
+    const readyCalls = calls.map((c) => c.id === 'p1' ? { ...c, state: 'ready', percent: 100 } : c);
     await push({ calls: readyCalls, features: { meetings: { on: false, configured: false } } });
     await p.waitForFunction(() => document.querySelector('[data-call-id="p1"] .inline-st.ready')?.textContent === 'Ready');
     assert.equal(await p.locator('[data-call-id="p1"] .inline-st.ready').evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');

@@ -68,7 +68,6 @@ async function callRow(dataDir, id) {
       people: [...new Set([...named, ...(Array.isArray(info.attendees) ? info.attendees : []).map(a => typeof a === 'string' ? a : a && (a.name || a.email)).filter(Boolean)])],
       app: info.screen && info.screen.app || null,
       percent: typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null,
-      sending: Boolean(exp.delivery && exp.delivery.state === 'sending'), // a percent is shown only while sending (ui/call-format.js)
     };
   }
   const page = info?.page_pending && {

@@ -54,13 +54,11 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
-  // A number only while the recording is still being sent, below 100%: after that VideoDB's own processing has no
-  // number, and a "100%" would look stuck.
-  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 42.4 }).text, 'Processing 42%');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing', 'not sending: no number');
-  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 100 }).text, 'Processing');
-  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 900 }).text, 'Processing');
-  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 0 }).text, 'Processing');
+  // Main decides the number (lib/progress-display.js); the list shows what it was given, and never 0 or 100.
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 100 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 0 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'failed' }).kind, 'failed');
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
@@ -275,13 +273,6 @@ test('appAction copy-call-page returns the conflict message with ok: false inste
 });
 
 test('row avatars prefer a safe app icon, else the first other person initial, else a quiet waveform', () => {
-  const Format = require('../ui/call-format');
-  assert.equal(Format.sendingPercent('sending', 42.4), 42);
-  assert.equal(Format.sendingPercent('sending', 0), null);
-  assert.equal(Format.sendingPercent('sending', 100), null);
-  assert.equal(Format.sendingPercent('sending', 900), null);
-  assert.equal(Format.sendingPercent('ready', 42), null);
-
   const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
   assert.equal(UI.safeAppIcon(iconUrl), iconUrl);
   assert.equal(UI.safeAppIcon('https://example.com/icon.png'), null);

@@ -3,7 +3,7 @@
 /* The app window only renders data supplied by main. Titles, transcripts, summary replies and account
  * details are text, never markup. Refreshes update the surrounding text without replacing the player. */
 (function (root) {
-  const { list, text, time, sec, sendingPercent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
+  const { list, text, time, sec, percent, clock, stamp, duration } = root && root.CallFormat ? root.CallFormat : require('./call-format');
   const people = (call) => list(call.people || call.attendees).map((p) => typeof p === 'string' ? p : text(p && (p.label || p.name))).filter(Boolean).join(', ');
   const otherPeople = (call) => list(call && (call.people || call.attendees))
     .map((p) => (typeof p === 'string' ? p : text(p && (p.label || p.name))).trim())
@@ -48,10 +48,11 @@
     return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)} ${appInfo(c.app).name}`.toLocaleLowerCase().includes(q)))
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
-  /** The row's status: Processing with its percentage only while sending and below 100%, Ready for a moment once it finished while the window was open, or what to do when it failed. */
+  /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    if (call.state === 'processing') { const p = sendingPercent(call.sending ? 'sending' : '', call.percent); return { text: p === null ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
+    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
+    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
     if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
     return { text: '', kind: 'none' };
   }
@@ -851,10 +852,11 @@
         if (status.kind === 'processing') {
           const st = el('span', 'inline-st proc');
           const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
-          st.append(arc);
+          const words = el('span');
           const pct = /^(.*?)(\d+)%$/.exec(status.text);
-          if (pct) st.append(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
-          else st.append(doc.createTextNode(status.text));
+          if (pct) words.append(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
+          else words.textContent = status.text;
+          st.append(arc, words);
           slot.append(st);
         } else if (status.kind === 'ready') {
           const st = el('span', 'inline-st ready');

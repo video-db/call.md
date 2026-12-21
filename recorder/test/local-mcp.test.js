@@ -207,19 +207,19 @@ test('dotted words stay; only real addresses and address fields are the call\'s 
 });
 
 test('address fields are named in snake_case or camelCase; their bare values go, dotted prose stays', () => {
-  for (const k of ['url', 'stream_url', 'playerUrl', 'recordingURI', 'shareLink', 'streamUrls', 'share_links', 'pageHREF']) assert.equal(LM.isUrlField(k), true, k);
+  for (const k of ['url', 'stream_url', 'playerUrl', 'recordingURI', 'shareLink', 'streamUrls', 'streamURLs', 'recordingURIs', 'pageHREFs', 'stream_URLs', 'share_links', 'pageHREF']) assert.equal(LM.isUrlField(k), true, k);
   for (const k of ['unlink', 'title', 'curl', 'urlish', 'description']) assert.equal(LM.isUrlField(k), false, k);
   const root = useMeetingsDir();
   const dir = makeMeeting(root);
   const info = JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'));
-  Object.assign(info, { title: 'Call.md 2.3.0 review of README.md', playerUrl: 'media.example/p/1?sig=s3cr3t', recordingURI: 'media.example/r/2?sig=s3cr3t', shareLink: 'media.example/s/3?sig=s3cr3t' });
+  Object.assign(info, { title: 'Call.md 2.3.0 review of README.md', playerUrl: 'media.example/p/1?sig=s3cr3t', recordingURI: 'media.example/r/2?sig=s3cr3t', shareLink: 'media.example/s/3?sig=s3cr3t', streamURLs: ['media.example/u/4?sig=s3cr3t'], recordingURIs: ['media.example/u/5?sig=s3cr3t'], pageHREFs: ['media.example/u/6?sig=s3cr3t'], stream_URLs: ['media.example/u/7?sig=s3cr3t'] });
   fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
   const started = Date.parse(info.started_at);
-  const said = ['media.example/p/1?sig=s3cr3t', 'media.example/r/2?sig=s3cr3t', 'media.example/s/3?sig=s3cr3t', 'Call.md 2.3.0 review of README.md and file.txt'];
+  const said = ['media.example/p/1?sig=s3cr3t', 'media.example/r/2?sig=s3cr3t', 'media.example/s/3?sig=s3cr3t', 'media.example/u/4?sig=s3cr3t', 'media.example/u/5?sig=s3cr3t', 'media.example/u/6?sig=s3cr3t', 'media.example/u/7?sig=s3cr3t', 'Call.md 2.3.0 review of README.md and file.txt'];
   fs.appendFileSync(path.join(dir, 'events.jsonl'), said.map((text, i) => JSON.stringify({ t: 'transcript', src: 'them', text, start: started + (30 + i) * 1000, end: started + (30 + i) * 1000 + 900 })).join('\n') + '\n');
   const r = LM.callContext(ID, { fields: ['title', 'transcript'] });
   assert.equal(r.title, 'Call.md 2.3.0 review of README.md');
-  assert.deepEqual(r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, '')), ['', '', '', 'Call.md 2.3.0 review of README.md and file.txt']);
+  assert.deepEqual(r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, '')), [...Array(7).fill(''), 'Call.md 2.3.0 review of README.md and file.txt']);
 });
 
 test('a file Call.md must read before changing it: missing is empty, anything else stops the change', () => {

@@ -205,10 +205,12 @@ const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}@._-])(?:
 const SCHEMED = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/gi;
 /**
  * Whether an info.json field holds an address, with or without a scheme: its last word, in snake_case or camelCase,
- * is url, uri, href or link (stream_url, playerUrl, recordingURI, shareLink). Never part of a word (unlink).
+ * is url, uri, href or link, or their plural (stream_url, playerUrl, recordingURI, shareLink, streamURLs). Never part of a
+ * word (unlink).
  */
 function isUrlField(key) {
-  const words = String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase().split(/[_\-.\s]+/).filter(Boolean);
+  // Split on separators and lower→Upper boundaries only, so an acronym with its plural (URLs, URIs, HREFs) stays one word.
+  const words = String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\-.\s]+/).filter(Boolean);
   return /^(?:url|uri|href|link)s?$/.test(words[words.length - 1] || '');
 }
 const TRAILING = /[.,;:!?)\]}]+$/;

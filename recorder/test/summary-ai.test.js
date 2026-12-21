@@ -71,7 +71,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const settings = { summary: true, review: false, coaching: false, ...patch };
   let calls = 0;
   const rec = Object.create(Recorder.prototype);
-  Object.assign(rec, { d: { dataDir: root, getSettings: () => settings }, summaryJobs: new Map(), reviewJobs: new Map(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
+  Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
   return { rec, id, dir, settings, calls: () => calls, state: () => store.readJson(path.join(dir, 'summary.json')) };
 }
 
@@ -424,4 +424,88 @@ test('notes added below a placeholder are the person\'s: kept, with no provider 
   assert.equal(S.hasSummaryPlaceholder(placeholder), true);
   assert.equal(S.hasSummaryPlaceholder(placeholder.replace(/\n---\n[^\n]*\n$/, '\n')), true, 'without the footer');
   assert.equal(S.hasSummaryPlaceholder(placeholder.replace('## Overview', '## Overview\n\n## Overview')), false, 'a second Overview heading');
+});
+
+const interruptedSummary = { status: 'failed', at: 1, reason: 'interrupted', message: 'Call.md closed before the summary finished.' };
+const ended = () => ({ ended_at: new Date(Date.now() - 3600_000).toISOString() }); // a recent call
+const settled = (ctx) => ctx.rec.resumeQueue;
+
+test('at launch a summary cut off by Quit or a crash is written again, once', async t => {
+  const ctx = fixture(t, { meeting: ended() });
+  store.writeJson(path.join(ctx.dir, 'summary.json'), interruptedSummary);
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.equal(ctx.state().status, 'ready');
+  assert.equal(ctx.calls(), 1);
+  // The same launch asking again (the resume path can run twice) never spends again.
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.equal(ctx.calls(), 1);
+});
+
+test('a crash mid-summary (pending) is settled and then written again at launch', async t => {
+  const ctx = fixture(t, { meeting: ended() });
+  store.writeJson(path.join(ctx.dir, 'summary.json'), { status: 'pending', at: 1 });
+  assert.equal(ctx.rec.settleInterruptedSummary(ctx.id), true);
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.equal(ctx.state().status, 'ready');
+});
+
+test('a summary that is ready, running, or failed for another reason is not written again', async t => {
+  for (const state of [{ status: 'ready' }, { status: 'failed', reason: 'error' }, { status: 'failed', reason: 'credits' }, { status: 'failed', reason: 'signin' }, { status: 'skipped', reason: 'existing' }, null]) {
+    const ctx = fixture(t, { meeting: ended() });
+    if (state) store.writeJson(path.join(ctx.dir, 'summary.json'), { at: 1, ...state });
+    ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+    await settled(ctx);
+    assert.equal(ctx.calls(), 0, JSON.stringify(state));
+  }
+  const running = fixture(t, { meeting: ended() });
+  store.writeJson(path.join(running.dir, 'summary.json'), interruptedSummary);
+  running.rec.summaryJobs.set(running.id, Promise.resolve());
+  running.rec.resumeInterruptedWriting(running.id, store.readJson(path.join(running.dir, 'info.json')));
+  await settled(running);
+  assert.equal(running.calls(), 0);
+});
+
+test('an interrupted summary is not written again when summaries are off, the call is old, or the app is closing', async t => {
+  const off = fixture(t, { settings: { summary: false }, meeting: ended() });
+  const old = fixture(t, { meeting: { ended_at: '2020-01-01T00:00:00Z' } });
+  const closing = fixture(t, { meeting: ended() });
+  closing.rec.quitting = true;
+  for (const ctx of [off, old, closing]) {
+    store.writeJson(path.join(ctx.dir, 'summary.json'), interruptedSummary);
+    ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+    await settled(ctx);
+    assert.equal(ctx.calls(), 0);
+    assert.equal(ctx.state().reason, 'interrupted');
+  }
+});
+
+test('signed out with VideoDB writing the summary, the interrupted mark stays for the Call page', async t => {
+  const ctx = fixture(t, { meeting: ended() });
+  ctx.rec.d.auth = { status: () => ({ signedIn: false }) };
+  store.writeJson(path.join(ctx.dir, 'summary.json'), interruptedSummary);
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.equal(ctx.calls(), 0);
+  assert.equal(ctx.state().reason, 'interrupted');
+});
+
+test('an interrupted coach review is written again after the summary, one call at a time', async t => {
+  const order = [];
+  const ctx = fixture(t, { settings: { review: true }, meeting: ended(), generate: async (collection, prompt) => {
+    order.push(prompt.startsWith('Write a concise') ? 'summary' : 'coach');
+    return prompt.startsWith('Write a concise') ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
+  } });
+  ctx.rec.renderReview = () => null;
+  store.writeJson(path.join(ctx.dir, 'summary.json'), interruptedSummary);
+  store.writeJson(path.join(ctx.dir, 'coach.json'), { status: 'failed', at: 1, reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+  // Speech long enough to coach.
+  for (let i = 0; i < 60; i++) store.appendJsonLine(path.join(ctx.dir, 'events.jsonl'), { t: 'transcript', ts: Date.parse('2026-12-10T09:00:00Z') + (i + 1) * 1000, src: i % 2 ? 'them' : 'me', start: Date.parse('2026-12-10T09:00:00Z') + i * 1000, end: Date.parse('2026-12-10T09:00:00Z') + (i + 1) * 1000, text: 'We talked about the release plan and who owns each part of it today.' });
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.deepEqual(order, ['summary', 'coach']);
+  assert.equal(ctx.state().status, 'ready');
+  assert.equal(store.readJson(path.join(ctx.dir, 'coach.json')).status, 'ready');
 });

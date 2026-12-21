@@ -77,6 +77,7 @@ function claudeText(prompt, log, canSend) {
   return claudeDirect.complete({ agent, prompt, log, canSend, kill: (c) => require('./meetings-job').killTree(c) });
 }
 const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer than this was interrupted
+const RESUME_WRITING_MAX_MS = 7 * 24 * 60 * 60 * 1000; // at launch, a summary or review cut short in a call this recent is written again
 /** Seconds spoken by each side in transcript segments: { me, them }. */
 /**
  * The Saved card's line after Stop: "<title>, <length> · <who was heard>". Who was heard is honest: a count of people
@@ -530,6 +531,8 @@ class Recorder {
     });
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.resumedWriting = new Set(); // calls whose interrupted summary or review was started again this run
+    this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -5330,6 +5333,39 @@ class Recorder {
     }
     this.settleInterruptedSummary(id);
     this.settleInterruptedReview(id);
+    this.resumeInterruptedWriting(id, info);
+  }
+
+  /**
+   * At launch: a summary or coach review that Quit, a crash or a shutdown cut short is written again, quietly in the
+   * background, one call at a time. Once per interruption: it needs the call's "interrupted" mark, which the new
+   * attempt replaces at once, so a summary that is running, ready, or failed for any other reason is left alone.
+   */
+  resumeInterruptedWriting(id, info) {
+    if (this.closed || this.quitting || this.m?.id === id || this.resumedWriting.has(id)) return;
+    const ended = Date.parse(info.ended_at || info.started_at);
+    if (!Number.isFinite(ended) || Date.now() - ended > RESUME_WRITING_MAX_MS) return;
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const settings = this.d.getSettings();
+    const interrupted = (file) => {
+      const state = store.readJson(file, null);
+      return state?.status === 'failed' && state.reason === 'interrupted';
+    };
+    // Without a VideoDB sign-in only the person's own Claude Code or Codex can write; otherwise leave it for the Call page.
+    const canWrite = summaryEngines.engineOf(settings) !== 'videodb' || this.d.auth?.status().signedIn;
+    const summary = settings.summary !== false && canWrite && !this.summaryJobs.has(id) && interrupted(path.join(dir, SUMMARY.SUMMARY_JSON));
+    const coach = settings.review !== false && this.d.auth?.status().signedIn && !this.reviewJobs.has(id) && interrupted(path.join(dir, R.COACH_JSON));
+    if (!summary && !coach) return;
+    this.resumedWriting.add(id);
+    this.log('info', 'writing an interrupted call again', { meetingId: id, summary: Boolean(summary), coach: Boolean(coach) });
+    this.resumeQueue = this.resumeQueue.then(async () => {
+      if (this.closed || this.quitting) return;
+      if (summary) await this.summarizeMeeting(id);
+      if (coach && !this.closed && !this.quitting && R.coachable(R.buildReview(R.loadMeeting(dir)).metrics.speechSec)) {
+        store.writeJson(path.join(dir, R.COACH_JSON), { status: 'pending', at: Date.now() });
+        await this.coachReview(id);
+      }
+    }).catch((error) => this.log('warn', 'could not write an interrupted call again', { meetingId: id, error: String(error) }));
   }
 
   rerenderReview(id) {

@@ -145,6 +145,42 @@ test('capture 0.3.10: how many upload tokens a file got is kept beside its meeti
   assert.deepEqual(again.rec.tokensHanded('session-tok'), { 'rec-c': 1 });
 });
 
+test('capture 0.3.10: what the host writes for a file\'s token count is a bare whole number, and the delivery reads back exactly that, across a relaunch and for a damaged file [FILE-34]', async (t) => {
+  const { Delivery } = require('../lib/delivery');
+  const first = setup({ signedIn: false });
+  t.after(() => first.rec.shutdown());
+  const id = '2026-01-01-1000-call-fmt';
+  const dir = P.meetingDir(first.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  store.writeJson(path.join(dir, 'info.json'), { started_at: new Date().toISOString(), capture_session_id: 'session-fmt', status: 'complete' });
+  const delivery = (host) => new Delivery({
+    log: () => {},
+    canSend: () => true,
+    token: async () => () => 'tok',
+    knows: () => true,
+    onState: () => {},
+    onReady: () => {},
+    onFailed: () => {},
+    tokens: { read: (sessionId, recordingId) => host.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => host.keepTokensHanded(sessionId, recordingId, n) },
+    cap: true,
+    timing: { commandMs: 100, lookEveryMs: 20 },
+  });
+  const a = delivery(first.rec);
+  assert.equal(a.handedOf('session-fmt', 'rec-a'), 0, 'never written is zero');
+  a.reserve('session-fmt', 'rec-a', +1);
+  a.reserve('session-fmt', 'rec-a', +1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'delivery-tokens.json'), 'utf8')), { 'rec-a': 2 }, 'a bare whole number');
+  assert.equal(first.rec.readTokensHanded('session-fmt', 'rec-a'), 2);
+  const again = setup({ signedIn: false, dataDir: first.dataDir });
+  t.after(() => again.rec.shutdown());
+  assert.equal(delivery(again.rec).handedOf('session-fmt', 'rec-a'), 2, 'a relaunch reads what was written');
+  // A bare number written by hand reads the same, and a damaged file counts as every token spent.
+  fs.writeFileSync(path.join(dir, 'delivery-tokens.json'), '{"rec-a": 3}');
+  assert.equal(delivery(again.rec).handedOf('session-fmt', 'rec-a'), 3);
+  fs.writeFileSync(path.join(dir, 'delivery-tokens.json'), '{"rec-a": 3');
+  assert.ok(delivery(again.rec).handedOf('session-fmt', 'rec-a') > 3, 'damage is every token spent');
+});
+
 test('a call recorded into a file: its process is kept after Stop, gets a fresh token, and the video VideoDB makes of the file is the recording [FILE-20]', async () => {
   const ctx = setup();
   ctx.rec.start({ title: 'Pricing call' });

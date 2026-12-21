@@ -197,8 +197,14 @@ function createSidePanel({
         make();
         win.setBounds(bounds);
         if (minimized) win.minimize();
-        else win.showInactive();
+        else {
+          win.showInactive();
+          backOver(win); // the replacement is a new window, on top of the controls until they are raised again
+        }
       };
+      // The helper restacks the transcript to the top after it was shown, so the controls and cards go back over it
+      // then too. Never for a window that was stopped, hidden or replaced meanwhile.
+      const restacked = () => backOver(own);
       const firstPaint = setTimeout(fallback, 5000);
       own.once('closed', () => clearTimeout(firstPaint));
       own.once('ready-to-show', () => {
@@ -206,10 +212,15 @@ function createSidePanel({
         for (const event of events) own.removeListener(event, cancel);
         if (win !== own || own.isDestroyed()) return;
         // Even a cancelled request needs its ordinary window type back.
-        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback);
+        require('./lib/x11-transcript').revealTranscript(own, popOutAt, fallback, undefined, restacked);
       });
     }
     own.loadFile(path.join(__dirname, 'ui', 'sidepanel.html'));
+  }
+
+  /** The controls and call cards over the transcript again (without focus), if this window is still the shown one. */
+  function backOver(own) {
+    if (own === win && !own.isDestroyed() && own.isVisible()) onRaised();
   }
 
   function retire() {

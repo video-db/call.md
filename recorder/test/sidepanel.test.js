@@ -612,11 +612,11 @@ for (const code of ['EACCES', 'ETIMEDOUT']) {
       let attempts = 0;
       const h = harness({ platform: 'linux', displays: [laptop],
         onDock: () => assert.fail('a failed reveal is not a dock request'),
-        reveal: (win, at, failed) => require('../lib/x11-transcript').revealTranscript(win, at, failed,
+        reveal: (win, at, failed, _run, restacked) => require('../lib/x11-transcript').revealTranscript(win, at, failed,
           (_, args, options, done) => {
             attempts++;
             setTimeout(() => done(Object.assign(new Error(code), { code })), code === 'EACCES' ? 0 : options.timeout);
-          }),
+          }, restacked),
       });
       h.panel.show(100n);
       const original = h.win();
@@ -711,4 +711,96 @@ test('only the old window\'s focus raises the controls: a replaced transcript is
   raised.length = 0;
   old.emit('focus');
   assert.deepEqual(raised, []);
+});
+
+// X11 and XWayland: the helper restacks the transcript to the top after it was shown, and a failed or late first paint
+// shows a replacement window. The controls and cards go back over the transcript after each, never for a window that
+// was stopped, hidden or replaced meanwhile.
+function x11Opening(extra = {}) {
+  const raised = [];
+  let restacked;
+  const h = harness({ platform: 'linux', displays: [laptop], onRaised: () => raised.push('over'),
+    reveal: (_own, _at, _failed, _run, done) => { restacked = done; }, ...extra });
+  return { h, raised, restack: () => restacked() };
+}
+
+test('after the X11 helper restacks the transcript, the controls and cards go back over it', () => {
+  const { h, raised, restack } = x11Opening();
+  h.panel.show(100n);
+  assert.deepEqual(raised, ['over'], 'once when shown');
+  h.win().emit('ready-to-show');
+  restack();
+  assert.deepEqual(raised, ['over', 'over'], 'and again after the helper ran');
+  assert.equal(h.win().focusCalls, undefined, 'without focus');
+});
+
+test('a click on the transcript before or after the helper finishes raises the controls each time', () => {
+  for (const order of ['click-then-restack', 'restack-then-click']) {
+    const { h, raised, restack } = x11Opening();
+    h.panel.show(100n);
+    const w = h.win();
+    w.emit('ready-to-show');
+    raised.length = 0;
+    if (order === 'click-then-restack') { w.emit('focus'); restack(); } else { restack(); w.emit('focus'); }
+    assert.equal(raised.length, 2, order);
+  }
+});
+
+test('a restack that finishes after Stop, hide, minimise or a new window raises nothing', () => {
+  for (const action of ['stop', 'hide', 'replace']) {
+    const { h, raised, restack } = x11Opening();
+    h.panel.show(100n);
+    h.win().emit('ready-to-show');
+    raised.length = 0;
+    if (action === 'stop' || action === 'replace') h.panel.destroy();
+    if (action === 'hide') h.panel.hide();
+    if (action === 'replace') h.panel.show();
+    const after = raised.length; // a replacement's own show is its own raise
+    restack();
+    assert.equal(raised.length, after, action);
+  }
+});
+
+test('when the X11 helper fails, the replacement window is shown and the controls and cards go back over it', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const raised = [];
+  const h = harness({ platform: 'linux', displays: [laptop], onRaised: () => raised.push('over'),
+    reveal: (win, at, failed, _run, restacked) => require('../lib/x11-transcript').revealTranscript(win, at, failed,
+      (_, __, ___, done) => setTimeout(() => done(Object.assign(new Error('EACCES'), { code: 'EACCES' })), 0), restacked) });
+  h.panel.show(100n);
+  const original = h.win();
+  raised.length = 0;
+  original.emit('ready-to-show');
+  t.mock.timers.tick(10);
+  assert.ok(original.isDestroyed());
+  assert.equal(h.win().shows, 1);
+  assert.deepEqual(raised, ['over'], 'the fallback window, once, and the failed helper did not also raise');
+  assert.equal(h.win().focusCalls, undefined);
+});
+
+test('a first paint that never comes shows the replacement window and raises the controls and cards over it', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { h, raised } = x11Opening();
+  h.panel.show(100n);
+  raised.length = 0;
+  t.mock.timers.tick(6000);
+  assert.equal(h.win().shows, 1);
+  assert.deepEqual(raised, ['over']);
+});
+
+test('Stop before first paint, or after the helper started, leaves nothing shown and raises nothing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const stage of ['before-paint', 'helper-running']) {
+    const { h, raised, restack } = x11Opening();
+    h.panel.show(100n);
+    const first = h.win();
+    if (stage === 'helper-running') first.emit('ready-to-show');
+    raised.length = 0;
+    h.panel.destroy();
+    t.mock.timers.tick(6000);
+    if (stage === 'helper-running') restack();
+    assert.ok(first.isDestroyed(), stage);
+    assert.equal(h.win(), first, stage + ': no replacement opened');
+    assert.deepEqual(raised, [], stage);
+  }
 });

@@ -76,12 +76,13 @@ if (x.XGetWindowAttributes(d, window, c.byref(attrs)) and attrs.map_state == 2
 x.XCloseDisplay(d)
 `;
 
-function revealTranscript(win, started, onFailure, run = execFile) {
+/** done: after the restack ran (the window is where the desktop put it), for what must go back over it. */
+function revealTranscript(win, started, onFailure, run = execFile, done = () => {}) {
   try {
     const xid = win.getNativeWindowHandle().readUInt32LE(0);
     if (!xid) return onFailure();
     run('/usr/bin/python3', ['-I', '-S', '-c', reveal, String(xid), started === null ? 'cancelled' : String(started)],
-      { timeout: 1500 }, error => { if (error) onFailure(); });
+      { timeout: 1500 }, error => { if (error) onFailure(); else done(); });
   } catch {
     onFailure();
   }

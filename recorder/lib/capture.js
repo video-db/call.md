@@ -347,6 +347,8 @@ class AudioCapture {
   constructor({ CaptureClient, apiUrl, log = () => {}, platform = process.platform, onExit = null, onWindow = null, onNotice = null, onMeeting = null, onLive = null, commandTimeoutMs = COMMAND_TIMEOUT_MS, startTimeoutMs = START_TIMEOUT_MS, delivery = null, whoHolds = null, orderedStop = ORDERED_STOP }) {
     this.CaptureClient = CaptureClient;
     this.orderedStop = orderedStop;
+    this.stops = new WeakMap(); // client -> its one stop (capture 0.3.10: shared by every path)
+    this.shutdowns = new WeakMap(); // client -> its one shutdown (the same)
     this.apiUrl = apiUrl;
     this.log = log;
     this.platform = platform;
@@ -417,15 +419,13 @@ class AudioCapture {
     // Before anything is sent: the capture program may ask about files of earlier calls as soon as it runs.
     if (this.delivery && sessionId) this.delivery.recordingIn(client, sessionId);
     const gone = () => this.closed || this.client !== client || isCancelled();
-    // A stop sent while the start waits (capture 0.3.10 on): sent once; the start's own end then needs no second one.
-    let stopSent = false;
+    // A stop sent while the start waits (capture 0.3.10 on). It shares the client's one stop with every other path
+    // (stopClient), so the start's own end and the recorder's teardown add no second one.
+    let toldStop = false;
     const stopWhileStarting = () => {
-      if (stopSent) return;
-      stopSent = true;
-      this.log('info', 'a stop during the start, sent at once');
-      Promise.resolve()
-        .then(() => withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out'))
-        .catch(() => {});
+      if (!toldStop) this.log('info', 'a stop during the start, sent at once');
+      toldStop = true;
+      this.stopClient(client).catch(() => {});
     };
     const bail = async () => {
       if (this.client === client) this.client = null;
@@ -588,7 +588,13 @@ class AudioCapture {
       // Set before the start: the binary may say the window is minimized, or could not be captured, before it answers.
       this.windowChannel = window ? `window:${window.token}` : placeholder ? PLACEHOLDER : null;
       // A Stop while the start waits reaches the capture program at once, after the start it ends (capture 0.3.10).
-      const offCancel = this.orderedStop && typeof onCancel === 'function' ? onCancel(stopWhileStarting) : null;
+      // Heard only while the start waits: once it has answered, a Stop belongs to whatever comes next (a new picker,
+      // the recording), not to this start.
+      let offCancel = this.orderedStop && typeof onCancel === 'function' ? onCancel(stopWhileStarting) : null;
+      const detach = () => {
+        if (offCancel) offCancel();
+        offCancel = null;
+      };
       try {
         // Video quality from Settings (capture 0.3.4): 720p unless 1080p was chosen. Audio only is unaffected.
         await withTimeout(
@@ -596,8 +602,10 @@ class AudioCapture {
           this.startTimeoutMs,
           'The capture did not start the recording in time.'
         );
+        detach();
         break;
       } catch (error) {
+        detach();
         this.windowChannel = null;
         // A stop that reached the start (CAPTURE_INTERRUPTED) is a Stop, never a failed start: nothing to say or retry.
         if (!(error && error.code === 'timeout') && (gone() || isInterrupted(error))) return bail();
@@ -673,12 +681,12 @@ class AudioCapture {
         }
         throw new Error(friendlyStartError(error));
       } finally {
-        if (offCancel) offCancel();
+        detach();
       }
     }
     if (gone()) {
-      // Cancelled while the capture was starting: stop what just began (unless the stop already went with the start).
-      if (!stopSent) await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
+      // Cancelled while the capture was starting: stop what just began (a stop already sent with the start is the same one).
+      await this.stopClient(client).catch(() => {});
       return bail();
     }
     this.starts += 1;
@@ -687,7 +695,7 @@ class AudioCapture {
     if (gone()) {
       // Called off right after it began: nothing of it is kept or sent.
       this.local = false;
-      if (!stopSent) await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
+      await this.stopClient(client).catch(() => {});
       return bail();
     }
     return { window, windowError, ...(display || displayError ? { display, displayError } : {}), placeholder: !window && !display && placeholder, caps: { ...this.caps }, local: this.local, instant: this.instant, missing: { ...this.absent } };
@@ -972,7 +980,7 @@ class AudioCapture {
     if (!client) return;
     const keep = this.local && this.delivery;
     try {
-      await withTimeout(Promise.resolve().then(() => client.stopSession()), this.commandTimeoutMs, 'The audio capture did not stop in time.');
+      await this.stopClient(client);
     } catch (e) {
       this.log('warn', 'capture stop failed', { error: String((e && e.message) || e) });
     } finally {
@@ -1031,8 +1039,25 @@ class AudioCapture {
     }
   }
 
-  /** Ends a capture process; one that does not answer is killed. */
-  async quietShutdown(client) {
+  /**
+   * The stop of a capture process's session. From capture 0.3.10 every path (the Stop heard during the start, the
+   * start's own end, the recorder's teardown) shares one, so it is sent at most once; earlier programs get each call as before.
+   */
+  stopClient(client) {
+    const run = () => withTimeout(Promise.resolve().then(() => client.stopSession()), this.commandTimeoutMs, 'The audio capture did not stop in time.');
+    if (!this.orderedStop) return run();
+    if (!this.stops.has(client)) this.stops.set(client, run());
+    return this.stops.get(client);
+  }
+
+  /** Ends a capture process; one that does not answer is killed. From capture 0.3.10 a process is shut down once, whoever asks. */
+  quietShutdown(client) {
+    if (!this.orderedStop) return this.shutdownClient(client);
+    if (!this.shutdowns.has(client)) this.shutdowns.set(client, this.shutdownClient(client));
+    return this.shutdowns.get(client);
+  }
+
+  async shutdownClient(client) {
     if (this.delivery) this.delivery.listingOver(client);
     if (this.delivery) this.delivery.recordingOver(client);
     try {

@@ -797,6 +797,7 @@ class FakeCaptureClient extends EventEmitter {
   async stopSession() {
     this.calls.push(['stop']);
     if (this.stopWaiter) this.stopWaiter();
+    if (FakeCaptureClient.stopDelayMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.stopDelayMs));
     this.recording = false;
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
@@ -847,6 +848,7 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
   FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)
   FakeCaptureClient.windows = FAKE_WINDOWS;

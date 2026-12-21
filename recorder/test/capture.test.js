@@ -168,6 +168,24 @@ test('before 0.3.10 a Stop while the start waits sends nothing; the start is end
   }
 });
 
+test('capture 0.3.10: every path shares one stop and one shutdown; before it, each call is sent as before', async () => {
+  const keep = keepAlive();
+  try {
+    for (const [orderedStop, stops, shutdowns] of [[true, 1, 1], [false, 2, 2]]) {
+      const { cap } = capture({ orderedStop });
+      await cap.start('st', 'cap-1');
+      const client = cap.client;
+      await Promise.all([cap.stopClient(client), cap.stopClient(client)]);
+      await Promise.all([cap.quietShutdown(client), cap.quietShutdown(client)]);
+      const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+      assert.equal(calls.filter((c) => c === 'stop').length, stops, `stops with orderedStop ${orderedStop}`);
+      assert.equal(calls.filter((c) => c === 'shutdown').length, shutdowns, `shutdowns with orderedStop ${orderedStop}`);
+    }
+  } finally {
+    clearInterval(keep);
+  }
+});
+
 test('CAPTURE_INTERRUPTED without a Stop of ours still ends as a cancelled start, not a failed one', async () => {
   const keep = keepAlive();
   try {

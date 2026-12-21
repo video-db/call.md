@@ -1005,6 +1005,7 @@ test('which start failures pass by themselves: timeouts, network and server erro
     new Error('Internal error: Server error: Status: 503 Service Unavailable'),
     httpError(502, 'Bad gateway'),
     new Error('VideoDB closed the live connection while it was opening.'),
+    new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'The deferred start could not reach the API' })), // capture 0.3.10: gone again by itself
   ];
   const lasting = [
     httpError(403, 'Forbidden'),
@@ -1014,6 +1015,8 @@ test('which start failures pass by themselves: timeouts, network and server erro
     new Error('Internal error: Server error: Status: 403 Unauthorized access to session'),
     Object.assign(new Error('Allow Call.md …'), { code: 'permission_needed' }),
     Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
+    new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' })),
+    new Error('Call.md can\'t see that window. Wake the display or choose another window.'),
     new Error('Not enough disk space to record. Free some space, then try again.'),
     new Error('The capture could not start again.'),
     // A stop that reached the start (capture 0.3.10) is a Stop: it never starts the automatic second try.
@@ -3455,6 +3458,60 @@ test('capture 0.3.10 battery: a start refused for the battery says so, once, and
   assert.ok(ctx.notes.some((n) => n.body === 'Recording did not start. The battery is too low. Plug in, then try again.'));
   await ctx.rec.shutdown();
 });
+
+test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording says the existing line once', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const client = m.capture.client;
+  const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
+  const before = flashed(ctx, /./).length;
+  const logsAbout = () => ctx.logs.filter((l) => /overload|recorder notice/.test(l.msg) && (!l.code || l.code === 'SYSTEM_OVERLOADED')).length;
+  const logs0 = logsAbout();
+  let published = 0;
+  const publish = ctx.rec.publish.bind(ctx.rec);
+  ctx.rec.publish = (...a) => {
+    published += 1;
+    return publish(...a);
+  };
+
+  notice('SYSTEM_OVERLOADED');
+  notice('SYSTEM_OVERLOADED');
+  assert.equal(logsAbout() - logs0, 1, 'two identical notices: one line in all, the generic notice entry included');
+  assert.equal(ctx.logs.filter((l) => /this computer is overloaded/.test(l.msg)).length, 1, 'logged at the edge only');
+  notice('SYSTEM_OVERLOADED', { active: false });
+  notice('SYSTEM_OVERLOADED', { active: false });
+  assert.equal(logsAbout() - logs0, 2, 'and one line when it ends, however often it is said');
+  assert.equal(ctx.logs.filter((l) => /the overload is over/.test(l.msg)).length, 1);
+  assert.equal(published, 0, 'nothing was published: nothing shown changed');
+  ctx.rec.publish = publish;
+  assert.equal(flashed(ctx, /./).length, before, 'nothing is shown');
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(ctx.notes.length, 0);
+
+  assert.ok(m.streams.me || m.streams.them, 'the live streams had come');
+  notice('LIVE_UNAVAILABLE');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length, 1);
+  notice('LIVE_UNAVAILABLE');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\./).length, 1, 'once');
+  assert.equal(ctx.rec.status, 'recording', 'the recording goes on');
+  await ctx.rec.stop();
+  await ctx.rec.shutdown();
+});
+
+
+test('capture 0.3.10 start errors: a window that cannot be seen says so in the approved words, once, and is not tried again', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't see that window\. Wake the display or choose another window\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === "Recording did not start. Call.md can't see that window. Wake the display or choose another window."));
+  await ctx.rec.shutdown();
+});
+
 
 test('video quality: 1080p from Settings goes to the recorder; a recorder that refuses it records 720p, and nothing else changes', async () => {
   const ctx = setup();

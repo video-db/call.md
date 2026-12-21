@@ -206,6 +206,13 @@ test('capture 0.3.10: a start refused for the battery reads plainly', () => {
   assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_BATTERY","message":"Battery too low to start"}')), 'The battery is too low. Plug in, then try again.');
 });
 
+test('capture 0.3.10: a window recording that wrote no frame, and the storage-full wording, read in Call.md\'s own words', () => {
+  assert.equal(friendlyStartError(new Error('{"code":"NATIVE_START_FAILED","message":"No frame within 3 seconds"}')), "Call.md can't see that window. Wake the display or choose another window.");
+  assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_STORAGE","message":"Storage is full. Free up space to start recording."}')), 'Not enough disk space to record. Free some space, then try again.');
+  assert.equal(friendlyStartError(new Error('Storage is full. Free up space to start recording.')), 'Not enough disk space to record. Free some space, then try again.');
+});
+
+
 test('a capture process that dies while starting reads plainly', () => {
   assert.equal(friendlyStartError(new Error('SDK not initialized or binary process is not running.')), 'The audio capture stopped while the recording was starting. Try again.');
   assert.equal(friendlyStartError(new Error('{"code":"INSUFFICIENT_STORAGE","message":"Not enough free space"}')), 'Not enough disk space to record. Free some space, then try again.');

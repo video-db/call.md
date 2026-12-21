@@ -320,8 +320,8 @@ function passingStartError(error) {
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
   const message = String(error.message || error);
-  if (/INSUFFICIENT_STORAGE|INSUFFICIENT_BATTERY|disk space|battery is too low|permission/i.test(message)) return false;
-  return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|network|request failed|request timeout|timed out|timeout of \d+ms|Status: 5\d\d|Error 5\d\d|live connection/i.test(message);
+  if (/INSUFFICIENT_STORAGE|INSUFFICIENT_BATTERY|RECORDING_STATE_ERROR|storage is full|disk space|battery is too low|NATIVE_START_FAILED|can't see that window|can't save to this disk|permission/i.test(message)) return false;
+  return /NETWORK_ERROR|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|network|request failed|request timeout|timed out|timeout of \d+ms|Status: 5\d\d|Error 5\d\d|live connection/i.test(message);
 }
 
 /** A window answered in the picker during a first try is used by the second, which does not ask again. */
@@ -3961,10 +3961,19 @@ class Recorder {
         }).catch((e) => this.log('error', 'stop failed', { error: String(e) }));
         return;
       }
+      case 'SYSTEM_OVERLOADED':
+        // Capture 0.3.10: this computer cannot keep up. Nothing the person can do mid-call, and the recording carries on:
+        // the log only, at the edges.
+        m.notices.SYSTEM_OVERLOADED = active ? { at: now } : null;
+        // One line per transition, and nothing else: no generic notice entry, and nothing published (nothing shown changed).
+        if (active !== was) this.log('warn', active ? 'this computer is overloaded, the capture program says it may drop frames' : 'the overload is over');
+        return;
       case 'LIVE_UNAVAILABLE':
         // Capture 0.3.6: the live streams will not come; the recording on this computer carries on and is sent.
         m.notices.LIVE_UNAVAILABLE = active ? { at: now } : null;
         if (active && m.liveWait) m.liveWait('unavailable');
+        // Capture 0.3.10: live lost during the recording (the streams had come): the existing line, once; the recording goes on.
+        else if (active && !m.liveWait && m.streams && (m.streams.me || m.streams.them)) this.liveUnavailable(m);
         break;
       case 'STORAGE_STOPPED':
         if (!active) break;

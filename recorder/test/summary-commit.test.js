@@ -1156,3 +1156,117 @@ test('byte-for-byte: a one-character edit in body, title, footer, or line ending
   const allKept = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
   assert.equal(allKept.length, variants.length + 5, 'all 5 one-char edits plus 5 newest matching kept files remain');
 });
+
+test('own_hashes ledger: 10 rewrites with switches and no hand edit give no notice ever and keep at most 5 copies', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `Rewrite ${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 10 }, (_, i) => version(i + 2))];
+  const ctx = await ready(t, { replies });
+  const keptFiles = () => fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
+  const check = (step) => {
+    assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `${step}: never show a false kept-edit notice`);
+    assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS, `${step}: kept copies stay <= ${Commit.KEEP_BACKUPS} (got ${keptFiles().length})`);
+  };
+  for (let n = 1; n <= 10; n++) {
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+    check(`after rewrite ${n}`);
+    if (n % 2 === 0) {
+      assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+      check(`after switch to v1 (${n})`);
+      assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 2).ok, true);
+      check(`after switch to index 2 (${n})`);
+      assert.equal(ctx.rec.selectSummaryVersion(ctx.id, appData.summaryVersions(ctx.root, ctx.id).count - 1).ok, true);
+      check(`after switch back to latest (${n})`);
+    }
+  }
+  assert.equal(keptFiles().length, Commit.KEEP_BACKUPS);
+});
+
+test('own_hashes ledger: 10 rewrites with switches and one hand edit notices only that file and keeps it', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `Edit run ${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 10 }, (_, i) => version(i + 2))];
+  const ctx = await ready(t, { replies });
+  const keptFiles = () => fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f));
+  // Produce one real hand edit during the v1 -> v2 swap.
+  ctx.rec.summaryIo = failAt('summary.md', 'ENOSPC', t);
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'ask 1' }).job;
+  ctx.rec.summaryIo = null;
+  const io = { write: (f, text, o) => store.writeFileAtomic(f, text, undefined, o), beforeMove: (to) => fs.appendFileSync(to, '\nMy one hand edit.\n') };
+  assert.equal(Commit.derive(ctx.dir, { io }), 'settled');
+  const editedName = appData.summaryKeptEdit(ctx.root, ctx.id);
+  assert.ok(editedName && /^summary \(kept .* #\d+\)\.md$/.test(editedName));
+  // Leave the hand edit unacknowledged across evictions: it remains the only noticed file.
+  for (let n = 2; n <= 6; n++) {
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+    assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), editedName, `rewrite ${n}: still only the hand edit`);
+    assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS + 1);
+  }
+  assert.equal(appData.summaryKeptEditSeen(ctx.root, ctx.id, editedName), true);
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+  // Continue past 10 total rewrites and version switches: no other notice fires and the edited copy stays.
+  for (let n = 7; n <= 10; n++) {
+    await ctx.rec.rewriteSummary(ctx.id, { instruction: `ask ${n}` }).job;
+    assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `rewrite ${n}: no false notice`);
+    assert.equal(ctx.rec.selectSummaryVersion(ctx.id, n % 3).ok, true);
+    assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null, `switch ${n}: no false notice`);
+    assert.ok(keptFiles().length <= Commit.KEEP_BACKUPS + 1);
+  }
+  const saved = path.join(ctx.dir, editedName);
+  assert.equal(fs.existsSync(saved), true, 'hand-edited copy survives');
+  assert.match(fs.readFileSync(saved, 'utf8'), /My one hand edit\./);
+});
+
+test('own_hashes ledger: shrinks as evicted copies are pruned, and an invalid ledger defers pruning and notices', async (t) => {
+  const version = (n) => ({ ...first, overview: [{ text: `Ledger v${n}.`, source: 0 }] });
+  const replies = [first, ...Array.from({ length: 6 }, (_, i) => version(i + 2))];
+  const ctx = await ready(t, { replies });
+  const v1Bytes = fs.readFileSync(path.join(ctx.dir, 'summary.md'));
+  for (let n = 2; n <= 5; n++) await ctx.rec.rewriteSummary(ctx.id, { instruction: `v${n}` }).job;
+  assert.equal(history(ctx).own_hashes, undefined, 'no evictions yet');
+
+  // Evict v2 while its kept copy (#2) is still among the newest 5 on disk.
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'v6' }).job;
+  const v2Copy = fs.readdirSync(ctx.dir).find((f) => /^summary \(kept .* #2\)\.md$/.test(f));
+  assert.ok(v2Copy, '#2 (v2) still on disk');
+  const v2Hash = Commit.fullHash(fs.readFileSync(path.join(ctx.dir, v2Copy)));
+  const afterV6 = history(ctx).own_hashes || [];
+  assert.ok(afterV6.includes(v2Hash), 'evicted v2 digest moved into own_hashes');
+
+  // Evict v3 while both #2 (v2) and #3 (v3) stay among the newest 5 on disk.
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'v7' }).job;
+  const v3Copy = fs.readdirSync(ctx.dir).find((f) => /^summary \(kept .* #3\)\.md$/.test(f));
+  assert.ok(v3Copy, '#3 (v3) still on disk');
+  const v3Hash = Commit.fullHash(fs.readFileSync(path.join(ctx.dir, v3Copy)));
+  const afterV7 = history(ctx).own_hashes || [];
+  assert.ok(afterV7.includes(v2Hash) && afterV7.includes(v3Hash), 'both evicted digests tracked');
+  assert.ok(afterV7.length > afterV6.length);
+
+  // Switch once -> #2 (v2) is pruned, so v2Hash drops from own_hashes while v3Hash remains.
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 0).ok, true);
+  assert.equal(fs.existsSync(path.join(ctx.dir, v2Copy)), false, '#2 pruned');
+  const afterPrune1 = history(ctx).own_hashes || [];
+  assert.equal(afterPrune1.includes(v2Hash), false, 'pruned v2 digest dropped from ledger');
+  assert.equal(afterPrune1.includes(v3Hash), true, 'still-present v3 digest kept in ledger');
+  assert.ok(afterPrune1.length < afterV7.length, 'ledger shrank after prune');
+
+  // One more switch -> #3 (v3) is pruned too, so own_hashes shrinks to empty and is omitted.
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 4).ok, true);
+  assert.equal(fs.existsSync(path.join(ctx.dir, v3Copy)), false, '#3 pruned');
+  assert.equal(history(ctx).own_hashes, undefined, 'ledger emptied once no evicted copy remains');
+  assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+
+  // Invalid own_hashes ledger is rejected by parseVersions, suppresses notices, and defers pruning.
+  const file = path.join(ctx.dir, V.VERSIONS_JSON);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const extra = (n) => `summary (kept 2026-12-22 10.30.00 #${n}).md`;
+  for (let n = 20; n <= 23; n++) fs.writeFileSync(path.join(ctx.dir, extra(n)), v1Bytes);
+  const beforeCount = fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).length;
+  assert.ok(beforeCount > Commit.KEEP_BACKUPS);
+  for (const bad of [['not-a-hash'], 'corrupt']) {
+    const raw = { ...saved, own_hashes: bad };
+    assert.equal(V.parseVersions(raw), null);
+    fs.writeFileSync(file, JSON.stringify(raw, null, 2));
+    assert.equal(Commit.derive(ctx.dir), 'unreadable');
+    assert.equal(appData.summaryKeptEdit(ctx.root, ctx.id), null);
+    assert.equal(fs.readdirSync(ctx.dir).filter((f) => /^summary \(kept .* #\d+\)\.md$/.test(f)).length, beforeCount, 'nothing pruned with invalid ledger');
+  }
+});

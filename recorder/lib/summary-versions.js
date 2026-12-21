@@ -38,7 +38,9 @@ const HASH = /^[0-9a-f]{64}$/;
 const { randomUUID } = require('node:crypto');
 const ID = /^[A-Za-z0-9-]{8,64}$/;
 const MAX_FILE_HASHES = 16;
+const MAX_OWN_HASHES = 512;
 const validFileHashes = (value) => Array.isArray(value) && value.length <= MAX_FILE_HASHES && value.every((h) => typeof h === 'string' && HASH.test(h));
+const validOwnHashes = (value) => Array.isArray(value) && value.length <= MAX_OWN_HASHES && value.every((h) => typeof h === 'string' && HASH.test(h));
 function cleanEntry(entry) {
   if (!entry || typeof entry !== 'object' || !isSummary(entry.summary) || typeof entry.markdown_hash !== 'string' || !HASH.test(entry.markdown_hash)) return null;
   if (entry.file_hashes !== undefined && !validFileHashes(entry.file_hashes)) return null;
@@ -70,7 +72,10 @@ function parseVersions(saved) {
   // seen_edit_seq: the sequence of the newest "summary (kept …).md" edit the person has been told about.
   const seen = saved.seen_edit_seq;
   if (seen !== undefined && !(Number.isInteger(seen) && seen >= 0)) return null;
-  return { current: saved.current, versions: list, pending: pending || null, ...(Number.isInteger(seen) ? { seen_edit_seq: seen } : {}) };
+  // own_hashes: full-bytes SHA-256 digests of evicted Call.md versions still matched by kept copies on disk.
+  if (saved.own_hashes !== undefined && !validOwnHashes(saved.own_hashes)) return null;
+  const ownHashes = Array.isArray(saved.own_hashes) && saved.own_hashes.length ? [...new Set(saved.own_hashes)] : null;
+  return { current: saved.current, versions: list, pending: pending || null, ...(Number.isInteger(seen) ? { seen_edit_seq: seen } : {}), ...(ownHashes ? { own_hashes: ownHashes } : {}) };
 }
 
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
@@ -82,26 +87,34 @@ function seedVersions(summaryJson) {
 }
 
 /** A new version, shown at once. Past MAX_VERSIONS the oldest rewrite goes; the first summary never does. */
-function addVersion(state, entry) {
+function addVersion(state, entry, { hashesOf = null } = {}) {
   const clean = cleanEntry({ ...entry, id: randomUUID() }); // a new id for every version created
   if (!state || !clean) return state;
   const shown = state.versions[state.current];
   const versions = [...state.versions];
+  const own = new Set(Array.isArray(state.own_hashes) ? state.own_hashes.filter((h) => typeof h === 'string' && HASH.test(h)) : []);
   // Past MAX_VERSIONS the oldest rewrite goes, but never the first summary and never the one shown now: summary.md
   // holds it until it follows the new version, and its hash must stay known until then.
   while (versions.length + 1 > MAX_VERSIONS) {
     const i = versions.findIndex((v, k) => k > 0 && v !== shown);
     if (i < 0) break;
-    versions.splice(i, 1);
+    const [evicted] = versions.splice(i, 1);
+    if (Array.isArray(evicted.file_hashes)) for (const h of evicted.file_hashes) if (typeof h === 'string' && HASH.test(h)) own.add(h);
+    if (typeof hashesOf === 'function') {
+      const extra = hashesOf(evicted);
+      if (extra) for (const h of extra) if (typeof h === 'string' && HASH.test(h)) own.add(h);
+    }
   }
   versions.push(clean);
-  return { current: versions.length - 1, versions, pending: shown.markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}) };
+  const ownList = [...own].slice(-MAX_OWN_HASHES);
+  return { current: versions.length - 1, versions, pending: shown.markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}), ...(ownList.length ? { own_hashes: ownList } : {}) };
 }
 
 /** The same versions with another one shown, or null for an index that isn't there. */
 function selectVersion(state, index) {
   if (!state || !Number.isInteger(index) || index < 0 || index >= state.versions.length) return null;
-  return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}) };
+  const ownHashes = Array.isArray(state.own_hashes) && state.own_hashes.length ? state.own_hashes : null;
+  return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}), ...(ownHashes ? { own_hashes: ownHashes } : {}) };
 }
 
 /** For the call's page: { count, current, list: [{ at, instruction }] }, never the summaries themselves. */
@@ -118,4 +131,4 @@ function recentInstructions(recent, instruction) {
   return (words ? [words, ...kept] : kept).slice(0, MAX_RECENT);
 }
 
-module.exports = { VERSIONS_JSON, MAX_VERSIONS, MAX_INSTRUCTION, MAX_RECENT, cleanInstruction, parseVersions, seedVersions, addVersion, selectVersion, publicVersions, recentInstructions };
+module.exports = { VERSIONS_JSON, MAX_VERSIONS, MAX_INSTRUCTION, MAX_RECENT, MAX_OWN_HASHES, validOwnHashes, cleanInstruction, parseVersions, seedVersions, addVersion, selectVersion, publicVersions, recentInstructions };

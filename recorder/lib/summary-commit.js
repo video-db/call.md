@@ -27,7 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const { userPath } = require('./paths');
-const { VERSIONS_JSON, parseVersions, seedVersions } = require('./summary-versions');
+const { VERSIONS_JSON, parseVersions, seedVersions, validOwnHashes } = require('./summary-versions');
 const SUMMARY = require('./summary-ai');
 
 /** A file's text, null when it doesn't exist, or { error } when it can't be read (never mistaken for missing). */
@@ -209,21 +209,44 @@ function isPureHeader(dir, text) {
   return false;
 }
 
-/** Full-bytes SHA-256 digests of every version markdown Call.md could have written, or null if info.json can't be read. */
-function versionByteHashes(dir, history) {
+function readInfo(dir) {
   const infoText = readText(path.join(dir, 'info.json'));
   if (infoText && !isText(infoText)) return null;
-  let info = {};
-  if (isText(infoText)) { try { info = JSON.parse(infoText) || {}; } catch { return null; } }
-  const metas = pureMetas(info);
+  if (!isText(infoText)) return {};
+  try { return JSON.parse(infoText) || {}; } catch { return null; }
+}
+
+/** Full-bytes SHA-256 digests for a single version entry, or null if info.json cannot be read. */
+function entryByteHashes(dir, entry, infoObj = undefined) {
+  if (!entry || typeof entry !== 'object') return [];
+  const info = infoObj !== undefined ? infoObj : readInfo(dir);
+  if (!info) return null;
   const set = new Set();
-  for (const entry of history.versions) {
-    if (Number.isFinite(entry.at)) {
-      for (const meta of metas) set.add(fullHash(Buffer.from(SUMMARY.summaryMarkdown(meta, entry.summary, new Date(entry.at)), 'utf8')));
-    }
-    if (Array.isArray(entry.file_hashes)) for (const h of entry.file_hashes) set.add(h);
+  if (Number.isFinite(entry.at)) {
+    for (const meta of pureMetas(info)) set.add(fullHash(Buffer.from(SUMMARY.summaryMarkdown(meta, entry.summary, new Date(entry.at)), 'utf8')));
+  }
+  if (Array.isArray(entry.file_hashes)) for (const h of entry.file_hashes) set.add(h);
+  return set;
+}
+
+/** Full-bytes SHA-256 digests for live versions only, or null if info.json cannot be read. */
+function liveVersionByteHashes(dir, versions) {
+  const info = readInfo(dir);
+  if (!info) return null;
+  const set = new Set();
+  for (const entry of versions) {
+    for (const h of entryByteHashes(dir, entry, info)) set.add(h);
   }
   return set;
+}
+
+/** Full-bytes SHA-256 digests of every live and evicted Call.md version, or null if unknown/invalid. */
+function versionByteHashes(dir, history) {
+  if (!history || (history.own_hashes !== undefined && !validOwnHashes(history.own_hashes))) return null;
+  const live = liveVersionByteHashes(dir, history.versions);
+  if (!live) return null;
+  if (Array.isArray(history.own_hashes)) for (const h of history.own_hashes) live.add(h);
+  return live;
 }
 
 /** True iff raw `bytes` match a known version markdown of this call byte-for-byte. */
@@ -277,26 +300,43 @@ function recordOwnMarkdown(dir, bytes, { io = defaultIo() } = {}) {
   return saved;
 }
 
-/** Prunes only kept copies whose full bytes match a version in history, keeping KEEP_BACKUPS newest by #n. */
-function pruneBackups(dir, keep) {
-  if (readBytes(path.join(dir, IN_FLIGHT)) !== null) return;
-  const history = savedHistory(dir);
-  if (!history || history === BUSY) return;
+/** Prunes matching kept copies beyond KEEP_BACKUPS and drops unused own_hashes digests only after reading every kept file. */
+function pruneBackups(dir, keep, { io = defaultIo(), writeLedger = true } = {}) {
+  if (readBytes(path.join(dir, IN_FLIGHT)) !== null) return null;
+  const history = savedHistory(dir, { withText: true });
+  if (!history || history === BUSY) return null;
+  if (history.own_hashes !== undefined && !validOwnHashes(history.own_hashes)) return null;
   const scan = scanBackups(dir);
-  if (!scan || scan.empty.length > 0) return;
-  const validHashes = versionByteHashes(dir, history);
-  if (!validHashes) return;
-  const matching = [];
+  if (!scan || scan.empty.length > 0) return null;
+  const versionHashes = liveVersionByteHashes(dir, history.versions);
+  if (!versionHashes) return null;
+  const validHashes = new Set([...versionHashes, ...(history.own_hashes || [])]);
+  const entries = [];
   for (const b of scan.backups) {
     const bytes = readBytes(path.join(dir, b.name));
-    if (!Buffer.isBuffer(bytes)) return;
-    if (validHashes.has(fullHash(bytes))) matching.push(b);
+    if (!Buffer.isBuffer(bytes)) return null;
+    entries.push({ ...b, hash: fullHash(bytes) });
   }
-  matching.sort((a, b) => b.seq - a.seq);
+  const matching = entries.filter((b) => validHashes.has(b.hash)).sort((a, b) => b.seq - a.seq);
+  const gone = new Set();
   for (const old of matching.slice(KEEP_BACKUPS)) {
     if (old.name === keep) continue;
-    try { fs.unlinkSync(userPath(path.join(dir, old.name))); } catch { /* left: harmless */ }
+    try {
+      fs.unlinkSync(userPath(path.join(dir, old.name)));
+      gone.add(old.name);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') gone.add(old.name);
+    }
   }
+  const remainingFileHashes = new Set(entries.filter((b) => !gone.has(b.name)).map((b) => b.hash));
+  const prevOwn = history.own_hashes || [];
+  const nextOwn = prevOwn.filter((h) => remainingFileHashes.has(h) || versionHashes.has(h));
+  if (writeLedger && nextOwn.length !== prevOwn.length) {
+    const { text, ...rest } = history;
+    if (nextOwn.length) rest.own_hashes = nextOwn; else delete rest.own_hashes;
+    try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); } catch { /* best effort */ }
+  }
+  return nextOwn;
 }
 
 /** Puts `from` at `to` only if `to` doesn't exist ('linked' for a hard link, 'copied' for an exclusive copy, else false). */
@@ -319,26 +359,25 @@ function placeIfAbsent(from, to) {
  * - otherwise it is moved ONCE beside summary.md as "summary (kept <date> <time> #n).md".
  * Unknown (it can't be read): left where it is, tried again later. Returns { settled }.
  */
-function settleInFlight(dir) {
+function settleInFlight(dir, { writeLedger = true } = {}) {
   const aside = path.join(dir, IN_FLIGHT), md = path.join(dir, 'summary.md');
   let moved = readBytes(aside);
   if (moved === null) {
     clearEmptyBackups(dir);
-    pruneBackups(dir, null);
-    return { settled: true };
+    return { settled: true, ownHashes: pruneBackups(dir, null, { writeLedger }) };
   }
-  if (!Buffer.isBuffer(moved)) return { settled: false };
+  if (!Buffer.isBuffer(moved)) return { settled: false, ownHashes: null };
   const now = readBytes(md);
-  if (now !== null && !Buffer.isBuffer(now)) return { settled: false };
+  if (now !== null && !Buffer.isBuffer(now)) return { settled: false, ownHashes: null };
   let sameAsMd = false;
   if (now === null) {
     let how;
-    try { how = placeIfAbsent(aside, md); } catch { return { settled: false }; }
+    try { how = placeIfAbsent(aside, md); } catch { return { settled: false, ownHashes: null }; }
     if (how === 'linked') {
       sameAsMd = true;
     } else {
       moved = readBytes(aside);
-      if (!Buffer.isBuffer(moved)) return { settled: false };
+      if (!Buffer.isBuffer(moved)) return { settled: false, ownHashes: null };
     }
   } else {
     const asideStat = statFile(aside), mdStat = statFile(md);
@@ -349,15 +388,14 @@ function settleInFlight(dir) {
   if (sameAsMd) {
     try {
       fs.unlinkSync(userPath(aside)); // summary.md holds the same file now: only the extra name goes
-      return { settled: true };
-    } catch { return { settled: false }; }
+      return { settled: true, ownHashes: null };
+    } catch { return { settled: false, ownHashes: null }; }
   }
   let name;
-  try { name = moveToBackup(aside, dir); } catch { return { settled: false }; }
-  if (!name) return { settled: false };
-  if (!clearEmptyBackups(dir)) return { settled: false };
-  pruneBackups(dir, name);
-  return { settled: true };
+  try { name = moveToBackup(aside, dir); } catch { return { settled: false, ownHashes: null }; }
+  if (!name) return { settled: false, ownHashes: null };
+  if (!clearEmptyBackups(dir)) return { settled: false, ownHashes: null };
+  return { settled: true, ownHashes: pruneBackups(dir, name, { writeLedger }) };
 }
 
 /**
@@ -368,6 +406,7 @@ function settleInFlight(dir) {
  */
 function replaceMarkdown(dir, text, expected, io) {
   const file = path.join(dir, 'summary.md');
+  let outOwn = null;
   io.write(file, text, {
     before: () => {
       const now = readText(file);
@@ -381,14 +420,16 @@ function replaceMarkdown(dir, text, expected, io) {
       fs.renameSync(userPath(to), userPath(aside)); // busy: nothing moved, tried again or given up
       if (io.afterMove) io.afterMove(to);
       let placed = false;
-      try { placed = placeIfAbsent(from, to); } catch (error) { settleInFlight(dir); throw error; }
+      try { placed = placeIfAbsent(from, to); } catch (error) { settleInFlight(dir, { writeLedger: false }); throw error; }
       if (placed) { try { fs.unlinkSync(from); } catch { /* the temp name of the file now at summary.md */ } }
       else if (!moveToBackup(from, dir)) throw changed();
-      const settled = settleInFlight(dir);
+      const settled = settleInFlight(dir, { writeLedger: false });
+      outOwn = settled.ownHashes;
       if (!placed) throw changed(); // summary.md is the person's new file: left as it is
       if (!settled.settled) throw Object.assign(new Error('backup deferred'), { code: 'SUMMARY_DEFERRED' });
     },
   });
+  return outOwn;
 }
 
 /**
@@ -472,8 +513,9 @@ function deriveSync(dir, io) {
   if (versions === false) return 'unreadable';
   const entry = versions.versions[versions.current];
   // A replacement interrupted earlier is settled first (moved back, or kept beside summary.md).
-  const inFlight = settleInFlight(dir);
+  const inFlight = settleInFlight(dir, { writeLedger: false });
   if (!inFlight.settled) return 'pending';
+  let latestOwn = inFlight.ownHashes;
   const jsonFile = path.join(dir, SUMMARY.SUMMARY_JSON), mdFile = path.join(dir, 'summary.md');
   const jsonText = readText(jsonFile), md = readText(mdFile), mdId = identity(mdFile);
   if ((jsonText && !isText(jsonText)) || (md && !isText(md))) return 'pending';
@@ -488,7 +530,7 @@ function deriveSync(dir, io) {
       const preHashes = versionByteHashes(dir, versions);
       const wasOwn = Boolean(preHashes && preHashes.has(fullHash(Buffer.from(md, 'utf8'))));
       const nextMd = markdownFor(dir, entry, md);
-      replaceMarkdown(dir, nextMd, md, io);
+      latestOwn = replaceMarkdown(dir, nextMd, md, io);
       if (wasOwn) wroteHash = fullHash(Buffer.from(nextMd, 'utf8'));
     }
     // summary.md has followed (or is the person's own now): nothing is pending. (A hand edit set aside is found from
@@ -498,7 +540,16 @@ function deriveSync(dir, io) {
       const nextVersions = wroteHash
         ? rest.versions.map((item, i) => (i === rest.current ? { ...item, file_hashes: addHash(item.file_hashes, wroteHash) } : item))
         : rest.versions;
-      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, versions: nextVersions, pending: null }, null, 2)}\n`, text, io);
+      const nextPayload = { ...rest, versions: nextVersions, pending: null };
+      if (latestOwn !== null) {
+        if (latestOwn.length) nextPayload.own_hashes = latestOwn;
+        else delete nextPayload.own_hashes;
+      }
+      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(nextPayload, null, 2)}\n`, text, io);
+    } else if (latestOwn !== null && latestOwn.length !== (versions.own_hashes || []).length) {
+      const { text, ...rest } = versions;
+      if (latestOwn.length) rest.own_hashes = latestOwn; else delete rest.own_hashes;
+      try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); } catch { /* best effort */ }
     }
     return owner === 'theirs' ? 'edited' : 'settled';
   } catch {
@@ -615,4 +666,4 @@ function keptEditSeen(dir, name, { io = defaultIo() } = {}) {
   try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, seen_edit_seq: seen }, null, 2)}\n`, text, io); return true; } catch { return false; }
 }
 
-module.exports = { IN_FLIGHT, KEEP_BACKUPS, BACKUP, fullHash, isPureHeader, isOwnMarkdown, recordOwnMarkdown, keptEdit, keptEditSeen, replacing, readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };
+module.exports = { IN_FLIGHT, KEEP_BACKUPS, BACKUP, fullHash, entryByteHashes, isPureHeader, isOwnMarkdown, recordOwnMarkdown, keptEdit, keptEditSeen, replacing, readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };

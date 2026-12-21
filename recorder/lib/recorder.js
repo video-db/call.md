@@ -6289,7 +6289,16 @@ class Recorder {
         // The body's hash identifies this version's summary.md, whatever header the file has (lib/summary-commit.js).
         const markdownHash = SUMMARY.summaryBodyHash(SUMMARY.summaryMarkdown({ title: '', startedAt: 0, durationSec: 0 }, written.summary));
         const entry = { at: Date.now(), engine: written.engine, model: written.engine === 'claude' ? 'claude-code' : written.engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, summary: written.summary, markdown_hash: markdownHash, instruction: words, ...written.fallback };
-        const saved = this.commitSummaryVersion(now, Versions.addVersion(now.versions, entry));
+        let hashFailed = false;
+        const nextVersions = Versions.addVersion(now.versions, entry, {
+          hashesOf: (evicted) => {
+            const hashes = Commit.entryByteHashes(dir, evicted);
+            if (!hashes) { hashFailed = true; return []; }
+            return hashes;
+          },
+        });
+        if (hashFailed) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
+        const saved = this.commitSummaryVersion(now, nextVersions);
         if (!saved.ok) return finish('failed', 'error', 'Couldn’t save the rewritten summary. The current one is kept.');
         if (saved.edited) return finish('skipped', 'existing', null);
         return finish('ready');

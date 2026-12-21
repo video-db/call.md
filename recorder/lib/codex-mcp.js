@@ -74,14 +74,32 @@ function findNode({ platform = process.platform, env = process.env, exists = fs.
  * { kind: 'header', path, array }, key/values { kind: 'kv', table, key }, comments { kind: 'comment', text } and
  * blank lines. Throws Uncertain on anything that isn't TOML as far as this reads it.
  */
-function lex(text) {
-  // The whole document is parsed by a TOML 1.0 parser first: anything it refuses, Call.md refuses. This lexer only finds
-  // where each statement is, so Call.md can change its own bytes and nothing else.
+/** The document as a TOML 1.0 parser reads it; any parse error (a duplicate table or key included) is Uncertain. */
+function parseToml(text) {
   try {
-    TOML.parse(text);
+    return TOML.parse(text);
   } catch (error) {
     throw new Uncertain(`config.toml: ${String((error && error.message) || error).split('\n')[0].slice(0, 120)}`);
   }
+}
+
+/**
+ * The parsed tree's verdict on Call.md's server: null (none), or whether its env holds Call.md's token and nothing
+ * else ({ envOnlyToken }). The lexer's statements still decide which bytes are Call.md's.
+ */
+function serverInTree(tree) {
+  const servers = tree && typeof tree.mcp_servers === 'object' ? tree.mcp_servers : null;
+  const server = servers && Object.prototype.hasOwnProperty.call(servers, NAME) ? servers[NAME] : null;
+  if (!server) return null;
+  const env = server.env;
+  const envOnlyToken = env === undefined || (env && typeof env === 'object' && !Array.isArray(env) && Object.keys(env).length === 1 && typeof env.CALL_MD_ASSISTANT_TOKEN === 'string');
+  return { envOnlyToken: Boolean(envOnlyToken) };
+}
+
+function lex(text) {
+  // The whole document is parsed by a TOML 1.0 parser first: anything it refuses, Call.md refuses. This lexer only finds
+  // where each statement is, so Call.md can change its own bytes and nothing else.
+  parseToml(text);
   let i = 0;
   const n = text.length;
   const out = [];
@@ -288,7 +306,10 @@ const SERVER = ['mcp_servers', NAME];
  * Call.md's entry in the statements: null (none), { ours: true, start, end } (its bytes), or { ours: false } (a
  * call-md server Call.md didn't write). Throws Uncertain when it can't be told.
  */
-function findEntry(statements) {
+function findEntry(statements, tree = null) {
+  // The parser's tree first: a server whose env holds anything but Call.md's token isn't Call.md's to rewrite.
+  const inTree = tree ? serverInTree(tree) : null;
+  if (inTree && !inTree.envOnlyToken) return { ours: false };
   const defs = [];
   statements.forEach((s, at) => {
     if (s.kind === 'header') {
@@ -393,7 +414,8 @@ const reasonOf = (error) => (error instanceof Uncertain ? 'uncertain' : error &&
 /** 'none', 'added' (Call.md's entry) or 'other' (a call-md server Call.md didn't write, or a file it can't read). */
 function entryState({ env = process.env } = {}) {
   try {
-    const e = findEntry(lex(readConfig(env).text));
+    const { text } = readConfig(env);
+    const e = findEntry(lex(text), parseToml(text));
     return !e ? 'none' : e.ours ? 'added' : 'other';
   } catch {
     return 'other';
@@ -410,7 +432,7 @@ function addEntry({ script, node, token, env = process.env, note = memoryNote() 
   try {
     const read = readConfig(env);
     const { text } = read;
-    const e = findEntry(lex(text));
+    const e = findEntry(lex(text), parseToml(text));
     if (e && !e.ours) return { ok: false, reason: 'other' };
     const eol = eolOf(text);
     const block = entryText(node.file, script, token, eol);
@@ -433,7 +455,7 @@ function removeEntry({ env = process.env, note = memoryNote() } = {}) {
   try {
     const read = readConfig(env);
     const { text } = read;
-    const e = findEntry(lex(text));
+    const e = findEntry(lex(text), parseToml(text));
     if (!e) return { ok: true };
     if (!e.ours) return { ok: false, reason: 'other' };
     let before = text.slice(0, e.start);
@@ -454,4 +476,4 @@ function memoryNote() {
   return { read: () => v, write: (x) => (v = x || {}) };
 }
 
-module.exports = { NAME, MARK, nodeOk, findNode, lex, findEntry, entryText, entryState, addEntry, removeEntry, memoryNote, Uncertain };
+module.exports = { NAME, MARK, nodeOk, findNode, lex, parseToml, serverInTree, findEntry, entryText, entryState, addEntry, removeEntry, memoryNote, Uncertain };

@@ -157,6 +157,19 @@ test('a key someone added to Call.md\'s env makes the entry not Call.md\'s: refu
   assert.equal(h.read(), `a = 1\n${ours}`);
 });
 
+test('the parsed tree also decides: a key in Call.md\'s env however it was written (a subtable, a dotted key) makes the entry not Call.md\'s', () => {
+  const ours = C.entryText(NODE.file, SCRIPT, TOKEN);
+  assert.deepEqual(C.serverInTree(C.parseToml(ours)), { envOnlyToken: true });
+  for (const extra of [`mcp_servers.call-md.env.MY_PREF = "keep"\n`]) {
+    const before = `${extra}${ours}`;
+    const h = home(before);
+    assert.notDeepEqual(add(h), { ok: true }, extra);
+    assert.equal(h.read(), before, 'never deleted');
+  }
+  assert.deepEqual(C.serverInTree(C.parseToml('[mcp_servers.call-md]\ncommand = "x"\nenv = { CALL_MD_ASSISTANT_TOKEN = "t", MY_PREF = "1" }\n')), { envOnlyToken: false });
+  assert.equal(C.serverInTree(C.parseToml('[mcp_servers.other]\ncommand = "x"\n')), null);
+});
+
 test('a Windows path is written exactly', () => {
   const h = home('a = 1\n');
   const node = { file: 'C:\\Program Files\\nodejs\\node.exe', version: '22.22.0' };

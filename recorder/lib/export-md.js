@@ -41,24 +41,40 @@ function renderSummaryMarkdown(meta, summary = null, now = new Date()) {
   lines.push('', '## Overview', '');
   lines.push(summary && summary.overview ? summary.overview : SUMMARY_PLACEHOLDER);
   lines.push('');
-  if (summary && Array.isArray(summary.keyPoints) && summary.keyPoints.length) {
-    lines.push('## Key Discussion Points', '');
-    for (const kp of summary.keyPoints) {
-      lines.push(`### ${kp.topic}`, '');
-      for (const p of kp.points || []) lines.push(`- ${p}`);
+  const sections = {
+    keyPoints: () => {
+      if (!summary || !Array.isArray(summary.keyPoints) || !summary.keyPoints.length) return;
+      lines.push('## Key Discussion Points', '');
+      for (const kp of summary.keyPoints) {
+        lines.push(`### ${kp.topic}`, '');
+        for (const p of kp.points || []) lines.push(`- ${p}`);
+        lines.push('');
+      }
+    },
+    decisions: () => {
+      if (!summary || !Array.isArray(summary.decisions) || !summary.decisions.length) return;
+      lines.push('## Decisions', '');
+      for (const d of summary.decisions) lines.push(`- ${d}`);
       lines.push('');
-    }
-  }
-  if (summary && Array.isArray(summary.decisions) && summary.decisions.length) {
-    lines.push('## Decisions', '');
-    for (const d of summary.decisions) lines.push(`- ${d}`);
-    lines.push('');
-  }
-  if (summary && Array.isArray(summary.actionItems) && summary.actionItems.length) {
-    lines.push('## Action Items', '');
-    for (const item of summary.actionItems) lines.push(`- [ ] ${item}`);
-    lines.push('');
-  }
+    },
+    actionItems: () => {
+      if (!summary || !Array.isArray(summary.actionItems) || !summary.actionItems.length) return;
+      lines.push('## Action Items', '');
+      for (const item of summary.actionItems) lines.push(`- [ ] ${item}`);
+      lines.push('');
+    },
+    // The one section a rewrite may add (lib/summary-ai.js); its title is already Markdown-escaped.
+    extra: () => {
+      const extra = summary && summary.extra;
+      if (!extra || !extra.title || !Array.isArray(extra.items) || !extra.items.length) return;
+      lines.push(`## ${extra.title}`, '');
+      for (const item of extra.items) lines.push(`- ${item}`);
+      lines.push('');
+    },
+  };
+  const usual = ['keyPoints', 'decisions', 'actionItems', 'extra'];
+  const asked = summary && Array.isArray(summary.order) ? summary.order.filter((key, i, all) => usual.includes(key) && all.indexOf(key) === i) : [];
+  for (const key of [...asked, ...usual.filter((key) => !asked.includes(key))]) sections[key]();
   lines.push('---', `*Exported on ${now.toISOString()}*`, '');
   return lines.join('\n');
 }

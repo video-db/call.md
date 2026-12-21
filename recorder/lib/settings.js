@@ -11,6 +11,7 @@ const { DEFAULT_RECORDING_LIMIT_MIN, RECORDING_LIMITS_MIN, DEFAULT_QUIET_STOP_MI
 const { DEFAULT_INVITE_NOTE, INVITE_NOTE_CHOICES } = require('./consent');
 const { cleanSeen } = require('./tips');
 const { cleanEducation } = require('./education');
+const { recentInstructions } = require('./summary-versions');
 const { migrateAssistants } = require('./assistants');
 const { cleanAsked } = require('./connect-card');
 
@@ -40,6 +41,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   muted_apps: [], // apps whose calls are never asked about (their ids, as the capture program names them)
   summary: true, // a summary after each call, independently of coaching and opening its page
   summary_prompt: '', // optional focus for the summary
+  summary_recent: [], // the last instructions used with Rewrite on a call's page, newest first (lib/summary-versions.js)
   summary_engine: 'videodb', // who writes it (lib/summary-engines.js); VideoDB is the only one in 2.0.8
   coach_prompt: '', // empty: the default prompt in coach-ai.js
   review: true, // the review page after each meeting
@@ -139,6 +141,7 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
     out.coach_prompt = prompt === String(defaultPrompt).trim() ? '' : prompt;
   }
   if (typeof patch.summary_prompt === 'string') out.summary_prompt = patch.summary_prompt.replace(/\r\n?/g, '\n').trim().slice(0, 2000);
+  if (Array.isArray(patch.summary_recent)) out.summary_recent = recentInstructions(patch.summary_recent, '');
   if (patch.assistants && typeof patch.assistants.open_during === 'boolean') out.assistants = { open_during: patch.assistants.open_during };
   if (patch.widget && typeof patch.widget.visible === 'boolean') out.widget = { visible: patch.widget.visible };
   const transcript = sanitizeTranscript(patch.transcript);

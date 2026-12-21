@@ -11,7 +11,8 @@
  *       events.jsonl  final transcript lines, nudges, alerts, lifecycle
  *       info.json     session, stream and export ids
  *       transcript.md readable transcript (Call.md format)
- *       summary.md, summary.json  automatic summary and its transcript references
+ *       summary.md, summary.json  automatic summary and its transcript references (the version shown)
+ *       summary-versions.json     up to five summary versions, after a Rewrite on the call's page
  *       actions.json  the action items ticked on the call's page
  *       metrics.md    talk ratio, pace, questions
  *       coach-review.md, coach.json   the call review

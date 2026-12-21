@@ -107,6 +107,7 @@ const meetingsJob = require('./lib/meetings-job');
 const Tips = require('./lib/tips');
 const agentSkills = require('./lib/agent-skills');
 const summaryEngines = require('./lib/summary-engines');
+const SummaryVersions = require('./lib/summary-versions');
 const features = require('./lib/features');
 const meetingsSync = require('./lib/meetings-sync');
 const SP = require('./lib/speakers');
@@ -4231,11 +4232,29 @@ function appCall(id) {
   const model = appData.callDetail(DATA, id, recorder.reviewOptions());
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
-  return { ...model, hasPage, pageOffer, pagePublishable };
+  return { ...model, hasPage, pageOffer, pagePublishable, ...summaryRewriteState(id, model) };
+}
+/**
+ * Rewrite on a call's page (lib/summary-versions.js): its versions, whether it can run and why not, the engine's
+ * cost note for the composer's ⓘ and the person's last instructions. 'edited': summary.md is the person's own now.
+ */
+function summaryRewriteState(id, model) {
+  const s = getSettings();
+  const engine = summaryEngines.engineOf(s);
+  const running = recorder.summaryRewriting(id);
+  const edited = model.summaryData?.status === 'skipped' && model.summaryData.reason === 'existing';
+  const signin = engine === 'videodb' && !(auth && auth.status().signedIn);
+  const why = edited ? 'edited' : signin ? 'signin' : null;
+  return {
+    summaryVersions: appData.summaryVersions(DATA, id),
+    summaryRewrite: { can: !why && !running && model.summaryData?.status === 'ready', running, why },
+    summaryEngine: { id: engine, note: (summaryEngines.engines().find((e) => e.id === engine) || {}).note || '' },
+    summaryRecent: Array.isArray(s.summary_recent) ? s.summary_recent : [],
+  };
 }
 async function appAction(msg) {
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'rewrite-summary': 'rewrite_summary', 'summary-version': 'summary_version', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
@@ -4289,6 +4308,23 @@ async function appAction(msg) {
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
+    case 'rewrite-summary': {
+      // Rewrite on a call's page: spends what one summary does, on the person's click (lib/recorder.js rewriteSummary).
+      if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
+      const instruction = typeof msg.instruction === 'string' ? msg.instruction : '';
+      const chips = Array.isArray(msg.chips) ? msg.chips.filter((c) => typeof c === 'string').slice(0, 9) : [];
+      const { why } = summaryRewriteState(msg.id, appData.callDetail(DATA, msg.id, recorder.reviewOptions())).summaryRewrite;
+      if (why === 'signin') return { ok: false, message: 'Sign in to rewrite the summary.' };
+      const r = recorder.rewriteSummary(msg.id, { instruction, chips });
+      if (!r.ok) return { ok: false, message: r.message };
+      setSettings({ summary_recent: SummaryVersions.recentInstructions(getSettings().summary_recent, instruction) });
+      return { ok: true };
+    }
+    case 'summary-version': {
+      if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
+      const r = recorder.selectSummaryVersion(msg.id, msg.index);
+      return r.ok ? { ok: true } : { ok: false, message: r.message };
+    }
     case 'retry-summary': {
       // Try again on a failed summary: the one place in the window that may spend credit, and only when asked.
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };
@@ -6971,6 +7007,9 @@ async function boot() {
     quitWaiting: () => Boolean(quitPending),
     recordingStarted: () => { callOffQuit('a recording started'); educationInterrupt(); },
     recordingBegan: () => educationRecorded(),
+    // Rewrite on a call's page: its Rewriting… state comes and goes, and a failure is said in the window.
+    summaryRewriteChanged: () => { if (appWindow) appWindow.refresh(); },
+    summaryRewriteFailed: (id, message) => { if (appWindow) appWindow.post({ type: 'notice', message }); },
     saveInterrupted: () => callOffQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.

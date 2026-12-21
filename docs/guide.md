@@ -143,6 +143,7 @@ Your meetings are in a folder named Call.md in your home folder: `~/Call.md` on 
     transcript.md   the readable transcript, updated during the call
     summary.md      overview, key points, decisions, action items
     summary.json    summary generation state and transcript references
+    summary-versions.json  earlier summary versions, after a Rewrite (up to five)
     actions.json    the action items you ticked on the call's page
     metrics.md      talk ratio, pace, questions
     coach-review.md the coach's take on the whole call

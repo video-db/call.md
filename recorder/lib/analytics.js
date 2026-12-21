@@ -60,7 +60,7 @@ const CONTROL_ACTIONS = [
   'screen_cancel', 'screen_on', 'screen_pause', 'screen_resume', 'keep_recording', 'keep_going', 'extend_limit', 'pin', 'unpin', 'transcript_pop_out', 'transcript_dock', 'transcript_copy',
   'captions_on', 'captions_off', 'hide', 'menu_open', 'recent_calls', 'settings', 'stop', 'copy_notice', 'open_saved',
 ];
-const CALL_PAGE_ACTIONS = ['copy_summary', 'copy_link', 'open_player', 'open_folder', 'tick', 'untick', 'ask', 'retry_summary', 'seek', 'answer_here'];
+const CALL_PAGE_ACTIONS = ['copy_summary', 'copy_link', 'open_player', 'open_folder', 'tick', 'untick', 'ask', 'retry_summary', 'rewrite_summary', 'summary_version', 'seek', 'answer_here'];
 const ASSISTANT_ACTIONS = ['check_connection', 'other_apps', 'get_app', 'skill_add', 'skill_remove', 'copy_address'];
 // Settings whose value may be sent: switches (on or off) and choices from a fixed list. Prompts send only that they changed.
 const SETTING_KEYS = [
@@ -108,6 +108,10 @@ const EVENTS = Object.freeze({
   callmd_recording_ready: { first: bool, delivery: oneOf('file', 'mix', 'export'), minutes_to_ready: count },
   callmd_recording_failed: { stage: oneOf('capture', 'save', 'delivery', 'export'), error_code: oneOf(...FAIL_REASONS) },
   callmd_summary_finished: { status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'disabled', 'existing', 'credits', 'signin', 'interrupted', 'error'), custom_prompt: bool },
+  // Rewrite on a call's page: the engine, how many quick chips and which version; never the person's words.
+  callmd_summary_rewrite_started: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count },
+  callmd_summary_rewrite_finished: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count, status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'existing', 'credits', 'signin', 'interrupted', 'unreadable', 'error') },
+  callmd_summary_version_shown: { version: count, count },
   callmd_tip_shown: { tip_id: oneOf(...TIP_IDS), surface: oneOf('idle', 'call', 'after', 'window', 'bar') },
   callmd_tip_used: { tip_id: oneOf(...TIP_IDS) },
   callmd_tip_closed: { tip_id: oneOf(...TIP_IDS) },

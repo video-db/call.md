@@ -9,6 +9,7 @@ const R = require('./review');
 const speakers = require('./speakers');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
+const Versions = require('./summary-versions');
 
 function callDir(dataDir, id) {
   if (!P.isMeetingId(id)) return null;
@@ -121,7 +122,7 @@ function callDetail(dataDir, id, options = {}) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
   const now = options.now || Date.now();
-  const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', 'coach.json', ACTIONS_JSON].map(name => {
+  const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', Versions.VERSIONS_JSON, 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
   const cached = detailCache.get(found.dir);
@@ -138,6 +139,16 @@ function callDetail(dataDir, id, options = {}) {
   const waits = Object.values(model.waitUntil || {}).filter(v => Number.isFinite(v) && v > now);
   detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
   return model;
+}
+
+/**
+ * A call's summary versions for its page (Rewrite): { count, current, list: [{ at, instruction }] }, or null while it
+ * has no ready summary. A call never rewritten has one version, its summary.json.
+ */
+function summaryVersions(dataDir, id) {
+  const dir = callDir(dataDir, id);
+  if (!dir) return null;
+  return Versions.publicVersions(Versions.readVersions(store.readJson(path.join(dir, Versions.VERSIONS_JSON), null), store.readJson(path.join(dir, 'summary.json'), null)));
 }
 
 function askTarget(dataDir, id) {
@@ -166,4 +177,4 @@ function seekTime(at, duration) {
 
 const { playerLink } = R; // Copy link and Open recording check a link as the browser call page's Copy link does
 
-module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, setTick };
+module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, summaryVersions, setTick };

@@ -8,10 +8,10 @@
  * that records nothing, only to hear meeting-detected and meeting-ended,
  * for as long as Call.md is open.
  *
- * Only one VideoDB recorder runs per user: it always steps aside first
- * (stop() before Call.md starts another), and when another app holds the
- * recorder (Record.md), it says so once and tries again only now and then, never
- * in a loop and never ending the other app's recorder.
+ * It always steps aside first (stop() before Call.md starts another capture
+ * process). Another app's recorder (Record.md, say) does not matter to it:
+ * capture 0.3.10 lets several VideoDB recorders run at once, each in its own
+ * folder, and this one never ends another app's recorder.
  */
 
 const { meetingSignal } = require('./meeting');

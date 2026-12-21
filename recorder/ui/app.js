@@ -1113,7 +1113,7 @@
     // used (its tip gives the action), then full colour with when it was last used. Sharing a call is on the call's page.
     const here = el('div', 'connect-group');
     const local = S.state.localMcp || {};
-    for (const [id, nm, app, tip] of [['claude', 'Claude app', 'Claude', 'Lets Claude on this computer read the call you ask about. Remove it in Claude’s Extensions settings.']]) {
+    for (const [id, nm, app, tip] of [['claude', 'Claude app', 'Claude', 'Lets the Claude app on this computer read a call you allow.']]) {
       const r = local[id];
       if (!r || !r.shown) continue;
       const row = el('div', 'connect-row local-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');

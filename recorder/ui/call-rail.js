@@ -288,7 +288,7 @@
     acts.append(copy, open); line.append(said, fix, acts); card.append(q, body, dots, line);
     return card;
   }
-  const ASK_INFO = { ask: 'Nothing is shared until you ask', share: 'Nothing is shared until you share this call.' };
+  const ASK_INFO = { ask: 'Nothing is shared until you ask', share: 'Nothing is shared until you ask or allow it.' };
   /** The desktop apps the Allow row speaks for: Connect's row id, its assistant, the row's name and the short one. */
   const LOCAL_APPS = [['claude', 'claude', 'Claude app', 'Claude'], ['chatgpt', 'codex', 'ChatGPT and Codex', 'ChatGPT']];
   let allowTimer = null;

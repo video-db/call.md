@@ -199,8 +199,14 @@ const VIDEODB_HOST = /(^|\.)videodb\.io$/;
 const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}@._-])(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}-]+\.?(?::\d{1,5})?(?:[/?#][^\s<>"'`]*)?/giu;
 /** A real address, with its scheme. */
 const SCHEMED = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/gi;
-/** info.json fields that hold an address, with or without a scheme. */
-const URL_FIELD = /(?:^|_)(?:url|uri|href|link)s?$/i;
+/**
+ * Whether an info.json field holds an address, with or without a scheme: its last word, in snake_case or camelCase,
+ * is url, uri, href or link (stream_url, playerUrl, recordingURI, shareLink). Never part of a word (unlink).
+ */
+function isUrlField(key) {
+  const words = String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase().split(/[_\-.\s]+/).filter(Boolean);
+  return /^(?:url|uri|href|link)s?$/.test(words[words.length - 1] || '');
+}
 const TRAILING = /[.,;:!?)\]}]+$/;
 const MAX_DEPTH = 64; // deeper than any info.json Call.md writes: past it, nothing is returned
 const NOT_NOW = 'Call.md can’t read that call right now. Try again in a moment.';
@@ -243,7 +249,7 @@ function addressesIn(info) {
       for (const m of text.match(SCHEMED) || []) add(m);
       if (field && text.trim() && !/\s/.test(text.trim())) add(text.trim());
     } else if (Array.isArray(value)) for (const v of value) stack.push([v, depth + 1, field]);
-    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stack.push([v, depth + 1, URL_FIELD.test(k)]);
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stack.push([v, depth + 1, isUrlField(k)]);
   }
   return out;
 }
@@ -414,4 +420,4 @@ function routes({ identify, notFound, pin, checks, readUpcoming, writeUpcoming, 
   return out;
 }
 
-module.exports = { ASSISTANTS, readJsonStrict, routes, createPin, createTokens, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };
+module.exports = { ASSISTANTS, readJsonStrict, isUrlField, routes, createPin, createTokens, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };

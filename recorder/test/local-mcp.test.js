@@ -458,11 +458,13 @@ test('on: the check and the meetings routes answer without secrets', async (t) =
 });
 
 test('the settings default keeps every desktop assistant off', () => {
-  assert.deepEqual(require('../lib/settings').DEFAULT_SETTINGS.local_mcp, { claude: false, codex: false });
-  assert.equal(require('../lib/settings').DEFAULT_SETTINGS.local_mcp_reached_at, null);
+  const D = require('../lib/settings').DEFAULT_SETTINGS;
+  assert.deepEqual(D.local_mcp, { claude: false, codex: false });
+  assert.deepEqual(D.local_mcp_reached, { claude: null, codex: null });
+  assert.deepEqual(D.local_mcp_used, { claude: null, codex: null });
 });
 
-test('the routes answer only once an assistant is added, and none can choose the call', () => {
+test('the routes answer only an added assistant\'s own token, and none can choose the call', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const block = main.slice(main.indexOf('function localMcpRoutes()'), main.indexOf('function routes()'));
   assert.match(block, /const who = localMcpTokens\.who\(token\);\s*return who && localMcpAdded\(\)\[who\] \? who : null;/);
@@ -471,30 +473,135 @@ test('the routes answer only once an assistant is added, and none can choose the
   assert.match(main, /startControlServer\(\{ \.\.\.routes\(\), \.\.\.localMcpRoutes\(\) \}/);
 });
 
-test('Ask shares a call with Claude Desktop only when added, the Claude app opens, and the call exists', () => {
+/** Every top-level declaration of a function in main.js, in order, as text (a later one would win at run time). */
+function declarations(main, name) {
+  return [...main.matchAll(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'gm'))].map((m) => m[0]);
+}
+
+test('main.js declares each function once, so no later one shadows another', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  const fn = main.slice(main.indexOf('function askClaudeHere('), main.indexOf('/** Ask\'s assistant changed'));
-  assert.match(fn, /if \(!localMcpAdded\(\)\.claude \|\| !route \|\| route\.opens !== 'app'\) return false;/);
-  assert.match(fn, /if \(!appData\.callInfo\(DATA, meetingId\) \|\| !localMcpPin\.set\(meetingId\)\) return false;/);
-  assert.match(fn, /localMcp\.askText\(asked\)/);
-  assert.doesNotMatch(fn, /askQuestion|collectionId|sessionId/, 'no VideoDB ids in the chat');
-  // The call page's Ask tries it first, and turning off forgets the shared call.
-  assert.match(main, /if \(assistant === 'claude' && askClaudeHere\(msg\.id, msg\.question\)\) break;/);
-  const off = main.slice(main.indexOf("case 'local-mcp-off'"), main.indexOf("case 'others'"));
-  assert.match(off, /localMcpPin\.clear\(\)/);
+  const seen = {};
+  for (const m of main.matchAll(/^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm)) seen[m[1]] = (seen[m[1]] || 0) + 1;
+  assert.deepEqual(Object.entries(seen).filter(([, n]) => n > 1), []);
 });
 
-test('the question Claude opens with reads the chosen call through call_context and carries the person\'s words only', () => {
+/**
+ * Connect and the call page, run: main.js's own appAction and every declaration of what it uses for the desktop apps,
+ * in a VM with the rest stood in for (a real token store in a temporary folder). A shadowing function would run
+ * instead and fail these. failSettings: trySettings answers false, as when settings.json can't be written.
+ */
+function pageRun({ added = { claude: false, codex: false }, opens = 'app', exists = true, failSettings = false, failTokens = false } = {}) {
+  const vm = require('vm');
+  const A = require('../lib/assistants');
+  const P = require('../lib/paths');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-page-'));
+  const mcpb = path.join(dir, 'call-md.mcpb');
+  const D = require('../lib/diagnostics');
+  fs.writeFileSync(mcpb, D.zip({ 'manifest.json': Buffer.from(JSON.stringify({ name: 'call-md', server: { mcp_config: { command: 'node', args: ['x'] } } })) }));
+  const state = { added: { ...added }, saved: [] };
+  const tokens = LM.createTokens({ file: path.join(dir, 'local-mcp.json'), ...(failTokens ? { write: () => {} } : {}) });
+  const seen = { opened: [], openedPath: [], connect: [] };
+  const pin = LM.createPin();
+  const context = vm.createContext({
+    seen, Buffer, ui: () => {}, track: () => {}, log: () => {}, flash: () => {}, appWindow: null, P, fs, path, store: require('../lib/store'), Diagnostics: D,
+    DATA: dir, LOCAL_MCPB: mcpb, QA_NO_BROWSER: false, recorder: { m: null },
+    localMcpAdded: () => ({ ...state.added }), localMcpPin: pin, localMcpTokens: tokens, localMcp: LM, askLink: A.askLink, cleanQuestion: A.cleanQuestion,
+    trySettings: (patch) => { if (failSettings) return false; state.saved.push(patch); if (patch.local_mcp) Object.assign(state.added, patch.local_mcp); return true; },
+    assistantRoutes: () => ['claude', 'chatgpt'].map((id) => ({ id, name: id === 'claude' ? 'Claude' : 'ChatGPT', app: true, opens, state: 'none' })),
+    appData: { callInfo: () => (exists ? { info: {} } : null), askTarget: () => ({ sessionId: 'cs-1' }) },
+    askOrConnect: (assistant, opts) => seen.connect.push(`${assistant}:${opts.call && opts.call.sessionId}`),
+    shell: { openExternal: (u) => (seen.opened.push(u), Promise.resolve()), openPath: (f) => (seen.openedPath.push(f), Promise.resolve('')) },
+    openWeb: () => {},
+  });
+  vm.runInContext([...declarations(main, 'askClaudeHere'), ...declarations(main, 'localMcpBundle'), ...declarations(main, 'localMcpUndoAdd'), 'const LOCAL_MCP_NOT_SAVED = "x";', ...declarations(main, 'appAction')].join('\n'), context);
+  const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
+  return { seen, pin, tokens, state, dir, act };
+}
+
+test('the call page, run: Ask alone never shares; Allow does, and then Ask opens the Claude app on that call', async () => {
+  const r = pageRun({ added: { claude: true, codex: false } });
+  assert.deepEqual(await r.act({ type: 'ask', assistant: 'claude', question: 'What did we decide?' }), { ok: true });
+  assert.equal(r.pin.get('claude'), null, 'asking shares nothing');
+  assert.deepEqual([...r.seen.connect], ['claude:cs-1'], 'Ask goes on as before');
+  assert.deepEqual(await r.act({ type: 'local-share', apps: ['claude'] }), { ok: true });
+  assert.equal(r.pin.get('claude'), ID);
+  assert.equal(r.pin.get('codex'), null, 'only the app allowed');
+  await r.act({ type: 'ask', assistant: 'claude', question: 'What did we decide?' });
+  assert.match(decodeURIComponent(r.seen.opened[0]), /^claude:\/\/claude\.ai\/new\?q=Use Call\.md's call_context tool .*My question: "What did we decide\?"$/);
+  assert.deepEqual(await r.act({ type: 'local-unshare' }), { ok: true });
+  assert.equal(r.pin.get('claude'), null);
+});
+
+test('the call page, run: Allow names only added apps and an existing call; another call\'s Ask and Claude on the web go the usual way', async () => {
+  const none = pageRun();
+  assert.deepEqual(await none.act({ type: 'local-share', apps: ['claude'] }), { ok: false });
+  assert.deepEqual(await pageRun({ added: { claude: true, codex: false } }).act({ type: 'local-share', apps: ['codex'] }), { ok: false }, 'not added: no grant');
+  assert.deepEqual(await pageRun({ added: { claude: true, codex: false }, exists: false }).act({ type: 'local-share', apps: ['claude'] }), { ok: false });
+  const r = pageRun({ added: { claude: true, codex: false } });
+  await r.act({ type: 'local-share', apps: ['claude'] });
+  await r.act({ type: 'ask', assistant: 'claude', id: OTHER, question: 'q' });
+  assert.equal(r.seen.opened.length, 0);
+  const web = pageRun({ added: { claude: true, codex: false }, opens: 'web' });
+  await web.act({ type: 'local-share', apps: ['claude'] });
+  await web.act({ type: 'ask', assistant: 'claude', question: 'q' });
+  assert.equal(web.seen.opened.length, 0, 'Claude on the web can\'t reach this computer');
+});
+
+test('Connect, run: Add gives the Claude app its own token in its own copy of the extension; Turn off revokes it and its grant', async () => {
+  const r = pageRun();
+  assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'claude' }), { ok: true });
+  const token = r.tokens.get('claude');
+  assert.match(token, /^[0-9a-f]{48}$/);
+  const copy = path.join(r.dir, 'extension', 'call-md.mcpb');
+  assert.deepEqual(r.seen.openedPath, [copy], 'Claude opens the copy made for it, never the app\'s');
+  const manifest = JSON.parse(require('../lib/diagnostics').unzip(fs.readFileSync(copy))['manifest.json']);
+  assert.equal(manifest.server.mcp_config.env.CALL_MD_ASSISTANT_TOKEN, token);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
+  await r.act({ type: 'local-share', apps: ['claude'] });
+  assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'claude' }), { ok: true, message: 'Claude can’t read your calls now.' });
+  assert.equal(r.tokens.who(token), null, 'revoked');
+  assert.equal(r.pin.get('claude'), null, 'its grant is gone');
+  assert.equal(r.state.added.claude, false);
+});
+
+test('Connect, run: a save that fails is never reported as done, and Add leaves nothing half-added', async () => {
+  const add = pageRun({ failSettings: true });
+  assert.deepEqual(await add.act({ type: 'local-mcp-add', app: 'claude' }), { ok: false, message: 'x' });
+  assert.equal(add.tokens.get('claude'), null, 'the new token is taken back');
+  assert.equal(fs.existsSync(path.join(add.dir, 'extension', 'call-md.mcpb')), false);
+  assert.equal(add.seen.openedPath.length, 0, 'Claude isn\'t opened');
+  const tok = pageRun({ failTokens: true });
+  assert.deepEqual(await tok.act({ type: 'local-mcp-add', app: 'claude' }), { ok: false, message: 'x' });
+  assert.equal(tok.seen.openedPath.length, 0);
+  // Turn off: the token goes first, so even when the settings save fails, Claude reads nothing more.
+  const off = pageRun({ added: { claude: true, codex: false } });
+  const token = off.tokens.issue('claude');
+  off.pin.set(ID, 'claude');
+  const offFail = pageRun({ added: { claude: true, codex: false }, failSettings: true });
+  const t2 = offFail.tokens.issue('claude');
+  offFail.pin.set(ID, 'claude');
+  assert.deepEqual(await offFail.act({ type: 'local-mcp-off', app: 'claude' }), { ok: false, message: 'x' });
+  assert.equal(offFail.tokens.who(t2), null, 'revoked even so');
+  assert.equal(offFail.pin.get('claude'), null);
+  assert.ok(token);
+});
+
+test('the question Claude opens with reads the shared call through call_context and carries the person\'s words only', () => {
   assert.match(LM.askText('What did we decide?'), /^Use Call\.md's call_context tool .* My question: "What did we decide\?"$/);
   assert.match(LM.askText(''), /Give me the decisions/);
   assert.doesNotMatch(LM.askText('x'), /collection|session|stream|https?:/);
 });
 
-test('a request while on marks that the extension reached Call.md', async (t) => {
-  let reached = 0;
-  const s = await startControlServer(LM.routes({ enabled: () => true, onReach: () => reached++, notFound: (k) => { throw unknownEndpoint(k); }, pin: LM.createPin(), checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} }));
+test('a request from an assistant marks that its extension reached Call.md', async (t) => {
+  const reached = [];
+  const tokens = LM.createTokens({ file: path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-tokens-')), 'local-mcp.json') });
+  const s = await startControlServer(LM.routes({ identify: (x) => tokens.who(x), onReach: (who) => reached.push(who), notFound: (k) => { throw unknownEndpoint(k); }, pin: LM.createPin(), checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} }));
+  s.tok = { claude: tokens.issue('claude'), codex: tokens.issue('codex') };
   t.after(() => s.server.close());
-  await call(s, '/mcp/check/begin', {});
-  assert.equal(reached, 1);
+  await call(s, '/mcp/check/begin', {}, { as: 'claude' });
+  await call(s, '/mcp/check/begin', {}, { as: 'codex' });
+  await call(s, '/mcp/check/begin', {}, { as: null });
+  assert.deepEqual(reached, ['claude', 'codex'], 'by token, never by a name');
   assert.equal((await call(s, '/mcp/pin', {})).status, 404, 'no pin route');
 });

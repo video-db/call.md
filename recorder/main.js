@@ -1765,15 +1765,15 @@ function askCall() {
 }
 
 /**
- * Ask on a call's page with Claude Desktop added (Connect): that call, and only it, is shared with Claude on this
- * computer for 15 minutes (lib/local-mcp.js), and the Claude app opens on a question that reads it with call_context.
- * Asking is the consent: nothing is shared before it. false when it doesn't apply (not added, Claude's app isn't here
- * or Ask opens it on the web, not a call), and Ask goes on as before.
+ * Ask on a call's page while the Claude app may read that call (Allow on its page, lib/local-mcp.js): the Claude app
+ * opens on a question that reads it with call_context. Asking never shares: only Allow does. false when it doesn't
+ * apply (not added, not allowed for this call, Claude's app isn't here or Ask opens it on the web), and Ask goes on as
+ * before.
  */
 function askClaudeHere(meetingId, ask) {
   const route = assistantRoutes().find((r) => r.id === 'claude');
   if (!localMcpAdded().claude || !route || route.opens !== 'app') return false;
-  if (!appData.callInfo(DATA, meetingId) || !localMcpPin.set(meetingId)) return false;
+  if (!P.isMeetingId(meetingId) || localMcpPin.get('claude') !== meetingId) return false;
   const asked = cleanQuestion(typeof ask === 'string' ? ask : '');
   const link = askLink({ id: 'claude', question: localMcp.askText(asked), app: true });
   log('info', 'ask', { assistant: 'claude', app: true, opens: 'app', here: true, topic: 'call', ...(asked ? { own: true } : {}) });
@@ -3950,7 +3950,7 @@ function appCall(id) {
 }
 async function appAction(msg) {
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'local-share': 'share_assistant', 'local-unshare': 'stop_sharing', 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', 'local-mcp-add': 'local_mcp_add', 'local-mcp-off': 'local_mcp_off', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
@@ -3992,20 +3992,57 @@ async function appAction(msg) {
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
     }
     case 'local-mcp-add': {
-      // Only on the person's click: Call.md answers Claude Desktop from now on, and Claude shows its own install dialog.
-      if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'Claude Desktop’s extension isn’t in this build.' };
-      setSettings({ local_mcp: { claude: true } });
-      const problem = QA_NO_BROWSER ? '' : await shell.openPath(LOCAL_MCPB);
+      // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
+      // shows its own install dialog. Each step is checked; a step that fails undoes the ones before it.
+      if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'This Call.md can’t add it. Update Call.md, then try again.' };
+      const had = Boolean(localMcpTokens.get('claude')); // Add again keeps the token the installed extension has
+      let file;
+      try {
+        file = localMcpBundle(localMcpTokens.issue('claude'));
+      } catch (error) {
+        log('warn', 'could not make the Claude app\'s extension', { error: String(error && error.message).slice(0, 200) });
+        if (!had) localMcpUndoAdd('claude', null);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: true } })) {
+        if (!had) localMcpUndoAdd('claude', file);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      const problem = QA_NO_BROWSER ? '' : await shell.openPath(file);
       if (problem) {
-        log('warn', 'could not open the Claude Desktop extension', { error: String(problem).slice(0, 200) });
-        return { ok: false, message: 'Couldn’t open Claude Desktop. Open Claude, then try again.' };
+        log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        return { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' };
       }
       return { ok: true };
     }
     case 'local-mcp-off': {
-      setSettings({ local_mcp: { claude: false } });
-      localMcpPin.clear();
-      return { ok: true, message: 'Claude Desktop can’t read your calls now.' };
+      // Revoked first: its token answers nothing from now on, whatever else fails. Its grant goes with it.
+      localMcpPin.revoke('claude');
+      try {
+        localMcpTokens.revoke('claude');
+      } catch (error) {
+        log('warn', 'could not revoke the Claude app\'s token', { error: String(error && error.message).slice(0, 200) });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      if (appWindow) appWindow.refresh();
+      return { ok: true, message: 'Claude can’t read your calls now.' };
+    }
+    case 'local-share': {
+      // Allow on a call's page: the only way a call is shared, with the apps named, each for 15 minutes on its own.
+      const added = localMcpAdded();
+      const apps = (Array.isArray(msg.apps) ? msg.apps : []).filter((a) => added[a]);
+      if (!apps.length || !appData.callInfo(DATA, msg.id)) return { ok: false };
+      for (const a of apps) localMcpPin.set(msg.id, a);
+      log('info', 'call allowed for the desktop assistants', { apps });
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
+    }
+    case 'local-unshare': {
+      // Stop on the call's page: every grant for this call ends.
+      for (const [a, g] of Object.entries(localMcpPin.held())) if (g.id === msg.id) localMcpPin.revoke(a);
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
     case 'retry-summary': {
@@ -5993,7 +6030,36 @@ const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
 function localMcpState() {
   const s = getSettings();
   const claude = assistantRoutes().find((r) => r.id === 'claude');
-  return { claude: { shown: Boolean(claude && claude.app), added: localMcpAdded(s).claude, reached: Boolean(s.local_mcp_reached_at) } };
+  const reached = s.local_mcp_reached && typeof s.local_mcp_reached === 'object' ? s.local_mcp_reached : {};
+  const used = s.local_mcp_used && typeof s.local_mcp_used === 'object' ? s.local_mcp_used : {};
+  return {
+    claude: { shown: Boolean(claude && claude.app), added: localMcpAdded(s).claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
+    grants: localMcpPin.held(), // { claude: { id, until } }: who may read which call, for the call page's Allow row
+  };
+}
+const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
+/**
+ * A copy of the extension made for one assistant: its token in the manifest's environment, in the data folder (this
+ * account only). The extension in the app has no token, so it reaches nothing until Add makes this copy.
+ */
+function localMcpBundle(token) {
+  const files = Diagnostics.unzip(fs.readFileSync(LOCAL_MCPB));
+  const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
+  manifest.server.mcp_config.env = { ...(manifest.server.mcp_config.env || {}), CALL_MD_ASSISTANT_TOKEN: token };
+  files['manifest.json'] = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+  const file = path.join(DATA, 'extension', 'call-md.mcpb');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  store.writeFileAtomic(file, Diagnostics.zip(files));
+  return file;
+}
+/** Add failed after the token was made: the token and the copy go again, so nothing half-added is left. */
+function localMcpUndoAdd(who, file) {
+  try {
+    localMcpTokens.revoke(who);
+  } catch (error) {
+    log('warn', 'could not undo a desktop assistant\'s token', { error: String(error && error.message).slice(0, 200) });
+  }
+  if (file) fs.rmSync(file, { force: true });
 }
 function localMcpRoutes() {
   return localMcp.routes({
@@ -6001,8 +6067,13 @@ function localMcpRoutes() {
       const who = localMcpTokens.who(token);
       return who && localMcpAdded()[who] ? who : null;
     },
-    onReach: () => {
-      if (!getSettings().local_mcp_reached_at) setSettings({ local_mcp_reached_at: new Date().toISOString() });
+    onReach: (who) => {
+      const s = getSettings();
+      const now = new Date().toISOString();
+      const reached = (s.local_mcp_reached || {})[who];
+      const used = Date.parse((s.local_mcp_used || {})[who]) || 0;
+      if (!reached) setSettings({ local_mcp_reached: { [who]: now }, local_mcp_used: { [who]: now } });
+      else if (Date.now() - used > 60_000) setSettings({ local_mcp_used: { [who]: now } });
     },
     notFound: (key) => {
       throw unknownEndpoint(key);

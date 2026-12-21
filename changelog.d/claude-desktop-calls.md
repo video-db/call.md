@@ -1,1 +1,1 @@
-- **Claude Desktop reads the call you ask about**: add Claude Desktop on Connect, then Ask on a call shares that call, and only it, with Claude on this computer for 15 minutes. It can also add your next day's meetings to Call.md's reminders, without changing your calendar.
+- **Let the Claude app read a call**: add the Claude app on Connect, then choose Allow above Ask on a call's page to let Claude on this computer read that call, and only it, for 15 minutes. It can also add your next day's meetings to Call.md's reminders, without changing your calendar.

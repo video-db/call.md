@@ -208,7 +208,7 @@
     if (box.childElementCount) { updateAsk(ctx); return; }
     const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, id: S.selected, question: q }); return Boolean(q); };
     const head = el('div', 'ask-head'), label = el('h3', 'rail-head', 'Ask ');
-    if (ctx.infoMark) label.append(ctx.infoMark('Nothing is shared until you ask'));
+    if (ctx.infoMark) { const info = ctx.infoMark(ASK_INFO.ask); info.id = 'ask-info'; label.append(info); }
     const switcher = el('div', 'ask-target'); switcher.id = 'ask-target'; switcher.setAttribute('role', 'radiogroup'); switcher.setAttribute('aria-label', 'Ask with');
     const appBtn = button('', 'target-btn'); appBtn.id = 'ask-target-app'; appBtn.setAttribute('role', 'radio'); appBtn.dataset.target = 'ask';
     appBtn.append(targetMark(doc, 'claude'), el('span', '', 'Claude'));
@@ -245,7 +245,8 @@
     };
     appBtn.addEventListener('click', () => setTarget('ask', false));
     hereBtn.addEventListener('click', () => setTarget('here', true));
-    box.append(el('div', 'rail-sep'), head, form, suggestions, consentBox(ctx), answerCard(ctx, ask));
+    const allow = el('div', 'allow-row'); allow.id = 'allow-row'; allow.hidden = true;
+    box.append(el('div', 'rail-sep'), head, allow, form, suggestions, consentBox(ctx), answerCard(ctx, ask));
     updateAsk(ctx);
   }
   /**
@@ -287,8 +288,58 @@
     acts.append(copy, open); line.append(said, fix, acts); card.append(q, body, dots, line);
     return card;
   }
+  const ASK_INFO = { ask: 'Nothing is shared until you ask', share: 'Nothing is shared until you share this call.' };
+  /** The desktop apps the Allow row speaks for: Connect's row id, its assistant, the row's name and the short one. */
+  const LOCAL_APPS = [['claude', 'claude', 'Claude app', 'Claude'], ['chatgpt', 'codex', 'ChatGPT and Codex', 'ChatGPT']];
+  let allowTimer = null;
+  /**
+   * The Allow row atop Ask, once a desktop app is added on Connect (state.localMcp): the only way a call is shared
+   * (main grants each app 15 minutes on its own timer). One app: its name and Allow. Both: Allow opens Claude app,
+   * ChatGPT and Codex, Both. Allowed: "<who> can read · N min" with Stop, and ⋯ Also allow <the other>. Asking never
+   * shares.
+   */
+  function updateAllow(ctx) {
+    const { doc, el, button, S } = ctx, row = doc.getElementById('allow-row'), info = doc.getElementById('ask-info');
+    if (!row) return;
+    const local = (S.state && S.state.localMcp) || {};
+    const grants = local.grants || {};
+    const apps = LOCAL_APPS.filter(([id]) => local[id] && local[id].added);
+    if (info) { const t = apps.length ? ASK_INFO.share : ASK_INFO.ask; info.dataset.tip = t; info.setAttribute('aria-label', t); }
+    clearTimeout(allowTimer);
+    row.hidden = !apps.length;
+    row.replaceChildren();
+    if (!apps.length) return;
+    const now = Date.now();
+    const reading = apps.filter(([, who]) => grants[who] && grants[who].id === S.selected && grants[who].until > now);
+    const allow = (list) => ctx.action({ type: 'local-share', id: S.selected, apps: list });
+    const marks = el('span', 'allow-marks');
+    for (const [id] of reading.length ? reading : apps) marks.append(targetMark(doc, id));
+    marks.classList.toggle('off', !reading.length);
+    if (!reading.length) {
+      const label = el('span', 'allow-label', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][2]);
+      const go = button('Allow', 'button tonal small');
+      if (apps.length > 1) go.addEventListener('click', () => ctx.openMenu && ctx.openMenu(go, [...apps.map(([, who, name]) => [name, () => allow([who])]), ['Both', () => allow(apps.map(([, who]) => who))]]));
+      else go.addEventListener('click', () => allow([apps[0][1]]));
+      go.setAttribute('aria-haspopup', apps.length > 1 ? 'menu' : 'false');
+      row.append(marks, label, go);
+      return;
+    }
+    const soonest = Math.min(...reading.map(([, who]) => grants[who].until));
+    const left = Math.max(1, Math.ceil((soonest - now) / 60000));
+    const label = el('span', 'allow-label', `${reading.map((a) => a[3]).join(' and ')} can read · ${left} min`); label.setAttribute('role', 'status');
+    const stop = button('Stop', 'button small', () => ctx.action({ type: 'local-unshare', id: S.selected }));
+    row.append(marks, label, stop);
+    const others = apps.filter((a) => !reading.includes(a));
+    if (others.length) {
+      const more = button('⋯', 'more', () => ctx.openMenu && ctx.openMenu(more, others.map(([, who, name]) => [`Also allow ${name}`, () => allow([who])])));
+      more.setAttribute('aria-label', 'More for sharing'); row.append(more);
+    }
+    // The countdown, and Allow again when the time is up.
+    allowTimer = setTimeout(() => updateAllow(ctx), Math.min(30_000, Math.max(1000, soonest - now)));
+  }
   /** Syncs Ask's target switcher, placeholder, suggestion dispatch and consent/answer visibility with state. */
   function updateAsk(ctx, chosen = false) {
+    updateAllow(ctx);
     const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
     if (!box || !input || !switcher) return;
     const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', wanted = S.askTarget;

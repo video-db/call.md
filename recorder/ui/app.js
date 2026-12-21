@@ -999,7 +999,7 @@
     pane.append(box);
   }
   /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
-  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page };
+  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page, openMenu };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {
@@ -1052,6 +1052,13 @@
     const m = assistants && assistants.claudeMcp;
     return Boolean(m && m.account && m.accountHealth === 'needs-auth');
   }
+  /** "10:42" today, else "Dec 20": when a desktop app last read Call.md. */
+  function lastUsed(iso) {
+    const d = new Date(iso || '');
+    if (Number.isNaN(d.getTime())) return 'recently';
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
   function renderConnect() {
     const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
     const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others, S.state.localMcp]);
@@ -1101,23 +1108,28 @@
       actions.append(button('Copy MCP address', 'button small', () => action({ type: 'copy-address' })));
       other.append(mark('other'), label, actions); group.append(other);
     }
-    // Claude Desktop, when its app is here: Add opens Call.md's extension (Claude shows its own install dialog); the logo
-    // stays faded until the extension first reaches Call.md. Then Ask on a call shares that call with it.
-    const here = S.state.localMcp && S.state.localMcp.claude;
-    if (here && here.shown) {
-      const row = el('div', 'connect-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
-      const name = el('strong', '', 'Claude Desktop'); name.append(' ', infoMark('Lets Claude on this computer read the call you ask about. Remove it in Claude’s Extensions settings.'));
+    // On this computer: the Claude app (Call.md's extension, with Claude's own install dialog), then Developer tools.
+    // Shown signed in or out: they don't use the VideoDB account. The logo says the state: faded until added and first
+    // used (its tip gives the action), then full colour with when it was last used. Sharing a call is on the call's page.
+    const here = el('div', 'connect-group');
+    const local = S.state.localMcp || {};
+    for (const [id, nm, app, tip] of [['claude', 'Claude app', 'Claude', 'Lets Claude on this computer read the call you ask about. Remove it in Claude’s Extensions settings.']]) {
+      const r = local[id];
+      if (!r || !r.shown) continue;
+      const row = el('div', 'connect-row local-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const name = el('strong', '', nm); name.append(' ', infoMark(tip));
       label.append(name);
-      const logo = mark('claude'); logo.tabIndex = 0;
-      if (!(here.added && here.reached)) logo.classList.add('off');
-      tipped(logo, !here.added ? 'Add to Claude Desktop' : here.reached ? 'Added' : 'Waiting for Claude Desktop');
-      if (here.added) {
-        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: 'claude' })], ['Turn off', () => action({ type: 'local-mcp-off', app: 'claude' })]]));
-        more.setAttribute('aria-label', 'More for Claude Desktop'); actions.append(more);
+      const logo = mark(id); logo.tabIndex = 0;
+      if (!(r.added && r.reached)) logo.classList.add('off');
+      const state = !r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet';
+      tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
+      if (r.added) {
+        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: id })], ['Turn off', () => action({ type: 'local-mcp-off', app: id })]]));
+        more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
       } else {
-        const add = button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: 'claude' })); actions.append(add);
+        actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
       }
-      row.append(logo, label, actions); group.append(row);
+      row.append(logo, label, actions); here.append(row);
     }
     // Developer tools: a Call.md skill in Claude Code or Codex on this computer tells it where your calls are. One
     // quiet toggle each, its name only; the tip says what a click does.
@@ -1134,9 +1146,10 @@
         tipped(b, agent.plugin ? `${nm}: Call.md plugin` : agent.other ? `${nm}: another skill has this name` : agent.added ? `Remove from ${nm}` : `Add to ${nm}`);
         actions.append(b);
       }
-      dev.append(mark('other'), label, actions); group.append(dev);
+      dev.append(mark('other'), label, actions); here.append(dev);
     }
     if (group.childElementCount) wrap.append(group);
+    if (here.childElementCount) wrap.append(el('h2', 'connect-chapter', 'On this computer'), here);
     if (signedIn && email) wrap.append(el('p', 'fine', `Signed in as ${email}`));
     $('content').replaceChildren(wrap); restoreFocus();
   }

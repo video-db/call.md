@@ -70,9 +70,12 @@ test('the whole way: the kept process closes the file, gets a fresh token when i
 
   client.progress(3);
   client.progress(4);
+  client.progress(4.2);
   client.progress(41);
-  assert.deepEqual(d.summary(), { state: 'sending', percent: 41, count: 1 });
-  assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 41], 'told when it moves on a step of five, not on every percent');
+  client.progress(42);
+  client.progress(44);
+  assert.deepEqual(d.summary(), { state: 'sending', percent: 44, count: 1 });
+  assert.deepEqual(seen.states.filter((s) => s[1] === 'sending').map((s) => s[2]), [null, 3, 4, 41, 42, 44], 'told whenever the shown whole percent changes, including 42 -> 44');
 
   client.delivered({ videoId: 'm-9', playerUrl: 'https://console.videodb.io/player?url=x', streamUrl: 'https://stream.example/x.m3u8' });
   assert.deepEqual(seen.ready, [['cap-1', { video_id: 'm-9', player_url: 'https://console.videodb.io/player?url=x', stream_url: 'https://stream.example/x.m3u8', length_sec: 612, partial: null }]]);

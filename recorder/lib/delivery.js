@@ -356,16 +356,14 @@ class Delivery {
       case 'processing-progress': {
         if (other) break;
         const percent = num(p.percent);
-        const before = known ? known.percent : null;
         // Capture 0.3.4's estimate of the time left, kept as the moment it should be done (null: no estimate).
         const eta = num(p.etaSeconds);
         const endsAt = eta !== null && eta >= 0 ? Date.now() + eta * 1000 : null;
         const shownBefore = known ? shownPercent(known) : null;
         const job = this.setJob(id, { recordingId: recordingId || (known && known.recordingId), state: 'sending', percent, endsAt }, { quiet: true });
-        // Told when what the surfaces show changes: a number appearing or going (99.6 rounds to none), or a new 5% step.
+        // Told whenever the job enters sending or what the surfaces show changes (42 -> 44, or 99.6 rounding to none).
         const shownNow = shownPercent(job);
-        const stepped = shownBefore !== null && shownNow !== null && Math.floor(shownNow / 5) !== Math.floor(shownBefore / 5);
-        if (!known || known.state !== 'sending' || before === null || (shownBefore === null) !== (shownNow === null) || stepped) this.tell('onState', id, { ...job });
+        if (!known || known.state !== 'sending' || shownBefore !== shownNow) this.tell('onState', id, { ...job });
         break;
       }
       case 'processing-complete': {

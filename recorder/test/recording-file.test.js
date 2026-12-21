@@ -5445,3 +5445,21 @@ test('a saved uploaded flag is restored onto the live job on relaunch before an 
   assert.equal(again.rec.delivery.job('cap-1').uploaded, true);
   await again.rec.shutdown();
 });
+
+test('progress from 42 to 44 updates menu, list row and call page together', async () => {
+  const appData = require('../lib/app-data');
+  const ctx = setup();
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady({ durationSeconds: 600 });
+  await until(() => relays(c).length === 1);
+  c.progress(42);
+  await until(() => ctx.rec.snapshot().sending?.percent === 42);
+  assert.equal((await appData.listCalls(ctx.dataDir)).find((r) => r.id === m.id).percent, 42);
+  assert.equal(R.buildReview({ info: infoOf(m.dir) }).recording.delivery.percent, 42);
+
+  c.progress(44);
+  await until(() => ctx.rec.snapshot().sending?.percent === 44);
+  assert.equal((await appData.listCalls(ctx.dataDir)).find((r) => r.id === m.id).percent, 44, 'list row follows 42 -> 44');
+  assert.equal(R.buildReview({ info: infoOf(m.dir) }).recording.delivery.percent, 44, 'call page player follows 42 -> 44');
+  await ctx.rec.shutdown();
+});

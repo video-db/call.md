@@ -26,10 +26,16 @@ const payload = () => JSON.parse(fs.readFileSync(FIXTURE, 'utf8')).reply; // a f
 const LINES = Array.from({ length: 10 }, (_, i) => ({ start: 5 + i * 9, src: i % 2 ? 'them' : 'me', text: `Synthetic line ${i}.` }));
 const sources = S.summarySources(LINES);
 
-/** The app's own VideoDB wrapper, over an SDK whose collection answers with the recorded reply. */
+/**
+ * The app's own VideoDB wrapper, over a stand-in SDK whose collection answers with the recorded reply. Nothing reaches
+ * the network: connect is a stub, given an explicit unroutable base URL so no test ever relies on the SDK's production
+ * default.
+ */
+const NO_NETWORK = 'https://videodb.invalid';
 function vdbReplying(reply) {
   const coll = { generateText: async () => reply };
-  return new VideoDB({ sdk: { connect: () => ({ getCollection: async () => coll }) }, apiKey: 'test', log() {} });
+  const sdk = { connect: ({ baseUrl }) => { assert.equal(baseUrl, NO_NETWORK); return { getCollection: async () => coll }; } };
+  return new VideoDB({ sdk, apiKey: 'test', baseUrl: NO_NETWORK, log() {} });
 }
 
 test('the recording: one top-level key, output, holding an object (not a JSON string) of cited items', () => {

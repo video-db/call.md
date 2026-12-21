@@ -165,7 +165,7 @@ function summaryVersions(dataDir, id) {
   return loaded.ok ? Versions.publicVersions(loaded.versions) : null;
 }
 
-/** A hand edit Call.md set aside as "summary (edited <time>).md", not yet told to the person: its name, or null. */
+/** A hand edit Call.md set aside as "summary (kept <date> <time> #n).md", not yet told to the person: its name, or null. */
 function summaryKeptEdit(dataDir, id) {
   const dir = callDir(dataDir, id);
   return dir ? Commit.keptEdit(dir) : null;

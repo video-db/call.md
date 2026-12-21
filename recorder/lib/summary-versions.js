@@ -37,12 +37,16 @@ function isSummary(s) {
 const HASH = /^[0-9a-f]{64}$/;
 const { randomUUID } = require('node:crypto');
 const ID = /^[A-Za-z0-9-]{8,64}$/;
+const MAX_FILE_HASHES = 16;
+const validFileHashes = (value) => Array.isArray(value) && value.length <= MAX_FILE_HASHES && value.every((h) => typeof h === 'string' && HASH.test(h));
 function cleanEntry(entry) {
   if (!entry || typeof entry !== 'object' || !isSummary(entry.summary) || typeof entry.markdown_hash !== 'string' || !HASH.test(entry.markdown_hash)) return null;
+  if (entry.file_hashes !== undefined && !validFileHashes(entry.file_hashes)) return null;
   // id: unique per version created, so two rewrites with the same words are still two versions to the page.
   const out = { id: typeof entry.id === 'string' && ID.test(entry.id) ? entry.id : `h${entry.markdown_hash.slice(0, 15)}-${Number.isFinite(entry.at) ? entry.at : 0}`, at: Number.isFinite(entry.at) ? entry.at : 0, engine: typeof entry.engine === 'string' ? entry.engine : 'videodb', summary: entry.summary, markdown_hash: entry.markdown_hash };
   if (typeof entry.model === 'string') out.model = entry.model;
   for (const key of ['fell_back_from', 'fallback_reason']) if (typeof entry[key] === 'string' && entry[key]) out[key] = entry[key];
+  if (Array.isArray(entry.file_hashes) && entry.file_hashes.length) out.file_hashes = [...new Set(entry.file_hashes)];
   const instruction = cleanInstruction(entry.instruction);
   out.instruction = instruction || null;
   return out;
@@ -63,7 +67,7 @@ function parseVersions(saved) {
   const validPending = pending === undefined || pending === null || (typeof pending === 'string' && HASH.test(pending))
     || (pending && typeof pending === 'object' && [pending.hash, pending.text].every((h) => typeof h === 'string' && HASH.test(h)) && ['size', 'mtimeMs', 'ino'].every((k) => Number.isFinite(pending[k])));
   if (!validPending) return null;
-  // seen_edit_seq: the sequence of the newest "summary (edited …).md" the person has been told about.
+  // seen_edit_seq: the sequence of the newest "summary (kept …).md" edit the person has been told about.
   const seen = saved.seen_edit_seq;
   if (seen !== undefined && !(Number.isInteger(seen) && seen >= 0)) return null;
   return { current: saved.current, versions: list, pending: pending || null, ...(Number.isInteger(seen) ? { seen_edit_seq: seen } : {}) };
@@ -72,7 +76,8 @@ function parseVersions(saved) {
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
 function seedVersions(summaryJson) {
   if (!summaryJson || summaryJson.status !== 'ready' || !isSummary(summaryJson.summary)) return null;
-  const first = cleanEntry({ id: `v1-${String(summaryJson.markdown_hash).slice(0, 16)}`, at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, markdown_hash: summaryJson.markdown_hash, instruction: null });
+  const fileHashes = validFileHashes(summaryJson.file_hashes) && summaryJson.file_hashes.length ? summaryJson.file_hashes : undefined;
+  const first = cleanEntry({ id: `v1-${String(summaryJson.markdown_hash).slice(0, 16)}`, at: summaryJson.at, engine: summaryJson.engine, model: summaryJson.model, summary: summaryJson.summary, markdown_hash: summaryJson.markdown_hash, ...(fileHashes ? { file_hashes: fileHashes } : {}), instruction: null });
   return first ? { current: 0, versions: [first] } : null;
 }
 

@@ -115,7 +115,7 @@ function summaryOrder(order, summary) {
 }
 
 const markdownText = text => String(text).replace(/([\\`*_{}\[\]<>])/g, '\\$1');
-function summaryMarkdown(meta, summary) {
+function summaryMarkdown(meta, summary, now) {
   const line = item => `${markdownText(item.text)} (${formatClock(item.at)})`;
   return renderSummaryMarkdown(meta, {
     overview: summary.overview.map(line).join('\n\n'),
@@ -123,7 +123,7 @@ function summaryMarkdown(meta, summary) {
     decisions: summary.decisions.map(line), actionItems: summary.actionItems.map(line),
     ...(summary.extra ? { extra: { title: markdownText(summary.extra.title), items: summary.extra.items.map(line) } } : {}),
     ...(Array.isArray(summary.order) ? { order: summary.order } : {}),
-  });
+  }, now);
 }
 
 // Metadata (title and recording link) may change while generation runs. Only

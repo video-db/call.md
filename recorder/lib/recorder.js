@@ -5231,12 +5231,15 @@ class Recorder {
       ? text.replace(/^\*\*Recording:\*\*.*$/m, line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, `$1\n${line}`);
     if (next === text) return;
+    const wasOwn = Commit.isOwnMarkdown(dir, Buffer.from(text, 'utf8'));
     try {
       // Rechecked before each rename attempt: an edit made meanwhile wins, and the link waits for the next version.
       store.writeFileAtomic(file, next, undefined, { before: () => { if (Commit.readText(file) !== text) throw Object.assign(new Error('summary.md changed'), { code: 'SUMMARY_EDITED' }); } });
     } catch (error) {
       if (!error || error.code !== 'SUMMARY_EDITED') throw error;
+      return;
     }
+    if (wasOwn) Commit.recordOwnMarkdown(dir, Buffer.from(next, 'utf8'));
   }
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.
@@ -6140,7 +6143,7 @@ class Recorder {
       const info = store.readJson(path.join(dir, 'info.json'), null);
       if (!info || ['recording', 'starting'].includes(info.status)) return null;
       const saveState = state => {
-        const next = { ...state, at: Date.now() };
+        const next = { at: Date.now(), ...state };
         if (['ready', 'skipped', 'failed'].includes(state.status)) {
           this.track('callmd_summary_finished', { status: state.status, error_code: state.reason, custom_prompt: Boolean(SUMMARY.summaryPromptFrom(this.d.getSettings())) });
         }
@@ -6169,7 +6172,8 @@ class Recorder {
         const { summary, engine } = written;
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         const latest = store.readJson(path.join(dir, 'info.json'), info);
-        const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
+        const at = Date.now();
+        const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary, new Date(at));
         const base = store.readText(markdownFile);
         const merged = SUMMARY.mergeSummaryMarkdown(base, generated);
         if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
@@ -6181,7 +6185,8 @@ class Recorder {
           if (error && error.code === 'SUMMARY_EDITED') return kept();
           throw error;
         }
-        const result = saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
+        const pure = Commit.isPureHeader(dir, merged);
+        const result = saveState({ status: 'ready', at, engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), ...(pure ? { file_hashes: [Commit.fullHash(Buffer.from(merged, 'utf8'))] } : {}), summary });
         return result;
       } catch (error) {
         const credit = credits.asInsufficientCredit(error, this.billingUrl());

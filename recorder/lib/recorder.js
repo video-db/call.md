@@ -551,6 +551,7 @@ class Recorder {
       },
       onFailed: (sessionId, reason) => this.deliveryFailed(sessionId, reason),
       open: () => this.openSender(),
+      tokens: { read: (sessionId, recordingId) => this.tokensHanded(sessionId)[recordingId], write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
       onMeeting: (signal) => this.onMeetingSignal(null, signal),
       timing: deps.deliveryTiming,
     });
@@ -4830,6 +4831,21 @@ class Recorder {
   }
 
   /** The meeting a capture session belongs to (its id), or null: this app's meetings only. */
+  /** How many upload tokens the capture program took for each file of a meeting (delivery.js caps them), kept beside the meeting. */
+  tokensHanded(sessionId) {
+    const id = this.meetingOfSession(sessionId);
+    if (!id) return {};
+    const kept = store.readJson(path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json'), null);
+    return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+  }
+
+  keepTokensHanded(sessionId, recordingId, n) {
+    const id = this.meetingOfSession(sessionId);
+    if (!id) return;
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'delivery-tokens.json');
+    store.writeJson(file, { ...this.tokensHanded(sessionId), [recordingId]: n });
+  }
+
   meetingOfSession(sessionId) {
     if (!sessionId) return null;
     if (this.m && this.m.captureSessionId === sessionId) return this.m.id || sessionId;

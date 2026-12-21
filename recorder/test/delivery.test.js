@@ -16,8 +16,8 @@ const { FakeCaptureClient, binaryError, tick, until } = require('./helpers');
 const FAST = { commandMs: 100, finishWaitMs: 200, lookEveryMs: 20, tokenEveryMs: 40, shutdownMs: 50, resumeMs: 5, restartMs: 20 };
 
 /** A delivery with its listeners written down. ours: the capture sessions that are this app's meetings. */
-function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing } = {}) {
-  FakeCaptureClient.reset();
+function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing, kept = null, relaunch = false } = {}) {
+  if (!relaunch) FakeCaptureClient.reset();
   FakeCaptureClient.local = true;
   const seen = { states: [], ready: [], failed: [], logs: [], tokens: 0 };
   const known = new Set(ours);
@@ -35,6 +35,7 @@ function setup({ ours = ['cap-1'], token = () => 'tok', open = null, timing } = 
     onReady: (sessionId, record) => seen.ready.push([sessionId, record]),
     onFailed: (sessionId, reason) => seen.failed.push([sessionId, reason]),
     ...(open ? { open } : {}),
+    ...(kept ? { tokens: { read: (sessionId, recordingId) => kept.get(recordingId), write: (sessionId, recordingId, n) => kept.set(recordingId, n) } } : {}),
     timing: { ...FAST, ...(timing || {}) },
   });
   return { d, seen, known };
@@ -185,27 +186,95 @@ test('trouble on the way: "still trying" is shown and waited out; "gave up for n
   await until(() => client.calls.some((c) => c[0] === 'shutdown'), 500, 'the kept process to end');
 });
 
-test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once, a few times per file, then the capture program has the last word [FILE-06b]', async () => {
+const accepted = () => FakeCaptureClient.files.map((f) => (f.tokens || []).length);
+
+test('capture 0.3.10: a token VideoDB rejected twice gets a fresh one at once; the first token and three replacements are the most a file gets, by any path [FILE-06b]', async () => {
   const { d, seen } = setup();
   const client = await recorded(d);
   d.keep(client, 'cap-1');
   client.fileReady();
-  await until(() => relays(client).length === 1);
+  await until(() => accepted()[0] === 1, 500, 'the first token');
+  for (let i = 2; i <= 4; i += 1) {
+    client.tokenError(); // the file is waiting for a token again, as the capture program says
+    await until(() => accepted()[0] === i, 500, `accepted token ${i}`);
+  }
+  assert.equal(new Set(FakeCaptureClient.files[0].tokens).size, 4, 'every hand-over is a new token');
+  // The capture program waits again, and asks (and the look finds it waiting): neither gets a fifth token.
+  FakeCaptureClient.files[0].stage = 'awaiting_token';
+  client.binaryManager.emit('recording-token-needed', { recordingId: FakeCaptureClient.files[0].recordingId, sessionId: 'cap-1', stage: 'awaiting_token' });
+  await until(() => seen.failed.length === 1, 1000, 'the end of the tries');
+  await tick(80);
+  assert.deepEqual(accepted(), [4], 'no fifth accepted token, not from the asking nor from the polling');
+  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']], 'the call shows the existing could-not-be-processed state');
+  assert.ok(!JSON.stringify(seen.logs).includes('tok-'), 'no token is logged');
+  await d.shutdown();
+});
+
+test('capture 0.3.10: the cap on a file\'s tokens survives a relaunch, which does not start the count again [FILE-06d]', async () => {
+  const kept = new Map();
+  const first = setup({ kept });
+  const client = await recorded(first.d);
+  first.d.keep(client, 'cap-1');
+  client.fileReady();
+  await until(() => accepted()[0] === 1, 500);
   for (let i = 2; i <= 4; i += 1) {
     client.tokenError();
-    await until(() => relays(client).length === i, 500, `fresh token ${i}`);
+    await until(() => accepted()[0] === i, 500);
   }
-  assert.equal(new Set(relays(client).map((r) => r.uploadToken)).size, 4, 'every hand-over is a new token');
-  client.tokenError();
-  await tick(60);
-  assert.equal(relays(client).length, 4, 'not a loop: after three replacements it waits for the capture program');
-  assert.ok(seen.logs.some((l) => l.msg === 'recording file: VideoDB keeps rejecting its token, waiting for the capture program'));
-  assert.ok(!JSON.stringify(seen.logs).includes('tok-'), 'no token is logged');
-  assert.deepEqual(seen.failed, []);
-  // Its own final answer ends the file as before.
-  client.relayFailed({ retrying: false, retryable: false });
-  assert.deepEqual(seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.equal([...kept.values()][0], 4, 'kept for the next launch');
+  await first.d.shutdown();
+
+  // The app starts again: a new delivery, a new capture process, the same file still waiting for a token.
+  const again = setup({ kept, relaunch: true });
+  const sender = new FakeCaptureClient({ sessionToken: 'st' });
+  again.d.watch(sender);
+  FakeCaptureClient.files[0].stage = 'awaiting_token';
+  again.d.keep(sender, 'cap-1', { several: true });
+  await until(() => again.seen.failed.length === 1, 1000, 'the file is not handed a fresh count');
+  await tick(120);
+  assert.deepEqual(accepted(), [4]);
+  assert.deepEqual(again.seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.equal(again.seen.failed.length, 1, 'said once, however often the capture program asks');
+  await again.d.shutdown();
+});
+
+test('capture 0.3.10: after a launch (several files to choose from) a token-error still gets the selected file its replacement token [FILE-06e]', async () => {
+  const { d } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-1', sessionId: 'cap-1', stage: 'awaiting_token', durationSeconds: 300, partial: false, partialReason: null, error: null, result: null, owner: client });
+  d.keep(client, 'cap-1', { several: true }); // what a launch makes of a meeting whose file is still to come
+  await until(() => accepted()[0] === 1, 1000, 'the first token, after the list chose the file');
+  assert.equal(d.job('cap-1').recordingId, 'live-cap-1-1');
+  client.tokenError({ sessionId: 'cap-1', staleListing: true }); // the list still says uploading: only the event tells
+  await until(() => accepted()[0] === 2, 1000, 'the replacement token');
+  assert.equal(new Set(FakeCaptureClient.files[0].tokens).size, 2);
   await d.shutdown();
+});
+
+test('capture 0.3.10: a file the capture program stopped sending for good does not hide a sibling that can still go; only when none is left does the call fail [FILE-06f]', async () => {
+  const { d, seen } = setup();
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  const file = (recordingId, extra) => ({ recordingId, sessionId: 'cap-1', durationSeconds: 60, partial: false, partialReason: null, error: null, result: null, owner: client, ...extra });
+  FakeCaptureClient.files.push(file('live-cap-1-1', { stage: 'failed', durationSeconds: 600, retryable: false, error: 'Server rejected media' }));
+  FakeCaptureClient.files.push(file('live-cap-1-2', { stage: 'awaiting_token', durationSeconds: 120 }));
+  d.keep(client, 'cap-1', { several: true });
+  await until(() => accepted()[1] === 1, 1000, 'the token for the file that can still go');
+  assert.equal(accepted()[0] || 0, 0, 'none for the one that is final');
+  assert.deepEqual(seen.failed, [], 'the call is not over');
+  await d.shutdown();
+
+  const none = setup();
+  const c2 = new FakeCaptureClient({ sessionToken: 'st' });
+  none.d.watch(c2);
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-1', sessionId: 'cap-1', stage: 'failed', durationSeconds: 600, retryable: false, partial: false, partialReason: null, error: 'x', result: null, owner: c2 });
+  FakeCaptureClient.files.push({ recordingId: 'live-cap-1-2', sessionId: 'cap-1', stage: 'failed', durationSeconds: 120, retryable: false, partial: false, partialReason: null, error: 'x', result: null, owner: c2 });
+  none.d.keep(c2, 'cap-1', { several: true });
+  await until(() => none.seen.failed.length === 1, 1000, 'no usable file left');
+  assert.deepEqual(none.seen.failed, [['cap-1', 'delivery_failed']]);
+  assert.deepEqual(accepted(), [0, 0]);
+  await none.d.shutdown();
 });
 
 test('capture 0.3.10: a file the capture program stopped sending for good (retryable false) is not handed another token after a restart [FILE-06c]', async () => {

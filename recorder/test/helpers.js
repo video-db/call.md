@@ -656,7 +656,8 @@ class FakeCaptureClient extends EventEmitter {
     if (!f) throw binaryError('RELAY_REJECTED', 'No such recording');
     if (typeof params.uploadToken !== 'string' || !params.uploadToken) throw binaryError('RELAY_REJECTED', 'Fresh uploadToken required');
     if (f.stage === 'recording' || f.stage === 'finalizing') throw binaryError('RELAY_REJECTED', 'Recording is not finalized');
-    if (f.sender === this && f.stage === 'uploading') throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    if (f.sender === this && f.stage === 'uploading' && !f.wantsToken) throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    f.wantsToken = false;
     f.tokens = [...(f.tokens || []), params.uploadToken];
     if (f.stage !== 'complete') f.stage = 'uploading';
     f.sender = this;
@@ -694,8 +695,10 @@ class FakeCaptureClient extends EventEmitter {
   }
 
   /** Capture 0.3.10: VideoDB rejected the same token twice; the capture program waits for a fresh one. */
-  tokenError({ sessionId = this.sessionId, error = 'Token rejected' } = {}) {
+  tokenError({ sessionId = this.sessionId, error = 'Token rejected', staleListing = false } = {}) {
     const f = this.fileOf(sessionId);
+    f.wantsToken = true; // the capture program waits for a fresh token, as it says
+    if (f.stage === 'uploading' && !staleListing) f.stage = 'awaiting_token'; // (a listing may still say uploading for a moment)
     this.binaryManager.emit('recording-token-error', { recordingId: f.recordingId, sessionId: f.sessionId, error, fileRetained: true, stage: 'uploading' });
   }
 

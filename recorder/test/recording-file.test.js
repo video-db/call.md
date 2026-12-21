@@ -110,6 +110,24 @@ async function recordAndStop(ctx, title = 'Pricing call') {
   return { m, c };
 }
 
+test('capture 0.3.10: how many upload tokens a file got is kept beside its meeting, and a new launch reads it back (no token is kept)', async (t) => {
+  const first = setup({ signedIn: false });
+  t.after(() => first.rec.shutdown());
+  const id = '2026-01-01-1000-call-tok';
+  const dir = P.meetingDir(first.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  store.writeJson(path.join(dir, 'info.json'), { started_at: new Date().toISOString(), capture_session_id: 'session-tok', status: 'complete' });
+  assert.deepEqual(first.rec.tokensHanded('session-tok'), {});
+  first.rec.keepTokensHanded('session-tok', 'rec-a', 2);
+  first.rec.keepTokensHanded('session-tok', 'rec-b', 4);
+  assert.deepEqual(first.rec.tokensHanded('session-tok'), { 'rec-a': 2, 'rec-b': 4 });
+  const again = setup({ signedIn: false, dataDir: first.dataDir });
+  t.after(() => again.rec.shutdown());
+  assert.deepEqual(again.rec.tokensHanded('session-tok'), { 'rec-a': 2, 'rec-b': 4 }, 'a relaunch does not start the count again');
+  assert.deepEqual(again.rec.tokensHanded('someone-elses'), {}, 'a stranger\'s capture session keeps nothing');
+  assert.match(fs.readFileSync(path.join(dir, 'delivery-tokens.json'), 'utf8'), /^\{\s*"rec-a": 2,\s*"rec-b": 4\s*\}\s*$/);
+});
+
 test('a call recorded into a file: its process is kept after Stop, gets a fresh token, and the video VideoDB makes of the file is the recording [FILE-20]', async () => {
   const ctx = setup();
   ctx.rec.start({ title: 'Pricing call' });

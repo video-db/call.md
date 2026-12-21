@@ -76,6 +76,8 @@ window.callmd.on('widget', (msg) => {
     if (before.names !== state.names || JSON.stringify(before.people) !== JSON.stringify(state.people)) caps.dirty = true;
     // "Let people know you're recording" is only about a recording that runs.
     if (state.status !== 'recording' && state.status !== 'paused') CAP.dropMessages(messages, 'notice');
+    // Any recording start, pause, stop or save dismisses What's new immediately.
+    if (state.status !== 'idle') CAP.dropMessages(messages, 'whatsnew');
   } else if (msg.type === 'toggle-minimise') {
     toggleCompact();
   } else if (msg.type === 'caption') {

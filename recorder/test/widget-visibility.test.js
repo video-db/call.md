@@ -84,7 +84,7 @@ function boot(show = 'always', platform = 'win32') {
     setupStepNow: () => 0, setupShowing: () => false, setupPillSeen: () => ({ kind: 'setup' }),
     questions: new (require('../lib/prompts').Questions)(),
     applyContentProtection() {}, placeWidget() {}, Layout: { forPage: () => ({}) },
-    tipSoon() {}, trackControl() {}, refreshTray() {}, syncCalendarCard() {}, previewsFor() {},
+    tipSoon() {}, whatsNewSoon() {}, trackControl() {}, refreshTray() {}, syncCalendarCard() {}, previewsFor() {},
     watchPermissions() {}, pushState() { calls.push(ctx.widget.visible ? 'visible' : 'hidden'); },
   };
   vm.runInNewContext([

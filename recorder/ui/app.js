@@ -186,7 +186,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pendingPulse: '', pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   const recordingBusy = () => {
     const r = S.state.recording || {};
     return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
@@ -1561,6 +1561,7 @@
     }
     if (recordingBusy()) {
       S.seeItRun++;
+      S.pendingPulse = '';
       clearPulse();
       closeHelpMenu();
       S.windowNote = '';
@@ -1573,6 +1574,11 @@
     header();
     if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'whats-new') renderWhatsNew(); else if (S.view === 'call') page.rail.updateAsk(ctx);
     $('content').setAttribute('aria-busy', 'false');
+    if (S.pendingPulse && !recordingBusy()) {
+      const sel = S.pendingPulse;
+      S.pendingPulse = '';
+      root.requestAnimationFrame(() => pulseInWindow(sel));
+    }
   }
   async function refreshState() {
     if (S.pending) return; S.pending = true;
@@ -1660,15 +1666,29 @@
         focusRow = message.row;
         S.query = $('call-search').value = '';
         showCalls();
-      } else if (message.id) openCall(message.id);
-      else if (message.view === 'connect') showConnect();
+      } else if (message.id) {
+        const pulse = typeof message.pulse === 'string' && !recordingBusy() ? message.pulse : '';
+        S.pendingPulse = '';
+        Promise.resolve(openCall(message.id)).then(() => {
+          if (!pulse || recordingBusy()) return;
+          root.requestAnimationFrame(() => { if (!recordingBusy() && !pulseInWindow(pulse)) S.pendingPulse = pulse; });
+        });
+      } else if (message.view === 'connect') showConnect();
       else if (message.view === 'whats-new') { if (recordingBusy()) showCalls(); else showWhatsNew(message.notes === true); }
       else if (message.view === 'settings') { if (S.view !== 'settings') showSettings(message.tab, message.rows); }
-      else showCalls(message.search === true);
+      else {
+        const note = typeof message.note === 'string' && !recordingBusy() ? text(message.note) : '';
+        const pulse = typeof message.pulse === 'string' && !recordingBusy() ? message.pulse : '';
+        S.pendingPulse = '';
+        if (note) { S.windowNote = note; S.listStamp = ''; }
+        showCalls(message.search === true, { keepNote: Boolean(note) });
+        if (pulse) root.requestAnimationFrame(() => { if (!recordingBusy() && !pulseInWindow(pulse)) S.pendingPulse = pulse; });
+      }
     } else if (message.type === 'education-interrupt') {
       const cur = S.state.recording || {};
       S.state = { ...S.state, recording: { ...cur, status: cur.status && cur.status !== 'idle' ? cur.status : 'starting' } };
       S.seeItRun++;
+      S.pendingPulse = '';
       clearPulse();
       closeHelpMenu();
       S.windowNote = '';

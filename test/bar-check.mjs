@@ -4590,3 +4590,117 @@ test('bar panel and transcript icons settle to stationary device-pixel offsets w
     }
   }
 });
+
+test("What's new bar card: shown once, hidden while recording, See it closes and opens, Reduce Motion", async t => {
+  const items = [
+    { id: 'chat', title: 'Chat with the meeting', body: 'Ask Codex or Claude Code on any call page.', target: 'settings.ai.chat' },
+    { id: 'capture', title: 'Pause just your screen', body: 'Audio keeps recording.', target: 'settings.recording.capture' },
+    { id: 'search', title: 'Search across Settings', body: 'Filter all eight sections.', target: 'settings.search' },
+  ];
+  const card = { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items };
+
+  // Reduce Motion: static card, matching bar card width, sparkle tile, single shown receipt, actions and recording dismissal.
+  const page = await fixture(t, 'light', 1);
+  await page.setViewportSize({ width: 560, height: 360 });
+  await show(page, 'idle', { screen: { available: true, display: 1, state: 'idle', label: 'Display 1' } });
+  await page.evaluate(() => { sent.length = 0; });
+
+  // Covered by a question pill: never reports whatsnew-shown.
+  await page.evaluate(c => {
+    emit({ type: 'pill', pill: { kind: 'signin', text: 'Sign in with VideoDB' } });
+    emit({ type: 'flash', flash: c });
+  }, card);
+  await page.waitForTimeout(100);
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'whatsnew-shown')), []);
+  await page.evaluate(() => emit({ type: 'pill', pill: null }));
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#panel[data-kind="whatsnew"]').count(), 0, 'dropped after being covered');
+
+  // Visible while idle: renders at standard 360 px width with no animations under Reduce Motion.
+  await page.evaluate(c => { sent.length = 0; emit({ type: 'flash', flash: c }); }, card);
+  await page.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+  const box = await clientBox(page, '#panel');
+  assert.equal(Math.round(box.width), 360);
+  const details = await page.evaluate(() => ({
+    title: document.getElementById('msg-tag').textContent,
+    tileIcon: document.getElementById('msg-tile').dataset.icon,
+    tileTone: document.getElementById('msg-tile').className,
+    rows: document.querySelectorAll('#panel .wn-row').length,
+    notes: document.querySelector('#panel .wn-notes')?.textContent,
+    done: document.querySelector('#panel .wn-done')?.textContent,
+    shown: sent.filter(m => m.type === 'whatsnew-shown'),
+    runningAnims: document.getElementById('panel').getAnimations({ subtree: true }).filter(a => a.playState === 'running').length,
+  }));
+  assert.deepEqual(details, {
+    title: 'What’s new in 2.3.0',
+    tileIcon: 'sparkle',
+    tileTone: 'msg-tile tone-ask',
+    rows: 3,
+    notes: 'Release notes',
+    done: 'Done',
+    shown: [{ type: 'whatsnew-shown', version: '2.3.0' }],
+    runningAnims: 0,
+  });
+
+  // See it closes the card and reports the target.
+  await page.evaluate(() => { sent.length = 0; });
+  await page.locator('#panel .wn-see').first().click();
+  await page.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
+  assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'whatsnew-action')), [
+    { type: 'whatsnew-action', act: 'see-it', version: '2.3.0', target: 'settings.ai.chat' },
+  ]);
+
+  // Done, Release notes and × each close the card with their action.
+  for (const [sel, act] of [['#panel .wn-done', 'done'], ['#panel .wn-notes', 'notes'], ['#msg-close', 'close']]) {
+    await page.evaluate(c => { sent.length = 0; emit({ type: 'flash', flash: c }); }, card);
+    await page.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+    await page.locator(sel).click();
+    await page.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'whatsnew-action')), [
+      { type: 'whatsnew-action', act, version: '2.3.0' },
+    ]);
+  }
+
+  // Every non-idle recording state removes the card at once and reports whatsnew-gone.
+  for (const status of ['starting', 'recording', 'paused', 'stopping']) {
+    await show(page, 'idle');
+    await page.evaluate(c => { sent.length = 0; emit({ type: 'flash', flash: c }); }, card);
+    await page.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+    await show(page, status);
+    await page.waitForFunction(() => panel.hidden || panel.dataset.kind !== 'whatsnew');
+    assert.deepEqual(await page.evaluate(() => sent.filter(m => m.type === 'whatsnew-gone')), [
+      { type: 'whatsnew-gone', version: '2.3.0' },
+    ], `gone on ${status}`);
+  }
+
+  // Normal motion at 1.5x: card rises in, settles cleanly, and icons snap inside 0.03 device pixels.
+  const animPage = await browser.newPage({ colorScheme: 'light', deviceScaleFactor: 1.5, reducedMotion: 'no-preference', offline: true, viewport: { width: 560, height: 360 } });
+  t.after(() => animPage.close());
+  animPage.on('pageerror', e => errors.push(e.message));
+  await animPage.addInitScript(() => {
+    const handlers = [];
+    window.sent = [];
+    window.emit = msg => handlers.forEach(fn => fn(msg));
+    window.callmd = { on: (_, fn) => handlers.push(fn), send: (_, msg) => sent.push(msg), invoke: async () => [] };
+  });
+  await animPage.goto(new URL('../recorder/ui/widget.html', import.meta.url).href);
+  await animPage.evaluate(() => document.fonts.ready.then(() => true));
+  await show(animPage, 'idle');
+  await animPage.evaluate(c => emit({ type: 'flash', flash: c }), card);
+  await animPage.locator('#panel.banner.show[data-kind="whatsnew"]').waitFor();
+  await animPage.waitForFunction(() => {
+    const busy = panel.getAnimations({ subtree: true }).some(a => a.playState === 'running');
+    return panel.classList.contains('show') && !busy;
+  });
+  const iconErrs = await animPage.evaluate(() => [...document.querySelectorAll('#panel svg[data-display-icon]')].map(svg => {
+    const r = svg.getBoundingClientRect();
+    const dpr = devicePixelRatio;
+    return {
+      icon: svg.dataset.displayIcon,
+      errX: Math.abs(r.left * dpr - Math.round(r.left * dpr)),
+      errY: Math.abs(r.top * dpr - Math.round(r.top * dpr)),
+    };
+  }));
+  assert.ok(iconErrs.length >= 2);
+  for (const e of iconErrs) assert.ok(e.errX < 0.03 && e.errY < 0.03, `${e.icon}: (${e.errX}, ${e.errY})`);
+});

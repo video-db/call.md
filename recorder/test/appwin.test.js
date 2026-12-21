@@ -803,3 +803,19 @@ test('onDismiss fires when the app window is hidden, minimised, closed or taskba
   assert.equal(tw.isMinimized(), true);
   assert.ok(taskbarDismissed >= 1, 'taskbar close-to-minimise');
 });
+
+test('open forwards See it pulse and missing-target note once and clears openingSeeIt afterwards', () => {
+  const h = harness();
+  h.controller.open('call-1', { pulse: '#tab-Transcript' });
+  const w = h.current();
+  w.webContents.emit('did-finish-load');
+  same(w.sent.find(([, m]) => m.type === 'open'), ['app', { type: 'open', id: 'call-1', view: 'calls', pulse: '#tab-Transcript' }]);
+
+  w.sent.length = 0;
+  h.controller.open(null, { view: 'calls' });
+  same(w.sent.find(([, m]) => m.type === 'open'), ['app', { type: 'open', id: null, view: 'calls' }]);
+
+  w.sent.length = 0;
+  h.controller.open(null, { view: 'calls', note: 'Sign in to see this' });
+  same(w.sent.find(([, m]) => m.type === 'open'), ['app', { type: 'open', id: null, view: 'calls', note: 'Sign in to see this' }]);
+});

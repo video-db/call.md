@@ -814,3 +814,46 @@ test('a tip about Call.md: it carries its id, holds under the pointer, and goes 
   C.pushMessage(hint, { kind: 'hint', id: 'pin', text: 'Copied' }, T0);
   assert.equal(hint.current.id, undefined, 'only a tip carries an id');
 });
+
+test('a What’s new bar card waits behind Saved, stays untimed, deduplicates by version and drops when covered', () => {
+  const items = [
+    { id: 'chat', title: 'Chat with the meeting', body: 'Ask on any call page.', target: 'settings.ai.chat' },
+    { id: 'search', title: 'Search Settings', body: 'Filter all sections.', target: 'settings.search' },
+    { id: 'open-calls', title: 'Choose where calls open', body: 'VideoDB or Call.md.', target: 'settings.general.openCalls' },
+    { id: 'extra', title: 'Dropped fourth item', body: 'Past the cap.', target: 'calls.comingUp' },
+  ];
+  const q = C.createMessages();
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', items: [] }, T0), false, 'empty items ignored');
+  assert.equal(C.pushMessage(q, { kind: 'saved', slot: 'saved', tag: 'Saved', text: 'Saved call' }, T0), true);
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items }, T0), true);
+  assert.equal(q.current.kind, 'saved', 'never preempts Saved');
+  assert.equal(q.waiting.length, 1);
+  assert.equal(C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items }, T0), false, 'dedupes same version');
+  assert.equal(q.waiting[0].items.length, 3, 'caps at three items');
+  assert.equal(q.waiting[0].ms, 0, 'untimed card has no drain clock');
+
+  // After Saved clears, What's new shows and stays open across long ticks while idle.
+  C.dismissMessage(q);
+  assert.equal(C.tickMessages(q, T0 + 1000).kind, 'whatsnew');
+  assert.equal(C.tickMessages(q, T0 + 300_000).kind, 'whatsnew', 'stays open until dismissed');
+
+  // A higher-priority message preempts What's new without requeuing it.
+  C.pushMessage(q, { kind: 'hint', text: 'Something happened' }, T0 + 301_000);
+  assert.equal(q.current.kind, 'hint');
+  assert.equal(q.waiting.some((m) => m.kind === 'whatsnew'), false);
+
+  // Covered (question pill or hidden controls) drops it immediately.
+  C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items }, T0 + 302_000);
+  C.dismissMessage(q);
+  assert.equal(C.tickMessages(q, T0 + 303_000).kind, 'whatsnew');
+  assert.equal(C.tickMessages(q, T0 + 304_000, { covered: true }), null, 'drops when covered');
+  assert.equal(C.tickMessages(q, T0 + 305_000), null, 'does not reappear after cover');
+
+  // clearSlot and dropMessages remove it immediately.
+  C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items }, T0 + 306_000);
+  assert.equal(C.clearSlot(q, 'whatsnew'), true);
+  assert.equal(q.current, null);
+  C.pushMessage(q, { kind: 'whatsnew', slot: 'whatsnew', version: '2.3.0', tag: 'What’s new in 2.3.0', items }, T0 + 307_000);
+  assert.equal(C.dropMessages(q, 'whatsnew'), true);
+  assert.equal(q.current, null);
+});

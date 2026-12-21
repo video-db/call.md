@@ -19,6 +19,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   let paneOpen = false;
   let openingTab = null, openingRows;
   let openingNotes = false;
+  let openingSeeIt = null;
   let win = null;
   let selected = null;
   let focusRow = null;
@@ -178,13 +179,14 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   }
   function sendOpen() {
     const target = view === 'settings' ? { ...(openingTab && { tab: openingTab }), ...(openingRows && { rows: openingRows }) } : {};
-    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}), ...(view === 'whats-new' && openingNotes ? { notes: true } : {}) });
-    if (ready) { focusRow = null; openingNotes = false; }
+    send({ type: 'open', id: selected, view, ...target, ...(focusRow ? { row: focusRow } : {}), ...(view === 'whats-new' && openingNotes ? { notes: true } : {}), ...(view !== 'settings' && openingSeeIt ? openingSeeIt : {}) });
+    if (ready) { focusRow = null; openingNotes = false; openingSeeIt = null; }
   }
-  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null, notes = false } = {}) {
+  function open(id = null, { background: behind = false, minimised = false, view: wanted = null, row = null, notes = false, pulse = null, note = null } = {}) {
     const started = x11 && !behind && process.hrtime.bigint();
     focusRow = row;
     openingNotes = Boolean(wanted === 'whats-new' && notes);
+    openingSeeIt = pulse || note ? { ...(pulse && { pulse }), ...(note && { note }) } : null;
     selected = id; loaded = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {

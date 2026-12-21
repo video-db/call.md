@@ -102,7 +102,7 @@ function watchShape() {
     const parts = [];
     for (const el of elements) {
       if (el.hidden) continue;
-      if (el === msgClose && (!panel.matches('.banner.pointer-in:not(.morphing)') || panel.hidden)) continue;
+      if (el === msgClose && (panel.dataset.kind === 'whatsnew' || !panel.matches('.banner.pointer-in:not(.morphing)') || panel.hidden)) continue;
       if (el.getAnimations().some((a) => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)) schedule();
       const style = getComputedStyle(el);
       if (style.opacity === '0') continue;

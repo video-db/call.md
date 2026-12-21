@@ -1,0 +1,1 @@
+- **What’s new card**: After updating, a one-time card above the idle bar highlights up to three new features with See it, Release notes and Done. It waits while recording or during setup and steps aside when a recording starts.

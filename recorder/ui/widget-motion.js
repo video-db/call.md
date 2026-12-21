@@ -76,7 +76,7 @@ function panelSize() {
 function keyFor(mode) {
   // A question is the same question while its words count down; a toast is a new one when its words change.
   if (mode === 'msg') return `msg|${pill.kind || ''}|${pill.slot || ''}|${pill.tag || ''}`;
-  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.tag || ''}|${flash.text || ''}`;
+  if (mode === 'flash') return `flash|${flash.kind || ''}|${flash.version || ''}|${flash.tag || ''}|${flash.text || ''}`;
   if (mode === 'setup') return `setup|${pill && pill.step}`;
   return mode;
 }
@@ -335,6 +335,7 @@ function render() {
   renderPanel();
   holdPeek();
   tipCardSync();
+  whatsNewCardSync();
   placeStack();
   tipSync();
 }

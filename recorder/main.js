@@ -1010,6 +1010,7 @@ function setPill(slot, pill) {
   questions.set(slot, pill);
   if (pill && slot === 'recorder') lastRecorderPillAt = Date.now();
   renderPill(Boolean(pill));
+  if (!pill && !questions.current() && recorder && recorder.status === 'idle') whatsNewSoon(800);
 }
 
 /** Refreshes an open question in place without moving it to the front. */
@@ -1222,7 +1223,10 @@ function onRecorderState(snap) {
   if (status !== prev) {
     if (!live(status)) endDuring('stopped');
     else if (!duringTicker) duringTicker = setInterval(duringStep, DURING_TICK_MS);
-    if (prev === 'idle' && status !== 'idle') stopAgentRuns('recording');
+    if (prev === 'idle' && status !== 'idle') {
+      stopAgentRuns('recording');
+      whatsNewGone();
+    }
     if (status !== 'recording') dropCard('ended');
     if (!live(status) && confirmingQuit()) setPill('quit', null);
     if (status === 'recording' && !live(prev) && widget && !widget.isVisible()) setWidgetVisible(true);
@@ -1264,6 +1268,7 @@ function onRecorderState(snap) {
       hideWhenIdle();
       guideSignIn();
       tipSoon(15_000); // after the Saved card
+      whatsNewSoon(Date.now() < lastSavedCardUntil ? 10_000 : 800);
     }
     if (status === 'idle' && idleWaiters.length) {
       const waiting = idleWaiters;
@@ -1314,7 +1319,9 @@ function flash(f) {
     sendWidget({ type: 'flash-clear', slot: msg.slot });
     return;
   }
-  if (!msg || !msg.text) return;
+  const isWhatsNew = Boolean(msg && msg.kind === 'whatsnew' && Array.isArray(msg.items) && msg.items.length > 0);
+  if (!msg || (!msg.text && !isWhatsNew)) return;
+  if (msg.kind === 'saved') lastSavedCardUntil = Date.now() + 9000;
   if (msg.kind === 'nudge' && msg.tip && typeof msg.tip === 'object') msg = coachTip(msg);
   if (msg.kind === 'saved') msg = savedWithAsk(msg);
   const route = Q.routeFlash(msg.kind || 'alert', widgetShown());
@@ -1465,7 +1472,10 @@ function niceCoachTip(id) {
 function setWidgetVisible(visible, { byPerson = false } = {}) {
   setSettings({ widget: { visible } });
   if (!widget || widget.isDestroyed()) return;
-  if (visible && recorder && recorder.status === 'idle') tipSoon(3000);
+  if (visible && recorder && recorder.status === 'idle') {
+    tipSoon(3000);
+    whatsNewSoon(800);
+  }
   if (widgetGate) widgetGate.visible(visible, byPerson);
   else if (visible) widget.showInactive();
   else widget.hide();
@@ -2228,6 +2238,7 @@ function countIn(phase, go = false) {
     return { ok: false };
   }
   counting = true;
+  whatsNewGone();
   if (recorder && auth && auth.status().signedIn) recorder.warmStart().catch((error) => log('warn', 'warming up the start failed', { error: String(error) }));
   return { ok: true };
 }
@@ -2869,6 +2880,7 @@ ipcMain.on('widget', (event, msg) => {
       widgetShapeId = msg.shapeId;
       if (windows.shapeWidget()) sendWidget({ type: 'shape' });
       tipSoon(8000); // the controls are up: a tip a little later, once setup or a question has had its say
+      whatsNewSoon(800);
       // The transcript so far first (a page that reloaded during a recording), then the state it follows.
       sendWidget({ type: 'transcript', snapshot: CAP.snapshot(txModel) });
       pushState();
@@ -2906,6 +2918,19 @@ ipcMain.on('widget', (event, msg) => {
     case 'tip-go':
       // A tip picked in the coach button's list while the transcript is in its side panel: it goes to the row there.
       if (sidePanel && Number.isInteger(msg.id)) sidePanel.send({ type: 'tip-go', id: msg.id });
+      break;
+    case 'whatsnew-shown':
+      if (barWhatsNew && barWhatsNew.version === msg.version && !barWhatsNew.shown) {
+        barWhatsNew.shown = true;
+        barWhatsNew.at = Date.now();
+        educationMark('card', barWhatsNew.version);
+      }
+      break;
+    case 'whatsnew-gone':
+      if (barWhatsNew && (!msg.version || barWhatsNew.version === msg.version)) barWhatsNew = null;
+      break;
+    case 'whatsnew-action':
+      useWhatsNewCard(String(msg.act || ''), String(msg.version || ''), typeof msg.target === 'string' ? msg.target : '');
       break;
     case 'tip-shown':
       // A tip about Call.md is on screen (ui/widget-panel.js tipCardSync): it counts now, once.
@@ -2957,6 +2982,7 @@ ipcMain.on('widget', (event, msg) => {
     case 'list-open':
       if (msg.open && !listOpen) panelBeforeList = parts.panel;
       listOpen = msg.open === true;
+      if (!listOpen && recorder && recorder.status === 'idle') whatsNewSoon(800);
       break;
     case 'during-show':
       if (during) showDuring(during);
@@ -3952,9 +3978,76 @@ function educationPoint(step) {
   appWindow && appWindow.refresh();
   return { ok: true };
 }
+let barWhatsNew = null; // { version, at, shown }: the one-time bar card sent, until shown/closed/gone
+let whatsNewTimer = null;
+let whatsNewLooking = false;
+let lastSavedCardUntil = 0;
+function barWhatsNewOn() {
+  return Boolean(barWhatsNew) && Date.now() - barWhatsNew.at < (barWhatsNew.shown ? 600_000 : 25_000);
+}
+function whatsNewCardContext(sharing = false) {
+  const s = getSettings();
+  const status = recorder ? recorder.status : 'idle';
+  return {
+    platform: process.platform,
+    signedIn: Boolean(auth && auth.status().signedIn),
+    on: s.show_tips !== false,
+    dnd: dndActive(),
+    recording: counting || status !== 'idle' || Boolean(recorder?.m?.live) || Boolean(recorder?.startPromise),
+    sharing: Boolean(sharing),
+    setupOpen: setupShowing(),
+    question: Boolean(questions.current()),
+    cardOpen: listOpen || callCards.length > 0 || barTipOn() || Date.now() < lastSavedCardUntil,
+  };
+}
+function whatsNewGone() {
+  clearTimeout(whatsNewTimer);
+  whatsNewTimer = null;
+  const had = Boolean(barWhatsNew);
+  barWhatsNew = null;
+  widgetQueue = widgetQueue.filter((m) => !(m && m.type === 'flash' && m.flash && m.flash.slot === 'whatsnew'));
+  if (had) sendWidget({ type: 'flash-clear', slot: 'whatsnew' });
+}
+async function considerWhatsNew() {
+  if (!recorder || !auth || quitting || exiting || !widgetShown() || whatsNewLooking || barWhatsNewOn()) return null;
+  const version = PLUGIN.version || pkg.version;
+  const { content } = whatsNewBundle(version);
+  const canShow = (sharing) => Education.showCard(getSettings().education, version, content, whatsNewCardContext(sharing));
+  if (!canShow(false)) return null;
+  whatsNewLooking = true;
+  let sharing;
+  try {
+    sharing = SS.sharingFrom({ platform: RECORD_PLATFORM, windows: await screenWindows() }) === true;
+  } finally {
+    whatsNewLooking = false;
+  }
+  if (!recorder || !auth || quitting || exiting || !widgetShown() || barWhatsNewOn() || !canShow(sharing)) return null;
+  const items = Education.highlightsFor(content, { platform: process.platform, signedIn: Boolean(auth && auth.status().signedIn) });
+  if (!items.length) return null;
+  barWhatsNew = { version, at: Date.now(), shown: false };
+  flash({ kind: 'whatsnew', slot: 'whatsnew', version, tag: `What’s new in ${version}`, items });
+  return version;
+}
+function whatsNewSoon(ms = 800) {
+  clearTimeout(whatsNewTimer);
+  whatsNewTimer = setTimeout(() => { considerWhatsNew().catch(report); }, ms);
+  whatsNewTimer.unref();
+}
+function useWhatsNewCard(act, version, target) {
+  const current = version || (barWhatsNew && barWhatsNew.version) || PLUGIN.version || pkg.version;
+  whatsNewGone();
+  if (current) educationMark('card', current);
+  if (act === 'notes') {
+    if (appWindow) appWindow.open(null, { view: 'whats-new', notes: true });
+    if (IS_MAC) app.focus({ steal: true });
+    return;
+  }
+  if (act === 'see-it' && target) educationSeeIt(target, { open: true }).catch(report);
+}
 function educationMark(what, step) {
   if (what === 'replay' && educationContext().recording) return { ok: false, reason: 'recording' };
   if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
+  if (what === 'page') whatsNewGone();
   const e = Education.mark(getSettings().education, what, step);
   if (what !== 'step' || educationPointer === step) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   trySettings({ education: e });
@@ -3968,6 +4061,7 @@ function educationMark(what, step) {
  * start can still stop at sign-in or fail (educationRecorded ticks Record once capture is really running).
  */
 function educationInterrupt() {
+  whatsNewGone();
   if (typeof educationSeeItEpoch === 'number') educationSeeItEpoch++;
   const was = educationPointer;
   educationPointer = null;
@@ -3985,26 +4079,31 @@ function educationInterrupt() {
     }
   });
 }
-async function educationSeeIt(target) {
+async function educationSeeIt(target, { open = false } = {}) {
   if (typeof target !== 'string') return { ok: false, reason: 'unknown' };
   if (educationContext().recording) return { ok: false, reason: 'recording' };
   const hasWindow = typeof appWindow?.window === 'function';
   const windowOpen = (w) => Boolean(w && appWindow.window() === w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
   const originWin = hasWindow ? appWindow.window() : null;
-  if (hasWindow && !windowOpen(originWin)) return { ok: false, reason: 'superseded' };
+  if (!open && hasWindow && !windowOpen(originWin)) return { ok: false, reason: 'superseded' };
+  const keepOrigin = hasWindow && (!open || windowOpen(originWin));
   const epoch = ++educationSeeItEpoch;
   if (educationPointer) { educationPointer = null; appWindow?.settingsPost({ type: 'unpoint' }); }
   const signed = auth ? auth.status() : {};
   const calls = await appData.listCalls(DATA, recorder?.pages);
-  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (keepOrigin && !windowOpen(originWin))) {
     return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
   }
   const res = WhatsNewPage.resolveSeeIt(target, { platform: process.platform, signedIn: Boolean(signed.signedIn), calls });
-  if (epoch !== educationSeeItEpoch || educationContext().recording || (hasWindow && !windowOpen(originWin))) {
+  if (epoch !== educationSeeItEpoch || educationContext().recording || (keepOrigin && !windowOpen(originWin))) {
     return { ok: false, reason: educationContext().recording ? 'recording' : 'superseded' };
   }
   educationSeeItActive = Boolean(res.pulse || res.note || res.view === 'settings');
   if (res.view === 'settings') openSettings({ tab: res.section, pulse: res.pulse, note: res.note });
+  else if (open && appWindow) {
+    appWindow.open(res.view === 'call' ? res.id : null, { view: 'calls', pulse: res.pulse, note: res.note });
+    if (IS_MAC) app.focus({ steal: true });
+  }
   return res;
 }
 
@@ -4283,7 +4382,7 @@ function tipContext(surface) {
     on: s.show_tips !== false,
     dnd: dndActive(),
     signedIn: Boolean(auth && auth.status().signedIn),
-    showing: barTipOn() || (Boolean(windowTip) && windowShows()),
+    showing: barTipOn() || barWhatsNewOn() || (Boolean(windowTip) && windowShows()),
     question: Boolean(questions.current()),
     recording,
     elapsedMs: m && m.clock ? (m.clock.elapsedMs(Date.now()) * 60_000) / TIP_MINUTE_MS : 0, // on the tips' clock
@@ -4401,6 +4500,7 @@ function tipGone(id) {
 function tipsOff() {
   if (barTip) tipGone(barTip.id);
   if (windowTip) tipGone(windowTip.id);
+  whatsNewGone();
 }
 
 /** A tip's button: it is done, and it opens what Call.md already has. where: 'bar' or 'window'. */
@@ -4623,6 +4723,7 @@ function saveFromSettings(patch) {
   if ('appearance' in rest) applyAppearance();
   if ('dnd_until' in rest && dndActive()) dropCard(() => true); // paused: the cards showing go too
   if (rest.show_tips === false || ('dnd_until' in rest && dndActive())) tipsOff(); // and the tips
+  if ((rest.show_tips === true || ('dnd_until' in rest && !dndActive())) && recorder && recorder.status === 'idle') whatsNewSoon(800);
   // A tip's feature, used from Settings: that tip is done.
   if (hotkeys && hotkeys.record !== before.hotkeys.record) tipDone('shortcut');
   if (rest.open_calls && rest.open_calls !== callsOpenIn(before)) tipDone('open-calls');

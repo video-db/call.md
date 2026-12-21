@@ -1,0 +1,1 @@
+- **The pop-out transcript stays on top.** While you record or pause, the transcript window stays above Calls, Settings and other apps, under the controls and call cards. It never takes focus until you click it, and closes when you stop. On Windows it has no taskbar button.

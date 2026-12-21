@@ -907,7 +907,7 @@ function createWidget() {
   applyContentProtection();
   windows.widgetHit(widget, false);
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
-  windows.floatOnTop(widget);
+  windows.floatOnTop(widget, process.platform, 1); // over the pop-out transcript (0), under the call cards (2)
   windows.lockNavigation(widget);
   const win = widget;
   const autoShow = () => getSettings().widget.visible !== false && getSettings().widget.show !== 'recording';
@@ -6752,6 +6752,9 @@ async function boot() {
     area: () => workAreaFor(anchor || savedAnchor() || defaultAnchor()), // the screen the controls are on
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
+    // The transcript is above Calls, Settings and other apps, but under the controls and the call cards: after it is
+    // shown or clicked they go back over it (macOS keeps the order by level; Windows and Linux by the last raised).
+    onRaised: () => { windows.raiseFloating(widget); cardWin?.raise(); },
     frame: getSettings().transcript.frame,
     onPlace: frame => setSettings({ transcript: { frame } }),
     onPin: pinMoment,

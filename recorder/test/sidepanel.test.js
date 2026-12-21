@@ -55,6 +55,11 @@ function harness({ displays, area, session = 'x11', outer, client, python = true
     destroy() { this.destroyed = true; this.emit('closed'); }
     loadFile() {}
     setContentProtection(on) { this.protected = on; }
+    setAlwaysOnTop(on, level, above) { this.top = { on, level, above }; }
+    setVisibleOnAllWorkspaces(on, options) { this.allWorkspaces = { on, options }; }
+    setHiddenInMissionControl(on) { this.hiddenInMissionControl = on; }
+    moveTop() { this.raised = (this.raised || 0) + 1; }
+    focus() { this.focused = true; this.focusCalls = (this.focusCalls || 0) + 1; this.emit('focus'); }
   }
   const electron = { BrowserWindow: Window, screen, ipcMain: { on: (key, fn) => listeners.set(key, fn) } };
   const context = {
@@ -97,7 +102,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(w.options.resizable, true);
     assert.equal(w.options.minWidth, 400);
     assert.equal(w.options.minHeight, 440);
-    for (const key of ['alwaysOnTop', 'skipTaskbar', 'transparent', 'type', 'titleBarStyle']) assert.ok(!w.options[key], key);
+    for (const key of ['transparent', 'titleBarStyle', 'focusable']) assert.ok(!w.options[key], key);
+    assert.equal(w.options.skipTaskbar, platform === 'win32' ? true : undefined);
+    assert.equal(w.options.type, platform === 'darwin' ? 'panel' : undefined);
     assert.equal(w.options.webPreferences.sandbox, true);
     assert.equal(w.options.webPreferences.contextIsolation, true);
     assert.equal(w.protected, true);
@@ -534,12 +541,12 @@ for (const [platform, session] of [['linux', 'x11'], ['linux', 'wayland'], ['win
     own.emit('ready-to-show');
     h.panel.show();
     assert.equal(own.shows, session === 'wayland' ? 0 : 1);
-    assert.equal(own.options.type, session === 'x11' ? 'utility' : undefined);
+    assert.equal(own.options.type, session === 'x11' ? 'utility' : platform === 'darwin' ? 'panel' : undefined);
     assert.deepEqual(h.reveals, session === 'x11' ? [[own, 100n]] : []);
     h.panel.destroy();
     h.panel.show(); // The preference survived Stop. No new user request.
     h.win().emit('ready-to-show');
-    assert.equal(h.win().options.type, undefined);
+    assert.equal(h.win().options.type, platform === 'darwin' ? 'panel' : undefined);
     assert.equal(h.reveals.length, session === 'x11' ? 1 : 0);
   });
 }
@@ -647,4 +654,61 @@ test('X11 first paint timeout falls back once and ignores a late paint', t => {
   assert.equal(h.win().options.type, undefined);
   assert.equal(h.win().shows, 1);
   assert.equal(h.reveals.length, 0);
+});
+
+// The pop-out stays above Calls, Settings and other apps while recording or paused, never takes focus, and keeps
+// under the controls and the call cards.
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`the transcript floats over other apps, under the controls and cards, and is never focused by Call.md on ${platform}`, () => {
+    const raised = [];
+    const h = harness({ platform, displays: [laptop], python: false, onRaised: () => raised.push('over') });
+    h.panel.show();
+    const w = h.win();
+    assert.deepEqual(w.top, { on: true, level: 'floating', above: 0 }, 'the lowest of the floating layer');
+    assert.equal(w.options.alwaysOnTop, true);
+    assert.deepEqual(w.allWorkspaces, { on: true, options: { visibleOnFullScreen: true, skipTransformProcessType: true } });
+    assert.equal(w.hiddenInMissionControl, platform === 'darwin' ? true : undefined);
+    assert.equal(w.options.focusable !== false, true, 'Search and Ask take typing');
+    assert.equal(w.options.acceptFirstMouse, true);
+    assert.equal(w.options.skipTaskbar, platform === 'win32' ? true : undefined, 'no taskbar button on Windows');
+    assert.equal(w.options.type, platform === 'darwin' ? 'panel' : undefined);
+    assert.equal(w.shows, 1, 'shown inactive');
+    assert.equal(w.focusCalls, undefined);
+    assert.deepEqual(raised, ['over'], 'the controls and cards go over it once it is shown');
+    // Updates, tips, state, display changes and a re-show never focus or re-raise the window over the call.
+    h.panel.state({ status: 'recording' });
+    h.panel.send({ type: 'tip', tip: { id: 1 } });
+    h.panel.displayChanged();
+    h.panel.show();
+    assert.equal(w.focusCalls, undefined);
+    assert.equal(w.raised, undefined, 'the transcript is never moved to the top by Call.md itself');
+    // A click gives it focus: the controls and cards go back over it, nothing else changes.
+    w.emit('focus');
+    assert.deepEqual(raised, ['over', 'over'], 'once at show, once for the click; a re-show of a visible window does nothing');
+  });
+
+  test(`a paused call keeps the transcript on top, and stopping closes it on ${platform}`, () => {
+    const h = harness({ platform, displays: [laptop], python: false });
+    h.panel.show();
+    const w = h.win();
+    h.panel.state({ status: 'paused' });
+    assert.equal(w.visible, true);
+    assert.equal(w.top.on, true);
+    h.panel.destroy();
+    assert.equal(w.destroyed, true);
+    h.panel.show();
+    assert.notEqual(h.win(), w, 'the next call opens a fresh floating window');
+    assert.equal(h.win().top.on, true);
+  });
+}
+
+test('only the old window\'s focus raises the controls: a replaced transcript is silent', () => {
+  const raised = [];
+  const h = harness({ platform: 'win32', displays: [laptop], onRaised: () => raised.push(1) });
+  h.panel.show();
+  const old = h.win();
+  h.panel.destroy();
+  raised.length = 0;
+  old.emit('focus');
+  assert.deepEqual(raised, []);
 });

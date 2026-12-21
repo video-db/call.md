@@ -25,12 +25,19 @@ function lockNavigation(win) {
 /**
  * A floating window (the controls, the call card): above other windows, on every desktop and over full-screen apps,
  * and not among the windows in Mission Control. The Mission Control setting comes after setVisibleOnAllWorkspaces,
- * which sets the window's other Spaces behaviour.
+ * which sets the window's other Spaces behaviour. above: how far over the others in the 'floating' layer (macOS keeps
+ * the order by it: the pop-out transcript 0, the controls 1, the call cards 2; Windows and Linux order topmost windows
+ * by the last raised, which raiseFloating does).
  */
-function floatOnTop(win, platform = process.platform) {
-  win.setAlwaysOnTop(true, 'floating');
+function floatOnTop(win, platform = process.platform, above = 0) {
+  win.setAlwaysOnTop(true, 'floating', above);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   if (platform === 'darwin' && typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
+}
+
+/** Bring a shown floating window above the others in its layer, without activating it. */
+function raiseFloating(win) {
+  if (win && !win.isDestroyed() && win.isVisible()) win.moveTop();
 }
 
 // On Windows Chromium needs the hidden → shown transition to restore the
@@ -158,4 +165,4 @@ function openBounds(area, width, height, { position = true, fill = 1, minWidth =
   return { x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2), width: w, height: h };
 }
 
-module.exports = { regionGate, floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, placedByCompositor, useXWayland, openBounds, PRELOAD };
+module.exports = { regionGate, floatingPreferences, widgetHit, shapeWidget, widgetRects, webPreferences, lockNavigation, floatOnTop, raiseFloating, placedByCompositor, useXWayland, openBounds, PRELOAD };

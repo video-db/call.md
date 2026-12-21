@@ -118,7 +118,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
     arch,
     timing: { ...FAST, pageDebounceMs: 15, ...(timing || {}) },
     meetingWatch,
-    meetingWatchTiming: { settleMs: 0, retryMs: [50, 100], heldRetryMs: 1000 },
+    meetingWatchTiming: { settleMs: 0, retryMs: [50, 100] },
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker); // tests drive the checks themselves, at the times they choose (rec.tick(now))
@@ -257,11 +257,11 @@ test('sign-in happens first when needed, then recording starts', async () => {
 
 test('a capture failure is reported plainly and leaves nothing half-started', async () => {
   const ctx = setup();
-  FakeCaptureClient.failWith = new Error('Another recorder instance is already running');
+  FakeCaptureClient.failWith = new Error('The capture program could not set up its devices');
   ctx.rec.start({});
   await ctx.rec.startPromise;
   assert.equal(ctx.rec.m, null);
-  assert.match(ctx.rec.lastError, /Quit the Call.md desktop app/);
+  assert.match(ctx.rec.lastError, /could not set up its devices/);
   assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
   await ctx.rec.shutdown();
 });
@@ -1014,7 +1014,6 @@ test('which start failures pass by themselves: timeouts, network and server erro
     authError(),
     new Error('Internal error: Server error: Status: 403 Unauthorized access to session'),
     Object.assign(new Error('Allow Call.md …'), { code: 'permission_needed' }),
-    Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
     new Error(JSON.stringify({ code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' })),
     new Error("Call.md can't save to this disk. Check the disk, then try again."),
     new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' })),

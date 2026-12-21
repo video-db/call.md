@@ -499,9 +499,6 @@ class FakeBinaryManager extends EventEmitter {
  * error codes relayRecording answers with, in turn. A process that starts
  * (ensureInitialized, or its first command) asks for a token for every file
  * that waits, as the binary does after init.
- *
- * busy (true): another VideoDB recorder is running. The capture program says
- * so in an "error" event, ends, and every command fails.
  */
 class FakeCaptureClient extends EventEmitter {
   constructor(options) {
@@ -618,12 +615,6 @@ class FakeCaptureClient extends EventEmitter {
     if (this.dead) throw new Error('Process exited: 1');
     if (this.begun) return;
     this.begun = true;
-    if (FakeCaptureClient.busy) {
-      // Another VideoDB recorder runs: the capture program says so and ends, and every command fails from then on.
-      this.dead = true;
-      this.emit('error', { code: 'INSTANCE_ALREADY_RUNNING', message: 'Another VideoDB recorder is already running for this user (another app or a test may be using it)' });
-      throw new Error('Process exited: 1');
-    }
     if (!FakeCaptureClient.local) return;
     for (const f of FakeCaptureClient.files) {
       if (f.stage === 'recording' || f.stage === 'finalizing') {
@@ -879,7 +870,6 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.switchEvent = 'before';
   FakeCaptureClient.suspendedWindows = new Set();
   FakeCaptureClient.local = false;
-  FakeCaptureClient.busy = false; // true: another VideoDB recorder is running, so this capture program will not start
   FakeCaptureClient.files = [];
   FakeCaptureClient.fileCount = 0;
   FakeCaptureClient.relayErrors = [];

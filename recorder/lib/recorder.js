@@ -316,7 +316,7 @@ function passingStartError(error) {
   if (error.code === 'timeout') return true;
   // A stop that reached the start is a Stop, never a failure to try again.
   if (error.code === 'cancelled' || error.code === 'CAPTURE_INTERRUPTED' || /CAPTURE_INTERRUPTED/.test(String(error.message || ''))) return false;
-  if (typeof error.code === 'string' && /^(permission_needed|recorder_busy|cancelled|insufficient_credit)$/.test(error.code)) return false;
+  if (typeof error.code === 'string' && /^(permission_needed|cancelled|insufficient_credit)$/.test(error.code)) return false;
   const status = Number((error.response && error.response.status) || error.status) || 0;
   if (status) return status >= 500 && status < 600;
   const message = String(error.message || error);
@@ -1059,7 +1059,6 @@ class Recorder {
           commandTimeoutMs: this.t.captureCommandMs,
           startTimeoutMs: this.t.captureStartMs,
           delivery: this.delivery,
-          whoHolds: this.d.whoHolds,
         });
         return pending.race(
           lap(
@@ -1805,8 +1804,6 @@ class Recorder {
         await answer.catch(() => {});
         await this.dropLister();
         if (error && error.code === 'permission_needed') return { ok: false, status: this.needPermission(error).status };
-        // Another VideoDB recorder runs, so this one's capture program would not start: say which one to quit.
-        if (error && error.code === 'recorder_busy') return say(error.message);
         if (error && error.say) return say(error.say);
         this.log('warn', 'listing the windows before a recording failed', { error: String((error && error.message) || error) });
         return say("Couldn't list the windows. Try again.");
@@ -1894,7 +1891,7 @@ class Recorder {
     if (!available()) return null;
     await Promise.race([this.quietCallWatch(), cancel.promise]);
     if (!available()) return null;
-    const capture = new AudioCapture({ delivery: this.delivery, CaptureClient: this.d.CaptureClient, apiUrl: this.apiBase(), log: this.d.log, platform: this.d.platform, commandTimeoutMs: this.t.captureCommandMs, whoHolds: this.d.whoHolds, onMeeting: (signal) => this.onMeetingSignal(null, signal) });
+    const capture = new AudioCapture({ delivery: this.delivery, CaptureClient: this.d.CaptureClient, apiUrl: this.apiBase(), log: this.d.log, platform: this.d.platform, commandTimeoutMs: this.t.captureCommandMs, onMeeting: (signal) => this.onMeetingSignal(null, signal) });
     const kept = { capture, timer: null, peeking: true };
     this.screenLister = kept;
     const found = await Promise.race([capture.peek(token, () => cancel !== this.listCancel), cancel.promise]);

@@ -137,6 +137,11 @@ test('the call\'s own links are matched however their host is spelled, wherever 
   for (let i = 0; i < 7; i++) deep = { inner: deep };
   info.deep = deep;
   info.mirror = 'https://bücher.example/v/1.m3u8?sig=s3cr3t';
+  // Fifty levels down, a host with non-ASCII letters; and a known address at a host's root.
+  let deeper = { url: 'https://bücher.example/v/2.m3u8?sig=s3cr3t' };
+  for (let i = 0; i < 50; i++) deeper = { inner: deeper };
+  info.deeper = deeper;
+  info.root = 'https://media.example/?sig=s3cr3t';
   fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
   const started = Date.parse(info.started_at);
   const said = [
@@ -146,12 +151,15 @@ test('the call\'s own links are matched however their host is spelled, wherever 
     'https://media.example.org/r/7/clip.mp4?sig=s3cr3t',
     'https://xn--bcher-kva.example/v/1.m3u8?sig=s3cr3t',
     'https://PLAYER.VIDEODB.IO./watch/1',
+    'bücher.example/v/2.m3u8?sig=s3cr3t',
+    'MEDIA.EXAMPLE./?sig=s3cr3t',
+    'player.videodb.io:443/watch/1?sig=s3cr3t',
     'https://acme.example.com/pricing',
   ];
   fs.appendFileSync(path.join(dir, 'events.jsonl'), said.map((text, i) => JSON.stringify({ t: 'transcript', src: 'them', text: `see ${text} now`, start: started + (10 + i) * 1000, end: started + (10 + i) * 1000 + 900 })).join('\n') + '\n');
   const r = LM.callContext(ID, { fields: ['transcript'] });
   const lines = r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, ''));
-  assert.deepEqual(lines, ['see  now', 'see  now', 'see  now', 'see  now', 'see  now', 'see  now', 'see https://acme.example.com/pricing now']);
+  assert.deepEqual(lines, [...Array(9).fill('see  now'), 'see https://acme.example.com/pricing now'], 'each address goes whole: no port, path or ?sig= left over');
   assert.ok(!JSON.stringify(r).includes('s3cr3t') && !JSON.stringify(r).includes('t0k'));
 });
 

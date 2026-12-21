@@ -97,7 +97,12 @@ function readOwn(dir, name, read) {
 }
 
 const VIDEODB_HOST = /(^|\.)videodb\.io$/;
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|\b(?:[a-z0-9-]+\.)*videodb\.io\.?(?:[/?#][^\s<>"'`]*)?/gi;
+/**
+ * An address in text, whole: with a scheme (anything up to a space or quote), or without one, as host (any letters,
+ * so an internationalised name too, and a trailing dot), port, path, query and fragment. Never the domain of an email
+ * address. Each match is read as one address before it is compared, so nothing of it (a port, a ?sig=) is left over.
+ */
+const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+\.?(?::\d{1,5})?(?:[/?#][^\s<>"'`]*)?/giu;
 const TRAILING = /[.,;:!?)\]}]+$/;
 const MAX_DEPTH = 64; // deeper than any info.json Call.md writes: past it, nothing is returned
 const NOT_NOW = 'Call.md can’t read that call right now. Try again in a moment.';
@@ -105,15 +110,16 @@ const NOT_NOW = 'Call.md can’t read that call right now. Try again in a moment
 class Unreadable extends Error {}
 
 /**
- * An address as compared: scheme, host and path, with the host as URL parsing gives it (lower case, punycode) and no
- * trailing dot, and the query and fragment left out (they carry the tokens). null when it isn't an address.
+ * An address as compared: host, port and path, the host as URL parsing gives it (lower case, punycode) without a
+ * trailing dot, a scheme's default port left out, and the scheme, query and fragment ignored (the query carries the
+ * tokens). An address without a scheme is read as https. null when it isn't an address.
  */
 function addressKey(raw) {
   try {
     const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
     const host = u.hostname.replace(/\.+$/, '');
     if (!host) return null;
-    return { host, path: u.pathname, key: `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}${u.pathname}` };
+    return { host, path: u.pathname, key: `${host}${u.port ? `:${u.port}` : ''}${u.pathname}` };
   } catch {
     return null;
   }
@@ -121,28 +127,26 @@ function addressKey(raw) {
 
 /** Every address in info.json (player, stream, export, shared page...), at any depth. Throws Unreadable past MAX_DEPTH. */
 function addressesIn(info) {
-  const out = new Map();
+  const out = new Set();
   const stack = [[info, 0]];
   while (stack.length) {
     const [value, depth] = stack.pop();
     if (depth > MAX_DEPTH) throw new Unreadable('info.json is nested too deep');
     if (typeof value === 'string') {
-      for (const m of value.match(URL_IN_TEXT) || []) {
+      for (const m of value.match(ADDRESS) || []) {
         const k = addressKey(m.replace(TRAILING, ''));
-        if (k) out.set(k.key, k);
+        if (k) out.add(k.key);
       }
     } else if (value && typeof value === 'object') for (const v of Object.values(value)) stack.push([v, depth + 1]);
   }
   return out;
 }
 
-const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
  * A function that takes the call's own links out of a text: any VideoDB address (the recording, its player, streams,
- * the shared page) and any address the call's info.json holds (a stream on another host), however its host is
- * spelled (case, a trailing dot, punycode) and with or without its scheme. Other links stay. Throws Unreadable when
- * info.json can't be checked.
+ * the shared page) and any address the call's info.json holds (a stream on another host), however it is written
+ * (host case, punycode or not, a trailing dot, a default port, with or without the scheme). Other links stay. Throws
+ * Unreadable when info.json can't be checked.
  */
 function ownLinkScrubber(info) {
   const known = addressesIn(info);
@@ -150,18 +154,10 @@ function ownLinkScrubber(info) {
     const k = addressKey(raw.replace(TRAILING, ''));
     return Boolean(k) && (known.has(k.key) || VIDEODB_HOST.test(k.host));
   };
-  // A known address written without its scheme (host/path...), on any host: matched by host and path.
-  const bare = [...known.values()].filter((k) => k.path.length > 1 && !VIDEODB_HOST.test(k.host)).map((k) => new RegExp(`(?:\\b[a-z][a-z0-9+.-]*:\\/\\/)?\\b${escape(k.host)}\\.?(?::\\d+)?${escape(k.path)}[^\\s<>"'\`]*`, 'gi'));
-  return (text) => {
-    let t = String(text || '')
+  return (text) =>
+    String(text || '')
       .replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (all, _bang, label, target) => (own(target) ? label : all)) // [text](own link) -> text
-      .replace(URL_IN_TEXT, (m) => {
-        const tail = (m.match(TRAILING) || [''])[0];
-        return own(m) ? tail : m;
-      });
-    for (const re of bare) t = t.replace(re, (m) => (m.match(TRAILING) || [''])[0]);
-    return t;
-  };
+      .replace(ADDRESS, (m) => (own(m) ? (m.match(TRAILING) || [''])[0] : m));
 }
 
 /** Summary text without the recording line, email addresses or the call's own links. */

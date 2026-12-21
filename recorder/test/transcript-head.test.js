@@ -417,6 +417,28 @@ test('a rename retry never asks for an index or replaces a newer label of anothe
   assert.equal(indexRequests(c), 0);
   assert.deepEqual(c.asked.map((x) => x.video), ['m-1', 'm-1']);
   assert.equal(c.info().label.video_id, 'm-2');
+  // E. Two renames of m-1 overlap; m-2 replaces it in the same millisecond the second began (a tie, or any clock); the first
+  // succeeds and keeps m-2, the second fails. Identity decides, not time: the retry is dropped and m-2 stays.
+  for (const at of [new Date(0).toISOString(), new Date(Date.now() + 3600_000).toISOString(), undefined]) {
+    const e = retryFixture(t, (ctx, run) => {
+      if (run === 1) { setLabel(ctx, { ...newerLabel(), at }); return { named: false, indexed: false }; }
+      throw transient();
+    });
+    const first = e.rec.labelVideo(e.id, 'm-1');
+    const second = e.rec.labelVideo(e.id, 'm-1');
+    await Promise.all([first, second]);
+    await wait(90);
+    assert.equal(indexRequests(e), 0, `at ${at}`);
+    assert.equal(e.asked.length, 2, `the retry was never sent (at ${at})`);
+    assert.equal(e.info().label.video_id, 'm-2');
+    assert.equal(e.rec.labelRetries.size, 0);
+  }
+  // F. The call's recording now names another video: a retry of the old one is dropped too.
+  const f = retryFixture(t, () => { throw transient(); });
+  await f.rec.labelVideo(f.id, 'm-1');
+  store.writeJson(path.join(f.dir, 'info.json'), { ...f.info(), label: { video_id: 'm-1', indexed: true, named: false }, export: { status: 'ready', video_id: 'm-3' } });
+  await wait(90);
+  assert.equal(f.asked.length, 1);
   // D. Without a newer label the retry still goes out, with no index for an indexed video.
   const d = retryFixture(t, (ctx, run) => { if (run === 1) throw transient(); return { named: true, indexed: false }; });
   await d.rec.labelVideo(d.id, 'm-1');

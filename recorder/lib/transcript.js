@@ -351,7 +351,7 @@ function headLines(words, events, startedAtMs) {
   if (first === null || !Array.isArray(words)) return [];
   let head = words
     .filter((w) => w && typeof w.word === 'string' && Number.isFinite(Number(w.start)) && Number.isFinite(Number(w.end)))
-    .map((w) => ({ word: w.word.trim(), start: Number(w.start), end: Number(w.end) }))
+    .map((w) => ({ word: w.word.trim(), start: Number(w.start), end: Number(w.end), ...(typeof w.speaker === 'string' && w.speaker ? { speaker: w.speaker } : {}) }))
     .filter((w) => plainWord(w.word) && w.start < first - HEAD_CUT_SEC)
     .sort((a, b) => a.start - b.start);
   // Words the live transcript has too: the end of the head that is the start of the first live lines.
@@ -374,7 +374,9 @@ function headLines(words, events, startedAtMs) {
     line = [];
   };
   for (const w of head) {
-    if (line.length && (w.start - line[line.length - 1].end >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS)) close();
+    // A new line after a silence, a long run, or when the index says another voice speaks (the words stay "the other side's").
+    const last = line[line.length - 1];
+    if (last && (w.start - last.end >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS || (w.speaker && last.speaker && w.speaker !== last.speaker))) close();
     line.push(w);
     if (/[.?!]$/.test(w.word)) close();
   }

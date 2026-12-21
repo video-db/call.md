@@ -733,6 +733,12 @@ class FakeCaptureClient extends EventEmitter {
       this.calls.push(['start-hang', cfg]);
       return new Promise(() => {});
     }
+    if (FakeCaptureClient.startUntilStop) {
+      // Capture 0.3.10: a start that waits (a window with no frame yet) ends with CAPTURE_INTERRUPTED when the stop arrives.
+      this.calls.push(['start-wait', cfg]);
+      await new Promise((resolve) => (this.stopWaiter = resolve));
+      throw binaryError('CAPTURE_INTERRUPTED', 'The recording was stopped while it was starting.');
+    }
     if (FakeCaptureClient.failWith) throw FakeCaptureClient.failWith;
     // A start that fails while the microphone is asked for (a PC without a working one), once per test.
     // As VideoDB does: a capture session whose start failed cannot be started again.
@@ -758,6 +764,7 @@ class FakeCaptureClient extends EventEmitter {
       if (!this.knows(video.channelId)) throw binaryError('TARGET_NOT_FOUND', `${video.channelId} is not a window of this process`);
     }
     this.calls.push(['start', cfg]);
+    if (FakeCaptureClient.startDelayMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.startDelayMs));
     this.recording = true;
     // Capture 0.3.6 on macOS (instant): started at once, recording-live (or LIVE_UNAVAILABLE) after liveAfterMs.
     if (FakeCaptureClient.instant) {
@@ -789,6 +796,7 @@ class FakeCaptureClient extends EventEmitter {
 
   async stopSession() {
     this.calls.push(['stop']);
+    if (this.stopWaiter) this.stopWaiter();
     this.recording = false;
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
@@ -839,6 +847,8 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
+  FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)
   FakeCaptureClient.windows = FAKE_WINDOWS;
   FakeCaptureClient.displays = []; // the displays listChannels lists: [{ id: 'display:1', name }]
   FakeCaptureClient.windowsMode = 'ok';

@@ -177,6 +177,10 @@ function atLeast(a, b) {
 // which checks the screen permission only when a screen is recorded; 0.3.6 and 0.3.7 checked it at every start.
 // Read from the pinned version for this computer (lib/release.json), which the installer puts in place.
 const SCREEN_OPTIONAL = atLeast((pinFor(capturePin()) || {}).version, '0.3.8');
+// From 0.3.10 the capture program runs a start and a stop in the order they arrive, so a stop sent while the start is
+// still waiting ends it at once (the start answers CAPTURE_INTERRUPTED and nothing is left behind). Earlier programs
+// finish the start first, so the stop waits for it there.
+const ORDERED_STOP = atLeast((pinFor(capturePin()) || {}).version, '0.3.10');
 
 /**
  * Asks for a macOS permission and says what macOS answered. The SDK (0.4.3) returns "granted" whenever the
@@ -212,6 +216,20 @@ async function askPermission(client, kind, { lateMs = 1500 } = {}) {
   } finally {
     if (listening && typeof manager.removeListener === 'function') manager.removeListener('permission-status', hear);
   }
+}
+
+/** The capture program ended the start because the host's stop reached it first (0.3.10): a Stop, not a failure. */
+function isInterrupted(error) {
+  if (!error) return false;
+  if (error.code === 'CAPTURE_INTERRUPTED') return true;
+  const message = String(error.message || error);
+  try {
+    const parsed = JSON.parse(message);
+    if (parsed && parsed.code === 'CAPTURE_INTERRUPTED') return true;
+  } catch {
+    // not JSON
+  }
+  return message.includes('CAPTURE_INTERRUPTED');
 }
 
 /**
@@ -326,8 +344,9 @@ class AudioCapture {
    * It hears what every capture process of this capture says about files, and
    * gets the process at Stop when the recording wrote one.
    */
-  constructor({ CaptureClient, apiUrl, log = () => {}, platform = process.platform, onExit = null, onWindow = null, onNotice = null, onMeeting = null, onLive = null, commandTimeoutMs = COMMAND_TIMEOUT_MS, startTimeoutMs = START_TIMEOUT_MS, delivery = null, whoHolds = null }) {
+  constructor({ CaptureClient, apiUrl, log = () => {}, platform = process.platform, onExit = null, onWindow = null, onNotice = null, onMeeting = null, onLive = null, commandTimeoutMs = COMMAND_TIMEOUT_MS, startTimeoutMs = START_TIMEOUT_MS, delivery = null, whoHolds = null, orderedStop = ORDERED_STOP }) {
     this.CaptureClient = CaptureClient;
+    this.orderedStop = orderedStop;
     this.apiUrl = apiUrl;
     this.log = log;
     this.platform = platform;
@@ -382,7 +401,7 @@ class AudioCapture {
    * the binary can do. windowWanted: a window was picked or is to be picked,
    * so a missing permission says it is for the window too.
    */
-  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null } = {}) {
+  async start(sessionToken, sessionId, { isCancelled = () => false, chooseWindow = null, windows = Boolean(chooseWindow), windowWanted = false, resolution = null, appPermissions = null, noMic = false, createSession = null, onCancel = null } = {}) {
     this.token = sessionToken;
     this.sessionId = sessionId;
     this.absent = { me: false, them: false }; // a side left out because its macOS permission is off
@@ -398,6 +417,16 @@ class AudioCapture {
     // Before anything is sent: the capture program may ask about files of earlier calls as soon as it runs.
     if (this.delivery && sessionId) this.delivery.recordingIn(client, sessionId);
     const gone = () => this.closed || this.client !== client || isCancelled();
+    // A stop sent while the start waits (capture 0.3.10 on): sent once; the start's own end then needs no second one.
+    let stopSent = false;
+    const stopWhileStarting = () => {
+      if (stopSent) return;
+      stopSent = true;
+      this.log('info', 'a stop during the start, sent at once');
+      Promise.resolve()
+        .then(() => withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out'))
+        .catch(() => {});
+    };
     const bail = async () => {
       if (this.client === client) this.client = null;
       await this.quietShutdown(client);
@@ -553,10 +582,13 @@ class AudioCapture {
     }
 
     for (let asked = 0; ; ) {
+      if (gone()) return bail();
       const channels = buildChannels({ mic, system, window, display, placeholder: !window && !display && placeholder, withMic: !this.absent.me, withSystem: !this.absent.them });
       this.log('info', 'starting capture', { channels: channels.map((c) => c.channelId) });
       // Set before the start: the binary may say the window is minimized, or could not be captured, before it answers.
       this.windowChannel = window ? `window:${window.token}` : placeholder ? PLACEHOLDER : null;
+      // A Stop while the start waits reaches the capture program at once, after the start it ends (capture 0.3.10).
+      const offCancel = this.orderedStop && typeof onCancel === 'function' ? onCancel(stopWhileStarting) : null;
       try {
         // Video quality from Settings (capture 0.3.4): 720p unless 1080p was chosen. Audio only is unaffected.
         await withTimeout(
@@ -567,6 +599,8 @@ class AudioCapture {
         break;
       } catch (error) {
         this.windowChannel = null;
+        // A stop that reached the start (CAPTURE_INTERRUPTED) is a Stop, never a failed start: nothing to say or retry.
+        if (!(error && error.code === 'timeout') && (gone() || isInterrupted(error))) return bail();
         if (error && error.code === 'timeout') {
           const cancelled = gone();
           // Ended at once: a polite shutdown would wait behind the start that hangs. Nothing of it is kept.
@@ -638,11 +672,13 @@ class AudioCapture {
           throw new PermissionNeeded(lowered.includes('microphone') ? 'microphone' : 'screen-capture');
         }
         throw new Error(friendlyStartError(error));
+      } finally {
+        if (offCancel) offCancel();
       }
     }
     if (gone()) {
-      // Cancelled while the capture was starting: stop what just began.
-      await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
+      // Cancelled while the capture was starting: stop what just began (unless the stop already went with the start).
+      if (!stopSent) await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
       return bail();
     }
     this.starts += 1;
@@ -651,7 +687,7 @@ class AudioCapture {
     if (gone()) {
       // Called off right after it began: nothing of it is kept or sent.
       this.local = false;
-      await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
+      if (!stopSent) await withTimeout(client.stopSession(), this.commandTimeoutMs, 'stop timed out').catch(() => {});
       return bail();
     }
     return { window, windowError, ...(display || displayError ? { display, displayError } : {}), placeholder: !window && !display && placeholder, caps: { ...this.caps }, local: this.local, instant: this.instant, missing: { ...this.absent } };
@@ -1032,6 +1068,8 @@ module.exports = { CLIENT_NAME,
   PermissionNeeded, MicUnavailable,
   PERMISSION_TEXT,
   SCREEN_OPTIONAL,
+  ORDERED_STOP,
+  isInterrupted,
   atLeast,
   askPermission,
   CaptureCancelled,

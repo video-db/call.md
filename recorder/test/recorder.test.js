@@ -1016,6 +1016,10 @@ test('which start failures pass by themselves: timeouts, network and server erro
     Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
     new Error('Not enough disk space to record. Free some space, then try again.'),
     new Error('The capture could not start again.'),
+    // A stop that reached the start (capture 0.3.10) is a Stop: it never starts the automatic second try.
+    new Error(JSON.stringify({ code: 'CAPTURE_INTERRUPTED', message: 'The recording was stopped while it was starting.' })),
+    Object.assign(new Error('interrupted'), { code: 'CAPTURE_INTERRUPTED' }),
+    Object.assign(new Error('The recording was cancelled before it started.'), { code: 'cancelled' }),
     null,
   ];
   for (const e of passing) assert.equal(passingStartError(e), true, String(e && e.message));
@@ -1120,6 +1124,19 @@ test('a refusal from VideoDB is not tried again: one capture session, and the me
   assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
   assert.equal(FakeCaptureClient.instances.length, 0);
   assert.match(ctx.rec.lastError, /^VideoDB did not accept this recording/);
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10: a start the capture program ends with CAPTURE_INTERRUPTED is a cancelled start, never tried again or called a failure', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'CAPTURE_INTERRUPTED', message: 'The recording was stopped while it was starting.' }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'one capture process, no second try');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /Recording did not start/).length, 0);
+  assert.equal(ctx.notes.filter((n) => /did not start/.test(n.body)).length, 0);
   await ctx.rec.shutdown();
 });
 

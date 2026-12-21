@@ -640,3 +640,28 @@ test('a request from an assistant marks that its extension reached Call.md', asy
   assert.deepEqual(reached, ['claude', 'codex'], 'by token, never by a name');
   assert.equal((await call(s, '/mcp/pin', {})).status, 404, 'no pin route');
 });
+
+test('Connect, run: overlapping Adds run one at a time, so a late failure can\'t undo a later good setup', async () => {
+  let release;
+  const first = new Promise((resolve) => (release = resolve));
+  let calls = 0;
+  const r = pageRun({ openPath: () => (++calls === 1 ? first : Promise.resolve('')) });
+  const one = r.act({ type: 'local-mcp-add', app: 'claude' });
+  const two = r.act({ type: 'local-mcp-add', app: 'claude' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1, 'the second Add waits for the first');
+  release('busy'); // the first Add's opening fails, late
+  assert.deepEqual(await one, { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' });
+  assert.deepEqual(await two, { ok: true });
+  assert.equal(calls, 2);
+  assert.match(r.tokens.get('claude'), /^[0-9a-f]{48}$/, 'the second Add\'s key survives');
+  assert.ok(fs.existsSync(path.join(r.dir, 'extension', 'call-md.mcpb')), 'and its copy');
+  assert.equal(r.state.added.claude, true, 'and its setting');
+  // Turn off, then Add: in that order, whatever each one waits on.
+  const off = r.act({ type: 'local-mcp-off', app: 'claude' });
+  const again = r.act({ type: 'local-mcp-add', app: 'claude' });
+  assert.equal((await off).ok, true);
+  assert.deepEqual(await again, { ok: true });
+  assert.equal(r.state.added.claude, true);
+  assert.ok(r.tokens.get('claude'));
+});

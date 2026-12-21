@@ -3949,6 +3949,18 @@ function appCall(id) {
   return { ...model, hasPage, pageOffer, pagePublishable };
 }
 async function appAction(msg) {
+  // One setup change at a time for each desktop assistant (Add, Add again, Turn off): each waits for the one before
+  // it, whatever that returned, so a late failure from an earlier attempt can't undo a later one. The mark is a
+  // symbol, so nothing sent from a window can skip the queue.
+  const queued = (appAction.queued ||= Symbol('queued'));
+  if ((msg.type === 'local-mcp-add' || msg.type === 'local-mcp-off') && !msg[queued]) {
+    const queues = (appAction.queues ||= new Map());
+    const who = msg.app === 'chatgpt' ? 'codex' : 'claude';
+    const change = () => appAction({ ...msg, [queued]: true });
+    const run = (queues.get(who) || Promise.resolve()).then(change, change);
+    queues.set(who, run.catch(() => {}));
+    return run;
+  }
   const assistant = msg.assistant;
   const callAction = { 'local-share': 'share_assistant', 'local-unshare': 'stop_sharing', 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);

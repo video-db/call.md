@@ -58,36 +58,81 @@ function identity(file) {
 const sameFile = (a, b) => Boolean(a && b && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino);
 const fullHash = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
 
+const IN_FLIGHT = 'summary.md.in-flight'; // the file being replaced, beside it, until the replacement is settled
+const KEEP_BACKUPS = 5;
+const BACKUP = /^summary \(edited (\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2})(?: (\d+))?\)\.md$/;
+
+/** "summary (edited 2026-12-22 10.15.07).md": local time, sortable, valid on every OS. */
+function backupName(dir, when = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${when.getFullYear()}-${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}.${p(when.getMinutes())}.${p(when.getSeconds())}`;
+  for (let n = 1; ; n++) {
+    const name = `summary (edited ${stamp}${n > 1 ? ` ${n}` : ''}).md`;
+    if (readText(path.join(dir, name)) === null) return name;
+  }
+}
+
+/** The newest KEEP_BACKUPS backups stay; older ones go (only files with exactly the backup name). */
+function pruneBackups(dir) {
+  let names = [];
+  try { names = fs.readdirSync(userPath(dir)).filter((n) => BACKUP.test(n)); } catch { return; }
+  const key = (n) => { const m = BACKUP.exec(n); return `${m[1]} ${String(m[2] || 1).padStart(4, '0')}`; };
+  names.sort((a, b) => key(b).localeCompare(key(a)));
+  for (const old of names.slice(KEEP_BACKUPS)) { try { fs.unlinkSync(userPath(path.join(dir, old))); } catch { /* left: harmless */ } }
+}
+
 /**
- * summary.md replaced while it is still exactly `expected`: the old file is moved aside first, then what was moved is
- * checked. Exactly `expected`: the new text goes in, and the moved copy (Call.md's own earlier version, still in the
- * history) goes. Anything else (an edit saved after the last recheck): it is moved back, or, if summary.md was
- * written again meanwhile, kept beside it as "summary (your edit).md"; then nothing is written.
+ * A replacement's moved-aside file, settled. Called right after the swap, and on every read (a crash between steps):
+ * - summary.md missing: the swap never finished, so the file goes back to where it was;
+ * - exactly the text Call.md expected (Call.md's own earlier version, kept in the history): it goes;
+ * - anything else (a hand edit saved while the swap ran): it is set aside as "summary (edited <time>).md", never
+ *   lost, and its name is returned so the person can be told once.
+ * Unknown (it can't be read): left where it is, tried again later.
  */
-function replaceMarkdown(file, text, expected, io) {
+function settleInFlight(dir, expectedHash) {
+  const aside = path.join(dir, IN_FLIGHT), md = path.join(dir, 'summary.md');
+  const moved = readText(aside);
+  if (moved === null) return { settled: true, kept: null };
+  if (!isText(moved)) return { settled: false, kept: null };
+  const now = readText(md);
+  if (now === null) { fs.renameSync(userPath(aside), userPath(md)); return { settled: true, kept: null }; }
+  if (!isText(now)) return { settled: false, kept: null };
+  if (expectedHash && fullHash(moved) === expectedHash) { fs.unlinkSync(userPath(aside)); return { settled: true, kept: null }; }
+  const name = backupName(dir);
+  fs.renameSync(userPath(aside), userPath(path.join(dir, name)));
+  pruneBackups(dir);
+  return { settled: true, kept: name };
+}
+
+/**
+ * summary.md replaced while it is still exactly `expected`: the old file is moved aside (summary.md.in-flight), the
+ * new one goes in, and the moved file is settled (settleInFlight). A hand edit that landed after the last recheck is
+ * therefore kept as a visible backup, never overwritten. Returns the backup's name when one was made.
+ */
+function replaceMarkdown(dir, text, expected, io) {
+  const file = path.join(dir, 'summary.md');
+  let kept = null;
   io.write(file, text, {
-    before: () => { const now = readText(file); if (now && typeof now === 'object') throw now.error; if (now !== expected) throw changed(); },
+    before: () => {
+      const now = readText(file);
+      if (now && typeof now === 'object') throw now.error;
+      if (now !== expected) throw changed();
+      if (readText(path.join(dir, IN_FLIGHT)) !== null) throw changed(); // an earlier replacement isn't settled yet
+    },
     rename: (from, to) => {
-      const aside = `${to}.aside-${process.pid}-${Date.now()}`;
+      const aside = path.join(dir, IN_FLIGHT);
       if (io.beforeMove) io.beforeMove(to);
-      fs.renameSync(to, aside); // fails (and nothing moved) when the file is busy: tried again or given up
-      const moved = readText(aside);
-      if (moved !== expected) {
-        try { fs.linkSync(aside, to); fs.unlinkSync(aside); } catch {
-          const kept = path.join(path.dirname(to), `summary (your edit ${new Date().toISOString().replace(/[:.]/g, '-')}).md`);
-          try { fs.renameSync(aside, kept); } catch { /* still kept, under its aside name */ }
-        }
-        throw changed();
-      }
+      fs.renameSync(userPath(to), userPath(aside)); // busy: nothing moved, tried again or given up
       try {
-        fs.renameSync(from, to);
+        fs.renameSync(from, userPath(to));
       } catch (error) {
-        try { fs.linkSync(aside, to); fs.unlinkSync(aside); } catch { /* summary.md exists again: the moved copy stays aside */ }
+        if (readText(to) === null) { try { fs.renameSync(userPath(aside), userPath(to)); } catch { /* settled on the next read */ } }
         throw error;
       }
-      try { fs.unlinkSync(aside); } catch { /* a copy of Call.md's own earlier version: harmless if it stays */ }
+      kept = settleInFlight(dir, fullHash(expected)).kept;
     },
   });
+  return kept;
 }
 
 /**
@@ -150,11 +195,9 @@ function markdownOwner(md, versions, file = null) {
   if (hash === versions.versions[versions.current].markdown_hash) return 'current';
   const p = versions.pending;
   if (!p || typeof p !== 'object' || hash !== p.hash) return 'theirs';
-  // Behind while it is still the very file the pointer recorded. Touched since: exactly the recorded text again means
-  // it was put back by hand after following (theirs); the same body under another header means only the header
-  // changed (a re-heading, or Call.md's recording link), so the body still follows, under that header.
-  if (!file || sameFile(file, p)) return 'behind';
-  return fullHash(md) === p.text ? 'theirs' : 'behind';
+  // Behind only on positive evidence: still the very file the pointer recorded, its identity and its exact text.
+  // Anything else (touched in any way, or it can't be stat'ed) is the person's, and nothing is written.
+  return file && sameFile(file, p) && fullHash(md) === p.text ? 'behind' : 'theirs';
 }
 
 /**
@@ -171,19 +214,24 @@ function deriveSync(dir, io) {
   if (versions === BUSY) return 'pending';
   if (versions === false) return 'unreadable';
   const entry = versions.versions[versions.current];
+  // A replacement interrupted earlier is settled first (moved back, removed, or kept as a backup).
+  const inFlight = settleInFlight(dir, versions.pending && versions.pending.text);
+  if (!inFlight.settled) return 'pending';
   const jsonFile = path.join(dir, SUMMARY.SUMMARY_JSON), mdFile = path.join(dir, 'summary.md');
   const jsonText = readText(jsonFile), md = readText(mdFile), mdId = identity(mdFile);
   if ((jsonText && !isText(jsonText)) || (md && !isText(md))) return 'pending';
+  if (versions.pending && isText(md) && !mdId) return 'pending'; // its identity can't be read now: unknown, decide nothing
   let json = null;
   try { json = isText(jsonText) ? JSON.parse(jsonText) : null; } catch { json = null; }
   try {
     if (!sameSummary(json, entry)) writeIfUnchanged(jsonFile, `${JSON.stringify(jsonFor(json, entry), null, 2)}\n`, jsonText, io);
     const owner = markdownOwner(md, versions, mdId);
-    if (owner === 'behind') replaceMarkdown(mdFile, markdownFor(dir, entry, md), md, io);
-    // summary.md has followed (or is the person's own now): nothing is pending any more.
-    if (versions.pending) {
+    let kept = inFlight.kept;
+    if (owner === 'behind') kept = replaceMarkdown(dir, markdownFor(dir, entry, md), md, io) || kept;
+    // summary.md has followed (or is the person's own now): nothing is pending. A hand edit set aside is noted once.
+    if (versions.pending || kept) {
       const { text, ...rest } = versions;
-      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, pending: null }, null, 2)}\n`, text, io);
+      writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify({ ...rest, pending: null, ...(kept ? { kept_edit: kept } : {}) }, null, 2)}\n`, text, io);
     }
     return owner === 'theirs' ? 'edited' : 'settled';
   } catch {
@@ -240,7 +288,9 @@ function committedMarkdown(dir, { io, readOnly = false } = {}) {
   const versions = savedHistory(dir);
   if (versions === BUSY) return ''; // the pointer can't be read now: wait, rather than risk the wrong version
   if (!versions) return md;
-  return markdownOwner(md, versions, identity(path.join(dir, 'summary.md'))) === 'behind' ? markdownFor(dir, versions.versions[versions.current], md) : md;
+  const id = identity(path.join(dir, 'summary.md'));
+  if (versions.pending && !id) return ''; // unknown: wait
+  return markdownOwner(md, versions, id) === 'behind' ? markdownFor(dir, versions.versions[versions.current], md) : md;
 }
 
 /** Whether the call's summary files can all be read right now (none busy); a page waits while they can't. */
@@ -248,4 +298,24 @@ function available(dir) {
   return [VERSIONS_JSON, SUMMARY.SUMMARY_JSON, 'summary.md'].every((name) => { const t = readText(path.join(dir, name)); return t === null || isText(t); });
 }
 
-module.exports = { readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };
+/** Whether a replacement is still pending (summary.md hasn't followed the pointer yet, or can't be read now). */
+function replacing(dir) {
+  const v = savedHistory(dir);
+  return v === BUSY || Boolean(v && v.pending) || readText(path.join(dir, IN_FLIGHT)) !== null;
+}
+
+/** The backup of a hand edit set aside, not yet told to the person, or null. */
+function keptEdit(dir) {
+  const v = savedHistory(dir);
+  return v && v !== BUSY && typeof v.kept_edit === 'string' && BACKUP.test(v.kept_edit) && readText(path.join(dir, v.kept_edit)) !== null ? v.kept_edit : null;
+}
+
+/** The person was told: the note goes (only that field changes, only while the pointer is exactly as read). */
+function keptEditSeen(dir, { io = defaultIo() } = {}) {
+  const v = savedHistory(dir, { withText: true });
+  if (!v || v === BUSY || !v.kept_edit) return false;
+  const { text, kept_edit: _seen, ...rest } = v;
+  try { writeIfUnchanged(path.join(dir, VERSIONS_JSON), `${JSON.stringify(rest, null, 2)}\n`, text, io); return true; } catch { return false; }
+}
+
+module.exports = { IN_FLIGHT, KEEP_BACKUPS, BACKUP, keptEdit, keptEditSeen, replacing, readText, loadVersions, derive, commitVersions, committedJson, committedMarkdown, markdownOwner, available };

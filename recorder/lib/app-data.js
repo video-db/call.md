@@ -165,6 +165,17 @@ function summaryVersions(dataDir, id) {
   return loaded.ok ? Versions.publicVersions(loaded.versions) : null;
 }
 
+/** A hand edit Call.md set aside as "summary (edited <time>).md", not yet told to the person: its name, or null. */
+function summaryKeptEdit(dataDir, id) {
+  const dir = callDir(dataDir, id);
+  return dir ? Commit.keptEdit(dir) : null;
+}
+/** The person was told about it. */
+function summaryKeptEditSeen(dataDir, id) {
+  const dir = callDir(dataDir, id);
+  return dir ? Commit.keptEditSeen(dir) : false;
+}
+
 function askTarget(dataDir, id) {
   const found = callInfo(dataDir, id);
   if (!found) return null;
@@ -191,4 +202,4 @@ function seekTime(at, duration) {
 
 const { playerLink } = R; // Copy link and Open recording check a link as the browser call page's Copy link does
 
-module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, summaryVersions, setTick };
+module.exports = { playerLink, callDir, callInfo, listCalls, callDetail, askTarget, seekTime, summaryMarkdown, summaryVersions, summaryKeptEdit, summaryKeptEditSeen, setTick };

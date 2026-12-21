@@ -4250,11 +4250,12 @@ function summaryRewriteState(id, model) {
     summaryRewrite: { can: !why && !running && model.summaryData?.status === 'ready', running, why },
     summaryEngine: { id: engine, note: (summaryEngines.engines().find((e) => e.id === engine) || {}).note || '' },
     summaryRecent: Array.isArray(s.summary_recent) ? s.summary_recent : [],
+    summaryKeptEdit: appData.summaryKeptEdit(DATA, id), // a hand edit set aside, to tell the person once
   };
 }
 async function appAction(msg) {
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'rewrite-summary': 'rewrite_summary', 'summary-version': 'summary_version', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'rewrite-summary': 'rewrite_summary', 'summary-version': 'summary_version', 'summary-kept-seen': 'summary_kept_seen', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
   const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
@@ -4319,6 +4320,10 @@ async function appAction(msg) {
       if (!r.ok) return { ok: false, message: r.message };
       setSettings({ summary_recent: SummaryVersions.recentInstructions(getSettings().summary_recent, instruction) });
       return { ok: true };
+    }
+    case 'summary-kept-seen': {
+      if (!appData.callDir(DATA, msg.id)) return { ok: false };
+      return { ok: appData.summaryKeptEditSeen(DATA, msg.id) };
     }
     case 'summary-version': {
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };

@@ -27,7 +27,7 @@ function context({ settings = {}, signedIn = true, running = false, versions = n
       rewriteSummary: (id, opts) => { calls.push(['rewrite', id, opts]); return rewrite; },
       selectSummaryVersion: (id, index) => { calls.push(['select', id, index]); return select; },
     },
-    appData: { summaryVersions: () => versions, callDir: () => (here ? '/data/call' : null), callDetail: () => ({ summaryData: { status: 'ready' } }) },
+    appData: { summaryVersions: () => versions, summaryKeptEdit: () => null, callDir: () => (here ? '/data/call' : null), callDetail: () => ({ summaryData: { status: 'ready' } }) },
   });
   vm.runInContext(stateSource, ctx);
   vm.runInContext(`async function inner(msg) { switch (msg.type) {\n${actionCases}\n } }`, ctx);
@@ -40,7 +40,7 @@ test('the page state: ready and signed in can rewrite; signed out on VideoDB fad
   const ready = { summaryData: { status: 'ready' } };
   const a = context({ settings: { summary_recent: ['Shorter'] }, versions: { count: 2, current: 1, list: [] } });
   const s = a.ctx.summaryRewriteState('id', ready);
-  assert.deepEqual(JSON.parse(JSON.stringify(s)), { summaryVersions: { count: 2, current: 1, list: [] }, summaryRewrite: { can: true, running: false, why: null }, summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits.' }, summaryRecent: ['Shorter'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(s)), { summaryVersions: { count: 2, current: 1, list: [] }, summaryRewrite: { can: true, running: false, why: null }, summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits.' }, summaryRecent: ['Shorter'], summaryKeptEdit: null });
   assert.equal(context({ signedIn: false }).ctx.summaryRewriteState('id', ready).summaryRewrite.why, 'signin');
   // Codex writes it on the person's own plan: signed out doesn't stop it.
   assert.equal(context({ signedIn: false, settings: { summary_engine: 'codex' } }).ctx.summaryRewriteState('id', ready).summaryRewrite.why, null);

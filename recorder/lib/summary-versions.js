@@ -63,7 +63,10 @@ function parseVersions(saved) {
   const validPending = pending === undefined || pending === null || (typeof pending === 'string' && HASH.test(pending))
     || (pending && typeof pending === 'object' && [pending.hash, pending.text].every((h) => typeof h === 'string' && HASH.test(h)) && ['size', 'mtimeMs', 'ino'].every((k) => Number.isFinite(pending[k])));
   if (!validPending) return null;
-  return { current: saved.current, versions: list, pending: pending || null };
+  // kept_edit: a hand edit set aside as "summary (edited <time>).md", until the person has been told once.
+  const kept = saved.kept_edit;
+  if (kept !== undefined && kept !== null && !(typeof kept === 'string' && /^summary \(edited [0-9 .-]+\)\.md$/.test(kept))) return null;
+  return { current: saved.current, versions: list, pending: pending || null, ...(kept ? { kept_edit: kept } : {}) };
 }
 
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */

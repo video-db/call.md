@@ -5220,6 +5220,9 @@ class Recorder {
 
   linkRecordingInSummary(dir, playerUrl) {
     if (!playerUrl) return;
+    // Call.md's own header change waits while a summary version is being put in place (lib/summary-commit.js), so it
+    // can never make that file look touched. The link is in info.json, and every version written later carries it.
+    if (Commit.replacing(dir)) return;
     const file = path.join(dir, 'summary.md');
     const text = Commit.readText(file);
     if (typeof text !== 'string' || !text) return;

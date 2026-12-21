@@ -783,21 +783,29 @@ function syncDrawers(searching) {
 // Screen readers: the result count, in one live region that is in the page from the start and empty until a count is due.
 // - One path: nothing else points at it (no aria-describedby on the field), or Orca reads it twice.
 // - Assertive, not polite: VoiceOver on macOS drops polite changes made while focus is in a text field (it only echoes the typing).
-//   The count is set only after typing has settled (SEARCH_ANNOUNCE_MS with no input), so it interrupts nothing and is not interrupted.
 // - Short spoken text ("12 results", "1 result", "No results"); the visible empty state keeps its own wording.
-// - Cleared on every change, then filled once after SEARCH_ANNOUNCE_MS with a new text node, so the same count twice in a row is still a change and no stale count lingers.
-// An empty query empties the region at once and drops a count not yet announced. The look is untouched.
+// - Speech follows INPUT only. Every input event (a letter, a space, a case change) empties the region and restarts one timer;
+//   SEARCH_ANNOUNCE_MS after the last input the region is filled once, with the count at that moment.
+// - A refresh (same query, data may differ) never moves the deadline and never fills a settled region: while a count is pending it
+//   only updates the count that will be spoken; after the fill it does nothing.
+// An empty query empties the region at once and drops a pending count. The look is untouched.
 const SEARCH_ANNOUNCE_MS = 900; // no input for 0.9 s: VoiceOver's typing echo has finished, so the count is not cut off
-let announceTimer = null;
-function announceSearch(total) {
+let announceTimer = null, latestTotal = null;
+const spokenCount = (total) => (total === 0 ? 'No results' : `${total} ${total === 1 ? 'result' : 'results'}`);
+function announceSearch(total, typed = false) {
+  latestTotal = total;
+  if (total === null) {
+    clearTimeout(announceTimer);
+    announceTimer = null;
+    searchStatus.replaceChildren();
+    return;
+  }
+  if (!typed) return;
   clearTimeout(announceTimer);
-  announceTimer = null;
   searchStatus.replaceChildren();
-  if (total === null) return;
-  const text = total === 0 ? 'No results' : `${total} ${total === 1 ? 'result' : 'results'}`;
-  announceTimer = setTimeout(() => { announceTimer = null; searchStatus.replaceChildren(document.createTextNode(text)); }, SEARCH_ANNOUNCE_MS);
+  announceTimer = setTimeout(() => { announceTimer = null; searchStatus.replaceChildren(document.createTextNode(spokenCount(latestTotal))); }, SEARCH_ANNOUNCE_MS);
 }
-function runSearch() {
+function runSearch(typed = false) {
   const raw = searchInput.value.trim();
   const q = raw.toLowerCase();
   searchClear.hidden = !searchInput.value;
@@ -817,7 +825,7 @@ function runSearch() {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
-    announceNone();
+    announceSearch(null);
     syncDrawers(false);
     return;
   }
@@ -859,22 +867,9 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
-  announceResults(q, total);
+  announceSearch(total, typed === true);
   syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
-}
-// A background refresh re-runs the search with the same query and count: the pending timer and the settled region stay as they are.
-// A new query, even with the same count, is a change: the region is emptied and filled again.
-let announcedKey = null;
-function announceResults(query, total) {
-  const key = `${query}\n${total}`;
-  if (key === announcedKey) return;
-  announcedKey = key;
-  announceSearch(total);
-}
-function announceNone() {
-  announcedKey = null;
-  announceSearch(null);
 }
 function clearSearch({ restoreTab = true } = {}) {
   const hadValue = Boolean(searchInput.value) || document.body.classList.contains('searching');
@@ -895,10 +890,10 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
   }
-  announceNone();
+  announceSearch(null);
   syncDrawers(false);
 }
-searchInput.addEventListener('input', runSearch);
+searchInput.addEventListener('input', () => runSearch(true));
 searchClear.addEventListener('click', () => { clearSearch(); searchInput.focus(); });
 $('search-empty-clear').addEventListener('click', () => { clearSearch(); searchInput.focus(); });
 document.addEventListener('keydown', (e) => {

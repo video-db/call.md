@@ -2874,7 +2874,7 @@ test('Settings search fills the count region once per settled query: empty until
   const log = () => p.evaluate(() => window.__live);
   const adds = async () => (await log()).filter((e) => e.kind === 'add');
   const region = () => p.locator('#search-status').textContent();
-  const count = () => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 1 ? '1 result' : `${n} results`; });
+  const count = () => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
 
   // 1. A typing burst: empty through the settle, then exactly one node, filled no earlier than the settle.
   await input.pressSequentially('silence', { delay: 20 });
@@ -2915,6 +2915,99 @@ test('Settings search fills the count region once per settled query: empty until
   await p.waitForTimeout(1500);
   assert.equal(await region(), '');
   assert.equal((await adds()).length, 3, 'nothing was added after Esc');
+});
+
+// The count region as the ACTUAL nodes added and removed, timed from the last input event.
+const watchCountRegion = (p) => p.evaluate(() => {
+  const log = window.__live = [];
+  window.__lastKey = performance.now();
+  document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+      for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear' });
+    }
+  }).observe(document.getElementById('search-status'), { childList: true, characterData: true, subtree: true });
+});
+const settingsSearchPage = async (t, over = {}) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' }, ...over };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  await watchCountRegion(p);
+  return p;
+};
+const shownCount = (p) => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
+
+test('Settings search: every input event restarts the 900 ms wait, spaces and case changes included', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  // "record", 680 ms, Space, 390 ms, "a": the count of "record" must not be spoken 208 ms after the Space.
+  await input.pressSequentially('record', { delay: 20 });
+  await p.waitForTimeout(680);
+  await p.keyboard.press('Space');
+  await p.waitForTimeout(390);
+  assert.deepEqual(await log(), [], 'nothing spoken 390 ms after the space');
+  await p.keyboard.type('a');
+  await p.waitForTimeout(800);
+  assert.deepEqual(await log(), [], 'nothing before 900 ms with no input');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1, 'one count for the whole multi-word burst');
+  assert.ok(adds[0].after >= 880, `spoken ${adds[0].after} ms after the last input`);
+  assert.equal(adds[0].text, await shownCount(p), 'the count of the final query');
+
+  // A case-only edit is input too.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(600);
+  await input.fill('SILENCE');
+  await p.waitForTimeout(600);
+  assert.deepEqual((await log()).filter((e) => e.kind === 'add'), [], 'a case-only edit restarted the wait');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const again = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(again.length, 1);
+  assert.ok(again[0].after >= 880);
+});
+
+test('Settings search: a refresh never speaks a settled count again, and only updates a pending one', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  const refresh = (updates) => p.evaluate((u) => { qa.data.updates = u; qa.emit({ type: 'changed' }); }, updates);
+  // Settled "update": the count changes with the data (current to none to current), and the region stays exactly as it was.
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  const settled = await shownCount(p);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]]);
+  await refresh(null);
+  await p.waitForTimeout(300);
+  const changed = await shownCount(p);
+  assert.notEqual(changed, settled, 'the refresh really changed the count');
+  await p.waitForTimeout(1500);
+  await refresh({ state: 'current' });
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]], 'no clear and no new speech after any refresh');
+  assert.equal(await p.locator('#search-status').textContent(), settled);
+
+  // Pending: the refresh updates the count that will be spoken and does not move the deadline.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForTimeout(300);
+  await refresh(null);
+  await p.waitForTimeout(100);
+  assert.equal(await shownCount(p), changed);
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1);
+  assert.equal(adds[0].text, changed, 'the updated count is spoken');
+  assert.ok(adds[0].after >= 880 && adds[0].after <= 1200, `the deadline stayed at the last input (${adds[0].after} ms)`);
 });
 
 test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {

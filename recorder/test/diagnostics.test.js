@@ -58,8 +58,8 @@ test('the report never carries a key, a token, a signed link, an email address o
   const text = [
     `Authorization: Bearer ${sample}`,
     `{"apiKey":"${apiKey}","x":1}`,
-    'token=mcp-abcdefghijklmnop&next=1',
-    'mcp-abcdefghijklmnopqrst sent',
+    `token=mcp-${sample}&next=1`,
+    `mcp-${sample} sent`,
     'https://stream.videodb.io/v/abc.m3u8?Signature=xyz&Expires=1',
     'signed in as person@example.com',
     `code_verifier=${sample}`,

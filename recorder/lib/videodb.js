@@ -629,6 +629,20 @@ class VideoDB {
     return { named, indexed };
   }
 
+  /**
+   * The words of a video that has its spoken words indexed already, [{ word, start, end }] in seconds. A read of what
+   * the index made: it asks VideoDB for nothing to be made, so the caller must know the video is indexed.
+   */
+  async videoWords(collectionId, videoId, guard = () => {}) {
+    const coll = await this.conn.getCollection(collectionId);
+    guard();
+    const video = await coll.getVideo(videoId);
+    guard();
+    const transcript = await video.getTranscript();
+    const words = transcript && Array.isArray(transcript.wordTimestamps) ? transcript.wordTimestamps : [];
+    return words.map((w) => ({ word: String(w.word ?? ''), start: Number(w.start), end: Number(w.end) }));
+  }
+
   async assetLength(collectionId, assetId, guard = () => {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();

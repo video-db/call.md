@@ -142,6 +142,7 @@ function segmentsFrom(events, startedAtMs) {
       start: Math.max(0, (startMs - started) / 1000),
       end: Math.max(0, (endMs - started) / 1000),
       index,
+      ...(e.filled ? { filled: true } : {}),
     });
   });
   segments.sort((a, b) => a.start - b.start || a.index - b.index);
@@ -298,7 +299,78 @@ function recordingOffset(events, startedAtMs, wallSeconds) {
   return Math.max(0, wallSeconds - silent / 1000);
 }
 
+// ---------------------------------------------------------- the call's first seconds
+
+const HEAD_MIN_SEC = 2; // a live transcript that began this soon after the start leaves nothing worth filling
+const HEAD_CUT_SEC = 0.5; // the filled lines stop this far before the first live line (the two clocks differ by a moment)
+const HEAD_GAP_SEC = 1.2; // a silence this long ends a filled line
+const HEAD_LINE_WORDS = 30;
+const HEAD_MATCH_WORDS = 60; // how many opening words of the live transcript the boundary is compared with
+
+/** Words as they are compared at the boundary: no case, no punctuation. */
+const plainWord = (w) => String(w || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Seconds from the start to the first live line, when the live transcript began late enough to have missed the
+ * first seconds of the call; null when there is nothing to fill (no live line at all, it began at once, or the
+ * recording was paused or the computer asleep before it, which would shift the recording's clock against the wall's).
+ */
+function headGap(events, startedAtMs) {
+  const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
+  if (!live.length) return null;
+  const first = Math.min(...live.map((x) => x.start));
+  if (!(first >= HEAD_MIN_SEC)) return null;
+  const firstMs = startedAtMs + first * 1000;
+  const unsteady = events.some((e) => e && ((e.t === 'paused' && e.ts < firstMs) || (e.t === 'slept' && e.from < firstMs)));
+  return unsteady ? null : first;
+}
+
+/**
+ * Transcript events for the seconds a call said before its live transcript began, from the words VideoDB indexed
+ * from the recording (the same words, no new request): [{ t: 'transcript', src, text, start, end, ts, filled: true }],
+ * times in epoch ms. words: [{ word, start, end }] in seconds of the recording. The words of the first live lines
+ * that the recording's clock still reaches are dropped, so a line is never said twice. The recording does not say
+ * who spoke, so a filled line belongs to the other side.
+ */
+function headLines(words, events, startedAtMs) {
+  const first = headGap(events, startedAtMs);
+  if (first === null || !Array.isArray(words)) return [];
+  let head = words
+    .filter((w) => w && typeof w.word === 'string' && Number.isFinite(Number(w.start)) && Number.isFinite(Number(w.end)))
+    .map((w) => ({ word: w.word.trim(), start: Number(w.start), end: Number(w.end) }))
+    .filter((w) => plainWord(w.word) && w.start < first - HEAD_CUT_SEC)
+    .sort((a, b) => a.start - b.start);
+  // Words the live transcript has too: the end of the head that is the start of the first live lines.
+  const live = segmentsFrom(events, startedAtMs).filter((x) => !x.filled);
+  const liveWords = live.flatMap((x) => String(x.text).split(/\s+/).map(plainWord).filter(Boolean)).slice(0, HEAD_MATCH_WORDS);
+  const headWords = head.map((w) => plainWord(w.word));
+  for (let k = Math.min(headWords.length, liveWords.length); k >= 2; k -= 1) {
+    if (headWords.slice(-k).every((w, i) => w === liveWords[i])) {
+      head = head.slice(0, head.length - k);
+      break;
+    }
+  }
+  const lines = [];
+  let line = [];
+  const close = () => {
+    if (!line.length) return;
+    const startMs = Math.round(startedAtMs + line[0].start * 1000);
+    const endMs = Math.max(startMs, Math.round(startedAtMs + line[line.length - 1].end * 1000));
+    lines.push({ t: 'transcript', ts: endMs, src: 'them', text: line.map((w) => w.word).join(' '), start: startMs, end: endMs, filled: true });
+    line = [];
+  };
+  for (const w of head) {
+    if (line.length && (w.start - line[line.length - 1].end >= HEAD_GAP_SEC || line.length >= HEAD_LINE_WORDS)) close();
+    line.push(w);
+    if (/[.?!]$/.test(w.word)) close();
+  }
+  close();
+  return lines;
+}
+
 module.exports = {
+  headGap,
+  headLines,
   captionFromMessage,
   SPEAKER,
   toEpochMs,

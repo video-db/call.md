@@ -5084,6 +5084,7 @@ class Recorder {
         this.clearLabelRetry(meetingId);
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
+      if (label.indexed) this.fillTranscriptHead(meetingId);
       return { ...r, indexed: label.indexed };
     };
     return run().catch((error) => {
@@ -5092,6 +5093,52 @@ class Recorder {
       const credit = this.guardCredit(error);
       if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId);
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
+      return null;
+    });
+  }
+
+  /**
+   * The live transcript begins some seconds after the recording does, so a call's first words are missing from it.
+   * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
+   * the ones before the first live line are added to events.jsonl as filled in (filled: true, as backfill's lines
+   * are) and transcript.md and the call page follow. Nothing is asked of VideoDB to be made, so it costs nothing,
+   * and it runs once per call, in the background. A summary already written is not written again.
+   */
+  fillTranscriptHead(meetingId) {
+    const dir = P.meetingDir(this.d.dataDir, meetingId);
+    const infoFile = path.join(dir, 'info.json');
+    const eventsFile = path.join(dir, 'events.jsonl');
+    const info = store.readJson(infoFile, null);
+    if (!info || info.transcript_head || !info.label?.indexed || !info.label.video_id || !info.collection_id || this.m?.id === meetingId) return Promise.resolve(null);
+    const startedAt = Date.parse(info.started_at);
+    const done = (lines) => {
+      const fresh = store.readJson(infoFile, null);
+      if (fresh) store.writeJson(infoFile, { ...fresh, transcript_head: { at: new Date().toISOString(), lines } });
+      return lines;
+    };
+    if (!Number.isFinite(startedAt)) return Promise.resolve(null);
+    // The live transcript began at once, or never: nothing to fill, and nothing to ask.
+    if (T.headGap(store.readJsonLines(eventsFile), startedAt) === null) return Promise.resolve(done(0));
+    const job = new MediaJob(this, meetingId, info);
+    let vdb;
+    return (async () => {
+      job.guard();
+      vdb = await this.client();
+      if (!vdb) return null;
+      const words = await vdb.videoWords(info.collection_id, info.label.video_id, () => job.guard(vdb.apiKey));
+      job.guard(vdb.apiKey);
+      const events = store.readJsonLines(eventsFile);
+      const lines = T.headLines(words, events, startedAt);
+      for (const line of lines) store.appendJsonLine(eventsFile, line);
+      if (lines.length) {
+        const segments = T.segmentsFrom(store.readJsonLines(eventsFile), startedAt);
+        store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: info.title, startedAt, durationSec: Number(info.duration_sec) || 0, live: false }, segments));
+        this.renderReview(meetingId);
+      }
+      this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length });
+      return done(lines.length);
+    })().catch((error) => {
+      if (!(error instanceof MediaPaused)) this.log('warn', 'could not fill in the first seconds of the transcript', { meetingId });
       return null;
     });
   }
@@ -5332,6 +5379,7 @@ class Recorder {
     if (recent && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }
+    if (recent && info.label?.indexed && !info.transcript_head) this.fillTranscriptHead(id);
     this.settleInterruptedSummary(id);
     this.settleInterruptedReview(id);
     this.resumeInterruptedWriting(id, info);

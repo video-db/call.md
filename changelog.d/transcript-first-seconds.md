@@ -1,0 +1,1 @@
+- **Transcripts** now include the first seconds of a call, said before the live transcript started.

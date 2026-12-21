@@ -6,8 +6,8 @@ const { EventEmitter } = require('events');
 
 const { MeetingWatch } = require('../lib/meeting-watch');
 
-/** A capture client that starts at once (or says another recorder runs), and records what it is asked. */
-function fakeClients({ busy = false } = {}) {
+/** A capture client that starts at once, and records what it is asked. */
+function fakeClients() {
   const made = [];
   class Client extends EventEmitter {
     constructor(opts) {
@@ -16,13 +16,7 @@ function fakeClients({ busy = false } = {}) {
       this.shutdowns = [];
       made.push(this);
     }
-    async ensureInitialized() {
-      if (busy) {
-        this.emit('error', { code: 'INSTANCE_ALREADY_RUNNING', message: 'Another VideoDB recorder is already running for this user' });
-        this.emit('shutdown', { code: 1 });
-        throw new Error('the capture program ended');
-      }
-    }
+    async ensureInitialized() {}
     async shutdown(options) {
       this.shutdowns.push(options);
       this.emit('shutdown', { code: 0 });
@@ -31,8 +25,8 @@ function fakeClients({ busy = false } = {}) {
   return { Client, made };
 }
 
-function watch({ busy = false, wanted = true, timing = {} } = {}) {
-  const { Client, made } = fakeClients({ busy });
+function watch({ wanted = true, timing = {} } = {}) {
+  const { Client, made } = fakeClients();
   const signals = [];
   const logs = [];
   const state = { wanted, tokens: 0 };
@@ -43,7 +37,7 @@ function watch({ busy = false, wanted = true, timing = {} } = {}) {
     canRun: () => state.wanted,
     onSignal: (s) => signals.push(s),
     log: (level, msg, extra) => logs.push({ level, msg, ...(extra || {}) }),
-    timing: { settleMs: 0, retryMs: [1000, 2000], heldRetryMs: 60_000, ...timing },
+    timing: { settleMs: 0, retryMs: [1000, 2000], ...timing },
   });
   return { w, made, signals, logs, state };
 }
@@ -75,18 +69,6 @@ test('the call watch does not run while something else needs the capture program
   await w.tick();
   assert.equal(w.status(), 'off');
   assert.equal(made[0].shutdowns.length, 1);
-});
-
-test('another app holds the recorder: said once, tried again only after a while, never ended', async () => {
-  const { w, made, logs } = watch({ busy: true });
-  await w.tick();
-  assert.equal(w.status(), 'held');
-  await w.tick();
-  await w.tick();
-  assert.equal(made.length, 1, 'no loop of restarts');
-  assert.equal(logs.filter((l) => /another app holds/.test(l.msg)).length, 1);
-  await w.tick(Date.now() + 61_000);
-  assert.equal(made.length, 2, 'tried again after the wait');
 });
 
 test('a process that ends by itself is started again after a pause, longer each time', async () => {

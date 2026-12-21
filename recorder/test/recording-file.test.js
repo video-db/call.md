@@ -1130,50 +1130,6 @@ test('the capture started again during the call: two files for one meeting, and 
   await ctx.rec.shutdown();
 });
 
-test('another VideoDB recorder is running: a start and the window picker say which apps to quit, and waiting files are not hammered [FILE-32]', async () => {
-  const BUSY = 'Another VideoDB recorder is already using the microphone. Quit Record.md, Pair Programmer or any other VideoDB recorder, then try again.';
-  const ctx = setup();
-  FakeCaptureClient.busy = true;
-  ctx.rec.start({ title: 'Blocked' });
-  await ctx.rec.startPromise;
-  assert.equal(ctx.rec.status, 'idle');
-  assert.equal(ctx.rec.snapshot().last_error, BUSY, 'not "the audio capture stopped", which is only what the failed command said');
-  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0, 'no meeting folder is left behind');
-  assert.ok(ctx.logs.some((l) => l.msg === 'capture client error' && l.code === 'INSTANCE_ALREADY_RUNNING'));
-  await ctx.rec.shutdown();
-
-  // The screen icon before a call, with recording a window on.
-  const win = setup();
-  win.rec.d.windowRecording = true;
-  FakeCaptureClient.busy = true;
-  assert.deepEqual(await win.rec.screenClick(), { ok: false, note: BUSY }, 'said on the controls');
-  await win.rec.shutdown();
-
-  // A file that waits from an earlier run: the sender cannot start, is tried a few times, and then left for later.
-  const first = setup();
-  const { m, c } = await recordAndStop(first);
-  c.fileReady();
-  await until(() => relays(c).length === 1);
-  await first.rec.shutdown();
-  FakeCaptureClient.files[0].stage = 'awaiting_token';
-  const again = setup({ dataDir: first.dataDir, keepCapture: true });
-  FakeCaptureClient.busy = true;
-  const before = FakeCaptureClient.instances.length;
-  again.rec.resumeExportPolls();
-  await tick(400);
-  const tries = FakeCaptureClient.instances.length - before;
-  assert.ok(tries >= 1 && tries <= 4, `${tries} tries`);
-  assert.equal(infoOf(m.dir).export.status, 'pending', 'the file is not given up');
-  // The other recorder quits: the next recording starts, and its process sends the file that waited.
-  FakeCaptureClient.busy = false;
-  again.state.sessionCount = 1; // VideoDB gives the new call a capture session of its own, as it always does
-  again.rec.start({ title: 'After Record.md' });
-  await again.rec.startPromise;
-  assert.equal(again.rec.status, 'recording');
-  await until(() => relays(client()).length === 1, 1000, 'the token from the recording process');
-  await again.rec.shutdown();
-});
-
 test('the menu says what is on its way, and offers VideoDB in Claude and in ChatGPT [CONN-01]', () => {
   const base = { status: 'idle', signedIn: true, widgetVisible: true, captions: true, keys: {}, muted: { me: false, them: false } };
   assert.equal(sendingLine(base), null);
@@ -3299,25 +3255,6 @@ for (const manual of [false, true]) {
     assert.deepEqual(late, []);
   });
 }
-
-test('a busy picker that exits during permission reports the holder after one attempt', async (t) => {
-  const { rec } = setup();
-  const gate = Promise.withResolvers();
-  t.after(() => { gate.resolve(); return rec.shutdown(); });
-  rec.d.windowRecording = true;
-  rec.d.whoHolds = async () => 'Record.md';
-  rec.t.windowPickMs = 1200;
-  FakeCaptureClient.permissionGate = gate.promise;
-  const pick = rec.screenClick();
-  await until(() => client() && did(client(), 'permission'));
-  client().emit('error', { code: 'INSTANCE_ALREADY_RUNNING' });
-  client().crash(0);
-  gate.resolve();
-  const result = await pick;
-  assert.equal(FakeCaptureClient.instances.length, 1);
-  assert.equal(result.ok, false);
-  assert.match(result.note, /Quit Record\.md/);
-});
 
 test('relaunch: a legacy ready page whose stream the page cannot play gets one corrective player-link update, and Quit is released', async t => {
   for (const [label, stream] of [['a stream with no host', 'https://?missing-host'], ['an http stream', 'http://stream.example/record'], ['no stream', null]]) {

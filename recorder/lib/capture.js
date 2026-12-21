@@ -54,7 +54,6 @@ function withCapturePin(client) {
   if (installer && installer.binaryConfig && typeof installer.binaryConfig === 'object') installer.binaryConfig = captureConfig(installer.binaryConfig);
   return client;
 }
-const { recorderOwner, busyText } = require('./recorder-owner');
 const { deadline } = require('./deadline');
 
 const SUPPORTED_TARGETS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64']);
@@ -99,7 +98,7 @@ const BATTERY_START_TEXT = 'The battery is too low. Plug in, then try again.';
 const WINDOW_START_TEXT = "Call.md can't see that window. Wake the display or choose another window.";
 const STATE_START_TEXT = "Call.md can't save to this disk. Check the disk, then try again.";
 
-/** VideoDB allows one recorder per machine; say so plainly. */
+/** A start failure in words anyone can follow. */
 function friendlyStartError(error) {
   const message = String((error && error.message) || error || 'Recording could not start.');
   const lowered = message.toLowerCase();
@@ -111,35 +110,11 @@ function friendlyStartError(error) {
   if (message.includes('INSUFFICIENT_STORAGE') || /insufficient storage|not enough (disk )?space|storage is full/.test(lowered)) return STORAGE_START_TEXT;
   // Capture 0.3.10 on macOS starts a window recording only once a frame is written: none within 3 s (the display asleep).
   if (message.includes('NATIVE_START_FAILED')) return WINDOW_START_TEXT;
-  if (lowered.includes('another recorder') || lowered.includes('already running') || lowered.includes('lock')) {
-    return 'Another VideoDB recorder is already using the microphone. Quit the Call.md desktop app, Pair Programmer or any other VideoDB recorder, then try again.';
-  }
   if (lowered.includes('permission') || lowered.includes('denied') || lowered.includes('not authorized')) return PERMISSION_TEXT.both;
   if (lowered.includes('process is not running') || lowered.includes('process exited') || lowered.includes('not initialized')) {
     return 'The audio capture stopped while the recording was starting. Try again.';
   }
   return message;
-}
-
-/**
- * What a capture program says, as an "error" event, when it will not run
- * because another VideoDB recorder already does (only one may run per person
- * on a computer). It ends right after saying so.
- */
-const BUSY_CODES = new Set(['INSTANCE_ALREADY_RUNNING']);
-
-/** The path of the capture program a client runs, or '' (an SDK that does not say). */
-function binaryPathOf(client) {
-  try {
-    const installer = client && client.binaryManager && client.binaryManager.installer;
-    return installer && typeof installer.getBinaryPath === 'function' ? String(installer.getBinaryPath() || '') : '';
-  } catch {
-    return '';
-  }
-}
-
-function saysBusy(event) {
-  return Boolean(event && typeof event === 'object' && typeof event.code === 'string' && BUSY_CODES.has(event.code));
 }
 
 /**
@@ -353,7 +328,7 @@ class AudioCapture {
    * It hears what every capture process of this capture says about files, and
    * gets the process at Stop when the recording wrote one.
    */
-  constructor({ CaptureClient, apiUrl, log = () => {}, platform = process.platform, onExit = null, onWindow = null, onNotice = null, onMeeting = null, onLive = null, commandTimeoutMs = COMMAND_TIMEOUT_MS, startTimeoutMs = START_TIMEOUT_MS, delivery = null, whoHolds = null, orderedStop = ORDERED_STOP }) {
+  constructor({ CaptureClient, apiUrl, log = () => {}, platform = process.platform, onExit = null, onWindow = null, onNotice = null, onMeeting = null, onLive = null, commandTimeoutMs = COMMAND_TIMEOUT_MS, startTimeoutMs = START_TIMEOUT_MS, delivery = null, orderedStop = ORDERED_STOP }) {
     this.CaptureClient = CaptureClient;
     this.orderedStop = orderedStop;
     this.stops = new WeakMap(); // client -> its one stop (capture 0.3.10: shared by every path)
@@ -374,12 +349,8 @@ class AudioCapture {
     this.commandTimeoutMs = commandTimeoutMs;
     this.startTimeoutMs = startTimeoutMs;
     this.delivery = delivery;
-    // Which app holds the recorder when this one cannot start (lib/recorder-owner.js); tests pass their own.
-    this.whoHolds = whoHolds || ((own) => recorderOwner({ own }));
-    this.ownBinary = '';
     this.local = false; // this capture process writes the recording into a file on this computer
     this.starts = 0; // capture processes that recorded in this session: more than one leaves more than one file
-    this.busyElsewhere = false; // the capture program said another VideoDB recorder is running, and ended
     this.client = null;
     this.closed = false; // stopped for good: nothing may start again
     this.token = null;
@@ -422,7 +393,6 @@ class AudioCapture {
     if (this.closed) throw new CaptureCancelled();
     const client = withCapturePin(new this.CaptureClient({ sessionToken, ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}), restartOnError: false, clientName: CLIENT_NAME }));
     this.client = client;
-    this.ownBinary = binaryPathOf(client) || this.ownBinary;
     this.local = false;
     this.programLog.attach(client);
     // Before anything is sent: the capture program may ask about files of earlier calls as soon as it runs.
@@ -441,10 +411,8 @@ class AudioCapture {
       await this.quietShutdown(client);
       throw new CaptureCancelled();
     };
-    this.busyElsewhere = false;
     this.stateError = false;
     client.on('error', (e) => {
-      if (saysBusy(e) && this.client === client) this.busyElsewhere = true;
       if (e && e.code === 'RECORDING_STATE_ERROR' && this.client === client) this.stateError = true;
       this.log('error', 'capture client error', { error: String((e && e.message) || e), ...(e && typeof e.code === 'string' ? { code: e.code } : {}) });
     });
@@ -687,8 +655,6 @@ class AudioCapture {
           continue;
         }
         await this.shutdown();
-        // The capture program ended because another VideoDB recorder runs: say that, not what the failed command said.
-        if (this.busyElsewhere) throw await this.busyError();
         // The capture program could not use its local storage and ended (capture 0.3.10): say that, not that it stopped.
         if (this.stateError) throw new Error(STATE_START_TEXT);
         const lowered = String((error && error.message) || error).toLowerCase();
@@ -773,18 +739,6 @@ class AudioCapture {
       this.log('warn', 'listing the displays failed', { error: String((e && e.message) || e) });
     }
     return this.client === client && !cancelled() ? found : null;
-  }
-
-  /** Another VideoDB recorder runs: the error names the app that holds it, when it can be told. */
-  async busyError() {
-    let name = null;
-    try {
-      name = await this.whoHolds(this.ownBinary);
-    } catch {
-      name = null;
-    }
-    this.log('warn', 'another VideoDB recorder is running', { app: name });
-    return Object.assign(new Error(busyText(name)), { code: 'recorder_busy', holder: name });
   }
 
   /** The recording wrote a file: its process goes to the delivery, which keeps it until the file has arrived. */
@@ -902,9 +856,7 @@ class AudioCapture {
     });
     this.programLog.attach(client); // the lister says what it says about itself in recorder.log too; the list itself is a command's answer, never logged
     if (this.delivery) this.delivery.listingIn(client);
-    this.busyElsewhere = false;
     client.on('error', (e) => {
-      if (saysBusy(e) && this.client === client) this.busyElsewhere = true;
       this.log('error', 'capture client error', { error: String((e && e.message) || e), ...(e && typeof e.code === 'string' ? { code: e.code } : {}) });
     });
     if (this.platform === 'darwin') {
@@ -915,7 +867,6 @@ class AudioCapture {
         this.log('warn', 'permission request failed', { kind: 'screen-capture', error: String((e && e.message) || e) });
       }
       if (cancelled()) return null;
-      if (this.busyElsewhere) throw await this.busyError();
       if (this.client !== client) return null;
       if (isRefused(status)) {
         await this.shutdown();
@@ -924,7 +875,6 @@ class AudioCapture {
     }
     this.hearMeetings(client);
     const found = await this.relist(cancelled);
-    if (!cancelled() && this.busyElsewhere) throw await this.busyError();
     return found;
   }
 
@@ -1096,7 +1046,6 @@ class AudioCapture {
 module.exports = { CLIENT_NAME,
   withCapturePin,
   meetingSignal,
-  saysBusy,
   AudioCapture,
   platformSupport,
   friendlyStartError,

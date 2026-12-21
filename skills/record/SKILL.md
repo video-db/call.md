@@ -30,7 +30,6 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/callmd.mjs" ensure --wait --data "${CLAUDE_P
 ```
 
 - **Not enough VideoDB credits.** Follow the credits rule in the `call-md` skill.
-- **Another recorder is using the microphone.** Ask them to quit VideoDB's separate call.md desktop app, Pair Programmer or any other VideoDB recorder, then try again.
 - **Permission problems on macOS.** They need to allow Microphone, and Screen & System Audio Recording (needed for the other side's audio, and for the display or window recorded), in System Settings, Privacy & Security, for Call.md (the app in their Applications folder). After an update from an older version macOS asks once more, because the app moved there; an old entry named `call-md` in those lists can be removed.
 
 **A calendar meeting.** When the recording is of a meeting on the user's calendar, one `Call.md: "..." is a meeting on the user's calendar ...` line arrives in the live feed. Then you may offer to add one line to the invite, `This call is recorded with Call.md for notes.`, following the invite note rule in the `call-md` skill: run `invite-note` first, ask the user every time and wait for a yes, use only a calendar connector that is already connected (never ask to connect one), add the line once, and change nothing else in the event. That edit writes to the user's calendar, so it is never pre-approved.

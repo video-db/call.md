@@ -158,7 +158,7 @@ On a Mac, the app from the disk image is `/Applications/Call.md.app`, with its s
 
 In the data folder, the app's or the plugin's, your sign-in is the encrypted file `auth.enc`. On macOS and Linux the key it is encrypted with is beside it, in `credentials.key`; on Windows, Windows keeps it. Both can be read only by your account on the computer.
 
-One Call.md app per meetings folder: two copies of Call.md writing to the same folder (for example started with different `--data-dir` settings) are not supported. If you edit a call's `summary.md` while Call.md puts a rewritten summary in place, your edit is kept beside it as `summary (edited <date> <time>).md`; Call.md keeps the newest five of these per call.
+One Call.md app per meetings folder: two copies of Call.md writing to the same folder (for example started with different `--data-dir` settings) are not supported. Whenever Call.md puts another summary version in place, the file it replaces is kept beside it: `summary (previous <date> <time> #n).md` for its own text, `summary (edited <date> <time> #n).md` when it held your edits, and the call's page tells you once. Call.md keeps the newest five of each per call.
 
 ## Privacy and data
 

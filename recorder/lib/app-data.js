@@ -171,9 +171,9 @@ function summaryKeptEdit(dataDir, id) {
   return dir ? Commit.keptEdit(dir) : null;
 }
 /** The person was told about it. */
-function summaryKeptEditSeen(dataDir, id) {
+function summaryKeptEditSeen(dataDir, id, name) {
   const dir = callDir(dataDir, id);
-  return dir ? Commit.keptEditSeen(dir) : false;
+  return dir ? Commit.keptEditSeen(dir, name) : false;
 }
 
 function askTarget(dataDir, id) {

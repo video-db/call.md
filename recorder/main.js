@@ -4323,7 +4323,8 @@ async function appAction(msg) {
     }
     case 'summary-kept-seen': {
       if (!appData.callDir(DATA, msg.id)) return { ok: false };
-      return { ok: appData.summaryKeptEditSeen(DATA, msg.id) };
+      // Only the backup named: a newer one made meanwhile is still told.
+      return { ok: appData.summaryKeptEditSeen(DATA, msg.id, typeof msg.name === 'string' ? msg.name : '') };
     }
     case 'summary-version': {
       if (!appData.callDir(DATA, msg.id)) return { ok: false, message: 'This call is no longer on this computer.' };

@@ -63,10 +63,10 @@ function parseVersions(saved) {
   const validPending = pending === undefined || pending === null || (typeof pending === 'string' && HASH.test(pending))
     || (pending && typeof pending === 'object' && [pending.hash, pending.text].every((h) => typeof h === 'string' && HASH.test(h)) && ['size', 'mtimeMs', 'ino'].every((k) => Number.isFinite(pending[k])));
   if (!validPending) return null;
-  // kept_edit: a hand edit set aside as "summary (edited <time>).md", until the person has been told once.
-  const kept = saved.kept_edit;
-  if (kept !== undefined && kept !== null && !(typeof kept === 'string' && /^summary \(edited [0-9 .-]+\)\.md$/.test(kept))) return null;
-  return { current: saved.current, versions: list, pending: pending || null, ...(kept ? { kept_edit: kept } : {}) };
+  // seen_edit_seq: the sequence of the newest "summary (edited …).md" the person has been told about.
+  const seen = saved.seen_edit_seq;
+  if (seen !== undefined && !(Number.isInteger(seen) && seen >= 0)) return null;
+  return { current: saved.current, versions: list, pending: pending || null, ...(Number.isInteger(seen) ? { seen_edit_seq: seen } : {}) };
 }
 
 /** Version 1 for a call that has no versions file yet: its ready summary.json. null without one. */
@@ -90,13 +90,13 @@ function addVersion(state, entry) {
     versions.splice(i, 1);
   }
   versions.push(clean);
-  return { current: versions.length - 1, versions, pending: shown.markdown_hash };
+  return { current: versions.length - 1, versions, pending: shown.markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}) };
 }
 
 /** The same versions with another one shown, or null for an index that isn't there. */
 function selectVersion(state, index) {
   if (!state || !Number.isInteger(index) || index < 0 || index >= state.versions.length) return null;
-  return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash };
+  return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}) };
 }
 
 /** For the call's page: { count, current, list: [{ at, instruction }] }, never the summaries themselves. */

@@ -632,3 +632,30 @@ test('filtering out the live row shows No calls match and never enables Record a
   assert.equal(app.byId.get('record').disabled, false);
   assert.equal(content.querySelector('.empty .record').disabled, false);
 });
+
+test('failed rows always keep Couldn’t process visible beside Open folder on hover, focus and touch, with no more menu', async () => {
+  const now = Date.now();
+  const app = mountListApp({
+    calls: [{ id: 'f1', title: 'Failed sync', startedAt: now, durationSec: 37, state: 'failed', people: [], app: null }],
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  await new Promise((r) => setImmediate(r));
+  const row = app.doc.querySelector('[data-call-id="f1"]');
+  assert.ok(row);
+  const status = row.querySelector('.inline-st.failed');
+  const wrap = row.querySelector('.row-act-wrap');
+  const act = row.querySelector('.row-act');
+  assert.equal(status.textContent, 'Couldn’t process');
+  assert.equal(status.id, 'failed-st-f1');
+  assert.ok(wrap);
+  assert.equal(act.textContent, 'Open folder');
+  assert.equal(act.getAttribute('aria-describedby'), status.id);
+  assert.equal(wrap.contains(act), true);
+  assert.equal(row.querySelectorAll('.row-more').length, 0);
+
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
+  assert.doesNotMatch(css, /\.inline-st\.failed\s*\{\s*display:\s*none/);
+  assert.match(css, /\.call-row\.failed:is\(:hover,\s*:focus-visible,\s*:focus-within\)\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.call-row\.failed\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.call-row\.failed\s*\.row-act\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;/);
+});

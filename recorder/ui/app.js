@@ -880,9 +880,15 @@
           slot.append(st);
         } else if (isFailed) {
           const st = el('span', 'inline-st failed');
+          st.id = `failed-st-${call.id}`;
           st.append(icon('warn'), doc.createTextNode(status.text));
+          const actWrap = el('span', 'row-act-wrap');
+          const actInner = el('span');
           const openDir = button('Open folder', 'row-act', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
-          slot.append(st, openDir);
+          openDir.setAttribute('aria-describedby', st.id);
+          actInner.append(openDir);
+          actWrap.append(actInner);
+          slot.append(st, actWrap);
         }
         row.append(renderRowAvatar(call), title, slot, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)));
         if (!isFailed) {

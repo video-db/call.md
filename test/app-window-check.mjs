@@ -429,12 +429,94 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     await p.mouse.move(0, 0);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
 
-    // 3. Failed row hover + keyboard reveal Open folder and invoke open-folder.
-    await p.emulateMedia({ colorScheme: 'dark' });
+    // 3. Failed row keeps "Couldn’t process" visible at rest, on hover, on focus and on touch (pointer: coarse),
+    // with Open folder beside it to the right, its accessible name preserved, and no ⋯ menu.
+    const cdpSession = await p.context().newCDPSession(p);
     const failedRow = p.locator('[data-call-id="f1"]');
+    const failedState = () => failedRow.evaluate((row) => {
+      const st = row.querySelector('.inline-st.failed');
+      const wrap = row.querySelector('.row-act-wrap');
+      const act = row.querySelector('.row-act');
+      const stRect = st.getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      const actRect = act.getBoundingClientRect();
+      return {
+        more: row.querySelectorAll('.row-more').length,
+        stText: st.textContent,
+        stDisplay: getComputedStyle(st).display,
+        stRight: stRect.right,
+        stVisible: stRect.width > 0 && stRect.height > 0 && getComputedStyle(st).visibility !== 'hidden',
+        wrapWidth: wrapRect.width,
+        actLeft: actRect.left,
+        actOpacity: getComputedStyle(act).opacity,
+        actPointer: getComputedStyle(act).pointerEvents,
+        actFocused: document.activeElement === act,
+      };
+    });
+    const assertFailedAx = async (label) => {
+      const { nodes } = await cdpSession.send('Accessibility.getFullAXTree');
+      const node = nodes.find((n) => n.role?.value === 'button' && (n.name?.value || '').includes('Meeting at 11:12 AM'));
+      assert.ok(node && node.name.value.includes('Couldn’t process'), `${label}: failed row accessible name includes Couldn’t process (got ${node?.name?.value})`);
+    };
+    const saveBoth = async (base) => {
+      for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`${base}-${scheme}`); }
+    };
+
+    // Rest
+    await p.mouse.move(0, 0);
+    await p.evaluate(() => document.activeElement?.blur());
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '0');
+    const restInfo = await failedState();
+    assert.equal(restInfo.more, 0);
+    assert.equal(restInfo.stText, 'Couldn’t process');
+    assert.equal(restInfo.stVisible, true);
+    assert.equal(restInfo.wrapWidth, 0);
+    assert.equal(restInfo.actOpacity, '0');
+    await assertFailedAx('rest');
+    await saveBoth('calls-list-failed-rest');
+
+    // Hover
     await failedRow.hover();
-    assert.equal(await failedRow.locator('.row-act').isVisible(), true);
-    await save('calls-list-failed-hover-dark');
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
+    const hoverInfo = await failedState();
+    assert.equal(hoverInfo.stVisible, true);
+    assert.equal(hoverInfo.actOpacity, '1');
+    assert.ok(hoverInfo.actLeft >= hoverInfo.stRight, `hover places Open folder right of status (${hoverInfo.actLeft} >= ${hoverInfo.stRight})`);
+    await assertFailedAx('hover');
+    await saveBoth('calls-list-failed-hover');
+
+    // Focus
+    await p.mouse.move(0, 0);
+    await failedRow.focus();
+    await p.keyboard.press('Tab');
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
+    const focusInfo = await failedState();
+    assert.equal(focusInfo.actFocused, true, 'Tab from failed row focuses Open folder');
+    assert.equal(focusInfo.stVisible, true);
+    assert.equal(focusInfo.actOpacity, '1');
+    assert.ok(focusInfo.actLeft >= focusInfo.stRight, `focus places Open folder right of status (${focusInfo.actLeft} >= ${focusInfo.stRight})`);
+    await assertFailedAx('focus');
+    await saveBoth('calls-list-failed-focus');
+
+    // Touch (pointer: coarse)
+    await p.mouse.move(0, 0);
+    await p.evaluate(() => document.activeElement?.blur());
+    await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    assert.equal(await p.evaluate(() => matchMedia('(pointer: coarse)').matches), true);
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
+    const touchInfo = await failedState();
+    assert.equal(touchInfo.stVisible, true);
+    assert.equal(touchInfo.actOpacity, '1');
+    assert.equal(touchInfo.actPointer, 'auto');
+    assert.ok(touchInfo.actLeft >= touchInfo.stRight, `touch places Open folder right of status (${touchInfo.actLeft} >= ${touchInfo.stRight})`);
+    await assertFailedAx('touch');
+    await saveBoth('calls-list-failed-touch');
+    await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    assert.equal(await p.evaluate(() => matchMedia('(pointer: coarse)').matches), false);
+
+    await p.emulateMedia({ colorScheme: 'dark' });
+    await failedRow.hover();
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
     await failedRow.locator('.row-act').click();
     assert.equal(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'open-folder' && m.id === 'f1')), true, 'Open folder invokes open-folder for the failed row');
 

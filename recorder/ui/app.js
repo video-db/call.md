@@ -86,6 +86,18 @@
     if (q && !`${title} ${sub.text} ${text(rawApp)}`.toLocaleLowerCase().includes(q)) return null;
     return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, timeLabel: 'Now' };
   }
+  /** Whether the Calls list shows rows, "No calls match" (including when search hides the live row), or the idle empty state. */
+  function listViewMode(state, query = '') {
+    const r = (state && state.recording) || {};
+    const active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
+    const busy = Boolean(active || (typeof r.status === 'string' && r.status !== 'idle'));
+    const visible = visibleCalls(state && state.calls, query);
+    const live = liveRowModel(state, query);
+    const trimmed = text(query).trim();
+    if (visible.length || live) return { kind: 'rows', visible, live, query: trimmed, showRecord: false, canRecord: false };
+    if (trimmed || liveRowModel(state)) return { kind: 'no-match', visible, live, query: trimmed, showRecord: false, canRecord: false };
+    return { kind: 'empty', visible, live, query: '', showRecord: !active, canRecord: !busy };
+  }
   function safeEmbed(model) {
     try {
       const u = new URL(model.embed);
@@ -127,7 +139,7 @@
       ],
     };
   }
-  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, safeAppIcon, rowAvatar, rowSubtitle, liveRowModel, callMenuItems, callHeaderActions };
+  const helpers = { clock, stamp, duration, groupDate, rowWhen, appInfo, visibleCalls, listStatus, safeEmbed, safeAppIcon, rowAvatar, rowSubtitle, liveRowModel, listViewMode, callMenuItems, callHeaderActions };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
   if (!root || !root.document || !root.callmd) return;
 
@@ -396,9 +408,9 @@
     const dot = $('wn-dot');
     if (dot) dot.hidden = !(S.state.whatsNew && S.state.whatsNew.dot === true);
     // Record is on the Calls list; while a call records, every view shows the recording with Stop.
-    const r = S.state.recording || {}, active = Boolean(r.active);
+    const r = S.state.recording || {}, active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
     $('record').hidden = active || S.view !== 'calls';
-    $('record').disabled = r.status === 'stopping' || r.status === 'starting';
+    $('record').disabled = recordingBusy();
     $('rec-pill').hidden = !active;
     $('rec-pill').classList.toggle('paused', Boolean(r.paused));
     $('rec-label').textContent = r.paused ? 'Paused' : 'Recording';
@@ -534,10 +546,14 @@
     const box = el('div', 'empty'), glyph = el('div', 'empty-icon'); glyph.append(icon('waveform'));
     box.append(glyph, el('h2', '', title), el('p', '', message));
     if (record) {
-      const btn = button('Record a call', 'record', () => action({ type: 'record' }));
-      const dot = el('span', 'record-dot'); dot.setAttribute('aria-hidden', 'true');
-      btn.prepend(dot);
-      box.append(btn);
+      const r = S.state.recording || {};
+      if (!(r.active || r.status === 'recording' || r.status === 'paused')) {
+        const btn = button('Record a call', 'record', () => action({ type: 'record' }));
+        btn.disabled = recordingBusy();
+        const dot = el('span', 'record-dot'); dot.setAttribute('aria-hidden', 'true');
+        btn.prepend(dot);
+        box.append(btn);
+      }
     }
     return box;
   }
@@ -779,10 +795,10 @@
     return r.active && !r.paused && sec(r.elapsedSec) !== null ? base + (Date.now() - (S.stateAt || Date.now())) / 1000 : base;
   }
   function renderList() {
-    const visible = visibleCalls(S.state.calls, S.query), live = liveRowModel(S.state, S.query), content = $('content');
+    const view = listViewMode(S.state, S.query), { visible, live } = view, content = $('content');
     const fresh = (id) => S.justReady.has(id);
     const liveKey = live ? [live.title, live.subtitle, live.paused] : null;
-    const stamp = JSON.stringify([liveKey, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
     if (!content.classList.contains('list-content')) {
       content.className = 'content list-content';
       content.replaceChildren();
@@ -812,9 +828,9 @@
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
     for (const child of [...content.children]) if (child !== comingUp && child !== noteBanner) child.remove();
     S.listStamp = stamp;
-    if (!S.state.calls.length && !live) content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', true));
-    else if (!visible.length && !live) {
-      const box = el('div', 'no-match'), q = el('b', '', `“${S.query.trim()}”`);
+    if (view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
+    else if (view.kind === 'no-match') {
+      const box = el('div', 'no-match'), q = el('b', '', `“${view.query}”`);
       box.append(doc.createTextNode('No calls match '), q); content.append(box);
     } else {
       let day = null;

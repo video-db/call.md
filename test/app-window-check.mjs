@@ -446,15 +446,27 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(await p.locator('.cu-row.setup').count(), 1, 'Coming up shows Connect your calendar');
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-setup-ready-${scheme}`); }
 
-    // 5. Live row with no saved calls shows Today + live row instead of empty state.
+    // 5. Live row with no saved calls shows Today + live row instead of empty state, and filtering it out shows "No calls match".
     await push({ calls: [], recording: { active: true, paused: false, status: 'recording', elapsedSec: 12, title: 'Meeting' } });
     await p.locator('.call-row.live').waitFor();
     assert.equal(await p.locator('.empty').count(), 0, 'first live recording replaces empty state');
+    await p.locator('#call-search').fill('budget');
+    assert.equal(await p.locator('.empty').count(), 0, 'filtered live row never falls back to idle empty state');
+    assert.equal(await p.locator('.no-match').textContent(), 'No calls match “budget”');
+    assert.equal(await p.locator('.record:enabled').count(), 0, 'no enabled Record a call button while recording runs');
+    await p.mouse.move(0, 0);
+    for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-filtered-live-${scheme}`); }
+    await p.locator('#call-search').fill('');
 
-    // 6. Empty state when idle with no calls.
+    // 6. Starting with no saved calls never enables Record a call; idle empty state enables it.
+    await push({ calls: [], recording: { active: false, status: 'starting', elapsedSec: 0 }, features: { meetings: { on: false, configured: false } } });
+    await p.locator('.empty').waitFor();
+    assert.equal(await p.locator('.record:enabled').count(), 0, 'Record a call stays disabled while starting');
     await push({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 }, features: { meetings: { on: false, configured: false } } });
     await p.locator('.empty').waitFor();
     assert.match(await p.locator('.empty h2').textContent(), /Your calls will show up here/);
+    assert.equal(await p.locator('#record').isEnabled(), true);
+    assert.equal(await p.locator('.empty .record').isEnabled(), true);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-empty-${scheme}`); }
 
     assert.deepEqual(pageErrors, []);

@@ -189,6 +189,52 @@ test('the call\'s own links are matched however their host is spelled, wherever 
   assert.ok(!JSON.stringify(r).includes('s3cr3t') && !JSON.stringify(r).includes('t0k'));
 });
 
+test('dotted words stay; only real addresses and address fields are the call\'s own, compared in NFC with combining marks', () => {
+  const root = useMeetingsDir();
+  const dir = makeMeeting(root);
+  const info = JSON.parse(fs.readFileSync(path.join(dir, 'info.json'), 'utf8'));
+  info.title = 'Call.md 2.3.0 README.md';
+  info.mirror_url = 'player.example.net/v/9?sig=s3cr3t'; // a field named for an address: its value, even without a scheme
+  info.note = 'see https://bücher.example/v/3.m3u8?sig=s3cr3t';
+  fs.writeFileSync(path.join(dir, 'info.json'), JSON.stringify(info));
+  const started = Date.parse(info.started_at);
+  const said = ['Call.md 2.3.0 README.md and notes.txt', 'player.example.net/v/9?sig=s3cr3t', 'bu\u0308cher.example/v/3.m3u8?sig=s3cr3t', 'https://bu\u0308cher.example/v/3.m3u8?sig=s3cr3t.'];
+  fs.appendFileSync(path.join(dir, 'events.jsonl'), said.map((text, i) => JSON.stringify({ t: 'transcript', src: 'them', text, start: started + (20 + i) * 1000, end: started + (20 + i) * 1000 + 900 })).join('\n') + '\n');
+  const r = LM.callContext(ID, { fields: ['title', 'transcript'] });
+  assert.equal(r.title, 'Call.md 2.3.0 README.md', 'a title with dotted words is never taken for links');
+  assert.deepEqual(r.transcript.lines.slice(3).map((l) => l.replace(/^\[\d\d:\d\d\] Them: /, '')), ['Call.md 2.3.0 README.md and notes.txt', '', '', '.']);
+  assert.ok(!JSON.stringify(r).includes('s3cr3t'));
+});
+
+test('a file Call.md must read before changing it: missing is empty, anything else stops the change', () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-tokens-'));
+  const file = path.join(dir, 'local-mcp.json');
+  assert.equal(LM.readJsonStrict(file), null);
+  fs.writeFileSync(file, '{"claude": "' + 'a'.repeat(48) + '",');
+  assert.throws(() => LM.readJsonStrict(file));
+  const t = LM.createTokens({ file });
+  assert.throws(() => t.issue('codex'), 'a half-written file is never written over');
+  assert.throws(() => t.revoke('claude'));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"claude": "' + 'a'.repeat(48) + '",');
+  assert.equal(t.who('a'.repeat(48)), null, 'and it grants nothing');
+  fs.rmSync(file);
+  fs.mkdirSync(file); // a folder where the file should be: not ENOENT
+  assert.throws(() => LM.createTokens({ file }).issue('claude'));
+});
+
+test('save_upcoming_meetings changes nothing when the meeting list can\'t be read', async (t) => {
+  const tokens = LM.createTokens({ file: path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'callmd-tokens-')), 'local-mcp.json') });
+  let wrote = 0;
+  const s = await startControlServer(LM.routes({ identify: (x) => tokens.who(x), notFound: (k) => { throw unknownEndpoint(k); }, pin: LM.createPin(), checks: LM.createChecks(), readUpcoming: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }, writeUpcoming: () => wrote++ }));
+  s.tok = { claude: tokens.issue('claude') };
+  t.after(() => s.server.close());
+  const start = new Date(Date.now() + 3600_000).toISOString();
+  const end = new Date(Date.now() + 5400_000).toISOString();
+  const r = await call(s, '/mcp/upcoming', { events: [{ id: 'x', title: 'Design', start, end }] });
+  assert.equal(r.body.ok, false);
+  assert.equal(wrote, 0);
+});
+
 test('call_context gives only the fields asked for, and pages a long transcript', () => {
   const root = useMeetingsDir();
   makeMeeting(root, ID, { lines: LM.PAGE_LINES + 5 });

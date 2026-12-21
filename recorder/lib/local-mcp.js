@@ -37,7 +37,7 @@ const AHEAD_MS = 24 * 60 * 60_000; // save_upcoming_meetings takes the next 24 h
 const MAX_EVENTS = 50;
 const FIELDS = Object.freeze(['title', 'time', 'summary', 'transcript']);
 const CALENDAR_RESULTS = Object.freeze(['read', 'not_connected', 'failed']);
-const CHOOSE_A_CALL = 'Choose a call in Call.md first. It shares only the call you choose, for 15 minutes.';
+const CHOOSE_A_CALL = 'Choose a call in Call.md first. It shares only a call you allow, for 15 minutes.';
 
 /** The desktop assistants, each with a credential of its own (createTokens). */
 const ASSISTANTS = Object.freeze(['claude', 'codex']);
@@ -85,7 +85,7 @@ function createPin({ now = Date.now } = {}) {
  * whose token it carries, never from the name it gives. issue and revoke throw when the file can't be written and read
  * back, so a caller never reports a change that didn't happen.
  */
-function createTokens({ file, read = (f) => store.readJson(f, null), write = (f, v) => store.writeJson(f, v) } = {}) {
+function createTokens({ file, read = readJsonStrict, write = (f, v) => store.writeJson(f, v) } = {}) {
   const load = () => {
     const v = read(file);
     const out = {};
@@ -108,7 +108,11 @@ function createTokens({ file, read = (f) => store.readJson(f, null), write = (f,
       return next[who];
     },
     get(who) {
-      return load()[who] || null;
+      try {
+        return load()[who] || null;
+      } catch {
+        return null;
+      }
     },
     revoke(who) {
       const all = load();
@@ -117,15 +121,35 @@ function createTokens({ file, read = (f) => store.readJson(f, null), write = (f,
       delete next[who];
       save(next);
     },
-    /** Whose token this is, or null. Compared in constant time. */
+    /** Whose token this is, or null (also when the file can't be read). Compared in constant time. */
     who(token) {
       if (typeof token !== 'string' || !/^[0-9a-f]{48}$/.test(token)) return null;
       const given = Buffer.from(token);
-      const all = load();
+      let all;
+      try {
+        all = load();
+      } catch {
+        return null;
+      }
       for (const a of ASSISTANTS) if (all[a] && crypto.timingSafeEqual(Buffer.from(all[a]), given)) return a;
       return null;
     },
   };
+}
+
+/**
+ * A JSON file read for a change: null when it isn't there; any other failure (unreadable, busy, not JSON) throws, so
+ * the change stops instead of writing over what couldn't be read.
+ */
+function readJsonStrict(file) {
+  let text;
+  try {
+    text = fs.readFileSync(P.userPath(file), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  return JSON.parse(text);
 }
 
 /** Setup checks: a random challenge, used once, within CHECK_MS. */
@@ -172,7 +196,11 @@ const VIDEODB_HOST = /(^|\.)videodb\.io$/;
  * so an internationalised name too, and a trailing dot), port, path, query and fragment. Never the domain of an email
  * address. Each match is read as one address before it is compared, so nothing of it (a port, a ?sig=) is left over.
  */
-const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+\.?(?::\d{1,5})?(?:[/?#][^\s<>"'`]*)?/giu;
+const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}@._-])(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}-]+\.?(?::\d{1,5})?(?:[/?#][^\s<>"'`]*)?/giu;
+/** A real address, with its scheme. */
+const SCHEMED = /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/gi;
+/** info.json fields that hold an address, with or without a scheme. */
+const URL_FIELD = /(?:^|_)(?:url|uri|href|link)s?$/i;
 const TRAILING = /[.,;:!?)\]}]+$/;
 const MAX_DEPTH = 64; // deeper than any info.json Call.md writes: past it, nothing is returned
 const NOT_NOW = 'Call.md can’t read that call right now. Try again in a moment.';
@@ -195,19 +223,27 @@ function addressKey(raw) {
   }
 }
 
-/** Every address in info.json (player, stream, export, shared page...), at any depth. Throws Unreadable past MAX_DEPTH. */
+/**
+ * Every address in info.json (player, stream, export, shared page...), at any depth: a real address (with its scheme)
+ * in any text, and the whole value of a field named for one (player_url, link...). Never a dotted word in a title
+ * ("README.md"). Text is compared in NFC. Throws Unreadable past MAX_DEPTH.
+ */
 function addressesIn(info) {
   const out = new Set();
-  const stack = [[info, 0]];
+  const stack = [[info, 0, false]];
+  const add = (raw) => {
+    const k = addressKey(raw.replace(TRAILING, ''));
+    if (k) out.add(k.key);
+  };
   while (stack.length) {
-    const [value, depth] = stack.pop();
+    const [value, depth, field] = stack.pop();
     if (depth > MAX_DEPTH) throw new Unreadable('info.json is nested too deep');
     if (typeof value === 'string') {
-      for (const m of value.match(ADDRESS) || []) {
-        const k = addressKey(m.replace(TRAILING, ''));
-        if (k) out.add(k.key);
-      }
-    } else if (value && typeof value === 'object') for (const v of Object.values(value)) stack.push([v, depth + 1]);
+      const text = value.normalize('NFC');
+      for (const m of text.match(SCHEMED) || []) add(m);
+      if (field && text.trim() && !/\s/.test(text.trim())) add(text.trim());
+    } else if (Array.isArray(value)) for (const v of value) stack.push([v, depth + 1, field]);
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) stack.push([v, depth + 1, URL_FIELD.test(k)]);
   }
   return out;
 }
@@ -226,6 +262,7 @@ function ownLinkScrubber(info) {
   };
   return (text) =>
     String(text || '')
+      .normalize('NFC')
       .replace(/(!?)\[([^\]]*)\]\(([^)\s]*)\)/g, (all, _bang, label, target) => (own(target) ? label : all)) // [text](own link) -> text
       .replace(ADDRESS, (m) => (own(m) ? (m.match(TRAILING) || [''])[0] : m));
 }
@@ -360,7 +397,14 @@ function routes({ identify, notFound, pin, checks, readUpcoming, writeUpcoming, 
       return callContext(id, { fields: b.fields, cursor: b.cursor }, { now });
     }),
     'POST /mcp/upcoming': gate('POST /mcp/upcoming', (b) => {
-      const r = addUpcoming(readUpcoming(), b.events, { now: now() });
+      let previous;
+      try {
+        previous = readUpcoming();
+      } catch (error) {
+        log('warn', 'local MCP meetings: the list could not be read', { code: (error && error.code) || 'parse' });
+        return { ok: false, message: 'Call.md couldn’t read its meeting list, so nothing was changed. Try again in a moment.' };
+      }
+      const r = addUpcoming(previous, b.events, { now: now() });
       if (!r.ok) return r;
       writeUpcoming(r.doc);
       log('info', 'local MCP meetings', { added: r.added, left_out: r.left_out });
@@ -370,4 +414,4 @@ function routes({ identify, notFound, pin, checks, readUpcoming, writeUpcoming, 
   return out;
 }
 
-module.exports = { ASSISTANTS, routes, createPin, createTokens, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };
+module.exports = { ASSISTANTS, readJsonStrict, routes, createPin, createTokens, createChecks, callContext, addUpcoming, cleanSummary, ownLinkScrubber, addressKey, NOT_NOW, MAX_DEPTH, PIN_MS, CHECK_MS, AHEAD_MS, PAGE_LINES, FIELDS, CHOOSE_A_CALL };

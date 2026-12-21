@@ -5952,7 +5952,7 @@ function localMcpRoutes() {
     },
     pin: localMcpPin,
     checks: localMcpChecks,
-    readUpcoming: () => store.readJson(L.upcoming, {}),
+    readUpcoming: () => localMcp.readJsonStrict(L.upcoming) || {}, // unreadable: the route changes nothing
     writeUpcoming: (doc) => {
       store.writeJson(L.upcoming, doc); // only adds meetings, so every reminder already handled stays handled
       setTimeout(checkReminders, 300);

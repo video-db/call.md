@@ -54,8 +54,13 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
-  assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing 100%');
+  // A number only while the recording is still being sent, below 100%: after that VideoDB's own processing has no
+  // number, and a "100%" would look stuck.
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 42.4 }).text, 'Processing 42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing', 'not sending: no number');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 100 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 900 }).text, 'Processing');
+  assert.equal(UI.listStatus({ state: 'processing', sending: true, percent: 0 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'failed' }).kind, 'failed');
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
@@ -167,9 +172,13 @@ test('the inline status strip reports only pending summary or coach notes, hidin
 
 test('the player slot owns media progress, failures and offline recording states', () => {
   assert.deepEqual(
-    Rail.playerPlaceholder({ recording: { status: 'pending', delivery: { percent: 64 } } }, { summaryReady: true }),
+    Rail.playerPlaceholder({ recording: { status: 'pending', delivery: { state: 'sending', percent: 64 } } }, { summaryReady: true }),
     { kind: 'processing', title: 'Recording', percent: 64, spinner: false, note: null, action: null },
   );
+  // Sent (100%), or a number while not sending: VideoDB's processing has no number, so the calm spinner shows.
+  for (const delivery of [{ state: 'sending', percent: 100 }, { state: 'uploaded', percent: 100 }, { percent: 64 }]) {
+    assert.deepEqual(Rail.playerPlaceholder({ recording: { status: 'pending', delivery } }, { summaryReady: true }), { kind: 'processing', title: 'Processing recording', percent: null, spinner: true, note: null, action: null }, JSON.stringify(delivery));
+  }
   assert.deepEqual(
     Rail.playerPlaceholder({ recording: { status: 'pending' } }, { summaryReady: false }),
     { kind: 'processing', title: 'Processing recording', percent: null, spinner: true, note: null, action: null },

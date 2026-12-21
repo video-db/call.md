@@ -43,7 +43,7 @@ import { signingIdentity, SIGNING_NAME, NOTARY_PROFILE } from './lib/signing.mjs
 import { validServerUrl } from '../recorder/lib/analytics.js';
 import { readAnalyticsKey, analyticsKeyLine, checkKeyLocation } from './lib/analytics-key.mjs';
 import { checkReleaseSource } from './release-preflight.mjs';
-import { writeMcpb, MCPB_IN_APP } from './build-mcpb.mjs';
+import { writeMcpb, extensionLine, MCPB_IN_APP } from './build-mcpb.mjs';
 import { PLUGIN_ROOT, PLUGIN_VERSION, MAC_APP_NAME, MAC_BUNDLE_ID, BOOT_CONFIG, APP_IDENTITY_REQUIREMENT, store, runtimeState, runtimeElectron, installStatus, installLogFile, appsDir, paths } from './lib/common.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -191,7 +191,7 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
     });
   }
   // Claude Desktop's extension, made from the same files as the app; Connect's Add opens it (scripts/build-mcpb.mjs).
-  writeMcpb(path.join(plugin, MCPB_IN_APP), { root: pluginRoot, version });
+  const extension = writeMcpb(path.join(plugin, MCPB_IN_APP), { root: pluginRoot, version });
 
   const modules = path.join(runtime, 'node_modules');
   const out = path.join(appDir, 'runtime');
@@ -223,7 +223,7 @@ export function assemble({ app, appDir: into = null, pluginRoot = PLUGIN_ROOT, r
   };
   // How the plugin knows this app (standaloneApp in scripts/lib/common.mjs), and the starter that it is whole.
   fs.writeFileSync(paths.userPath(path.join(appDir, BOOT_CONFIG)), `${JSON.stringify(config, null, 2)}\n`);
-  return { appDir, config };
+  return { appDir, config, extension };
 }
 
 /**
@@ -487,9 +487,10 @@ async function main(args) {
     }
     say('2. The recorder moves into the app');
     const analytics = readAnalyticsKey();
-    const { config } = assemble({ app, runtime: rt.dir, analyticsKey: analytics.key, analyticsKeyFile: analytics.key ? analytics.file : null });
+    const { config, extension } = assemble({ app, runtime: rt.dir, analyticsKey: analytics.key, analyticsKeyFile: analytics.key ? analytics.file : null });
     say(`   electron ${config.electron}, videodb ${config.videodb}`);
     say(analyticsKeyLine(analytics, config));
+    say(extensionLine(extension));
     say('3. Version and signature');
     const identity = releaseIdentity();
     const signed = finish({ app, run, identity });

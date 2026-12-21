@@ -80,9 +80,10 @@ test('the assembled plugin excludes release tools [RB-06]', (t) => {
   const sdk = path.join(runtime, 'node_modules', 'videodb');
   fs.mkdirSync(sdk, { recursive: true });
   fs.writeFileSync(path.join(sdk, 'package.json'), '{}');
-  const { appDir } = assemble({ appDir: path.join(root, 'app'), runtime });
+  const { appDir, extension } = assemble({ appDir: path.join(root, 'app'), runtime });
   const plugin = path.join(appDir, 'plugin');
   assert.ok(fs.existsSync(path.join(plugin, 'scripts/lib/common.mjs')));
+  assert.equal(extension.signed, false, 'unsigned without CALL_MD_MCPB_CERT and CALL_MD_MCPB_KEY');
   for (const file of [
     'package.json', 'package-lock.json', 'node_modules', 'tools/ui-states',
     'scripts/next-version.mjs', 'scripts/bump-version.mjs', 'scripts/assemble-changelog.mjs', 'scripts/lib/release-version.mjs',

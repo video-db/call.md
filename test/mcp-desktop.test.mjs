@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
 import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
-import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles } from '../scripts/build-mcpb.mjs';
+import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles, extensionLine } from '../scripts/build-mcpb.mjs';
 
 const require = createRequire(import.meta.url);
 const { startControlServer, unknownEndpoint } = require('../recorder/lib/control.js');
@@ -162,6 +162,10 @@ test('the extension build is a release tool, and every release build puts the ex
   assert.ok(RELEASE_ONLY.has('scripts/build-mcpb.mjs'));
   assert.match(fs.readFileSync(path.join(ROOT, 'scripts', 'build-standalone.mjs'), 'utf8'), /writeMcpb\(path\.join\(plugin, MCPB_IN_APP\), \{ root: pluginRoot, version \}\)/);
   for (const f of ['scripts/build-windows.mjs', 'scripts/build-linux.mjs']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /assemble\(\{ appDir, runtime/, `${f} goes through assemble()`);
+  for (const f of ['scripts/build-standalone.mjs', 'scripts/build-windows.mjs', 'scripts/build-linux.mjs']) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /say\(extensionLine\(extension\)\);/, `${f} says whether the extension is signed`);
+  assert.equal(extensionLine({ signed: false }), 'Claude Desktop extension: unsigned.');
+  assert.equal(extensionLine({ signed: true }), 'Claude Desktop extension: signed with CALL_MD_MCPB_CERT.');
+  assert.match(fs.readFileSync(path.join(ROOT, 'RELEASING.md'), 'utf8'), /2\.2\.0 ships it unsigned.*never export the Apple Developer ID key/);
 });
 
 test('the extension is signed and verified only with both PEM files set, kept outside the repository', () => {

@@ -4,9 +4,10 @@
 // loads. No dependencies: Claude Desktop runs it with its own Node.js.
 //
 // Every release build puts one in the app (assemble() in scripts/build-standalone.mjs: plugin/extension/), where
-// Connect's Add opens it. Signing is optional: with CALL_MD_MCPB_CERT and CALL_MD_MCPB_KEY (PEM files, kept outside
-// the repository) the file is signed and verified with the MCPB command line; without them it is unsigned, which
-// Claude Desktop installs as a private extension.
+// Connect's Add opens it, and says whether it is signed. 2.2.0 ships it unsigned: leave CALL_MD_MCPB_CERT and
+// CALL_MD_MCPB_KEY unset, and Claude Desktop installs it as an unsigned private extension. The signing path stays for
+// later: with both set to PEM files outside the repository (a signing certificate of its own, never an export of the
+// Apple Developer ID key), the file is signed and checked with the MCPB command line.
 //
 // Usage: node scripts/build-mcpb.mjs [--out <folder>]      (default: dist/)
 
@@ -90,12 +91,17 @@ export function writeMcpb(file, { root = ROOT, version, env = process.env, run =
   return { file, signed: true };
 }
 
+/** The build's line about the extension: writeMcpb's answer. */
+export function extensionLine({ signed } = {}) {
+  return signed ? 'Claude Desktop extension: signed with CALL_MD_MCPB_CERT.' : 'Claude Desktop extension: unsigned.';
+}
+
 function main(argv) {
   const at = argv.indexOf('--out');
   const out = path.resolve(at >= 0 && argv[at + 1] ? argv[at + 1] : path.join(ROOT, 'dist'));
   const { version } = mcpbFiles();
   const { file, signed } = writeMcpb(path.join(out, mcpbName(version)));
-  process.stdout.write(`${file}${signed ? '' : ' (unsigned)'}\n`);
+  process.stdout.write(`${file}\n${extensionLine({ signed })}\n`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));

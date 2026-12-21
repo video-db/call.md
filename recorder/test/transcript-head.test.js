@@ -256,7 +256,7 @@ test('naming a video carries indexed forward only from a real true that is still
     const odd = labelFixture(t, { label: { video_id: 'm-1', indexed, named: false } });
     await odd.rec.labelVideo(odd.id, 'm-1');
     assert.deepEqual(odd.asked.map((a) => a.index), [false], String(indexed));
-    assert.notEqual(odd.info().label.indexed, true, String(indexed));
+    assert.deepEqual(odd.info().label.indexed, indexed, 'kept as found, never turned into false');
     assert.deepEqual(odd.filled, [], String(indexed));
   }
   // A label revoked while the rename was running is not restored.
@@ -267,9 +267,14 @@ test('naming a video carries indexed forward only from a real true that is still
   // Nor one replaced by another video's.
   const replaced = labelFixture(t, { label: { video_id: 'm-1', indexed: true, named: false }, during: (ctx) => setLabel(ctx, { video_id: 'm-2', indexed: true, named: true }) });
   await replaced.rec.labelVideo(replaced.id, 'm-1');
-  assert.equal(replaced.info().label.video_id, 'm-1');
-  assert.equal(replaced.info().label.indexed, false);
+  assert.equal(replaced.info().label.video_id, 'm-2', 'the newer label stays');
+  assert.equal(replaced.info().label.indexed, true);
   assert.deepEqual(replaced.filled, []);
+  // Naming the newer video again then asks for no index.
+  replaced.asked.length = 0;
+  setLabel(replaced, { video_id: 'm-2', indexed: true, named: false });
+  await replaced.rec.labelVideo(replaced.id, 'm-2');
+  assert.deepEqual(replaced.asked, [{ video: 'm-2', index: false }]);
   // A video the label says is not indexed (a real false) is indexed by naming, as before, and then filled.
   const fresh = labelFixture(t, { label: { video_id: 'm-1', indexed: false, named: false } });
   await fresh.rec.labelVideo(fresh.id, 'm-1');
@@ -306,4 +311,59 @@ test('a call is marked done only when every filled line is read back from the fi
   assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
   assert.equal(ctx.events().filter((e) => e.filled).length, 1);
   assert.equal(ctx.info().transcript_head.lines, 1);
+});
+
+test('a read error on the file\'s tail adds nothing, and the call is not marked', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
+  const file = path.join(ctx.dir, 'events.jsonl');
+  fs.appendFileSync(file, '{"t":"transcript","text":"cut sh'); // a torn tail, as in the other test
+  const before = fs.readFileSync(file, 'utf8');
+  const read = fs.readFileSync;
+  let reads = 0;
+  // The reads of events.jsonl: the check, the lines, then the tail. The tail's fails with EIO.
+  fs.readFileSync = (target, ...rest) => {
+    if (String(target).endsWith('events.jsonl') && (reads += 1) === 3) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    return read(target, ...rest);
+  };
+  try {
+    assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  } finally {
+    fs.readFileSync = read;
+  }
+  assert.equal(reads >= 3, true, 'the tail read was reached');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'not a byte added');
+  assert.equal(ctx.info().transcript_head, undefined);
+});
+
+// Across any sequence of renames, a video is never asked to be indexed more often than the parent's rule would have.
+test('indexing requests per video never exceed the parent\'s, whatever the label says and however the index goes', async (t) => {
+  const starts = [undefined, false, true, 'false', 'true', 1, 0, null, 'yes'];
+  const sequences = [];
+  for (let n = 1; n <= 4; n += 1) for (let bits = 0; bits < 2 ** n; bits += 1) sequences.push(Array.from({ length: n }, (_, i) => Boolean((bits >> i) & 1)));
+  let compared = 0;
+  for (const start of starts) {
+    for (const outcomes of sequences) {
+      // The parent's rule: indexed counts for any truthy value, a request is made when it is not, and success is kept.
+      let was = start;
+      let parent = 0;
+      for (const ok of outcomes) {
+        const already = Boolean(was);
+        if (!already) parent += 1;
+        was = Boolean((!already && ok) || already);
+      }
+      const label = start === undefined ? undefined : { video_id: 'm-1', indexed: start, named: false };
+      const ctx = labelFixture(t, { label, result: { named: false, indexed: false } });
+      let step = 0;
+      ctx.rec.client = async () => ({ apiKey: 'k', labelVideo: async (collection, video, opts) => { ctx.asked.push({ video, index: opts.index }); return { named: false, indexed: opts.index && outcomes[step] }; } });
+      if (label === undefined) store.writeJson(path.join(ctx.dir, 'info.json'), { ...ctx.info(), label: undefined });
+      for (step = 0; step < outcomes.length; step += 1) {
+        // The label as an earlier run left it is what the next rename reads; the rename's reply is seen once per run.
+        await ctx.rec.labelVideo(ctx.id, 'm-1');
+      }
+      const requests = ctx.asked.filter((a) => a.index).length;
+      assert.ok(requests <= parent, `start ${JSON.stringify(start)} outcomes ${outcomes}: ${requests} requests, parent ${parent}`);
+      compared += 1;
+    }
+  }
+  assert.equal(compared, starts.length * 30);
 });

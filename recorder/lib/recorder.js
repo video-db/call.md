@@ -5069,9 +5069,21 @@ class Recorder {
       // Naming may have finished during the initial update or indexing.
       // Save the index first so a later rename can never repeat it.
       const changed = r.named && name !== videoName(now);
-      // Indexed carries forward only from the label as it is now, for this video: a label revoked or replaced meanwhile is not restored.
-      const carried = alreadyIndexed && now.label?.video_id === videoId && now.label.indexed === true;
-      const label = { video_id: videoId, named: r.named, indexed: r.indexed === true || carried, at: new Date().toISOString() };
+      // A label another run wrote for another video while this one worked is newer: it stays, with its own index state.
+      if (now.label && now.label.video_id !== videoId && (now.label.video_id !== info.label?.video_id || now.label.at !== info.label?.at)) {
+        this.log('info', 'kept the newer label of another video', { meetingId });
+        return null;
+      }
+      // Indexed is true only from this run's own index or from the label, as it is now, still saying true for this video.
+      // A real false stays false; a value that is neither is evidence of nothing and is kept as it was found, never turned into
+      // a false that the next rename would answer with a new, paid index.
+      const unknownValue = (v) => v !== undefined && typeof v !== 'boolean';
+      const current = now.label?.video_id === videoId ? now.label.indexed : undefined;
+      let indexedNow = false;
+      if (r.indexed === true) indexedNow = true;
+      else if (unknownValue(prior)) indexedNow = prior;
+      else if (alreadyIndexed) indexedNow = current === true ? true : unknownValue(current) ? current : false;
+      const label = { video_id: videoId, named: r.named, indexed: indexedNow, at: new Date().toISOString() };
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       store.writeJson(infoFile, { ...now, label });
@@ -5160,7 +5172,12 @@ class Recorder {
       const had = new Set(events.filter((e) => e && e.filled).map(keyOf));
       const add = lines.filter((line) => !had.has(keyOf(line)));
       // A tail without its newline is a line cut short: a new line would join it and both would be lost. Refuse, add nothing.
-      const tail = store.readText(eventsFile, '');
+      let tail = '';
+      try {
+        tail = fs.readFileSync(P.userPath(eventsFile), 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
+      }
       if (add.length && tail && !tail.endsWith('\n')) throw new Error('events.jsonl does not end at a line');
       for (const line of add) store.appendJsonLine(eventsFile, line);
       // What counts is what is in the file now: every line, read back, before the call is marked done.

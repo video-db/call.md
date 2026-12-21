@@ -244,6 +244,78 @@ test('a Settings change to the assistant behind the other target keeps the draft
   assert.equal(await input.inputValue(), 'Draft for Claude');
 });
 
+// The saved engine (features.chat.selected) can differ from the one that answers (answerHere.agent) when one is signed out.
+test('a fallback to the other local agent clears the draft, and a change of only the saved choice keeps it', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true, agent: 'codex' }, features: features({ chat: { on: true, selected: 'codex' } }) });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  // Only the saved choice changes (Claude Code is signed out, so Codex still answers): label, agent and draft stay.
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'codex' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Codex');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-agent'), 'codex');
+  assert.equal(await input.inputValue(), 'Draft for Codex');
+  // Codex falls back to Claude Code while the saved choice stays Codex: the answering agent changed, so the draft goes.
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'codex', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Claude Code');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-agent'), 'claude');
+  await draftGone(p, input);
+});
+
+test('Enter before Settings reached the page sends nothing to the other agent, and the page then follows main', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true, agent: 'codex' }, features: features({ chat: { on: true, selected: 'codex' } }) });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  // Main already answers with Claude Code (already consented), but the page has not heard. Main rejects a mismatch before dispatch.
+  await p.evaluate((engines) => {
+    window.qa.data = { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } };
+    window.qa.reply = (m) => (m.type === 'ask-here' ? (m.agent === 'claude' ? { ok: true, token: 'one' } : { ok: false, mismatch: true }) : undefined);
+  }, ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Codex');
+  await input.press('Enter');
+  const sent = await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here'));
+  assert.deepEqual(sent.map((m) => m.agent), ['codex'], 'the request names the agent the page shows');
+  await p.waitForFunction(() => document.getElementById('ask-target-here').innerText === 'Claude Code');
+  assert.equal(await p.locator('#ask-here-answer').isHidden(), true, 'nothing was answered');
+  assert.equal(await p.locator('#ask-here-consent').isHidden(), true);
+  assert.equal(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here').length), 1, 'nothing was sent again');
+  // The refreshed page then treats it as a changed agent: the draft goes, so Enter cannot send it to Claude Code either.
+  assert.equal(await input.inputValue(), '');
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.equal(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here').length), 1);
+});
+
+test('with no default the page sends no assistant and says so, so main can refuse once a default exists', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.fill('Draft for the choice card');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', assistant: null, unset: true, id: 'first', question: 'Draft for the choice card' });
+  // With a default shown, the request names it and is not marked unset.
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  await input.fill('Draft for ChatGPT');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', assistant: 'chatgpt', id: 'first', question: 'Draft for ChatGPT' });
+});
+
+test('changing from no default to ChatGPT clears a draft written for Claude', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await input.getAttribute('placeholder'), 'Ask ChatGPT about this call');
+  await draftGone(p, input);
+});
+
 test('changing the local chat engine invalidates pending and in-flight consent', async (t) => {
   const p = await call(t);
   await question(p);
@@ -501,7 +573,7 @@ test('Settings, Connect and Ask distinguish a config entry from a set-up account
   assert.equal(await p.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
   await p.locator('#ask-input').fill('Which dates?');
   await p.locator('#ask-input').press('Enter');
-  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, question: 'Which dates?' });
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, unset: true, question: 'Which dates?' });
   assert.equal(await s.locator('.asst .nm[aria-pressed=true]').count(), 0);
   assert.equal(await s.evaluate(() => window.qa.sent.some((m) => m.type === 'ask-set')), false);
 });

@@ -102,6 +102,9 @@ test('the main process waits for consent, replaces one answer at a time and stop
   });
   vm.runInContext(`'use strict';\n/*\n${source}\n${stop}`, context);
   const ask = () => context.askHere({ id: 'call', question: 'What did we decide?' });
+  // The page names the agent it shows; a different one means Settings changed first, so nothing is asked, not even for consent.
+  assert.deepEqual(JSON.parse(JSON.stringify(context.askHere({ id: 'call', question: 'Q', agent: 'claude' }))), { ok: false, mismatch: true });
+  assert.equal(context.askHere({ id: 'call', question: 'Q', agent: 'codex' }).needsConsent, true, 'the shown agent is the answering one: the usual consent step');
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   context.stopAgentRuns('recording');
   assert.equal(ask().needsConsent, true);
@@ -124,4 +127,16 @@ test('the main process waits for consent, replaces one answer at a time and stop
   assert.equal(posts.at(-1).state, 'stopped');
   context.stopAgentRuns('quit');
   assert.equal(vm.runInContext('askHereRun', context), null);
+});
+
+test('a question asked with no default shown is refused once a default exists, and not before', () => {
+  const vm = require('node:vm');
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'main.js'), 'utf8');
+  let use = null;
+  const context = vm.createContext({ chosenAssistant: () => ({ use }) });
+  vm.runInContext(main.match(/function askUnsetIsStale\(msg\) \{[\s\S]*?\n\}/)[0], context);
+  assert.equal(context.askUnsetIsStale({ unset: true }), false, 'still no default: the choice card, as before');
+  use = 'chatgpt';
+  assert.equal(context.askUnsetIsStale({ unset: true }), true, 'a default was set after the page drew: nothing is sent to it');
+  assert.equal(context.askUnsetIsStale({ assistant: 'claude' }), false, 'a named assistant is asked as named');
 });

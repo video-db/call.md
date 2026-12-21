@@ -188,12 +188,12 @@
   }
   /** Resolved targets and mode state for the unified Ask section. */
   function askTargetState(state, selectedMode = 'ask') {
-    const assistant = askAssistant(state), { here, later } = answerHere(state), engine = chatEngine(state);
-    const engineId = (state && state.features && state.features.chat && state.features.chat.selected) || (engine === 'Claude Code' ? 'claude-code' : 'codex');
+    const assistant = askAssistant(state), { here, later } = answerHere(state), engineId = hereAgent(state);
+    const engine = engineId === 'claude' ? 'Claude Code' : 'Codex';
     const signedIn = Boolean(state && state.account && state.account.signedIn);
     const mode = !here ? 'ask' : (!signedIn ? 'here' : (selectedMode === 'here' ? 'here' : 'ask'));
     const appLabel = assistant.name || 'Claude', appId = assistant.id || 'claude';
-    const hereLabel = engine, hereMarkId = engineId === 'claude-code' ? 'claude' : 'codex';
+    const hereLabel = engine, hereMarkId = engineId;
     const placeholder = mode === 'here'
       ? (later ? 'Available after the call' : `Ask ${hereLabel} about this call`)
       : (assistant.name ? `Ask ${assistant.name} about this call` : 'Ask about this call');
@@ -206,7 +206,8 @@
   function renderAsk(ctx) {
     const { doc, el, button, S } = ctx, box = doc.getElementById('ask-box');
     if (box.childElementCount) { updateAsk(ctx); return; }
-    const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, id: S.selected, question: q }); return Boolean(q); };
+    // With no default the page shows no assistant and sends null (main offers the choice); `unset` lets main refuse if a default was set since, rather than send the draft to it.
+    const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, ...(askAssistant(S.state).id ? {} : { unset: true }), id: S.selected, question: q }); return Boolean(q); };
     const head = el('div', 'ask-head'), label = el('h3', 'rail-head', 'Ask ');
     if (ctx.infoMark) label.append(ctx.infoMark('Nothing is shared until you ask'));
     const switcher = el('div', 'ask-target'); switcher.id = 'ask-target'; switcher.setAttribute('role', 'radiogroup'); switcher.setAttribute('aria-label', 'Ask with');
@@ -260,16 +261,14 @@
     btns.append(cancel, ok); box.append(text, btns);
     return box;
   }
-  /** The chat engine in use on this computer (features.chat, lib/features.js): Codex or Claude Code. */
-  function chatEngine(state) {
-    const chat = state && state.features && state.features.chat;
-    const e = chat && (chat.engines || []).find((x) => x.id === chat.selected);
-    return e ? e.name : 'Codex';
-  }
-  /** The local chat agent id ('codex' or 'claude') for state and consent matching. */
+  /**
+   * The local chat agent that will answer ('codex' or 'claude'): the effective one from main (answerHere.agent), which falls
+   * back to the other agent when the saved choice is signed out or not ready. The saved choice (features.chat.selected) is
+   * only a stand-in before main says. Label, consent and the draft's comparison all use this, never the saved choice alone.
+   */
   function hereAgent(state) {
-    const raw = (state && state.features && state.features.chat && state.features.chat.selected) || (state && state.answerHere && state.answerHere.agent);
-    return raw === 'claude-code' || raw === 'claude' || chatEngine(state) === 'Claude Code' ? 'claude' : 'codex';
+    const raw = (state && state.answerHere && state.answerHere.agent) || (state && state.features && state.features.chat && state.features.chat.selected);
+    return raw === 'claude-code' || raw === 'claude' ? 'claude' : 'codex';
   }
   /**
    * The answer from Codex, under the field: the question, the answer as it comes, and a quiet line saying who answered

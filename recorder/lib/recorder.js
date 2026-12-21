@@ -546,6 +546,7 @@ class Recorder {
       canSend: sessionId => this.ownsDelivery(sessionId),
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
+      uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
       onReady: (sessionId, record) => {
         this.deliveryReady(sessionId, record).catch((e) => this.log('warn', 'taking in a delivered recording failed', { error: String(e) }));
@@ -4917,6 +4918,12 @@ class Recorder {
     return Date.now() - since < DELIVERY_WAIT_MS;
   }
 
+  savedDeliveryUploaded(sessionId) {
+    const id = this.folderOfSession(sessionId);
+    const info = id && store.readJson(this.pages.file(id), null);
+    return Boolean(info?.export?.status === 'pending' && info.export.stage === 'delivering' && info.export.delivery?.uploaded === true);
+  }
+
   /**
    * A look at a meeting whose recording is a file: nothing to ask VideoDB
    * for. The delivery is told to wait for it, which also starts a capture
@@ -4931,7 +4938,7 @@ class Recorder {
     }
     if (info.capture_session_id) {
       this.sessions.set(info.capture_session_id, meetingId);
-      this.delivery.expect(info.capture_session_id);
+      this.delivery.expect(info.capture_session_id, { uploaded: exp.delivery?.uploaded === true });
     }
     return { status: 'pending', stage: 'delivering' };
   }
@@ -4944,7 +4951,10 @@ class Recorder {
       const info = store.readJson(file, null);
       const exp = info && info.export;
       if (exp && exp.status === 'pending' && exp.stage === 'delivering') {
-        const uploaded = job.uploaded || exp.delivery?.uploaded;
+        const uploaded = Boolean(job.uploaded || exp.delivery?.uploaded);
+        if (uploaded && !job.uploaded && this.delivery.job(sessionId)) {
+          this.delivery.setJob(sessionId, { uploaded: true }, { quiet: true });
+        }
         info.export = { ...exp, delivery: { run: ProgressDisplay.RUN, ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
         const moved = uploaded && !exp.delivery?.uploaded;
         if (moved && !info.page_removed && !Pages.readOnlyPage(info)) info.page_pending ||= {};

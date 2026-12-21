@@ -5411,3 +5411,37 @@ test('transient labelVideo and transcript-rename failures retry automatically wi
   await until(() => infoOf(m.dir).label?.named === true && /Roadmap Review/.test(infoOf(m.dir).label.name), 2000, 'relaunch completed rename');
   assert.deepEqual(ctx.state.indexed, ['auto']);
 });
+
+test('a saved uploaded flag is restored onto the live job on relaunch before an uploading listing or late progress publishes', async () => {
+  const appData = require('../lib/app-data');
+  const first = setup();
+  const { m, c } = await recordAndStop(first);
+  c.fileReady({ durationSeconds: 600 });
+  await until(() => relays(c).length === 1);
+  // Save uploaded:true as happens when VideoDB already received the file before quit.
+  const infoPath = path.join(m.dir, 'info.json');
+  const beforeQuit = infoOf(m.dir);
+  store.writeJson(infoPath, { ...beforeQuit, export: { ...beforeQuit.export, delivery: { ...(beforeQuit.export.delivery || {}), state: 'sending', percent: 92, uploaded: true } } });
+  await first.rec.shutdown();
+
+  // Relaunch with the capture listing still reporting 'uploading', followed by a 92% progress event.
+  FakeCaptureClient.files[0].stage = 'uploading';
+  const again = setup({ dataDir: first.dataDir, keepCapture: true });
+  again.rec.resumeExportPolls();
+  assert.equal(again.rec.delivery.job('cap-1')?.uploaded, true, 'saved uploaded flag restored before any listing');
+  await until(() => FakeCaptureClient.instances.length === 2 && relays(client()).length === 1, 2000, 'the sender and its token');
+  const sender = client();
+  sender.binaryManager.emit('processing-progress', { sessionId: 'cap-1', recordingId: FakeCaptureClient.files[0].recordingId, percent: 92, etaSeconds: 25 });
+  await tick(40);
+  const snap = again.rec.snapshot();
+  assert.equal(snap.sending.percent, null, 'menu hides 92% once uploaded');
+  assert.equal(snap.sending.uploaded, true);
+  assert.equal(snap.sending.endsAt, undefined, 'menu hides time left once uploaded');
+  assert.doesNotMatch(sendingLine(snap), /92%/);
+  const row = (await appData.listCalls(again.dataDir)).find((r) => r.id === m.id);
+  assert.equal(row.percent, null, 'Calls list row hides 92% once uploaded');
+  const review = R.buildReview({ info: infoOf(m.dir) });
+  assert.equal(review.recording.delivery.percent, null, 'call page player hides 92% once uploaded');
+  assert.equal(again.rec.delivery.job('cap-1').uploaded, true);
+  await again.rec.shutdown();
+});

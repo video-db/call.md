@@ -238,14 +238,27 @@ class Delivery {
 
   /** A meeting whose file is still to come (after a launch): it is waited for, and sent once a capture process runs. */
   expect(sessionId, known = {}) {
-    if (this.closed || !sessionId || this.jobs.has(sessionId)) return;
+    if (this.closed || !sessionId) return;
+    if (this.jobs.has(sessionId)) {
+      if (known.uploaded && !this.jobs.get(sessionId).uploaded) this.setJob(sessionId, { uploaded: true }, { quiet: true });
+      return;
+    }
     // After a launch nobody knows how many files a call left, so the capture process is asked first.
-    this.setJob(sessionId, { state: 'waiting', recordingId: null, several: true, since: Date.now(), ...(known.lengthSec ? { lengthSec: known.lengthSec } : {}) }, { quiet: true });
+    this.setJob(sessionId, {
+      state: 'waiting',
+      recordingId: null,
+      several: true,
+      since: Date.now(),
+      ...(known.lengthSec ? { lengthSec: known.lengthSec } : {}),
+      ...(known.uploaded ? { uploaded: true } : {}),
+    }, { quiet: true });
     this.schedule(this.t.resumeMs);
   }
 
   setJob(sessionId, patch, { quiet = false } = {}) {
-    const job = { sessionId, recordingId: null, state: 'waiting', percent: null, lengthSec: null, partial: null, since: Date.now(), ...(this.jobs.get(sessionId) || {}), ...patch };
+    const prev = this.jobs.get(sessionId) || null;
+    const savedUploaded = !prev && patch.uploaded === undefined && typeof this.d.uploaded === 'function' && this.d.uploaded(sessionId) === true;
+    const job = { sessionId, recordingId: null, state: 'waiting', percent: null, endsAt: null, lengthSec: null, partial: null, since: Date.now(), ...(savedUploaded ? { uploaded: true } : {}), ...(prev || {}), ...patch };
     this.jobs.set(sessionId, job);
     if (!quiet) this.tell('onState', sessionId, { ...job });
     return job;

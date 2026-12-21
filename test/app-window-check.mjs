@@ -520,6 +520,26 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     await failedRow.locator('.row-act').click();
     assert.equal(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'open-folder' && m.id === 'f1')), true, 'Open folder invokes open-folder for the failed row');
 
+    // 3b. ⋯ is reachable with Tab, opens with Enter or Space, and re-renders keep focus on the same action by call id.
+    const r1Row = p.locator('[data-call-id="r1"]');
+    await r1Row.focus();
+    await p.keyboard.press('Tab');
+    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Tab reaches ⋯ on a saved row');
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files'], 'Enter opens ⋯ menu');
+    await p.keyboard.press('Escape');
+    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Escape returns focus to ⋯');
+    await p.keyboard.press('Space');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files'], 'Space opens ⋯ menu');
+    await p.keyboard.press('Escape');
+    await push({ calls: sendingCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)) });
+    await p.waitForFunction(() => /55%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
+    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 're-render keeps focus on ⋯ for r1');
+    await failedRow.locator('.row-act').focus();
+    await push({ calls: sendingCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 68 } : c)) });
+    await p.waitForFunction(() => /68%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
+    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="f1"] .row-act')), true, 're-render keeps focus on Open folder for f1');
+
     // 4. Ready settle (brief check without pill) and Coming up not-connected card.
     const readyCalls = calls.map((c) => c.id === 'p1' ? { ...c, state: 'ready', percent: 100 } : c);
     await push({ calls: readyCalls, features: { meetings: { on: false, configured: false } } });

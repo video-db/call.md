@@ -659,3 +659,46 @@ test('failed rows always keep Couldn’t process visible beside Open folder on h
   assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.call-row\.failed\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
   assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.call-row\.failed\s*\.row-act\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;/);
 });
+
+test('re-renders keep keyboard focus on Open folder or the row more button by call id without dropping to BODY, and row more is tabbable', async () => {
+  const now = Date.now();
+  const baseCalls = [
+    { id: 'p1', title: 'Uploading call', startedAt: now - 1000, durationSec: 40, state: 'processing', percent: 42, people: [], app: null },
+    { id: 'r1', title: 'Ready call', startedAt: now - 2000, durationSec: 120, state: 'ready', people: ['Priya'], app: 'Zoom' },
+    { id: 'f1', title: 'Failed call', startedAt: now - 3000, durationSec: 37, state: 'failed', people: [], app: null },
+  ];
+  const app = mountListApp({ calls: baseCalls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await new Promise((r) => setImmediate(r));
+
+  const initialMore = app.doc.querySelector('[data-call-id="r1"] .row-more');
+  assert.equal(initialMore.tabIndex, 0, 'row more button stays in natural Tab order');
+  assert.equal(initialMore.getAttribute('aria-expanded'), 'false');
+
+  // Focus Open folder on failed call f1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="f1"] .row-act').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="f1"] .row-act'));
+
+  // Focus ⋯ on ready call r1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="r1"] .row-more').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 68 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+
+  // Open ⋯ menu on r1 (focus moves inside .row-menu), then force re-render.
+  await app.doc.querySelector('[data-call-id="r1"] .row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu').contains(app.doc.activeElement));
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 79 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+});

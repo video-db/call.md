@@ -768,6 +768,7 @@
   function closeRowMenu() {
     if (!rowMenu) return;
     rowMenu.more.classList.remove('open');
+    rowMenu.more.setAttribute('aria-expanded', 'false');
     rowMenu.menu.remove();
     rowMenu = null;
   }
@@ -784,7 +785,7 @@
     if (more.matches('.cu-more')) menu.classList.add('calendar');
     menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
     if (r.bottom + 4 + menu.offsetHeight > root.innerHeight) menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
-    more.classList.add('open'); rowMenu = { menu, more }; menu.firstChild.focus();
+    more.classList.add('open'); more.setAttribute('aria-expanded', 'true'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
@@ -824,7 +825,13 @@
       return;
     }
     const scroll = content.scrollTop;
-    const active = doc.activeElement && doc.activeElement.dataset.callId;
+    const activeNode = rowMenu && rowMenu.more && !rowMenu.more.matches('.cu-more') && doc.activeElement && rowMenu.menu.contains(doc.activeElement)
+      ? rowMenu.more
+      : doc.activeElement;
+    const activeRowEl = activeNode && activeNode.closest && content.contains(activeNode) ? activeNode.closest('.call-row[data-call-id]') : null;
+    const activeTarget = activeRowEl
+      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-act') ? 'open-folder' : activeNode.classList.contains('row-more') ? 'more' : 'row' }
+      : null;
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
     for (const child of [...content.children]) if (child !== comingUp && child !== noteBanner) child.remove();
     S.listStamp = stamp;
@@ -893,11 +900,20 @@
         row.append(renderRowAvatar(call), title, slot, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)));
         if (!isFailed) {
           const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
-          more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.tabIndex = -1; more.append(icon('more'));
+          more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); more.append(icon('more'));
           row.append(more);
         }
         content.append(row); S.arrived.delete(call.id);
-        if (active === call.id) row.focus({ preventScroll: true });
+        if (activeTarget && activeTarget.id === call.id && !focusRow) {
+          const nextFocus = (activeTarget.action === 'open-folder' && row.querySelector('.row-act'))
+            || (activeTarget.action === 'more' && row.querySelector('.row-more'))
+            || row;
+          nextFocus.focus({ preventScroll: true });
+        }
+      }
+      if (activeTarget && !focusRow && (!doc.activeElement || doc.activeElement === doc.body)) {
+        const firstRow = content.querySelector('.call-row[data-call-id]');
+        if (firstRow) firstRow.focus({ preventScroll: true });
       }
     }
     content.scrollTop = scroll;
@@ -1740,6 +1756,7 @@
   });
   doc.addEventListener('focusin', (e) => {
     if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
+    if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
   });
   doc.addEventListener('pointercancel', () => { navHelpPress = false; }, true);
   $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
@@ -1778,6 +1795,13 @@
       }
     } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.closest('#call-more-menu')) {
       const items = [...$('call-more-menu').querySelectorAll('button:not(:disabled)')];
+      const idx = items.indexOf(e.target);
+      if (items.length) {
+        e.preventDefault();
+        items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+      }
+    } else if (['ArrowUp', 'ArrowDown'].includes(e.key) && e.target.closest('.row-menu')) {
+      const items = [...e.target.closest('.row-menu').querySelectorAll('button:not(:disabled)')];
       const idx = items.indexOf(e.target);
       if (items.length) {
         e.preventDefault();

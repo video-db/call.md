@@ -236,7 +236,7 @@ svg.icon { width: 15px; height: 15px; }
 .row-more { position: absolute; right: 4px; top: 50%; translate: 0 -50%; width: 28px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); opacity: 0; }
 .call-row:hover .row-more, .call-row:focus-within .row-more, .row-more.open { opacity: 1; }
 .call-row:not(.failed):not(.live):is(:hover, :focus-within) .row-time, .call-row:has(.row-more.open) .row-time { opacity: 0; }
-.row-more:hover, .row-more.open { background: var(--selected); color: var(--text); }
+.row-more:hover, .row-more:focus-visible, .row-more.open { background: var(--selected); color: var(--text); }
 /* Menus open from their corner with a little spring; a time's quote fades and scales out of its chip in 140 ms. */
 .row-menu { position: fixed; z-index: 15; width: 150px; min-width: max-content; padding: 4px; border-radius: 12px; background: var(--win-raised); box-shadow: var(--win-pop); transform-origin: top right; animation: pop-in var(--t-comp) var(--ease-spring) both; }
 @keyframes pop-in { from { opacity: 0; transform: scale(.96) translateY(-4px); } }

@@ -6161,9 +6161,17 @@ class Recorder {
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
         const latest = store.readJson(path.join(dir, 'info.json'), info);
         const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
-        const merged = SUMMARY.mergeSummaryMarkdown(store.readText(markdownFile), generated);
+        const base = store.readText(markdownFile);
+        const merged = SUMMARY.mergeSummaryMarkdown(base, generated);
         if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-        store.writeFileAtomic(markdownFile, merged);
+        // Rechecked before every rename attempt: a note the person adds while a busy rename is retried wins.
+        const kept = () => saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
+        try {
+          store.writeFileAtomic(markdownFile, merged, undefined, { before: () => { const now = Commit.readText(markdownFile); if (now && typeof now === 'object') throw now.error; if ((now || '') !== base) throw Object.assign(new Error('summary.md changed'), { code: 'SUMMARY_EDITED' }); }, ...(this.summaryRename ? { rename: this.summaryRename } : {}) });
+        } catch (error) {
+          if (error && error.code === 'SUMMARY_EDITED') return kept();
+          throw error;
+        }
         const result = saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
         return result;
       } catch (error) {

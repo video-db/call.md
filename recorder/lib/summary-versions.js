@@ -17,7 +17,21 @@ function cleanInstruction(value) {
   return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim().slice(0, MAX_INSTRUCTION) : '';
 }
 
-const isSummary = (s) => Boolean(s && typeof s === 'object' && !Array.isArray(s) && Array.isArray(s.overview) && s.overview.length);
+const isObject = (o) => Boolean(o && typeof o === 'object' && !Array.isArray(o));
+const isItem = (row) => isObject(row) && typeof row.text === 'string' && row.text.trim() !== '' && Number.isFinite(row.at) && row.at >= 0 && (row.quote === undefined || typeof row.quote === 'string');
+const isRows = (rows) => Array.isArray(rows) && rows.every(isItem);
+const SECTION_KEYS = ['keyPoints', 'decisions', 'actionItems', 'extra'];
+/**
+ * A saved summary as lib/summary-ai.js parseSummary writes it, checked all the way down: a null or malformed item
+ * anywhere makes the whole entry invalid (and so the history is refused, never shown half).
+ */
+function isSummary(s) {
+  if (!isObject(s) || !isRows(s.overview) || !s.overview.length) return false;
+  if (!['keyPoints', 'decisions', 'actionItems'].every((k) => s[k] === undefined || isRows(s[k]))) return false;
+  if (s.extra !== undefined && !(isObject(s.extra) && typeof s.extra.title === 'string' && s.extra.title.trim() && isRows(s.extra.items) && s.extra.items.length)) return false;
+  if (s.order !== undefined && !(Array.isArray(s.order) && s.order.every((k) => SECTION_KEYS.includes(k)) && new Set(s.order).size === s.order.length)) return false;
+  return true;
+}
 
 function cleanEntry(entry) {
   if (!entry || typeof entry !== 'object' || !isSummary(entry.summary)) return null;

@@ -241,3 +241,104 @@ test('a busy history or summary read when the reply arrives fails the rewrite, r
     assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.instruction), [null, 'Add risks']);
   }
 });
+
+// ---- round 2
+
+test('an interrupted commit whose new summary.md the person re-headed is finished, never rolled back: the history stays', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  ctx.rec.summaryIo = failingIo((file, n) => (file === V.VERSIONS_JSON) || (file === 'summary.md' && n > 1));
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  const headed = fs.readFileSync(mdFile, 'utf8').replace(/^# Release$/m, '# Release (renamed by me)');
+  fs.writeFileSync(mdFile, headed);
+  assert.equal(Commit.recoverSummary(ctx.dir), 'completed');
+  assert.equal(fs.readFileSync(mdFile, 'utf8'), headed, 'their header stays');
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).count, 2, 'the history is kept, not deleted');
+  assert.equal(ctx.json().markdown_hash, S.summaryBodyHash(headed), 'summary.json matches the body under their header');
+  assert.equal(ctx.json().summary.extra.title, 'Risks');
+  assert.equal(appData.callDetail(ctx.root, ctx.id).summaryData.status, 'ready');
+});
+
+test('a stale journal is never replayed over a later version: it is dropped and the files stay as they are', async (t) => {
+  const third = { ...first, overview: [{ text: 'Third version.', source: 0 }] };
+  const ctx = await ready(t, { replies: [first, rewritten, third] });
+  const v1 = ctx.snapshot();
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const v2 = ctx.snapshot();
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Third' }).job;
+  const v3 = ctx.snapshot();
+  const pick = (snap) => ({ md: snap['summary.md'], versions: snap[V.VERSIONS_JSON], json: snap['summary.json'] });
+  // A journal left from the v1 → v2 commit, now over v3.
+  fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: pick(v1), next: pick(v2) }));
+  assert.equal(Commit.recoverSummary(ctx.dir), 'stale');
+  assert.deepEqual(ctx.snapshot(), v3, 'v3 untouched, and the journal gone');
+  // The same through a read of the call, and through the next Rewrite.
+  fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: pick(v1), next: pick(v2) }));
+  appData.callDetail(ctx.root, ctx.id);
+  assert.deepEqual(ctx.snapshot(), v3);
+  assert.match(ctx.snapshot()['summary.md'], /Third version\./);
+});
+
+test('Copy summary, Share and Connect never get a commit\'s unfinished text', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const before = ctx.snapshot();
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).job;
+  const after = ctx.snapshot();
+  const plant = () => {
+    // Mid-commit as a crash leaves it: the new summary.md written, the history and summary.json not yet.
+    for (const [name, text] of [['summary.md', after['summary.md']], ['summary.json', before['summary.json']]]) fs.writeFileSync(path.join(ctx.dir, name), text);
+    fs.rmSync(path.join(ctx.dir, V.VERSIONS_JSON), { force: true });
+    fs.writeFileSync(path.join(ctx.dir, Commit.JOURNAL), JSON.stringify({ at: 1, prev: { md: before['summary.md'], versions: null, json: before['summary.json'] }, next: { md: after['summary.md'], versions: after[V.VERSIONS_JSON], json: after['summary.json'] } }));
+  };
+  const plain = (text) => text.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim();
+  plant();
+  assert.doesNotMatch(appData.summaryMarkdown(ctx.root, ctx.id), /## Risks/, 'Copy summary');
+  plant();
+  assert.equal(require('../lib/review').loadMeeting(ctx.dir).summary, before['summary.md'], 'the page, Share and Connect read loadMeeting');
+  // When the commit can't be settled yet (the disk is still full), readers get the text from before it.
+  plant();
+  const stuck = { write: () => { throw enospc(); }, remove: () => { throw enospc(); } };
+  assert.equal(plain(Commit.committedMarkdown(ctx.dir, { io: stuck })), plain(before['summary.md']));
+  assert.doesNotMatch(Commit.committedMarkdown(ctx.dir, { io: stuck }), /## Risks/);
+});
+
+test('a history with a null or malformed item anywhere is invalid: refused and left untouched', async (t) => {
+  const ok = { overview: [{ text: 'x', at: 1, quote: 'q' }], keyPoints: [], decisions: [], actionItems: [] };
+  const bad = [
+    { ...ok, overview: [null] }, { ...ok, overview: [{ text: 'x', at: 1 }, null] }, { ...ok, decisions: [null] },
+    { ...ok, actionItems: [{ text: '', at: 1 }] }, { ...ok, keyPoints: [{ text: 'x', at: 'soon' }] }, { ...ok, keyPoints: 'x' },
+    { ...ok, extra: { title: 'Risks', items: [null] } }, { ...ok, extra: { title: '', items: [{ text: 'x', at: 1 }] } }, { ...ok, extra: [] },
+    { ...ok, order: ['overview'] }, { ...ok, order: ['decisions', 'decisions'] },
+  ];
+  assert.ok(V.parseVersions({ versions: [{ summary: ok }], current: 0 }));
+  for (const summary of bad) assert.equal(V.parseVersions({ versions: [{ summary: ok }, { summary }], current: 0 }), null, JSON.stringify(summary));
+  assert.equal(V.parseVersions({ versions: [null], current: 0 }), null);
+  const ctx = await ready(t, { replies: [first, rewritten] });
+  const file = path.join(ctx.dir, V.VERSIONS_JSON);
+  fs.writeFileSync(file, JSON.stringify({ versions: [{ summary: ok }, { summary: { ...ok, overview: [null] } }], current: 0 }));
+  const before = ctx.snapshot();
+  assert.equal(ctx.rec.rewriteSummary(ctx.id, { instruction: 'Add risks' }).ok, false);
+  assert.equal(ctx.rec.selectSummaryVersion(ctx.id, 1).ok, false);
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id), null);
+  assert.deepEqual(ctx.snapshot(), before);
+});
+
+test('the automatic summary never renames over a note added while a busy rename is retried', async (t) => {
+  const ctx = fixture(t);
+  const mdFile = path.join(ctx.dir, 'summary.md');
+  let attempts = 0;
+  ctx.rec.summaryRename = (from, to) => {
+    attempts++;
+    if (attempts === 1) {
+      fs.appendFileSync(to, '\nMy note, typed while Call.md was saving.\n');
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    fs.renameSync(from, to);
+  };
+  await ctx.rec.summarizeMeeting(ctx.id);
+  assert.equal(attempts, 1, 'no second rename over the note');
+  assert.match(fs.readFileSync(mdFile, 'utf8'), /My note, typed while Call\.md was saving\./);
+  assert.doesNotMatch(fs.readFileSync(mdFile, 'utf8'), /The team agreed on Friday/);
+  assert.deepEqual([ctx.json().status, ctx.json().reason], ['skipped', 'existing']);
+  assert.equal(fs.readdirSync(ctx.dir).some((f) => f.endsWith('.tmp')), false);
+});

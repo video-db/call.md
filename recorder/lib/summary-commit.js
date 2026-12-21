@@ -9,7 +9,12 @@
  *   attempt, so an edit the person makes at any moment wins;
  * - if any write fails (a full disk, a locked file), the files already written are put back and the journal goes;
  * - if putting them back fails too, the journal stays, and recoverSummary finishes the job the next time the call is
- *   read, also after a restart. A summary.md the person edited since is never replaced, in a commit or in a recovery.
+ *   read, also after a restart. A summary.md the person edited since is never replaced, in a commit or in a recovery:
+ *   when they edited only its header (the new summary's body is still there), the commit is finished instead, so the
+ *   history is never lost to their edit;
+ * - a journal only ever moves a file from one of its own two texts to the other. A file that holds neither (a later
+ *   commit, a person's edit) means the journal is stale: it is dropped and nothing is touched;
+ * - until a commit is settled, readers (Copy summary, Share, Connect) get the committed text (committedMarkdown).
  *
  * Everything is synchronous, so nothing else in this process runs between the steps.
  */
@@ -19,6 +24,7 @@ const path = require('path');
 const store = require('./store');
 const { userPath } = require('./paths');
 const { VERSIONS_JSON, parseVersions, seedVersions } = require('./summary-versions');
+const { summaryBodyHash } = require('./summary-ai');
 
 const JOURNAL = 'summary-commit.json';
 const FILES = Object.freeze({ md: 'summary.md', versions: VERSIONS_JSON, json: 'summary.json' });
@@ -40,27 +46,57 @@ function defaultIo() {
   return { write: (file, text, opts) => store.writeFileAtomic(file, text, undefined, opts), remove: (file) => fs.unlinkSync(userPath(file)) };
 }
 
-/** Puts one file back to its earlier text (or removes it when there was none). summary.md only while it is ours. */
-function restore(dir, key, prev, next, io) {
-  const file = path.join(dir, FILES[key]);
-  const now = readText(file);
-  if (now && typeof now === 'object') throw now.error;
-  if (now === prev[key]) return;
-  if (key === 'md' && now !== next.md) return; // the person's edit since: theirs wins
-  if (prev[key] === null) {
-    try { io.remove(file); } catch (error) { if (!error || error.code !== 'ENOENT') throw error; }
-  } else {
-    io.write(file, prev[key], key === 'md' ? { before: () => { if (readText(file) !== now) throw edited(); } } : {});
-  }
+/**
+ * Which way an unfinished commit goes, from the files as they are now: 'back' (put prev back), 'forward' (finish it),
+ * or 'stale' (some file holds neither of the journal's texts: leave everything). summary.md decides: Call.md's new text
+ * exactly is ours to put back; the new body under a header the person edited is finished; anything else is theirs.
+ */
+function direction(now, prev, next) {
+  for (const key of ['versions', 'json']) if (now[key] !== prev[key] && now[key] !== next[key]) return 'stale';
+  if (now.md === next.md || now.md === prev.md) return 'back';
+  if (typeof now.md === 'string' && typeof next.md === 'string' && summaryBodyHash(now.md) === summaryBodyHash(next.md)) return 'forward';
+  return 'back'; // the person's own summary.md: only the other two files go back
 }
 
-/** Every file in keys back to prev; true when all of them are, false when one could not be (the journal then stays). */
-function rollBack(dir, keys, prev, next, io) {
+/** Moves each file still holding `from` to `to` (summary.md only from Call.md's exact text). True when all moved. */
+function move(dir, now, from, to, keys, io) {
   let ok = true;
-  for (const key of [...keys].reverse()) {
-    try { restore(dir, key, prev, next, io); } catch (error) { if (!error || error.code !== 'SUMMARY_EDITED') ok = false; }
+  for (const key of keys) {
+    if (now[key] === to[key] || now[key] !== from[key]) continue; // already there, or not ours to change
+    const file = path.join(dir, FILES[key]);
+    const expected = now[key];
+    try {
+      if (to[key] === null) {
+        try { io.remove(file); } catch (error) { if (!error || error.code !== 'ENOENT') throw error; }
+      } else {
+        io.write(file, to[key], { before: () => { if (readText(file) !== expected) throw edited(); } });
+      }
+    } catch (error) {
+      if (!error || error.code !== 'SUMMARY_EDITED') ok = false; // changed meanwhile: theirs, left alone
+    }
   }
   return ok;
+}
+
+/** The three files' texts now: { md, versions, json }, or null when one can't be read. */
+function readAll(dir) {
+  const now = {};
+  for (const key of ORDER) {
+    const t = readText(path.join(dir, FILES[key]));
+    if (t && typeof t === 'object') return null;
+    now[key] = t;
+  }
+  return now;
+}
+
+/** Settles an unfinished commit from the files as they are: true when nothing is left to do. */
+function settle(dir, prev, next, io) {
+  const now = readAll(dir);
+  if (!now) return false;
+  const way = direction(now, prev, next);
+  if (way === 'stale') return true;
+  if (way === 'forward') return move(dir, now, prev, next, ['versions', 'json'], io);
+  return move(dir, now, next, prev, [...ORDER].reverse(), io);
 }
 
 /**
@@ -90,7 +126,7 @@ function commitSummary(dir, next, { expectMarkdown, io = defaultIo() } = {}) {
       done.push(key);
     }
   } catch (error) {
-    const recovered = rollBack(dir, done, prev, next, io);
+    const recovered = settle(dir, prev, next, io);
     if (recovered) { try { io.remove(journal); } catch { /* recoverSummary finds every file as it was */ } }
     return { ok: false, reason: error && error.code === 'SUMMARY_EDITED' ? 'edited' : 'error', error, recovered };
   }
@@ -104,25 +140,43 @@ function commitSummary(dir, next, { expectMarkdown, io = defaultIo() } = {}) {
  * 'unreadable' for a journal that can't be read (left alone, and Rewrite refused).
  */
 function recoverSummary(dir, { io = defaultIo() } = {}) {
-  const journal = path.join(dir, JOURNAL);
-  const text = readText(journal);
-  if (text === null) return 'none';
-  if (typeof text !== 'string') return 'unreadable';
+  const saved = readJournal(dir);
+  if (saved === null) return 'none';
+  if (saved === false) return 'unreadable';
+  const { prev, next } = saved;
+  const now = readAll(dir);
+  if (!now) return 'pending';
+  const way = direction(now, prev, next);
+  const done = ORDER.every((k) => now[k] === next[k]);
+  if (way !== 'stale' && !done && !settle(dir, prev, next, io)) return 'pending';
+  try { io.remove(path.join(dir, JOURNAL)); } catch { return 'pending'; }
+  return way === 'stale' ? 'stale' : done || way === 'forward' ? 'completed' : 'rolled-back';
+}
+
+/** The journal: { prev, next }, null when there is none, or false when it can't be read or isn't valid. */
+function readJournal(dir) {
+  const text = readText(path.join(dir, JOURNAL));
+  if (text === null) return null;
+  if (typeof text !== 'string') return false;
   let saved;
-  try { saved = JSON.parse(text); } catch { return 'unreadable'; }
-  const { prev, next } = saved || {};
+  try { saved = JSON.parse(text); } catch { return false; }
   const valid = (o) => o && typeof o === 'object' && ORDER.every((k) => o[k] === null || typeof o[k] === 'string');
-  if (!valid(prev) || !valid(next)) return 'unreadable';
-  const now = {};
-  for (const key of ORDER) {
-    const t = readText(path.join(dir, FILES[key]));
-    if (t && typeof t === 'object') return 'pending';
-    now[key] = t;
+  return saved && valid(saved.prev) && valid(saved.next) ? { prev: saved.prev, next: saved.next } : false;
+}
+
+/**
+ * summary.md as committed, for readers (Copy summary, Share, Connect): an unfinished commit is settled first, and if
+ * it still can't be, the text from before it. '' when there is none.
+ */
+function committedMarkdown(dir, { io = defaultIo() } = {}) {
+  const state = recoverSummary(dir, { io });
+  if (state === 'pending') {
+    const saved = readJournal(dir);
+    const now = readText(path.join(dir, FILES.md));
+    if (saved && now === saved.next.md) return saved.prev.md || '';
   }
-  const outcome = ORDER.every((k) => now[k] === next[k]) ? 'completed' : rollBack(dir, ORDER, prev, next, io) ? 'rolled-back' : 'pending';
-  if (outcome === 'pending') return outcome;
-  try { io.remove(journal); } catch { return 'pending'; }
-  return outcome;
+  const text = readText(path.join(dir, FILES.md));
+  return typeof text === 'string' ? text : '';
 }
 
 /**
@@ -142,4 +196,4 @@ function loadVersions(dir, summaryJson) {
   return versions ? { ok: true, versions } : { ok: false, reason: 'unreadable' };
 }
 
-module.exports = { JOURNAL, readText, commitSummary, recoverSummary, loadVersions };
+module.exports = { JOURNAL, readText, commitSummary, recoverSummary, committedMarkdown, loadVersions };

@@ -170,7 +170,7 @@ function askTarget(dataDir, id) {
  */
 function summaryMarkdown(dataDir, id) {
   const dir = callDir(dataDir, id);
-  const text = dir ? store.readText(path.join(dir, 'summary.md')) : '';
+  const text = dir ? Commit.committedMarkdown(dir) : ''; // never a Rewrite's unfinished text
   if (!text || hasSummaryPlaceholder(text)) return null;
   return `${text.replace(/\n---\n\*Exported on [^\n]+\*\s*$/, '').trim()}\n`;
 }

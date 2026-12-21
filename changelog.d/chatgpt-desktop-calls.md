@@ -1,1 +1,1 @@
-- **Let ChatGPT and Codex read a call**: add ChatGPT and Codex on Connect (it needs Node.js 22.12 or newer), then choose Allow on a call's page to let them read that call, and only it, for 15 minutes.
+- **ChatGPT and Codex can read a call you allow**: for 15 minutes, added from Connect.

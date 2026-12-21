@@ -816,7 +816,7 @@ function runSearch() {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
-    announceSearch(null);
+    announceNone();
     syncDrawers(false);
     return;
   }
@@ -858,9 +858,22 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
-  announceSearch(total);
+  announceResults(q, total);
   syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
+}
+// A background refresh re-runs the search with the same query and count: the pending timer and the settled region stay as they are.
+// A new query, even with the same count, is a change: the region is emptied and filled again.
+let announcedKey = null;
+function announceResults(query, total) {
+  const key = `${query}\n${total}`;
+  if (key === announcedKey) return;
+  announcedKey = key;
+  announceSearch(total);
+}
+function announceNone() {
+  announcedKey = null;
+  announceSearch(null);
 }
 function clearSearch({ restoreTab = true } = {}) {
   const hadValue = Boolean(searchInput.value) || document.body.classList.contains('searching');
@@ -881,7 +894,7 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
   }
-  announceSearch(null);
+  announceNone();
   syncDrawers(false);
 }
 searchInput.addEventListener('input', runSearch);

@@ -838,3 +838,37 @@ test('the number beside Processing follows one rule from the recorder to every s
   for (const state of ['finishing', 'waiting', 'retrying']) assert.equal(shownPercent({ state, percent: 42 }), null, state);
   d.close?.();
 });
+
+test('switching to another file after a failure clears the old percent and time left and publishes the reset', async () => {
+  const { d, seen } = setup({ ours: ['cap-1', 'cap-2'] });
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  const a = addFile(client, 'live-cap-1-a', { durationSeconds: 600, stage: 'uploading' });
+  const b = addFile(client, 'live-cap-1-b', { durationSeconds: 120, stage: 'awaiting_token' });
+  d.keep(client, 'cap-1', { several: true });
+  await until(() => d.job('cap-1')?.recordingId === 'live-cap-1-a', 1000, 'file A selected');
+  client.binaryManager.emit('processing-progress', { sessionId: 'cap-1', recordingId: 'live-cap-1-a', percent: 92, etaSeconds: 20 });
+  assert.equal(d.summary().percent, 92);
+  assert.ok(Number.isFinite(d.summary().endsAt));
+
+  const statesBeforeFail = seen.states.length;
+  Object.assign(a, { stage: 'failed', retryable: false });
+  client.binaryManager.emit('recording-relay-failed', { recordingId: 'live-cap-1-a', sessionId: 'cap-1', retryable: false, retrying: false });
+  await until(() => (b.tokens || []).length === 1 && d.job('cap-1')?.recordingId === 'live-cap-1-b' && d.job('cap-1')?.state === 'sending', 1000, 'file B takes its first token');
+  const jobB = d.job('cap-1');
+  assert.deepEqual([jobB.recordingId, jobB.state, jobB.percent, jobB.endsAt], ['live-cap-1-b', 'sending', null, null]);
+  assert.deepEqual(d.summary(), { state: 'sending', percent: null, count: 1 }, 'no stale 92% or time left before file B reports progress');
+  assert.ok(seen.states.slice(statesBeforeFail).some((s) => s[0] === 'cap-1' && s[2] === null), 'reset published to listeners');
+
+  // Direct runLook switch from a failed file A at 92% to an uploading file B also clears and publishes.
+  const c2 = new FakeCaptureClient({ sessionToken: 'st' });
+  const f1 = addFile(c2, 'live-cap-2-a', { sessionId: 'cap-2', durationSeconds: 600, stage: 'failed', retryable: false });
+  addFile(c2, 'live-cap-2-b', { sessionId: 'cap-2', durationSeconds: 120, stage: 'uploading' });
+  d.setJob('cap-2', { several: true, recordingId: f1.recordingId, state: 'sending', percent: 92, endsAt: Date.now() + 10_000 }, { quiet: true });
+  const statesBeforeLook = seen.states.length;
+  await d.runLook(c2);
+  const job2 = d.job('cap-2');
+  assert.deepEqual([job2.recordingId, job2.percent, job2.endsAt], ['live-cap-2-b', null, null]);
+  assert.ok(seen.states.slice(statesBeforeLook).some((s) => s[0] === 'cap-2' && s[2] === null), 'direct runLook switch publishes reset');
+  await d.shutdown();
+});

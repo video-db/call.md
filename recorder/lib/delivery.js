@@ -258,9 +258,17 @@ class Delivery {
   setJob(sessionId, patch, { quiet = false } = {}) {
     const prev = this.jobs.get(sessionId) || null;
     const savedUploaded = !prev && patch.uploaded === undefined && typeof this.d.uploaded === 'function' && this.d.uploaded(sessionId) === true;
-    const job = { sessionId, recordingId: null, state: 'waiting', percent: null, endsAt: null, lengthSec: null, partial: null, since: Date.now(), ...(savedUploaded ? { uploaded: true } : {}), ...(prev || {}), ...patch };
+    const switched = Boolean(prev && prev.recordingId && Object.prototype.hasOwnProperty.call(patch, 'recordingId') && patch.recordingId !== prev.recordingId);
+    const reset = switched ? { percent: null, endsAt: null } : null;
+    const job = {
+      sessionId, recordingId: null, state: 'waiting', percent: null, endsAt: null, lengthSec: null, partial: null, since: Date.now(),
+      ...(savedUploaded ? { uploaded: true } : {}),
+      ...(prev || {}),
+      ...reset,
+      ...patch,
+    };
     this.jobs.set(sessionId, job);
-    if (!quiet) this.tell('onState', sessionId, { ...job });
+    if (!quiet || switched) this.tell('onState', sessionId, { ...job });
     return job;
   }
 
@@ -392,7 +400,7 @@ class Delivery {
           const gone = this.dead.get(id) || new Set();
           gone.add(recordingId || known.recordingId);
           this.dead.set(id, gone);
-          this.setJob(id, { state: 'waiting' }, { quiet: true });
+          this.setJob(id, { recordingId: null, state: 'waiting' });
           this.look(client).catch(() => {});
         } else {
           this.log('warn', 'recording file: could not be delivered');
@@ -402,7 +410,7 @@ class Delivery {
       case 'local-recording-failed':
         if (known && known.several) {
           // Another file of this meeting may still be fine: the list decides.
-          this.setJob(id, { state: 'waiting', stuck: false }, { quiet: true });
+          this.setJob(id, { recordingId: null, state: 'waiting', stuck: false }, { quiet: true });
           this.look(client).catch(() => {});
           break;
         }

@@ -1764,6 +1764,26 @@ function askCall() {
   return { collectionId: info.collection_id || null, sessionId: info.capture_session_id || null, streams: info.rtstreams || {}, startedAt: info.started_at || null };
 }
 
+/**
+ * Ask on a call's page with Claude Desktop added (Connect): that call, and only it, is shared with Claude on this
+ * computer for 15 minutes (lib/local-mcp.js), and the Claude app opens on a question that reads it with call_context.
+ * Asking is the consent: nothing is shared before it. false when it doesn't apply (not added, Claude's app isn't here
+ * or Ask opens it on the web, not a call), and Ask goes on as before.
+ */
+function askClaudeHere(meetingId, ask) {
+  const route = assistantRoutes().find((r) => r.id === 'claude');
+  if (!localMcpAdded().claude || !route || route.opens !== 'app') return false;
+  if (!appData.callInfo(DATA, meetingId) || !localMcpPin.set(meetingId)) return false;
+  const asked = cleanQuestion(typeof ask === 'string' ? ask : '');
+  const link = askLink({ id: 'claude', question: localMcp.askText(asked), app: true });
+  log('info', 'ask', { assistant: 'claude', app: true, opens: 'app', here: true, topic: 'call', ...(asked ? { own: true } : {}) });
+  track('callmd_ask_opened', { assistant: 'claude', opens: 'app', topic: 'call', from: 'call_page', own_question: Boolean(asked), live: Boolean(recorder.m && recorder.m.live) });
+  if (QA_NO_BROWSER) log('info', 'a chat would open here', { assistant: 'claude', opens: 'app' });
+  else shell.openExternal(link.url).catch(() => openWeb(link.web));
+  flash({ kind: 'hint', tag: route.name, text: `Asking ${route.name}`, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 7000 });
+  return true;
+}
+
 /** Ask's assistant changed: the controls' Ask and ⋮ list, and the menus, follow at once. */
 function aiChanged() {
   pushState();
@@ -3893,6 +3913,7 @@ async function appState() {
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
     agents: agentRows(),
+    localMcp: localMcpState(), // Claude Desktop on the Connect page
     answerHere: answerHereState(), // Answers in Call.md: { on, ready, agent, agents } (ui/ask-here.js)
     features: featuresState(), // Inside Call.md (lib/features.js)
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
@@ -3931,7 +3952,7 @@ async function appAction(msg) {
   const assistant = msg.assistant;
   const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
-  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
+  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', 'local-mcp-add': 'local_mcp_add', 'local-mcp-off': 'local_mcp_off', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
     case 'meetings-refresh': {
@@ -3969,6 +3990,22 @@ async function appAction(msg) {
       // What Call.md wrote, so a newer text replaces it only while the person hasn't edited it.
       setSettings({ agent_skills: { [agent.id]: adding ? r.hash : null } });
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
+    }
+    case 'local-mcp-add': {
+      // Only on the person's click: Call.md answers Claude Desktop from now on, and Claude shows its own install dialog.
+      if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'Claude Desktop’s extension isn’t in this build.' };
+      setSettings({ local_mcp: { claude: true } });
+      const problem = QA_NO_BROWSER ? '' : await shell.openPath(LOCAL_MCPB);
+      if (problem) {
+        log('warn', 'could not open the Claude Desktop extension', { error: String(problem).slice(0, 200) });
+        return { ok: false, message: 'Couldn’t open Claude Desktop. Open Claude, then try again.' };
+      }
+      return { ok: true };
+    }
+    case 'local-mcp-off': {
+      setSettings({ local_mcp: { claude: false } });
+      localMcpPin.clear();
+      return { ok: true, message: 'Claude Desktop can’t read your calls now.' };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
     case 'retry-summary': {
@@ -4057,6 +4094,8 @@ async function appAction(msg) {
       if (assistant !== null && !['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       if (msg.check === true && !assistant) return { ok: false };
       if (msg.check === true) { askIn(assistant, { check: true, from: 'app' }); break; }
+      // Claude Desktop added on Connect: Ask shares this call, and only it, with Claude on this computer for 15 minutes.
+      if (assistant === 'claude' && askClaudeHere(msg.id, msg.question)) break;
       const call = appData.askTarget(DATA, msg.id);
       if (!call) return { ok: false, message: 'This call has no VideoDB session to ask about. Open its saved files instead.' };
       // A question typed or picked in Ask's box on the call's page: asked about this call (askIn cleans it), or the
@@ -5938,15 +5977,33 @@ function hotkeysRegistered() {
   return { record: is(activeKeys.record), stop: is(activeKeys.stop), minimise: is(activeKeys.minimise) };
 }
 
-// The local MCP pilot (lib/local-mcp.js): development builds only, and off until settings.local_mcp is true.
+// Desktop assistants on this computer (lib/local-mcp.js): off until one is added on the Connect page.
 const localMcpPin = localMcp.createPin();
 const localMcpChecks = localMcp.createChecks();
 // Each assistant's own token, written into its own setup when it is added; never the name a request gives.
 const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
+/** Which desktop assistants are added: { claude, codex }. */
+function localMcpAdded(s = getSettings()) {
+  const v = s.local_mcp && typeof s.local_mcp === 'object' ? s.local_mcp : {};
+  return { claude: v.claude === true, codex: v.codex === true };
+}
+/** Claude Desktop's extension inside the app (scripts/build-mcpb.mjs; not in a development checkout). */
+const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
+/** For the Connect page: { claude: { shown, added, reached } }. Shown only when the Claude app is on this computer. */
+function localMcpState() {
+  const s = getSettings();
+  const claude = assistantRoutes().find((r) => r.id === 'claude');
+  return { claude: { shown: Boolean(claude && claude.app), added: localMcpAdded(s).claude, reached: Boolean(s.local_mcp_reached_at) } };
+}
 function localMcpRoutes() {
-  if (process.env.CALL_MD_DEV !== '1') return {};
   return localMcp.routes({
-    identify: (token) => (getSettings().local_mcp === true ? localMcpTokens.who(token) : null),
+    identify: (token) => {
+      const who = localMcpTokens.who(token);
+      return who && localMcpAdded()[who] ? who : null;
+    },
+    onReach: () => {
+      if (!getSettings().local_mcp_reached_at) setSettings({ local_mcp_reached_at: new Date().toISOString() });
+    },
     notFound: (key) => {
       throw unknownEndpoint(key);
     },

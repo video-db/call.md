@@ -61,7 +61,7 @@ const CONTROL_ACTIONS = [
   'captions_on', 'captions_off', 'hide', 'menu_open', 'recent_calls', 'settings', 'stop', 'copy_notice', 'open_saved',
 ];
 const CALL_PAGE_ACTIONS = ['copy_summary', 'copy_link', 'open_player', 'open_folder', 'tick', 'untick', 'ask', 'retry_summary', 'seek', 'answer_here'];
-const ASSISTANT_ACTIONS = ['check_connection', 'other_apps', 'get_app', 'skill_add', 'skill_remove', 'copy_address'];
+const ASSISTANT_ACTIONS = ['check_connection', 'other_apps', 'get_app', 'skill_add', 'skill_remove', 'copy_address', 'local_mcp_add', 'local_mcp_off'];
 // Settings whose value may be sent: switches (on or off) and choices from a fixed list. Prompts send only that they changed.
 const SETTING_KEYS = [
   'coaching', 'summary', 'speaker_names', 'detect_calls', 'captions', 'review', 'controls_in_screen_share', 'recording_notice', 'update_on_quit',

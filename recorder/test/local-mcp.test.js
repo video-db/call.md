@@ -457,15 +457,44 @@ test('on: the check and the meetings routes answer without secrets', async (t) =
   for (const r of [begun, saved]) assert.ok(!JSON.stringify(r.body).includes(s.token));
 });
 
-test('the settings default keeps the pilot off', () => {
-  assert.equal(require('../lib/settings').DEFAULT_SETTINGS.local_mcp, false);
+test('the settings default keeps every desktop assistant off', () => {
+  assert.deepEqual(require('../lib/settings').DEFAULT_SETTINGS.local_mcp, { claude: false, codex: false });
+  assert.equal(require('../lib/settings').DEFAULT_SETTINGS.local_mcp_reached_at, null);
 });
 
-test('main.js adds the routes only in a development build, gated by settings.local_mcp', () => {
+test('the routes answer only once an assistant is added, and none can choose the call', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const block = main.slice(main.indexOf('function localMcpRoutes()'), main.indexOf('function routes()'));
-  assert.match(block, /if \(process\.env\.CALL_MD_DEV !== '1'\) return \{\};/);
-  assert.match(block, /identify: \(token\) => \(getSettings\(\)\.local_mcp === true \? localMcpTokens\.who\(token\) : null\)/);
+  assert.match(block, /const who = localMcpTokens\.who\(token\);\s*return who && localMcpAdded\(\)\[who\] \? who : null;/);
   assert.match(block, /throw unknownEndpoint\(key\)/);
+  assert.doesNotMatch(block, /devPin|\/mcp\/pin/);
   assert.match(main, /startControlServer\(\{ \.\.\.routes\(\), \.\.\.localMcpRoutes\(\) \}/);
+});
+
+test('Ask shares a call with Claude Desktop only when added, the Claude app opens, and the call exists', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const fn = main.slice(main.indexOf('function askClaudeHere('), main.indexOf('/** Ask\'s assistant changed'));
+  assert.match(fn, /if \(!localMcpAdded\(\)\.claude \|\| !route \|\| route\.opens !== 'app'\) return false;/);
+  assert.match(fn, /if \(!appData\.callInfo\(DATA, meetingId\) \|\| !localMcpPin\.set\(meetingId\)\) return false;/);
+  assert.match(fn, /localMcp\.askText\(asked\)/);
+  assert.doesNotMatch(fn, /askQuestion|collectionId|sessionId/, 'no VideoDB ids in the chat');
+  // The call page's Ask tries it first, and turning off forgets the shared call.
+  assert.match(main, /if \(assistant === 'claude' && askClaudeHere\(msg\.id, msg\.question\)\) break;/);
+  const off = main.slice(main.indexOf("case 'local-mcp-off'"), main.indexOf("case 'others'"));
+  assert.match(off, /localMcpPin\.clear\(\)/);
+});
+
+test('the question Claude opens with reads the chosen call through call_context and carries the person\'s words only', () => {
+  assert.match(LM.askText('What did we decide?'), /^Use Call\.md's call_context tool .* My question: "What did we decide\?"$/);
+  assert.match(LM.askText(''), /Give me the decisions/);
+  assert.doesNotMatch(LM.askText('x'), /collection|session|stream|https?:/);
+});
+
+test('a request while on marks that the extension reached Call.md', async (t) => {
+  let reached = 0;
+  const s = await startControlServer(LM.routes({ enabled: () => true, onReach: () => reached++, notFound: (k) => { throw unknownEndpoint(k); }, pin: LM.createPin(), checks: LM.createChecks(), readUpcoming: () => ({}), writeUpcoming: () => {} }));
+  t.after(() => s.server.close());
+  await call(s, '/mcp/check/begin', {});
+  assert.equal(reached, 1);
+  assert.equal((await call(s, '/mcp/pin', {})).status, 404, 'no pin route');
 });

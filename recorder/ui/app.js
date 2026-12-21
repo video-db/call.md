@@ -1054,7 +1054,7 @@
   }
   function renderConnect() {
     const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
-    const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others]);
+    const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others, S.state.localMcp]);
     if (S.connectStamp === stamp && $('content').classList.contains('connect-content')) return;
     const restoreFocus = keepFocus($('content'));
     S.connectStamp = stamp; $('content').className = 'content connect-content';
@@ -1100,6 +1100,24 @@
       label.append(name);
       actions.append(button('Copy MCP address', 'button small', () => action({ type: 'copy-address' })));
       other.append(mark('other'), label, actions); group.append(other);
+    }
+    // Claude Desktop, when its app is here: Add opens Call.md's extension (Claude shows its own install dialog); the logo
+    // stays faded until the extension first reaches Call.md. Then Ask on a call shares that call with it.
+    const here = S.state.localMcp && S.state.localMcp.claude;
+    if (here && here.shown) {
+      const row = el('div', 'connect-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const name = el('strong', '', 'Claude Desktop'); name.append(' ', infoMark('Lets Claude on this computer read the call you ask about. Remove it in Claude’s Extensions settings.'));
+      label.append(name);
+      const logo = mark('claude'); logo.tabIndex = 0;
+      if (!(here.added && here.reached)) logo.classList.add('off');
+      tipped(logo, !here.added ? 'Add to Claude Desktop' : here.reached ? 'Added' : 'Waiting for Claude Desktop');
+      if (here.added) {
+        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: 'claude' })], ['Turn off', () => action({ type: 'local-mcp-off', app: 'claude' })]]));
+        more.setAttribute('aria-label', 'More for Claude Desktop'); actions.append(more);
+      } else {
+        const add = button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: 'claude' })); actions.append(add);
+      }
+      row.append(logo, label, actions); group.append(row);
     }
     // Developer tools: a Call.md skill in Claude Code or Codex on this computer tells it where your calls are. One
     // quiet toggle each, its name only; the tip says what a click does.

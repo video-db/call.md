@@ -534,6 +534,7 @@ class Recorder {
     this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -5084,7 +5085,7 @@ class Recorder {
         this.clearLabelRetry(meetingId);
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
-      if (label.indexed) this.fillTranscriptHead(meetingId);
+      if (label.indexed === true) this.fillTranscriptHead(meetingId);
       return { ...r, indexed: label.indexed };
     };
     return run().catch((error) => {
@@ -5101,46 +5102,71 @@ class Recorder {
    * The live transcript begins some seconds after the recording does, so a call's first words are missing from it.
    * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
    * the ones before the first live line are added to events.jsonl as filled in (filled: true, as backfill's lines
-   * are) and transcript.md and the call page follow. Nothing is asked of VideoDB to be made, so it costs nothing,
-   * and it runs once per call, in the background. A summary already written is not written again.
+   * are) and transcript.md and the call page follow. Nothing is asked of VideoDB to be made, so it costs nothing:
+   * only a video whose label says indexed === true is read, with getTranscript and no force, index or generate.
+   * It runs once per call, one at a time per call, in the background; a summary already written is not written again.
+   * A step that fails leaves the call as it was and is tried at the next launch; a half-written fill is finished
+   * without adding its lines twice. this.headFills holds the run, so a summary or review that was cut short can wait for it.
    */
   fillTranscriptHead(meetingId) {
+    const running = this.headFills.get(meetingId);
+    if (running) return running;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const eventsFile = path.join(dir, 'events.jsonl');
     const info = store.readJson(infoFile, null);
-    if (!info || info.transcript_head || !info.label?.indexed || !info.label.video_id || !info.collection_id || this.m?.id === meetingId) return Promise.resolve(null);
+    const videoId = info?.label?.video_id;
+    const indexed = (now) => now?.label?.indexed === true && now.label.video_id === videoId;
+    if (!info || info.transcript_head || !videoId || !indexed(info) || !info.collection_id || this.m?.id === meetingId) return Promise.resolve(null);
     const startedAt = Date.parse(info.started_at);
-    const done = (lines) => {
+    if (!Number.isFinite(startedAt)) return Promise.resolve(null);
+    const mark = (lines) => {
       const fresh = store.readJson(infoFile, null);
       if (fresh) store.writeJson(infoFile, { ...fresh, transcript_head: { at: new Date().toISOString(), lines } });
       return lines;
     };
-    if (!Number.isFinite(startedAt)) return Promise.resolve(null);
-    // The live transcript began at once, or never: nothing to fill, and nothing to ask.
-    if (T.headGap(store.readJsonLines(eventsFile), startedAt) === null) return Promise.resolve(done(0));
+    try {
+      // The live transcript began at once, or never: nothing to fill, and nothing to ask. Unreadable events fail closed.
+      if (T.headGap(store.readJsonLines(eventsFile, { strict: true }), startedAt) === null) return Promise.resolve(mark(0));
+    } catch {
+      this.log('warn', 'could not check the first seconds of the transcript', { meetingId });
+      return Promise.resolve(null);
+    }
     const job = new MediaJob(this, meetingId, info);
     let vdb;
-    return (async () => {
+    // The call as it stands now: the same recording, still indexed, and not being recorded again.
+    const current = () => {
+      const now = job.guard(vdb?.apiKey);
+      if (this.m?.id === meetingId || now.status === 'recording' || !indexed(now)) throw new MediaPaused();
+      return now;
+    };
+    const run = (async () => {
       job.guard();
       vdb = await this.client();
       if (!vdb) return null;
-      const words = await vdb.videoWords(info.collection_id, info.label.video_id, () => job.guard(vdb.apiKey));
-      job.guard(vdb.apiKey);
-      const events = store.readJsonLines(eventsFile);
+      current();
+      const words = await vdb.videoWords(info.collection_id, videoId, current);
+      const now = current();
+      const events = store.readJsonLines(eventsFile, { strict: true });
       const lines = T.headLines(words, events, startedAt);
-      for (const line of lines) store.appendJsonLine(eventsFile, line);
+      // A fill that stopped halfway has some of its lines already: only the others are added.
+      const had = new Set(events.filter((e) => e && e.filled).map((e) => `${e.start}|${e.end}|${e.text}`));
+      for (const line of lines) if (!had.has(`${line.start}|${line.end}|${line.text}`)) store.appendJsonLine(eventsFile, line);
       if (lines.length) {
-        const segments = T.segmentsFrom(store.readJsonLines(eventsFile), startedAt);
-        store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: info.title, startedAt, durationSec: Number(info.duration_sec) || 0, live: false }, segments));
-        this.renderReview(meetingId);
+        const segments = T.segmentsFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
+        if (segments.length) {
+          store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments));
+          this.renderReview(meetingId);
+        }
       }
       this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length });
-      return done(lines.length);
+      return mark(lines.length);
     })().catch((error) => {
       if (!(error instanceof MediaPaused)) this.log('warn', 'could not fill in the first seconds of the transcript', { meetingId });
       return null;
-    });
+    }).finally(() => this.headFills.delete(meetingId));
+    this.headFills.set(meetingId, run);
+    return run;
   }
 
   // ------------------------------------------------------- the recording link
@@ -5379,7 +5405,7 @@ class Recorder {
     if (recent && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }
-    if (recent && info.label?.indexed && !info.transcript_head) this.fillTranscriptHead(id);
+    if (recent && info.label?.indexed === true && !info.transcript_head) this.fillTranscriptHead(id);
     this.settleInterruptedSummary(id);
     this.settleInterruptedReview(id);
     this.resumeInterruptedWriting(id, info);

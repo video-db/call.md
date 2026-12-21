@@ -17,15 +17,15 @@ const text = (lines) => lines.map((l) => l.text);
 
 test('the words before the first live line become filled lines, in order, as epoch times', () => {
   const events = [live(13, 18, 'Noted. Let me write that down.')];
-  const lines = T.headLines(words(['Hi', 1, 1.3], ['Daniel,', 1.4, 1.9], ['thanks', 2, 2.3], ['for', 2.3, 2.5], ['joining.', 2.5, 3], ['Sure,', 8, 8.4], ['before', 8.5, 8.9], ['we', 9, 9.1], ['start.', 9.2, 9.8]), events, START);
-  assert.deepEqual(text(lines), ['Hi Daniel, thanks for joining.', 'Sure, before we start.']);
+  const lines = T.headLines(words(['Hi', 1, 1.3], ['there,', 1.4, 1.9], ['thanks', 2, 2.3], ['for', 2.3, 2.5], ['joining.', 2.5, 3], ['Sure,', 8, 8.4], ['before', 8.5, 8.9], ['we', 9, 9.1], ['start.', 9.2, 9.8]), events, START);
+  assert.deepEqual(text(lines), ['Hi there, thanks for joining.', 'Sure, before we start.']);
   assert.deepEqual(lines.map((l) => [l.t, l.src, l.filled]), [['transcript', 'them', true], ['transcript', 'them', true]]);
   assert.equal(lines[0].start, START + 1000);
   assert.equal(lines[0].end, START + 3000);
   assert.ok(lines[0].start < lines[1].start);
   // Merged into the log they sort before the live line, and the live line is untouched.
   const segments = T.segmentsFrom([...events, ...lines], START);
-  assert.deepEqual(segments.map((s) => s.text), ['Hi Daniel, thanks for joining.', 'Sure, before we start.', 'Noted. Let me write that down.']);
+  assert.deepEqual(segments.map((s) => s.text), ['Hi there, thanks for joining.', 'Sure, before we start.', 'Noted. Let me write that down.']);
   assert.equal(segments[0].filled, true);
   assert.equal(segments[2].filled, undefined);
 });
@@ -78,18 +78,18 @@ function fixture(t, { eventsList, label = { video_id: 'm-1', indexed: true, name
   for (const e of eventsList) store.appendJsonLine(path.join(dir, 'events.jsonl'), e);
   const asked = [];
   const rec = Object.create(Recorder.prototype);
-  Object.assign(rec, { d: { dataDir: root, getSettings: () => ({}) }, closed: false, quitting: false, m: null, balanceAccount: 0, pages: { owner: () => 'owner-1' }, log() {}, renderReview: () => { rec.rendered = (rec.rendered || 0) + 1; return null; },
-    client: async () => ({ apiKey: 'k', videoWords: async (...args) => { asked.push(args.slice(0, 2)); return vdbWords(); } }) });
+  Object.assign(rec, { headFills: new Map(), d: { dataDir: root, getSettings: () => ({}) }, closed: false, quitting: false, m: null, balanceAccount: 0, pages: { owner: () => 'owner-1' }, log() {}, renderReview: () => { rec.rendered = (rec.rendered || 0) + 1; return null; },
+    client: async () => ({ apiKey: 'k', videoWords: async (c, v, guard) => { asked.push([c, v]); return vdbWords(guard, rec); } }) });
   return { rec, id, dir, asked, info: () => store.readJson(path.join(dir, 'info.json')), events: () => store.readJsonLines(path.join(dir, 'events.jsonl')) };
 }
 
 test('an indexed call gets its first words from the index, once, and transcript.md follows', async (t) => {
-  const ctx = fixture(t, { eventsList: [live(13, 18, 'Noted. Let me write that down.')], vdbWords: async () => words(['Hi', 1, 1.3], ['Daniel.', 1.4, 2]) });
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Noted. Let me write that down.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
   assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
   assert.deepEqual(ctx.asked, [['c-1', 'm-1']]);
   const filled = ctx.events().filter((e) => e.filled);
-  assert.deepEqual(filled.map((e) => e.text), ['Hi Daniel.']);
-  assert.match(fs.readFileSync(path.join(ctx.dir, 'transcript.md'), 'utf8'), /Hi Daniel\.[\s\S]*Noted\. Let me write that down\./);
+  assert.deepEqual(filled.map((e) => e.text), ['Hi there.']);
+  assert.match(fs.readFileSync(path.join(ctx.dir, 'transcript.md'), 'utf8'), /Hi there\.[\s\S]*Noted\. Let me write that down\./);
   assert.equal(ctx.info().transcript_head.lines, 1);
   assert.equal(ctx.rec.rendered, 1);
   // Never again: no second read and no second copy of the lines.
@@ -118,4 +118,110 @@ test('a read that fails leaves the call as it was, to be tried at the next launc
   assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
   assert.equal(ctx.info().transcript_head, undefined);
   assert.equal(ctx.events().filter((e) => e.filled).length, 0);
+});
+
+// ------------------------------------------------------------ review findings
+
+const flipIndexed = (ctx, indexed) => store.writeJson(path.join(ctx.dir, 'info.json'), { ...ctx.info(), label: { ...ctx.info().label, indexed } });
+
+test('only a video whose label says indexed is true is read, and one that stops being indexed during the read is not', async (t) => {
+  for (const label of [{ video_id: 'm-1', indexed: 'false' }, { video_id: 'm-1', indexed: 1 }, { video_id: 'm-1', indexed: false }, { video_id: 'm-1' }]) {
+    const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], label });
+    assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null, JSON.stringify(label));
+    assert.equal(ctx.asked.length, 0);
+  }
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async (guard) => { guard(); flipIndexed(ctx, false); guard(); return words(['Hi', 1, 1.3]); } });
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  assert.equal(ctx.events().filter((e) => e.filled).length, 0);
+  assert.equal(ctx.info().transcript_head, undefined);
+  // The same call, the same index, but another video now: also left alone.
+  const other = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async (guard) => { store.writeJson(path.join(other.dir, 'info.json'), { ...other.info(), label: { video_id: 'm-2', indexed: true } }); guard(); return words(['Hi', 1, 1.3]); } });
+  assert.equal(await other.rec.fillTranscriptHead(other.id), null);
+  assert.equal(other.events().filter((e) => e.filled).length, 0);
+});
+
+test('the read asks for the stored words only: no force, no index, no generate, and not once a guard says stop', async () => {
+  const { VideoDB } = require('../lib/videodb');
+  const calls = [];
+  const video = { getTranscript: async (...args) => { calls.push(['getTranscript', args]); return { wordTimestamps: [{ word: 'Hi', start: 1, end: 2 }] }; }, generateTranscript: async () => calls.push('generate'), indexSpokenWords: async () => calls.push('index') };
+  const vdb = Object.create(VideoDB.prototype);
+  vdb.conn = { getCollection: async () => ({ getVideo: async () => video }) };
+  assert.deepEqual(await vdb.videoWords('c', 'v', () => {}), [{ word: 'Hi', start: 1, end: 2 }]);
+  assert.deepEqual(calls, [['getTranscript', []]]);
+  calls.length = 0;
+  let n = 0;
+  await assert.rejects(vdb.videoWords('c', 'v', () => { if (++n === 3) throw new Error('stop'); }), /stop/);
+  assert.deepEqual(calls, [], 'the last guard comes before the read');
+});
+
+test('two fills of one call at once read once and add the lines once', async (t) => {
+  let reads = 0;
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => { reads += 1; await new Promise((r) => setTimeout(r, 20)); return words(['Hi', 1, 1.3], ['there.', 1.4, 2]); } });
+  const [a, b] = [ctx.rec.fillTranscriptHead(ctx.id), ctx.rec.fillTranscriptHead(ctx.id)];
+  assert.equal(a, b);
+  await Promise.all([a, b]);
+  assert.equal(reads, 1);
+  assert.equal(ctx.events().filter((e) => e.filled).length, 1);
+  assert.equal(ctx.rec.headFills.size, 0);
+});
+
+test('a failed transcript.md write is finished at the next try without adding the lines again', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3], ['there.', 1.4, 2]) });
+  const write = store.writeFileAtomic;
+  store.writeFileAtomic = () => { throw new Error('disk'); };
+  try {
+    assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  } finally {
+    store.writeFileAtomic = write;
+  }
+  assert.equal(ctx.info().transcript_head, undefined, 'not marked done');
+  assert.equal(ctx.events().filter((e) => e.filled).length, 1);
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), 1);
+  assert.equal(ctx.events().filter((e) => e.filled).length, 1, 'the line is not added a second time');
+  assert.match(fs.readFileSync(path.join(ctx.dir, 'transcript.md'), 'utf8'), /Hi there\./);
+  assert.equal(ctx.info().transcript_head.lines, 1);
+});
+
+test('unreadable evidence leaves the transcript as it was, and a marker that cannot be written does not throw', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => words(['Hi', 1, 1.3]) });
+  const md = path.join(ctx.dir, 'transcript.md');
+  fs.writeFileSync(md, '# a valid transcript\n');
+  fs.rmSync(path.join(ctx.dir, 'events.jsonl'));
+  fs.mkdirSync(path.join(ctx.dir, 'events.jsonl')); // reading it fails with EISDIR, not ENOENT
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  assert.equal(fs.readFileSync(md, 'utf8'), '# a valid transcript\n');
+  assert.equal(ctx.info().transcript_head, undefined);
+  assert.equal(ctx.asked.length, 0);
+  const instant = fixture(t, { eventsList: [live(1, 4, 'Hello there.')] });
+  const writeJson = store.writeJson;
+  store.writeJson = () => { throw new Error('disk'); };
+  try {
+    assert.equal(await instant.rec.fillTranscriptHead(instant.id), null);
+  } finally {
+    store.writeJson = writeJson;
+  }
+});
+
+test('a call that becomes active during the read is not touched', async (t) => {
+  const ctx = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async (guard, rec) => { rec.m = { id: ctx.id }; return words(['Hi', 1, 1.3]); } });
+  assert.equal(await ctx.rec.fillTranscriptHead(ctx.id), null);
+  assert.equal(ctx.events().filter((e) => e.filled).length, 0);
+  assert.equal(ctx.info().transcript_head, undefined);
+  const again = fixture(t, { eventsList: [live(13, 18, 'Late.')], vdbWords: async () => { store.writeJson(path.join(again.dir, 'info.json'), { ...again.info(), status: 'recording' }); return words(['Hi', 1, 1.3]); } });
+  assert.equal(await again.rec.fillTranscriptHead(again.id), null);
+  assert.equal(again.events().filter((e) => e.filled).length, 0);
+});
+
+test('with both sides muted at once before the first live line the recording clock differs, so nothing is filled', () => {
+  const muted = (src, on, sec) => ({ t: 'muted', src, muted: on, ts: START + sec * 1000 });
+  const w = words(['Hi', 1, 1.3], ['there.', 12, 12.4]);
+  const bothMuted = [muted('me', true, 1), muted('them', true, 1), muted('me', false, 11), muted('them', false, 11), live(13, 15, 'Something else.')];
+  assert.equal(T.headGap(bothMuted, START), null);
+  assert.deepEqual(T.headLines(w, bothMuted, START), []);
+  // One side muted alone sends the other side's audio all the same.
+  const oneMuted = [muted('me', true, 1), muted('me', false, 11), live(13, 15, 'Something else.')];
+  assert.equal(T.headGap(oneMuted, START), 13);
+  assert.equal(T.headLines(w, oneMuted, START).length > 0, true);
+  // Both muted, but one was unmuted before the other: never at once.
+  assert.equal(T.headGap([muted('me', true, 1), muted('me', false, 3), muted('them', true, 5), muted('them', false, 8), live(13, 15, 'x')], START), 13);
 });

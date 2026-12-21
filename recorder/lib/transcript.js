@@ -322,7 +322,21 @@ function headGap(events, startedAtMs) {
   if (!(first >= HEAD_MIN_SEC)) return null;
   const firstMs = startedAtMs + first * 1000;
   const unsteady = events.some((e) => e && ((e.t === 'paused' && e.ts < firstMs) || (e.t === 'slept' && e.from < firstMs)));
-  return unsteady ? null : first;
+  return unsteady || bothMutedBefore(events, firstMs) ? null : first;
+}
+
+/**
+ * Whether both sides were muted at once before a time: nothing is sent then, and the recording leaves that stretch
+ * out, so its clock no longer matches the call's. One side muted alone does not move it.
+ */
+function bothMutedBefore(events, beforeMs) {
+  const muted = { me: false, them: false };
+  const marks = events.filter((e) => e && e.t === 'muted' && (e.src === 'me' || e.src === 'them') && Number.isFinite(e.ts) && e.ts < beforeMs).sort((a, b) => a.ts - b.ts);
+  for (const e of marks) {
+    muted[e.src] = e.muted === true;
+    if (muted.me && muted.them) return true;
+  }
+  return false;
 }
 
 /**

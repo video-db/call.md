@@ -634,10 +634,11 @@ class VideoDB {
    * the index made: it asks VideoDB for nothing to be made, so the caller must know the video is indexed.
    */
   async videoWords(collectionId, videoId, guard = () => {}) {
+    guard();
     const coll = await this.conn.getCollection(collectionId);
     guard();
     const video = await coll.getVideo(videoId);
-    guard();
+    guard(); // the last look before the read: getTranscript is plain, never with force, and the caller has seen it is indexed
     const transcript = await video.getTranscript();
     const words = transcript && Array.isArray(transcript.wordTimestamps) ? transcript.wordTimestamps : [];
     return words.map((w) => ({ word: String(w.word ?? ''), start: Number(w.start), end: Number(w.end) }));

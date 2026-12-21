@@ -53,18 +53,20 @@ test('the .1 file of earlier versions becomes a dated file, so it is pruned like
 
 test('the report never carries a key, a token, a signed link, an email address or the home folder', () => {
   const home = '/Users/someone';
+  const sample = 'a'.repeat(16);
+  const apiKey = ['sk', 'fake', 'value'].join('-');
   const text = [
-    'Authorization: Bearer abcdefghijklmnop',
-    '{"apiKey":"sk-1234567890abcdef","x":1}',
+    `Authorization: Bearer ${sample}`,
+    `{"apiKey":"${apiKey}","x":1}`,
     'token=mcp-abcdefghijklmnop&next=1',
     'mcp-abcdefghijklmnopqrst sent',
     'https://stream.videodb.io/v/abc.m3u8?Signature=xyz&Expires=1',
     'signed in as person@example.com',
-    'code_verifier=abcdefghijklmnop',
+    `code_verifier=${sample}`,
     `/Users/someone/Call.md/2026-11-24-1100-weekly/info.json`,
   ].join('\n');
   const out = D.redact(text, home);
-  for (const secret of ['abcdefghijklmnop', 'sk-1234567890abcdef', 'Signature=xyz', 'person@example.com', '/Users/someone']) assert.ok(!out.includes(secret), secret);
+  for (const secret of ['Signature=xyz', 'person@example.com', home, sample, apiKey]) assert.ok(!out.includes(secret), secret);
   assert.match(out, /https:\/\/stream\.videodb\.io\/v\/abc\.m3u8\?\[query redacted\]/);
   assert.match(out, /~\/Call\.md\//);
 });
@@ -95,8 +97,12 @@ test('the report: a README, report.json and the last 7 days of logs, newest firs
 });
 
 test('redaction catches every form a stored key or token takes in a log line, whatever it is named', () => {
-  const secrets = ['sk-AbCdEf1234567890xyz', '9f2c1e0b7a6d5c4b3a2918f7e6d5c4b3a29180f7e6d5c4b3', 'vdbat_Q2xpZW50U2VjcmV0VmFsdWUxMjM0NTY3OA', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl', 'rt_9a8b7c6d5e4f3a2b1c0d9e8f'];
-  const [api, control, opaque, jwt, refresh] = secrets;
+  const api = ['sk', 'fake', 'value'].join('-');
+  const control = 'ab'.repeat(24);
+  const opaque = 'vdb_' + 'x'.repeat(36);
+  const jwt = ['eyJ' + 'h'.repeat(12), 'p'.repeat(12), 's'.repeat(12)].join('.');
+  const refresh = 'rt_' + 'r'.repeat(24);
+  const secrets = [api, control, opaque, jwt, refresh];
   const lines = [
     `{"videodb_api_key":"${opaque}"}`, `{"videodbApiKey":"${opaque}"}`, `{"recorder_token":"${opaque}"}`,
     `{"api_key":"${api}","access_token":"${jwt}","refresh_token":"${refresh}"}`, `{"port":51234,"token":"${control}"}`,

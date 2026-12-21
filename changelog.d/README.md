@@ -4,9 +4,13 @@ Add one `.md` file here for each pull request that makes a user-visible change, 
 
 ## Format
 
-Use a short descriptive filename such as `calendar-reminders.md` or `non-call-mic-detection.md`. Include one or more top-level bullet lines in product language (`- **Short title**: what changed for users.`).
+Use a short descriptive filename such as `calendar-reminders.md`. Lead with the outcome for the user. Omit explanations. For a platform-specific change, you may start with a bold platform label. `node scripts/assemble-changelog.mjs --check` enforces one single-line bullet of 15 words or fewer, excluding any leading bold label.
 
-- Start every non-empty line with `- ` (no `* ` bullets, wrapped continuations, or bare prose).
+```md
+- **Ubuntu:** Call.md starts after an update or reinstall
+```
+
+- Start the bullet with `- ` (no `* ` bullets, wrapped continuations, or bare prose).
 - Write in product language (use `Call.md`, never internal file names, pull request numbers, or commit SHAs).
 - Leave headings out; `scripts/assemble-changelog.mjs` inserts entries under `## Unreleased`.
 - Keep only `.md` fragment files (and this `README.md`) in `changelog.d/`; non-`.md` files, dotfiles, and subfolders fail validation.

@@ -791,9 +791,8 @@
     const track = el('div', 'pin-track'); track.id = 'pin-track'; track.setAttribute('aria-label', 'Pinned moments in the recording'); track.hidden = true;
     const pins = el('div'); pins.id = 'pins-box'; pins.hidden = true;
     const rest = el('div'); rest.id = 'rail-rest';
-    const allow = el('div'); allow.id = 'allow-box'; allow.hidden = true; // the desktop apps' Allow, atop Ask (call-rail.js)
     const ask = el('div'); ask.id = 'ask-box';
-    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, allow, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
+    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {

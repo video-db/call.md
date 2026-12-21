@@ -4029,10 +4029,9 @@ async function appAction(msg) {
       return { ok: true, message: 'Claude can’t read your calls now.' };
     }
     case 'local-share': {
-      // Allow on a call's page: the only way a call is shared. One Allow grants every desktop app added on Connect this
-      // call for 15 minutes (each read through its own key); one Stop ends them all.
+      // Allow on a call's page: the only way a call is shared, with the apps named, each for 15 minutes on its own.
       const added = localMcpAdded();
-      const apps = localMcp.ASSISTANTS.filter((a) => added[a]);
+      const apps = (Array.isArray(msg.apps) ? msg.apps : []).filter((a) => added[a]);
       if (!apps.length || !appData.callInfo(DATA, msg.id)) return { ok: false };
       for (const a of apps) localMcpPin.set(msg.id, a);
       log('info', 'call allowed for the desktop assistants', { apps });

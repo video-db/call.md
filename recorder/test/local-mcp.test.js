@@ -524,25 +524,26 @@ test('the call page, run: Ask alone never shares; Allow does, and then Ask opens
   assert.deepEqual(await r.act({ type: 'ask', assistant: 'claude', question: 'What did we decide?' }), { ok: true });
   assert.equal(r.pin.get('claude'), null, 'asking shares nothing');
   assert.deepEqual([...r.seen.connect], ['claude:cs-1'], 'Ask goes on as before');
-  assert.deepEqual(await r.act({ type: 'local-share' }), { ok: true });
+  assert.deepEqual(await r.act({ type: 'local-share', apps: ['claude'] }), { ok: true });
   assert.equal(r.pin.get('claude'), ID);
-  assert.equal(r.pin.get('codex'), null, 'Codex isn\'t added: no grant for it');
+  assert.equal(r.pin.get('codex'), null, 'only the app allowed');
   await r.act({ type: 'ask', assistant: 'claude', question: 'What did we decide?' });
   assert.match(decodeURIComponent(r.seen.opened[0]), /^claude:\/\/claude\.ai\/new\?q=Use Call\.md's call_context tool .*My question: "What did we decide\?"$/);
   assert.deepEqual(await r.act({ type: 'local-unshare' }), { ok: true });
   assert.equal(r.pin.get('claude'), null);
 });
 
-test('the call page, run: Allow needs an added app and an existing call; another call\'s Ask and Claude on the web go the usual way', async () => {
+test('the call page, run: Allow names only added apps and an existing call; another call\'s Ask and Claude on the web go the usual way', async () => {
   const none = pageRun();
-  assert.deepEqual(await none.act({ type: 'local-share' }), { ok: false });
-    assert.deepEqual(await pageRun({ added: { claude: true, codex: false }, exists: false }).act({ type: 'local-share' }), { ok: false });
+  assert.deepEqual(await none.act({ type: 'local-share', apps: ['claude'] }), { ok: false });
+  assert.deepEqual(await pageRun({ added: { claude: true, codex: false } }).act({ type: 'local-share', apps: ['codex'] }), { ok: false }, 'not added: no grant');
+  assert.deepEqual(await pageRun({ added: { claude: true, codex: false }, exists: false }).act({ type: 'local-share', apps: ['claude'] }), { ok: false });
   const r = pageRun({ added: { claude: true, codex: false } });
-  await r.act({ type: 'local-share' });
+  await r.act({ type: 'local-share', apps: ['claude'] });
   await r.act({ type: 'ask', assistant: 'claude', id: OTHER, question: 'q' });
   assert.equal(r.seen.opened.length, 0);
   const web = pageRun({ added: { claude: true, codex: false }, opens: 'web' });
-  await web.act({ type: 'local-share' });
+  await web.act({ type: 'local-share', apps: ['claude'] });
   await web.act({ type: 'ask', assistant: 'claude', question: 'q' });
   assert.equal(web.seen.opened.length, 0, 'Claude on the web can\'t reach this computer');
 });
@@ -557,7 +558,7 @@ test('Connect, run: Add gives the Claude app its own token in its own copy of th
   const manifest = JSON.parse(require('../lib/diagnostics').unzip(fs.readFileSync(copy))['manifest.json']);
   assert.equal(manifest.server.mcp_config.env.CALL_MD_ASSISTANT_TOKEN, token);
   if (process.platform !== 'win32') assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
-  await r.act({ type: 'local-share' });
+  await r.act({ type: 'local-share', apps: ['claude'] });
   assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'claude' }), { ok: true, message: 'Claude can’t read your calls now.' });
   assert.equal(r.tokens.who(token), null, 'revoked');
   assert.equal(r.pin.get('claude'), null, 'its grant is gone');

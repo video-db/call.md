@@ -460,6 +460,7 @@ class FakeBinaryManager extends EventEmitter {
     if (command === 'relayRecording' && FakeCaptureClient.local) {
       const answer = this.client.relay(params); // taken now ...
       if (FakeCaptureClient.relayAckMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.relayAckMs)); // ... and acknowledged later
+      if (FakeCaptureClient.relayLateRefusal) throw binaryError(FakeCaptureClient.relayLateRefusal, 'refused, late'); // or refused after all
       return answer;
     }
     throw binaryError('UNKNOWN_COMMAND', `Unknown command '${command}'`);
@@ -861,6 +862,7 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
   FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
   FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
   FakeCaptureClient.startDelayMs = 0; // startSession answers after this long

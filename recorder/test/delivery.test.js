@@ -297,8 +297,15 @@ test('capture 0.3.9 (the current pin): no cap, no kept count, and the older poli
   d.keep(client, 'cap-1');
   client.fileReady();
   await until(() => accepted()[0] === 1, 500);
+  // A 0.3.9 program does not say a token was rejected, and Call.md does not act on the event if one comes.
+  client.tokenError({ staleListing: true }); // the list still says uploading: only the event could tell
+  await tick(100);
+  assert.equal(accepted()[0], 1, 'a token-error is ignored with the gate off');
+  // What it does say is that it asks again: every ask gets a token, with no budget.
   for (let i = 2; i <= 6; i += 1) {
-    client.tokenError();
+    FakeCaptureClient.files[0].wantsToken = true;
+    FakeCaptureClient.files[0].stage = 'awaiting_token';
+    client.binaryManager.emit('recording-token-needed', { recordingId: FakeCaptureClient.files[0].recordingId, sessionId: 'cap-1', stage: 'awaiting_token' });
     await until(() => accepted()[0] === i, 500, `token ${i}`);
   }
   assert.equal(accepted()[0], 6, 'tokens keep being handed over, as before');
@@ -337,15 +344,84 @@ test('capture 0.3.10: two hand-overs for one file are never both on their way: t
   const client = new FakeCaptureClient({ sessionToken: 'st' });
   d.watch(client);
   const f = addFile(client, 'live-cap-1-1', { durationSeconds: 600 });
-  FakeCaptureClient.relayAckMs = 80; // the token is taken at once, the answer comes late
+  FakeCaptureClient.relayAckMs = 160; // the token is taken at once, the answer comes after the 100 ms the command is given
   d.keep(client, 'cap-1');
   await until(() => (f.tokens || []).length === 1, 1000, 'the 4th token, taken');
-  client.tokenError({ sessionId: 'cap-1' }); // before the answer to the first comes back
+  await tick(130); // the command has timed out by now; its answer is still to come
+  assert.equal(kept.get('live-cap-1-1'), 4, 'the budget was reserved before the command went');
+  client.tokenError({ sessionId: 'cap-1' });
   await tick(300);
-  assert.equal((f.tokens || []).length, 1, 'only one command was accepted');
-  assert.equal(kept.get('live-cap-1-1'), 4, 'and the count is 4, not 5');
+  assert.equal((f.tokens || []).length, 1, 'only one command was accepted, whatever the late answer');
+  assert.equal(kept.get('live-cap-1-1'), 4, 'and the count is 4, not 3 and not 5');
   assert.deepEqual(seen.failed, []);
   await d.shutdown();
+});
+
+test('capture 0.3.10: a reservation is given back only for a definite refusal, early or late; an answer that never comes keeps it [FILE-06l]', async () => {
+  const kept = new Map([['live-cap-1-1', 1]]);
+  const { d } = setup({ kept });
+  const client = new FakeCaptureClient({ sessionToken: 'st' });
+  d.watch(client);
+  const f = addFile(client, 'live-cap-1-1', { durationSeconds: 600 });
+  // Refused at once by the capture program: nothing was taken, nothing is spent.
+  FakeCaptureClient.relayErrors.push('RECORDING_BUSY');
+  d.keep(client, 'cap-1');
+  await until(() => d.dirty.size === 0 && kept.get('live-cap-1-1') === 1 && client.calls.some((c) => c[1] === 'relayRecording'), 1000, 'the refusal');
+  await until(() => (f.tokens || []).length === 1, 1500, 'the next hand-over, which is taken');
+  assert.equal(kept.get('live-cap-1-1'), 2, 'only the taken token is counted');
+  await d.shutdown();
+
+  // Refused late (after the command's time): the reservation comes back when the refusal does.
+  const lateKept = new Map([['live-cap-1-1', 1]]);
+  const late = setup({ kept: lateKept });
+  FakeCaptureClient.relayAckMs = 160;
+  FakeCaptureClient.relayLateRefusal = 'RECORDING_BUSY';
+  const c2 = new FakeCaptureClient({ sessionToken: 'st' });
+  late.d.watch(c2);
+  addFile(c2, 'live-cap-1-1', { durationSeconds: 600 });
+  late.d.keep(c2, 'cap-1');
+  await until(() => lateKept.get('live-cap-1-1') === 2, 1000, 'the budget reserved before the command goes');
+  await until(() => lateKept.get('live-cap-1-1') === 1, 1000, 'and given back when the refusal comes after all');
+  FakeCaptureClient.relayLateRefusal = null;
+  FakeCaptureClient.relayAckMs = 0;
+  await late.d.shutdown();
+
+  // An answer that never comes keeps the reservation: the token may have been taken.
+  const none = new Map([['live-cap-1-1', 1]]);
+  const n = setup({ kept: none });
+  FakeCaptureClient.relayAckMs = 400;
+  const c3 = new FakeCaptureClient({ sessionToken: 'st' });
+  n.d.watch(c3);
+  addFile(c3, 'live-cap-1-1', { durationSeconds: 600 });
+  n.d.keep(c3, 'cap-1');
+  await tick(250);
+  assert.equal(none.get('live-cap-1-1'), 2, 'kept after the time ran out');
+  FakeCaptureClient.relayAckMs = 0;
+  await n.d.shutdown();
+});
+
+test('capture 0.3.10: only a count that was never written is zero; anything that is not a count is damage and counts as spent [FILE-06m]', async () => {
+  const cases = [
+    ['never written (absent)', undefined, 1],
+    ['a word', 'bad', 0],
+    ['a negative number', -5, 0],
+    ['a fraction', 1.5, 0],
+    ['null', null, 0],
+    ['an object', { n: 1 }, 0],
+    ['a count that is spent', 4, 0],
+    ['a count with room', 2, 1],
+  ];
+  for (const [what, value, expected] of cases) {
+    const { d } = setup();
+    d.d.tokens = { read: () => value, write: () => {} };
+    const client = new FakeCaptureClient({ sessionToken: 'st' });
+    d.watch(client);
+    const f = addFile(client, 'live-cap-1-1', { durationSeconds: 600 });
+    d.keep(client, 'cap-1');
+    await tick(200);
+    assert.equal((f.tokens || []).length, expected, what);
+    await d.shutdown();
+  }
 });
 
 test('capture 0.3.10: a kept count that cannot be read is not taken for zero, and one that cannot be written is still counted [FILE-06i]', async () => {

@@ -292,6 +292,7 @@ class Delivery {
 
   onEvent(client, name, payload) {
     if (this.closed) return;
+    if (name === 'recording-token-error' && !this.cap) return; // not something a 0.3.9 program says: not acted on
     const p = payload && typeof payload === 'object' ? payload : {};
     const sessionId = str(p.sessionId);
     const recordingId = str(p.recordingId);
@@ -418,7 +419,10 @@ class Delivery {
     if (!this.handed.has(recordingId)) {
       let n = 0;
       try {
-        n = Number(this.d.tokens && this.d.tokens.read(sessionId, recordingId)) || 0;
+        const kept = this.d.tokens ? this.d.tokens.read(sessionId, recordingId) : undefined;
+        // Only a key that was never written is zero. Anything else that is not a count (a word, a negative or fractional
+        // number, null) is damage, and damage counts as every token spent: it can never extend the budget.
+        n = kept === undefined ? 0 : Number.isSafeInteger(kept) && kept >= 0 ? kept : TOKEN_REPLACEMENTS + 1;
       } catch (error) {
         if (!this.unsure.has(recordingId)) {
           this.unsure.add(recordingId);
@@ -430,12 +434,6 @@ class Delivery {
       this.handed.set(recordingId, n);
     }
     return this.handed.get(recordingId);
-  }
-
-  noteHanded(sessionId, recordingId) {
-    const n = (this.handed.get(recordingId) ?? 0) + 1;
-    this.handed.set(recordingId, n);
-    this.keepCount(sessionId, recordingId, n);
   }
 
   /** Writes a count; one that cannot be written stays in memory (this launch still counts it) and is written again later. */
@@ -511,19 +509,46 @@ class Delivery {
       this.schedule(this.t.lookEveryMs);
       return false;
     }
+    // The budget is reserved before the command goes (and kept, so a restart cannot lose it): a slow answer, or none, can
+    // not let a second hand-over take the file past its budget. A definite refusal gives the reservation back; a late
+    // refusal does too; an answer that never comes keeps it, as the token may well have been taken.
+    if (this.cap) this.reserve(sessionId, job.recordingId, +1);
+    const sent = Promise.resolve().then(() => client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token }));
+    let late = false;
     try {
       // The token goes to the capture program only, and is never logged.
-      await withTimeout(client.binaryManager.sendCommand('relayRecording', { recordingId: job.recordingId, uploadToken: token }), this.t.commandMs, 'relayRecording');
-      if (this.cap) this.noteHanded(sessionId, job.recordingId);
+      await withTimeout(sent, this.t.commandMs, 'relayRecording');
       if (current() && this.job(sessionId).state === 'waiting') this.setJob(sessionId, { state: 'sending' });
       this.schedule(this.t.lookEveryMs);
       return true;
     } catch (error) {
+      late = codeOf(error) === 'timeout' && error.code === 'timeout';
       // "Already running" and "not finalized" are fine: the capture program is on it, or will ask.
       this.log('info', 'recording file: the token was not taken', { code: codeOf(error) });
+      if (this.cap) {
+        if (late) sent.then(() => {}, (answer) => this.refundIfRefused(sessionId, job.recordingId, answer)); // the answer may still come
+        else this.refundIfRefused(sessionId, job.recordingId, error);
+      }
       this.schedule(this.t.lookEveryMs);
       return false;
     }
+  }
+
+  /** A binary's own answer that the token was not taken (as opposed to no answer, or a process that went away). */
+  refused(error) {
+    const code = codeOf(error);
+    return code !== null && code !== 'timeout';
+  }
+
+  reserve(sessionId, recordingId, by) {
+    const n = Math.max(0, (this.handed.get(recordingId) ?? 0) + by);
+    this.handed.set(recordingId, n);
+    this.keepCount(sessionId, recordingId, n);
+  }
+
+  refundIfRefused(sessionId, recordingId, error) {
+    if (!this.refused(error) || this.closed) return;
+    this.reserve(sessionId, recordingId, -1);
   }
 
   /**
@@ -580,7 +605,7 @@ class Delivery {
         const done = entries.find((x) => x.stage === 'complete' && resultOf(x.result));
         const closing = entries.some(open) && !job.stuck;
         // A file the capture program stopped sending for good (0.3.10: retryable false) is no candidate while another can still go.
-        const usable = entries.filter((x) => !open(x) && num(x.durationSeconds) !== null && !(x.stage === 'failed' && (x.recordingId === job.gaveUp || x.retryable === false)));
+        const usable = entries.filter((x) => !open(x) && num(x.durationSeconds) !== null && !(x.stage === 'failed' && (x.recordingId === job.gaveUp || (this.cap && x.retryable === false))));
         const longest = usable.sort((a, b) => num(b.durationSeconds) - num(a.durationSeconds))[0] || null;
         e = done || (closing ? entries.find(open) : longest) || entries.find((x) => !open(x)) || entries[0];
         if (!done && closing) {
@@ -607,7 +632,7 @@ class Delivery {
         if (!this.d.canSend(sessionId)) continue;
         // Capture 0.3.10 stops sending a file after three failures it confirmed, across restarts, and keeps the file:
         // that is final here too (retryable false), with no further token.
-        if (e.retryable === false && num(e.durationSeconds) !== null) {
+        if (this.cap && e.retryable === false && num(e.durationSeconds) !== null) {
           this.log('warn', 'recording file: the capture program stopped sending it for good');
           this.finish(sessionId, 'onFailed', 'delivery_failed');
           continue;

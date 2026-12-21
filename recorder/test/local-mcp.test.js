@@ -485,12 +485,14 @@ test('main.js declares each function once, so no later one shadows another', () 
   assert.deepEqual(Object.entries(seen).filter(([, n]) => n > 1), []);
 });
 
+const LM_NOTE = { read: () => ({}), write: () => {} };
+
 /**
  * Connect and the call page, run: main.js's own appAction and every declaration of what it uses for the desktop apps,
  * in a VM with the rest stood in for (a real token store in a temporary folder). A shadowing function would run
  * instead and fail these. failSettings: trySettings answers false, as when settings.json can't be written.
  */
-function pageRun({ added = { claude: false, codex: false }, opens = 'app', exists = true, failSettings = false, failTokens = false, openPath = null } = {}) {
+function pageRun({ added = { claude: false, codex: false }, opens = 'app', exists = true, failSettings = false, failTokens = false, openPath = null, codex = {}, clipboardWorks = true } = {}) {
   const vm = require('vm');
   const A = require('../lib/assistants');
   const P = require('../lib/paths');
@@ -501,7 +503,8 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
   fs.writeFileSync(mcpb, D.zip({ 'manifest.json': Buffer.from(JSON.stringify({ name: 'call-md', server: { mcp_config: { command: 'node', args: ['x'] } } })) }));
   const state = { added: { ...added }, saved: [] };
   const tokens = LM.createTokens({ file: path.join(dir, 'local-mcp.json'), ...(failTokens ? { write: () => {} } : {}) });
-  const seen = { opened: [], openedPath: [], connect: [] };
+  const seen = { opened: [], openedPath: [], connect: [], copied: [], codex: [] };
+  let board = '';
   const pin = LM.createPin();
   const context = vm.createContext({
     seen, Buffer, ui: () => {}, track: () => {}, log: () => {}, flash: () => {}, appWindow: null, P, fs, path, store: require('../lib/store'), Diagnostics: D,
@@ -512,9 +515,18 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     appData: { callInfo: () => (exists ? { info: {} } : null), askTarget: () => ({ sessionId: 'cs-1' }) },
     askOrConnect: (assistant, opts) => seen.connect.push(`${assistant}:${opts.call && opts.call.sessionId}`),
     shell: { openExternal: (u) => (seen.opened.push(u), Promise.resolve()), openPath: (f) => (seen.openedPath.push(f), openPath ? openPath(f) : Promise.resolve('')) },
-    openWeb: () => {},
+    openWeb: () => {}, IS_LINUX: false, launchProgram: () => {}, spawn: () => {},
+    assistantAppPath: ({ id }) => `/Applications/${id}.app`,
+    clipboard: { writeText: (t) => { seen.copied.push(t); if (clipboardWorks) board = t; else throw new Error('no clipboard'); }, readText: () => board },
+    LOCAL_MCP_SCRIPT: '/app/plugin/scripts/mcp-desktop.mjs', codexNote: LM_NOTE,
+    codexMcp: {
+      findNode: () => (codex.node === null ? null : { file: '/n', version: '22.22.2' }),
+      addEntry: (o) => (seen.codex.push(['add', o.token]), codex.add || { ok: true }),
+      removeEntry: () => (seen.codex.push(['remove']), codex.remove || { ok: true }),
+      entryState: () => 'added',
+    },
   });
-  vm.runInContext([...declarations(main, 'askClaudeHere'), ...declarations(main, 'localMcpBundle'), ...declarations(main, 'localMcpUndoAdd'), 'const LOCAL_MCP_NOT_SAVED = "x";', ...declarations(main, 'appAction')].join('\n'), context);
+  vm.runInContext([...['askDesktopAssistant', 'localMcpBundle', 'localMcpUndoAdd', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
   return { seen, pin, tokens, state, dir, act };
 }
@@ -620,6 +632,55 @@ test('Connect, run: Add again with the key store unreadable stops before changin
   assert.equal(r.tokens.get('claude'), token, 'the key is still there');
   assert.equal(fs.readFileSync(copy, 'utf8'), 'the working copy', 'and the copy');
   assert.equal(r.state.added.claude, true, 'and the setting');
+});
+
+test('ChatGPT and Codex, run: Add writes Codex\'s own token into its entry; Allow grants it on its own; Ask copies, then opens', async () => {
+  const r = pageRun();
+  assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: true, message: 'Restart ChatGPT or Codex to use it.' });
+  const token = r.tokens.get('codex');
+  assert.deepEqual(r.seen.codex, [['add', token]], 'the entry carries Codex\'s own token');
+  assert.notEqual(token, r.tokens.get('claude'));
+  await r.act({ type: 'local-share', apps: ['codex'] });
+  assert.equal(r.pin.get('codex'), ID);
+  assert.equal(r.pin.get('claude'), null, 'a grant for Codex is not one for Claude');
+  assert.deepEqual(await r.act({ type: 'ask', assistant: 'chatgpt', question: 'Who owns pricing?' }), { ok: true });
+  assert.match(r.seen.copied[0], /call_context.*Who owns pricing\?/);
+  assert.deepEqual([...r.seen.openedPath], ['/Applications/chatgpt.app']);
+  assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: true, message: 'ChatGPT can’t read your calls now.' });
+  assert.equal(r.tokens.who(token), null, 'revoked');
+  assert.equal(r.pin.get('codex'), null, 'its grant is gone');
+  assert.deepEqual(r.seen.codex.at(-1), ['remove']);
+});
+
+test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing half-added', async () => {
+  for (const [codex, message] of [[{ node: null, add: { ok: false, reason: 'node' } }, 'codex:node'], [{ add: { ok: false, reason: 'other' } }, 'codex:other'], [{ add: { ok: false, reason: 'uncertain' } }, 'codex:uncertain']]) {
+    const r = pageRun({ codex });
+    assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: false, message });
+    assert.equal(r.tokens.get('codex'), null, 'the new token is taken back');
+    assert.equal(r.state.added.codex, false);
+  }
+  const unsaved = pageRun({ failSettings: true });
+  assert.deepEqual(await unsaved.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: false, message: 'x' });
+  assert.equal(unsaved.tokens.get('codex'), null);
+  assert.deepEqual(unsaved.seen.codex.map((c) => c[0]), ['add', 'remove'], 'the entry it wrote is taken out again');
+  // Turn off: the token goes first, so ChatGPT reads nothing more even when the rest fails.
+  const off = pageRun({ added: { claude: false, codex: true }, failSettings: true });
+  const token = off.tokens.issue('codex');
+  off.pin.set(ID, 'codex');
+  assert.deepEqual(await off.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'x' });
+  assert.equal(off.tokens.who(token), null);
+  assert.equal(off.pin.get('codex'), null);
+  const linked = pageRun({ added: { claude: false, codex: true }, codex: { remove: { ok: false, reason: 'link' } } });
+  const t2 = linked.tokens.issue('codex');
+  assert.deepEqual(await linked.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'codex:link' });
+  assert.equal(linked.tokens.who(t2), null, 'revoked even so');
+});
+
+test('ChatGPT, run: when the question can\'t be put on the clipboard, nothing opens and the window says so', async () => {
+  const r = pageRun({ added: { claude: false, codex: true }, clipboardWorks: false });
+  r.pin.set(ID, 'codex');
+  assert.deepEqual(await r.act({ type: 'ask', assistant: 'chatgpt', question: 'q' }), { ok: false, message: 'Couldn’t copy the question. Try again.' });
+  assert.equal(r.seen.openedPath.length + r.seen.opened.length, 0);
 });
 
 test('the question Claude opens with reads the shared call through call_context and carries the person\'s words only', () => {

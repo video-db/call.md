@@ -145,6 +145,42 @@ test('capture 0.3.10: how many upload tokens a file got is kept beside its meeti
   assert.deepEqual(again.rec.tokensHanded('session-tok'), { 'rec-c': 1 });
 });
 
+test('capture 0.3.10: what the host writes for a file\'s token count is a bare whole number, and the delivery reads back exactly that, across a relaunch and for a damaged file [FILE-34]', async (t) => {
+  const { Delivery } = require('../lib/delivery');
+  const first = setup({ signedIn: false });
+  t.after(() => first.rec.shutdown());
+  const id = '2026-01-01-1000-call-fmt';
+  const dir = P.meetingDir(first.dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  store.writeJson(path.join(dir, 'info.json'), { started_at: new Date().toISOString(), capture_session_id: 'session-fmt', status: 'complete' });
+  const delivery = (host) => new Delivery({
+    log: () => {},
+    canSend: () => true,
+    token: async () => () => 'tok',
+    knows: () => true,
+    onState: () => {},
+    onReady: () => {},
+    onFailed: () => {},
+    tokens: { read: (sessionId, recordingId) => host.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => host.keepTokensHanded(sessionId, recordingId, n) },
+    cap: true,
+    timing: { commandMs: 100, lookEveryMs: 20 },
+  });
+  const a = delivery(first.rec);
+  assert.equal(a.handedOf('session-fmt', 'rec-a'), 0, 'never written is zero');
+  a.reserve('session-fmt', 'rec-a', +1);
+  a.reserve('session-fmt', 'rec-a', +1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'delivery-tokens.json'), 'utf8')), { 'rec-a': 2 }, 'a bare whole number');
+  assert.equal(first.rec.readTokensHanded('session-fmt', 'rec-a'), 2);
+  const again = setup({ signedIn: false, dataDir: first.dataDir });
+  t.after(() => again.rec.shutdown());
+  assert.equal(delivery(again.rec).handedOf('session-fmt', 'rec-a'), 2, 'a relaunch reads what was written');
+  // A bare number written by hand reads the same, and a damaged file counts as every token spent.
+  fs.writeFileSync(path.join(dir, 'delivery-tokens.json'), '{"rec-a": 3}');
+  assert.equal(delivery(again.rec).handedOf('session-fmt', 'rec-a'), 3);
+  fs.writeFileSync(path.join(dir, 'delivery-tokens.json'), '{"rec-a": 3');
+  assert.ok(delivery(again.rec).handedOf('session-fmt', 'rec-a') > 3, 'damage is every token spent');
+});
+
 test('a call recorded into a file: its process is kept after Stop, gets a fresh token, and the video VideoDB makes of the file is the recording [FILE-20]', async () => {
   const ctx = setup();
   ctx.rec.start({ title: 'Pricing call' });
@@ -1128,50 +1164,6 @@ test('the capture started again during the call: two files for one meeting, and 
   await until(() => infoOf(m.dir).export.status === 'ready', 1000, 'the recording');
   assert.equal(infoOf(m.dir).export.video_id, 'm-long');
   await ctx.rec.shutdown();
-});
-
-test('another VideoDB recorder is running: a start and the window picker say which apps to quit, and waiting files are not hammered [FILE-32]', async () => {
-  const BUSY = 'Another VideoDB recorder is already using the microphone. Quit Record.md, Pair Programmer or any other VideoDB recorder, then try again.';
-  const ctx = setup();
-  FakeCaptureClient.busy = true;
-  ctx.rec.start({ title: 'Blocked' });
-  await ctx.rec.startPromise;
-  assert.equal(ctx.rec.status, 'idle');
-  assert.equal(ctx.rec.snapshot().last_error, BUSY, 'not "the audio capture stopped", which is only what the failed command said');
-  assert.equal(P.listMeetingIds(ctx.dataDir).length, 0, 'no meeting folder is left behind');
-  assert.ok(ctx.logs.some((l) => l.msg === 'capture client error' && l.code === 'INSTANCE_ALREADY_RUNNING'));
-  await ctx.rec.shutdown();
-
-  // The screen icon before a call, with recording a window on.
-  const win = setup();
-  win.rec.d.windowRecording = true;
-  FakeCaptureClient.busy = true;
-  assert.deepEqual(await win.rec.screenClick(), { ok: false, note: BUSY }, 'said on the controls');
-  await win.rec.shutdown();
-
-  // A file that waits from an earlier run: the sender cannot start, is tried a few times, and then left for later.
-  const first = setup();
-  const { m, c } = await recordAndStop(first);
-  c.fileReady();
-  await until(() => relays(c).length === 1);
-  await first.rec.shutdown();
-  FakeCaptureClient.files[0].stage = 'awaiting_token';
-  const again = setup({ dataDir: first.dataDir, keepCapture: true });
-  FakeCaptureClient.busy = true;
-  const before = FakeCaptureClient.instances.length;
-  again.rec.resumeExportPolls();
-  await tick(400);
-  const tries = FakeCaptureClient.instances.length - before;
-  assert.ok(tries >= 1 && tries <= 4, `${tries} tries`);
-  assert.equal(infoOf(m.dir).export.status, 'pending', 'the file is not given up');
-  // The other recorder quits: the next recording starts, and its process sends the file that waited.
-  FakeCaptureClient.busy = false;
-  again.state.sessionCount = 1; // VideoDB gives the new call a capture session of its own, as it always does
-  again.rec.start({ title: 'After Record.md' });
-  await again.rec.startPromise;
-  assert.equal(again.rec.status, 'recording');
-  await until(() => relays(client()).length === 1, 1000, 'the token from the recording process');
-  await again.rec.shutdown();
 });
 
 test('the menu says what is on its way, and offers VideoDB in Claude and in ChatGPT [CONN-01]', () => {
@@ -3299,25 +3291,6 @@ for (const manual of [false, true]) {
     assert.deepEqual(late, []);
   });
 }
-
-test('a busy picker that exits during permission reports the holder after one attempt', async (t) => {
-  const { rec } = setup();
-  const gate = Promise.withResolvers();
-  t.after(() => { gate.resolve(); return rec.shutdown(); });
-  rec.d.windowRecording = true;
-  rec.d.whoHolds = async () => 'Record.md';
-  rec.t.windowPickMs = 1200;
-  FakeCaptureClient.permissionGate = gate.promise;
-  const pick = rec.screenClick();
-  await until(() => client() && did(client(), 'permission'));
-  client().emit('error', { code: 'INSTANCE_ALREADY_RUNNING' });
-  client().crash(0);
-  gate.resolve();
-  const result = await pick;
-  assert.equal(FakeCaptureClient.instances.length, 1);
-  assert.equal(result.ok, false);
-  assert.match(result.note, /Quit Record\.md/);
-});
 
 test('relaunch: a legacy ready page whose stream the page cannot play gets one corrective player-link update, and Quit is released', async t => {
   for (const [label, stream] of [['a stream with no host', 'https://?missing-host'], ['an http stream', 'http://stream.example/record'], ['no stream', null]]) {

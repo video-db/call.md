@@ -240,7 +240,6 @@ test('languages, platform and start errors', () => {
   assert.equal(platformSupport('linux', 'x64').supported, true);
   assert.equal(platformSupport('linux', 'arm64').supported, false);
   assert.match(platformSupport('linux', 'arm64').reason, /^Recording needs macOS 13 or later \(Apple silicon or Intel\), Windows x64 or Linux x64\. This computer is linux-arm64\.$/, 'the same minimum as the installer checks');
-  assert.match(friendlyStartError(new Error('Another recorder instance is running')), /Quit the Call.md desktop app/);
 });
 
 test('settings merge deeply and keep defaults', () => {

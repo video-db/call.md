@@ -239,6 +239,8 @@ function labelFixture(t, { label, during = () => {}, result = { named: true, ind
     return { ...result, indexed: opts.index ? true : result.indexed };
   } });
   ctx.rec.scheduleLabelRetry = () => {};
+  ctx.rec.labelRetries = new Map();
+  ctx.rec.guardCredit = () => null;
   ctx.rec.clearLabelRetry = () => {};
   return { ...ctx, asked, filled };
 }
@@ -366,4 +368,59 @@ test('indexing requests per video never exceed the parent\'s, whatever the label
     }
   }
   assert.equal(compared, starts.length * 30);
+});
+
+// A queued retry, an in-flight rename and a newer label of another video, in every order: no index is asked for.
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const newerLabel = () => ({ video_id: 'm-2', indexed: true, named: false, at: new Date(Date.now() + 50).toISOString() });
+const transient = () => Object.assign(new Error('busy'), { response: { status: 503 } });
+
+function retryFixture(t, script) {
+  const ctx = labelFixture(t, { label: { video_id: 'm-1', indexed: true, named: false } });
+  delete ctx.rec.scheduleLabelRetry; // the real one, with a short delay
+  delete ctx.rec.clearLabelRetry;
+  Object.assign(ctx.rec, { labelRetries: new Map(), t: { labelRetryMs: [25, 25] } });
+  let run = 0;
+  ctx.rec.client = async () => ({ apiKey: 'k', labelVideo: async (collection, video, opts) => {
+    ctx.asked.push({ video, index: opts.index });
+    return script(ctx, run += 1, video);
+  } });
+  return ctx;
+}
+const indexRequests = (ctx) => ctx.asked.filter((a) => a.index).length;
+
+test('a rename retry never asks for an index or replaces a newer label of another video', async (t) => {
+  // A. The rename in flight fails after the newer label was written: its retry is dropped.
+  const a = retryFixture(t, (ctx) => { setLabel(ctx, newerLabel()); throw transient(); });
+  await a.rec.labelVideo(a.id, 'm-1');
+  await wait(90);
+  assert.equal(indexRequests(a), 0);
+  assert.equal(a.info().label.video_id, 'm-2');
+  assert.equal(a.rec.labelRetries.size, 0);
+  // B. A retry is queued first, then the newer label arrives, then the timer fires.
+  const b = retryFixture(t, () => { throw transient(); });
+  await b.rec.labelVideo(b.id, 'm-1');
+  assert.equal(b.rec.labelRetries.size, 1, 'a retry is queued');
+  setLabel(b, newerLabel());
+  await wait(90);
+  assert.equal(indexRequests(b), 0);
+  assert.equal(b.asked.length, 1, 'the retry was never sent');
+  assert.equal(b.info().label.video_id, 'm-2');
+  assert.equal(b.info().label.indexed, true);
+  // C. A retry is queued, a second rename is in flight when the newer label arrives: the retry goes with it.
+  const c = retryFixture(t, (ctx, run) => { if (run === 1) throw transient(); setLabel(ctx, newerLabel()); return { named: false, indexed: false }; });
+  await c.rec.labelVideo(c.id, 'm-1');
+  assert.equal(c.rec.labelRetries.size, 1);
+  await c.rec.labelVideo(c.id, 'm-1');
+  assert.equal(c.rec.labelRetries.size, 0, 'the superseded retry is cleared');
+  await wait(90);
+  assert.equal(indexRequests(c), 0);
+  assert.deepEqual(c.asked.map((x) => x.video), ['m-1', 'm-1']);
+  assert.equal(c.info().label.video_id, 'm-2');
+  // D. Without a newer label the retry still goes out, with no index for an indexed video.
+  const d = retryFixture(t, (ctx, run) => { if (run === 1) throw transient(); return { named: true, indexed: false }; });
+  await d.rec.labelVideo(d.id, 'm-1');
+  await wait(90);
+  assert.deepEqual(d.asked, [{ video: 'm-1', index: false }, { video: 'm-1', index: false }]);
+  assert.equal(d.info().label.named, true);
 });

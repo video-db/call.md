@@ -5009,7 +5009,8 @@ class Recorder {
     this.labelRetries.delete(meetingId);
   }
 
-  scheduleLabelRetry(meetingId, videoId) {
+  /** since: when the run that failed began; a label of another video written after that supersedes this retry. */
+  scheduleLabelRetry(meetingId, videoId, since) {
     if (this.closed || this.quitting || !meetingId || !videoId) return;
     const prev = this.labelRetries.get(meetingId);
     if (prev) clearTimeout(prev.timer);
@@ -5019,10 +5020,13 @@ class Recorder {
       this.labelRetries.delete(meetingId);
       return;
     }
-    const entry = { videoId, attempt: attempt + 1, timer: null };
+    const entry = { videoId, attempt: attempt + 1, timer: null, since: since ?? (prev && prev.videoId === videoId ? prev.since : undefined) };
     entry.timer = setTimeout(() => {
       if (this.labelRetries.get(meetingId) === entry) entry.timer = null;
       if (this.closed || this.quitting) return this.labelRetries.delete(meetingId);
+      // A newer label, of another video, is the call's now: this retry would index this video again and replace it.
+      const label = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null)?.label;
+      if (entry.since !== undefined && label && label.video_id !== videoId && Date.parse(label.at) > entry.since) return this.labelRetries.delete(meetingId);
       this.labelVideo(meetingId, videoId);
     }, delays[attempt]);
     if (entry.timer.unref) entry.timer.unref();
@@ -5050,6 +5054,7 @@ class Recorder {
     const prior = info.label && info.label.video_id === videoId ? info.label.indexed : undefined;
     const alreadyIndexed = prior === true;
     const askIndex = prior === undefined || prior === false;
+    const began = Date.now();
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -5072,6 +5077,7 @@ class Recorder {
       // A label another run wrote for another video while this one worked is newer: it stays, with its own index state.
       if (now.label && now.label.video_id !== videoId && (now.label.video_id !== info.label?.video_id || now.label.at !== info.label?.at)) {
         this.log('info', 'kept the newer label of another video', { meetingId });
+        if (this.labelRetries.get(meetingId)?.videoId === videoId) this.clearLabelRetry(meetingId); // a retry of this video is superseded too
         return null;
       }
       // Indexed is true only from this run's own index or from the label, as it is now, still saying true for this video.
@@ -5110,7 +5116,7 @@ class Recorder {
       if (error instanceof MediaPaused) return null;
       try { job.guard(vdb?.apiKey); } catch { return null; }
       const credit = this.guardCredit(error);
-      if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId);
+      if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId, began);
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });

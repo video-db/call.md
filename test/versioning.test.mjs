@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, cpSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { decision, nextVersion, mergedPulls, releasePlan } from '../scripts/next-version.mjs';
 import { assembleChangelog, bump, downloads, readRelease, releaseNotes } from '../scripts/lib/release-version.mjs';
 import { versionProblems } from '../scripts/release-preflight.mjs';
@@ -154,12 +154,12 @@ test('assembleChangelog validates fragments, ignores README.md, and handles Unre
     ['- Fix something (#123)\n', /Remove PR references/],
     ['Missing bullet prefix.\n', /"- " bullet/],
     ['* Star bullet.\n', /"- " bullet/],
-    ['- Valid first.\n* Star bullet on second line.\n', /"- " bullet/],
-    ['- Valid first.\nBare prose second line.\n', /"- " bullet/],
-    ['- Valid first.\n  Indented continuation.\n', /"- " bullet/],
+    ['- Valid first.\n* Star bullet on second line.\n', /single line/],
+    ['- Valid first.\nBare prose second line.\n', /single line/],
+    ['- Valid first.\n  Indented continuation.\n', /single line/],
     ['    - Indented bullet on first line.\n', /"- " bullet/],
     ['\t- Tab-indented bullet.\n', /"- " bullet/],
-    ['\n  - Indented after blank line.\n', /"- " bullet/],
+    ['\n  - Indented after blank line.\n', /single line/],
     ['   \n', /Empty changelog fragment/],
   ]) {
     put('changelog.d/bad.md', content);
@@ -279,12 +279,34 @@ test('bump consumes changelog.d fragments atomically and versionProblems flags u
   assert.equal(existsSync(join(root, 'changelog.d/fix-reminder.md')), false);
   assert.match(files.changelog, /^# Changelog\n\n## 2\.0\.11\n\n- Reminders stay open after transient errors\.\n\n## 2\.0\.10/);
   assert.deepEqual(versionProblems(files), []);
+});
 
-  const out = execFileSync(process.execPath, ['scripts/assemble-changelog.mjs', '--check'], {
-    cwd: new URL('../', import.meta.url),
-    encoding: 'utf8',
-  });
-  assert.match(out, /No pending changelog fragments|Checked/);
+test('assemble-changelog --check requires one line and counts up to 15 words after a bold label', t => {
+  const { root, put } = fixture(t);
+  mkdirSync(join(root, 'changelog.d'));
+  for (const file of ['scripts/assemble-changelog.mjs', 'scripts/next-version.mjs', 'scripts/lib/release-version.mjs', 'recorder/lib/paths.js']) {
+    cpSync(new URL('../' + file, import.meta.url), join(root, file));
+  }
+  const check = text => {
+    put('changelog.d/example.md', text);
+    const result = spawnSync(process.execPath, ['scripts/assemble-changelog.mjs', '--check'], { cwd: root, encoding: 'utf8' });
+    assert.equal(readFileSync(join(root, 'changelog.d/example.md'), 'utf8'), text);
+    return result;
+  };
+  const fifteen = 'Your recording stays available after you close the window and reopen it from recent calls.';
+  for (const prefix of ['', '**Ubuntu:** ', '**Mac and Windows**: ']) {
+    const valid = check('- ' + prefix + fifteen + '\r\n');
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.match(valid.stdout, /Checked 1 changelog fragment/);
+    const invalid = check('- ' + prefix + 'Now ' + fifteen + '\n');
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /example\.md.*16 words.*15/);
+  }
+  for (const text of ['- First.\n- Second.\n', '- Wrapped\n  continuation.\n', '- Extra line.\n\n', '- **Ubuntu:**\n']) {
+    const invalid = check(text);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /example\.md/);
+  }
 });
 
 test('release plan attributes an addition to its nested PR, ignoring edits and unrelated merges', () => {

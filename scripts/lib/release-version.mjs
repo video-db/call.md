@@ -107,21 +107,19 @@ export function readFragments(root) {
     }
     const name = entry.name;
     const file = join(dir, name);
-    const rawText = readFileSync(file, 'utf8');
-    const lines = [];
-    for (const rawLine of rawText.split('\n')) {
-      const line = rawLine.trimEnd();
-      if (!line) continue;
-      if (/^\s*#/.test(line)) throw Error('Remove headings from changelog fragment: ' + name);
-      if (!/^- \S/.test(line) || line.includes('\r')) {
-        throw Error('Every changelog fragment line must start with a "- " bullet: ' + name);
-      }
-      lines.push(line);
-    }
-    if (!lines.length) throw Error('Empty changelog fragment: ' + name);
-    if (lines.length !== 1) throw Error('Expected one outcome per changelog fragment: ' + name);
-    if (/github\.com\/video-db\/call\.md\/pull\/|#\d+\b/i.test(lines[0])) throw Error('Remove PR references from changelog fragment: ' + name);
-    out.push({ name, path: file, text: lines[0] });
+    const line = readFileSync(file, 'utf8').replace(/\r?\n$/, '');
+    if (!line.trim()) throw Error('Empty changelog fragment: ' + name);
+    if (/^\s*#/m.test(line)) throw Error('Remove headings from changelog fragment: ' + name);
+    if (/[\r\n\u2028\u2029]/.test(line)) throw Error('Expected one outcome on a single line: ' + name);
+    const text = line.trimEnd();
+    if (!/^- \S/.test(text)) throw Error('Expected a "- " bullet in changelog fragment: ' + name);
+    if (/github\.com\/video-db\/call\.md\/pull\/|#\d+\b/i.test(text)) throw Error('Remove PR references from changelog fragment: ' + name);
+    // Keep the label in the changelog, but count only the outcome after it.
+    const outcome = text.slice(2).replace(/^\*\*[^*]+\*\*:?(?:\s+|$)/, '');
+    if (!outcome) throw Error('Missing outcome after bold label: ' + name);
+    const words = outcome.split(/\s+/).length;
+    if (words > 15) throw Error(name + ' has ' + words + ' words. Shorten the outcome to 15 words or fewer.');
+    out.push({ name, path: file, text });
   }
   return out;
 }

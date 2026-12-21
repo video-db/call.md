@@ -3995,7 +3995,14 @@ async function appAction(msg) {
       // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
       // shows its own install dialog. Each step is checked; a step that fails undoes the ones before it.
       if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'This Call.md can’t add it. Update Call.md, then try again.' };
-      const had = Boolean(localMcpTokens.get('claude')); // Add again keeps the token the installed extension has
+      // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
+      let had;
+      try {
+        had = Boolean(localMcpTokens.current('claude')); // Add again keeps the token the installed extension has
+      } catch (error) {
+        log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
       const before = localMcpAdded().claude;
       let file;
       try {

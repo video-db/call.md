@@ -603,6 +603,25 @@ test('Connect, run: when Claude can\'t be opened, a first Add is taken back whol
   assert.ok(fs.existsSync(path.join(again.dir, 'extension', 'call-md.mcpb')));
 });
 
+test('Connect, run: Add again with the key store unreadable stops before changing anything; the working setup stays', async () => {
+  const r = pageRun({ added: { claude: true, codex: false }, openPath: () => Promise.resolve('busy') });
+  const token = r.tokens.issue('claude');
+  const copy = path.join(r.dir, 'extension', 'call-md.mcpb');
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.writeFileSync(copy, 'the working copy');
+  const file = path.join(r.dir, 'local-mcp.json');
+  const good = fs.readFileSync(file);
+  fs.rmSync(file);
+  fs.mkdirSync(file); // not ENOENT: the store can't be read
+  assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'claude' }), { ok: false, message: 'x' });
+  assert.equal(r.seen.openedPath.length, 0, 'Claude isn\'t opened');
+  fs.rmSync(file, { recursive: true });
+  fs.writeFileSync(file, good);
+  assert.equal(r.tokens.get('claude'), token, 'the key is still there');
+  assert.equal(fs.readFileSync(copy, 'utf8'), 'the working copy', 'and the copy');
+  assert.equal(r.state.added.claude, true, 'and the setting');
+});
+
 test('the question Claude opens with reads the shared call through call_context and carries the person\'s words only', () => {
   assert.match(LM.askText('What did we decide?'), /^Use Call\.md's call_context tool .* My question: "What did we decide\?"$/);
   assert.match(LM.askText(''), /Give me the decisions/);

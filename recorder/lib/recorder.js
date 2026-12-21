@@ -530,10 +530,10 @@ class Recorder {
       },
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
     });
-    this.reviewJobs = new Map();
-    this.summaryJobs = new Map();
     this.resumedWriting = new Set(); // calls whose interrupted summary or review was started again this run
     this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
+    this.reviewJobs = new Map();
+    this.summaryJobs = new Map();
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).

@@ -2687,7 +2687,7 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
   assert.equal(await p.locator('#key-record').getAttribute('title'), 'Option+Shift+C');
   assert.equal(await p.locator('#key-record').evaluate(el => el.closest('.row').getBoundingClientRect().height), 44);
   assert.equal(await p.locator('#key-stop').getAttribute('aria-label'), 'Stop shortcut: Option+Shift+Period');
-  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Minimise shortcut: Option+Shift+M');
+  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Shrink shortcut: Option+Shift+M');
   await p.locator('#key-record').click();
   assert.equal(await p.locator('#key-record').textContent(), 'Press the keys…');
   assert.match(await p.locator('#key-record').getAttribute('aria-label'), /^Record shortcut: Press the keys/);

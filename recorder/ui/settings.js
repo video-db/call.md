@@ -149,7 +149,7 @@ function keyCaps(accel) {
 }
 
 // The button's accessible name keeps the action, so a screen reader hears what the keys do and not only the keys.
-const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Minimise shortcut' };
+const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Shrink shortcut' };
 
 function showKeys() {
   for (const which of ['record', 'stop', 'minimise']) {
@@ -245,7 +245,7 @@ document.addEventListener(
     const accel = [...mods, key].join('+');
     const other = Object.keys(keys).find(name => name !== capturing && sameKeys(accel, keys[name]));
     if (other) {
-      message([other, capturing].includes('minimise') ? 'Minimise controls needs its own shortcut. Pick another one.' : texts.sameAsOther, true);
+      message([other, capturing].includes('minimise') ? 'Shrink controls needs its own shortcut. Pick another one.' : texts.sameAsOther, true);
       return;
     }
     keys[capturing] = accel;
@@ -260,7 +260,7 @@ for (const which of ['record', 'stop', 'minimise']) {
 }
 $('use-suggested').addEventListener('click', () => {
   endCapture();
-  if (sameKeys(suggested, keys.minimise)) return message('Minimise controls already uses this shortcut.', true);
+  if (sameKeys(suggested, keys.minimise)) return message('Shrink controls already uses this shortcut.', true);
   if (sameKeys(suggested, keys.stop)) {
     message(texts.sameAsOther, true);
     return;

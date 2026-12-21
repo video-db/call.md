@@ -1865,7 +1865,7 @@ try {
       (document.elementFromPoint(x, y) || document.body).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
     }, offset);
     await w.click('#more-btn', { force: true });
-    await w.click('#more .mi:has-text("Minimise controls")', { force: true, timeout: 4000 });
+    await w.click('#more .mi:has-text("Shrink controls")', { force: true, timeout: 4000 });
     await until(async () => (await size()) === 'small', 3000);
     await wait(350);
     await move(-45); await wait(100); await move(25); await move(110); await wait(750);
@@ -1955,7 +1955,7 @@ try {
     await doubleClickGap();
     await wait(650);
     check('UI-MN07', 'idle has no Minimise item or global shortcut and a double-click leaves the full bar open',
-      menu && !menu.includes('Minimise controls') && (await statusC()).hotkeys_registered.minimise === false &&
+      menu && !menu.includes('Shrink controls') && (await statusC()).hotkeys_registered.minimise === false &&
       (await size()) === 'full');
 
     // Sample the renderer clock, independent of control-server and test-runner latency.

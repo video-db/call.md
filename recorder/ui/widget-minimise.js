@@ -200,7 +200,7 @@ function renderCompact(now) {
   if (minuteLabel !== minute) {
     minuteLabel = minute;
     const description = `${view()} ${clock(ms)}`;
-    bar.setAttribute('aria-label', `Call.md controls, ${compactActive() ? 'minimised, ' : ''}${description}`);
+    bar.setAttribute('aria-label', `Call.md controls, ${compactActive() ? 'shrunk, ' : ''}${description}`);
   }
 }
 

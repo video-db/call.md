@@ -151,7 +151,7 @@ function changeWarning(problems, wanted, kept, platform = process.platform) {
     const what = WHAT[name];
     if (problem === 'same') {
       if (name === 'minimise') {
-        lines.push('Minimise controls needs its own shortcut. Pick another one.');
+        lines.push('Shrink controls needs its own shortcut. Pick another one.');
         continue;
       }
       lines.push(`Record and Stop need different shortcuts${kept[name] ? `, so ${keyText(kept[name], platform)} still ${what.verb}` : ''}.`);

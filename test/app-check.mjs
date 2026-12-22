@@ -269,7 +269,7 @@ try {
   await wait(400); // the card has risen in
   const atWelcome = await barOnScreen();
   const welcomeWidth = await widget.evaluate(() => document.getElementById('panel').offsetWidth);
-  check('UI-W41b', 'Welcome keeps its own width over the short idle controls', welcomeWidth === 480, String(welcomeWidth));
+  check('UI-W41b', 'Welcome uses the 360 px card minimum over the short idle controls', welcomeWidth === 360, String(welcomeWidth));
   // The Welcome card near the top of the screen: centred under the bar, or, near a side edge, slid only as far as the
   // screen's edge needs. Parked in the top left corner it is against the edge; dragged 330 points from either side
   // (away from the six places, so it stays there) it is centred, never where a panel as wide as the window's room
@@ -292,7 +292,7 @@ try {
     };
     const centred = (c) => c.below && Math.abs(c.card - c.bar) <= 3 && c.left >= c.from && c.right <= c.to;
     const corner = await cardVsBar();
-    const cornerOk = corner.below && (Math.abs(corner.card - corner.bar) <= 3 || Math.abs(corner.left - (corner.from + 16)) <= 2) && corner.left >= corner.from && corner.right <= corner.to;
+    const cornerOk = corner.below && corner.left === corner.from && corner.right <= corner.to;
     await dragBar(corner.from + 330 - corner.barW / 2, corner.top + 100);
     const nearLeft = await until(async () => { const c = await cardVsBar(); return centred(c) ? c : null; }, 3000).then((c) => c || cardVsBar());
     await dragBar(corner.to - 330 - corner.barW / 2, corner.top + 100);
@@ -300,7 +300,7 @@ try {
     await dragBar(atWelcome.x, atWelcome.y);
     check(
       'UI-W47',
-      'near the top of the screen the Welcome card opens below the bar centred on it, and near a side edge slides only as far as the screen edge needs',
+      'near the top of the screen the Welcome card opens below the bar, flush with the left edge in the top-left corner and centred when there is room',
       cornerOk && centred(nearLeft) && Math.abs(nearLeft.bar - (nearLeft.from + 330)) <= 3 && centred(nearRight) && Math.abs(nearRight.bar - (nearRight.to - 330)) <= 3,
       JSON.stringify({ corner, nearLeft, nearRight })
     );

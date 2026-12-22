@@ -1765,7 +1765,7 @@ test('at 360 DIP the reminder and transcript keep the last two words together', 
   await checkWrap('#tx .ut');
 });
 
-test('short idle bar uses the 360 floor while Welcome, toasts and the in-call picker keep their widths', async t => {
+test('short idle bar uses the 360 floor for Welcome while feature cards, toasts and the in-call picker keep their widths', async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 752, height: 640 });
   await show(page, 'idle', { screen: null });
@@ -1781,6 +1781,8 @@ test('short idle bar uses the 360 floor while Welcome, toasts and the in-call pi
     assert.ok(Math.abs(r.x + fraction * r.width - b.x - fraction * b.width) <= .5);
   }
   await question({ kind: 'setup', step: 'welcome', text: 'Notes for every call, without taking them' });
+  assert.equal((await clientBox(page, '#panel')).width, 360);
+  await question({ kind: 'setup', features: [{ icon: 'mic', text: 'Record calls' }] });
   assert.equal((await clientBox(page, '#panel')).width, 480);
   await question(null);
   await page.evaluate(() => emit({ type: 'flash', flash: { text: 'Copied', ms: 5000 } }));

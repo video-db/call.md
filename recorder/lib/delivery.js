@@ -112,7 +112,8 @@ class Delivery {
    *   canSend(sessionId)   -> whether the active account owns the pending file
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
-   *   The three save callbacks below are synchronous. Return false or throw to retry with fresh data.
+   *   The save callbacks below are synchronous. Return false or throw to retry with fresh data.
+   *   onStopped(sessionId, ended)  commit a blocked Stop marker before any delivery result
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
    *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial }
    *   onFailed(sessionId, reason)  it will not come: 'file_failed' (the file could not be closed) or 'delivery_failed'
@@ -434,25 +435,42 @@ class Delivery {
     this.save(sessionId);
   }
 
-  /** A newer update replaces the timer. Retry progress five times and final results until shutdown. */
+  retryStop(sessionId, ended) {
+    const job = this.jobs.get(sessionId) || this.setJob(sessionId, {}, { quiet: true });
+    job.ended = ended;
+    this.retrySave(sessionId, 0);
+  }
+
+  retrySave(sessionId, attempt) {
+    if (this.closed) return;
+    clearTimeout(this.saves.get(sessionId));
+    const timer = setTimeout(() => this.save(sessionId, attempt + 1), Math.min(1000, 25 * 2 ** attempt));
+    timer.unref?.();
+    this.saves.set(sessionId, timer);
+  }
+
+  /** A newer update replaces the timer. Retry progress five times and Stop or final results until shutdown. */
   save(sessionId, attempt = 0) {
     clearTimeout(this.saves.get(sessionId));
     this.saves.delete(sessionId);
     const job = this.jobs.get(sessionId);
     if (!job || this.closed) return;
-    const { name, value } = job.terminal || { name: 'onState', value: { ...job } };
     let saved = false;
     try {
-      saved = this.d[name]?.(sessionId, value) !== false;
+      if (job.ended) {
+        // Stop includes current progress. Only the final result needs a second commit.
+        if (this.d.onStopped(sessionId, job.ended) !== false) delete job.ended;
+        saved = !job.ended && !job.terminal;
+      }
+      if (!job.ended && !saved) {
+        const { name, value } = job.terminal || { name: 'onState', value: { ...job } };
+        saved = this.d[name]?.(sessionId, value) !== false;
+      }
     } catch (error) {
       if (!attempt) this.log('warn', 'recording file: could not save delivery', { error: String(error) });
     }
     if (saved && job.terminal) this.drop(sessionId);
-    else if (!saved && (job.terminal || attempt < 5)) {
-      const timer = setTimeout(() => this.save(sessionId, attempt + 1), Math.min(1000, 25 * 2 ** attempt));
-      timer.unref?.();
-      this.saves.set(sessionId, timer);
-    }
+    else if (!saved && (job.ended || job.terminal || attempt < 5)) this.retrySave(sessionId, attempt);
     if (!attempt || (saved && job.terminal)) this.tell('publish');
   }
 

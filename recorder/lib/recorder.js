@@ -552,6 +552,7 @@ class Recorder {
       token: (sessionId, recordingId, current) => this.deliveryToken(sessionId, recordingId, current),
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
       uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
+      onStopped: (sessionId, ended) => this.deliveryStopped(sessionId, ended),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
       publish: () => this.publish(),
       onReady: (sessionId, record) => this.deliveryReady(sessionId, record),
@@ -2760,6 +2761,10 @@ class Recorder {
       saved = true;
       m.infoSaved = true;
     } catch (error) {
+      if (m.localFile && m.captureSessionId && m.info.status === 'processing') {
+        const { ended_at, duration_sec, muted_spans, watchers } = m.info;
+        this.delivery.retryStop(m.captureSessionId, { ended_at, duration_sec, muted_spans, watchers });
+      }
       this.log('error', 'saving the meeting files failed', { meeting: m.id, error: String(error) });
     } finally {
       try {
@@ -4947,6 +4952,20 @@ class Recorder {
     return { status: 'pending', stage: 'delivering' };
   }
 
+  /** Only replay Stop's fields. A rename or page edit made while the file was locked must survive. */
+  deliveryStopped(sessionId, ended) {
+    const id = this.folderOfSession(sessionId);
+    if (!id) return;
+    const file = this.pages.file(id);
+    const info = store.readInfo(file);
+    if (info === store.READ_BUSY) return false;
+    if (info?.capture_session_id !== sessionId || info.status !== 'recording') return;
+    Object.assign(info, ended, { status: 'processing', export: this.deliveringRecord(sessionId, Date.parse(ended.ended_at)) });
+    if (!info.page_removed && !Pages.readOnlyPage(info)) info.page_pending ||= {};
+    store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
+    this.indexRecording(id, info);
+  }
+
   /** The file moved on (being closed, waiting, being sent and how far): info.json, the review page and the menu follow. */
   deliveryState(sessionId, job) {
     const meetingId = this.folderOfSession(sessionId);
@@ -5004,7 +5023,8 @@ class Recorder {
     const info = store.readInfo(infoFile);
     if (info === store.READ_BUSY) return false;
     if (info?.capture_session_id !== sessionId) return null;
-    if (info.status === 'recording' || playable(info.export)) return info.export;
+    if (info.status === 'recording') return false;
+    if (playable(info.export)) return info.export;
     if (info.export?.video_id) return info.export; // a late file failure cannot undo server acceptance
     const already = info.export && info.export.status === 'failed';
     info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file' };
@@ -5298,6 +5318,7 @@ class Recorder {
       // A busy read can yield to sign-out or a replacement capture.
       // Check the exact snapshot about to be committed on every attempt.
       if (sessionId && info?.capture_session_id !== sessionId) return null;
+      if (sessionId && info.status === 'recording') return false;
       if (job) {
         job.guardAccount(undefined, job.info.media_owner);
         job.current(info);

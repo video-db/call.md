@@ -5519,3 +5519,51 @@ for (const outcome of ['progress', 'ready', 'failed']) {
     }
   });
 }
+
+for (const outcome of ['failed', 'ready']) {
+  test(`a locked first Stop marker is repaired before the ${outcome} result without relaunch`, async t => {
+    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 } });
+    t.after(() => rec.shutdown());
+    rec.start({ title: 'Planning' });
+    await rec.startPromise;
+    const m = rec.m;
+    const c = client();
+    const file = path.join(m.dir, 'info.json');
+    const rename = fs.renameSync;
+    let failures = 0;
+    const limit = outcome === 'failed' ? 5 : 7;
+    const committed = [];
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      const info = to === file && store.readJson(from);
+      if (info?.status === 'processing' && failures < limit) {
+        failures++;
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      rename(from, to);
+      if (info && info.status !== 'recording') committed.push(info.export.status);
+    });
+
+    const stop = await rec.stop();
+    assert.equal(stop.saved, false);
+    assert.equal(failures, 5);
+    assert.equal(infoOf(m.dir).status, 'recording');
+    assert.deepEqual(rec.notReady(), [m.id]);
+    store.writeJson(file, { ...infoOf(m.dir), title: 'Edited after Stop' });
+    if (outcome === 'failed') c.fileFailed();
+    else {
+      c.delivered();
+      assert.ok(rec.delivery.job(m.captureSessionId), 'the result waits for the Stop marker');
+    }
+    await until(() => infoOf(m.dir).export?.status === outcome, 4000, 'terminal save after Stop');
+    const info = infoOf(m.dir);
+    assert.equal(failures, limit);
+    assert.deepEqual(committed.slice(0, 2), ['pending', outcome]);
+    assert.equal(info.status, 'complete');
+    assert.equal(info.title, 'Edited after Stop');
+    assert.equal(info.ended_at, m.info.ended_at);
+    assert.equal(info.duration_sec, stop.duration_sec);
+    assert.equal(eventsIn(m.dir).filter(e => e.t === 'ended').length, 1);
+    assert.equal(rec.delivery.job(m.captureSessionId), null);
+    assert.deepEqual(rec.notReady(), []);
+  });
+}

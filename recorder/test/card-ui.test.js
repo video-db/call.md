@@ -11,16 +11,17 @@ const Calendar = require('../ui/coming-up-rules');
 const source = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const main = source('main.js');
 const now = +new Date(2026, 1, 1, 15);
-const meeting = { id: 'event', title: 'Weekly sync', start: new Date(now).toISOString(), end: new Date(now + 1800000).toISOString(), link: 'https://zoom.us/j/meeting' };
+const meeting = { id: 'event', title: 'Weekly sync', start: new Date(now).toISOString(), end: new Date(now + 1800000).toISOString(), link: 'https://zoom.us/j/123456789' };
 const mic = { kind: 'detected', microphone: true, app: 'us.zoom.xos' };
 
-function present(signal, event, iconFor = async () => null) {
+function present(signal, events = [], iconFor = async () => null) {
   const callCards = [];
   const show = vm.runInNewContext(main.slice(main.indexOf('const serviceIcons ='), main.indexOf('/** A meeting signal from the capture program')) + 'showDetected', {
-    CC, Calendar, process: { platform: 'darwin' }, appIcons: { iconFor }, callCards, cardWin: null,
+    CC, Calendar, URL, process: { platform: 'darwin' }, appIcons: { iconFor }, callCards, cardWin: null,
     putCard: card => callCards.push(card),
   });
-  show(CC.detectedCard(signal, { now, events: event ? [event] : [] }), signal, event);
+  const context = { now, events };
+  show(CC.detectedCard(signal, context), signal, context);
   return callCards[0];
 }
 
@@ -92,7 +93,7 @@ test('camera guesses and unnamed apps have a fallback icon and cannot be ignored
 test('calendar cards keep the range and Record, trying the installed service before the browser', async () => {
   for (const installed of [true, false]) {
     const requests = [];
-    const card = present({ ...mic, app: 'com.google.chrome' }, meeting, async id => {
+    const card = present({ ...mic, app: 'com.google.chrome' }, [meeting], async id => {
       requests.push(id);
       return installed || id === 'com.google.chrome' ? id : null;
     });
@@ -106,4 +107,45 @@ test('calendar cards keep the range and Record, trying the installed service bef
     assert.equal(get('act').textContent, 'Record');
     assert.equal(card.app, 'com.google.chrome');
   }
+});
+
+const meet = { ...meeting, id: 'other', link: 'https://meet.google.com/abc-defg-hij' };
+
+async function browserCard(events) {
+  const requests = [];
+  const card = present({ ...mic, app: 'com.google.chrome' }, events, async id => {
+    requests.push(id);
+    return id;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return { requests, icon: card.appIcon, label: render(card).get('t2').textContent.split(' · ')[0] };
+}
+
+test('conflicting calendar matches retain the browser icon and label in either order', async () => {
+  for (const events of [[meeting, meet], [meet, meeting]]) {
+    assert.deepEqual(await browserCard(events), { requests: ['com.google.chrome'], icon: 'com.google.chrome', label: 'Google Chrome' });
+  }
+});
+
+test('a service website without a join link cannot override the browser', async () => {
+  for (const link of ['https://support.zoom.us/hc/en-us', 'https://zoom.us/j/', 'https://meet.google.com/about',
+    'https://teams.microsoft.com/l/chat', 'https://www.webex.com/', 'https://zoom.us.example.org/j/123456789']) {
+    assert.deepEqual(await browserCard([{ ...meeting, link }]), { requests: ['com.google.chrome'], icon: 'com.google.chrome', label: 'Google Chrome' }, link);
+  }
+});
+
+test('matching join links can identify the service, ignoring events outside the matching window', async () => {
+  const later = { ...meet, start: new Date(now + 20 * 60000).toISOString() };
+  for (const [link, label] of [
+    ['https://example.zoom.us/wc/join/123456789', 'Zoom'],
+    ['https://zoom.us/wc/123456789/join?from=calendar', 'Zoom'],
+    [meet.link, 'Meet'],
+    ['https://teams.microsoft.com/l/meetup-join/meeting/0', 'Teams'],
+    ['https://example.webex.com/meet/room', 'Webex'],
+  ]) {
+    const result = await browserCard([{ ...meeting, link }, later]);
+    assert.equal(result.label, label);
+    assert.notEqual(result.icon, 'com.google.chrome');
+  }
+  assert.equal((await browserCard([meeting, { ...meeting, id: 'duplicate' }])).label, 'Zoom');
 });

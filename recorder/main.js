@@ -1127,9 +1127,34 @@ const serviceIcons = {
   linux: { Zoom: 'zoom', Teams: 'teams', Webex: 'webex', Meet: 'chrome-kjgfgldnnfoeklkmfkjfagphfepbbdan-Default' },
 };
 
-function showDetected(card, signal, event) {
+// A service domain alone could be a support page or a link to the calendar itself.
+function joinService(link) {
+  const service = CC.linkApp(link);
+  if (!service) return null;
+  const { protocol, pathname } = new URL(link);
+  if (protocol !== 'https:') return null;
+  const path = pathname.replace(/\/$/, '');
+  if (service === 'Zoom' && /^\/(?:j\/\d+|wc\/(?:join\/\d+|\d+\/join))$/.test(path)) return service;
+  if (service === 'Meet' && /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(path)) return service;
+  if (service === 'Teams' && /^\/l\/meetup-join\/[^/]+(?:\/0)?$/.test(path)) return service;
+  if (service === 'Webex' && /^\/(?:meet|join)\/[\w.-]+$/.test(path)) return service;
+  return null;
+}
+
+// The closest event supplies the text, but calendar order cannot identify a browser tab.
+function browserService(event, events, now) {
+  const service = joinService(event.link);
+  if (!service) return null;
+  for (const other of events) {
+    if (other !== event && CC.matchEvent([other], now) && joinService(other.link) !== service) return null;
+  }
+  return service;
+}
+
+function showDetected(card, signal, { events, now }) {
+  const event = CC.matchEvent(events, now);
   const info = CC.appInfo(card.app);
-  const service = info.browser && CC.linkApp(event?.link);
+  const service = info.browser && event && browserService(event, events, now);
   const title = event?.title || 'Meeting detected';
   const device = signal.app ? (signal.microphone ? 'microphone' : 'camera') : signal.camera ? 'camera' : 'microphone';
   const what = card.app ? `${info.name} is using your ${device}` : signal.camera ? 'Your camera is on' : 'Your microphone is in use';
@@ -1203,7 +1228,7 @@ function onMeeting(signal, info) {
     log('info', 'stopping: the call ended');
     recorder.stop('call_ended').catch(report);
   } else if (step.act === 'card') {
-    if (step.card.kind === 'detected') showDetected(step.card, signal, CC.matchEvent(context.events, now));
+    if (step.card.kind === 'detected') showDetected(step.card, signal, context);
     else putCard(step.card);
     return true;
   }

@@ -112,9 +112,12 @@ class Delivery {
    *   canSend(sessionId)   -> whether the active account owns the pending file
    *   knows(sessionId)     -> boolean: whether that capture session is one of this app's meetings. Files of other
    *                           apps that use the same capture program are left alone.
+   *   The save callbacks below are synchronous. Return false or throw to retry with fresh data.
+   *   onStopped(sessionId, ended)  commit a blocked Stop marker before any delivery result
    *   onState(sessionId, job)      a file moved on: for the review page and the menu
    *   onReady(sessionId, record)   VideoDB has it: { video_id, player_url, stream_url, length_sec, partial }
    *   onFailed(sessionId, reason)  it will not come: 'file_failed' (the file could not be closed) or 'delivery_failed'
+   *   publish()                   refresh the live display independently of the save
    *   open()               -> Promise<client|null>: a capture process only for sending (after a launch); null when it cannot start now
    *   timing
    */
@@ -123,6 +126,7 @@ class Delivery {
     this.t = { ...TIMING, ...(deps.timing || {}) };
     this.cap = deps.cap === undefined ? CAP_DEFAULT : Boolean(deps.cap); // the token cap and what goes with it (capture 0.3.10)
     this.jobs = new Map(); // session id -> job
+    this.saves = new Map(); // session id -> retry timer for the latest progress or final result
     this.handing = new Map(); // recording id -> the hand-over under way: one at a time per file
     this.dead = new Map(); // session id -> recording ids the capture program said are final, while the meeting has several files
     this.dirty = new Map(); // recording id -> { sessionId, n }: a count that could not be written yet
@@ -160,7 +164,7 @@ class Delivery {
 
   /** True while the capture program is still closing a file: no other capture process may start yet. */
   finishing() {
-    return Boolean(this.kept) && [...this.jobs.values()].some((j) => j.state === 'finishing');
+    return Boolean(this.kept) && [...this.jobs.values()].some((j) => !j.terminal && j.state === 'finishing');
   }
 
   /** Where one meeting's file stands, or null. */
@@ -257,6 +261,7 @@ class Delivery {
 
   setJob(sessionId, patch, { quiet = false } = {}) {
     const prev = this.jobs.get(sessionId) || null;
+    if (prev?.terminal && !patch.terminal) return prev;
     const savedUploaded = !prev && patch.uploaded === undefined && typeof this.d.uploaded === 'function' && this.d.uploaded(sessionId) === true;
     const switched = Boolean(prev && prev.recordingId && Object.prototype.hasOwnProperty.call(patch, 'recordingId') && patch.recordingId !== prev.recordingId);
     const reset = switched ? { percent: null, endsAt: null } : null;
@@ -268,7 +273,7 @@ class Delivery {
       ...patch,
     };
     this.jobs.set(sessionId, job);
-    if (!quiet || switched) this.tell('onState', sessionId, { ...job });
+    if (!quiet || switched) this.save(sessionId);
     return job;
   }
 
@@ -322,7 +327,7 @@ class Delivery {
     if (!this.ours(sessionId, recordingId)) return; // another app's file
     const known = this.bySessionOrId(sessionId, recordingId);
     const id = known ? known.sessionId : sessionId;
-    if (!id) return;
+    if (!id || (known?.terminal && name !== 'processing-complete')) return;
     // The call that is recording now: its files wait until it has stopped (see the rules above).
     if (id === this.live) return;
     // A file that got every token it may keeps asking, maybe: not answered, and not logged again.
@@ -371,7 +376,7 @@ class Delivery {
         const job = this.setJob(id, { recordingId: recordingId || (known && known.recordingId), state: 'sending', percent, endsAt }, { quiet: true });
         // Told whenever the job enters sending or what the surfaces show changes (42 -> 44, or 99.6 rounding to none).
         const shownNow = shownPercent(job);
-        if (!known || known.state !== 'sending' || shownBefore !== shownNow) this.tell('onState', id, { ...job });
+        if (!known || known.state !== 'sending' || shownBefore !== shownNow) this.save(id);
         break;
       }
       case 'processing-complete': {
@@ -422,8 +427,54 @@ class Delivery {
     }
   }
 
-  /** A file reached its end: the job goes, and the kept process too when it was the last one. */
+  /** Keep the verdict and clear the meter until the host has committed it. A late success beats a failure. */
   finish(sessionId, name, value) {
+    const job = this.jobs.get(sessionId);
+    if (job?.terminal && (job.terminal.name === 'onReady' || name !== 'onReady')) return;
+    this.setJob(sessionId, { terminal: { name, value }, percent: null, endsAt: null }, { quiet: true });
+    this.save(sessionId);
+  }
+
+  retryStop(sessionId, ended) {
+    const job = this.jobs.get(sessionId) || this.setJob(sessionId, {}, { quiet: true });
+    job.ended = ended;
+    this.retrySave(sessionId, 0);
+  }
+
+  retrySave(sessionId, attempt) {
+    if (this.closed) return;
+    clearTimeout(this.saves.get(sessionId));
+    const timer = setTimeout(() => this.save(sessionId, attempt + 1), Math.min(1000, 25 * 2 ** attempt));
+    timer.unref?.();
+    this.saves.set(sessionId, timer);
+  }
+
+  /** A newer update replaces the timer. Retry progress five times and Stop or final results until shutdown. */
+  save(sessionId, attempt = 0) {
+    clearTimeout(this.saves.get(sessionId));
+    this.saves.delete(sessionId);
+    const job = this.jobs.get(sessionId);
+    if (!job || this.closed) return;
+    let saved = false;
+    try {
+      if (job.ended) {
+        // Stop includes current progress. Only the final result needs a second commit.
+        if (this.d.onStopped(sessionId, job.ended) !== false) delete job.ended;
+        saved = !job.ended && !job.terminal;
+      }
+      if (!job.ended && !saved) {
+        const { name, value } = job.terminal || { name: 'onState', value: { ...job } };
+        saved = this.d[name]?.(sessionId, value) !== false;
+      }
+    } catch (error) {
+      if (!attempt) this.log('warn', 'recording file: could not save delivery', { error: String(error) });
+    }
+    if (saved && job.terminal) this.drop(sessionId);
+    else if (!saved && (job.ended || job.terminal || attempt < 5)) this.retrySave(sessionId, attempt);
+    if (!attempt || (saved && job.terminal)) this.tell('publish');
+  }
+
+  drop(sessionId) {
     const job = this.jobs.get(sessionId);
     if (job && job.recordingId) {
       this.asked.delete(job.recordingId);
@@ -431,7 +482,6 @@ class Delivery {
     }
     this.jobs.delete(sessionId);
     this.dead.delete(sessionId);
-    this.tell(name, sessionId, value);
     this.release().catch(() => {});
   }
 
@@ -500,7 +550,7 @@ class Delivery {
 
   async relayNow(client, sessionId, { asked = false } = {}) {
     const job = this.jobs.get(sessionId);
-    if (!job || !job.recordingId || !client || this.closed) return false;
+    if (!job || job.terminal || !job.recordingId || !client || this.closed) return false;
     const handedBefore = this.cap ? this.handedOf(sessionId, job.recordingId) : 0;
     if (handedBefore === null) {
       // The kept count is not readable now (the disk is busy): not guessed at, so nothing is handed over until it is.
@@ -521,7 +571,7 @@ class Delivery {
     if (!asked && last && last.client === client && Date.now() - last.at < this.t.tokenEveryMs) return false;
     const request = { at: Date.now(), client };
     this.asked.set(job.recordingId, request);
-    const current = () => !this.closed && this.live !== sessionId && this.asked.get(job.recordingId) === request &&
+    const current = () => !this.closed && !this.job(sessionId)?.terminal && this.live !== sessionId && this.asked.get(job.recordingId) === request &&
       this.job(sessionId)?.recordingId === job.recordingId && this.sender() === client;
     let token = null;
     try {
@@ -629,7 +679,7 @@ class Delivery {
     this.flushCounts();
     for (const [sessionId, listed] of bySession) {
       const job = this.jobs.get(sessionId);
-      if (!job) continue;
+      if (!job || job.terminal) continue;
       let entries = listed;
       const gone = this.cap ? this.dead.get(sessionId) : null;
       if (gone && gone.size) {
@@ -716,7 +766,7 @@ class Delivery {
     }
     // A meeting the capture program lists nothing for, long after its call: there is no file to wait for.
     for (const job of [...this.jobs.values()]) {
-      if (bySession.has(job.sessionId) || job.sessionId === this.live || !this.d.canSend(job.sessionId)) continue;
+      if (job.terminal || bySession.has(job.sessionId) || job.sessionId === this.live || !this.d.canSend(job.sessionId)) continue;
       if (Date.now() - job.since > this.finishBudget(job)) {
         this.log('warn', 'recording file: the capture program has no file for this meeting');
         this.finish(job.sessionId, 'onFailed', 'file_missing');
@@ -853,6 +903,8 @@ class Delivery {
     const until = Date.now() + waitMs;
     while (this.finishing() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
     this.closed = true;
+    for (const timer of this.saves.values()) clearTimeout(timer);
+    this.saves.clear();
     clearTimeout(this.timer);
     this.timer = null;
     if (this.opening) await this.opening.catch(() => {});

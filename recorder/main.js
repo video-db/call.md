@@ -3988,7 +3988,7 @@ function askHere(msg) {
 }
 
 async function appState() {
-  const calls = await appData.listCalls(DATA, recorder?.pages);
+  const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -4032,7 +4032,7 @@ function callPageState(id) {
   return { hasPage: Boolean(pageUrl), pageUrl, pageOffer, pagePublishable };
 }
 function appCall(id) {
-  const model = appData.callDetail(DATA, id, recorder.reviewOptions());
+  const model = appData.callDetail(DATA, id, recorder.reviewOptions(), recorder.delivery);
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
   return { ...model, hasPage, pageOffer, pagePublishable };

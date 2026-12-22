@@ -5463,3 +5463,107 @@ test('progress from 42 to 44 updates menu, list row and call page together', asy
   assert.equal(R.buildReview({ info: infoOf(m.dir) }).recording.delivery.percent, 44, 'call page player follows 42 -> 44');
   await ctx.rec.shutdown();
 });
+
+for (const outcome of ['progress', 'ready', 'failed']) {
+  test(`a locked delivery rename clears cached progress and saves the latest ${outcome} without relaunch`, async t => {
+    const appData = require('../lib/app-data');
+    const ctx = setup({ deliveryTiming: { lookEveryMs: 60_000 } });
+    const { rec, dataDir } = ctx;
+    t.after(() => rec.shutdown());
+    const { m, c } = await recordAndStop(ctx);
+    c.fileReady();
+    await until(() => relays(c).length);
+    c.progress(91);
+    const row = async () => (await appData.listCalls(dataDir, rec.pages, rec.delivery)).find(r => r.id === m.id);
+    const detail = () => appData.callDetail(dataDir, m.id, rec.reviewOptions(), rec.delivery).recording;
+    assert.equal((await row()).percent, 91);
+    assert.equal(detail().delivery.percent, 91);
+
+    const file = path.join(m.dir, 'info.json');
+    const rename = fs.renameSync;
+    let failures = 0;
+    const limit = outcome === 'progress' ? 3 : 7;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      const exp = to === file && failures < limit && store.readJson(from)?.export;
+      if (exp && (exp.delivery?.percent > 91 || exp.status === outcome)) {
+        failures++;
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+    const published = [];
+    rec.d.ui.state = snap => published.push(snap.sending?.percent);
+    c.progress(95);
+    assert.equal(failures, 1, 'no synchronous retry');
+    assert.equal(published.at(-1), 95);
+    assert.equal(detail().delivery.percent, 95);
+    if (outcome === 'progress') c.progress(99.6);
+    else if (outcome === 'ready') c.delivered();
+    else c.relayFailed();
+    assert.equal(published.at(-1), null);
+    assert.equal(infoOf(m.dir).export.delivery.percent, 91);
+    assert.ok(rec.delivery.job(m.captureSessionId));
+    assert.equal(detail().delivery.percent, null);
+    assert.equal((await row()).percent, null);
+    store.writeJson(file, { ...infoOf(m.dir), title: 'Edited while locked' });
+    await until(() => {
+      const exp = infoOf(m.dir).export;
+      return outcome === 'progress' ? exp.delivery?.percent === 99.6 : exp.status === outcome;
+    }, 4000, 'delivery retry');
+    assert.equal(failures, limit);
+    assert.equal(infoOf(m.dir).title, 'Edited while locked');
+    if (outcome !== 'progress') {
+      assert.equal(rec.delivery.job(m.captureSessionId), null);
+      assert.equal((await row()).state, outcome);
+      assert.equal(detail().status, outcome);
+    }
+  });
+}
+
+for (const outcome of ['failed', 'ready']) {
+  test(`a locked first Stop marker is repaired before the ${outcome} result without relaunch`, async t => {
+    const { rec } = setup({ deliveryTiming: { lookEveryMs: 60_000 } });
+    t.after(() => rec.shutdown());
+    rec.start({ title: 'Planning' });
+    await rec.startPromise;
+    const m = rec.m;
+    const c = client();
+    const file = path.join(m.dir, 'info.json');
+    const rename = fs.renameSync;
+    let failures = 0;
+    const limit = outcome === 'failed' ? 5 : 7;
+    const committed = [];
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      const info = to === file && store.readJson(from);
+      if (info?.status === 'processing' && failures < limit) {
+        failures++;
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      rename(from, to);
+      if (info && info.status !== 'recording') committed.push(info.export.status);
+    });
+
+    const stop = await rec.stop();
+    assert.equal(stop.saved, false);
+    assert.equal(failures, 5);
+    assert.equal(infoOf(m.dir).status, 'recording');
+    assert.deepEqual(rec.notReady(), [m.id]);
+    store.writeJson(file, { ...infoOf(m.dir), title: 'Edited after Stop' });
+    if (outcome === 'failed') c.fileFailed();
+    else {
+      c.delivered();
+      assert.ok(rec.delivery.job(m.captureSessionId), 'the result waits for the Stop marker');
+    }
+    await until(() => infoOf(m.dir).export?.status === outcome, 4000, 'terminal save after Stop');
+    const info = infoOf(m.dir);
+    assert.equal(failures, limit);
+    assert.deepEqual(committed.slice(0, 2), ['pending', outcome]);
+    assert.equal(info.status, 'complete');
+    assert.equal(info.title, 'Edited after Stop');
+    assert.equal(info.ended_at, m.info.ended_at);
+    assert.equal(info.duration_sec, stop.duration_sec);
+    assert.equal(eventsIn(m.dir).filter(e => e.t === 'ended').length, 1);
+    assert.equal(rec.delivery.job(m.captureSessionId), null);
+    assert.deepEqual(rec.notReady(), []);
+  });
+}

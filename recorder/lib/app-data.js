@@ -3,7 +3,7 @@
 // Read-only models for the app window. Opening a list must not rewrite every call's exports.
 const fs = require('fs');
 const path = require('path');
-const { shownPercent } = require('./progress-display');
+const { shownPercent, shownEndsAt } = require('./progress-display');
 const P = require('./paths');
 const store = require('./store');
 const R = require('./review');
@@ -76,11 +76,12 @@ async function callRow(dataDir, id) {
     started_at: info.started_at, capture_session_id: info.capture_session_id, export: info.export,
     shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
   };
-  const entry = { key, row, page };
+  const sessionId = info?.export?.status === 'pending' && info.export.stage === 'delivering' ? info.capture_session_id : null;
+  const entry = { key, row, page, sessionId };
   rowCache.set(dir, entry);
   return entry;
 }
-async function listCalls(dataDir, pages) {
+async function listCalls(dataDir, pages, delivery) {
   const ids = P.listMeetingIds(dataDir);
   const rows = [];
   for (const id of ids) {
@@ -89,7 +90,9 @@ async function listCalls(dataDir, pages) {
     // Check live creates outside the disk cache. A lost reply and an in-flight create share a marker.
     const held = entry.page && pages?.held(id, entry.page);
     const pageOffer = held && pages.copyOffer(id, entry.page);
-    rows.push(pageOffer ? { ...entry.row, unresolvedPage: true, pageOffer } : entry.row);
+    const job = entry.sessionId && delivery?.job(entry.sessionId);
+    const row = job ? { ...entry.row, percent: shownPercent(job) } : entry.row;
+    rows.push(pageOffer ? { ...row, unresolvedPage: true, pageOffer } : row);
   }
   const live = new Set(ids.map(id => P.meetingDir(dataDir, id)));
   for (const dir of rowCache.keys()) if (!live.has(dir)) rowCache.delete(dir);
@@ -118,15 +121,22 @@ function setTick(dataDir, id, item, done) {
   return { ok: true };
 }
 
-function callDetail(dataDir, id, options = {}) {
+function callDetail(dataDir, id, options = {}, delivery) {
   const found = callInfo(dataDir, id);
   if (!found) return { ok: false, message: 'This call is no longer on this computer.' };
+  const overlay = model => {
+    const job = model.recording?.delivery && delivery?.job(found.info.capture_session_id);
+    if (!job) return model;
+    const endsAt = shownEndsAt(job, job.endsAt);
+    const live = { state: job.state, percent: shownPercent(job), ...(endsAt !== null ? { endsAt } : {}) };
+    return { ...model, recording: { ...model.recording, delivery: live } };
+  };
   const now = options.now || Date.now();
   const stamp = ['info.json', 'events.jsonl', 'summary.md', 'summary.json', 'coach.json', ACTIONS_JSON].map(name => {
     try { const s = fs.statSync(P.userPath(path.join(found.dir, name))); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
   }).join('|') + JSON.stringify(options);
   const cached = detailCache.get(found.dir);
-  if (cached && cached.stamp === stamp && now < cached.until) return cached.model;
+  if (cached && cached.stamp === stamp && now < cached.until) return overlay(cached.model);
   const model = R.buildReview(R.loadMeeting(found.dir), options);
   delete model.dir; // a renderer never needs a filesystem path
   model.meetingId = id;
@@ -138,7 +148,7 @@ function callDetail(dataDir, id, options = {}) {
   if (detailCache.size >= 20) detailCache.delete(detailCache.keys().next().value);
   const waits = Object.values(model.waitUntil || {}).filter(v => Number.isFinite(v) && v > now);
   detailCache.set(found.dir, { stamp, model, until: Math.min(now + 60_000, ...waits) });
-  return model;
+  return overlay(model);
 }
 
 function askTarget(dataDir, id) {

@@ -553,9 +553,8 @@ class Recorder {
       knows: (sessionId) => Boolean(this.meetingOfSession(sessionId)),
       uploaded: (sessionId) => this.savedDeliveryUploaded(sessionId),
       onState: (sessionId, job) => this.deliveryState(sessionId, job),
-      onReady: (sessionId, record) => {
-        this.deliveryReady(sessionId, record).catch((e) => this.log('warn', 'taking in a delivered recording failed', { error: String(e) }));
-      },
+      publish: () => this.publish(),
+      onReady: (sessionId, record) => this.deliveryReady(sessionId, record),
       onFailed: (sessionId, reason) => this.deliveryFailed(sessionId, reason),
       open: () => this.openSender(),
       tokens: { read: (sessionId, recordingId) => this.readTokensHanded(sessionId, recordingId), write: (sessionId, recordingId, n) => this.keepTokensHanded(sessionId, recordingId, n) },
@@ -2782,8 +2781,8 @@ class Recorder {
     let review = null;
     if (saved) {
       try {
-        // A file that arrived, or failed, while the meeting's files were being written.
-        if (m.early) this.settleEarly(m);
+        // A file can arrive while Stop is still saving the meeting.
+        if (this.delivery.job(m.captureSessionId)?.terminal) this.delivery.save(m.captureSessionId);
         this.pages.update(m.id, { immediate: true });
         this.pollExport(m.id);
         review = this.afterMeeting(m, { open: !auto && reason !== 'quit', quit: reason === 'quit' });
@@ -4953,7 +4952,9 @@ class Recorder {
     const meetingId = this.folderOfSession(sessionId);
     if (meetingId && !(this.m && this.m.id === meetingId && !this.m.infoSaved)) {
       const file = path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json');
-      const info = store.readJson(file, null);
+      const info = store.readInfo(file);
+      if (info === store.READ_BUSY) return false;
+      if (info?.capture_session_id !== sessionId) return;
       const exp = info && info.export;
       if (exp && exp.status === 'pending' && exp.stage === 'delivering') {
         const uploaded = Boolean(job.uploaded || exp.delivery?.uploaded);
@@ -4963,15 +4964,10 @@ class Recorder {
         info.export = { ...exp, delivery: { run: ProgressDisplay.RUN, ...(uploaded ? { uploaded: true } : {}), state: job.state, percent: job.percent, ends_at: Number.isFinite(job.endsAt) ? new Date(job.endsAt).toISOString() : null } };
         const moved = uploaded && !exp.delivery?.uploaded;
         if (moved && !info.page_removed && !Pages.readOnlyPage(info)) info.page_pending ||= {};
-        store.writeJson(file, info);
+        store.writeJson(file, info, store.FILE_MODE, { tries: 1 });
         this.indexRecording(meetingId, info);
         if (moved) this.pages.update(meetingId);
       }
-    }
-    try {
-      this.publish();
-    } catch (error) {
-      this.log('warn', 'publish failed', { error: String(error) });
     }
   }
 
@@ -4979,15 +4975,12 @@ class Recorder {
    * VideoDB has the file: it is the meeting's recording. A record without
    * links (only a video id) gets them from VideoDB first.
    */
-  async deliveryReady(sessionId, record) {
+  deliveryReady(sessionId, record) {
     const m = this.m;
-    if (m && m.captureSessionId === sessionId && !m.infoSaved) {
-      m.early = { ready: record }; // the meeting's files are still being written: runStop takes it from here
-      return null;
-    }
+    if (m?.captureSessionId === sessionId && !m.infoSaved) return false; // Stop is still saving the meeting
     const meetingId = this.folderOfSession(sessionId);
     if (!meetingId) return null;
-    const ready = await this.recordingReady(meetingId, {
+    const ready = this.recordingReady(meetingId, {
       status: 'ready',
       source: 'file',
       video_id: record.video_id,
@@ -4997,35 +4990,31 @@ class Recorder {
       ...(record.partial ? { partial: record.partial } : {}),
     }, { sessionId });
     if (record.partial) this.log('warn', 'the delivered recording stopped early', { meetingId, reason: record.partial });
-    this.publish();
     return ready;
   }
 
   /** The file will not come: it could not be closed, or VideoDB did not take it. The transcript and the notes stay. */
   deliveryFailed(sessionId, reason) {
     const m = this.m;
-    if (m && m.captureSessionId === sessionId && !m.infoSaved) {
-      if (!m.early?.ready) m.early = { failed: reason };
-      return null;
-    }
+    if (m?.captureSessionId === sessionId && !m.infoSaved) return false; // Stop is still saving the meeting
     const meetingId = this.folderOfSession(sessionId);
     if (!meetingId) return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
-    const info = store.readJson(infoFile, null);
-    if (!info) return null;
+    const info = store.readInfo(infoFile);
+    if (info === store.READ_BUSY) return false;
+    if (info?.capture_session_id !== sessionId) return null;
     if (info.status === 'recording' || playable(info.export)) return info.export;
     if (info.export?.video_id) return info.export; // a late file failure cannot undo server acceptance
     const already = info.export && info.export.status === 'failed';
     info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file' };
     if (info.status === 'processing') info.status = 'complete';
-    store.writeJson(infoFile, info);
+    store.writeJson(infoFile, info, store.FILE_MODE, { tries: 1 });
     this.indexRecording(meetingId, info);
     if (!already) store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason });
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
-    this.publish();
     return info.export;
   }
 
@@ -5050,14 +5039,6 @@ class Recorder {
     // Check again in the caller's turn, immediately before handing it over.
     if (!token || !valid(vdb.apiKey)) return null;
     return () => valid(vdb.apiKey) ? token : null;
-  }
-
-  /** What arrived about the file while runStop was still writing the meeting's files. */
-  settleEarly(m) {
-    const early = m.early;
-    m.early = null;
-    if (early.ready) this.deliveryReady(m.captureSessionId, early.ready).catch((e) => this.log('warn', 'taking in a delivered recording failed', { error: String(e) }));
-    else if (early.failed) this.deliveryFailed(m.captureSessionId, early.failed);
   }
 
   /**
@@ -5313,7 +5294,7 @@ class Recorder {
   /** The recording is ready (VideoDB's own export, or the mix): info.json, events.jsonl, summary.md and the review page say so. */
   recordingReady(meetingId, record, { job, sessionId } = {}) {
     const file = this.pages.file(meetingId);
-    return store.withInfo(file, info => {
+    const commit = info => {
       // A busy read can yield to sign-out or a replacement capture.
       // Check the exact snapshot about to be committed on every attempt.
       if (sessionId && info?.capture_session_id !== sessionId) return null;
@@ -5321,11 +5302,15 @@ class Recorder {
         job.guardAccount(undefined, job.info.media_owner);
         job.current(info);
       }
-      return this.commitRecording(meetingId, record, info);
-    }, { cancelled: () => this.closed });
+      return this.commitRecording(meetingId, record, info, sessionId ? { tries: 1 } : undefined);
+    };
+    if (!sessionId) return store.withInfo(file, commit, { cancelled: () => this.closed });
+    // Delivery retries the whole local commit, including the read, while keeping its job.
+    const info = store.readInfo(file);
+    return info === store.READ_BUSY ? false : commit(info);
   }
 
-  commitRecording(meetingId, record, info) {
+  commitRecording(meetingId, record, info, renameOptions) {
     if (!info || info.status === 'recording') return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
@@ -5342,7 +5327,7 @@ class Recorder {
       if (!record.video_id) return { status: 'pending' };
       info.status = 'processing';
       info.export = { ...record, status: 'pending', stage: 'linking' };
-      store.writeJson(infoFile, info);
+      store.writeJson(infoFile, info, store.FILE_MODE, renameOptions);
       this.indexRecording(meetingId, info);
       this.pollExport(meetingId);
       return info.export;
@@ -5354,7 +5339,7 @@ class Recorder {
     // Record.md's "Recording ready to play": once per meeting, the first time it can be played.
     const firstReady = Boolean(record.player_url || record.stream_url) && !info.ready_notified;
     if (firstReady) info.ready_notified = new Date().toISOString();
-    store.writeJson(infoFile, info);
+    store.writeJson(infoFile, info, store.FILE_MODE, renameOptions);
     this.indexRecording(meetingId, info);
     if (firstReady) {
       const ended = Date.parse(info.ended_at || '');

@@ -35,13 +35,13 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
 }
 
 /** Write to a temp file, then rename, so readers never see half a file. */
-function writeFileAtomic(file, data, mode = FILE_MODE) {
+function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
-    renameRetrying(tmp, file);
+    renameRetrying(tmp, file, renameOptions);
   } catch (error) {
     try {
       fs.unlinkSync(userPath(tmp));
@@ -57,8 +57,8 @@ function writeFileAtomic(file, data, mode = FILE_MODE) {
   }
 }
 
-function writeJson(file, value, mode = FILE_MODE) {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode);
+function writeJson(file, value, mode = FILE_MODE, renameOptions) {
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
 // A temporarily unreadable meeting is different from a missing or invalid one.

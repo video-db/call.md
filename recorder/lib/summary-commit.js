@@ -422,7 +422,7 @@ function placeIfAbsent(from, to) {
  * The moved-aside file of a replacement, settled; it is never deleted or reclassified. Called right after the swap,
  * and on every read (a crash between steps):
  * - summary.md missing: the swap never finished, so it goes back (placed only if summary.md is still absent); only a
- *   hard link removes the extra name — a copy is a different file, so the original stays as a kept file;
+ *   hard link removes the extra name. A copy is a separate file, so the original stays as a kept file;
  * - otherwise it is moved ONCE beside summary.md as "summary (kept <date> <time> #n).md".
  * Unknown (it can't be read): left where it is, tried again later. Returns { settled }.
  */

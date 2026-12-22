@@ -362,6 +362,56 @@ test('with no window chosen, a binary that can switch starts with the gray card;
   await cap.stop();
 });
 
+/** A Stop that comes while the replacement picker is open, after the start already failed with TARGET_NOT_FOUND. */
+async function stopDuringReplacementPicker(orderedStop) {
+  const { cap } = capture({ orderedStop });
+  FakeCaptureClient.windowStartErrors = ['TARGET_NOT_FOUND'];
+  let cancelled = false;
+  let release;
+  const pickerOpen = new Promise((r) => (release = r));
+  let heard = 0;
+  let stopHook = null;
+  let asks = 0;
+  const starting = cap.start('st', 'cap-1', {
+    isCancelled: () => cancelled,
+    onCancel: (f) => {
+      heard += 1;
+      stopHook = f;
+      return () => {
+        stopHook = null;
+      };
+    },
+    chooseWindow: async ({ stale }) => {
+      asks += 1;
+      if (!stale) return { token: 'tok-zoom', app: 'zoom.us' };
+      await pickerOpen; // the replacement picker is open
+      return { token: 'tok-meet', app: 'Google Chrome' };
+    },
+  });
+  await until(() => asks === 2, 500, 'the replacement picker');
+  // The person presses Stop now: what the recorder does is call the start off, and the hook if one is still there.
+  cancelled = true;
+  if (stopHook) stopHook();
+  release();
+  await assert.rejects(starting, /cancelled/);
+  await tick(10);
+  const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  return { calls, heard };
+}
+
+test('capture 0.3.10: a Stop in the replacement picker, after the start failed with TARGET_NOT_FOUND, sends no stop for a start that is over', async () => {
+  const { calls } = await stopDuringReplacementPicker(true);
+  assert.equal(calls.filter((c) => c === 'stop').length, 0, 'the start had already failed: nothing to stop');
+  assert.equal(calls.filter((c) => c === 'shutdown').length, 1, 'one shutdown');
+});
+
+test('capture 0.3.9 (the current pin): a Stop in the replacement picker behaves as before: no stop hook is ever wired, one shutdown', async () => {
+  const { calls, heard } = await stopDuringReplacementPicker(false);
+  assert.equal(heard, 0, 'the start offers no cancel hook to a program before 0.3.10');
+  assert.equal(calls.filter((c) => c === 'stop').length, 0);
+  assert.equal(calls.filter((c) => c === 'shutdown').length, 1);
+});
+
 test('a window gone between the pick and the start (TARGET_NOT_FOUND) is asked for again; other window errors record without it', async () => {
   let { cap } = capture();
   FakeCaptureClient.windowStartErrors = ['TARGET_NOT_FOUND'];

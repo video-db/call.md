@@ -72,7 +72,9 @@ const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
 const { Recorder } = require('./lib/recorder');
 const { windowSupport, WINDOW_RECORDING, SCREEN_OPTIONAL } = require('./lib/capture');
-const { startControlServer } = require('./lib/control');
+const { startControlServer, unknownEndpoint } = require('./lib/control');
+const localMcp = require('./lib/local-mcp');
+const codexMcp = require('./lib/codex-mcp');
 const { trayPngs, appIco } = require('./lib/icons');
 const { LANGUAGES } = require('./lib/languages');
 const { BILLING_URL, creditFoot } = require('./lib/credits');
@@ -84,6 +86,7 @@ const SampleCall = require('./lib/sample-call');
 const WhatsNewPage = require('./lib/whats-new-page');
 const { createPreviews } = require('./lib/previews');
 const { createUpdater, DEVELOPER_ID_TEAM } = require('./lib/updates');
+const { offerMove } = require('./lib/mac-move');
 const { DEFAULT_COACH_PROMPT, MAX_COACH_PROMPT } = require('./lib/coach-ai');
 const { trayMenu, controlsMenu, appMenu, HELP_LINKS, recentCallsMenuItems, header: menuHeader, menuSymbolImage } = require('./lib/menus');
 const Q = require('./lib/prompts');
@@ -131,6 +134,7 @@ if (OZONE_START.relaunch) {
 const XWAYLAND = Boolean(OZONE) && app.commandLine.getSwitchValue('ozone-platform') === OZONE;
 if (XWAYLAND) windows.useXWayland();
 const Taskbar = require('./lib/taskbar');
+const { ensureStartMenuLink } = require('./lib/start-menu-link');
 const PageNotice = require('./lib/page-notice');
 const Consent = require('./lib/consent');
 const Layout = require('./ui/layout');
@@ -159,6 +163,7 @@ const DATA = P.resolveDataDir(process.argv);
 const L = P.layout(DATA);
 const runtimeArg = process.argv.find((a) => a.startsWith('--runtime='));
 const RUNTIME = runtimeArg ? path.resolve(runtimeArg.slice('--runtime='.length)) : L.runtime;
+codexMcp.useRuntime(RUNTIME); // its TOML parser is in the runtime folder, like the VideoDB SDK
 
 store.ensureDir(L.logs);
 // One file per day, kept 7 days and at most 50 MB (lib/log-files.js); every line names the version and this launch.
@@ -909,7 +914,7 @@ function createWidget() {
   applyContentProtection();
   windows.widgetHit(widget, false);
   // On top, on every desktop, and not among the windows in Mission Control: the controls are not a window to switch to.
-  windows.floatOnTop(widget);
+  windows.floatOnTop(widget, process.platform, 1); // over the pop-out transcript (0), under the call cards (2)
   windows.lockNavigation(widget);
   const win = widget;
   const autoShow = () => getSettings().widget.visible !== false && getSettings().widget.show !== 'recording';
@@ -1776,6 +1781,42 @@ function askCall() {
   return { collectionId: info.collection_id || null, sessionId: info.capture_session_id || null, streams: info.rtstreams || {}, startedAt: info.started_at || null };
 }
 
+/**
+ * Ask on a call's page while that app may read the call (Allow on its page, lib/local-mcp.js): the Claude app, or the
+ * ChatGPT app through Codex's list, opens on a question that reads it with call_context. Asking never shares: only
+ * Allow does. null when it doesn't apply (not added, not allowed for this call, its app isn't here or Ask opens it on
+ * the web), and Ask goes on as before; else what to tell the window. ChatGPT gets the question on the clipboard: when
+ * it can't be put there, nothing opens and the window says so.
+ */
+function askDesktopAssistant(id, meetingId, ask) {
+  const who = id === 'claude' ? 'claude' : 'codex';
+  const route = assistantRoutes().find((r) => r.id === id);
+  if (!localMcpAdded()[who] || !route || route.opens !== 'app') return null;
+  if (!P.isMeetingId(meetingId) || localMcpPin.get(who) !== meetingId) return null;
+  const asked = cleanQuestion(typeof ask === 'string' ? ask : '');
+  const link = askLink({ id, question: localMcp.askText(asked), app: true });
+  if (link.copy) {
+    let copied = false;
+    try {
+      clipboard.writeText(link.copy);
+      copied = clipboard.readText() === link.copy;
+    } catch (error) {
+      log('warn', 'could not copy the question', { error: String(error) });
+    }
+    if (!copied) return { ok: false, message: 'Couldn’t copy the question. Try again.' };
+  }
+  log('info', 'ask', { assistant: id, app: true, opens: 'app', here: true, topic: 'call', ...(asked ? { own: true } : {}) });
+  track('callmd_ask_opened', { assistant: id, opens: link.copy ? 'clipboard' : 'app', topic: 'call', from: 'call_page', own_question: Boolean(asked), live: Boolean(recorder.m && recorder.m.live) });
+  // ChatGPT's app is opened itself, the question waiting on the clipboard, as askIn does.
+  const appFile = link.copy ? assistantAppPath({ id }) : null;
+  if (QA_NO_BROWSER) log('info', 'a chat would open here', { assistant: id, opens: 'app' });
+  else if (appFile && IS_LINUX) launchProgram(appFile, { spawn, onFail: () => openWeb(link.web) });
+  else if (appFile) shell.openPath(appFile).then((problem) => problem && openWeb(link.web));
+  else shell.openExternal(link.url).catch(() => openWeb(link.web));
+  flash({ kind: 'hint', tag: route.name, text: link.copy ? `Question copied. Paste it in ${route.name}` : `Asking ${route.name}`, actions: [{ id: 'ask-settings', label: 'Change in Settings', quiet: true }], inline: true, ms: 7000 });
+  return { ok: true };
+}
+
 /** Ask's assistant changed: the controls' Ask and ⋮ list, and the menus, follow at once. */
 function aiChanged() {
   pushState();
@@ -1784,6 +1825,10 @@ function aiChanged() {
 const isSetUp = (state) => state === 'setup' || state === 'connected';
 /** Ask's default, chosen in Settings or by the first pick, with its state and the other one's; before one is chosen
  * { use: null, states: { claude, chatgpt } }. */
+/** True when a page that showed no default asked, and a default has been chosen since (the draft is not for it). */
+function askUnsetIsStale(msg) {
+  return msg.unset === true && Boolean(chosenAssistant().use);
+}
 function chosenAssistant() {
   const saved = getSettings().assistants || {};
   const use = Card.cardAssistant({ saved });
@@ -3872,6 +3917,8 @@ let askHereDone = Promise.resolve();
 function askHere(msg) {
   const state = answerHereState();
   if (!state.on) return { ok: false, message: 'Answer in Call.md is off.' };
+  // The page names the agent it shows. If Settings changed before the page heard, nothing goes to either agent: the page refreshes.
+  if (typeof msg.agent === 'string' && msg.agent !== state.agent) return { ok: false, mismatch: true };
   const dir = typeof msg.id === 'string' ? appData.callDir(DATA, msg.id) : null;
   // One clean line, at most 2,000 characters; nothing readable is no question.
   const question = answerHere.cleanQuestion(msg.question);
@@ -4198,6 +4245,7 @@ async function appState() {
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
     agents: agentRows(),
+    localMcp: localMcpState(), // Claude Desktop on the Connect page
     answerHere: answerHereState(), // Answers in Call.md: { on, ready, agent, agents } (ui/ask-here.js)
     features: featuresState(), // Inside Call.md (lib/features.js)
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
@@ -4234,10 +4282,22 @@ function appCall(id) {
   return { ...model, hasPage, pageOffer, pagePublishable };
 }
 async function appAction(msg) {
+  // One setup change at a time for each desktop assistant (Add, Add again, Turn off): each waits for the one before
+  // it, whatever that returned, so a late failure from an earlier attempt can't undo a later one. The mark is a
+  // symbol, so nothing sent from a window can skip the queue.
+  const queued = (appAction.queued ||= Symbol('queued'));
+  if ((msg.type === 'local-mcp-add' || msg.type === 'local-mcp-off') && !msg[queued]) {
+    const queues = (appAction.queues ||= new Map());
+    const who = msg.app === 'chatgpt' ? 'codex' : 'claude';
+    const change = () => appAction({ ...msg, [queued]: true });
+    const run = (queues.get(who) || Promise.resolve()).then(change, change);
+    queues.set(who, run.catch(() => {}));
+    return run;
+  }
   const assistant = msg.assistant;
-  const callAction = { 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
+  const callAction = { 'local-share': 'share_assistant', 'local-unshare': 'stop_sharing', 'copy-summary': 'copy_summary', 'copy-link': 'copy_link', 'share-call': 'copy_link', 'open-player': 'open_player', 'open-videodb': 'open_player', 'open-folder': 'open_folder', 'retry-summary': 'retry_summary', 'ask-here': 'answer_here', tick: msg.done === false ? 'untick' : 'tick' }[msg.type];
   if (callAction) ui('call_page', callAction);
-  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', others: 'other_apps' }[msg.type];
+  const appAct = { 'copy-address': 'copy_address', 'skill-add': 'skill_add', 'skill-remove': 'skill_remove', 'local-mcp-add': 'local_mcp_add', 'local-mcp-off': 'local_mcp_off', others: 'other_apps' }[msg.type];
   if (appAct) ui('app', appAct);
   switch (msg.type) {
     case 'meetings-refresh': {
@@ -4287,6 +4347,79 @@ async function appAction(msg) {
       // What Call.md wrote, so a newer text replaces it only while the person hasn't edited it.
       setSettings({ agent_skills: { [agent.id]: adding ? r.hash : null } });
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
+    }
+    case 'local-mcp-add': {
+      if (msg.app === 'chatgpt') return addCodexEntry();
+      // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
+      // shows its own install dialog. Each step is checked; a step that fails undoes the ones before it.
+      if (!fs.existsSync(LOCAL_MCPB)) return { ok: false, message: 'This Call.md can’t add it. Update Call.md, then try again.' };
+      // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
+      let had;
+      try {
+        had = Boolean(localMcpTokens.current('claude')); // Add again keeps the token the installed extension has
+      } catch (error) {
+        log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      const before = localMcpAdded().claude;
+      let file;
+      try {
+        file = localMcpBundle(localMcpTokens.issue('claude'));
+      } catch (error) {
+        log('warn', 'could not make the Claude app\'s extension', { error: String(error && error.message).slice(0, 200) });
+        if (!had) localMcpUndoAdd('claude', null);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: true } })) {
+        if (!had) localMcpUndoAdd('claude', file);
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      let problem = '';
+      try {
+        problem = QA_NO_BROWSER ? '' : await shell.openPath(file);
+      } catch (error) {
+        problem = String((error && error.message) || error || 'failed');
+      }
+      if (problem) {
+        // Claude never saw it: a first Add is taken back whole (setting, copy and key); Add again leaves what works.
+        log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        if (!had) {
+          trySettings({ local_mcp: { claude: before } });
+          localMcpUndoAdd('claude', file);
+        }
+        return { ok: false, message: 'Couldn’t open Claude. Open it, then try again.' };
+      }
+      return { ok: true };
+    }
+    case 'local-mcp-off': {
+      if (msg.app === 'chatgpt') return removeCodexEntry();
+      // Revoked first: its token answers nothing from now on, whatever else fails. Its grant goes with it.
+      localMcpPin.revoke('claude');
+      try {
+        localMcpTokens.revoke('claude');
+      } catch (error) {
+        log('warn', 'could not revoke the Claude app\'s token', { error: String(error && error.message).slice(0, 200) });
+        return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      }
+      if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+      if (appWindow) appWindow.refresh();
+      return { ok: true, message: 'Claude can’t read your calls now.' };
+    }
+    case 'local-share': {
+      // Allow on a call's page: the only way a call is shared, with the apps named, each for 15 minutes on its own.
+      const added = localMcpAdded();
+      const apps = (Array.isArray(msg.apps) ? msg.apps : []).filter((a) => added[a]);
+      if (!apps.length || !appData.callInfo(DATA, msg.id)) return { ok: false };
+      for (const a of apps) localMcpPin.set(msg.id, a);
+      log('info', 'call allowed for the desktop assistants', { apps });
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
+    }
+    case 'local-unshare': {
+      // Stop on the call's page: every grant for this call ends.
+      for (const [a, g] of Object.entries(localMcpPin.held())) if (g.id === msg.id) localMcpPin.revoke(a);
+      if (appWindow) appWindow.refresh();
+      return { ok: true };
     }
     case 'others': openMcpSteps({ from: 'app' }); break;
     case 'retry-summary': {
@@ -4371,10 +4504,15 @@ async function appAction(msg) {
       return { ok: true };
     }
     case 'ask': {
+      // The page showed no default (unset), but Settings has set one since: nothing is asked, and the page's refresh follows (ok, so no notice).
+      if (askUnsetIsStale(msg)) return { ok: true, stale: true };
       // assistant null: none picked yet, so the window's card offers Claude and ChatGPT with the question kept.
       if (assistant !== null && !['claude', 'chatgpt'].includes(assistant)) return { ok: false };
       if (msg.check === true && !assistant) return { ok: false };
       if (msg.check === true) { askIn(assistant, { check: true, from: 'app' }); break; }
+      // Claude Desktop added on Connect: Ask shares this call, and only it, with Claude on this computer for 15 minutes.
+      const here = assistant === 'claude' || assistant === 'chatgpt' ? askDesktopAssistant(assistant, msg.id, msg.question) : null;
+      if (here) return here;
       const call = appData.askTarget(DATA, msg.id);
       if (!call) return { ok: false, message: 'This call has no VideoDB session to ask about. Open its saved files instead.' };
       // A question typed or picked in Ask's box on the call's page: asked about this call (askIn cleans it), or the
@@ -4471,6 +4609,7 @@ function tipContext(surface) {
     openCalls: callsOpenIn(s),
     summary: s.summary !== false,
     summaryPrompt: s.summary_prompt || '',
+    summaryLanguage: s.summary_language,
   };
 }
 
@@ -4480,14 +4619,20 @@ function tipContext(surface) {
  * can't be told ('unknown') the tip shows.
  */
 let tipLooking = false; // a look at the windows on screen is under way: no second tip meanwhile
-async function considerTip(surface) {
+async function considerTip(surface, summaryOnly = false) {
   const allowed = () => {
     if (!recorder || !auth || quitting || exiting) return false;
     if (surface === 'idle') return recorder.status === 'idle' && widgetShown();
     if (surface === 'call') return widgetShown();
-    return !windowTip && Date.now() - windowTipEnded >= tipMs(TIP_WINDOW_GAP_MS) && windowShows();
+    return !windowTip && (summaryOnly || Date.now() - windowTipEnded >= tipMs(TIP_WINDOW_GAP_MS)) && windowShows();
   };
-  const due = (sharing) => Tips.nextTip({ ...tipContext(surface), sharing }, (getSettings().tips || {}).seen, Date.now());
+  // Meeting ids can include titles. Only keep a digest locally to recognise a repeat visit.
+  let summaryCall;
+  const due = (sharing) => {
+    const id = surface === 'window' && appWindow.readySummary();
+    summaryCall = id ? crypto.createHash('sha256').update(id).digest('hex') : null;
+    return Tips.nextTip({ ...tipContext(surface), sharing, summaryCall, summaryOnly }, (getSettings().tips || {}).seen, Date.now());
+  };
   if (tipLooking || !allowed() || !due(false)) return null;
   tipLooking = true;
   let sharing;
@@ -4499,8 +4644,8 @@ async function considerTip(surface) {
   const tip = allowed() ? due(sharing) : null; // asked again: things may have changed while the windows were read
   if (!tip) return null;
   if (surface === 'window') {
+    if (!tipShown(tip.id, surface, summaryCall)) return null;
     windowTip = tip;
-    tipShown(tip.id, surface);
     appWindow.refresh();
   } else {
     barTip = { id: tip.id, at: Date.now(), shown: false, surface };
@@ -4535,14 +4680,17 @@ function tipCallTimes(on) {
 }
 
 /** A tip is on screen: counted, and the day's idle tip or the call's tip is used up. */
-function tipShown(id, surface) {
+function tipShown(id, surface, summaryCall = null) {
   const now = Date.now();
   const tips = getSettings().tips || {};
-  setSettings({ tips: { seen: Tips.markTip(tips.seen, id, 'shown', now), ...(surface === 'idle' ? { idle_at: now } : {}) } });
+  const seen = Tips.markTip(tips.seen, id, 'shown', now, summaryCall);
+  const saved = trySettings({ tips: { seen, ...(surface === 'idle' ? { idle_at: now } : {}) } });
+  if (!saved && id === 'summary-language') return false;
   if (id === 'connect') setSettings({ assistants: { asked: Card.offered((getSettings().assistants || {}).asked, now) } }); // an unasked offer
   const m = recorder && recorder.m;
   if (m && m.live) tipCall = m.id;
   tipEvent(id, 'shown', surface);
+  return true;
 }
 
 /** A tip went, used, closed or done: it no longer shows anywhere. */
@@ -4585,6 +4733,7 @@ function useTip(id, act, where, clickAt) {
   else if (act === 'open-calls') openSettings({ tab: 'general', focus: 'open-calls' });
   else if (act === 'connect') openConnectCard(null, { where: where === 'window' ? 'window' : 'controls' }); // the connect card, where the tip was
   else if (act === 'meetings') openSettings({ tab: 'assistants', focus: 'meetings-sync' });
+  else if (act === 'summary-language') openSettings({ tab: 'ai', focus: 'summary-language' });
   else if (act === 'summary-focus') openSettings({ tab: 'assistants', focus: 'summary-prompt' });
   return true;
 }
@@ -4600,7 +4749,7 @@ function closeTip(id) {
 /** A tip's feature was used some other way (a pin made, the transcript popped out, the shortcut pressed): it is done. */
 function tipDone(id) {
   const seen = (getSettings().tips || {}).seen || {};
-  if (Tips.isDone(seen[id])) return;
+  if (Tips.isDone(seen[id], id)) return;
   setSettings({ tips: { seen: Tips.markTip(seen, id, 'done', Date.now()) } });
   tipGone(id);
 }
@@ -4790,6 +4939,7 @@ function saveFromSettings(patch) {
   if (hotkeys && hotkeys.record !== before.hotkeys.record) tipDone('shortcut');
   if (rest.open_calls && rest.open_calls !== callsOpenIn(before)) tipDone('open-calls');
   if (rest.summary_prompt) tipDone('summary-focus');
+  if (rest.summary_language || rest.summary === false) tipGone('summary-language');
   if (rest.assistants && rest.assistants.open_during === true) tipDone('live-ask'); // the ⋮ list's switch and Settings'
   if (rest.detect_calls !== undefined && rest.detect_calls !== before.detect_calls && recorder) recorder.publish();
   if (rest.language && rest.language !== before.language && recorder.m) note = 'Saved. The live transcript switches to it after you pause and resume, or in your next recording.';
@@ -5038,7 +5188,11 @@ async function featureMessage(event, msg) {
       if (msg.on === true) verifyMeetings();
       return { ...r, ...settingsData() };
     }
-    if (feature === 'summary') return (setSettings({ summary: msg.on === true }), settingsData());
+    if (feature === 'summary') {
+      const saved = setSettings({ summary: msg.on === true });
+      if (saved.summary === false) tipGone('summary-language');
+      return settingsData();
+    }
     return refused();
   }
   if (msg.type === 'install-copy' || msg.type === 'install-open') {
@@ -6262,6 +6416,158 @@ function hotkeysRegistered() {
   return { record: is(activeKeys.record), stop: is(activeKeys.stop), minimise: is(activeKeys.minimise) };
 }
 
+// Desktop assistants on this computer (lib/local-mcp.js): off until one is added on the Connect page.
+const localMcpPin = localMcp.createPin();
+const localMcpChecks = localMcp.createChecks();
+// Each assistant's own token, written into its own setup when it is added; never the name a request gives.
+const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
+/** Which desktop assistants are added: { claude, codex }. */
+function localMcpAdded(s = getSettings()) {
+  const v = s.local_mcp && typeof s.local_mcp === 'object' ? s.local_mcp : {};
+  return { claude: v.claude === true, codex: v.codex === true };
+}
+/** Claude Desktop's extension inside the app (scripts/build-mcpb.mjs; not in a development checkout). */
+const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
+/** For the Connect page: { claude: { shown, added, reached } }. Shown only when the Claude app is on this computer. */
+function localMcpState() {
+  const s = getSettings();
+  const added = localMcpAdded(s);
+  const reached = s.local_mcp_reached && typeof s.local_mcp_reached === 'object' ? s.local_mcp_reached : {};
+  const used = s.local_mcp_used && typeof s.local_mcp_used === 'object' ? s.local_mcp_used : {};
+  const app = (id) => Boolean(assistantRoutes().find((r) => r.id === id)?.app);
+  let codexHere = false;
+  try {
+    codexHere = fs.existsSync(agentSkills.agentDir('codex'));
+  } catch {
+    codexHere = false;
+  }
+  return {
+    claude: { shown: app('claude'), added: added.claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
+    // ChatGPT and Codex: shown when the ChatGPT app or Codex's folder is here (both read Codex's list of MCP servers).
+    chatgpt: { shown: app('chatgpt') || codexHere, added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null },
+    grants: localMcpPin.held(), // { claude: { id, until }, codex: … }: who may read which call, for the call page's Allow row
+  };
+}
+/** The server Codex and the ChatGPT app start, with the person's own Node.js (lib/codex-mcp.js). */
+const LOCAL_MCP_SCRIPT = path.join(PLUGIN.root, 'scripts', 'mcp-desktop.mjs');
+/** Where Call.md remembers a final newline it had to add to Codex's config.toml, to take it out with its entry. */
+const codexNote = { read: () => store.readJson(path.join(DATA, 'codex-entry.json'), {}), write: (v) => store.writeJson(path.join(DATA, 'codex-entry.json'), v) };
+const CODEX_PROBLEM = {
+  node: 'Needs Node.js 22.12 or newer on this computer.',
+  other: 'Codex already has a different Call.md entry. Remove it in Codex, then try again.',
+};
+const codexProblem = (reason) => CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
+/**
+ * Add for ChatGPT and Codex, on the person's click: Codex's own token, then Call.md's entry in Codex's list with it,
+ * then the setting, each checked; a step that fails undoes the ones before it (a token Codex already had stays).
+ */
+function addCodexEntry() {
+  // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
+  let had;
+  try {
+    had = Boolean(localMcpTokens.current('codex'));
+  } catch (error) {
+    log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  }
+  let token;
+  try {
+    token = localMcpTokens.issue('codex');
+  } catch (error) {
+    log('warn', 'could not make Codex\'s token', { error: String(error && error.message).slice(0, 200) });
+    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  }
+  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
+  log(r.ok ? 'info' : 'warn', 'add Call.md to Codex', { ok: r.ok, ...(r.reason ? { reason: r.reason } : {}) });
+  if (!r.ok) {
+    if (!had) localMcpUndoAdd('codex', null);
+    return { ok: false, message: codexProblem(r.reason) };
+  }
+  if (!trySettings({ local_mcp: { codex: true } })) {
+    if (!had) {
+      codexMcp.removeEntry({ note: codexNote });
+      localMcpUndoAdd('codex', null);
+    }
+    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  }
+  return { ok: true, message: 'Restart ChatGPT or Codex to use it.' };
+}
+/** Turn off for ChatGPT and Codex: its token and grant go first, then its entry and the setting, each checked. */
+function removeCodexEntry() {
+  localMcpPin.revoke('codex');
+  try {
+    localMcpTokens.revoke('codex');
+  } catch (error) {
+    log('warn', 'could not revoke Codex\'s token', { error: String(error && error.message).slice(0, 200) });
+    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  }
+  const r = codexMcp.removeEntry({ note: codexNote });
+  if (!r.ok && r.reason !== 'other') return { ok: false, message: codexProblem(r.reason) };
+  if (!trySettings({ local_mcp: { codex: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+  if (appWindow) appWindow.refresh();
+  // Off, and its key revoked; the entry there isn't Call.md's to remove, so the person is told where it is.
+  if (!r.ok) return { ok: false, message: codexProblem('other') };
+  return { ok: true, message: 'ChatGPT can’t read your calls now.' };
+}
+/** Codex's entry, brought up to date at launch: the app or Node.js may have moved since it was added. */
+function refreshCodexEntry() {
+  const token = localMcpTokens.get('codex');
+  if (!localMcpAdded().codex || !token || codexMcp.entryState() !== 'added') return;
+  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
+  if (!r.ok) log('warn', 'could not bring Codex\'s Call.md entry up to date', { reason: r.reason });
+}
+const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
+/**
+ * A copy of the extension made for one assistant: its token in the manifest's environment, in the data folder (this
+ * account only). The extension in the app has no token, so it reaches nothing until Add makes this copy.
+ */
+function localMcpBundle(token) {
+  const files = Diagnostics.unzip(fs.readFileSync(LOCAL_MCPB));
+  const manifest = JSON.parse(files['manifest.json'].toString('utf8'));
+  manifest.server.mcp_config.env = { ...(manifest.server.mcp_config.env || {}), CALL_MD_ASSISTANT_TOKEN: token };
+  files['manifest.json'] = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+  const file = path.join(DATA, 'extension', 'call-md.mcpb');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  store.writeFileAtomic(file, Diagnostics.zip(files));
+  return file;
+}
+/** Add failed after the token was made: the token and the copy go again, so nothing half-added is left. */
+function localMcpUndoAdd(who, file) {
+  try {
+    localMcpTokens.revoke(who);
+  } catch (error) {
+    log('warn', 'could not undo a desktop assistant\'s token', { error: String(error && error.message).slice(0, 200) });
+  }
+  if (file) fs.rmSync(file, { force: true });
+}
+function localMcpRoutes() {
+  return localMcp.routes({
+    identify: (token) => {
+      const who = localMcpTokens.who(token);
+      return who && localMcpAdded()[who] ? who : null;
+    },
+    onReach: (who) => {
+      const s = getSettings();
+      const now = new Date().toISOString();
+      const reached = (s.local_mcp_reached || {})[who];
+      const used = Date.parse((s.local_mcp_used || {})[who]) || 0;
+      if (!reached) setSettings({ local_mcp_reached: { [who]: now }, local_mcp_used: { [who]: now } });
+      else if (Date.now() - used > 60_000) setSettings({ local_mcp_used: { [who]: now } });
+    },
+    notFound: (key) => {
+      throw unknownEndpoint(key);
+    },
+    pin: localMcpPin,
+    checks: localMcpChecks,
+    readUpcoming: () => localMcp.readJsonStrict(L.upcoming) || {}, // unreadable: the route changes nothing
+    writeUpcoming: (doc) => {
+      store.writeJson(L.upcoming, doc); // only adds meetings, so every reminder already handled stays handled
+      setTimeout(checkReminders, 300);
+    },
+    log,
+  });
+}
+
 function routes() {
   return {
     ...(process.env.CALL_MD_DEV === '1' ? { 'POST /qa-full-bar': (b) => ({ ok: true, on: (qaFullBar = b.on === true) }) } : {}),
@@ -6421,16 +6727,8 @@ function windowsIdentity() {
       .filter((a) => !/^--(remote-debugging|inspect)/.test(a) && !a.startsWith(Taskbar.prefix))
       .map(quoteArg)
       .join(' ');
-    const want = { target: process.execPath, args, appUserModelId: APP_ID, description: 'Call.md by VideoDB: meeting recorder for Claude', icon, iconIndex: 0 };
-    let have = null;
-    try {
-      have = shell.readShortcutLink(link);
-    } catch {
-      have = null;
-    }
-    if (have && have.target === want.target && have.args === want.args && have.appUserModelId === APP_ID && have.icon === icon) return;
-    const ok = shell.writeShortcutLink(link, have ? 'replace' : 'create', want);
-    log(ok ? 'info' : 'warn', ok ? 'start menu shortcut written' : 'could not write the start menu shortcut', { link });
+    const want = { target: process.execPath, args, appUserModelId: APP_ID, description: 'Call.md by VideoDB: meeting workflow for Claude', icon, iconIndex: 0 };
+    ensureStartMenuLink({ shell, exists: fs.existsSync, link, want, log });
   } catch (error) {
     log('warn', 'start menu shortcut failed', { error: String(error) });
   }
@@ -6825,28 +7123,14 @@ async function boot() {
   if (SETTINGS_AT_LAUNCH?.share_usage === false) analytics.setConsent(false);
   // A run sharing usage data with no consent generation saved yet (a first launch, an update to 2.0.10) saves its own.
   if (consent.sharing() && !savedGeneration) setSettings({ analytics_generation: consent.generation() });
-  // A Mac copy run from the disk image or Downloads cannot update itself or open at login: offer to move it.
-  const movePath = IS_MAC ? app.getPath('exe') : '';
-  if (IS_MAC && INSTALLED && !app.isInApplicationsFolder() && getSettings().move_declined !== movePath) {
-    app.focus({ steal: true });
-    const { response } = await dialog.showMessageBox({
-      type: 'question',
-      message: 'Move Call.md to your Applications folder?',
-      detail: 'Call.md updates itself and opens at login only from there.',
-      buttons: ['Move to Applications', 'Not Now'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      try {
-        if (app.moveToApplicationsFolder()) return; // it reopens from Applications
-      } catch (error) {
-        log('warn', 'could not move to Applications', { error: String(error) });
-      }
-    } else {
-      setSettings({ move_declined: movePath }); // Not Now: not asked again for this copy
-    }
-  }
+  // A Mac copy run from the disk image or Downloads cannot update itself or open at login: offer to move it. After a
+  // successful move the copy in Applications opens once this process has exited, so this one exits for real here
+  // (lib/mac-move.js): a quit Electron asks for would only be cancelled by the before-quit handler below.
+  const moved = await offerMove({
+    isMac: IS_MAC, installed: INSTALLED, app, dialog, getSettings, setSettings, log,
+    exit: () => { exiting = true; app.exit(0); },
+  });
+  if (moved === 'moved') return;
   applyAppearance(); // Settings and the call card: System, Light or Dark
   nativeTheme.on('updated', () => {
     if (appWindow) appWindow.setBackground();
@@ -7056,7 +7340,7 @@ async function boot() {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
     return recorder.review(id, { open: false, spend: false });
-  }, onNavigate: () => {
+  }, onSummary: () => considerTip('window', true).catch(report), onNavigate: () => {
     educationSeeItEpoch++;
   }, onDismiss: () => {
     educationSeeItEpoch++;
@@ -7089,6 +7373,9 @@ async function boot() {
     area: () => workAreaFor(anchor || savedAnchor() || defaultAnchor()), // the screen the controls are on
     snapshot: () => CAP.snapshot(txModel),
     onDock: (why) => setTranscriptPopped(false, why),
+    // The transcript is above Calls, Settings and other apps, but under the controls and the call cards: after it is
+    // shown or clicked they go back over it (macOS keeps the order by level; Windows and Linux by the last raised).
+    onRaised: () => { windows.raiseFloating(widget); cardWin?.raise(); },
     frame: getSettings().transcript.frame,
     onPlace: frame => setSettings({ transcript: { frame } }),
     onPin: pinMoment,
@@ -7129,7 +7416,7 @@ async function boot() {
     await requestQuit({ fromMenu: true });
     if (quitting) return;
   }
-  const { port, token } = await startControlServer(routes(), { log });
+  const { port, token } = await startControlServer({ ...routes(), ...localMcpRoutes() }, { log });
   endpoint = { port, token };
   writeRecorderJson(port, token);
   recorder.publish();
@@ -7148,6 +7435,7 @@ async function boot() {
   armMeetingsTimer(meetingsSync.SYNC.FIRST_MS + 1000); // the sync's one timer (meetingsJobTick re-arms it)
   watchMeetingsNetwork();
   setTimeout(sweepMeetingsFolders, 30 * 1000).unref(); // after launch has settled
+  setTimeout(refreshCodexEntry, 20 * 1000).unref(); // Codex's Call.md entry, if added: the app or Node.js may have moved
 
   // Sleep stops the clock; on waking the recorder reopens connections that rarely survive a sleep,
   // or, after 15 minutes or more asleep, stops and saves the recording and says why.

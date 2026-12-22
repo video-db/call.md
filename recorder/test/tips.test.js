@@ -64,6 +64,7 @@ test('the tips and their words, as the approved design has them', () => {
     ['open-calls', 'Calls open in your browser', 'Prefer the Call.md app? You can switch.', 'Change', 'after'],
     ['connect', 'Ask about any call', 'Connect Claude or ChatGPT to your calls.', 'Connect', 'idle window'],
     ['meetings', 'Keep your meetings up to date', 'Codex can fill in your meeting list for you.', 'Turn on', 'window'],
+    ['summary-language', 'Summaries in one language', 'Choose the language for new summaries.', 'Choose', 'window'],
     ['summary-focus', "Pick the summary's focus", 'Decisions, risks, next steps: tell Call.md what matters.', 'Set focus', 'window'],
   ]);
   for (const t of T.TIPS) {
@@ -220,6 +221,64 @@ test('the window tips: Codex and its switches, Open finished calls in, the summa
   assert.deepEqual(dueIds({ ...window, summary: false }), ['answer-here', 'connect', 'meetings']);
   assert.deepEqual(dueIds({ ...window, calls: 2, afterCall: true }), ['answer-here', 'connect', 'meetings']);
   assert.deepEqual(dueIds({ ...window, openCalls: 'app', afterCall: true }), ['answer-here', 'connect', 'meetings', 'summary-focus']);
+});
+
+test('summary language uses two distinct ready calls, only in the window and only on Automatic', () => {
+  const id = 'summary-language';
+  const a = 'a'.repeat(64), b = 'b'.repeat(64);
+  const ctx = { ...window, summaryOnly: true, summaryLanguage: 'auto', summaryCall: a };
+  for (const change of [{ summaryCall: null }, { summaryLanguage: 'hi' }, { summary: false }, { on: false }, { dnd: true }, { showing: true }, { sharing: true }, { recording: true }, { surface: 'idle' }]) {
+    assert.equal(T.nextTip({ ...ctx, ...change }, {}, NOW), null);
+  }
+  assert.deepEqual(T.nextTip(ctx, {}, NOW).actions, [{ id, label: 'Choose' }]);
+  let seen = T.markTip({}, id, 'shown', NOW, a);
+  seen = T.markTip(seen, id, 'closed', NOW);
+  assert.deepEqual(T.markTip(seen, id, 'shown', NOW + DAY, a), seen);
+  assert.equal(T.nextTip(ctx, seen, NOW + 4 * DAY), null);
+  const other = { ...ctx, summaryCall: b };
+  assert.equal(T.nextTip(other, seen, NOW + MIN).id, id);
+  assert.equal(T.nextTip(other, T.markTip(seen, id, 'used', NOW), NOW + DAY), null);
+  seen = T.markTip(seen, id, 'shown', NOW + MIN, b);
+  assert.equal(seen[id].shown, 2);
+  assert.equal(seen[id].done, true);
+  assert.equal(T.nextTip(ctx, seen, NOW + 4 * DAY), null);
+});
+
+test('the window counts only a saved, visible offer and Choose opens the language select', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const main = fs.readFileSync(require.resolve('../main'), 'utf8');
+  let call = 'first', seen = {}, focus, writable = false;
+  const context = vm.createContext({
+    process, crypto: require('node:crypto'), Tips: T, recorder: {}, auth: {}, quitting: false, exiting: false,
+    appWindow: {
+      readySummary: () => call, refresh() {},
+      window: () => ({ isVisible: () => true, isMinimized: () => false }),
+    },
+    SS: { sharingFrom: () => false }, screenWindows: async () => [], RECORD_PLATFORM: 'darwin',
+    log() {}, track() {}, openSettings: opts => { focus = opts.focus; },
+    getSettings: () => ({ tips: { seen } }),
+    trySettings: patch => { if (writable) seen = patch.tips.seen; return writable; },
+    setSettings: patch => { seen = patch.tips.seen; },
+  });
+  vm.runInContext(main.slice(main.indexOf('const TIP_MINUTE_MS'), main.indexOf('// ---', main.indexOf('function tipDone('))), context);
+  context.tipContext = () => ({ ...window, summaryLanguage: 'auto' });
+  const offer = () => context.considerTip('window', true);
+  const id = 'summary-language';
+  assert.equal(await offer(), null, 'no count could be saved');
+  writable = true;
+  assert.equal((await offer()).id, id);
+  assert.equal(seen[id].shown, 1);
+  assert.ok(!JSON.stringify(seen).includes(call));
+  context.closeTip(id);
+  assert.equal(await offer(), null);
+  call = 'second';
+  const tip = await offer();
+  assert.equal(seen[id].shown, 2);
+  assert.ok(context.useTip(tip.id, tip.actions[0].id, 'window'));
+  assert.equal(focus, 'summary-language');
+  call = 'third';
+  assert.equal(await offer(), null);
 });
 
 test('markTip: a show counts and says when; the sixth makes it done', () => {

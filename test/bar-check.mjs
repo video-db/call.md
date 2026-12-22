@@ -4804,3 +4804,42 @@ test("What's new bar card: shown once, hidden while recording, See it closes and
   assert.ok(iconErrs.length >= 2);
   for (const e of iconErrs) assert.ok(e.errX < 0.03 && e.errY < 0.03, `${e.icon}: (${e.errX}, ${e.errY})`);
 });
+
+// WCAG contrast of the hovered Saved card's × against its badge: the badge is dark in both themes.
+function contrast(fg, bg) {
+  const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+}
+const channels = css => css.match(/[\d.]+/g).map(Number);
+// Blend a translucent colour over a backdrop.
+const over = (c, back) => { const al = c[3] ?? 1; return [0, 1, 2].map(i => c[i] * al + back[i] * (1 - al)); };
+
+for (const theme of ['light', 'dark']) for (const dpr of [1, 2]) {
+  test(`the × on a hovered Saved card meets WCAG AA on its badge in ${theme} at ${dpr}x`, async t => {
+    const page = await fixture(t, theme, dpr);
+    await page.setViewportSize({ width: 752, height: 300 });
+    await show(page, 'idle', { screen: null });
+    await page.evaluate(() => emit({ type: 'pill', pill: { kind: 'saved', tag: 'Saved', text: 'Saved to Call.md', closable: true } }));
+    await page.locator('#msg-tile svg').waitFor();
+    const panel = await clientBox(page, '#panel');
+    await page.mouse.move(panel.x + 12, panel.y + 12);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#msg-close')).opacity === '1');
+    const read = () => page.locator('#msg-close').evaluate(el => ({ ink: getComputedStyle(el.querySelector('svg')).color, badge: getComputedStyle(el).backgroundColor }));
+    for (const hovered of [false, true]) {
+      if (hovered) {
+        const box = await clientBox(page, '#msg-close');
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForFunction(() => document.querySelector('#msg-close').classList.contains('is-hover'));
+        await page.waitForTimeout(250); // the badge's background fades
+      }
+      const { ink, badge } = await read();
+      const bg = over(channels(badge), [255, 255, 255]);
+      const fg = over(channels(ink), bg);
+      const ratio = contrast(fg, bg);
+      assert.ok(ratio >= 4.5, `${theme} ${hovered ? 'hovered ' : ''}× ${ratio.toFixed(2)}:1 (${ink} on ${badge})`);
+      if (theme === 'dark') assert.equal(ink, 'rgba(255, 255, 255, 0.85)', 'dark is unchanged');
+    }
+    await shot(page, `saved-close-${theme}-${dpr}x`);
+  });
+}

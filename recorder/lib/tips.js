@@ -9,7 +9,8 @@
  * question on the controls, never while the screen is shared, never in a call's first minute. At most one tip per call,
  * one on the idle controls a day, and two days before the same tip comes back. A tip is done once its action is used,
  * its feature is used some other way, it is closed twice, or it has shown MAX_SHOWS times. Among the tips that are due,
- * one is picked at random, so they take turns.
+ * one is picked at random, so they take turns. Summary language takes priority on a ready summary, up to two
+ * distinct calls instead of the usual time cooldown and six shows.
  */
 
 const { waylandSession } = require('./session');
@@ -125,6 +126,16 @@ const TIPS = Object.freeze([
     when: (c) => c.codex === true && c.meetingsSync !== true,
   },
   {
+    id: 'summary-language',
+    title: 'Summaries in one language',
+    line: 'Choose the language for new summaries.',
+    actions: [{ id: 'summary-language', label: 'Choose' }],
+    where: ['window'],
+    platforms: null,
+    maxShows: 2,
+    when: (c, seen) => !c.recording && c.summary && c.summaryLanguage === 'auto' && c.summaryCall && c.summaryCall !== seen?.lastCall,
+  },
+  {
     id: 'summary-focus',
     title: "Pick the summary's focus",
     line: 'Decisions, risks, next steps: tell Call.md what matters.',
@@ -148,7 +159,7 @@ const count = (v) => (Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 999)
 
 /**
  * tips.seen as saved in settings, cleaned: { [id]: { shown, done, closed, last } } with whole counts, a switch and a
- * time (ms since 1970, 0 never). Ids of tips this version doesn't have are kept (a later version may), at most 40.
+ * time (ms since 1970, 0 never). Only summary language remembers the last call digest. Ids of tips this version doesn't have are kept (a later version may), at most 40.
  */
 function cleanSeen(seen) {
   const out = {};
@@ -156,13 +167,14 @@ function cleanSeen(seen) {
   for (const [id, v] of Object.entries(seen).slice(0, 40)) {
     if (!ID.test(id) || !v || typeof v !== 'object') continue;
     out[id] = { shown: count(v.shown), done: v.done === true, closed: count(v.closed), last: Number.isFinite(v.last) && v.last > 0 ? v.last : 0 };
+    if (id === 'summary-language' && typeof v.lastCall === 'string' && /^[a-f0-9]{64}$/.test(v.lastCall)) out[id].lastCall = v.lastCall;
   }
   return out;
 }
 
 /** Whether a tip is done: its action used, its feature used, closed twice, or shown its most. */
-function isDone(entry) {
-  return Boolean(entry) && (entry.done === true || count(entry.shown) >= MAX_SHOWS || count(entry.closed) >= CLOSES_DONE);
+function isDone(entry, id) {
+  return Boolean(entry) && (entry.done === true || count(entry.shown) >= (byId.get(id)?.maxShows ?? MAX_SHOWS) || count(entry.closed) >= CLOSES_DONE);
 }
 
 /** Whether a tip came long enough ago to come back. */
@@ -209,14 +221,19 @@ function nextTip(ctx, seen, now = Date.now(), rand = Math.random) {
   const due = TIPS.filter((t) => {
     if (!t.where.some((w) => places.includes(w))) return false;
     if (t.platforms && !t.platforms.includes(c.platform)) return false;
-    if (isDone(all[t.id]) || !cooled(all[t.id], now)) return false;
+    const entry = all[t.id];
+    if (isDone(entry, t.id)) return false;
+    // A distinct ready summary replaces the time cooldown for this tip alone.
+    if (t.id !== 'summary-language' && (c.summaryOnly || !cooled(entry, now))) return false;
     try {
-      return t.when(c) === true;
+      return t.when(c, entry) === true;
     } catch {
       return false;
     }
   });
   if (!due.length) return null;
+  const language = due.find(t => t.id === 'summary-language');
+  if (language) return tipView(language, c);
   const r = Number(rand());
   const at = Number.isFinite(r) ? Math.min(due.length - 1, Math.max(0, Math.floor(r * due.length))) : 0;
   return tipView(due[at], c);
@@ -227,18 +244,22 @@ function nextTip(ctx, seen, now = Date.now(), rand = Math.random) {
  * feature used some other way) finish it; 'closed' counts a ×, and the second finishes it. A tip shown MAX_SHOWS times
  * is done. Returns a new object; an unknown tip or event changes nothing.
  */
-function markTip(seen, id, what, now = Date.now()) {
+function markTip(seen, id, what, now = Date.now(), summaryCall = null) {
   const all = cleanSeen(seen);
   if (!byId.has(id)) return all;
   const was = all[id] || { shown: 0, done: false, closed: 0, last: 0 };
   const next = { ...was };
   if (what === 'shown') {
+    if (id === 'summary-language') {
+      if (!summaryCall || summaryCall === was.lastCall || isDone(was, id)) return all;
+      next.lastCall = summaryCall;
+    }
     next.shown = count(was.shown + 1);
     next.last = now;
   } else if (what === 'used' || what === 'done') next.done = true;
   else if (what === 'closed') next.closed = count(was.closed + 1);
   else return all;
-  if (isDone(next)) next.done = true;
+  if (isDone(next, id)) next.done = true;
   return { ...all, [id]: next };
 }
 

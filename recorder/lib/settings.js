@@ -9,8 +9,9 @@ const { readJson, writeJson, sleepSync, TRANSIENT } = require('./store');
 const { defaultHotkeys } = require('./keys');
 const { DEFAULT_RECORDING_LIMIT_MIN, RECORDING_LIMITS_MIN, DEFAULT_QUIET_STOP_MIN, QUIET_STOP_CHOICES_MIN } = require('./schedule');
 const { DEFAULT_INVITE_NOTE, INVITE_NOTE_CHOICES } = require('./consent');
-const { cleanSeen } = require('./tips');
+const { cleanSeen, markTip } = require('./tips');
 const { cleanEducation } = require('./education');
+const { LANGUAGES } = require('./languages');
 const { migrateAssistants } = require('./assistants');
 const { cleanAsked } = require('./connect-card');
 
@@ -39,6 +40,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   appearance: 'system', // every window (the floating controls, Settings, the call card): 'system', 'light' or 'dark'
   muted_apps: [], // apps whose calls are never asked about (their ids, as the capture program names them)
   summary: true, // a summary after each call, independently of coaching and opening its page
+  summary_language: 'auto', // independent of transcription
   summary_prompt: '', // optional focus for the summary
   summary_engine: 'videodb', // who writes it (lib/summary-engines.js); VideoDB is the only one in 2.0.8
   coach_prompt: '', // empty: the default prompt in coach-ai.js
@@ -93,6 +95,11 @@ const DEFAULT_SETTINGS = Object.freeze({
   last_version: null, // the version that ran last: after an update, a Screen Recording entry that stopped working is cleared (lib/after-update.js)
   screen_reset_team: null, // Mac: the Developer ID team whose stale Screen Recording entry was cleared once, even with no last_version (lib/after-update.js)
   old_app_checked: false, // Call.md 1.x looked for once, and its permission entries cleared if it was there (lib/after-update.js)
+  // Desktop assistants on this computer that may read the call you ask about (lib/local-mcp.js): Claude Desktop through
+  // Call.md's extension, Codex and the ChatGPT app through Codex's MCP list. Each on only by Add on the Connect page.
+  local_mcp: { claude: false, codex: false },
+  local_mcp_reached: { claude: null, codex: null }, // when each first reached Call.md (its logo stops being faded)
+  local_mcp_used: { claude: null, codex: null }, // when each last did (Connect's "Added · last used …"), saved at most once a minute
 });
 
 /**
@@ -138,6 +145,7 @@ function sanitizePatch(patch = {}, { languages = [], maxPrompt = 2000, defaultPr
     const prompt = patch.coach_prompt.replace(/\r\n?/g, '\n').trim().slice(0, maxPrompt);
     out.coach_prompt = prompt === String(defaultPrompt).trim() ? '' : prompt;
   }
+  if (LANGUAGES.some(l => l.code === patch.summary_language)) out.summary_language = patch.summary_language;
   if (typeof patch.summary_prompt === 'string') out.summary_prompt = patch.summary_prompt.replace(/\r\n?/g, '\n').trim().slice(0, 2000);
   if (patch.assistants && typeof patch.assistants.open_during === 'boolean') out.assistants = { open_during: patch.assistants.open_during };
   if (patch.widget && typeof patch.widget.visible === 'boolean') out.widget = { visible: patch.widget.visible };
@@ -248,6 +256,7 @@ function fromSaved(saved) {
   }
   delete merged.calendar; // an earlier build's Google Calendar connection: no longer used, and gone at the next save
   merged.transcript = { ...DEFAULT_SETTINGS.transcript, ...sanitizeTranscript(merged.transcript) }; // a broken value is the default
+  if (!LANGUAGES.some(l => l.code === merged.summary_language)) merged.summary_language = 'auto';
   merged.tips = sanitizeTips(merged.tips);
   merged.education = merged.education == null ? null : cleanEducation(merged.education);
   return merged;
@@ -274,6 +283,8 @@ function saveSettingsFile(file, patch, { read, write = writeJson } = {}) {
       return { ok: false, settings: null, recovered: false, error };
     }
     const next = mergeDeep(fromSaved(saved), patch);
+    // Save the choice and retire its tip together, including a return to Automatic.
+    if (patch?.summary_language !== undefined) next.tips.seen = markTip(next.tips.seen, 'summary-language', 'used');
     if (patch?.quiet_stop_minutes !== undefined) next.quiet_stop_chosen = true;
     write(file, next);
     return { ok: true, settings: next, recovered, error: null };

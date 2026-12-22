@@ -199,6 +199,194 @@ test('signing out with local chat on clears an app draft so Enter cannot send it
   assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
 });
 
+const ENGINES = [{ id: 'codex', name: 'Codex', state: 'ready' }, { id: 'claude-code', name: 'Claude Code', state: 'ready' }];
+const draftGone = async (p, input) => {
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
+  assert.equal(await p.locator('#ask-go').isDisabled(), true);
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask' || m.type === 'ask-here')), []);
+};
+
+test('changing the chat engine in Settings clears a local draft so Enter cannot send it to the other engine', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true } });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Claude Code');
+  await draftGone(p, input);
+});
+
+test('changing the default AI app in Settings clears an app draft so Enter cannot send it to the other app', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude' });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  assert.equal(await input.getAttribute('placeholder'), 'Ask ChatGPT about this call');
+  await draftGone(p, input);
+});
+
+test('a Settings change to the assistant behind the other target keeps the draft', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true } });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.fill('Draft for Claude');
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  assert.equal(await input.inputValue(), 'Draft for Claude');
+});
+
+// The saved engine (features.chat.selected) can differ from the one that answers (answerHere.agent) when one is signed out.
+test('a fallback to the other local agent clears the draft, and a change of only the saved choice keeps it', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true, agent: 'codex' }, features: features({ chat: { on: true, selected: 'codex' } }) });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  // Only the saved choice changes (Claude Code is signed out, so Codex still answers): label, agent and draft stay.
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'codex' }, features: { chat: { on: true, selected: 'claude-code', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Codex');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-agent'), 'codex');
+  assert.equal(await input.inputValue(), 'Draft for Codex');
+  // Codex falls back to Claude Code while the saved choice stays Codex: the answering agent changed, so the draft goes.
+  await p.evaluate((engines) => window.qa.emit({ type: 'state', state: { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'codex', engines } } } }), ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Claude Code');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-agent'), 'claude');
+  await draftGone(p, input);
+});
+
+test('Enter before Settings reached the page sends nothing to the other agent, and the page then follows main', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: 'claude', answerHere: { on: true, agent: 'codex' }, features: features({ chat: { on: true, selected: 'codex' } }) });
+  await open(p, 'first');
+  await p.locator('#ask-target-here').click();
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Codex');
+  // Main already answers with Claude Code (already consented), but the page has not heard. Main rejects a mismatch before dispatch.
+  await p.evaluate((engines) => {
+    window.qa.data = { ...window.qa.data, answerHere: { on: true, agent: 'claude' }, features: { chat: { on: true, selected: 'claude-code', engines } } };
+    window.qa.reply = (m) => (m.type === 'ask-here' ? (m.agent === 'claude' ? { ok: true, token: 'one' } : { ok: false, mismatch: true }) : undefined);
+  }, ENGINES);
+  assert.equal(await p.locator('#ask-target-here').innerText(), 'Codex');
+  await input.press('Enter');
+  const sent = await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here'));
+  assert.deepEqual(sent.map((m) => m.agent), ['codex'], 'the request names the agent the page shows');
+  await p.waitForFunction(() => document.getElementById('ask-target-here').innerText === 'Claude Code');
+  assert.equal(await p.locator('#ask-here-answer').isHidden(), true, 'nothing was answered');
+  assert.equal(await p.locator('#ask-here-consent').isHidden(), true);
+  assert.equal(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here').length), 1, 'nothing was sent again');
+  // The refreshed page then treats it as a changed agent: the draft goes, so Enter cannot send it to Claude Code either.
+  assert.equal(await input.inputValue(), '');
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.equal(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here').length), 1);
+});
+
+test('with no default the page sends no assistant and says so, so main can refuse once a default exists', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.fill('Draft for the choice card');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', assistant: null, unset: true, id: 'first', question: 'Draft for the choice card' });
+  // With a default shown, the request names it and is not marked unset.
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  await input.fill('Draft for ChatGPT');
+  await input.press('Enter');
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', assistant: 'chatgpt', id: 'first', question: 'Draft for ChatGPT' });
+});
+
+test('changing from no default to ChatGPT clears a draft written for Claude', async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null });
+  await open(p, 'first');
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await input.getAttribute('placeholder'), 'Ask ChatGPT about this call');
+  await draftGone(p, input);
+});
+
+// Signed in, local chat on, no default: both targets are visible and the app tab says Claude, but Enter sends the question unset.
+const unsetBoth = async (t) => {
+  const p = await page(t, 'app', { account, routes: routes(), askDefault: null, answerHere: { on: true } });
+  await open(p, 'first');
+  assert.equal(await p.locator('#ask-target').isVisible(), true);
+  assert.equal(await p.locator('#ask-target-app').innerText(), 'AI app');
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'ask');
+  return p;
+};
+const cloudAsks = (p) => p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask'));
+
+test('with no default the app segment is the Ask sparkle named "AI app", in either selection, and never names a provider', async (t) => {
+  const p = await unsetBoth(t);
+  const seg = p.locator('#ask-target-app');
+  const brandless = async (label) => {
+    assert.equal(await seg.innerText(), 'AI app', label);
+    assert.equal(await seg.locator('.target-mark svg').count(), 1, label);
+    assert.equal(await seg.getAttribute('data-mark'), 'sparkle', label);
+    const text = await p.evaluate(() => [document.getElementById('ask-target').textContent, document.getElementById('ask-input').placeholder, document.getElementById('ask-target-app').getAttribute('aria-label') || ''].join('|'));
+    assert.doesNotMatch(text.replace('Claude Code', ''), /Claude|ChatGPT|OpenAI|Anthropic/, label);
+    assert.equal(await p.locator('#ask-input').getAttribute('placeholder') === 'Ask about this call' || await p.locator('#ask-box').getAttribute('data-mode') === 'here', true, label);
+  };
+  await brandless('app selected');
+  assert.equal(await seg.getAttribute('aria-checked'), 'true');
+  await p.locator('#ask-target-here').click();
+  assert.equal(await p.locator('#ask-box').getAttribute('data-mode'), 'here');
+  assert.equal(await seg.getAttribute('aria-checked'), 'false');
+  await brandless('local selected');
+  // Choosing Claude or ChatGPT shows its mark and name, as before.
+  for (const [id, name] of [['claude', 'Claude'], ['chatgpt', 'ChatGPT']]) {
+    await p.evaluate((d) => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: d } }), id);
+    assert.equal(await seg.innerText(), name);
+    assert.equal(await seg.getAttribute('data-mark'), id);
+  }
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: null } }));
+  await brandless('unset again');
+});
+
+test('with both targets visible and no default, choosing Claude keeps the draft and Enter asks Claude', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.fill('Draft the tab said was for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'claude' } }));
+  assert.equal(await input.inputValue(), 'Draft the tab said was for Claude');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), [{ type: 'ask', assistant: 'claude', id: 'first', question: 'Draft the tab said was for Claude' }]);
+});
+
+test('with both targets visible and no default, choosing ChatGPT clears the draft', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.focus();
+  await input.fill('Draft the tab said was for Claude');
+  await p.evaluate(() => window.qa.emit({ type: 'state', state: { ...window.qa.data, askDefault: 'chatgpt' } }));
+  assert.equal(await p.locator('#ask-target-app').innerText(), 'ChatGPT');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.activeElement === document.getElementById('ask-input')), false);
+  await p.keyboard.press('Enter');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), []);
+});
+
+test('with both targets visible and no default, Enter names no assistant, so main offers the choice card', async (t) => {
+  const p = await unsetBoth(t);
+  const input = p.locator('#ask-input');
+  await input.fill('Which dates?');
+  await input.press('Enter');
+  assert.deepEqual(await cloudAsks(p), [{ type: 'ask', assistant: null, unset: true, id: 'first', question: 'Which dates?' }]);
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask-here')), [], 'nothing goes to the local agent');
+});
+
 test('changing the local chat engine invalidates pending and in-flight consent', async (t) => {
   const p = await call(t);
   await question(p);
@@ -456,7 +644,7 @@ test('Settings, Connect and Ask distinguish a config entry from a set-up account
   assert.equal(await p.locator('#ask-input').getAttribute('placeholder'), 'Ask about this call');
   await p.locator('#ask-input').fill('Which dates?');
   await p.locator('#ask-input').press('Enter');
-  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, question: 'Which dates?' });
+  assert.deepEqual(await p.evaluate(() => window.qa.sent.filter((m) => m.type === 'ask').at(-1)), { type: 'ask', id: 'first', assistant: null, unset: true, question: 'Which dates?' });
   assert.equal(await s.locator('.asst .nm[aria-pressed=true]').count(), 0);
   assert.equal(await s.evaluate(() => window.qa.sent.some((m) => m.type === 'ask-set')), false);
 });
@@ -535,6 +723,43 @@ test('Connect explanations are accessible without expanding the rows', async (t)
   assert.match(await info.evaluate((b) => getComputedStyle(b, '::after').content), /find your calls/);
 });
 
+test('summary language follows the focus box, searches independently and opens focused from the window tip', async t => {
+  const languages = require('../recorder/lib/languages').LANGUAGES;
+  const data = { ...settings({ routes: routes() }), languages };
+  data.settings.language = 'hi';
+  const s = await page(t, 'settings', data);
+  const select = s.locator('#summary-language');
+  assert.equal(await select.inputValue(), 'auto');
+  assert.deepEqual(await select.locator('option').allTextContents(), languages.map(l => l.label));
+  assert.ok((await select.boundingBox()).y > (await s.locator('#summary-prompt').boundingBox()).y);
+  const info = s.locator('#summary-language-info');
+  await info.hover();
+  assert.equal(await info.evaluate(b => getComputedStyle(b, '::after').content), JSON.stringify('Automatic follows the language spoken on the call. A chosen language is used for new summaries, even when people switch languages.'));
+  await s.evaluate(() => {
+    qa.reply = m => {
+      if (m.type === 'feature-on') qa.data.features.summary.on = qa.data.settings.summary = m.on;
+      if (m.type === 'save') {
+        Object.assign(qa.data.settings, m.patch);
+        return { ...qa.data, ok: true };
+      }
+    };
+  });
+  await s.locator('#settings-search').fill('summary language');
+  assert.ok(await select.isVisible());
+  assert.ok(await s.locator('#language').isHidden());
+  await s.evaluate(() => qa.emit({ type: 'focus', field: 'summary-language' }));
+  assert.equal(await select.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle !== 'none'), true);
+  await select.selectOption('en');
+  assert.deepEqual(await s.evaluate(() => qa.sent.find(m => m.type === 'save').patch), { summary_language: 'en' });
+  assert.equal(await s.locator('#language').inputValue(), 'hi');
+  await s.locator('#summary').uncheck();
+  assert.ok(await select.isHidden());
+  await s.locator('#summary').check();
+  assert.equal(await select.inputValue(), 'en');
+  await select.selectOption('auto');
+  assert.equal(await s.evaluate(() => qa.data.settings.summary_language), 'auto');
+});
+
 test('the summary focus grows, hides with the switch and keeps its text', async (t) => {
   const s = await page(t, 'settings', settings({ routes: routes() }));
   await s.evaluate(() => { window.qa.reply = (m) => { if (m.type === 'feature-on') window.qa.data.features[m.feature].on = m.on; }; });
@@ -565,7 +790,7 @@ test('signed-out controls on each platform', async (t) => {
         qa.data.answerHere.ready = false;
         qa.emit({ type: 'changed' });
       }, { state, fix, signedIn });
-      assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+      assert.equal(await s.locator('#summary-card .info:not(#summary-info, #summary-language-info)').count(), 0, 'only summary fallback and language have help');
       assert.equal(await s.locator('#ask-default').isVisible(), signedIn);
       assert.equal(await s.locator('#ask-signed-out').isVisible(), !signedIn);
       assert.doesNotMatch(await s.locator('#tab-ai').innerText(), /;|undefined|null/);
@@ -644,7 +869,7 @@ test('Open during calls requires a chosen, set-up assistant and names it', async
       assert.equal(await row.evaluate((el) => getComputedStyle(el, '::after').content), JSON.stringify(hint));
     } else assert.equal(await row.getAttribute('tabindex'), null);
     assert.equal(await s.locator('#open-during-name').textContent(), name ? `Open ${name}` : 'Open');
-    assert.equal(await s.locator('#summary-card .info:not(#summary-info)').count(), 0, 'one ⓘ only, the summary fallback');
+    assert.equal(await s.locator('#summary-card .info:not(#summary-info, #summary-language-info)').count(), 0, 'only summary fallback and language have help');
   }
 });
 
@@ -2526,7 +2751,7 @@ test('Account, Calendar and Shortcuts keep single-action rows and shell parity',
   assert.equal(await p.locator('#key-record').getAttribute('title'), 'Option+Shift+C');
   assert.equal(await p.locator('#key-record').evaluate(el => el.closest('.row').getBoundingClientRect().height), 44);
   assert.equal(await p.locator('#key-stop').getAttribute('aria-label'), 'Stop shortcut: Option+Shift+Period');
-  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Minimise shortcut: Option+Shift+M');
+  assert.equal(await p.locator('#key-minimise').getAttribute('aria-label'), 'Shrink shortcut: Option+Shift+M');
   await p.locator('#key-record').click();
   assert.equal(await p.locator('#key-record').textContent(), 'Press the keys…');
   assert.match(await p.locator('#key-record').getAttribute('aria-label'), /^Record shortcut: Press the keys/);
@@ -2563,6 +2788,226 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
     await p.locator('#settings-search').fill('');
     assert.deepEqual(await drawers(), before, `drawers restored after ${query}`);
   }
+});
+
+test('Settings search announces its result count once, assertively, after typing settles, and leaves the tabs\' state alone', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const status = p.locator('#search-status');
+  const input = p.locator('#settings-search');
+  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 3000 });
+  // VoiceOver drops polite changes made while a text field has focus, so the settled count is assertive.
+  assert.equal(await status.getAttribute('aria-live'), 'assertive');
+  assert.equal(await status.getAttribute('aria-atomic'), 'true');
+  // One announcement path: the live region alone. Nothing refers to it, or a screen reader reads the count twice.
+  assert.equal(await input.getAttribute('aria-describedby'), null);
+  assert.equal(await p.evaluate(() => [...document.querySelectorAll('[aria-describedby],[aria-labelledby],[aria-owns],[aria-controls],[aria-details]')].filter((n) => ['aria-describedby', 'aria-labelledby', 'aria-owns', 'aria-controls', 'aria-details'].some((a) => (n.getAttribute(a) || '').split(/\s+/).includes('search-status'))).length), 0);
+  assert.equal(await p.locator('.search-wrap [role="status"], .search-wrap [aria-live], .search-wrap [role="alert"]').count(), 1, 'one live region in the search block');
+  assert.equal(await status.evaluate((el) => el.childNodes.length), 0, 'present and empty from the start');
+  assert.equal(await status.textContent(), '', 'silent until a search');
+  assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
+
+  // Typing: nothing is announced per keystroke; the count follows once typing stops.
+  await input.pressSequentially('silence', { delay: 20 });
+  assert.equal(await status.textContent(), '', 'not announced while typing');
+  const rows = await p.evaluate(() => document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length);
+  assert.ok(rows >= 1);
+  await heard(rows === 1 ? '1 result' : `${rows} results`);
+  assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0, 'no per-section signal');
+  assert.equal(await p.locator('#tabbtn-general').getAttribute('aria-selected'), 'true', 'tab selection for arrow keys is untouched');
+  assert.equal(await p.locator('.tabs [role="tab"][aria-selected="true"]').count(), 1);
+
+  await input.fill('claude');
+  await heard(await p.evaluate(() => {
+    const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length;
+    return n === 1 ? '1 result' : `${n} results`;
+  }));
+
+  await input.fill('zzzz');
+  await heard('No results');
+  assert.equal(await p.locator('#search-empty-title').textContent(), 'No settings match “zzzz”');
+
+  // A count not yet announced is dropped when the search is cleared, and Esc and both Clear buttons still work.
+  await input.fill('silence');
+  await input.press('Escape');
+  assert.equal(await status.textContent(), '', 'Esc empties the region at once');
+  await p.waitForTimeout(1300);
+  assert.equal(await status.textContent(), '', 'a pending count never lands after the search was cleared');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+
+  await input.fill('zzzz');
+  await heard('No results');
+  await p.locator('#search-empty-clear').click();
+  assert.equal(await status.textContent(), '');
+  await input.fill('silence');
+  await heard(rows === 1 ? '1 result' : `${rows} results`);
+  await p.locator('#settings-search-clear').click();
+  assert.equal(await status.textContent(), '', 'Clear search empties the announcement');
+  assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
+  const box = await status.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+  assert.deepEqual(box, [1, 1], 'the live region takes no room');
+});
+
+test('Settings search fills the count region once per settled query: empty until the settle, equal counts and refreshes counted', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const input = p.locator('#settings-search');
+  // The ACTUAL nodes: every text node added to the region and every removal, with times from the last keystroke.
+  await p.evaluate(() => {
+    const region = document.getElementById('search-status');
+    const log = window.__live = [];
+    window.__lastKey = performance.now();
+    document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+        for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear', after: Math.round(performance.now() - window.__lastKey) });
+        if (r.type === 'characterData') log.push({ kind: 'mutated-in-place', text: r.target.textContent });
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  const log = () => p.evaluate(() => window.__live);
+  const adds = async () => (await log()).filter((e) => e.kind === 'add');
+  const region = () => p.locator('#search-status').textContent();
+  const count = () => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
+
+  // 1. A typing burst: empty through the settle, then exactly one node, filled no earlier than the settle.
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(800);
+  assert.equal(await region(), '', 'empty before the settle');
+  assert.deepEqual(await log(), [], 'nothing added, nothing cleared, before the settle');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  const first = await count();
+  await p.waitForTimeout(2000); // long enough for any second fill
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text]), [['add', first]], 'one node for the whole burst, nothing mutated in place');
+  assert.ok((await adds())[0].after >= 880, `filled after the 900 ms settle (${(await adds())[0].after} ms)`);
+  assert.match(first, /^(\d+ results|1 result)$/, 'short spoken text');
+  assert.equal(await region(), first);
+
+  // 2. A background refresh with the same query and count leaves the settled region alone, and one that lands during the settle adds no second fill.
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(1500);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add'], 'no clear and no second fill after a refresh');
+  await input.fill('silenc');
+  await input.fill('silence');
+  await p.waitForTimeout(300);
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add', 'clear', 'add'], 'the re-typed query settles once; the refresh in the middle added nothing');
+
+  // 3. A NEW query with the same count is announced again: emptied, then filled once.
+  const before = (await log()).length;
+  await input.fill('silenc');
+  assert.equal(await count(), first, 'the shorter query has the same count');
+  await p.waitForTimeout(500);
+  assert.equal(await region(), '', 'emptied on the change');
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).slice(before).map((e) => [e.kind, e.text ?? null]), [['clear', null], ['add', first]]);
+
+  // 4. Esc empties it at once and a pending count never lands.
+  await input.fill('silence');
+  await input.press('Escape');
+  await p.waitForTimeout(1500);
+  assert.equal(await region(), '');
+  assert.equal((await adds()).length, 3, 'nothing was added after Esc');
+});
+
+// The count region as the ACTUAL nodes added and removed, timed from the last input event.
+const watchCountRegion = (p) => p.evaluate(() => {
+  const log = window.__live = [];
+  window.__lastKey = performance.now();
+  document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+      for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear' });
+    }
+  }).observe(document.getElementById('search-status'), { childList: true, characterData: true, subtree: true });
+});
+const settingsSearchPage = async (t, over = {}) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' }, ...over };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  await watchCountRegion(p);
+  return p;
+};
+const shownCount = (p) => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
+
+test('Settings search: every input event restarts the 900 ms wait, spaces and case changes included', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  // "record", 680 ms, Space, 390 ms, "a": the count of "record" must not be spoken 208 ms after the Space.
+  await input.pressSequentially('record', { delay: 20 });
+  await p.waitForTimeout(680);
+  await p.keyboard.press('Space');
+  await p.waitForTimeout(390);
+  assert.deepEqual(await log(), [], 'nothing spoken 390 ms after the space');
+  await p.keyboard.type('a');
+  await p.waitForTimeout(800);
+  assert.deepEqual(await log(), [], 'nothing before 900 ms with no input');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1, 'one count for the whole multi-word burst');
+  assert.ok(adds[0].after >= 880, `spoken ${adds[0].after} ms after the last input`);
+  assert.equal(adds[0].text, await shownCount(p), 'the count of the final query');
+
+  // A case-only edit is input too.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(600);
+  await input.fill('SILENCE');
+  await p.waitForTimeout(600);
+  assert.deepEqual((await log()).filter((e) => e.kind === 'add'), [], 'a case-only edit restarted the wait');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const again = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(again.length, 1);
+  assert.ok(again[0].after >= 880);
+});
+
+test('Settings search: a refresh never speaks a settled count again, and only updates a pending one', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  const refresh = (updates) => p.evaluate((u) => { qa.data.updates = u; qa.emit({ type: 'changed' }); }, updates);
+  // Settled "update": the count changes with the data (current to none to current), and the region stays exactly as it was.
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  const settled = await shownCount(p);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]]);
+  await refresh(null);
+  await p.waitForTimeout(300);
+  const changed = await shownCount(p);
+  assert.notEqual(changed, settled, 'the refresh really changed the count');
+  await p.waitForTimeout(1500);
+  await refresh({ state: 'current' });
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]], 'no clear and no new speech after any refresh');
+  assert.equal(await p.locator('#search-status').textContent(), settled);
+
+  // Pending: the refresh updates the count that will be spoken and does not move the deadline.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForTimeout(300);
+  await refresh(null);
+  await p.waitForTimeout(100);
+  assert.equal(await shownCount(p), changed);
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1);
+  assert.equal(adds[0].text, changed, 'the updated count is spoken');
+  assert.ok(adds[0].after >= 880 && adds[0].after <= 1200, `the deadline stayed at the last input (${adds[0].after} ms)`);
 });
 
 test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {

@@ -14,7 +14,7 @@ const SF = require('../lib/secret-file');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-secret-'));
 const POSIX = process.platform !== 'win32'; // Windows has no owner-only file mode to read back
 const mode = (file) => fs.statSync(file).mode & 0o777;
-const SIGN_IN = { api_key: 'sk-a-test-key-0123456789', email: 'someone@example.com' };
+const SIGN_IN = { api_key: ['fake', 'saved', 'sign-in'].join('-'), email: 'someone@example.com' };
 
 test('a sealed secret opens with its key and with nothing else', () => {
   const key = crypto.randomBytes(32);
@@ -23,7 +23,7 @@ test('a sealed secret opens with its key and with nothing else', () => {
   assert.ok(SF.isSealed(sealed));
   assert.equal(sealed.subarray(0, 4).toString('latin1'), 'CMSF', 'the file says what it is');
   assert.equal(SF.open(key, sealed), text);
-  assert.ok(!sealed.includes(Buffer.from('sk-a-test-key')), 'never the plain text');
+  assert.ok(!sealed.includes(Buffer.from(SIGN_IN.api_key)), 'never the plain text');
   assert.notDeepEqual(SF.seal(key, text), sealed, 'a fresh nonce each time');
   assert.equal(SF.open(key, SF.seal(key, '')), '', 'an empty text is still a text');
 

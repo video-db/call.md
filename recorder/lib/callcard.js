@@ -100,6 +100,7 @@ const NON_CALL_APPS = new Set([
   'talon.exe',
   'com.aquavoice.aquavoice',
   'com.electron.aqua-voice',
+  'aquavoice.macosbridge',
   'aqua voice.exe',
   'com.spokenly.app',
   'app.spokenly',

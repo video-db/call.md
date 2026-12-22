@@ -129,7 +129,7 @@ test('recognized non-call microphone apps (screen recorders, dictation, voice as
     'com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper',
     'com.Offrun.dev', 'Offrun.EXE', 'com.prakashjoshipax.VoiceInk', 'com.seewillow.WillowMac',
     'com.zeitalabs.JottleAI', 'com.pais.Handy', 'now.Typeless.desktop', 'com.gizmolabs.OpenWhispr',
-    'com.FluidApp.app', 'com.electron.Aqua-Voice', 'app.Spokenly',
+    'com.FluidApp.app', 'com.electron.Aqua-Voice', 'aquavoice.macOSBridge', 'app.Spokenly',
     'com.apple.inputmethod.ironwood', 'com.talonvoice.talon', 'com.aquavoice.aquavoice', 'com.spokenly.app', 'voiceaccess.exe',
     // Voice assistants
     'com.apple.siri', 'com.apple.assistantd', 'com.microsoft.copilot', 'com.openai.chat', 'com.openai.chat.helper', 'com.anthropic.claudefordesktop',

@@ -238,6 +238,8 @@ const run = (file, args, timeout = 5 * 60 * 1000) =>
 
 function createUpdater({
   enabled = true,
+  onState = () => {},
+  now = () => performance.now(),
   version,
   appPath, // the installed Call.md.app
   updatesDir,
@@ -266,6 +268,8 @@ function createUpdater({
   let status = { state: 'idle' };
   function show(next) {
     status = next;
+    // A closing window must not break the download stream.
+    try { onState(next); } catch (error) { log(`update status: ${error.message}`); }
   }
   const failuresFile = path.join(updatesDir, 'failures.json');
   const failures = () => {
@@ -358,7 +362,9 @@ function createUpdater({
     fs.writeFileSync(userPath(failuresFile), JSON.stringify(counts));
   }
 
-  async function download(file, to) {
+  async function download(file, to, version) {
+    let last = now();
+    show({ state: 'downloading', version, progress: 0 });
     const response = await fetchImpl(file.url, {
       signal: AbortSignal.timeout(30 * 60 * 1000),
     });
@@ -370,10 +376,16 @@ function createUpdater({
       transform(chunk, _encoding, done) {
         size += chunk.length;
         if (size > file.size) return done(new Error('download is larger than the feed says'));
+        const progress = Math.floor(100 * size / file.size);
+        if (progress > status.progress && (progress === 100 || now() - last >= 250)) {
+          last = now();
+          show({ state: 'downloading', version, progress });
+        }
         hash.update(chunk);
         done(null, chunk);
       },
     }), fs.createWriteStream(userPath(to), { mode: 0o600 }));
+    show({ state: 'preparing', version });
     if (size !== file.size || hash.digest('hex') !== file.sha256)
       throw new Error('download does not match the feed');
   }
@@ -467,6 +479,7 @@ function createUpdater({
     const zip = path.join(dir, 'update.zip');
     let app;
     try {
+      if (fs.existsSync(userPath(zip))) show({ state: 'preparing', version: payload.version });
       app = await unpack(dir, payload, file);
     } catch (error) {
       try {
@@ -475,7 +488,7 @@ function createUpdater({
         throw error;
       }
       fs.rmSync(zip, { force: true });
-      await download(file, zip);
+      await download(file, zip, payload.version);
       app = await unpack(dir, payload, file);
     }
     ready = { payload, file, dir, app };
@@ -484,19 +497,21 @@ function createUpdater({
   }
 
   // Looks for a newer Call.md and downloads it. A check someone asked for says how it went;
-  // a background one changes what is shown only when it finds something.
+  // a background feed failure stays quiet until a visible check or download has begun.
   function check({ manual = false } = {}) {
-    if (installing) return Promise.resolve();
-    if (ready) {
-      if (manual) show({ state: 'ready', version: ready.payload.version });
-      return Promise.resolve();
+    if (installing || ready) return Promise.resolve(status);
+    if (busy) {
+      // A manual check may join a silent feed request, but never replaces visible progress.
+      if (manual && !['checking', 'downloading', 'preparing'].includes(status.state)) show({ state: 'checking' });
+      return manual ? Promise.resolve(status) : busy;
     }
     if (manual) show({ state: 'checking' });
-    if (!busy) busy = lookForUpdate().finally(() => (busy = null));
-    const attempt = busy;
-    return attempt.then((outcome) => {
-      if (manual || outcome.state !== 'failed') show(outcome);
-    });
+    busy = lookForUpdate().then(outcome => {
+      // A silent feed failure stays quiet. Once progress is visible it must always finish.
+      if (outcome.state !== 'failed' || ['checking', 'downloading', 'preparing'].includes(status.state)) show(outcome);
+      return status;
+    }).finally(() => { busy = null; });
+    return busy;
   }
   async function lookForUpdate() {
     try {
@@ -525,7 +540,6 @@ function createUpdater({
       }
       const file = payload.files[arch];
       if (!file) return current;
-      show({ state: 'downloading', version: payload.version });
       await stage(payload, file);
       return { state: 'ready', version: payload.version };
     } catch (error) {

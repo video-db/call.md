@@ -449,13 +449,13 @@ test('a capture program that writes no file records as before: its process ends 
 });
 
 // Run the menu's Quit handler with a manually advanced quit timer. Capture and processing use the real recorder.
-function quitMenu(recorder) {
+function quitMenu(recorder, updateReady = false) {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const quit = main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('async function shutdownAndExit'));
   const events = [], notices = [], rows = [], exits = [], timers = [];
   const Q = require('../lib/prompts');
   const questions = new Q.Questions();
-  let check;
+  let check, restartTick, restartCleared = false;
   let now = 0;
   const routes = main.match(/^function routes\([^]*?^}/m)[0];
   const busy = main.match(/^function busyWith\([^]*?^}/m)[0];
@@ -468,14 +468,16 @@ function quitMenu(recorder) {
   const signals = main.slice(main.indexOf('  const onSignal ='), main.indexOf("  process.on('uncaughtException'"));
   const system = main.match(/^  powerMonitor.on\('shutdown'[^]*?^  }\);/m)[0];
   const powerMonitor = new EventEmitter();
-  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'onSessionEnd'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
+  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
   const menu = require('node:vm').runInNewContext([quit, routes, busy, ...gates, beforeQuit, signals, system, `({
-    quitWaiting: () => Boolean(quitPending), requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
+    quitWaiting: () => Boolean(quitPending), restartForUpdate, updateView, requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, cancelFailedQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
   })`].join('\n'), {
     recorder, Q, questions, auth, NAME: 'Call.md', path, DATA: recorder.d.dataDir,
     process, app, powerMonitor, BUSY_WORDS: {}, queueMicrotask,
     store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
-    appWindow: { open: (_, { row }) => rows.push(row) },
+    appWindow: { open: (_, { row }) => rows.push(row), post() {} }, settingsOpen: () => false,
+    updater: updateReady ? { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) } : null,
+    updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
     setPill: (slot, card) => questions.set(slot, card), report: assert.fail,
     setWidgetVisible: (visible) => events.push(visible ? 'shown' : 'hidden'),
     ask: async (kind, { card }) => { events.push(kind); questions.set(kind, card); },
@@ -488,15 +490,24 @@ function quitMenu(recorder) {
     },
     Date: class extends Date { static now() { return now; } },
     setTimeout: (fn) => timers.push(fn),
-    setInterval: (fn) => (check = fn), clearInterval: () => { check = null; },
+    setInterval(fn) {
+      if (fn.name === 'checkQuit') return check = fn;
+      return restartTick = fn;
+    },
+    clearInterval(fn) {
+      if (fn === restartTick) restartCleared = true;
+      if (fn === check) check = null;
+    },
   });
   recorder.d.quitWaiting = menu.quitWaiting;
   recorder.d.recordingChanged = menu.recordingChanged;
   recorder.d.recordingStarted = () => menu.callOffQuit('start');
-  recorder.d.saveInterrupted = () => menu.callOffQuit('save failed');
+  recorder.d.saveInterrupted = () => menu.cancelFailedQuit('save failed');
   return {
     events, notices, rows, exits, timers, auth, app, process, powerMonitor, ...menu,
     quit: () => menu.requestQuit({ fromMenu: true }),
+    restartTick: () => restartTick(),
+    restartCleared: () => restartCleared,
     intent: () => questions.get('quit-now')?.intent,
     quitNow: () => menu.answerQuitNow('quit-now', questions.get('quit-now')?.intent),
     advance(ms = 4000) {
@@ -585,6 +596,25 @@ test('Quit waits through a temporary failure but stops waiting on terminal failu
   assert.equal(menu.notices.length, 2);
   await menu.quit();
   assert.deepEqual(menu.events, ['hidden', 'quit']);
+});
+
+test('delivery failure cancels both Quit and a queued update restart, even on a late tick', async t => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { c } = await recordAndStop(ctx);
+  c.fileReady();
+  await until(() => relays(c).length > 0);
+  const menu = quitMenu(ctx.rec, true);
+  menu.restartForUpdate();
+  assert.equal(menu.updateView().queued, true);
+  await menu.quit();
+  c.relayFailed();
+  assert.match(menu.notices.at(-1).body, /staying open/);
+  assert.equal(menu.updatesBusy(), false);
+  menu.restartTick();
+  assert.deepEqual(menu.exits, []);
+  assert.equal(menu.restartCleared(), true);
+  assert.equal(menu.updateView().queued, false);
 });
 
 test('Quit while finishing still allows Quit now and caps the wait at 30 minutes', async (t) => {

@@ -6347,13 +6347,25 @@ class Recorder {
     return true;
   }
 
+  // A retry can start while idle, and writing can outlast delivery. Publish both transitions.
+  trackWritingJob(jobs, meetingId, work) {
+    const wasIdle = !this.closed && !this.quitting && !this.busyWith().length;
+    const job = work.finally(() => {
+      jobs.delete(meetingId);
+      if (!this.closed && !this.quitting && !this.busyWith().length) this.publish();
+    });
+    jobs.set(meetingId, job);
+    if (wasIdle) this.publish();
+    return job;
+  }
+
   /** One generation per call, with timestamps and quotes resolved from its saved transcript. */
   summarizeMeeting(meetingId) {
     if (this.summaryJobs.has(meetingId)) return this.summaryJobs.get(meetingId);
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const file = path.join(dir, SUMMARY.SUMMARY_JSON);
     const markdownFile = path.join(dir, 'summary.md');
-    const job = Promise.resolve().then(async () => {
+    const work = Promise.resolve().then(async () => {
       const settings = this.d.getSettings();
       if (settings.summary === false || this.closed || this.quitting) return null;
       const previous = store.readJson(file, null);
@@ -6433,9 +6445,8 @@ class Recorder {
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
         return saveState({ status: 'failed', ...fallback, reason: credit ? 'credits' : 'error', message: credit ? 'Not enough VideoDB credits to write the summary.' : 'The summary could not be written.' });
       }
-    }).finally(() => this.summaryJobs.delete(meetingId));
-    this.summaryJobs.set(meetingId, job);
-    return job;
+    });
+    return this.trackWritingJob(this.summaryJobs, meetingId, work);
   }
 
   /** The AI coach's review of a whole meeting, saved in coach.json. One at a time per meeting. */
@@ -6443,7 +6454,7 @@ class Recorder {
     if (this.reviewJobs.has(meetingId)) return this.reviewJobs.get(meetingId);
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const file = path.join(dir, R.COACH_JSON);
-    const job = (async () => {
+    const work = (async () => {
       // The summary arrives first; a failed summary still allows the coach to run.
       const summaryJob = this.summaryJobs.get(meetingId);
       if (summaryJob) await summaryJob.catch(() => {});
@@ -6484,9 +6495,8 @@ class Recorder {
         this.log('warn', 'coach review failed', { meetingId, error: String(error) });
       }
       return this.renderReview(meetingId);
-    })().finally(() => this.reviewJobs.delete(meetingId));
-    this.reviewJobs.set(meetingId, job);
-    return job;
+    })();
+    return this.trackWritingJob(this.reviewJobs, meetingId, work);
   }
 
   // A recording may finish saving while a title or clip is in flight.

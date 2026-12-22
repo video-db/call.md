@@ -96,7 +96,11 @@ function harness({ select, summary, onSummary, platform, capturing, screenApi, e
   const controller = context.module.exports.createAppWindow({
     taskbar, onSummary,
     state: () => { calls.push('state'); return { calls: [] }; },
-    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed, summaryData: summary?.(id) }; },
+    detail: id => {
+      calls.push(['detail', id]);
+      if (id === 'sample') return require('../lib/sample-call').sampleDetail();
+      return id === 'missing' ? { ok: false } : { durationSec: 60, embed, summaryData: summary?.(id) };
+    },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     ...(onView ? { onView } : {}),
@@ -169,6 +173,17 @@ test('a ready summary is offered once per view, whether ready at open or after p
   assert.deepEqual(offered, ['first', 'second']);
   h.send({ type: 'view', view: 'settings' });
   assert.equal(h.controller.readySummary(), null);
+});
+
+test('the sample summary never counts toward the Summary language tip', async () => {
+  const offered = [];
+  const h = harness({ summary: () => ({ status: 'ready' }), onSummary: () => offered.push(h.controller.readySummary()) });
+  h.controller.open('first');
+  await h.invoke({ type: 'call', id: 'first' });
+  await h.invoke({ type: 'call', id: 'sample' });
+  assert.equal(h.controller.readySummary(), null);
+  await h.invoke({ type: 'call', id: 'second' });
+  assert.deepEqual(offered, ['first', 'second']);
 });
 
 test('a missing call does not become the selected player target', async () => {

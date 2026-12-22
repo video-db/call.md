@@ -134,9 +134,29 @@ test('a service website without a join link cannot override the browser', async 
   }
 });
 
+test('join-shaped paths on help and non-meeting hosts keep the browser icon and label', async () => {
+  const chrome = { requests: ['com.google.chrome'], icon: 'com.google.chrome', label: 'Google Chrome' };
+  for (const subdomain of ['support', 'community', 'explore', 'blog', 'developers', 'marketplace', 'status', 'learn']) {
+    for (const domain of ['zoom.us', 'zoom.com']) {
+      const link = `https://${subdomain}.${domain}/j/123456789`;
+      assert.deepEqual(await browserCard([{ ...meeting, link }]), chrome, link);
+    }
+  }
+  for (const link of [
+    'https://support.google.com/abc-defg-hij',
+    'https://support.microsoft.com/l/meetup-join/meeting/0',
+    'https://support.teams.microsoft.com/l/meetup-join/meeting/0',
+    'https://help.webex.com/meet/room',
+    'https://support.webex.com/join/room',
+  ]) {
+    assert.deepEqual(await browserCard([{ ...meeting, link }]), chrome, link);
+  }
+});
+
 test('matching join links can identify the service, ignoring events outside the matching window', async () => {
   const later = { ...meet, start: new Date(now + 20 * 60000).toISOString() };
   for (const [link, label] of [
+    ['https://acme.zoom.us/j/123456789', 'Zoom'],
     ['https://example.zoom.us/wc/join/123456789', 'Zoom'],
     ['https://zoom.us/wc/123456789/join?from=calendar', 'Zoom'],
     [meet.link, 'Meet'],

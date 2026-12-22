@@ -1131,8 +1131,10 @@ const serviceIcons = {
 function joinService(link) {
   const service = CC.linkApp(link);
   if (!service) return null;
-  const { protocol, pathname } = new URL(link);
-  if (protocol !== 'https:') return null;
+  const { protocol, hostname, pathname } = new URL(link);
+  if (protocol !== 'https:' || /^(?:support|help)\./.test(hostname)) return null;
+  // Keep company vanity domains, but exclude Zoom's own non-meeting sites.
+  if (service === 'Zoom' && /^(?:community|explore|blog|developers|marketplace|status|learn)\./.test(hostname)) return null;
   const path = pathname.replace(/\/$/, '');
   if (service === 'Zoom' && /^\/(?:j\/\d+|wc\/(?:join\/\d+|\d+\/join))$/.test(path)) return service;
   if (service === 'Meet' && /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(path)) return service;

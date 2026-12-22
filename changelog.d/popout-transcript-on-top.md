@@ -1,1 +1,0 @@
-- **Mac, Windows, X11 and XWayland:** The transcript pop-out stays on top without taking focus.

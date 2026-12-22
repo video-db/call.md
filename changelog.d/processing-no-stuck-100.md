@@ -1,1 +1,0 @@
-- A processing call no longer shows a stuck “100%” while it finishes.

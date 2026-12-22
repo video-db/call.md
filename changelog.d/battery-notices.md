@@ -1,1 +1,0 @@
-- Call.md warns of low battery, then stops and saves at 5% or less.

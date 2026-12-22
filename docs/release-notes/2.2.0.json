@@ -1,0 +1,89 @@
+{
+  "version": "2.2.0",
+  "entries": [
+    {
+      "fragment": "battery-notices.md",
+      "text": "- Call.md warns of low battery, then stops and saves at 5% or less.",
+      "number": 209,
+      "type": "improvement"
+    },
+    {
+      "fragment": "chatgpt-desktop-calls.md",
+      "text": "- ChatGPT and Codex can read a call you allow, for 15 minutes.",
+      "number": 199,
+      "type": "improvement"
+    },
+    {
+      "fragment": "claude-desktop-calls.md",
+      "text": "- The Claude app can read a call you allow, for 15 minutes.",
+      "number": 198,
+      "type": "feature"
+    },
+    {
+      "fragment": "mac-move-quits.md",
+      "text": "- **Mac:** Move to Applications now quits and reopens Call.md from Applications at once.",
+      "number": 223,
+      "type": "fix"
+    },
+    {
+      "fragment": "meeting-card.md",
+      "text": "- Recognize detected calls by app icon and dismiss the card without hovering.",
+      "number": 238,
+      "type": "improvement"
+    },
+    {
+      "fragment": "pin-capture-0310.md",
+      "text": "- Call.md records while another VideoDB recorder, like Record.md, is running.",
+      "number": 224,
+      "type": "fix"
+    },
+    {
+      "fragment": "popout-transcript-on-top.md",
+      "text": "- **Mac, Windows, X11 and XWayland:** The transcript pop-out stays on top without taking focus.",
+      "number": 214,
+      "type": "improvement"
+    },
+    {
+      "fragment": "processing-no-stuck-100.md",
+      "text": "- A processing call no longer shows a stuck “100%” while it finishes.",
+      "number": 229,
+      "type": "improvement"
+    },
+    {
+      "fragment": "settings-search-count-once.md",
+      "text": "- Settings search now announces the result count once to screen readers.",
+      "number": 222,
+      "type": "fix"
+    },
+    {
+      "fragment": "slow-processing.md",
+      "text": "- Slow recordings stay processing instead of being marked failed too early.",
+      "number": 207,
+      "type": "improvement"
+    },
+    {
+      "fragment": "stop-during-start.md",
+      "text": "- Stopping a recording while it is starting now cancels it right away.",
+      "number": 206,
+      "type": "improvement"
+    },
+    {
+      "fragment": "storage-start-failed.md",
+      "text": "- Starting on a disk Call.md can't save to now says to check the disk.",
+      "number": 213,
+      "type": "improvement"
+    },
+    {
+      "fragment": "summary-language.md",
+      "text": "- Choose one language for new summaries, even when speakers switch languages.",
+      "number": 212,
+      "type": "improvement"
+    },
+    {
+      "fragment": "window-start-failed.md",
+      "text": "- A window recording that can't see the window now says what to do.",
+      "number": 211,
+      "type": "improvement"
+    }
+  ]
+}

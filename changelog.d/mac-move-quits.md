@@ -1,1 +1,0 @@
-- **Mac:** Move to Applications now quits and reopens Call.md from Applications at once.

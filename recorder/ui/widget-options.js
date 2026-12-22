@@ -476,7 +476,7 @@ function fillMore() {
     moreItem('Recent calls', { cls: `recent-item${recentOpen ? ' on' : ''}`, key: '‹', onClick: () => (recentOpen ? closeRecent() : openRecent()) }),
     moreItem('Settings', { key: ON_MAC ? '⌘,' : '', onClick: act('settings') }),
     moreItem('Send feedback', { onClick: act('feedback') }),
-    ...(canMinimise() ? [moreItem('Minimise controls', { key: state.keys?.minimise || '', onClick: () => { closeMore(); chooseCompact(true); } })] : []),
+    ...(canMinimise() ? [moreItem('Shrink controls', { key: state.keys?.minimise || '', onClick: () => { closeMore(); chooseCompact(true); } })] : []),
     moreItem('Hide controls', { onClick: act('hide') }),
     moreItem('Quit Call.md', { cls: 'quit', key: ON_MAC ? '⌘Q' : '', onClick: act('quit') }),
   ];

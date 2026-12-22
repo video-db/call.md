@@ -454,7 +454,10 @@ try {
   assert.deepEqual(await page.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files']);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.row-menu').count(), 0);
-  assert.match(await page.locator('.call-row').innerText(), /42%/);
+  // The fixture's 42% was saved by another run (the check writes it before Call.md starts): not live, so no number
+  // shows until a fresh update arrives (lib/progress-display.js), never a stale or stuck percent.
+  assert.match(await page.locator('.call-row').innerText(), /Processing/);
+  assert.doesNotMatch(await page.locator('.call-row').innerText(), /\d+%/);
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
   assert.equal(await page.locator('#call-search').evaluate(el => document.activeElement === el), true);
   await page.locator('#call-search').fill('Taylor');
@@ -483,7 +486,9 @@ try {
   assert.doesNotMatch(connectOut, /Ask about any call in|Copy MCP address|Other apps/, 'no Claude, ChatGPT or other apps signed out');
   assert.match(connectOut, /Developer tools\s*Claude Code\s*Codex/, 'Developer tools stay, in one quiet row');
   assert.deepEqual(await page.locator('.dev-tools .agent-toggle').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label'))), ['Add to Claude Code', 'Add to Codex'], 'what a click does is in the tip');
-  assert.equal(await page.locator('.connect-group .connect-row').count(), 1);
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 2, 'signed out: On this computer stays (ChatGPT and Codex, Developer tools; the Claude app is not on this test computer)');
+  assert.deepEqual(await page.locator('.connect-chapter').allTextContents(), ['On this computer']);
+  assert.doesNotMatch(connectOut, /Signed in as/, 'no account footer signed out');
   await shot('connect-signed-out-dark');
   await page.locator('#nav-calls').click(); await page.locator('.call-row').click();
   await page.locator('.time-chip').first().waitFor();
@@ -548,7 +553,8 @@ try {
   // hairline sections, an owner only from "Owner: …", tonal-ember ticks kept in the call's folder, Copy summary, Coach's numbers, pins.
   assert.equal(await page.locator('.steps').count(), 0);
   assert.equal(await page.locator('#status-strip').isHidden(), true, 'notes are ready, so no status strip');
-  await page.waitForFunction(() => /Recording\s*·\s*42%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && Boolean(document.querySelector('#player-slot .ph-bar')));
+  // The same saved 42% on the call page: the calm spinner, no number.
+  await page.waitForFunction(() => /Processing recording/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || '') && !/\d+%/.test(document.querySelector('#player-slot .player-placeholder')?.innerText || ''));
   await shot('call-processing-dark');
   assert.match(await page.locator('.read').innerText(), /^Summary · \d+ min read$/i);
   assert.equal(await page.locator('.jump').count(), 0, 'no jump chip row in Summary');
@@ -695,7 +701,8 @@ try {
   assert.match(await chatgptRow.innerText(), /ChatGPT\s*Connect$/, 'one action on the row, no status words');
   const connectText = await page.locator('#content').innerText();
   assert.doesNotMatch(connectText, /Connected|Added|Open again|Done|AI Apps|Copy address|How to connect/, 'one name per thing; never Connected while VideoDB can\'t say so');
-  assert.equal(await page.locator('.connect-group .connect-row').count(), 4, 'Connect is one grouped list: Claude, ChatGPT, other apps, Developer tools');
+  assert.equal(await page.locator('.connect-group .connect-row').count(), 5, 'Connect: Claude, ChatGPT and other apps, then On this computer: ChatGPT and Codex, Developer tools');
+  assert.deepEqual(await page.locator('.connect-chapter').allTextContents(), ['On this computer']);
   // Developer tools: Add to Codex puts a Call.md skill in Codex; Remove from Codex takes it out. Nothing is written before the click.
   const codexSkill = path.join(agentsHome, '.agents', 'skills', 'call-md-calls', 'SKILL.md');
   assert.equal(fs.existsSync(codexSkill), false);
@@ -976,7 +983,7 @@ try {
   const tab = settings.locator('#tab-ai');
   assert.deepEqual(await tab.locator('h2').allTextContents(), ['Default AI app', 'In Call.md']);
   assert.doesNotMatch(await tab.innerText(), /;|Not set up|App installed|Ready|Preview|Ask opens here/);
-  assert.equal(await tab.locator('#summary-card .info:not(#summary-info), .badge, .tag, .opens svg').count(), 0, 'one ⓘ only, the summary fallback');
+  assert.equal(await tab.locator('#summary-card .info:not(#summary-info, #summary-language-info), .badge, .tag, .opens svg').count(), 0, 'only summary fallback and language have help');
   assert.equal(await tab.evaluate((t) => [...t.querySelectorAll('*')].some((n) => getComputedStyle(n).textDecorationLine.includes('underline'))), false);
   const loaded = await settings.evaluate(() => window.callmd.invoke('settings', { type: 'load' }));
   assert.equal(loaded.assistants.chatgpt.found, 'codex');
@@ -1196,7 +1203,7 @@ try {
   // The window's tip (lib/tips.js): with no assistant set up to ask in, a few days after the Saved card offered it, the window opening shows "Ask about any call" at
   // the foot of the sidebar, above the credit; × closes it, and the × counts.
   {
-    const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus'];
+    const TIPS = ['live-ask', 'shortcut', 'pop-out', 'pin', 'screen-pause', 'answer-here', 'open-calls', 'connect', 'meetings', 'summary-focus', 'summary-language'];
     const seen = Object.fromEntries(TIPS.filter((t) => t !== 'connect').map((t) => [t, { shown: 1, done: true, closed: 0, last: 0 }]));
     const saved = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'));
     // The connect tip is the second unasked offer, a few days after the first Saved card's (lib/connect-card.js).

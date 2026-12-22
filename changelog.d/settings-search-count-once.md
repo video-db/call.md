@@ -1,0 +1,1 @@
+- Settings search now announces the result count once to screen readers.

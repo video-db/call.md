@@ -14,7 +14,7 @@ const VIEWS = new Set(['calls', 'connect', 'settings', 'whats-new']);
  * flushes pending edits and releases shortcut capture while keeping the renderer ready for the next visit.
  * onShown runs whenever the window opens or comes to the front (main.js may put a tip in its sidebar then).
  */
-function createAppWindow({ state, detail, action, onSelect = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, onDismiss = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
+function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary = () => {}, onShown = () => {}, onView = () => {}, onNavigate = () => {}, onDismiss = () => {}, background = () => '#18191b', log = () => {}, settings = {}, taskbar = null }) {
   const { onContents = () => {}, onClosed = () => {}, capturing = () => false } = settings;
   let paneOpen = false;
   let openingTab = null, openingRows;
@@ -26,6 +26,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
   let view = 'calls'; // what the window shows, for a page that is still loading
   let ready = false;
   let loaded = null;
+  let readySummary = null;
   let refreshTimer = null;
   const x11 = process.platform === 'linux' && windows.shapeWidget(process.platform, process.env);
 
@@ -187,7 +188,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     focusRow = row;
     openingNotes = Boolean(wanted === 'whats-new' && notes);
     openingSeeIt = pulse || note ? { ...(pulse && { pulse }), ...(note && { note }) } : null;
-    selected = id; loaded = null;
+    selected = id; loaded = null; readySummary = null;
     view = id ? 'calls' : VIEWS.has(wanted) ? wanted : 'calls';
     if (win && !win.isDestroyed()) {
       sendOpen();
@@ -280,6 +281,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     'open-calls': 'general',
     'answer-here': 'ai',
     'summary-prompt': 'ai',
+    'summary-language': 'ai',
     'meetings-sync': 'calendar',
     'meetings-setup': 'calendar',
   };
@@ -314,6 +316,11 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
         const model = detail(msg.id);
         if (model.ok !== false) {
           selected = msg.id;
+          // The call can open while the summary is still being written. Ignore subsequent refreshes.
+          const readyId = model.summaryData?.status === 'ready' ? msg.id : null;
+          const arrived = readyId && readyId !== readySummary;
+          readySummary = readyId;
+          if (arrived) onSummary();
           if (loaded !== msg.id || msg.open === true) {
             loaded = msg.id;
             Promise.resolve(onSelect(msg.id)).then(refresh).catch(error => log('warn', 'call refresh failed', { error: String(error) }));
@@ -342,6 +349,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     // The page says where Settings goes (its main area, below the toolbar), and when it leaves Settings.
     if (msg.type === 'view' && (VIEWS.has(msg.view) || msg.view === 'call')) {
       view = msg.view === 'call' ? 'calls' : msg.view;
+      if (msg.view !== 'call') readySummary = null;
       onNavigate(msg.view);
       // analytics: which page, from the fixed list above; never the Get started sample (lib/sample-call.js), which is made up
       if (msg.sample !== true) onView(msg.view);
@@ -359,6 +367,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onShown =
     Promise.resolve(action(msg)).catch(error => log('warn', 'app window action failed', { error: String(error) }));
   });
   return {
+    readySummary: () => readySummary,
     open, reveal, refresh, openSettings, settingsVisible: () => paneOpen,
     /** A message for the Settings pane (the Get started pointer's ring: lib/education.js). */
     settingsPost: (message) => settingsMessage(message),

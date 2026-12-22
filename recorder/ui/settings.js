@@ -188,7 +188,7 @@ function keyCaps(accel) {
 }
 
 // The button's accessible name keeps the action, so a screen reader hears what the keys do and not only the keys.
-const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Minimise shortcut' };
+const KEY_ACTIONS = { record: 'Record shortcut', stop: 'Stop shortcut', minimise: 'Shrink shortcut' };
 
 function showKeys() {
   for (const which of ['record', 'stop', 'minimise']) {
@@ -284,7 +284,7 @@ document.addEventListener(
     const accel = [...mods, key].join('+');
     const other = Object.keys(keys).find(name => name !== capturing && sameKeys(accel, keys[name]));
     if (other) {
-      message([other, capturing].includes('minimise') ? 'Minimise controls needs its own shortcut. Pick another one.' : texts.sameAsOther, true);
+      message([other, capturing].includes('minimise') ? 'Shrink controls needs its own shortcut. Pick another one.' : texts.sameAsOther, true);
       return;
     }
     keys[capturing] = accel;
@@ -299,7 +299,7 @@ for (const which of ['record', 'stop', 'minimise']) {
 }
 $('use-suggested').addEventListener('click', () => {
   endCapture();
-  if (sameKeys(suggested, keys.minimise)) return message('Minimise controls already uses this shortcut.', true);
+  if (sameKeys(suggested, keys.minimise)) return message('Shrink controls already uses this shortcut.', true);
   if (sameKeys(suggested, keys.stop)) {
     message(texts.sameAsOther, true);
     return;
@@ -355,7 +355,10 @@ $('summary-prompt').addEventListener('input', () => {
 });
 $('summary-prompt').addEventListener('blur', saveSummaryPrompt);
 $('open-during').addEventListener('change', () => save({ assistants: { open_during: $('open-during').checked } }));
-function summaryFollows() { $('summary-prompt').hidden = !$('summary').checked; }
+function summaryFollows(on) {
+  $('summary-prompt').hidden = !on;
+  $('summary-language-row').hidden = !on;
+}
 // Navigation keeps the page alive. Window teardown can still happen before the hide message.
 function flushPrompts() {
   clearTimeout(promptTimer);
@@ -368,6 +371,7 @@ function flushPrompts() {
   if (Object.keys(patch).length) window.callmd.send('settings', { type: 'save-now', patch });
 }
 window.addEventListener('beforeunload', flushPrompts);
+$('summary-language').addEventListener('change', () => save({ summary_language: $('summary-language').value }));
 $('language').addEventListener('change', () => save({ language: $('language').value }));
 $('reminders').addEventListener('change', () => {
   const minutes = Number($('reminders').value);
@@ -613,16 +617,12 @@ function apply(data, { initial = false } = {}) {
   if (!capturing) keys = { record: (s.hotkeys && s.hotkeys.record) || '', stop: (s.hotkeys && s.hotkeys.stop) || '', minimise: s.hotkeys?.minimise || '' };
   showKeys();
   if (initial) {
-    $('language').replaceChildren(
-      ...data.languages.map((l) => {
-        const o = document.createElement('option');
-        o.value = l.code;
-        o.textContent = l.label;
-        return o;
-      })
-    );
+    for (const id of ['language', 'summary-language']) {
+      $(id).replaceChildren(...data.languages.map(l => new Option(l.label, l.code)));
+    }
   }
   $('language').value = s.language || 'auto';
+  $('summary-language').value = s.summary_language || 'auto';
   $('reminders').value = String(s.reminders.enabled === false ? 0 : s.reminders.lead_minutes || 2);
   $('coaching').checked = s.coaching !== false;
   $('call-action').value = s.detect_calls === false ? 'off' : s.call_action === 'record' ? 'record' : 'ask';
@@ -647,7 +647,7 @@ function apply(data, { initial = false } = {}) {
   $('names').checked = s.speaker_names !== false;
   showMuted(data.mutedApps);
   $('summary').checked = s.summary !== false;
-  summaryFollows();
+  summaryFollows($('summary').checked);
   $('open-during').checked = !$('open-during').disabled && s.assistants?.open_during === true;
   $('review').checked = s.review !== false;
   $('captions').checked = s.captions !== false;
@@ -747,6 +747,7 @@ const FIELD_TABS = {
   'open-calls': 'general',
   'answer-here': 'ai',
   'summary-prompt': 'ai',
+  'summary-language': 'ai',
   'meetings-sync': 'calendar',
   'meetings-setup': 'calendar',
 };
@@ -757,6 +758,7 @@ const searchClear = $('settings-search-clear');
 const searchHeading = $('search-heading');
 const searchEmpty = $('search-empty');
 const searchEmptyTitle = $('search-empty-title');
+const searchStatus = $('search-status');
 const searchChapters = new Map();
 for (const t of TABS) {
   const ch = document.createElement('div');
@@ -822,7 +824,32 @@ function syncDrawers(searching) {
     drawer.inert = shown ? false : !wrap.classList.contains('open');
   }
 }
-function runSearch() {
+// Screen readers: the result count, in one live region that is in the page from the start and empty until a count is due.
+// - One path: nothing else points at it (no aria-describedby on the field), or Orca reads it twice.
+// - Assertive, not polite: VoiceOver on macOS drops polite changes made while focus is in a text field (it only echoes the typing).
+// - Short spoken text ("12 results", "1 result", "No results"); the visible empty state keeps its own wording.
+// - Speech follows INPUT only. Every input event (a letter, a space, a case change) empties the region and restarts one timer;
+//   SEARCH_ANNOUNCE_MS after the last input the region is filled once, with the count at that moment.
+// - A refresh (same query, data may differ) never moves the deadline and never fills a settled region: while a count is pending it
+//   only updates the count that will be spoken; after the fill it does nothing.
+// An empty query empties the region at once and drops a pending count. The look is untouched.
+const SEARCH_ANNOUNCE_MS = 900; // no input for 0.9 s: VoiceOver's typing echo has finished, so the count is not cut off
+let announceTimer = null, latestTotal = null;
+const spokenCount = (total) => (total === 0 ? 'No results' : `${total} ${total === 1 ? 'result' : 'results'}`);
+function announceSearch(total, typed = false) {
+  latestTotal = total;
+  if (total === null) {
+    clearTimeout(announceTimer);
+    announceTimer = null;
+    searchStatus.replaceChildren();
+    return;
+  }
+  if (!typed) return;
+  clearTimeout(announceTimer);
+  searchStatus.replaceChildren();
+  announceTimer = setTimeout(() => { announceTimer = null; searchStatus.replaceChildren(document.createTextNode(spokenCount(latestTotal))); }, SEARCH_ANNOUNCE_MS);
+}
+function runSearch(typed = false) {
   const raw = searchInput.value.trim();
   const q = raw.toLowerCase();
   searchClear.hidden = !searchInput.value;
@@ -842,6 +869,7 @@ function runSearch() {
       placeThumb(false);
       for (const g of $(`tab-${currentTab}`).querySelectorAll(SEGS)) slideSeg(g, false);
     }
+    announceSearch(null);
     syncDrawers(false);
     return;
   }
@@ -885,6 +913,7 @@ function runSearch() {
   searchHeading.textContent = total ? `Results for “${raw}”` : 'Search';
   searchEmpty.hidden = total > 0;
   if (!total) searchEmptyTitle.textContent = `No settings match “${raw}”`;
+  announceSearch(total, typed === true);
   syncDrawers(true);
   if (mainPane) mainPane.scrollTop = 0;
 }
@@ -907,9 +936,10 @@ function clearSearch({ restoreTab = true } = {}) {
     searchChapters.get(t).classList.remove('first');
     $(`tabbtn-${t}`).classList.remove('dim');
   }
+  announceSearch(null);
   syncDrawers(false);
 }
-searchInput.addEventListener('input', runSearch);
+searchInput.addEventListener('input', () => runSearch(true));
 searchClear.addEventListener('click', () => { clearSearch(); searchInput.focus(); });
 $('search-empty-clear').addEventListener('click', () => { clearSearch(); searchInput.focus(); });
 document.addEventListener('keydown', (e) => {
@@ -1040,7 +1070,7 @@ window.callmd.on('settings', (msg) => {
       $('ask-default').hidden = !msg.rows.credits;
       $('ai-advanced').hidden = !msg.rows.credits;
       $('ask-signed-out').hidden = msg.rows.credits;
-      $('summary-prompt').hidden = !msg.rows.summary;
+      summaryFollows(msg.rows.summary);
       $('summary-info').hidden = !msg.rows.summaryChoice;
       summaryPlaceholder.hidden = !msg.rows.summaryWidth;
       summaryPlaceholder.style.width = (msg.rows.summaryWidth || 0) + 'px';
@@ -1095,7 +1125,7 @@ window.callmd.on('settings', (msg) => {
 });
 
 // The rows a tip points at (main.js useTip): its tab shows, the row comes into view and its control takes the focus.
-const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'minimise-bar']);
+const ROWS = new Set(['key-record', 'open-calls', 'answer-here', 'meetings-sync', 'summary-prompt', 'summary-language', 'minimise-bar']);
 function focusRow(id) {
   const control = $(id);
   const tab = control && control.closest('[role="tabpanel"]');

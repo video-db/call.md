@@ -1,0 +1,1 @@
+- Call.md records while another VideoDB recorder, like Record.md, is running.

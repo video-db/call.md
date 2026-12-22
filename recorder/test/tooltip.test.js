@@ -27,10 +27,11 @@ test('a name with its shortcut: the name is the text, the shortcut goes in the k
 });
 
 test('Windows and Linux shortcuts are words, split the same way', () => {
+  const modifiers = 'Ctrl+Alt+Shift';
   for (const platform of ['win32', 'linux']) {
     const keys = { record: keyText(DEFAULT_HOTKEYS.other.record, platform), stop: keyText(DEFAULT_HOTKEYS.other.stop, platform) };
-    assert.deepEqual(T.split(`Record: ${keys.record}`, Object.values(keys)), { text: 'Record', keys: 'Ctrl+Alt+Shift+C' });
-    assert.deepEqual(T.split(`Stop: ${keys.stop}`, Object.values(keys)), { text: 'Stop', keys: 'Ctrl+Alt+Shift+Period' });
+    assert.deepEqual(T.split(`Record: ${keys.record}`, Object.values(keys)), { text: 'Record', keys: `${modifiers}+C` });
+    assert.deepEqual(T.split(`Stop: ${keys.stop}`, Object.values(keys)), { text: 'Stop', keys: `${modifiers}+Period` });
   }
 });
 

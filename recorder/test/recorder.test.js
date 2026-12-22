@@ -118,7 +118,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
     arch,
     timing: { ...FAST, pageDebounceMs: 15, ...(timing || {}) },
     meetingWatch,
-    meetingWatchTiming: { settleMs: 0, retryMs: [50, 100], heldRetryMs: 1000 },
+    meetingWatchTiming: { settleMs: 0, retryMs: [50, 100] },
   });
   assert.equal(rec.paths.meetings, meetingsDir, 'tests never write to the real ~/Call.md');
   clearInterval(rec.ticker); // tests drive the checks themselves, at the times they choose (rec.tick(now))
@@ -257,11 +257,11 @@ test('sign-in happens first when needed, then recording starts', async () => {
 
 test('a capture failure is reported plainly and leaves nothing half-started', async () => {
   const ctx = setup();
-  FakeCaptureClient.failWith = new Error('Another recorder instance is already running');
+  FakeCaptureClient.failWith = new Error('The capture program could not set up its devices');
   ctx.rec.start({});
   await ctx.rec.startPromise;
   assert.equal(ctx.rec.m, null);
-  assert.match(ctx.rec.lastError, /Quit the Call.md desktop app/);
+  assert.match(ctx.rec.lastError, /could not set up its devices/);
   assert.equal(P.listMeetingIds(ctx.dataDir).length, 0);
   await ctx.rec.shutdown();
 });
@@ -1005,6 +1005,7 @@ test('which start failures pass by themselves: timeouts, network and server erro
     new Error('Internal error: Server error: Status: 503 Service Unavailable'),
     httpError(502, 'Bad gateway'),
     new Error('VideoDB closed the live connection while it was opening.'),
+    new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'The deferred start could not reach the API' })), // capture 0.3.10: gone again by itself
   ];
   const lasting = [
     httpError(403, 'Forbidden'),
@@ -1013,9 +1014,16 @@ test('which start failures pass by themselves: timeouts, network and server erro
     authError(),
     new Error('Internal error: Server error: Status: 403 Unauthorized access to session'),
     Object.assign(new Error('Allow Call.md …'), { code: 'permission_needed' }),
-    Object.assign(new Error('Record.md is using the VideoDB recorder.'), { code: 'recorder_busy' }),
+    new Error(JSON.stringify({ code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' })),
+    new Error("Call.md can't save to this disk. Check the disk, then try again."),
+    new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' })),
+    new Error('Call.md can\'t see that window. Wake the display or choose another window.'),
     new Error('Not enough disk space to record. Free some space, then try again.'),
     new Error('The capture could not start again.'),
+    // A stop that reached the start (capture 0.3.10) is a Stop: it never starts the automatic second try.
+    new Error(JSON.stringify({ code: 'CAPTURE_INTERRUPTED', message: 'The recording was stopped while it was starting.' })),
+    Object.assign(new Error('interrupted'), { code: 'CAPTURE_INTERRUPTED' }),
+    Object.assign(new Error('The recording was cancelled before it started.'), { code: 'cancelled' }),
     null,
   ];
   for (const e of passing) assert.equal(passingStartError(e), true, String(e && e.message));
@@ -1120,6 +1128,84 @@ test('a refusal from VideoDB is not tried again: one capture session, and the me
   assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
   assert.equal(FakeCaptureClient.instances.length, 0);
   assert.match(ctx.rec.lastError, /^VideoDB did not accept this recording/);
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10: a start the capture program ends with CAPTURE_INTERRUPTED is a cancelled start, never tried again or called a failure', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'CAPTURE_INTERRUPTED', message: 'The recording was stopped while it was starting.' }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'one capture process, no second try');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /Recording did not start/).length, 0);
+  assert.equal(ctx.notes.filter((n) => /did not start/.test(n.body)).length, 0);
+  await ctx.rec.shutdown();
+});
+
+/** Runs body with every capture of this file behaving as capture 0.3.10 does (a stop sent while the start waits). */
+async function withOrderedStop(body) {
+  const { AudioCapture } = require('../lib/capture');
+  Object.defineProperty(AudioCapture.prototype, 'orderedStop', { get: () => true, set: () => {}, configurable: true });
+  try {
+    await body();
+  } finally {
+    delete AudioCapture.prototype.orderedStop;
+  }
+}
+
+const callsOf = () => FakeCaptureClient.instances.flatMap((c) => c.calls.map((x) => x[0]));
+
+test('capture 0.3.10: one Recorder.stop() while the start waits sends one stop and one shutdown, however slowly the capture answers', async () => {
+  await withOrderedStop(async () => {
+    for (const stopDelayMs of [0, 25]) {
+      const ctx = setup();
+      FakeCaptureClient.startUntilStop = true;
+      FakeCaptureClient.stopDelayMs = stopDelayMs;
+      ctx.rec.start({});
+      await until(() => FakeCaptureClient.instances.some((c) => c.calls.some((x) => x[0] === 'start-wait')), 2000, 'the start waits');
+      const r = await ctx.rec.stop('user');
+      assert.equal(r.cancelled, true);
+      await tick(80);
+      assert.equal(ctx.rec.status, 'idle');
+      assert.equal(callsOf().filter((c) => c === 'stop').length, 1, `one stop (reply delay ${stopDelayMs} ms)`);
+      assert.equal(callsOf().filter((c) => c === 'shutdown').length, 1, `one shutdown (reply delay ${stopDelayMs} ms)`);
+      assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+      assert.equal(flashed(ctx, /^Recording cancelled\.$/).length, 1);
+      await ctx.rec.shutdown();
+    }
+  });
+});
+
+test('capture 0.3.10: when the start wins the race against the Stop, there is still one stop and one shutdown', async () => {
+  await withOrderedStop(async () => {
+    const ctx = setup();
+    FakeCaptureClient.startDelayMs = 60;
+    FakeCaptureClient.stopDelayMs = 25;
+    ctx.rec.start({});
+    await until(() => FakeCaptureClient.instances.some((c) => c.calls.some((x) => x[0] === 'start')), 2000, 'the start');
+    const r = await ctx.rec.stop('user');
+    assert.equal(r.cancelled, true);
+    await tick(150);
+    assert.equal(ctx.rec.status, 'idle');
+    assert.equal(callsOf().filter((c) => c === 'stop').length, 1, 'one stop');
+    assert.equal(callsOf().filter((c) => c === 'shutdown').length, 1, 'one shutdown');
+    await ctx.rec.shutdown();
+  });
+});
+
+test('capture 0.3.9 (the current pin): a Stop while the start waits behaves as before, with no stop sent ahead of the start', async () => {
+  const ctx = setup();
+  FakeCaptureClient.startDelayMs = 60;
+  ctx.rec.start({});
+  await until(() => FakeCaptureClient.instances.some((c) => c.calls.some((x) => x[0] === 'start')), 2000, 'the start');
+  const r = await ctx.rec.stop('user');
+  assert.equal(r.cancelled, true);
+  await tick(150);
+  const calls = FakeCaptureClient.instances[0].calls.map((c) => c[0]);
+  assert.ok(calls.indexOf('start') < calls.indexOf('stop'), 'the stop comes after the start answered');
+  assert.equal(ctx.rec.status, 'idle');
   await ctx.rec.shutdown();
 });
 
@@ -3318,6 +3404,143 @@ test("the recorder's notices (capture 0.3.4): a silent microphone, no sound, the
   assert.equal(ctx.rec.status, 'idle');
   assert.equal(flashed(ctx, /^Recording stopped: the disk is full\. What was recorded is kept\.$/).length, 1);
   assert.ok(eventsOf(m).some((e) => e.t === 'ended' && e.reason === 'storage'));
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10 battery: a low battery says so once per low edge; at the stop the recording ends and is kept, saying so in the approved words', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const client = m.capture.client;
+  const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
+  const said = () => flashed(ctx, /^Battery low\. Plug in to keep recording\.$/).length;
+
+  notice('LOW_BATTERY', { batteryPercent: 18 });
+  assert.equal(said(), 1);
+  assert.ok(m.notices.LOW_BATTERY);
+  notice('LOW_BATTERY', { batteryPercent: 17 });
+  assert.equal(said(), 1, 'once per low-battery edge');
+  notice('LOW_BATTERY', { active: false, batteryPercent: 40 });
+  assert.equal(m.notices.LOW_BATTERY, null);
+  assert.equal(ctx.rec.status, 'recording', 'nothing else changes');
+  notice('LOW_BATTERY', { batteryPercent: 19 });
+  assert.equal(said(), 2, 'a new edge says it again');
+  notice('LOW_BATTERY', { active: false });
+  // A computer without a battery reports none: nothing is said.
+  notice('LOW_BATTERY', { batteryPercent: null });
+  assert.equal(said(), 2);
+  // An end that carries no percent still ends the edge: the next low battery is said (17, then over with no percent, then 19).
+  notice('LOW_BATTERY', { batteryPercent: 17 });
+  assert.equal(said(), 3);
+  notice('LOW_BATTERY', { active: false, batteryPercent: null });
+  assert.equal(m.notices.LOW_BATTERY, null, 'not left latched');
+  notice('LOW_BATTERY', { batteryPercent: 19 });
+  assert.equal(said(), 4, 'the next warning is not suppressed');
+  notice('LOW_BATTERY', { active: false });
+
+  notice('BATTERY_STOPPED', { severity: 'critical', batteryPercent: 5 });
+  await ctx.rec.stopPromise;
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording stopped: battery low\. The call so far is saved\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body.startsWith('\u201cWeekly sync\u201d stopped: battery low. The call so far is saved.')), JSON.stringify(ctx.notes.map((n) => n.body)));
+  assert.ok(eventsOf(m).some((e) => e.t === 'ended' && e.reason === 'battery'));
+  assert.equal(flashed(ctx, /did not start|could not be saved/).length, 0, 'no failure is shown');
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10 battery: a start refused for the battery says so, once, and is not tried again', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'INSUFFICIENT_BATTERY', message: 'Battery too low to start', batteryPercent: 4 }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. The battery is too low\. Plug in, then try again\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === 'Recording did not start. The battery is too low. Plug in, then try again.'));
+  await ctx.rec.shutdown();
+});
+
+test('capture 0.3.10 system notices: an overloaded computer is a log line at its edges, nothing on screen; losing the live streams mid-recording says the existing line once', async () => {
+  const ctx = setup();
+  const m = await started(ctx, { title: 'Weekly sync' });
+  const client = m.capture.client;
+  const notice = (code, extra = {}) => client.emit('recording-notice', { code, severity: 'warning', active: true, recordingId: 'r1', ...extra });
+  const before = flashed(ctx, /./).length;
+  const logsAbout = () => ctx.logs.filter((l) => /overload|recorder notice/.test(l.msg) && (!l.code || l.code === 'SYSTEM_OVERLOADED')).length;
+  const logs0 = logsAbout();
+  let published = 0;
+  const publish = ctx.rec.publish.bind(ctx.rec);
+  ctx.rec.publish = (...a) => {
+    published += 1;
+    return publish(...a);
+  };
+
+  notice('SYSTEM_OVERLOADED');
+  notice('SYSTEM_OVERLOADED');
+  assert.equal(logsAbout() - logs0, 1, 'two identical notices: one line in all, the generic notice entry included');
+  assert.equal(ctx.logs.filter((l) => /this computer is overloaded/.test(l.msg)).length, 1, 'logged at the edge only');
+  notice('SYSTEM_OVERLOADED', { active: false });
+  notice('SYSTEM_OVERLOADED', { active: false });
+  assert.equal(logsAbout() - logs0, 2, 'and one line when it ends, however often it is said');
+  assert.equal(ctx.logs.filter((l) => /the overload is over/.test(l.msg)).length, 1);
+  assert.equal(published, 0, 'nothing was published: nothing shown changed');
+  ctx.rec.publish = publish;
+  assert.equal(flashed(ctx, /./).length, before, 'nothing is shown');
+  assert.equal(ctx.rec.status, 'recording');
+  assert.equal(ctx.notes.length, 0);
+
+  assert.ok(m.streams.me || m.streams.them, 'the live streams had come');
+  notice('LIVE_UNAVAILABLE');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\.$/).length, 1);
+  notice('LIVE_UNAVAILABLE');
+  assert.equal(flashed(ctx, /^Live transcript not available for this call\. Still recording\./).length, 1, 'once');
+  assert.equal(ctx.rec.status, 'recording', 'the recording goes on');
+  await ctx.rec.stop();
+  await ctx.rec.shutdown();
+});
+
+
+test('capture 0.3.10 start errors: a window that cannot be seen says so in the approved words, once, and is not tried again', async () => {
+  const ctx = setup();
+  FakeCaptureClient.failWith = new Error(JSON.stringify({ code: 'NATIVE_START_FAILED', message: 'No frame was written within 3 seconds' }));
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't see that window\. Wake the display or choose another window\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === "Recording did not start. Call.md can't see that window. Wake the display or choose another window."));
+  await ctx.rec.shutdown();
+});
+
+
+test("capture 0.3.10: a capture program that cannot use the disk at startup says so in the approved words, once, and is not tried again", async () => {
+  const ctx = setup();
+  FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+  FakeCaptureClient.failWith = new Error('SDK not initialized or binary process is not running.');
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1);
+  assert.equal(ctx.rec.status, 'idle');
+  const text = "Recording did not start. Call.md can't save to this disk. Check the disk, then try again.";
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't save to this disk\. Check the disk, then try again\.$/).length, 1);
+  assert.ok(ctx.notes.some((n) => n.body === text));
+  await ctx.rec.shutdown();
+});
+
+test("capture 0.3.10: a capture program that says it cannot use the disk and then never answers the start gives the storage text, not the timeout, and no second try", async () => {
+  const ctx = setup();
+  FakeCaptureClient.errorBeforeStart = { code: 'RECORDING_STATE_ERROR', message: 'Cannot open the recording state' };
+  FakeCaptureClient.startHangs = 1;
+  ctx.rec.start({});
+  await ctx.rec.startPromise;
+  assert.equal(ctx.logs.filter((l) => l.msg === 'start failed, trying once more').length, 0);
+  assert.equal(FakeCaptureClient.instances.length, 1, 'one capture process');
+  assert.ok(FakeCaptureClient.instances[0].calls.some((c) => c[0] === 'kill'), 'the hung process was still ended');
+  assert.equal(ctx.rec.status, 'idle');
+  assert.equal(flashed(ctx, /^Recording did not start\. Call\.md can't save to this disk\. Check the disk, then try again\.$/).length, 1);
+  assert.equal(flashed(ctx, /time|Could not reach/i).length, 0, 'no timeout text');
   await ctx.rec.shutdown();
 });
 

@@ -6540,7 +6540,7 @@ function quitAfterProcessing() {
     wait.stopping = false;
     checkQuit();
   }, (error) => {
-    if (quitPending === wait) callOffQuit('stop failed');
+    if (quitPending === wait) cancelFailedQuit('stop failed');
     report(error);
   });
 }
@@ -6565,7 +6565,7 @@ function recordingChanged(failedId, pageIssue) {
     queueMicrotask(checkQuit);
     return;
   }
-  callOffQuit('processing failed');
+  cancelFailedQuit('processing failed');
   notify({
     body: recorder.notReady().length
       ? "One of your recordings couldn't be processed. Call.md is staying open."
@@ -6608,6 +6608,16 @@ function callOffQuit(why) {
   quitPending = null;
   setPill('quit-now', null);
   log('info', `quit called off: ${why}`);
+}
+
+// A failed save promises to stay open, even if Restart when done was requested first.
+function cancelFailedQuit(why) {
+  const wasWaiting = Boolean(quitPending);
+  callOffQuit(why);
+  if (!wasWaiting || !updateRestartTimer) return;
+  clearInterval(updateRestartTimer);
+  updateRestartTimer = null;
+  publishUpdate();
 }
 
 function answerQuitNow(id, intent) {
@@ -6707,7 +6717,7 @@ function standaloneAppPath() {
   return IS_WIN || IS_LINUX ? path.dirname(process.execPath) : path.resolve(process.execPath, '..', '..', '..');
 }
 
-let updateQueued = false; // Restart when done, for this run only
+let updateRestartTimer = null; // Restart when done, for this run only
 let updateBusyShown = false;
 function startUpdates() {
   const appPath = standaloneAppPath();
@@ -6762,6 +6772,7 @@ function updatesBusy() {
  */
 async function updateOnQuit(why, busy) {
   for (const timer of updateTimers) clearTimeout(timer);
+  clearInterval(updateRestartTimer);
   if (!updater || !updater.hasUpdate() || busy || !['quit', 'update'].includes(why)) return false;
   if (!updateRestart && getSettings().update_on_quit === false) return false;
   let started = false;
@@ -6779,7 +6790,7 @@ async function updateOnQuit(why, busy) {
 function updateView() {
   if (!updater) return null;
   const shown = updater.shown();
-  return shown.state === 'ready' ? { ...shown, busy: updatesBusy(), queued: updateQueued } : shown;
+  return shown.state === 'ready' ? { ...shown, busy: updatesBusy(), queued: Boolean(updateRestartTimer) } : shown;
 }
 
 // Progress goes straight to the two rows, without reloading calls or resetting a Settings edit.
@@ -6791,15 +6802,19 @@ function publishUpdate() {
   updateBusyShown = Boolean(updates.busy);
 }
 
+function syncUpdateBusy(busy) {
+  if (updater?.hasUpdate() && busy !== updateBusyShown) publishUpdate();
+}
+
 function restartForUpdate() {
   if (quitting || !updater?.hasUpdate()) return { ok: false };
   if (updatesBusy()) {
-    if (updateQueued) return { ok: true };
-    updateQueued = true;
-    // Final job cleanup can finish without another recorder event, even with both windows closed.
-    updateTimers.push(setInterval(() => {
-      if (!quitting && !updatesBusy()) restartForUpdate();
-    }, 500));
+    if (updateRestartTimer) return { ok: true };
+    // Keep waiting even when both windows close. A cancelled timer may already have a tick queued.
+    const timer = setInterval(() => {
+      if (updateRestartTimer === timer && !quitting && !updatesBusy()) restartForUpdate();
+    }, 500);
+    updateRestartTimer = timer;
     publishUpdate();
   } else {
     updateRestart = true;
@@ -6977,7 +6992,7 @@ async function boot() {
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
     recordingStarted: () => callOffQuit('a recording started'),
-    saveInterrupted: () => callOffQuit('saving failed'),
+    saveInterrupted: () => cancelFailedQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.
     upcomingEvents: () => upcomingMeetings(),
@@ -7010,7 +7025,7 @@ async function boot() {
     ui: {
       state: (snap) => {
         onRecorderState(snap);
-        if (updater?.hasUpdate() && snap.busy !== updateBusyShown) publishUpdate();
+        syncUpdateBusy(snap.busy);
         pushState();
         refreshTray();
       },

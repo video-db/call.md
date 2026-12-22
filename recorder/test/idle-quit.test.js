@@ -73,7 +73,7 @@ test('a manual check shows the result without a dialog and bounded exits never i
   let busy = [];
   const gates = vm.runInNewContext([...functions, '({ checkForUpdates, updateOnQuit })'].join('\n'), {
     updater: { async checkNow() {}, shown: () => ({ state: 'ready' }), hasUpdate: () => true, applyOnQuit: () => { actions.push('install'); return true; } },
-    updateTimers: [], updateRestart: false, getSettings: () => ({}),
+    updateTimers: [], updateRestartTimer: null, clearInterval, updateRestart: false, getSettings: () => ({}),
     recorder: { busyWith: () => busy }, beginQuit: (why) => actions.push(why),
     report: assert.fail, ask: () => assert.fail('manual checks must not open a dialog'),
   });
@@ -96,8 +96,8 @@ test('Restart when done waits through recording and processing and rechecks befo
     updater: { hasUpdate: () => ready, shown: () => ({ state: 'ready', version: '2.2.1' }) },
     recorder: { busyWith: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
     appWindow: { post: m => messages.push(m.updates) }, settingsOpen: () => false,
-    updateTimers: [], updateRestart: false, updateQueued: false, quitting: false, updateBusyShown: false,
-    setInterval(fn) { assert.equal(tick, undefined); tick = fn; },
+    updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
+    setInterval(fn) { assert.equal(tick, undefined); tick = fn; return fn; },
   });
   vm.runInContext(functions.join('\n'), ctx);
   assert.equal(ctx.restartForUpdate().ok, false);

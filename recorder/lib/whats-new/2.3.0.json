@@ -1,5 +1,9 @@
 {
   "version": "2.3.0",
-  "items": [],
+  "items": [
+    { "id": "get-started", "title": "Get started, any time", "body": "Replay the short guide to recording, finding and asking about calls.", "target": "sidebar.help" },
+    { "id": "summary-language", "title": "Summaries in your language", "body": "Choose one language for new summaries, or keep Automatic.", "target": "settings.ai.summaryLanguage" },
+    { "id": "settings-search", "title": "Search across Settings", "body": "Type a word to find matching settings.", "target": "settings.search" }
+  ],
   "notes": []
 }

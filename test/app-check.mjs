@@ -3382,7 +3382,7 @@ try {
       const t = await cardText();
       return t.length ? t : null;
     }, 20000, 50);
-    check('UI-K01', 'between recordings another app\'s call shows the call card: "Meeting detected" and Record, with no second line', Boolean(shown) && shown[0] === 'Meeting detected||Record', JSON.stringify(shown));
+    check('UI-K01', 'between recordings another app\'s call shows the call card: "Meeting detected", Now and Record', Boolean(shown) && shown[0] === 'Meeting detected|Now|Record', JSON.stringify(shown));
     await cardPage.click('.card:not(.out) .act', { force: true });
     const rec = await until(async () => ((await st3()).status === 'recording' ? await st3() : null), 10000);
     const gone = await until(async () => ((await cardText()).length === 0 ? true : null), 3000);

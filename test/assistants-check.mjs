@@ -2790,17 +2790,22 @@ test('Search results inside collapsed Advanced drawers take focus and clicks, an
   }
 });
 
-test('Settings search announces its result count politely, once typing stops, and leaves the tabs\' state alone', async (t) => {
+test('Settings search announces its result count once, assertively, after typing settles, and leaves the tabs\' state alone', async (t) => {
   const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
   const p = await page(t, 'settings', base, { pane: true });
   await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
   await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
   const status = p.locator('#search-status');
   const input = p.locator('#settings-search');
-  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 2000 });
-  assert.equal(await status.getAttribute('role'), 'status');
-  assert.equal(await status.getAttribute('aria-live'), 'polite');
-  assert.equal(await input.getAttribute('aria-describedby'), 'search-status');
+  const heard = (text) => p.waitForFunction((t) => document.getElementById('search-status').textContent === t, text, { timeout: 3000 });
+  // VoiceOver drops polite changes made while a text field has focus, so the settled count is assertive.
+  assert.equal(await status.getAttribute('aria-live'), 'assertive');
+  assert.equal(await status.getAttribute('aria-atomic'), 'true');
+  // One announcement path: the live region alone. Nothing refers to it, or a screen reader reads the count twice.
+  assert.equal(await input.getAttribute('aria-describedby'), null);
+  assert.equal(await p.evaluate(() => [...document.querySelectorAll('[aria-describedby],[aria-labelledby],[aria-owns],[aria-controls],[aria-details]')].filter((n) => ['aria-describedby', 'aria-labelledby', 'aria-owns', 'aria-controls', 'aria-details'].some((a) => (n.getAttribute(a) || '').split(/\s+/).includes('search-status'))).length), 0);
+  assert.equal(await p.locator('.search-wrap [role="status"], .search-wrap [aria-live], .search-wrap [role="alert"]').count(), 1, 'one live region in the search block');
+  assert.equal(await status.evaluate((el) => el.childNodes.length), 0, 'present and empty from the start');
   assert.equal(await status.textContent(), '', 'silent until a search');
   assert.equal(await p.evaluate(() => document.querySelectorAll('[aria-current]').length), 0);
 
@@ -2821,20 +2826,20 @@ test('Settings search announces its result count politely, once typing stops, an
   }));
 
   await input.fill('zzzz');
-  await heard('No settings match');
+  await heard('No results');
   assert.equal(await p.locator('#search-empty-title').textContent(), 'No settings match “zzzz”');
 
   // A count not yet announced is dropped when the search is cleared, and Esc and both Clear buttons still work.
   await input.fill('silence');
   await input.press('Escape');
   assert.equal(await status.textContent(), '', 'Esc empties the region at once');
-  await p.waitForTimeout(600);
+  await p.waitForTimeout(1300);
   assert.equal(await status.textContent(), '', 'a pending count never lands after the search was cleared');
   assert.equal(await input.inputValue(), '');
   assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
 
   await input.fill('zzzz');
-  await heard('No settings match');
+  await heard('No results');
   await p.locator('#search-empty-clear').click();
   assert.equal(await status.textContent(), '');
   await input.fill('silence');
@@ -2844,6 +2849,165 @@ test('Settings search announces its result count politely, once typing stops, an
   assert.equal(await p.evaluate(() => document.body.classList.contains('searching')), false);
   const box = await status.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
   assert.deepEqual(box, [1, 1], 'the live region takes no room');
+});
+
+test('Settings search fills the count region once per settled query: empty until the settle, equal counts and refreshes counted', async (t) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' } };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  const input = p.locator('#settings-search');
+  // The ACTUAL nodes: every text node added to the region and every removal, with times from the last keystroke.
+  await p.evaluate(() => {
+    const region = document.getElementById('search-status');
+    const log = window.__live = [];
+    window.__lastKey = performance.now();
+    document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+        for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear', after: Math.round(performance.now() - window.__lastKey) });
+        if (r.type === 'characterData') log.push({ kind: 'mutated-in-place', text: r.target.textContent });
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  const log = () => p.evaluate(() => window.__live);
+  const adds = async () => (await log()).filter((e) => e.kind === 'add');
+  const region = () => p.locator('#search-status').textContent();
+  const count = () => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
+
+  // 1. A typing burst: empty through the settle, then exactly one node, filled no earlier than the settle.
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(800);
+  assert.equal(await region(), '', 'empty before the settle');
+  assert.deepEqual(await log(), [], 'nothing added, nothing cleared, before the settle');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  const first = await count();
+  await p.waitForTimeout(2000); // long enough for any second fill
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text]), [['add', first]], 'one node for the whole burst, nothing mutated in place');
+  assert.ok((await adds())[0].after >= 880, `filled after the 900 ms settle (${(await adds())[0].after} ms)`);
+  assert.match(first, /^(\d+ results|1 result)$/, 'short spoken text');
+  assert.equal(await region(), first);
+
+  // 2. A background refresh with the same query and count leaves the settled region alone, and one that lands during the settle adds no second fill.
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(1500);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add'], 'no clear and no second fill after a refresh');
+  await input.fill('silenc');
+  await input.fill('silence');
+  await p.waitForTimeout(300);
+  await p.evaluate(() => qa.emit({ type: 'changed' }));
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).map((e) => e.kind), ['add', 'clear', 'add'], 'the re-typed query settles once; the refresh in the middle added nothing');
+
+  // 3. A NEW query with the same count is announced again: emptied, then filled once.
+  const before = (await log()).length;
+  await input.fill('silenc');
+  assert.equal(await count(), first, 'the shorter query has the same count');
+  await p.waitForTimeout(500);
+  assert.equal(await region(), '', 'emptied on the change');
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).slice(before).map((e) => [e.kind, e.text ?? null]), [['clear', null], ['add', first]]);
+
+  // 4. Esc empties it at once and a pending count never lands.
+  await input.fill('silence');
+  await input.press('Escape');
+  await p.waitForTimeout(1500);
+  assert.equal(await region(), '');
+  assert.equal((await adds()).length, 3, 'nothing was added after Esc');
+});
+
+// The count region as the ACTUAL nodes added and removed, timed from the last input event.
+const watchCountRegion = (p) => p.evaluate(() => {
+  const log = window.__live = [];
+  window.__lastKey = performance.now();
+  document.getElementById('settings-search').addEventListener('input', () => { window.__lastKey = performance.now(); });
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'add', text: n.textContent, after: Math.round(performance.now() - window.__lastKey) });
+      for (const n of r.removedNodes) if ((n.textContent || '').trim()) log.push({ kind: 'clear' });
+    }
+  }).observe(document.getElementById('search-status'), { childList: true, characterData: true, subtree: true });
+});
+const settingsSearchPage = async (t, over = {}) => {
+  const base = { ...settings({ routes: routes({ saved: { claude: 'setup' } }), default: 'claude' }), platform: 'darwin', version: '2.1.1', updates: { state: 'current' }, ...over };
+  const p = await page(t, 'settings', base, { pane: true });
+  await p.evaluate(r => qa.emit({ type: 'show', rows: r }), { login: true, credits: true, updates: true, summary: true, summaryChoice: true, promptHeight: 94 });
+  await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false');
+  await watchCountRegion(p);
+  return p;
+};
+const shownCount = (p) => p.evaluate(() => { const n = document.querySelectorAll('.row:not([hidden]):not([data-search-miss]), .asst:not([hidden]):not([data-search-miss])').length; return n === 0 ? 'No results' : n === 1 ? '1 result' : `${n} results`; });
+
+test('Settings search: every input event restarts the 900 ms wait, spaces and case changes included', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  // "record", 680 ms, Space, 390 ms, "a": the count of "record" must not be spoken 208 ms after the Space.
+  await input.pressSequentially('record', { delay: 20 });
+  await p.waitForTimeout(680);
+  await p.keyboard.press('Space');
+  await p.waitForTimeout(390);
+  assert.deepEqual(await log(), [], 'nothing spoken 390 ms after the space');
+  await p.keyboard.type('a');
+  await p.waitForTimeout(800);
+  assert.deepEqual(await log(), [], 'nothing before 900 ms with no input');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1, 'one count for the whole multi-word burst');
+  assert.ok(adds[0].after >= 880, `spoken ${adds[0].after} ms after the last input`);
+  assert.equal(adds[0].text, await shownCount(p), 'the count of the final query');
+
+  // A case-only edit is input too.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('silence', { delay: 20 });
+  await p.waitForTimeout(600);
+  await input.fill('SILENCE');
+  await p.waitForTimeout(600);
+  assert.deepEqual((await log()).filter((e) => e.kind === 'add'), [], 'a case-only edit restarted the wait');
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const again = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(again.length, 1);
+  assert.ok(again[0].after >= 880);
+});
+
+test('Settings search: a refresh never speaks a settled count again, and only updates a pending one', async (t) => {
+  const p = await settingsSearchPage(t);
+  const input = p.locator('#settings-search');
+  const log = () => p.evaluate(() => window.__live);
+  const refresh = (updates) => p.evaluate((u) => { qa.data.updates = u; qa.emit({ type: 'changed' }); }, updates);
+  // Settled "update": the count changes with the data (current to none to current), and the region stays exactly as it was.
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  const settled = await shownCount(p);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]]);
+  await refresh(null);
+  await p.waitForTimeout(300);
+  const changed = await shownCount(p);
+  assert.notEqual(changed, settled, 'the refresh really changed the count');
+  await p.waitForTimeout(1500);
+  await refresh({ state: 'current' });
+  await p.waitForTimeout(1800);
+  assert.deepEqual((await log()).map((e) => [e.kind, e.text ?? null]), [['add', settled]], 'no clear and no new speech after any refresh');
+  assert.equal(await p.locator('#search-status').textContent(), settled);
+
+  // Pending: the refresh updates the count that will be spoken and does not move the deadline.
+  await input.press('Escape');
+  await p.evaluate(() => { window.__live.length = 0; });
+  await input.pressSequentially('update', { delay: 20 });
+  await p.waitForTimeout(300);
+  await refresh(null);
+  await p.waitForTimeout(100);
+  assert.equal(await shownCount(p), changed);
+  await p.waitForFunction(() => window.__live.some((e) => e.kind === 'add'), null, { timeout: 3000 });
+  await p.waitForTimeout(1500);
+  const adds = (await log()).filter((e) => e.kind === 'add');
+  assert.equal(adds.length, 1);
+  assert.equal(adds[0].text, changed, 'the updated count is spoken');
+  assert.ok(adds[0].after >= 880 && adds[0].after <= 1200, `the deadline stayed at the last input (${adds[0].after} ms)`);
 });
 
 test('Headings are lighter on standard-density screens and unchanged on Retina', async (t) => {

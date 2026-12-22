@@ -55,6 +55,8 @@ function applySeeIt({ tab = null, pulse = null, note = null } = {}) {
   if (!target) return;
   const adv = target.closest('.adv-wrap');
   if (adv) setAdvanced(adv, true);
+  // With summaries off, point to the switch that reveals the language choice.
+  if (target.id === 'summary-language-row' && target.hidden) target = $('summary');
   if (target.hidden || target.closest('[hidden]')) return;
   const frame = target.closest('.row, .search-box') || target;
   frame.scrollIntoView({ block: 'center' });

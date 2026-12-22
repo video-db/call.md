@@ -139,6 +139,17 @@ test('replay survives a settings merge: every step is written false, then cleane
   assert.equal(E.nextStep(saved).id, 'record');
 });
 
+test('all three 2.3.0 highlights have available See it targets on every platform', () => {
+  const { items } = E.loadContent('2.3.0');
+  assert.equal(items.length, 3);
+  for (const { target } of items) {
+    assert.ok(Object.hasOwn(E.TARGETS, target), target);
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      assert.ok(E.targetState(target, { platform, signedIn: false }).ok, `${target} on ${platform}`);
+    }
+  }
+});
+
 test('bundled content loads by version; missing, broken or mismatched files are a quiet release', () => {
   const path = require('path');
   const fs = require('fs');

@@ -35,6 +35,8 @@ const TARGETS = Object.freeze({
   'call.share': { surface: 'window', view: 'call', sel: '#share-call', platforms: null, sample: true },
   'calls.comingUp': { surface: 'window', view: 'calls', sel: '.cu', platforms: null },
   'calls.credit': { surface: 'window', view: 'calls', sel: '#credit', platforms: null, needs: 'signedIn' },
+  'sidebar.help': { surface: 'window', view: 'calls', sel: '#nav-help', platforms: null },
+  'settings.ai.summaryLanguage': { surface: 'window', view: 'settings', section: 'ai', field: 'summary-language', sel: '#summary-language-row', platforms: null },
   'settings.search': { surface: 'window', view: 'settings', section: 'general', sel: '#settings-search', platforms: null },
   'settings.general.openCalls': { surface: 'window', view: 'settings', section: 'general', field: 'open-calls', sel: '#open-calls-row', platforms: null },
   'settings.appearance.shrink': { surface: 'window', view: 'settings', section: 'appearance', sel: '#minimise-row', platforms: null },

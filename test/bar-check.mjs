@@ -1782,6 +1782,16 @@ test('short idle bar uses the 360 floor for Welcome while feature cards, toasts 
   }
   await question({ kind: 'setup', step: 'welcome', text: 'Notes for every call, without taking them' });
   assert.equal((await clientBox(page, '#panel')).width, 360);
+  for (const h of ['left', 'right']) {
+    for (const v of ['above', 'below']) {
+      for (const dock of [null, h]) {
+        const inset = dock ? 24 : 16;
+        await page.evaluate(layout => applyLayout(layout), { h, v, dock, barSide: inset });
+        const card = await clientBox(page, '#panel');
+        assert.equal(h === 'left' ? card.x : 752 - card.x - card.width, inset);
+      }
+    }
+  }
   await question({ kind: 'setup', features: [{ icon: 'mic', text: 'Record calls' }] });
   assert.equal((await clientBox(page, '#panel')).width, 480);
   await question(null);

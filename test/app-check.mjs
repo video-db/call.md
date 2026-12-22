@@ -292,7 +292,7 @@ try {
     };
     const centred = (c) => c.below && Math.abs(c.card - c.bar) <= 3 && c.left >= c.from && c.right <= c.to;
     const corner = await cardVsBar();
-    const cornerOk = corner.below && corner.left === corner.from && corner.right <= corner.to;
+    const cornerOk = corner.below && corner.left === corner.from + 16 && corner.right <= corner.to;
     await dragBar(corner.from + 330 - corner.barW / 2, corner.top + 100);
     const nearLeft = await until(async () => { const c = await cardVsBar(); return centred(c) ? c : null; }, 3000).then((c) => c || cardVsBar());
     await dragBar(corner.to - 330 - corner.barW / 2, corner.top + 100);
@@ -300,7 +300,7 @@ try {
     await dragBar(atWelcome.x, atWelcome.y);
     check(
       'UI-W47',
-      'near the top of the screen the Welcome card opens below the bar, flush with the left edge in the top-left corner and centred when there is room',
+      'near the top of the screen the Welcome card opens below the bar, 16 px from the left edge in the top-left corner and centred when there is room',
       cornerOk && centred(nearLeft) && Math.abs(nearLeft.bar - (nearLeft.from + 330)) <= 3 && centred(nearRight) && Math.abs(nearRight.bar - (nearRight.to - 330)) <= 3,
       JSON.stringify({ corner, nearLeft, nearRight })
     );

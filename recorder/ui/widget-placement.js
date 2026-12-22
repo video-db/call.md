@@ -538,13 +538,17 @@ function fitStack(h, at, width, growth, left, right) {
   const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
   const origin = start + (foldedWidth - span) * align;
   const x = pixel(Math.max(left, Math.min(origin, right - span)));
+  // Welcome keeps the window margin at free corners and follows the bar at a dock.
+  const welcomeWidth = Math.min(span, right - left - 2 * MARGIN);
+  setLength(panel, '--welcome-width', welcomeWidth);
+  setLength(panel, '--welcome-x', pixel(Math.max(left + MARGIN, Math.min(origin, right - MARGIN - welcomeWidth))));
   for (const el of [panel, txBox]) {
     setLength(el, '--stack-x', x);
     setLength(el, '--stack-width', span);
   }
 }
 
-// Toasts, Welcome and the in-call picker keep their own widths and
+// Toasts, feature lists and the in-call picker keep their own widths and
 // centre on the bar as far as the edge of the window allows.
 function placePopover() {
   if (panel.hidden) return;

@@ -142,6 +142,8 @@ test('no em dashes in anything user-facing', () => {
       const p = path.join(dir, e.name);
       // recorder/vendor holds third-party packages kept byte for byte (their READMEs name the source): not Call.md's words.
       if (e.isDirectory() && path.relative(ROOT, p) === path.join('recorder', 'vendor')) continue;
+      // Recorded VideoDB replies are test data and must stay byte-for-byte intact.
+      if (e.isFile() && dir === path.join(ROOT, 'recorder', 'test', 'fixtures') && /^videodb-.*\.json$/.test(e.name)) continue;
       if (e.isDirectory()) walk(p);
       else if (/\.(md|json|js|mjs|html)$/.test(e.name)) files.push(p);
     }

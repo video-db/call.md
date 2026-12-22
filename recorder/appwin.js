@@ -317,7 +317,7 @@ function createAppWindow({ state, detail, action, onSelect = () => {}, onSummary
         if (model.ok !== false) {
           selected = msg.id;
           // The call can open while the summary is still being written. Ignore subsequent refreshes.
-          const readyId = model.summaryData?.status === 'ready' ? msg.id : null;
+          const readyId = model.summaryData?.status === 'ready' && !model.sample ? msg.id : null;
           const arrived = readyId && readyId !== readySummary;
           readySummary = readyId;
           if (arrived) onSummary();

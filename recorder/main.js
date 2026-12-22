@@ -92,6 +92,7 @@ const { trayMenu, controlsMenu, appMenu, HELP_LINKS, recentCallsMenuItems, heade
 const Q = require('./lib/prompts');
 const CC = require('./lib/callcard');
 const { frontApp } = require('./lib/frontapp');
+const { createAppIcons } = require('./lib/app-icon');
 const { createCardWindow } = require('./cardwin');
 const { createSidePanel } = require('./sidepanel');
 const Calendar = require('./ui/coming-up-rules');
@@ -1121,6 +1122,66 @@ function syncCalendarCard() {
   dropCard((c) => c.kind === 'calendar' && c.id !== card.id);
 }
 
+const appIcons = createAppIcons({ getFileIcon: (file, options) => app.getFileIcon(file, options) });
+
+// Only a matched meeting link identifies a service in a browser. Keep the browser as the
+// actual app for accessibility, snoozing and muting. No link goes to the card window.
+const serviceIcons = {
+  darwin: { Zoom: 'us.zoom.xos', Teams: 'com.microsoft.teams2', Webex: 'cisco-systems.spark', Meet: 'com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan' },
+  win32: { Zoom: 'zoom.exe', Teams: 'ms-teams.exe', Webex: 'webex.exe' },
+  linux: { Zoom: 'zoom', Teams: 'teams', Webex: 'webex', Meet: 'chrome-kjgfgldnnfoeklkmfkjfagphfepbbdan-Default' },
+};
+
+// A service domain alone could be a support page or a link to the calendar itself.
+function joinService(link) {
+  const service = CC.linkApp(link);
+  if (!service) return null;
+  const { protocol, hostname, pathname } = new URL(link);
+  if (protocol !== 'https:' || /^(?:support|help)\./.test(hostname)) return null;
+  // Keep company vanity domains, but exclude Zoom's own non-meeting sites.
+  if (service === 'Zoom' && /^(?:community|explore|blog|developers|marketplace|status|learn)\./.test(hostname)) return null;
+  const path = pathname.replace(/\/$/, '');
+  if (service === 'Zoom' && /^\/(?:j\/\d+|wc\/(?:join\/\d+|\d+\/join))$/.test(path)) return service;
+  if (service === 'Meet' && /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(path)) return service;
+  if (service === 'Teams' && /^\/l\/meetup-join\/[^/]+(?:\/0)?$/.test(path)) return service;
+  if (service === 'Webex' && /^\/(?:meet|join)\/[\w.-]+$/.test(path)) return service;
+  return null;
+}
+
+// The closest event supplies the text, but calendar order cannot identify a browser tab.
+function browserService(event, events, now) {
+  const service = joinService(event.link);
+  if (!service) return null;
+  for (const other of events) {
+    if (other !== event && CC.matchEvent([other], now) && joinService(other.link) !== service) return null;
+  }
+  return service;
+}
+
+function showDetected(card, signal, { events, now }) {
+  const event = CC.matchEvent(events, now);
+  const info = CC.appInfo(card.app);
+  const service = info.browser && event && browserService(event, events, now);
+  const title = event?.title || 'Meeting detected';
+  const device = signal.app ? (signal.microphone ? 'microphone' : 'camera') : signal.camera ? 'camera' : 'microphone';
+  const what = card.app ? `${info.name} is using your ${device}` : signal.camera ? 'Your camera is on' : 'Your microphone is in use';
+  const time = event && Calendar.range(Date.parse(event.start), Date.parse(event.end)).replace(/\s*–\s*/, '–');
+  const view = {
+    ...card, title, label: `${title}. ${what}.`, appName: info.name,
+    sub: event ? `${service || (card.app ? info.name : 'Started')} · ${time}` : '',
+  };
+  putCard(view);
+  // Never delay Record or revive a dismissed card while the OS looks up the icon.
+  const preferred = service && serviceIcons[process.platform]?.[service];
+  async function resolveIcon() {
+    const url = (preferred && await appIcons.iconFor(preferred)) || await appIcons.iconFor(card.app);
+    if (!url || !callCards.includes(view)) return;
+    view.appIcon = url;
+    cardWin?.updateIcon(view);
+  }
+  if (card.app) resolveIcon();
+}
+
 /** A meeting signal from the capture program (recorder.js onMeetingSignal). */
 function onMeeting(signal, info) {
   if (quitting) return; // nothing is asked or recorded once Call.md is quitting
@@ -1153,7 +1214,7 @@ function onMeeting(signal, info) {
   }
   const now = Date.now();
   // What the signal leads to is decided in lib/callcard.js (meetingStep); here it is carried out.
-  const step = CC.meetingStep(signal, {
+  const context = {
     settings: getSettings(),
     cards: callCards,
     dismissed: notNow,
@@ -1162,7 +1223,8 @@ function onMeeting(signal, info) {
     info,
     events: signal.kind === 'detected' ? upcomingMeetings() : [],
     now,
-  });
+  };
+  const step = CC.meetingStep(signal, context);
   if (step.drop === 'ended') dropCard('ended');
   else if (step.drop === 'detected') dropCard((c) => c.kind === 'detected');
   for (const key of step.forget || []) notNow.delete(key);
@@ -1173,7 +1235,8 @@ function onMeeting(signal, info) {
     log('info', 'stopping: the call ended');
     recorder.stop('call_ended').catch(report);
   } else if (step.act === 'card') {
-    putCard(step.card);
+    if (step.card.kind === 'detected') showDetected(step.card, signal, context);
+    else putCard(step.card);
     return true;
   }
 }

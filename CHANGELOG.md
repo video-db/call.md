@@ -2,6 +2,17 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## 2.1.2
+
+- **Ask on a call's page.** Changing the chat engine or the default AI app in Settings clears any unsent question, so pressing Enter cannot send it to a different assistant.
+- **Ask on a call's page.** With no default AI app chosen, the Ask switcher shows the Ask sparkle and “AI app” instead of Claude, so it no longer suggests a choice you haven't made.
+- **Meeting detected** shows only its title and **Record**. The line naming the app and the microphone or camera is gone, and a screen reader still hears it.
+- **A summary cut short by Quit or a crash is written when Call.md opens again.** The call page no longer stays on "Call.md closed before the summary finished" with the overview not written. Call.md finishes the summary and coach insights quietly in the background, once.
+- **The × on a Saved card** is white on its dark badge in the light theme too, so it stays readable when you point at the card.
+- **Search in Settings.** Screen readers now hear how many results a search found, or that no settings match, once you stop typing. Nothing changes on screen.
+- **Shrink controls.** The ⋮ item and the shortcut in Settings › Shortcuts now say **Shrink**, like **Shrink while recording**. Searching Settings for "minimise" still finds them. The Windows Start Menu shortcut describes Call.md as a meeting workflow.
+- **Transcripts** now include the first seconds of a call, said before the live transcript started.
+
 ## 2.1.1
 
 - **A new Settings.** Preferences sit in eight sections in a sidebar, named for what you change. Seven rows have clearer names, and each row has one action. **Upcoming meetings** shows its status on one line, with **Set up again** in the **⋯** menu. **Version**, **Updates** and **Update when quitting** each have their own row, and shortcuts show as key caps.

@@ -57,11 +57,19 @@ function cardElement(c) {
   when.className = 'when';
   when.textContent = whenOf(c);
   t1.append(name, when);
-  const t2 = document.createElement('div');
-  t2.className = 't2';
-  t2.textContent = c.sub || '';
-  t2.title = c.sub || '';
-  text.append(t1, t2);
+  text.append(t1);
+  if (c.sub) {
+    const t2 = document.createElement('div');
+    t2.className = 't2';
+    t2.textContent = c.sub;
+    t2.title = c.sub;
+    text.append(t2);
+  }
+  // A card with no second line keeps what it would have said for a screen reader.
+  if (c.label) {
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', c.label);
+  }
   const act = document.createElement('button');
   act.type = 'button';
   act.className = 'act';
@@ -97,7 +105,7 @@ function render() {
     }
   }
   for (const c of cards) {
-    const key = JSON.stringify([c.title, c.sub, whenOf(c), c.action, c.menu && c.menu.length]);
+    const key = JSON.stringify([c.title, c.sub, c.label, whenOf(c), c.action, c.menu && c.menu.length]);
     const was = stack.querySelector(`.card[data-id="${CSS.escape(c.id)}"]:not(.out)`);
     if (was && was.dataset.key === key) continue;
     const el = cardElement(c);

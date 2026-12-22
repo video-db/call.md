@@ -1359,6 +1359,7 @@
   });
   // The call shown, for ui/ask-here.js (Answer in Call.md).
   root.callmdSelectedCall = () => (S.view === 'call' ? S.selected : null);
+  root.callmdRefreshState = () => { refreshState(); }; // ui/ask-here.js, when main says the shown agent is out of date
   root.callmdRefreshAsk = () => { if (S.view === 'call') page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
   root.callmd.on('app', (message) => {
     if (!message || typeof message !== 'object') return;

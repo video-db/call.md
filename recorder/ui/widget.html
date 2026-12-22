@@ -362,6 +362,8 @@
   .msg.banner.stack .actions { grid-column: 2; justify-content: flex-start; margin-left: 0; }
   .msg.banner .close { position: absolute; left: -7px; top: -7px; z-index: 2; width: 20px; min-width: 0; height: 20px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(50, 50, 56, 0.98); box-shadow: inset 0 0 0 0.5px rgb(var(--fg) / 0.24), 0 2px 6px rgba(0, 0, 0, 0.45); opacity: 0; transform: scale(0.5); pointer-events: none; transition: opacity 0.14s ease, transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.15s ease; }
   .msg.banner .close svg { width: 8px; height: 8px; }
+  /* The badge is dark in both themes, so its × is white in the light theme too (the ink is dark there: 1.3:1 on the badge, 1.9:1 hovered). */
+  @media (prefers-color-scheme: light) { .msg.banner .close svg { color: #fff; } }
   .msg.banner .close span { display: none !important; }
   #panel.pointer-in .msg.banner .close { opacity: 1; transform: none; pointer-events: auto; }
   #panel .msg.banner .close.is-hover { background: rgba(78, 78, 86, 1); }

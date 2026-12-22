@@ -78,6 +78,8 @@ function claudeText(prompt, log, canSend) {
   return claudeDirect.complete({ agent, prompt, log, canSend, kill: (c) => require('./meetings-job').killTree(c) });
 }
 const COACH_PENDING_MAX_MS = 10 * 60 * 1000; // a review "being written" longer than this was interrupted
+const HEAD_FILL_WAIT_MS = 60 * 1000; // a resumed summary waits this long, at most, for the call's first seconds to be filled in
+const RESUME_WRITING_MAX_MS = 7 * 24 * 60 * 60 * 1000; // at launch, a summary or review cut short in a call this recent is written again
 /** Seconds spoken by each side in transcript segments: { me, them }. */
 /**
  * The Saved card's line after Stop: "<title>, <length> · <who was heard>". Who was heard is honest: a count of people
@@ -536,8 +538,11 @@ class Recorder {
       },
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
     });
+    this.resumedWriting = new Set(); // calls whose interrupted summary or review was started again this run
+    this.resumeQueue = Promise.resolve(); // those restarts, one call at a time
     this.reviewJobs = new Map();
     this.summaryJobs = new Map();
+    this.headFills = new Map(); // calls whose first seconds are being filled in from the recording's index (fillTranscriptHead)
     this.sessions = new Map(); // capture session id -> meeting id, for recording files that arrive later
     this.strangers = new Set(); // capture sessions that are not this app's meetings
     // The recording file a newer capture program writes on a Mac and sends after the call (lib/delivery.js).
@@ -5120,6 +5125,11 @@ class Recorder {
     entry.timer = setTimeout(() => {
       if (this.labelRetries.get(meetingId) === entry) entry.timer = null;
       if (this.closed || this.quitting) return this.labelRetries.delete(meetingId);
+      // By identity, whatever the clocks say: a retry runs only while this is still the call's video and no label names another one.
+      // Otherwise it would index this video again and replace the call's label.
+      const now = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null);
+      const other = (id) => Boolean(id) && id !== videoId;
+      if (!now || other(now.label?.video_id) || other(now.export?.video_id)) return this.labelRetries.delete(meetingId);
       this.labelVideo(meetingId, videoId);
     }, delays[attempt]);
     if (entry.timer.unref) entry.timer.unref();
@@ -5142,7 +5152,11 @@ class Recorder {
     if (info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
       return Promise.resolve(info.label);
     }
-    const alreadyIndexed = Boolean(info.label && info.label.video_id === videoId && info.label.indexed);
+    // Whether this video's spoken words are indexed already, as the label said when this began: only a real true counts, and
+    // only a real false asks for indexing. Anything else is left as it is: it neither counts as indexed nor starts an index.
+    const prior = info.label && info.label.video_id === videoId ? info.label.indexed : undefined;
+    const alreadyIndexed = prior === true;
+    const askIndex = prior === undefined || prior === false;
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -5156,13 +5170,28 @@ class Recorder {
         return name;
       };
       const r = await vdb.labelVideo(info.collection_id, videoId, {
-        name: desiredName(), desiredName, metadata: videoMetadata(info), index: !alreadyIndexed, languageCode: language && language !== 'auto' ? language : null, guard,
+        name: desiredName(), desiredName, metadata: videoMetadata(info), index: askIndex, languageCode: language && language !== 'auto' ? language : null, guard,
       });
       const now = guard();
       // Naming may have finished during the initial update or indexing.
       // Save the index first so a later rename can never repeat it.
       const changed = r.named && name !== videoName(now);
-      const label = { video_id: videoId, named: r.named, indexed: Boolean(r.indexed || alreadyIndexed), at: new Date().toISOString() };
+      // A label another run wrote for another video while this one worked is newer: it stays, with its own index state.
+      if (now.label && now.label.video_id !== videoId && (now.label.video_id !== info.label?.video_id || now.label.at !== info.label?.at)) {
+        this.log('info', 'kept the newer label of another video', { meetingId });
+        if (this.labelRetries.get(meetingId)?.videoId === videoId) this.clearLabelRetry(meetingId); // a retry of this video is superseded too
+        return null;
+      }
+      // Indexed is true only from this run's own index or from the label, as it is now, still saying true for this video.
+      // A real false stays false; a value that is neither is evidence of nothing and is kept as it was found, never turned into
+      // a false that the next rename would answer with a new, paid index.
+      const unknownValue = (v) => v !== undefined && typeof v !== 'boolean';
+      const current = now.label?.video_id === videoId ? now.label.indexed : undefined;
+      let indexedNow = false;
+      if (r.indexed === true) indexedNow = true;
+      else if (unknownValue(prior)) indexedNow = prior;
+      else if (alreadyIndexed) indexedNow = current === true ? true : unknownValue(current) ? current : false;
+      const label = { video_id: videoId, named: r.named, indexed: indexedNow, at: new Date().toISOString() };
       if (r.named) label.name = name;
       if (r.named && !changed) label.v = VIDEO_NAMES_V;
       store.writeJson(infoFile, { ...now, label });
@@ -5182,6 +5211,7 @@ class Recorder {
         this.clearLabelRetry(meetingId);
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
+      if (label.indexed === true) this.fillTranscriptHead(meetingId);
       return { ...r, indexed: label.indexed };
     };
     return run().catch((error) => {
@@ -5192,6 +5222,90 @@ class Recorder {
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
+  }
+
+  /**
+   * The live transcript begins some seconds after the recording does, so a call's first words are missing from it.
+   * Once the recording is a video whose spoken words VideoDB has indexed (labelVideo), those words are read back,
+   * the ones before the first live line are added to events.jsonl as filled in (filled: true, as backfill's lines
+   * are) and transcript.md and the call page follow. Nothing is asked of VideoDB to be made, so it costs nothing:
+   * only a video whose label says indexed === true is read, with getTranscript and no force, index or generate.
+   * It runs once per call, one at a time per call, in the background; a summary already written is not written again.
+   * A step that fails leaves the call as it was and is tried at the next launch; a half-written fill is finished
+   * without adding its lines twice. this.headFills holds the run, so a summary or review that was cut short can wait for it.
+   */
+  fillTranscriptHead(meetingId) {
+    const running = this.headFills.get(meetingId);
+    if (running) return running;
+    const dir = P.meetingDir(this.d.dataDir, meetingId);
+    const infoFile = path.join(dir, 'info.json');
+    const eventsFile = path.join(dir, 'events.jsonl');
+    const info = store.readJson(infoFile, null);
+    const videoId = info?.label?.video_id;
+    const indexed = (now) => now?.label?.indexed === true && now.label.video_id === videoId;
+    if (!info || info.transcript_head || !videoId || !indexed(info) || !info.collection_id || this.m?.id === meetingId) return Promise.resolve(null);
+    const startedAt = Date.parse(info.started_at);
+    if (!Number.isFinite(startedAt)) return Promise.resolve(null);
+    const mark = (lines) => {
+      const fresh = store.readJson(infoFile, null);
+      if (fresh) store.writeJson(infoFile, { ...fresh, transcript_head: { at: new Date().toISOString(), lines } });
+      return lines;
+    };
+    try {
+      // The live transcript began at once, or never: nothing to fill, and nothing to ask. Unreadable events fail closed.
+      if (T.headGap(store.readJsonLines(eventsFile, { strict: true }), startedAt) === null) return Promise.resolve(mark(0));
+    } catch {
+      this.log('warn', 'could not check the first seconds of the transcript', { meetingId });
+      return Promise.resolve(null);
+    }
+    const job = new MediaJob(this, meetingId, info);
+    let vdb;
+    // The call as it stands now: the same recording, still indexed, and not being recorded again.
+    const current = () => {
+      const now = job.guard(vdb?.apiKey);
+      if (this.m?.id === meetingId || now.status === 'recording' || !indexed(now)) throw new MediaPaused();
+      return now;
+    };
+    const run = (async () => {
+      job.guard();
+      vdb = await this.client();
+      if (!vdb) return null;
+      current();
+      const words = await vdb.videoWords(info.collection_id, videoId, current);
+      const now = current();
+      const events = store.readJsonLines(eventsFile, { strict: true });
+      const lines = T.headLines(words, events, startedAt);
+      // A fill that stopped halfway has some of its lines already: only the others are added.
+      const keyOf = (e) => `${e.start}|${e.end}|${e.text}`;
+      const had = new Set(events.filter((e) => e && e.filled).map(keyOf));
+      const add = lines.filter((line) => !had.has(keyOf(line)));
+      // A tail without its newline is a line cut short: a new line would join it and both would be lost. Refuse, add nothing.
+      let tail = '';
+      try {
+        tail = fs.readFileSync(P.userPath(eventsFile), 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
+      }
+      if (add.length && tail && !tail.endsWith('\n')) throw new Error('events.jsonl does not end at a line');
+      for (const line of add) store.appendJsonLine(eventsFile, line);
+      // What counts is what is in the file now: every line, read back, before the call is marked done.
+      const saved = new Set(store.readJsonLines(eventsFile, { strict: true }).filter((e) => e && e.filled).map(keyOf));
+      if (!lines.every((line) => saved.has(keyOf(line)))) throw new Error('the filled lines were not all saved');
+      if (lines.length) {
+        const segments = T.segmentsFrom(store.readJsonLines(eventsFile, { strict: true }), startedAt);
+        if (segments.length) {
+          store.writeFileAtomic(path.join(dir, 'transcript.md'), T.renderTranscriptMarkdown({ title: now.title, startedAt, durationSec: Number(now.duration_sec) || 0, live: false }, segments));
+          this.renderReview(meetingId);
+        }
+      }
+      this.log('info', 'the first seconds of the call are in the transcript', { meetingId, lines: lines.length });
+      return mark(lines.length);
+    })().catch((error) => {
+      if (!(error instanceof MediaPaused)) this.log('warn', 'could not fill in the first seconds of the transcript', { meetingId });
+      return null;
+    }).finally(() => this.headFills.delete(meetingId));
+    this.headFills.set(meetingId, run);
+    return run;
   }
 
   // ------------------------------------------------------- the recording link
@@ -5430,8 +5544,67 @@ class Recorder {
     if (recent && labelVideoId && (!info.label || info.label.video_id !== labelVideoId || !info.label.named || info.label.name !== videoName(info))) {
       this.labelVideo(id, labelVideoId);
     }
+    if (recent && info.label?.indexed === true && !info.transcript_head) this.fillTranscriptHead(id);
     this.settleInterruptedSummary(id);
     this.settleInterruptedReview(id);
+    this.resumeInterruptedWriting(id, info);
+  }
+
+  /**
+   * At launch: a summary or coach review that Quit, a crash or a shutdown cut short is written again, quietly in the
+   * background, one call at a time. Once per interruption: it needs the call's "interrupted" mark, which the new
+   * attempt replaces at once, so a summary that is running, ready, or failed for any other reason is left alone.
+   * What is wanted is worked out again when the call's turn comes, and again before the coach starts: a try from the
+   * call page, a setting turned off, a sign-out or a new recording in between all cancel what is no longer wanted.
+   * A call whose first seconds are being filled in from the recording (fillTranscriptHead) waits for that, for a
+   * bounded time, so the summary reads the whole transcript.
+   */
+  resumeInterruptedWriting(id, info) {
+    if (this.closed || this.quitting || this.m?.id === id || this.resumedWriting.has(id)) return;
+    const ended = Date.parse(info.ended_at || info.started_at);
+    if (!Number.isFinite(ended) || Date.now() - ended > RESUME_WRITING_MAX_MS) return;
+    const dir = P.meetingDir(this.d.dataDir, id);
+    const interrupted = (file) => {
+      const state = store.readJson(file, null);
+      return state?.status === 'failed' && state.reason === 'interrupted';
+    };
+    const wanted = () => {
+      if (this.closed || this.quitting || this.m?.id === id) return { summary: false, coach: false };
+      const settings = this.d.getSettings();
+      const signedIn = Boolean(this.d.auth?.status().signedIn);
+      // Without a VideoDB sign-in only the person's own Claude Code or Codex can write; otherwise leave it for the Call page.
+      const canWrite = summaryEngines.engineOf(settings) !== 'videodb' || signedIn;
+      return {
+        summary: settings.summary !== false && canWrite && !this.summaryJobs.has(id) && interrupted(path.join(dir, SUMMARY.SUMMARY_JSON)),
+        coach: settings.review !== false && signedIn && !this.reviewJobs.has(id) && interrupted(path.join(dir, R.COACH_JSON)),
+      };
+    };
+    const first = wanted();
+    if (!first.summary && !first.coach) return;
+    this.resumedWriting.add(id);
+    this.log('info', 'writing an interrupted call again', { meetingId: id, summary: first.summary, coach: first.coach });
+    this.resumeQueue = this.resumeQueue.then(async () => {
+      await this.waitForHeadFill(id);
+      if (wanted().summary) await this.summarizeMeeting(id);
+      // The summary can take a while: ask again before the coach starts, and write "pending" only for a coach that will run.
+      if (wanted().coach && R.coachable(R.buildReview(R.loadMeeting(dir)).metrics.speechSec)) {
+        store.writeJson(path.join(dir, R.COACH_JSON), { status: 'pending', at: Date.now() });
+        await this.coachReview(id);
+      }
+    }).catch((error) => this.log('warn', 'could not write an interrupted call again', { meetingId: id, error: String(error) }));
+  }
+
+  /** Waits for a call's first seconds to be filled in from the recording (fillTranscriptHead), at most headFillWaitMs. Never throws. */
+  async waitForHeadFill(id) {
+    const fill = this.headFills?.get(id);
+    if (!fill) return;
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, this.t?.headFillWaitMs ?? HEAD_FILL_WAIT_MS); });
+    try {
+      await Promise.race([Promise.resolve(fill).catch(() => {}), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   rerenderReview(id) {

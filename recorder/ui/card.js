@@ -1,7 +1,6 @@
 'use strict';
-// Windows-only styling in card.html (html.win).
-const isWindows = /Win/.test(navigator.platform);
-document.documentElement.classList.toggle('win', isWindows);
+const isWindows = window.callmd.platform === 'win32';
+document.documentElement.classList.add(isWindows ? 'win' : window.callmd.platform === 'linux' ? 'linux' : 'macos');
 
 /*
  * The call card window (main.js cardwin.js): draws the cards main sends, counts each one down (held while the
@@ -41,9 +40,82 @@ function whenOf(c) {
 
 const CROSS = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
 
+// Phosphor video-camera, for apps with no usable local icon.
+const VIDEO = '<svg viewBox="0 0 256 256" fill="currentColor"><path d="M251.77,73a8,8,0,0,0-8.21.39L208,97.05V72a16,16,0,0,0-16-16H32A16,16,0,0,0,16,72V184a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V159l35.56,23.71A8,8,0,0,0,248,184a8,8,0,0,0,8-8V80A8,8,0,0,0,251.77,73ZM192,184H32V72H192V184Zm48-22.95-32-21.33V116.28L240,95Z"/></svg>';
+const CHEV = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg>';
+
+function setAppIcon(el, url) {
+  const fallback = document.createElement('span');
+  fallback.className = 'ph';
+  fallback.innerHTML = VIDEO;
+  el.replaceChildren(fallback);
+  if (url) {
+    const img = document.createElement('img');
+    img.className = 'app';
+    img.alt = '';
+    img.onload = () => fallback.replaceWith(img);
+    img.src = url;
+  }
+  if (icon) {
+    const badge = document.createElement('img');
+    badge.className = 'badge';
+    badge.alt = '';
+    badge.src = icon;
+    el.append(badge);
+  }
+}
+
+function closeMenu() {
+  const menu = stack.querySelector('.menu');
+  if (!menu) return;
+  menu.parentElement.querySelector('.more').setAttribute('aria-expanded', 'false');
+  menu.remove();
+  reportStack();
+}
+
+function splitButton(c, act, el) {
+  const split = document.createElement('div');
+  split.className = 'split';
+  act.classList.add('go');
+  act.prepend(document.createElement('i'));
+  const more = document.createElement('button');
+  more.className = 'more';
+  more.innerHTML = CHEV;
+  more.setAttribute('aria-label', 'More');
+  more.setAttribute('aria-expanded', 'false');
+  more.addEventListener('click', () => {
+    const open = el.querySelector('.menu');
+    closeMenu();
+    if (open) return;
+    const menu = document.createElement('div');
+    menu.className = 'menu';
+    for (const item of c.menu) {
+      if (item.id === 'settings') menu.append(document.createElement('hr'));
+      const button = document.createElement('button');
+      button.textContent = item.label;
+      if (item.toolTip) button.title = item.toolTip;
+      button.addEventListener('click', () => {
+        closeMenu();
+        send({ type: 'choice', card: c.id, id: item.id });
+      });
+      menu.append(button);
+    }
+    more.setAttribute('aria-expanded', 'true');
+    el.append(menu);
+    reportStack();
+  });
+  split.append(act, more);
+  return split;
+}
+
+stack.addEventListener('click', e => {
+  if (!e.target.closest('.menu, .more')) closeMenu();
+});
+
 function cardElement(c) {
   const el = document.createElement('div');
-  el.className = 'card';
+  const detected = c.kind === 'detected';
+  el.className = detected ? 'card detected' : 'card';
   el.dataset.id = c.id;
   const text = document.createElement('div');
   text.className = 'text';
@@ -58,14 +130,18 @@ function cardElement(c) {
   when.textContent = whenOf(c);
   t1.append(name, when);
   text.append(t1);
-  if (c.sub) {
+  if (c.sub || detected) {
     const t2 = document.createElement('div');
     t2.className = 't2';
-    t2.textContent = c.sub;
+    t2.textContent = c.sub || 'Now';
+    if (!c.sub) {
+      const dot = document.createElement('i');
+      dot.className = 'live';
+      t2.prepend(dot);
+    }
     t2.title = c.sub;
     text.append(t2);
   }
-  // A card with no second line keeps what it would have said for a screen reader.
   if (c.label) {
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', c.label);
@@ -78,16 +154,26 @@ function cardElement(c) {
   const x = document.createElement('button');
   x.type = 'button';
   x.className = 'x';
-  x.setAttribute('aria-label', 'Close');
+  x.setAttribute('aria-label', detected ? 'Not now' : 'Close');
+  if (detected) x.title = 'Not now';
   x.innerHTML = CROSS;
   x.addEventListener('click', (e) => {
     e.stopPropagation();
     send({ type: 'close', card: c.id });
   });
-  el.append(x, iconOf(c.action.logo === 'stop' ? 'stop' : 'callmd'), text, act);
+  if (detected) {
+    const app = document.createElement('span');
+    app.className = 'ico';
+    app.title = c.appName;
+    setAppIcon(app, c.appIcon);
+    el.append(x, app, text, splitButton(c, act, el));
+  } else {
+    el.append(x, iconOf(c.action.logo === 'stop' ? 'stop' : 'callmd'), text, act);
+  }
   // The rest (Ignore this app, Keep going, Notification settings), on a right-click as on macOS.
   el.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    closeMenu();
     send({ type: 'menu', card: c.id, x: Math.round(e.clientX), y: Math.round(e.clientY) });
   });
   return el;
@@ -97,6 +183,7 @@ function render() {
   const keep = new Set(cards.map((c) => c.id));
   for (const el of [...stack.children]) {
     if (!keep.has(el.dataset.id) && !el.classList.contains('out')) {
+      if (el.querySelector('.menu')) closeMenu();
       el.classList.add('out');
       setTimeout(() => {
         el.remove();
@@ -105,20 +192,20 @@ function render() {
     }
   }
   for (const c of cards) {
-    const key = JSON.stringify([c.title, c.sub, c.label, whenOf(c), c.action, c.menu && c.menu.length]);
+    const key = JSON.stringify([c.title, c.sub, c.label, whenOf(c), c.action, c.menu, c.appName]);
     const was = stack.querySelector(`.card[data-id="${CSS.escape(c.id)}"]:not(.out)`);
     if (was && was.dataset.key === key) continue;
     const el = cardElement(c);
     el.dataset.key = key;
     if (was) {
-      el.style.animation = 'none';
+      el.classList.add('updated');
       was.replaceWith(el);
     } else {
       stack.appendChild(el);
       // A hidden window may get no frames until Show. Measure the first nonzero
       // instant of the slide synchronously and let it continue when visible.
       if (isWindows && document.hidden) {
-        const slide = el.getAnimations().find(a => a.animationName === 'card-in');
+        const slide = el.getAnimations().find(a => a.animationName === 'card-in' || a.animationName === 'detected-in');
         if (slide) slide.currentTime = 1;
       }
     }
@@ -141,7 +228,7 @@ function reportShape() {
   shapeFrame = 0;
   const parts = [];
   let active = false;
-  for (const el of stack.querySelectorAll('.card, .x')) {
+  for (const el of stack.querySelectorAll('.card, .x, .menu')) {
     if (el.getAnimations().some(a => a.playState === 'running')) shape();
     const style = getComputedStyle(el);
     if (style.opacity === '0' || el.offsetWidth === 0) continue;
@@ -206,6 +293,11 @@ if (isWindows) {
 }
 
 window.callmd.on('card', (msg) => {
+  if (msg?.type === 'icon') {
+    const app = stack.querySelector(`.card[data-id="${CSS.escape(msg.card)}"]:not(.out) .ico`);
+    if (app) setAppIcon(app, msg.url);
+    return;
+  }
   if (msg?.type === 'pointer') {
     hoverAt(msg.x, msg.y);
     return;

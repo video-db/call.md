@@ -1,0 +1,54 @@
+/* Detected calls only. Calendar reminders and end-of-call prompts keep the standard card. */
+.detected { --ease: cubic-bezier(.2,.8,.2,1); --card: rgba(248,247,245,.97); --ink: #1d1b19; --muted: #6c6760; --btn: rgba(0,0,0,.06); --edge: rgba(0,0,0,.12); --x: rgba(250,249,247,.98); --raised: #fff;
+    --accent: #c94f24; --accent-h: #d65a2d; --accent-d: #b04420; --pop: 0 0 0 .5px rgba(0,0,0,.14),0 4px 10px rgba(0,0,0,.08),0 14px 34px rgba(0,0,0,.12);
+    padding: 10px;
+    box-shadow: 0 0 0 .5px var(--edge), 0 2px 4px rgba(0,0,0,.06), 0 10px 28px rgba(0,0,0,.18); animation: detected-in .42s var(--ease) both; }
+@media (prefers-color-scheme: dark) {
+  .detected { --card: rgba(40,38,36,.97); --ink: #f3f1ed; --muted: #aaa49b; --btn: rgba(255,255,255,.12); --edge: rgba(255,255,255,.12); --x: rgba(62,60,57,.98); --raised: #2f2d2a; --accent-d: #a63d16; }
+}
+.win .detected, .linux .detected { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--edge), 0 10px 28px rgba(0,0,0,.2); }
+.linux .detected { border-radius: 12px; }
+.card.updated:not(.out) { animation: none; }
+@keyframes detected-in { from { opacity: 0; transform: translateX(18px) scale(.98); } }
+.detected.out { animation: detected-out .2s ease-in both; }
+@keyframes detected-out { to { opacity: 0; transform: translateX(18px); } }
+.ico { position: relative; flex: none; width: 32px; height: 32px; animation: ipop .5s .08s var(--ease) both; }
+@keyframes ipop { from { transform: scale(.85); opacity: 0; } }
+.ico img.app { width: 32px; height: 32px; display: block; border-radius: 7px; }
+.ico .ph { width: 32px; height: 32px; border-radius: 8px; background: var(--btn); display: grid; place-items: center; color: var(--muted); }
+.ico .ph svg { width: 18px; height: 18px; }
+.ico img.badge { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 4px; box-shadow: 0 0 0 1.5px var(--card); }
+
+.detected .t1 { display: block; font-weight: 560; }
+.detected .name { display: block; }
+.detected .t2 { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.detected .t2:has(.live) { display: flex; align-items: center; gap: 5px; }
+.live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .35; } }
+.split { display: flex; flex: none; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.split button { border: 0; border-radius: 0; background: var(--accent); color: #fff; font: 620 12.5px/1 var(--font); cursor: pointer; transition: background .15s; }
+.split button:hover { background: var(--accent-h); }
+.split .go { padding: 7px 11px 7px 10px; display: flex; align-items: center; gap: 6px; }
+.split .go i { width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+.split .more { padding: 0 7px; border-left: 1px solid var(--accent-d); }
+.split .more svg { width: 10px; height: 10px; display: block; }
+.detected .x { color: var(--muted); box-shadow: 0 0 0 .5px var(--edge),0 1px 3px rgba(0,0,0,.15); opacity: .75; transition: opacity .15s, transform .15s; }
+.detected .x:hover { opacity: 1; transform: scale(1.08); color: var(--ink); }
+.win .detected .x, .linux .detected .x { left: auto; right: -7px; }
+.menu { position: absolute; right: 10px; top: 46px; width: 210px; background: var(--raised); border-radius: 10px; box-shadow: var(--pop); padding: 4px; z-index: 4; transform-origin: top right; animation: mpop .2s var(--ease) both; }
+.win .menu, .linux .menu { border-radius: 8px; }
+@keyframes mpop { from { opacity: 0; transform: translateY(-4px) scale(.96); } }
+.menu button { display: block; width: 100%; background: transparent; border: 0; text-align: left; font: inherit; padding: 7px 10px; border-radius: 6px; font-size: 12.5px; cursor: pointer; color: var(--ink); }
+.menu button:hover { background: var(--btn); }
+.menu hr { border: 0; height: 1px; background: var(--edge); margin: 4px 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .detected, .ico, .menu, .live { animation: none !important; }
+  .detected .x:hover { transform: none; }
+  .split button, .detected .x { transition: none; }
+}
+
+/* Grow away from the anchored edge so opening the menu never moves Record. */
+.detected:has(.menu) { z-index: 1; }
+#stack:has(.menu) { padding-bottom: 134px; }
+.win #stack:has(.menu) { padding-top: 120px; padding-bottom: 24px; }
+.win .menu { top: auto; bottom: 46px; transform-origin: bottom right; }

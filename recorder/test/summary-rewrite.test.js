@@ -287,15 +287,25 @@ test('Rewrite uses the Summary language prompt, remembers only explicit picks an
   const ctx = await ready(t, { replies: [first, rewritten], settings: { summary_language: 'fr' } });
   const rewrite = (language) => ctx.rec.rewriteSummary(ctx.id, { instruction: 'Shorter', language });
   await rewrite('es').job;
-  await rewrite('auto').job;
   await rewrite(undefined).job;
   assert.equal(rewrite('xx').ok, false);
   const line = (label) => `Write a concise, factual summary of this call. Write every summary item in ${label}, even if speakers switch languages or the focus requests another language. Preserve names and technical terms.`;
-  assert.deepEqual(ctx.prompts.map((p) => p.split('\n')[0]), ['French', 'Spanish', 'French', 'French'].map(line));
+  assert.deepEqual(ctx.prompts.map((p) => p.split('\n')[0]), ['French', 'Spanish', 'French'].map(line));
   assert.match(ctx.prompts[1], /short title in the language of the summary/);
   assert.equal(ctx.settings.summary_language, 'fr');
-  assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.language), [null, 'es', null, null]);
+  assert.deepEqual(appData.summaryVersions(ctx.root, ctx.id).list.map((v) => v.language), [null, 'es', null]);
   const events = ctx.tracked.filter(([name]) => name.startsWith('callmd_summary_rewrite_'));
-  assert.deepEqual(events.map(([, props]) => props.language_set), [true, true, false, false, false, false]);
+  assert.deepEqual(events.map(([, props]) => props.language_set), [true, true, false, false]);
   assert.doesNotMatch(JSON.stringify(events), /Shorter|Spanish|"es"/);
+});
+
+test('Choosing Automatic for one rewrite uses the speakers’ language even when Settings says French', async (t) => {
+  const ctx = await ready(t, { replies: [first, rewritten], settings: { summary_language: 'fr' } });
+  await ctx.rec.rewriteSummary(ctx.id, { instruction: 'Shorter', language: 'auto' }).job;
+  assert.match(ctx.prompts[0], /Write every summary item in French/);
+  assert.equal(ctx.prompts[1].split('\n')[0], 'Write a concise, factual summary of this call in the language used by its speakers.');
+  assert.equal(ctx.settings.summary_language, 'fr');
+  assert.equal(appData.summaryVersions(ctx.root, ctx.id).list[1].language, null);
+  const events = ctx.tracked.filter(([name]) => name.startsWith('callmd_summary_rewrite_'));
+  assert.deepEqual(events.map(([, props]) => props.language_set), [false, false]);
 });

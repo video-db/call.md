@@ -6559,7 +6559,7 @@ class Recorder {
       if (!info || !sources.length) return finish('failed', 'no_speech', 'Couldn’t rewrite the summary. The current one is kept.');
       const stopped = () => (this.closed || this.quitting ? { status: 'failed', reason: 'interrupted' } : null);
       try {
-        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: picked || settings.summary_language, instruction: words });
+        const promptText = SUMMARY.summaryPrompt(sources, SUMMARY.summaryPromptFrom(settings), { title: SUMMARY.summaryTitleFrom(info), language: language === 'auto' ? 'auto' : picked || settings.summary_language, instruction: words });
         const written = await this.writeSummaryText({ meetingId, info, settings, promptText, sources, stopped, rewrite: true });
         if (written.stop) return finish('failed', 'interrupted', null);
         if (written.signin) return finish('failed', 'signin', this.credentialMessage('Sign in to VideoDB to rewrite the summary.'));

@@ -57,7 +57,7 @@ function boot(t, platform = 'win32') {
     },
   };
   vm.runInNewContext(fs.readFileSync(path.join(context.__dirname, 'cardwin.js'), 'utf8'), context);
-  const controller = context.module.exports.createCardWindow({ platform, onAction: (_, id) => calls.push(id) });
+  const controller = context.module.exports.createCardWindow({ platform, onAction: (_, id) => calls.push(id), onMenu: (_, id) => calls.push(id) });
   controller.show([card]);
   const revision = () => sent.findLast(m => m.type === 'cards')?.revision;
   const send = (type, extra) => ipcMain.emit('card', { sender: win.webContents }, { type, revision: revision(), ...extra });
@@ -274,4 +274,20 @@ test('Ignore this app confirms once where visible, only after settings accept it
       assert.deepEqual(opened, ['app']);
     }
   }
+});
+
+test('detected choices must still be offered, and close uses the same Not now action', t => {
+  const { controller, send, calls } = boot(t);
+  const { detectedCard } = require('../lib/callcard');
+  const guess = detectedCard({ kind: 'detected', camera: true, guess: 'chrome.exe' }, { now: 0 });
+  controller.show([guess]);
+  send('ready');
+  const card = guess.id;
+  send('choice', { card, id: 'mute' });
+  send('choice', { card, id: 'record' });
+  assert.deepEqual(calls, []);
+  send('choice', { card, id: 'not-now' });
+  send('close', { card });
+  send('choice', { card, id: 'settings' });
+  assert.deepEqual(calls, ['not-now', 'not-now', 'settings']);
 });

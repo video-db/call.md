@@ -538,10 +538,13 @@ function fitStack(h, at, width, growth, left, right) {
   const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
   const origin = start + (foldedWidth - span) * align;
   const x = pixel(Math.max(left, Math.min(origin, right - span)));
-  // Welcome keeps the window margin at free corners and follows the bar at a dock.
-  const welcomeWidth = Math.min(span, right - left - 2 * MARGIN);
+  // At a side dock, keep Welcome aligned with the bar and use all the room to the opposite edge.
+  const margin = align === .5 ? MARGIN : 0;
+  const welcomeLeft = place.dock === 'left' ? start : left + margin;
+  const welcomeRight = place.dock === 'right' ? start + foldedWidth : right - margin;
+  const welcomeWidth = Math.min(span, welcomeRight - welcomeLeft);
   setLength(panel, '--welcome-width', welcomeWidth);
-  setLength(panel, '--welcome-x', pixel(Math.max(left + MARGIN, Math.min(origin, right - MARGIN - welcomeWidth))));
+  setLength(panel, '--welcome-x', pixel(Math.max(welcomeLeft, Math.min(origin, welcomeRight - welcomeWidth))));
   for (const el of [panel, txBox]) {
     setLength(el, '--stack-x', x);
     setLength(el, '--stack-width', span);

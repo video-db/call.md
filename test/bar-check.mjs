@@ -1792,6 +1792,20 @@ test('short idle bar uses the 360 floor for Welcome while feature cards, toasts 
       }
     }
   }
+  // The docked edge follows the bar even when the opposite margin no longer fits.
+  for (const h of ['left', 'right']) {
+    for (const [work, expectedWidth] of [[392, 360], [384, 360], [376, 352]]) {
+      const workLeft = h === 'left' ? 0 : 752 - work;
+      await page.evaluate(layout => applyLayout(layout), { h, dock: h, workLeft, workRight: workLeft + work });
+      const card = await clientBox(page, '#panel');
+      const bar = await clientBox(page, '#bar');
+      const edge = box => h === 'left' ? box.x : box.x + box.width;
+      assert.equal(edge(card), edge(bar), h + ' dock at ' + work);
+      assert.equal(card.width, expectedWidth);
+      assert.ok(card.x >= workLeft && card.x + card.width <= workLeft + work);
+    }
+  }
+  await page.evaluate(() => applyLayout({ h: 'center', dock: null, workLeft: 0, workRight: 752 }));
   await question({ kind: 'setup', features: [{ icon: 'mic', text: 'Record calls' }] });
   assert.equal((await clientBox(page, '#panel')).width, 480);
   await question(null);

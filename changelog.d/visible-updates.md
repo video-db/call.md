@@ -1,0 +1,1 @@
+- See update progress in the sidebar and choose when to restart

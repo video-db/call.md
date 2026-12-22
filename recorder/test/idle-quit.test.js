@@ -66,19 +66,18 @@ test('a query-only idle request never dispatches an ordinary Quit', async (t) =>
   assert.equal(h.timers.length, 0);
 });
 
-test('explicit update checks again after the dialog and bounded exits never install an update', async () => {
+test('a manual check shows the result without a dialog and bounded exits never install an update', async () => {
   const functions = ['checkForUpdates', 'updatesBusy', 'updateOnQuit'].map((name) =>
     main.match(new RegExp('^(?:async )?function ' + name + '\\([^]*?^}', 'm'))[0]);
   const actions = [];
   let busy = [];
   const gates = vm.runInNewContext([...functions, '({ checkForUpdates, updateOnQuit })'].join('\n'), {
-    updater: { checkNow() {}, shown: () => ({}), hasUpdate: () => true, applyOnQuit: () => { actions.push('install'); return true; } },
+    updater: { async checkNow() {}, shown: () => ({ state: 'ready' }), hasUpdate: () => true, applyOnQuit: () => { actions.push('install'); return true; } },
     updateTimers: [], updateRestart: false, getSettings: () => ({}),
     recorder: { busyWith: () => busy }, beginQuit: (why) => actions.push(why),
-    ask: () => { busy = ['delivery']; return { response: 0 }; },
+    report: assert.fail, ask: () => assert.fail('manual checks must not open a dialog'),
   });
-  await gates.checkForUpdates();
-  await gates.checkForUpdates();
+  assert.equal((await gates.checkForUpdates()).state, 'ready');
   for (const why of ['signal', 'system-shutdown', 'session-query', 'session-end', 'installer', 'quit-timeout', 'quit-now']) {
     assert.equal(await gates.updateOnQuit(why, false), false);
   }
@@ -86,4 +85,35 @@ test('explicit update checks again after the dialog and bounded exits never inst
   assert.deepEqual(actions, []);
   assert.equal(await gates.updateOnQuit('quit', false), true);
   assert.deepEqual(actions, ['install']);
+});
+
+test('Restart when done waits through recording and processing and rechecks before quitting', () => {
+  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updatesBusy'].map(name =>
+    main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
+  const quits = [], messages = [];
+  let work = ['recording'], tick, ready = false;
+  const ctx = vm.createContext({
+    updater: { hasUpdate: () => ready, shown: () => ({ state: 'ready', version: '2.2.1' }) },
+    recorder: { busyWith: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
+    appWindow: { post: m => messages.push(m.updates) }, settingsOpen: () => false,
+    updateTimers: [], updateRestart: false, updateQueued: false, quitting: false, updateBusyShown: false,
+    setInterval(fn) { assert.equal(tick, undefined); tick = fn; },
+  });
+  vm.runInContext(functions.join('\n'), ctx);
+  assert.equal(ctx.restartForUpdate().ok, false);
+  ready = true;
+  ctx.publishUpdate();
+  assert.equal(messages.at(-1).busy, true);
+  ctx.restartForUpdate();
+  ctx.restartForUpdate();
+  assert.equal(messages.at(-1).queued, true);
+  tick();
+  work = ['export'];
+  tick();
+  assert.deepEqual(quits, []);
+  work = [];
+  tick();
+  tick();
+  assert.deepEqual(quits, ['update']);
+  assert.equal(ctx.updateRestart, true);
 });

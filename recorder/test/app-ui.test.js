@@ -535,6 +535,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   toolbar.classList.add('toolbar');
   body.append(sidebar, toolbar);
   const ids = [
+    'update-download', 'download-label', 'download-percent', 'download-fill', 'update-ready', 'update-version', 'update-restart', 'update-announcement',
     'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
     'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
     'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
@@ -589,9 +590,9 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
     callmd: {
       platform: 'darwin',
-      send: () => {},
+      send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'toggle-theme' ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -626,6 +627,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     doc,
     byId,
     setDark(dark) { theme.matches = dark; theme.changed(); },
+    update: updates => listener({ type: 'update', updates }),
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -819,4 +821,35 @@ test('Coming up promotes the next joinable meeting, respecting skipped reminders
   app.pushState({ ...state, reminders: { skipped: ['next'] } });
   assert.equal(row.classList.contains('joinable'), false);
   assert.equal(row.querySelector('.cu-act').disabled, true);
+});
+
+test('Calls shows only active downloads and ready updates, including a Debian install', async () => {
+  const actions = [];
+  const app = mountListApp({ platform: 'linux', calls: [], recording: {} }, m => actions.push({ ...m }));
+  await new Promise(resolve => setImmediate(resolve));
+  const get = id => app.byId.get(id);
+  const download = get('update-download'), ready = get('update-ready'), restart = get('update-restart');
+  assert.ok(download.hidden && ready.hidden);
+  const version = '2.2.1';
+  app.update({ state: 'downloading', version, progress: 42 });
+  assert.ok(!download.hidden && ready.hidden);
+  assert.equal(get('download-label').textContent, 'Downloading 2.2.1');
+  assert.equal(get('download-fill').style.width, '42%');
+  await download.click();
+  assert.deepEqual(actions.shift(), { type: 'settings', tab: 'account' });
+  for (const state of ['preparing', 'failed', 'idle', 'checking', 'current', 'unavailable']) {
+    app.update({ state, version });
+    assert.ok(download.hidden && ready.hidden, state);
+  }
+  app.update({ state: 'ready', version });
+  assert.ok(download.hidden && !ready.hidden);
+  assert.equal(get('update-announcement').textContent, 'Update available, 2.2.1');
+  assert.equal(restart.textContent, 'Restart to update');
+  app.update({ state: 'ready', version, busy: true });
+  assert.equal(restart.textContent, 'Restart when done');
+  await restart.click();
+  assert.deepEqual(actions.shift(), { type: 'update-restart' });
+  app.update({ state: 'ready', version, busy: true, queued: true });
+  assert.equal(restart.textContent, 'Restarts after processing');
+  assert.equal(restart.disabled, true);
 });

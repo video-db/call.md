@@ -188,12 +188,12 @@ test('Quit during a recording asks on the controls, never with a system alert, w
   assert.equal(P.askWay('quit-now', { window: false }), 'card');
 });
 
-test('Check for Updates answers on the Call.md window, as a sheet; with no window, a notice on the controls during a recording, else an alert', () => {
-  assert.equal(P.askWay('update', { window: true }), 'sheet');
-  assert.equal(P.askWay('update', { window: false }), 'box');
-  assert.equal(P.askWay('update'), 'box');
-  assert.equal(P.askWay('update', { window: true, busy: true }), 'sheet', 'during a recording too, the window first');
-  assert.equal(P.askWay('update', { window: false, busy: true }), 'notice', 'never an alert of its own during a recording');
+test('a non-quit question uses a sheet, falling back to a notice while busy or an alert while idle', () => {
+  assert.equal(P.askWay('other', { window: true }), 'sheet');
+  assert.equal(P.askWay('other', { window: false }), 'box');
+  assert.equal(P.askWay('other'), 'box');
+  assert.equal(P.askWay('other', { window: true, busy: true }), 'sheet', 'during a recording too, the window first');
+  assert.equal(P.askWay('other', { window: false, busy: true }), 'notice', 'never an alert of its own during a recording');
 });
 
 test('the quit card: the alert\'s words, Cancel then Stop and quit (the main button), a ×, and no time limit', () => {

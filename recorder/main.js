@@ -2872,7 +2872,7 @@ const menuAction = (source) => ({
     showSetup();
   },
   restart: () => restartApp(),
-  updates: () => checkForUpdates(),
+  updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
   credits: () => openWeb(menuState().creditsUrl, BILLING_URL),
   signin: () => startSignIn({ from: 'menu' }),
@@ -4008,6 +4008,7 @@ async function appState() {
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
     // The sidebar foot's balance: the last one read, never waited for (lib/recorder.js creditBalance); null hides it.
     credit: signed.signedIn && recorder ? creditFoot(recorder.creditBalance(() => appWindow && appWindow.refresh())) : null,
+    updates: updateView(),
     tip: windowTip, // the tip at the foot of the sidebar ({ id, title, line, actions }), or null
   };
 }
@@ -4062,12 +4063,13 @@ async function appAction(msg) {
     }
     case 'meeting-join':
     case 'meeting-skip': return meetingAction(msg);
+    case 'update-restart': return restartForUpdate();
     case 'toggle-theme': return toggleTheme();
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
       if (msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: 'meetings-setup' });
-      else openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null });
+      else openSettings({ tab: ['assistants', 'account'].includes(msg.tab) ? msg.tab : null });
       break;
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
     case 'tip-action': return { ok: useTip(String(msg.id || ''), String(msg.act || ''), 'window') };
@@ -4612,7 +4614,7 @@ function settingsData() {
     limits: S.RECORDING_LIMITS_MIN,
     options: optionsState(), // Open at login and Show the controls, shared with the ⋮ list
     version: PLUGIN.version || null, // About
-    updates: updater ? { ...updater.shown(), on_quit: s.update_on_quit !== false } : null, // About: the standalone app's updates
+    updates: updateView(), // About: the standalone app's updates
     window: windowSupport({ platform: RECORD_PLATFORM, support: s.window_support, runtimeKey: RUNTIME_KEY, shipped: WINDOW_ON }),
     // Which servers this build uses, and whether this is a team test build (VideoDB's test servers).
     servers: { test: SERVERS.name !== 'production', console_host: CONSOLE_HOST, sign_in: auth.mode(), build: `Call.md ${PLUGIN.version || '?'}${RUNTIME_KEY ? `, ${RUNTIME_KEY}` : ''}` },
@@ -4865,7 +4867,8 @@ async function settingsInvoke(event, msg) {
   }
   if (msg.type === 'apikey') return { ...(await signInWithKey(typeof msg.key === 'string' ? msg.key : '')), ...settingsData() };
   if (msg.type === 'signout') return { ...signOut(), ...settingsData() };
-  if (msg.type === 'update-check') return { ...(await checkForUpdates()), ...settingsData() };
+  if (msg.type === 'update-check') return checkForUpdates();
+  if (msg.type === 'update-restart') return restartForUpdate();
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
     openWeb(menuState().creditsUrl, BILLING_URL);
@@ -6704,7 +6707,8 @@ function standaloneAppPath() {
   return IS_WIN || IS_LINUX ? path.dirname(process.execPath) : path.resolve(process.execPath, '..', '..', '..');
 }
 
-let updateReadyTracked = null; // the version an update_ready event was sent for
+let updateQueued = false; // Restart when done, for this run only
+let updateBusyShown = false;
 function startUpdates() {
   const appPath = standaloneAppPath();
   if (!appPath) return;
@@ -6712,6 +6716,10 @@ function startUpdates() {
     version: PLUGIN.version || '0.0.0',
     appPath,
     updatesDir: path.join(DATA, 'updates'),
+    onState: (shown) => {
+      publishUpdate();
+      if (shown.state === 'ready') track('callmd_update_ready', { to_version: shown.version });
+    },
     // Development only (CALL_MD_DEV=1): another feed, for trying an update end to end; it must still be signed with Call.md's update key.
     ...(process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_UPDATE_FEED ? { feedUrl: process.env.CALL_MD_UPDATE_FEED } : {}),
     log: (message) => log('info', 'updates', { message }),
@@ -6728,10 +6736,6 @@ function startUpdates() {
       .then(() => {
         const shown = updater.shown();
         log('info', 'update check', { state: shown.state, version: shown.version || null });
-        if (updater.hasUpdate() && shown.version && updateReadyTracked !== shown.version) {
-          updateReadyTracked = shown.version;
-          track('callmd_update_ready', { to_version: shown.version });
-        }
       })
       .catch((error) => {
         track('callmd_update_failed', { stage: 'check' });
@@ -6772,40 +6776,42 @@ async function updateOnQuit(why, busy) {
   return started;
 }
 
-/** What a check says, as Call.md 1.1.0 says it. */
-function updateCheckMessage(state) {
-  if (state === 'current') return 'Call.md is up to date.';
-  if (state === 'unavailable') return IS_LINUX ? 'Install Call.md from its package to get updates.' : 'Move Call.md to your Applications folder to get updates.';
-  return 'Could not check for updates. Try again later.';
+function updateView() {
+  if (!updater) return null;
+  const shown = updater.shown();
+  return shown.state === 'ready' ? { ...shown, busy: updatesBusy(), queued: updateQueued } : shown;
 }
 
-/**
- * Help ▸ Check for Updates (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
- * update that is ready offers a restart, unless a recording is being made or processed: it then goes in later.
- */
-async function checkForUpdates() {
+// Progress goes straight to the two rows, without reloading calls or resetting a Settings edit.
+function publishUpdate() {
+  const updates = updateView();
+  const message = { type: 'update', updates };
+  appWindow?.post(message);
+  if (settingsOpen()) settingsContents.send('settings', message);
+  updateBusyShown = Boolean(updates.busy);
+}
+
+function restartForUpdate() {
+  if (quitting || !updater?.hasUpdate()) return { ok: false };
+  if (updatesBusy()) {
+    if (updateQueued) return { ok: true };
+    updateQueued = true;
+    // Final job cleanup can finish without another recorder event, even with both windows closed.
+    updateTimers.push(setInterval(() => {
+      if (!quitting && !updatesBusy()) restartForUpdate();
+    }, 500));
+    publishUpdate();
+  } else {
+    updateRestart = true;
+    beginQuit('update');
+  }
+  return { ok: true };
+}
+
+function checkForUpdates() {
   if (!updater) return { ok: false };
-  try {
-    await updater.checkNow();
-  } catch (error) {
-    report(error);
-  }
-  const state = updater.shown().state;
-  const box = (options) => ask('update', { box: options });
-  if (updater.hasUpdate()) {
-    if (updatesBusy()) {
-      await box({ message: 'A Call.md update is ready.', detail: 'It goes in once the recording has finished processing.', buttons: ['OK'] });
-      return { ok: true, state };
-    }
-    const { response } = await box({ message: 'A Call.md update is ready.', buttons: ['Restart and Update', 'Later'], defaultId: 0, cancelId: 1 });
-    if (response === 0 && !updatesBusy()) {
-      updateRestart = true;
-      beginQuit('update');
-    }
-    return { ok: true, state };
-  }
-  await box({ message: updateCheckMessage(state), buttons: ['OK'] });
-  return { ok: true, state };
+  updater.checkNow().catch(report);
+  return { ok: true, ...updater.shown() };
 }
 
 /**
@@ -7004,6 +7010,7 @@ async function boot() {
     ui: {
       state: (snap) => {
         onRecorderState(snap);
+        if (updater?.hasUpdate() && snap.busy !== updateBusyShown) publishUpdate();
         pushState();
         refreshTray();
       },

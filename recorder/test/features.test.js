@@ -487,7 +487,7 @@ test('appState does not read or receive the Settings calendar preview, and gets 
     } },
     appData: { listCalls: () => [] }, DATA: '/fake', auth: null, recorder: null, SERVERS: {},
     assistantRoutes: () => [], connectedWords: () => null, connectCard: null, agentRows: () => [], localMcpState: () => ({}),
-    answerHereState: () => null, assistantsState: () => null, process, windowTip: null,
+    answerHereState: () => null, assistantsState: () => null, process, windowTip: null, updateView: () => null,
     meetingsJobRun: null, meetingsRunTrigger: null, meetingsSync: require('../lib/meetings-sync'), meetingsInputs: () => ({}),
     meetingsSyncState: () => ({}), meetingsResetTime: {}, selfNames: () => [], invitees: require('../lib/invitees').invitees,
     upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One', 'b@example.org', 'Self'] }],

@@ -51,6 +51,24 @@ svg.icon { width: 15px; height: 15px; }
 .credit.low b { color: var(--amber); }
 .credit.low .add-credit { flex-basis: 100%; height: 28px; margin-top: 6px; border-radius: 8px; background: var(--accent); color: var(--on-accent); }
 .credit.low .add-credit:hover { background: var(--accent-hover); }
+#update-announcement { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+#update-download, #update-ready { margin-bottom: 6px; border-radius: 10px; }
+.update-line { display: flex; align-items: center; gap: 9px; }
+#update-download { padding: 7px 10px 8px; color: var(--muted); font-size: 12.5px; font-weight: 560; text-align: left; }
+#update-download:hover { background: var(--hover); }
+#update-download svg { transform: rotate(180deg); }
+#download-percent { margin-left: auto; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.update-bar { display: block; height: 3px; margin: 7px 0 0 25px; border-radius: 2px; background: var(--win-fill-2); overflow: hidden; }
+#download-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s linear; }
+#update-ready { padding: 10px; background: var(--win-raised); box-shadow: var(--lift); animation: update-rise 280ms var(--ease) both; }
+#update-ready .update-tile { flex: none; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--tonal-bg); color: var(--accent); }
+#update-ready b { display: block; font-size: 13px; font-weight: 640; }
+#update-ready small { color: var(--muted); font-size: 12px; }
+#update-restart { width: 100%; min-height: 30px; margin-top: 9px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font: 620 13px var(--font); }
+#update-restart.waiting { background: var(--tonal-bg); color: var(--tonal-fg); }
+#update-restart:disabled { background: var(--win-fill-2); color: var(--muted); opacity: 1; }
+@keyframes update-rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { #download-fill { transition: none !important; } }
 /* A tip at the sidebar's foot, above the credit (app.js renderTip): a small card in the page's colour with a title, a
    muted line, a quiet button and ×. It rises in, and stays until it is used or closed. */
 .tip-card { position: relative; margin: 0 0 10px; padding: 9px 10px 10px; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 .5px var(--edge); font-size: 12.5px; line-height: 17px; animation: rise-in var(--t-comp) var(--ease-out) both; }
@@ -112,12 +130,12 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .content { flex: 1; min-height: 0; padding: 6px 22px 16px; overflow-y: auto; }
 .content.list-content { padding: 12px 26px 24px 32px; }
 .day { display: flex; align-items: center; gap: 10px; margin: 14px 4px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
-.list-content {
+.list-content, .sidebar {
   --sheet: #f7f6f3; --row-hover: rgba(60, 45, 20, .045);
   --lift: 0 0 0 .5px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .05), 0 6px 16px rgba(60, 40, 20, .07);
 }
 @media (prefers-color-scheme: dark) {
-  .list-content {
+  .list-content, .sidebar {
     --sheet: #201f1d; --row-hover: rgba(255, 248, 235, .05);
     --lift: 0 0 0 1px #34312d, 0 1px 2px rgba(0, 0, 0, .35), 0 8px 20px rgba(0, 0, 0, .3);
   }

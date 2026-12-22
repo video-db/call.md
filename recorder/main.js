@@ -4299,6 +4299,8 @@ function summaryRewriteState(id, model) {
     summaryEngine: { id: engine, note: (summaryEngines.engines().find((e) => e.id === engine) || {}).note || '' },
     summaryRecent: Array.isArray(s.summary_recent) ? s.summary_recent : [],
     summaryKeptEdit: appData.summaryKeptEdit(DATA, id), // a hand edit set aside, to tell the person once
+    // The composer's language picker: Settings › Summary language first, any other for this rewrite only.
+    summaryLanguage: { selected: LANGUAGES.some((l) => l.code === s.summary_language) ? s.summary_language : 'auto', choices: LANGUAGES.map(({ code, label }) => ({ code, label })) },
   };
 }
 async function appAction(msg) {
@@ -4449,7 +4451,8 @@ async function appAction(msg) {
       const chips = Array.isArray(msg.chips) ? msg.chips.filter((c) => typeof c === 'string').slice(0, 9) : [];
       const { why } = summaryRewriteState(msg.id, appData.callDetail(DATA, msg.id, recorder.reviewOptions())).summaryRewrite;
       if (why === 'signin') return { ok: false, message: 'Sign in to rewrite the summary.' };
-      const r = recorder.rewriteSummary(msg.id, { instruction, chips });
+      const { language } = msg;
+      const r = recorder.rewriteSummary(msg.id, { instruction, chips, language });
       if (!r.ok) return { ok: false, message: r.message };
       setSettings({ summary_recent: SummaryVersions.recentInstructions(getSettings().summary_recent, instruction) });
       return { ok: true };

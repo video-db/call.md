@@ -745,3 +745,10 @@ test('a hand edit set aside is said once, in product words, with the file\'s nam
   assert.equal(UI.keptEditLine('summary (kept 2026-12-22 10.15.07 #3).md'), 'Your edits are kept in “summary (kept 2026-12-22 10.15.07 #3).md”.');
   assert.doesNotMatch(UI.keptEditLine('x'), /error|fail|lost|conflict/i);
 });
+
+test('Rewrite labels only a language explicitly chosen for that version', () => {
+  const model = { summaryLanguage: { selected: 'fr', choices: require('../lib/languages').LANGUAGES } };
+  const line = (language) => Summary.usedLineOf({ instruction: 'Shorter', language }, 2, model).text;
+  assert.equal(line('es'), 'Rewritten · “Shorter” · Spanish');
+  for (const language of [undefined, null, 'auto', 'xx']) assert.equal(line(language), 'Rewritten · “Shorter”');
+});

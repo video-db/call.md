@@ -109,8 +109,8 @@ const EVENTS = Object.freeze({
   callmd_recording_failed: { stage: oneOf('capture', 'save', 'delivery', 'export'), error_code: oneOf(...FAIL_REASONS) },
   callmd_summary_finished: { status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'disabled', 'existing', 'credits', 'signin', 'interrupted', 'error'), custom_prompt: bool },
   // Rewrite on a call's page: the engine, how many quick chips and which version; never the person's words.
-  callmd_summary_rewrite_started: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count },
-  callmd_summary_rewrite_finished: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count, status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'existing', 'credits', 'signin', 'interrupted', 'unreadable', 'error') },
+  callmd_summary_rewrite_started: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count, language_set: bool },
+  callmd_summary_rewrite_finished: { engine: oneOf('videodb', 'codex', 'claude'), chips: count, version: count, language_set: bool, status: oneOf('ready', 'skipped', 'failed'), error_code: oneOf('no_speech', 'existing', 'credits', 'signin', 'interrupted', 'unreadable', 'error') },
   callmd_summary_version_shown: { version: count, count },
   callmd_tip_shown: { tip_id: oneOf(...TIP_IDS), surface: oneOf('idle', 'call', 'after', 'window', 'bar') },
   callmd_tip_used: { tip_id: oneOf(...TIP_IDS) },

@@ -590,7 +590,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
 /**
  * Rewrite the summary on a call's page: composer open, chip append, submit, running spinner and sweep, version 2
  * arrival with extra section and custom order, switching back to version 1 (click and arrows), failure notice,
- * edited/sample hide, signed-out fade, low-credit row, keyboard shortcuts, and no language picker.
+ * edited/sample hide, signed-out fade, low-credit row, keyboard shortcuts, and the language picker.
  */
 async function summaryRewriteCheck(baseState) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rewrite-ui-'));
@@ -638,20 +638,20 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
       ],
     };
     const v2Summary = {
-      overview: [{ text: 'Setup drops to two steps, calendar first; beta checklist ships Tuesday.', at: 158, quote: 'Shorten setup to two steps.' }],
+      overview: [{ text: 'La configuración se reduce a dos pasos, empezando por el calendario. La versión beta llega el martes.', at: 158, quote: 'Shorten setup to two steps.' }],
       decisions: [
-        { text: 'Calendar connection first, microphone check inline.', at: 258, quote: 'Calendar first, then inline mic check.' },
+        { text: 'Conectar primero el calendario y comprobar el micrófono en el mismo paso.', at: 258, quote: 'Calendar first, then inline mic check.' },
       ],
       actionItems: [
-        { text: 'Trim onboarding copy for the two-step flow (Owner: Maya Lin)', at: 45, quote: 'Maya will trim onboarding copy.' },
-        { text: 'Wire guided checklist beta flag by Tuesday (Owner: Samir Patel)', at: 810, quote: 'Samir is wiring the beta flag.' },
+        { text: 'Acortar las instrucciones de configuración a dos pasos.', at: 45, quote: 'Trim onboarding copy.' },
+        { text: 'Activar la lista de comprobación guiada antes del martes.', at: 810, quote: 'Wire the beta flag.' },
       ],
       keyPoints: [],
       extra: {
-        title: 'Risks',
+        title: 'Riesgos',
         items: [
-          { text: 'Calendar permission prompts may lower day-one completion.', at: 362, quote: 'Prompts could drop completion.' },
-          { text: 'Beta flag rollout overlaps the pricing test.', at: 1184, quote: 'Watch the pricing test overlap.' },
+          { text: 'Los permisos del calendario podrían reducir la tasa de finalización del primer día.', at: 362, quote: 'Prompts could drop completion.' },
+          { text: 'El lanzamiento de la beta coincide con la prueba de precios.', at: 1184, quote: 'Watch the pricing test overlap.' },
         ],
       },
       order: ['actionItems', 'extra', 'decisions'],
@@ -674,6 +674,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
       summaryVersions: { count: 1, current: 0, list: [{ at: 1000, instruction: null }] },
       summaryRewrite: { can: true, running: false, why: null },
       summaryRecent: ['For the sales team'],
+      summaryLanguage: { selected: 'fr', choices: require('../recorder/lib/languages').LANGUAGES },
       summaryEngine: { id: 'videodb', note: 'Uses your VideoDB credits, the same as one summary.' },
     };
     const stateBase = {
@@ -702,12 +703,24 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     assert.equal(await p.locator('#summary-versions').isHidden(), true, 'single version hides switcher');
     assert.equal(await p.locator('#rewrite-composer').evaluate((n) => n.inert), true, 'closed composer is inert');
 
-    // Open composer, check chips, engine note, shortcut, no language picker, and low-credit row.
+    // Open composer, check chips, engine note, shortcut, language picker, and low-credit row.
     await p.locator('#rewrite-btn').click();
     await p.waitForFunction(() => document.getElementById('rewrite-composer').classList.contains('open'));
-    assert.equal(await p.locator('#langBtn').count(), 0, 'language picker is omitted in PR 2');
-    assert.equal(await p.locator('#rewrite-composer .crow > #rewrite-lang-slot:first-child').count(), 1, 'left slot reserved for language picker');
-    assert.equal(await p.locator('#rewrite-lang-slot').evaluate((n) => n.childNodes.length), 0, 'language slot stays empty in PR 2');
+    const language = p.locator('#rewrite-language');
+    const menu = p.locator('#rewrite-languages');
+    assert.equal(await language.getAttribute('aria-label'), 'Summary language: French');
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await language.press('Enter');
+    assert.equal(await language.evaluate((n) => n.offsetHeight), 28);
+    assert.deepEqual(await menu.evaluate((n) => [n.offsetWidth, n.offsetHeight, n.scrollHeight > n.clientHeight, getComputedStyle(n).animationName]), [190, 220, true, 'none']);
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await menu.locator('[aria-selected=true]').innerText(), 'French');
+    await p.keyboard.press('Escape');
+    assert.ok(await menu.isHidden());
+    assert.ok(await p.locator('#rewrite-input').isVisible());
+    await language.click();
+    await p.locator('#rewrite-input').click({ position: { x: 300, y: 20 } });
+    assert.ok(await menu.isHidden());
     assert.deepEqual(await p.locator('#rewrite-chips .chip').allTextContents(), ['Shorter', 'Add risks', 'Owners and dates', 'Action items first', 'For the sales team']);
     assert.equal(await p.locator('#rewrite-cost-info').getAttribute('data-tip'), 'Uses your VideoDB credits, the same as one summary.');
     assert.equal(await p.locator('#rewrite-kbd').textContent(), '⌘↩');
@@ -744,10 +757,26 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     await p.locator('#rewrite-chips .chip', { hasText: 'Add risks' }).click();
     await p.locator('#rewrite-chips .chip', { hasText: 'Action items first' }).click();
     assert.equal(await p.locator('#rewrite-input').inputValue(), 'Add risks, action items first');
+    await language.press('Enter');
+    await p.keyboard.press('ArrowUp');
+    await p.keyboard.press('Enter');
+    assert.equal(await language.getAttribute('aria-label'), 'Summary language: Spanish');
+    const platforms = [['darwin', 'mac'], ['win32', 'win'], ['linux', 'linux']];
+    for (const [platform, name] of platforms) {
+      await setState({ platform });
+      await language.click();
+      assert.equal(await menu.locator('[aria-selected=true]').innerText(), 'Spanish');
+      for (const scheme of ['light', 'dark']) {
+        await p.emulateMedia({ colorScheme: scheme });
+        await saveShot(`rewrite-menu-${name}-${scheme}`);
+      }
+      await p.keyboard.press('Escape');
+    }
+    await setState({ platform: 'darwin' });
     await p.locator('#rewrite-input').press('Meta+Enter');
     await p.waitForFunction(() => !document.getElementById('rewrite-composer').classList.contains('open'));
     const submitted = await p.evaluate(() => window.qa.asked.find((m) => m.type === 'rewrite-summary'));
-    assert.deepEqual(submitted, { type: 'rewrite-summary', id: callId, instruction: 'Add risks, action items first', chips: ['Add risks', 'Action items first'] });
+    assert.deepEqual(submitted, { type: 'rewrite-summary', id: callId, instruction: 'Add risks, action items first', chips: ['Add risks', 'Action items first'], language: 'es' });
 
     // Running state: spinner, dimmed body with sweep, Rewrite disabled.
     await setModel({ summaryRewrite: { can: false, running: true, why: null } });
@@ -761,27 +790,34 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 760, webPref
     // Version 2 arrives: custom order, extra section with dot rows, Rewritten subline, aria-live once.
     const v2Model = {
       summaryData: { status: 'ready', summary: v2Summary },
-      summaryVersions: { count: 2, current: 1, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryVersions: { count: 2, current: 1, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first', language: 'es' }] },
       summaryRewrite: { can: true, running: false, why: null },
     };
     await setModel(v2Model);
     await p.waitForFunction(() => !document.getElementById('summary-versions').hidden && document.getElementById('summary-version-label').textContent === '2 of 2');
-    assert.equal(await p.locator('#summary-used').textContent(), 'Rewritten · “Add risks, action items first”');
-    assert.deepEqual(await p.locator('#summary-body h3').allTextContents(), ['Action items', 'Risks', 'Decisions']);
+    assert.equal(await p.locator('#summary-used').textContent(), 'Rewritten · “Add risks, action items first” · Spanish');
+    assert.deepEqual(await p.locator('#summary-body h3').allTextContents(), ['Action items', 'Riesgos', 'Decisions']);
     assert.equal(await p.locator('#summary-extra + ul .dot').count(), 2, 'extra section uses dot rows');
     assert.equal(await p.locator('#summary-actionItems + ul .tick').count(), 2, 'action items keep tick boxes');
     assert.equal(await p.locator('#summary-live').textContent(), 'Version 2 of 2');
-    for (const scheme of ['light', 'dark']) {
-      await p.emulateMedia({ colorScheme: scheme });
-      await saveShot(`rewrite-v2-${scheme}`);
+    for (const [platform, name] of platforms) {
+      await setState({ platform });
+      for (const scheme of ['light', 'dark']) {
+        await p.emulateMedia({ colorScheme: scheme });
+        await saveShot(`rewrite-used-${name}-${scheme}`);
+      }
     }
+    await setState({ platform: 'darwin' });
+    await p.locator('#rewrite-btn').click();
+    assert.equal(await language.getAttribute('aria-label'), 'Summary language: French');
+    await p.keyboard.press('Escape');
 
     // Switch back to version 1 via button, then forward again with ArrowRight.
     await p.locator('#summary-prev').click();
     assert.ok(await p.evaluate((id) => window.qa.asked.some((m) => m.type === 'summary-version' && m.id === id && m.index === 0), callId));
     await setModel({
       summaryData: { status: 'ready', summary: v1Summary },
-      summaryVersions: { count: 2, current: 0, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first' }] },
+      summaryVersions: { count: 2, current: 0, list: [{ id: 'v1aaaaaaaaaaaaaa', at: 1000, instruction: null }, { id: 'v2bbbbbbbbbbbbbb', at: 2000, instruction: 'Add risks, action items first', language: 'es' }] },
       summaryRewrite: { can: true, running: false, why: null },
     });
     await p.waitForFunction(() => document.getElementById('summary-version-label').textContent === '1 of 2');

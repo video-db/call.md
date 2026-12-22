@@ -6,6 +6,7 @@
  * points at the one shown. lib/summary-commit.js writes it and derives summary.json and summary.md from it.
  */
 
+const { toLanguageCode } = require('./languages');
 const VERSIONS_JSON = 'summary-versions.json';
 const MAX_VERSIONS = 5;
 const MAX_INSTRUCTION = 2000;
@@ -51,6 +52,8 @@ function cleanEntry(entry) {
   if (Array.isArray(entry.file_hashes) && entry.file_hashes.length) out.file_hashes = [...new Set(entry.file_hashes)];
   const instruction = cleanInstruction(entry.instruction);
   out.instruction = instruction || null;
+  // The language chosen for that rewrite (a lib/languages.js code), or null for Automatic.
+  out.language = toLanguageCode(entry.language) || null;
   return out;
 }
 
@@ -117,11 +120,11 @@ function selectVersion(state, index) {
   return { current: index, versions: state.versions, pending: state.versions[state.current].markdown_hash, ...(Number.isInteger(state.seen_edit_seq) ? { seen_edit_seq: state.seen_edit_seq } : {}), ...(ownHashes ? { own_hashes: ownHashes } : {}) };
 }
 
-/** For the call's page: { count, current, list: [{ at, instruction }] }, never the summaries themselves. */
+/** For the call's page: { count, current, list: [{ at, instruction, language }] }, never the summaries themselves. */
 function publicVersions(state) {
   if (!state) return null;
   // id: a stable name for each version (its body hash, shortened), so the page sees a replaced version as new.
-  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ id: v.id, at: v.at, instruction: v.instruction })) };
+  return { count: state.versions.length, current: state.current, list: state.versions.map((v) => ({ id: v.id, at: v.at, instruction: v.instruction, language: v.language })) };
 }
 
 /** The last instructions used, newest first, each once, for the composer's recent chips. */

@@ -96,11 +96,15 @@
 
   /**
    * The faint line under the Summary heading row: "First summary" on version 1 when there are later versions, or
-   * "Rewritten · “<instruction>”" on a rewrite (extended with " · <language>" when language choices are wired).
+   * "Rewritten · “<instruction>”" on a rewrite with a suffix only for an explicit language choice.
    */
-  function usedLineOf(entry, count, _model) {
+  function usedLineOf(entry, count, model) {
     const instruction = text(entry && entry.instruction).trim();
-    if (instruction) return { kind: 'rewritten', instruction, text: `Rewritten · \u201c${instruction}\u201d` };
+    if (instruction) {
+      const picked = entry.language && entry.language !== 'auto' && list(model?.summaryLanguage?.choices).find((l) => l.code === entry.language);
+      const suffix = picked ? ` · ${picked.label}` : '';
+      return { kind: 'rewritten', instruction, text: `Rewritten · \u201c${instruction}\u201d${suffix}`, ...(suffix ? { suffix } : {}) };
+    }
     if (count > 1) return { kind: 'first', instruction: '', text: 'First summary' };
     return null;
   }
@@ -274,7 +278,7 @@
     S.rewriteSubmitting = true;
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const reply = await ctx.invoke({ type: 'rewrite-summary', id, instruction, chips });
+      const reply = await ctx.invoke({ type: 'rewrite-summary', id, instruction, chips, language: S.rewriteLanguage });
       if (S.selected !== id) return;
       if (reply && reply.ok === false) {
         if (submitBtn) submitBtn.disabled = false;
@@ -282,6 +286,7 @@
         ctx.notice(reply.message || 'Couldn’t rewrite the summary. The current one is kept.');
         return;
       }
+      S.rewriteLanguage = undefined;
       S.rewriteDraft = '';
       S.rewriteChips = [];
       if (ctx.closeRewriteComposer) ctx.closeRewriteComposer(false);
@@ -296,6 +301,76 @@
       if (S.selected === id) S.rewriteSubmitting = false;
     }
   }
+  function languagePicker(ctx) {
+    const { el, button, S } = ctx;
+    const slot = el('div', 'rewrite-lang-slot');
+    slot.id = 'rewrite-lang-slot';
+    const language = S.model.summaryLanguage;
+    const choices = list(language?.choices);
+    if (!choices.length) return slot;
+
+    const label = el('span');
+    const menu = el('div', 'rewrite-languages');
+    menu.id = 'rewrite-languages';
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-label', 'Summary language');
+    menu.hidden = true;
+    const trigger = button('', 'rewrite-language', () => toggle(menu.hidden));
+    trigger.id = 'rewrite-language';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-controls', menu.id);
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.append(ctx.icon('globe'), label, el('span', '', '▾'));
+    slot.append(trigger, menu);
+
+    const options = choices.map(({ code, label: name }) => {
+      const option = button(name, '', () => {
+        S.rewriteLanguage = code;
+        update();
+        toggle(false);
+        trigger.focus();
+      });
+      option.setAttribute('role', 'option');
+      option.tabIndex = -1;
+      menu.append(option);
+      return option;
+    });
+    function update() {
+      const current = S.rewriteLanguage || language.selected || 'auto';
+      choices.forEach(({ code, label: name }, i) => {
+        options[i].setAttribute('aria-selected', String(code === current));
+        if (code === current) {
+          label.textContent = name;
+          trigger.setAttribute('aria-label', `Summary language: ${name}`);
+        }
+      });
+    }
+    function toggle(open) {
+      menu.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) (options.find((o) => o.getAttribute('aria-selected') === 'true') || options[0]).focus();
+    }
+    slot.addEventListener('focusout', (e) => {
+      if (!slot.contains(e.relatedTarget)) toggle(false);
+    });
+    slot.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !menu.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggle(false);
+        trigger.focus();
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        if (menu.hidden) return toggle(true);
+        const i = options.indexOf(e.target);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 : i + (e.key === 'ArrowDown' ? 1 : -1);
+        options[(next + options.length) % options.length].focus();
+      }
+    });
+    update();
+    return slot;
+  }
+
   function buildComposer(ctx, ctl) {
     const { el, button, S } = ctx;
     if (S.rewriteOpen && !ctl.canOpen) { S.rewriteOpen = false; S.rewriteSettled = false; }
@@ -339,9 +414,7 @@
     for (const label of ctl.recentChips) addChip(label, true);
 
     const crow = el('div', 'crow');
-    const langSlot = el('div', 'rewrite-lang-slot');
-    langSlot.id = 'rewrite-lang-slot';
-    crow.append(langSlot, el('span', 'shead-grow'));
+    crow.append(languagePicker(ctx), el('span', 'shead-grow'));
     if (ctl.engineNote) {
       const info = ctx.infoMark(ctl.engineNote);
       info.id = 'rewrite-cost-info';
@@ -357,7 +430,7 @@
     submit.disabled = Boolean(S.rewriteSubmitting);
     crow.append(kbd, cancel, submit);
 
-    textarea.addEventListener('keydown', (e) => {
+    comp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();

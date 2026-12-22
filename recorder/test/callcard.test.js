@@ -127,6 +127,9 @@ test('recognized non-call microphone apps (screen recorders, dictation, voice as
     'com.videodb.record-md', 'com.videodb.bloom',
     // Dictation tools
     'com.electron.wispr-flow', 'Wispr Flow.EXE', 'com.superduper.superwhisper', 'com.goodsnooze.MacWhisper',
+    'com.Offrun.dev', 'Offrun.EXE', 'com.prakashjoshipax.VoiceInk', 'com.seewillow.WillowMac',
+    'com.zeitalabs.JottleAI', 'com.pais.Handy', 'now.Typeless.desktop', 'com.gizmolabs.OpenWhispr',
+    'com.FluidApp.app', 'com.electron.Aqua-Voice', 'app.Spokenly',
     'com.apple.inputmethod.ironwood', 'com.talonvoice.talon', 'com.aquavoice.aquavoice', 'com.spokenly.app', 'voiceaccess.exe',
     // Voice assistants
     'com.apple.siri', 'com.apple.assistantd', 'com.microsoft.copilot', 'com.openai.chat', 'com.openai.chat.helper', 'com.anthropic.claudefordesktop',
@@ -146,6 +149,7 @@ test('recognized non-call microphone apps (screen recorders, dictation, voice as
   assert.equal(step(guessedScreenRec, { settings: { call_action: 'record' } }).act, 'none');
   for (const unknown of [
     'com.electron.wispr-flow-other',
+    'com.offrun.dev-other',
     'com.techsmith.camtasia-other',
     'com.techsmith.camtasia2meet',
     'com.techsmith.snagit2024-meet',

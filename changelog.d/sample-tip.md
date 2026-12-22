@@ -1,0 +1,1 @@
+- The sample call no longer counts toward the Summary language tip.

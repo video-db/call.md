@@ -43,6 +43,7 @@ const ProgressDisplay = require('./progress-display'); // the number beside Proc
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
+const { CallDeletes } = require('./call-delete');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
@@ -522,7 +523,9 @@ class Recorder {
     this.savePolls = new Map(); // meeting id -> the mixed recording being saved as a video in the account
     this.labelRetries = new Map();
     this.openWhenReady = new Set();
+    this.deletes = new CallDeletes(this);
     this.pages = new Pages.PageQueue({
+      deleting: id => this.deletes.state(id),
       quitting: () => this.quitting,
       verifyLegacy: async (id, info) => {
         const job = new MediaJob(this, id, info);
@@ -4404,6 +4407,7 @@ class Recorder {
    * mix false: only VideoDB's own export is looked at (an old meeting).
    */
   checkExport(meetingId, opts = {}) {
+    if (this.deletes.state(meetingId)) return Promise.resolve(null);
     const running = this.exportChecks.get(meetingId);
     if (running) return running;
     const job = this.mediaStep(meetingId, false, job => this.runCheckExport(job, opts)).finally(() => this.exportChecks.delete(meetingId));
@@ -4701,6 +4705,7 @@ class Recorder {
   /** The export record of a mixed recording that is still to be saved as a video, or null. */
   saveRecord(meetingId, info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'))) {
     const exp = info && info.export;
+    if (this.deletes.state(meetingId) && exp?.save?.stage !== 'video') return null;
     if (!exp || exp.status !== 'ready' || exp.source !== 'mix' || exp.video_id) return null;
     if (!exp.save || exp.save.status || !exp.stream_url || !info.collection_id) return null;
     return { info, exp, save: exp.save };
@@ -5112,7 +5117,7 @@ class Recorder {
     this.labelRetries.delete(meetingId);
   }
 
-  scheduleLabelRetry(meetingId, videoId) {
+  scheduleLabelRetry(meetingId, videoId, { renameOnly = false } = {}) {
     if (this.closed || this.quitting || !meetingId || !videoId) return;
     const prev = this.labelRetries.get(meetingId);
     if (prev) clearTimeout(prev.timer);
@@ -5131,7 +5136,7 @@ class Recorder {
       const now = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'), null);
       const other = (id) => Boolean(id) && id !== videoId;
       if (!now || other(now.label?.video_id) || other(now.export?.video_id)) return this.labelRetries.delete(meetingId);
-      this.labelVideo(meetingId, videoId);
+      this.labelVideo(meetingId, videoId, { renameOnly });
     }, delays[attempt]);
     if (entry.timer.unref) entry.timer.unref();
     this.labelRetries.set(meetingId, entry);
@@ -5144,11 +5149,11 @@ class Recorder {
    * search them. Transient rename errors are retried without re-indexing.
    * Returns the promise, for tests.
    */
-  labelVideo(meetingId, videoId) {
+  labelVideo(meetingId, videoId, { renameOnly = false } = {}) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const info = store.readJson(infoFile, null);
-    if (!info || !videoId || !info.collection_id) return Promise.resolve(null);
+    if (this.deletes?.state(meetingId) || !info || !videoId || !info.collection_id) return Promise.resolve(null);
     let name = videoName(info);
     if (info.label && info.label.video_id === videoId && info.label.named && info.label.indexed !== false && info.label.name === name) {
       return Promise.resolve(info.label);
@@ -5157,7 +5162,7 @@ class Recorder {
     // only a real false asks for indexing. Anything else is left as it is: it neither counts as indexed nor starts an index.
     const prior = info.label && info.label.video_id === videoId ? info.label.indexed : undefined;
     const alreadyIndexed = prior === true;
-    const askIndex = prior === undefined || prior === false;
+    const askIndex = !renameOnly && (prior === undefined || prior === false);
     const language = this.d.getSettings().language;
     const job = new MediaJob(this, meetingId, info);
     let vdb;
@@ -5210,6 +5215,8 @@ class Recorder {
         }
       } else if (r.named) {
         this.clearLabelRetry(meetingId);
+      } else {
+        this.scheduleLabelRetry(meetingId, videoId, { renameOnly });
       }
       this.log('info', 'the video is named and indexed in VideoDB', { meetingId, named: r.named, indexed: label.indexed });
       if (label.indexed === true) this.fillTranscriptHead(meetingId);
@@ -5219,7 +5226,7 @@ class Recorder {
       if (error instanceof MediaPaused) return null;
       try { job.guard(vdb?.apiKey); } catch { return null; }
       const credit = this.guardCredit(error);
-      if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId);
+      if (!credit && isRetryableRenameError(error)) this.scheduleLabelRetry(meetingId, videoId, { renameOnly });
       this.log('warn', 'could not name or index the video in VideoDB', { meetingId });
       return null;
     });
@@ -5470,6 +5477,7 @@ class Recorder {
    * mixed recording, once: one whose mix already failed is left as it is.
    */
   resumeExportPolls() {
+    this.deletes.resume();
     const recovered = [];
     for (const [index, id] of P.listMeetingIds(this.d.dataDir).entries()) {
       if (this.m?.id === id) continue;
@@ -5495,6 +5503,7 @@ class Recorder {
   }
 
   resumeMeeting(id, index, info) {
+    if (this.deletes.state(id)) return;
     this.indexRecording(id, info);
     if (!info.media_owner && info.status !== 'recording' &&
         (info.page_pending || Pages.needsRecordingUpdate(info, { legacy: true }) || info.export?.status === 'pending' || this.saveRecord(id, info))) {
@@ -6513,6 +6522,40 @@ class Recorder {
           now.collection_id !== info.collection_id) throw new MediaPaused();
       return now;
     };
+  }
+
+  renameCall(id, value) {
+    const title = typeof value === 'string' && value.trim();
+    const call = require('./app-data').callInfo(this.d.dataDir, id);
+    if (!title || /[\r\n]/.test(title) || !call || call.info.meeting_id !== id) return { ok: false };
+    const { info, dir } = call;
+    const m = this.m?.id === id ? this.m : null;
+    if (!m && !info.ended_at && info.status !== 'recording') return { ok: false };
+    // Stop saves the live object. Keep both copies in sync, including during its final awaits.
+    const edit = { title, title_source: 'given' };
+    if (!m && !this.deletes.state(id) && !info.page_removed && (info.shared_page || info.page_pending)) {
+      // Same playback step, new title. An earlier PATCH can acknowledge only its own edit.
+      edit.page_title_edit = randomUUID();
+      edit.page_pending = info.page_pending || {};
+    }
+    store.writeJson(path.join(dir, 'info.json'), { ...info, ...edit });
+    if (m) {
+      Object.assign(m.info, edit);
+      m.title = title;
+      m.titleSource = 'given';
+      m.renamed = true;
+      const current = store.readJson(this.paths.current);
+      if (current?.meeting_id === id) store.writeJson(this.paths.current, { ...current, title });
+    } else {
+      if (this.lastMeeting?.id === id) this.lastMeeting = { ...this.lastMeeting, title };
+      if (!this.deletes.state(id)) {
+        if (edit.page_title_edit) this.pages.update(id);
+        const video = info.export?.video_id || info.label?.video_id;
+        if (video) this.labelVideo(id, video, { renameOnly: true });
+      }
+    }
+    this.publish();
+    return { ok: true };
   }
 
   /**

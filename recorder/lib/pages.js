@@ -621,9 +621,10 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy, quitting = () => false }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy, deleting = () => false, quitting = () => false }) {
     this.dir = dir;
     this.verifyLegacy = verifyLegacy;
+    this.deleting = deleting;
     this.quitting = quitting;
     this.auth = auth;
     this.fetch = fetch;
@@ -961,6 +962,7 @@ class PageQueue {
 
   applyRemoval(info) {
     delete info.shared_page;
+    delete info.page_title_edit;
     delete info.page_step;
     delete info.page_playback_version;
     delete info.page_pending;
@@ -973,6 +975,7 @@ class PageQueue {
     if (ack.method === 'POST' || ack.t === 'page_created') {
       info.page_creation = ack.creation || creationReceipt(info.meeting_id, info.page_owner, ack);
     }
+    if (ack.titleEdit === info.page_title_edit) delete info.page_title_edit;
     info.page_step = ack.step;
     if (ack.playback) info.page_playback_version = ack.playback;
     else delete info.page_playback_version;
@@ -1129,7 +1132,7 @@ class PageQueue {
     // persist this permission or pass it on to a timer, refresh or restart.
     if (held && !(retryUncertain && restore && immediate)) return held;
     if (held && info.page_pending.retryAt > Date.now()) return held;
-    if (!publishable(info)) return pending();
+    if (!publishable(info) || (this.deleting(id) && !(retryUncertain && offer))) return pending();
     if (info.page_removed && !restore) return pending('removed');
     if (this.closed || !SERVERS.pages || !SERVERS.console) return pending('invalid');
     if (readOnlyPage(info)) return pending('invalid');
@@ -1204,12 +1207,12 @@ class PageQueue {
   // Render, bind the request marker and dispatch from a single snapshot.
   // A POST enters here under the creation guards, before the first await.
   async publishSnapshot(id, info, { client, job, creation, current, url, version }) {
-    if (!publishable(info)) return pending();
+    if (!publishable(info) || (this.deleting(id) && !(job.generation.recovery && job.generation.offer))) return pending();
     const model = R.buildReview(R.loadMeeting(this.dir(id), info));
     // Regeneration can also come from progress, title changes or notes arriving
     // before the player. Send only visible steps, folding those changes into the next one.
     const step = model.pageStage === 'ready' ? ['ready', model.summaryStatus, model.coachStatus].join(':') : model.pageStage;
-    if (client.id && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
+    if (client.id && !info.page_title_edit && !missingPage(info) && info.page_step === step && (model.pageStage !== 'ready' || recordingOnPage(info))) {
       return { ok: true, updated: true, unchanged: true, id: client.id, url };
     }
     // No invitees on the page, whoever it is shared with (lib/review.js renderSharedHtml).
@@ -1260,7 +1263,7 @@ class PageQueue {
     const publishing = publishPage({ ...client, title: info.title, html, collectionId: info.collection_id || undefined, beforePost });
     if (job.resumed) this.nextResume = Date.now() + this.resumeGap;
     const page = await publishing;
-    return { ok: true, ...page, step };
+    return { ok: true, ...page, step, titleEdit: info.page_title_edit };
   }
 
   async send(id, { remove, job, recovery, current = () => true }) {
@@ -1529,7 +1532,7 @@ class PageQueue {
     const ack = { ts, attempt: job.attempt, page_id: result.id || job.pageId, method: job.posting ? 'POST' : 'PATCH' };
     if (job.posting && result.ok) ack.creation = creationReceipt(id, job.posting.owner, ack);
     if (!job.posting && job.creation) ack.creation = job.creation;
-    if (result.ok) return { ...ack, status: 'accepted', step: result.step, playback: result.step.startsWith('ready:') ? PLAYBACK_VERSION : 0 };
+    if (result.ok) return { ...ack, status: 'accepted', step: result.step, ...(result.titleEdit && { titleEdit: result.titleEdit }), playback: result.step.startsWith('ready:') ? PLAYBACK_VERSION : 0 };
     if (result.status === 'missing' && job.pageId) return { ...ack, status: 'missing', missing: job.missing };
     if (result.status !== 'rate_limited') return null;
     const attempts = !recovery && job.status === result.status ? job.attempts : 0;
@@ -1569,7 +1572,7 @@ class PageQueue {
     if (result.ok) {
       if (ack) this.applyPage(info, ack);
       // The response acknowledges the step we sent, not a newer export written in the meantime.
-      next.dirty = job.dirty || needsRecordingUpdate(info);
+      next.dirty = job.dirty || Boolean(info.page_title_edit) || needsRecordingUpdate(info);
       if (!next.dirty) delete info.page_pending;
       else info.page_pending = {};
       next.attempts = next.retryAt = 0;

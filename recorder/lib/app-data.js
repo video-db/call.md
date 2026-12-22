@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { shownPercent, shownEndsAt } = require('./progress-display');
 const P = require('./paths');
+const { hasPage } = require('./pages');
 const store = require('./store');
 const R = require('./review');
 const speakers = require('./speakers');
@@ -61,6 +62,7 @@ async function callRow(dataDir, id) {
     const ms = Date.parse(info.ended_at) - startedAt;
     const named = speakers.view(speakers.fromEvents(await readLinesAsync(eventsFile))).map(p => p.label);
     row = {
+      ...(hasPage(info) && { hasPage: true }),
       id, title: typeof info.title === 'string' ? info.title : 'Meeting',
       startedAt: Number.isFinite(startedAt) ? startedAt : null,
       durationSec: Number.isFinite(info.duration_sec) ? info.duration_sec : Number.isFinite(ms) && ms >= 0 ? ms / 1000 : null,

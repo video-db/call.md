@@ -1,0 +1,1 @@
+- Rename calls, copy page links and delete recordings everywhere from the Calls list.

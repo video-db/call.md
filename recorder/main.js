@@ -4667,12 +4667,12 @@ function dndActive(now = Date.now()) {
 
 function toggleTheme() {
   const theme = nativeTheme.shouldUseDarkColors ? 'light' : 'dark';
-  const result = saveFromSettings({ appearance: theme });
+  const result = saveFromSettings({ appearance: theme }, { fromThemeToggle: true });
   if (result.ok) track('callmd_theme_toggled', { theme });
   return result;
 }
 
-function saveFromSettings(patch) {
+function saveFromSettings(patch, { fromThemeToggle = false } = {}) {
   const before = getSettings();
   const { hotkeys, ...rest } = sanitize(patch);
   // Settings shows a change that could not be saved as not saved (ui/settings.js save), and nothing else follows from it.
@@ -4702,7 +4702,10 @@ function saveFromSettings(patch) {
   pushState();
   refreshTray(true);
   log('info', 'settings saved', { fields: Object.keys(patch || {}), warning: Boolean(warning) });
-  for (const change of Analytics.settingChanges(before, getSettings())) track('callmd_settings_changed', change);
+  for (const change of Analytics.settingChanges(before, getSettings())) {
+    if (fromThemeToggle && change.setting === 'appearance') continue;
+    track('callmd_settings_changed', change);
+  }
   return { ok: true, warning, note };
 }
 

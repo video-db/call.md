@@ -753,23 +753,29 @@ test('re-renders keep keyboard focus on Open folder or the row more button by ca
   assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
 });
 
-test('Calls switches the effective theme, saves the Settings choice and follows System changes', async () => {
+test('Calls switches the effective theme and tracks toolbar and Settings saves separately', async t => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const { loadSettings, saveSettingsFile, sanitizePatch } = require('../lib/settings');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'callmd-theme-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  const getSettings = () => loadSettings(file);
   const nativeTheme = { shouldUseDarkColors: false };
-  const settings = { appearance: 'system' };
   const events = [];
-  let writable = true;
-  const toggle = vm.runInNewContext(main.match(/^function toggleTheme\([^]*?^}/m)[0] + '\ntoggleTheme', {
-    nativeTheme,
-    saveFromSettings(patch) {
-      if (writable) Object.assign(settings, patch);
-      return { ok: writable };
-    },
+  let write;
+  const source = ['applyAppearance', 'toggleTheme', 'saveFromSettings']
+    .map(name => main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]).join('\n');
+  const { toggleTheme, saveFromSettings } = vm.runInNewContext(source + '\n({ toggleTheme, saveFromSettings })', {
+    nativeTheme, appWindow: null, sidePanel: null,
+    Analytics: require('../lib/analytics'),
+    sanitize: sanitizePatch, getSettings,
+    trySettings: patch => saveSettingsFile(file, patch, { write }).ok,
+    pushState() {}, refreshTray() {}, log() {},
     track: (name, props) => events.push([name, { ...props }]),
   });
   const app = mountListApp({ calls: [], recording: {} }, msg => {
     assert.equal(msg.type, 'toggle-theme');
-    return toggle();
+    return toggleTheme();
   });
   await new Promise(resolve => setImmediate(resolve));
   const button = app.byId.get('theme-toggle');
@@ -777,22 +783,27 @@ test('Calls switches the effective theme, saves the Settings choice and follows 
   assert.equal(button.dataset.tip, 'Dark theme');
   assert.equal(button.getAttribute('aria-label'), 'Switch to dark theme');
   await button.click();
-  assert.equal(settings.appearance, 'dark');
+  assert.equal(getSettings().appearance, 'dark');
+  assert.equal(nativeTheme.themeSource, 'dark');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'dark' }]]);
   nativeTheme.shouldUseDarkColors = true;
   app.setDark(true);
   assert.equal(button.dataset.tip, 'Light theme');
   assert.equal(button.getAttribute('aria-label'), 'Switch to light theme');
   await button.click();
-  assert.equal(settings.appearance, 'light');
+  assert.equal(getSettings().appearance, 'light');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'light' }]]);
   app.setDark(false);
   assert.equal(button.dataset.tip, 'Dark theme');
-  settings.appearance = 'system';
+  assert.equal(saveFromSettings({ appearance: 'system' }).ok, true);
+  assert.deepEqual(events.splice(0), [['callmd_settings_changed', { setting: 'appearance', value: 'system' }]]);
   app.setDark(true);
   assert.equal(button.dataset.tip, 'Light theme');
-  assert.equal(settings.appearance, 'system');
-  writable = false;
-  assert.equal(toggle().ok, false);
-  assert.deepEqual(events, [['callmd_theme_toggled', { theme: 'dark' }], ['callmd_theme_toggled', { theme: 'light' }]]);
+  write = () => { throw new Error('Cannot write settings'); };
+  assert.equal(toggleTheme().ok, false);
+  assert.equal(getSettings().appearance, 'system');
+  assert.equal(nativeTheme.themeSource, 'system');
+  assert.deepEqual(events, []);
 });
 
 test('Coming up promotes the next joinable meeting, respecting skipped reminders', async () => {

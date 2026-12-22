@@ -308,7 +308,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
 /**
  * Calls list refresh (Option B): live recording row at the top of Today (even when empty), pill-free inline status
  * (sending < 100%, indeterminate Processing, Ready settle, Couldn't process with single Open folder action), warm
- * 5-tint discs with app-icon hook, " · <app>" subtitles, hairline day headers, Coming up and empty state.
+ * 5-tint discs with app-icon hook, " · <app>" subtitles, grouped day sheets, Coming up and empty state.
  */
 async function callsListRefreshCheck() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-list-refresh-'));
@@ -359,12 +359,13 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     const push = (patch) => p.evaluate((next) => { window.qa.state = next; window.qa.emit({ type: 'state', state: next }); }, { ...baseState, ...patch });
     const save = async (name) => { if (!shots) return; await sleep(220); await p.screenshot({ path: path.join(shots, `${name}.png`) }); };
 
-    // 1. Live recording row + Coming up + Processing (no stuck 100%) + Failed + Avatars + hairline day headers.
+    // 1. Live recording row + Coming up + Processing (no stuck 100%) + Failed + Avatars + grouped day sheets.
     await push({ recording: { active: true, paused: false, status: 'recording', elapsedSec: 84, title: 'Meeting at 10:48 PM' } });
     await p.locator('.call-row.live').waitFor();
     const liveInfo = await p.evaluate(() => {
       const row = document.querySelector('.call-row.live');
-      const dayHead = row.previousElementSibling;
+      const sheet = row.closest('.day-sheet');
+      const dayHead = sheet.previousElementSibling;
       const afterStyle = getComputedStyle(dayHead, '::after');
       const proc = document.querySelector('[data-call-id="p1"] .inline-st.proc');
       const failed = document.querySelector('[data-call-id="f1"]');
@@ -390,7 +391,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
       };
     });
     assert.equal(liveInfo.dayText, 'Today');
-    assert.equal(liveInfo.hasHairline, true, 'day headers draw an extending hairline');
+    assert.equal(liveInfo.hasHairline, false, 'day headers end at their labels');
     assert.equal(liveInfo.liveRole, null, 'live row is not clickable');
     assert.equal(liveInfo.liveHasRing, true, 'live row shows the ember ring');
     assert.match(liveInfo.liveText, /Recording/);
@@ -752,6 +753,18 @@ try {
   const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
   const hiddenSettings = p => p.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
   const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false'); };
+  // The Calls button writes through Settings and follows the resulting native theme.
+  const themeButton = page.locator('#theme-toggle');
+  for (const mode of ['light', 'dark']) {
+    await page.getByRole('button', { name: 'Switch to ' + mode + ' theme' }).click();
+    await page.waitForFunction(m => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).appearance, mode);
+    await page.locator('#settings').click();
+    const s = await settingsPage(); await loadedSettings(s);
+    assert.ok(await themeButton.isHidden());
+    await s.waitForFunction(m => document.querySelector('#appearance [aria-pressed="true"]')?.dataset.v === m, mode);
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
+  }
   const account = async (message) => {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);

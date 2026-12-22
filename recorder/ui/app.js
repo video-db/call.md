@@ -196,6 +196,8 @@
   const invoke = (message) => root.callmd.invoke('app', message);
   const send = (message) => root.callmd.send('app', message);
   const ICONS = {
+    moon: 'M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z',
+    sun: 'M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z',
     refresh: 'M244,56v48a12,12,0,0,1-12,12H184a12,12,0,1,1,0-24H201.1l-19-17.38c-.13-.12-.26-.24-.38-.37A76,76,0,1,0,127,204h1a75.53,75.53,0,0,0,52.15-20.72,12,12,0,0,1,16.49,17.45A99.45,99.45,0,0,1,128,228h-1.37A100,100,0,1,1,198.51,57.06L220,76.72V56a12,12,0,0,1,24,0Z',
     calendar: 'M208,28H188V24a12,12,0,0,0-24,0v4H92V24a12,12,0,0,0-24,0v4H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28ZM68,52a12,12,0,0,0,24,0h72a12,12,0,0,0,24,0h16V76H52V52ZM52,204V100H204V204Z',
     calls: 'M76,64A12,12,0,0,1,88,52H216a12,12,0,0,1,0,24H88A12,12,0,0,1,76,64Zm140,52H88a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24Zm0,64H88a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24ZM44,112a16,16,0,1,0,16,16A16,16,0,0,0,44,112Zm0-64A16,16,0,1,0,60,64,16,16,0,0,0,44,48Zm0,128a16,16,0,1,0,16,16A16,16,0,0,0,44,176Z',
@@ -404,6 +406,7 @@
     $('view-title').textContent = S.view === 'connect' ? 'Connect' : S.view === 'settings' ? 'Settings' : 'Calls';
     $('view-title').hidden = S.view === 'call';
     $('back').hidden = S.view !== 'call';
+    $('theme-toggle').hidden = S.view !== 'calls';
     $('search-label').hidden = S.view !== 'calls';
     // Record is on the Calls list; while a call records, every view shows the recording with Stop.
     const r = S.state.recording || {}, active = Boolean(r.active || r.status === 'recording' || r.status === 'paused');
@@ -523,10 +526,12 @@
   }
 
   function meetingLead(names) {
-    const lead = el('span', 'disc-wrap');
+    const lead = el('span', names.length > 1 ? 'cu-lead' : 'cu-lead one');
     lead.setAttribute('aria-hidden', 'true');
-    const front = el('span', 'disc ' + (names[0] ? discTint(names[0]) : 'stone'));
-    if (names[0]) front.textContent = names[0].trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
+    const initials = name => name.trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
+    if (names[1]) lead.append(el('span', 'av rear ' + discTint(names[1]), initials(names[1])));
+    const front = el('span', 'av ' + (names[0] ? discTint(names[0]) : 'stone'));
+    if (names[0]) front.textContent = initials(names[0]);
     else front.append(icon('calendar'));
     lead.append(front);
     return lead;
@@ -736,10 +741,14 @@
       const box = el('div', 'no-match'), q = el('b', '', `“${view.query}”`);
       box.append(doc.createTextNode('No calls match '), q); content.append(box);
     } else {
-      let day = null;
+      let day, sheet;
+      function startDay(group) {
+        day = group;
+        sheet = el('div', 'day-sheet');
+        content.append(el('h2', 'day', group), sheet);
+      }
       if (live) {
-        content.append(el('h2', 'day', 'Today'));
-        day = 'Today';
+        startDay('Today');
         const row = el('div', live.paused ? 'call-row live paused' : 'call-row live');
         const wrap = el('span', 'disc-wrap live'); wrap.setAttribute('aria-hidden', 'true');
         const disc = el('span', 'app-glyph disc live'); disc.append(icon('mic'));
@@ -753,11 +762,11 @@
         slot.append(st);
         const dur = el('span', 'row-duration', clock(currentLiveSec())); dur.id = 'live-row-clock';
         row.append(wrap, title, slot, dur, el('span', 'row-time', live.timeLabel));
-        content.append(row);
+        sheet.append(row);
       }
       for (const call of visible) {
         const group = groupDate(call.startedAt);
-        if (group !== day) { content.append(el('h2', 'day', group)); day = group; }
+        if (group !== day) startDay(group);
         const status = listStatus(call, { justReady: fresh(call.id) });
         const isFailed = status.kind === 'failed';
         // A row is a button made of parts, so its status can hold a button of its own (Open folder).
@@ -799,7 +808,7 @@
           more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); more.append(icon('more'));
           row.append(more);
         }
-        content.append(row); S.arrived.delete(call.id);
+        sheet.append(row); S.arrived.delete(call.id);
         if (activeTarget && activeTarget.id === call.id && !focusRow) {
           const nextFocus = (activeTarget.action === 'open-folder' && row.querySelector('.row-act'))
             || (activeTarget.action === 'more' && row.querySelector('.row-more'))
@@ -1520,6 +1529,19 @@
   });
   $('settings').addEventListener('click', () => send({ type: 'settings' }));
   $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
+  const themeToggle = $('theme-toggle');
+  const darkTheme = root.matchMedia('(prefers-color-scheme: dark)');
+  function syncThemeToggle() {
+    themeToggle.dataset.tip = darkTheme.matches ? 'Light theme' : 'Dark theme';
+    themeToggle.setAttribute('aria-label', darkTheme.matches ? 'Switch to light theme' : 'Switch to dark theme');
+  }
+  darkTheme.addEventListener?.('change', syncThemeToggle);
+  syncThemeToggle();
+  themeToggle.addEventListener('click', () => {
+    const update = () => action({ type: 'toggle-theme' });
+    if (RM.matches || !doc.startViewTransition) return update();
+    doc.startViewTransition({ types: ['theme'], update });
+  });
   $('record').addEventListener('click', () => action({ type: 'record' }));
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; renderList(); });

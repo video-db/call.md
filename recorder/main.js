@@ -4062,6 +4062,7 @@ async function appAction(msg) {
     }
     case 'meeting-join':
     case 'meeting-skip': return meetingAction(msg);
+    case 'toggle-theme': return toggleTheme();
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
@@ -4662,6 +4663,13 @@ function applyAppearance() {
 /** Whether call cards and reminders are paused (Settings, Pause cards and reminders). */
 function dndActive(now = Date.now()) {
   return Number(getSettings().dnd_until) > now;
+}
+
+function toggleTheme() {
+  const theme = nativeTheme.shouldUseDarkColors ? 'light' : 'dark';
+  const result = saveFromSettings({ appearance: theme });
+  if (result.ok) track('callmd_theme_toggled', { theme });
+  return result;
 }
 
 function saveFromSettings(patch) {

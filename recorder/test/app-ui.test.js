@@ -783,6 +783,7 @@ test('re-renders keep keyboard focus on Open folder or the row more button by ca
   const app = mountListApp({ calls: baseCalls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
   await new Promise((r) => setImmediate(r));
 
+  assert.equal(app.doc.querySelector('[data-call-id="p1"] .status-slot').getAttribute('aria-label'), 'Processing 42%');
   const initialMore = app.doc.querySelector('[data-call-id="r1"] .row-more');
   assert.equal(initialMore.tabIndex, 0, 'row more button stays in natural Tab order');
   assert.equal(initialMore.getAttribute('aria-expanded'), 'false');

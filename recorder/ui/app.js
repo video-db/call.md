@@ -796,8 +796,12 @@
           const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
           const words = el('span');
           const pct = /^(\d+)%$/.exec(status.text);
-          if (pct) words.append(counting(`row-${call.id}`, Number(pct[1])));
-          else words.textContent = status.text;
+          if (pct) {
+            slot.setAttribute('role', 'status');
+            slot.setAttribute('aria-label', `Processing ${status.text}`);
+            words.setAttribute('aria-hidden', 'true');
+            words.append(counting(`row-${call.id}`, Number(pct[1])));
+          } else words.textContent = status.text;
           st.append(arc, words);
           slot.append(st);
         } else if (status.kind === 'ready') {

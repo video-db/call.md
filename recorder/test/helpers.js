@@ -457,7 +457,12 @@ class FakeBinaryManager extends EventEmitter {
     if (command === 'switchWindow') return this.client.switchWindow(params);
     if (command === 'setWindowEnabled') return this.client.setWindowEnabled(params);
     if (command === 'listLocalRecordings' && FakeCaptureClient.local) return this.client.listFiles();
-    if (command === 'relayRecording' && FakeCaptureClient.local) return this.client.relay(params);
+    if (command === 'relayRecording' && FakeCaptureClient.local) {
+      const answer = this.client.relay(params); // taken now ...
+      if (FakeCaptureClient.relayAckMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.relayAckMs)); // ... and acknowledged later
+      if (FakeCaptureClient.relayLateRefusal) throw binaryError(FakeCaptureClient.relayLateRefusal, 'refused, late'); // or refused after all
+      return answer;
+    }
     throw binaryError('UNKNOWN_COMMAND', `Unknown command '${command}'`);
   }
 }
@@ -494,9 +499,6 @@ class FakeBinaryManager extends EventEmitter {
  * error codes relayRecording answers with, in turn. A process that starts
  * (ensureInitialized, or its first command) asks for a token for every file
  * that waits, as the binary does after init.
- *
- * busy (true): another VideoDB recorder is running. The capture program says
- * so in an "error" event, ends, and every command fails.
  */
 class FakeCaptureClient extends EventEmitter {
   constructor(options) {
@@ -613,12 +615,6 @@ class FakeCaptureClient extends EventEmitter {
     if (this.dead) throw new Error('Process exited: 1');
     if (this.begun) return;
     this.begun = true;
-    if (FakeCaptureClient.busy) {
-      // Another VideoDB recorder runs: the capture program says so and ends, and every command fails from then on.
-      this.dead = true;
-      this.emit('error', { code: 'INSTANCE_ALREADY_RUNNING', message: 'Another VideoDB recorder is already running for this user (another app or a test may be using it)' });
-      throw new Error('Process exited: 1');
-    }
     if (!FakeCaptureClient.local) return;
     for (const f of FakeCaptureClient.files) {
       if (f.stage === 'recording' || f.stage === 'finalizing') {
@@ -645,7 +641,7 @@ class FakeCaptureClient extends EventEmitter {
 
   listFiles() {
     this.begin();
-    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result });
+    const host = ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, retryable }) => ({ recordingId, sessionId, durationSeconds, partial, partialReason, stage, error, result, ...(retryable === undefined ? {} : { retryable }) });
     return { recordings: FakeCaptureClient.files.map(host) };
   }
 
@@ -656,7 +652,8 @@ class FakeCaptureClient extends EventEmitter {
     if (!f) throw binaryError('RELAY_REJECTED', 'No such recording');
     if (typeof params.uploadToken !== 'string' || !params.uploadToken) throw binaryError('RELAY_REJECTED', 'Fresh uploadToken required');
     if (f.stage === 'recording' || f.stage === 'finalizing') throw binaryError('RELAY_REJECTED', 'Recording is not finalized');
-    if (f.sender === this && f.stage === 'uploading') throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    if (f.sender === this && f.stage === 'uploading' && !f.wantsToken) throw binaryError('RELAY_REJECTED', 'Relay already running for this recording');
+    f.wantsToken = false;
     f.tokens = [...(f.tokens || []), params.uploadToken];
     if (f.stage !== 'complete') f.stage = 'uploading';
     f.sender = this;
@@ -693,6 +690,14 @@ class FakeCaptureClient extends EventEmitter {
     this.binaryManager.emit('recording-relay-failed', { recordingId: f.recordingId, sessionId: f.sessionId, error, retryable, retrying, fileRetained: true });
   }
 
+  /** Capture 0.3.10: VideoDB rejected the same token twice; the capture program waits for a fresh one. */
+  tokenError({ sessionId = this.sessionId, error = 'Token rejected', staleListing = false } = {}) {
+    const f = this.fileOf(sessionId);
+    f.wantsToken = true; // the capture program waits for a fresh token, as it says
+    if (f.stage === 'uploading' && !staleListing) f.stage = 'awaiting_token'; // (a listing may still say uploading for a moment)
+    this.binaryManager.emit('recording-token-error', { recordingId: f.recordingId, sessionId: f.sessionId, error, fileRetained: true, stage: 'uploading' });
+  }
+
   fileFailed({ sessionId = this.sessionId, error = 'Writer failed' } = {}) {
     const f = this.fileOf(sessionId);
     Object.assign(f, { stage: 'failed', error });
@@ -727,11 +732,18 @@ class FakeCaptureClient extends EventEmitter {
 
   async startSession(cfg) {
     this.begin();
+    if (FakeCaptureClient.errorBeforeStart) this.emit('error', FakeCaptureClient.errorBeforeStart); // e.g. the program says why it ends
     if (FakeCaptureClient.startHangs > 0) {
       // A start the capture program never answers (it waited a minute on VideoDB, then said "Request timeout").
       FakeCaptureClient.startHangs -= 1;
       this.calls.push(['start-hang', cfg]);
       return new Promise(() => {});
+    }
+    if (FakeCaptureClient.startUntilStop) {
+      // Capture 0.3.10: a start that waits (a window with no frame yet) ends with CAPTURE_INTERRUPTED when the stop arrives.
+      this.calls.push(['start-wait', cfg]);
+      await new Promise((resolve) => (this.stopWaiter = resolve));
+      throw binaryError('CAPTURE_INTERRUPTED', 'The recording was stopped while it was starting.');
     }
     if (FakeCaptureClient.failWith) throw FakeCaptureClient.failWith;
     // A start that fails while the microphone is asked for (a PC without a working one), once per test.
@@ -758,6 +770,7 @@ class FakeCaptureClient extends EventEmitter {
       if (!this.knows(video.channelId)) throw binaryError('TARGET_NOT_FOUND', `${video.channelId} is not a window of this process`);
     }
     this.calls.push(['start', cfg]);
+    if (FakeCaptureClient.startDelayMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.startDelayMs));
     this.recording = true;
     // Capture 0.3.6 on macOS (instant): started at once, recording-live (or LIVE_UNAVAILABLE) after liveAfterMs.
     if (FakeCaptureClient.instant) {
@@ -789,6 +802,8 @@ class FakeCaptureClient extends EventEmitter {
 
   async stopSession() {
     this.calls.push(['stop']);
+    if (this.stopWaiter) this.stopWaiter();
+    if (FakeCaptureClient.stopDelayMs) await new Promise((r) => setTimeout(r, FakeCaptureClient.stopDelayMs));
     this.recording = false;
     const f = FakeCaptureClient.local && this.sessionId ? this.fileOf() : null;
     if (f && f.stage === 'recording') f.stage = 'finalizing';
@@ -839,6 +854,12 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.delayMs = 0;
   FakeCaptureClient.startFailures = 0;
   FakeCaptureClient.startHangs = 0; // startSession never answers this many times
+  FakeCaptureClient.relayLateRefusal = null; // the late answer is this refusal code instead of an acknowledgement
+  FakeCaptureClient.relayAckMs = 0; // relayRecording is acknowledged after this long (the token is taken at once)
+  FakeCaptureClient.stopDelayMs = 0; // stopSession answers after this long
+  FakeCaptureClient.errorBeforeStart = null; // an 'error' event the program emits as the start is sent
+  FakeCaptureClient.startDelayMs = 0; // startSession answers after this long
+  FakeCaptureClient.startUntilStop = false; // startSession waits until stopSession, then says CAPTURE_INTERRUPTED (0.3.10)
   FakeCaptureClient.windows = FAKE_WINDOWS;
   FakeCaptureClient.displays = []; // the displays listChannels lists: [{ id: 'display:1', name }]
   FakeCaptureClient.windowsMode = 'ok';
@@ -849,7 +870,6 @@ FakeCaptureClient.reset = () => {
   FakeCaptureClient.switchEvent = 'before';
   FakeCaptureClient.suspendedWindows = new Set();
   FakeCaptureClient.local = false;
-  FakeCaptureClient.busy = false; // true: another VideoDB recorder is running, so this capture program will not start
   FakeCaptureClient.files = [];
   FakeCaptureClient.fileCount = 0;
   FakeCaptureClient.relayErrors = [];

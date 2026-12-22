@@ -8,23 +8,20 @@
  * that records nothing, only to hear meeting-detected and meeting-ended,
  * for as long as Call.md is open.
  *
- * Only one VideoDB recorder runs per user: it always steps aside first
- * (stop() before Call.md starts another), and when another app holds the
- * recorder (Record.md), it says so once and tries again only now and then, never
- * in a loop and never ending the other app's recorder.
+ * It always steps aside first (stop() before Call.md starts another capture
+ * process). Another app's recorder (Record.md, say) does not matter to it:
+ * capture 0.3.10 lets several VideoDB recorders run at once, each in its own
+ * folder, and this one never ends another app's recorder.
  */
 
 const { meetingSignal } = require('./meeting');
 const { withCapturePin, CLIENT_NAME } = require('./capture');
 const { deadline } = require('./deadline');
 
-const BUSY_CODES = new Set(['INSTANCE_ALREADY_RUNNING', 'INSTANCE_LOCK_UNAVAILABLE']);
-
 const DEFAULTS = {
   startMs: 30_000, // the capture program must answer this soon
   stopMs: 6_000,
   retryMs: [30_000, 60_000, 5 * 60_000], // after it ended or would not start, then every 5 min
-  heldRetryMs: 10 * 60_000, // another app holds the recorder
   refreshMs: 12 * 60 * 60_000, // a fresh process (and token) twice a day
   settleMs: 5_000, // after another capture process ended, before this one starts
   stableMs: 10 * 60_000, // a process that ran this long and ended starts the retry waits afresh
@@ -49,7 +46,6 @@ class MeetingWatch {
     this.state = 'off'; // off, starting, on, stopping
     this.nextTryAt = 0;
     this.failures = 0;
-    this.held = false; // another app holds the recorder
     this.startedAt = 0;
     this.job = null;
   }
@@ -79,15 +75,13 @@ class MeetingWatch {
   async run(now) {
     this.state = 'starting';
     let client = null;
-    let busy = false;
     try {
       const token = await this.token();
       if (!token || !this.canRun()) throw Object.assign(new Error(token ? 'no longer wanted' : 'no token'), { code: token ? 'unwanted' : 'no_token' });
       client = withCapturePin(new this.CaptureClient({ sessionToken: token, ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}), restartOnError: false, clientName: CLIENT_NAME }));
       this.client = client;
       client.on('error', (e) => {
-        if (e && BUSY_CODES.has(e.code)) busy = true;
-        else this.log('warn', 'call watch: capture error', { code: (e && e.code) || null });
+        this.log('warn', 'call watch: capture error', { code: (e && e.code) || null });
       });
       client.on('shutdown', () => {
         if (this.client !== client || this.state === 'starting') return; // asked to stop, or the start sees it
@@ -95,8 +89,7 @@ class MeetingWatch {
         this.state = 'off';
         // A process that ran a good while starts the waits afresh; one that keeps ending soon waits longer each time.
         if (Date.now() - this.startedAt >= this.t.stableMs) this.failures = 0;
-        if (busy) this.holdOff();
-        else this.retryLater('ended by itself');
+        this.retryLater('ended by itself');
       });
       for (const [event, kind] of [['meeting-detected', 'detected'], ['meeting-ended', 'ended']]) {
         client.on(event, (e) => {
@@ -105,7 +98,6 @@ class MeetingWatch {
       }
       const begin = typeof client.ensureInitialized === 'function' ? () => client.ensureInitialized() : () => client.getNotices();
       await withTimeout(Promise.resolve().then(begin), this.t.startMs, 'Starting the capture program');
-      if (busy) throw Object.assign(new Error('another app holds the recorder'), { code: 'INSTANCE_ALREADY_RUNNING' });
       if (this.client !== client) return; // stopped while starting
       if (!this.canRun()) {
         await this.stop({ reason: 'no longer wanted' });
@@ -113,8 +105,6 @@ class MeetingWatch {
       }
       this.state = 'on';
       this.startedAt = Date.now();
-      if (this.held) this.log('info', 'call watch: the recorder is free again');
-      this.held = false;
       this.log('info', 'call watch: on');
     } catch (error) {
       const code = (error && error.code) || null;
@@ -122,19 +112,8 @@ class MeetingWatch {
       if (this.client === client) this.client = null;
       this.state = 'off';
       if (code === 'unwanted') return;
-      if (busy || (code && BUSY_CODES.has(code))) {
-        this.holdOff();
-        return;
-      }
       this.retryLater(code || String((error && error.message) || error).slice(0, 120));
     }
-  }
-
-  /** Another app holds the recorder: said once, tried again only now and then. */
-  holdOff() {
-    if (!this.held) this.log('info', 'call watch: another app holds the VideoDB recorder; calls are not noticed until it lets go');
-    this.held = true;
-    this.nextTryAt = Date.now() + this.t.heldRetryMs;
   }
 
   retryLater(why) {
@@ -184,10 +163,9 @@ class MeetingWatch {
     }
   }
 
-  /** For Settings and the log: 'on', 'held' (another app has the recorder), or 'off'. */
+  /** For Settings and the log: 'on' or 'off'. */
   status() {
-    if (this.state === 'on') return 'on';
-    return this.held ? 'held' : 'off';
+    return this.state === 'on' ? 'on' : 'off';
   }
 }
 

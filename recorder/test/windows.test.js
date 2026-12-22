@@ -44,7 +44,7 @@ test('a floating window stays on top on every desktop, and on a Mac leaves Missi
   const mac = fakeWindow();
   windows.floatOnTop(mac, 'darwin');
   assert.deepStrictEqual(mac.calls.map((c) => c[0]), ['setAlwaysOnTop', 'setVisibleOnAllWorkspaces', 'setHiddenInMissionControl']);
-  assert.deepStrictEqual(mac.calls[0], ['setAlwaysOnTop', true, 'floating']);
+  assert.deepStrictEqual(mac.calls[0], ['setAlwaysOnTop', true, 'floating', 0]);
   assert.deepStrictEqual(mac.calls[1], ['setVisibleOnAllWorkspaces', true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
   const win = fakeWindow();
   windows.floatOnTop(win, 'win32');
@@ -152,4 +152,23 @@ test('under XWayland the windows place themselves and take the widget shape, as 
     windows.useXWayland(false);
   }
   assert.equal(windows.placedByCompositor('linux', env), true);
+});
+
+test('the floating layer is ordered: the pop-out transcript 0, the controls 1, the call cards 2, and raising never activates', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const win = fakeWindow();
+  windows.floatOnTop(win, 'darwin', 2);
+  assert.deepStrictEqual(win.calls[0], ['setAlwaysOnTop', true, 'floating', 2]);
+  const src = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  assert.match(src('main.js'), /windows\.floatOnTop\(widget, process\.platform, 1\)/);
+  assert.match(src('cardwin.js'), /windows\.floatOnTop\(win, platform, 2\)/);
+  assert.match(src('main.js'), /onRaised: \(\) => \{ windows\.raiseFloating\(widget\); cardWin\?\.raise\(\); \}/);
+  const moved = [];
+  const shown = { isDestroyed: () => false, isVisible: () => true, moveTop: () => moved.push('top') };
+  windows.raiseFloating(shown);
+  windows.raiseFloating({ ...shown, isVisible: () => false });
+  windows.raiseFloating({ ...shown, isDestroyed: () => true });
+  windows.raiseFloating(null);
+  assert.deepStrictEqual(moved, ['top'], 'only a shown, live window is raised, with moveTop (no focus)');
 });

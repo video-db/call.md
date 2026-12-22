@@ -104,6 +104,7 @@ const IDENTIFIER = [
   /^call-md$/, // the plugin id; also the app's internal name, VideoDB's client header and the capture session's app
   /call-md:[a-z-]+/g, // a skill id, such as call-md:live
   /^call-md\.ico$/, // a file name
+  /^call-md\.mcpb$/, // Claude Desktop's extension file inside the app (scripts/build-mcpb.mjs)
   /^com\.videodb\.call-md$/, // the Mac app's bundle identifier since 2.0.6, Call.md 1.1.0's
   /^call-md-calls$/, // the skill Call.md adds to Claude Code and Codex (lib/agent-skills.js)
   /^call-md-release$/, // the release Mac's private folder, whose key a development run must never use (lib/analytics.js)

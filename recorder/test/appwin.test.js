@@ -21,7 +21,7 @@ function contents() {
   return c;
 }
 
-function harness({ select, platform, capturing, screenApi, env, taskbar, onView, onNavigate, onDismiss } = {}) {
+function harness({ select, summary, onSummary, platform, capturing, screenApi, env, taskbar, onView, onNavigate, onDismiss } = {}) {
   const created = [];
   const requests = [];
   function requestActivation(win, started) {
@@ -94,9 +94,9 @@ function harness({ select, platform, capturing, screenApi, env, taskbar, onView,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'appwin.js'), 'utf8'), context);
   const controller = context.module.exports.createAppWindow({
-    taskbar,
+    taskbar, onSummary,
     state: () => { calls.push('state'); return { calls: [] }; },
-    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed }; },
+    detail: id => { calls.push(['detail', id]); return id === 'missing' ? { ok: false } : { durationSec: 60, embed, summaryData: summary?.(id) }; },
     action: msg => { calls.push(['action', msg]); return { ok: true }; },
     onSelect: id => { selections.push(id); return select ? select(id) : undefined; },
     ...(onView ? { onView } : {}),
@@ -151,6 +151,24 @@ test('seeking is scoped to the selected call, valid recording time, and the exac
   assert.equal((await h.invoke({ type: 'seek', id: 'call-a', at: 3.5 })).ok, true);
   assert.equal(h.executions.length, 1);
   assert.match(h.executions[0], /v\.currentTime = 3\.5;/);
+});
+
+test('a ready summary is offered once per view, whether ready at open or after processing', async () => {
+  const offered = [];
+  let status = 'pending';
+  const h = harness({ summary: () => ({ status }), onSummary: () => offered.push(h.controller.readySummary()) });
+  h.controller.open('first');
+  const load = id => h.invoke({ type: 'call', id });
+  await load('first');
+  assert.deepEqual(offered, []);
+  status = 'ready';
+  await load('first');
+  await load('first');
+  await load('second');
+  await load('second');
+  assert.deepEqual(offered, ['first', 'second']);
+  h.send({ type: 'view', view: 'settings' });
+  assert.equal(h.controller.readySummary(), null);
 });
 
 test('a missing call does not become the selected player target', async () => {
@@ -710,6 +728,7 @@ test('openSettings maps old tab names and field deep links to their new sections
     [{ tab: 'general', focus: 'open-calls' }, 'general'],
     [{ tab: 'assistants', focus: 'answer-here' }, 'ai'],
     [{ tab: 'assistants', focus: 'summary-prompt' }, 'ai'],
+    [{ focus: 'summary-language' }, 'ai'],
     [{ tab: 'assistants', focus: 'meetings-sync' }, 'calendar'],
     [{ tab: 'assistants', focus: 'meetings-setup' }, 'calendar'],
     [{ tab: 'coach', focus: 'apikey' }, 'account'],

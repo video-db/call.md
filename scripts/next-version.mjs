@@ -34,12 +34,44 @@ export function mergedPulls(range, firstParent, pulls) {
   const known = new Set(included.map(pr => pr.merge_commit_sha));
   const unknown = firstParent.find(sha => !known.has(sha));
   if (unknown) throw Error('No merged PR for ' + unknown + '. Check the branch, merge method and GitHub metadata.');
-  return included.map(pr => ({ number: pr.number, labels: pr.labels.map(l => l.name) }));
+  return included.map(pr => ({ number: pr.number, sha: pr.merge_commit_sha, labels: pr.labels.map(l => l.name) }));
+}
+
+// Compare each merged PR to its first parent. A later edit must not take credit for the addition.
+// A merge of a branch containing other merged PRs can introduce the same file twice in this walk.
+function fragmentSources(pulls, changes, git) {
+  const typesByNumber = new Map(changes.map(c => [c.number, c.type]));
+  const sources = new Map();
+  for (const { number, sha } of pulls) {
+    if (!sha) continue;
+    const added = git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', sha + '^1', sha, '--', 'changelog.d/');
+    for (const path of added.split('\0')) {
+      if (!path || path === 'changelog.d/README.md') continue;
+      const name = path.slice('changelog.d/'.length);
+      const previous = sources.get(name);
+      if (previous) {
+        const ancestor = git('merge-base', previous.sha, sha);
+        const outer = ancestor === sha ? previous.sha : sha;
+        // An addition already on the first parent means the name was deleted and reused.
+        if (sha === previous.sha || (ancestor !== sha && ancestor !== previous.sha) ||
+            git('merge-base', ancestor, outer + '^1') === ancestor) {
+          throw Error('Ambiguous PRs for ' + path + ': #' + previous.number + ' and #' + number);
+        }
+        if (ancestor === previous.sha) continue;
+      }
+      sources.set(name, { sha, number, type: typesByNumber.get(number) });
+    }
+  }
+  return sources;
+}
+
+export function releasePlan(run) {
+  return nextVersion(undefined, run, { fragments: true });
 }
 
 export function nextVersion(plan, run = (cmd, args) => execFileSync(cmd, args, {
   cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024
-}).trim()) {
+}).trim(), { fragments = false } = {}) {
   const git = (...args) => run('git', args);
   if (git('rev-parse', '--is-shallow-repository') === 'true') throw Error('Fetch full history and tags first');
   const tag = git('tag', '--merged', 'HEAD', '--sort=-version:refname', '--list', 'v*')
@@ -55,7 +87,9 @@ export function nextVersion(plan, run = (cmd, args) => execFileSync(cmd, args, {
       rows.split('\n').filter(Boolean).map(row => JSON.parse(row))));
   }
   if (plan) pulls.push({ number: 'planned', labels: [plan] });
-  return decision(tag.slice(1), pulls);
+  const result = decision(tag.slice(1), pulls);
+  if (fragments) result.sources = fragmentSources(pulls, result.changes, git);
+  return result;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -81,7 +81,9 @@
           ? 'Summary is ready'
           : null;
     if (recording.status === 'pending') {
-      const p = percent(recording.delivery && recording.delivery.percent);
+      // Already decided in main (lib/progress-display.js): a number only while it is being sent.
+      const n = percent(recording.delivery && recording.delivery.percent);
+      const p = n !== null && n > 0 && n < 100 ? n : null;
       return { kind: 'processing', title: p === null ? 'Processing recording' : 'Recording', percent: p, spinner: p === null, note: null, action: null };
     }
     if (recording.status === 'failed') {
@@ -179,25 +181,29 @@
     box.append(wrap);
   }
   const CODEX_MARK = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></svg>';
+  // The Ask sparkle (Phosphor, bold like the window's other icons): the app segment's mark while no default AI app is chosen.
+  const SPARKLE_MARK = '<svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false"><path d="M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z"/></svg>';
   function targetMark(doc, id) {
     const span = doc.createElement('span'); span.className = 'target-mark'; span.setAttribute('aria-hidden', 'true');
     // Only these bundled brand assets are markup; no values from a call enter innerHTML.
     if (id === 'codex') span.innerHTML = CODEX_MARK;
+    else if (id === 'sparkle') span.innerHTML = SPARKLE_MARK;
     else if (typeof MARKS !== 'undefined' && (id === 'claude' || id === 'chatgpt')) span.innerHTML = MARKS[id];
     return span;
   }
   /** Resolved targets and mode state for the unified Ask section. */
   function askTargetState(state, selectedMode = 'ask') {
-    const assistant = askAssistant(state), { here, later } = answerHere(state), engine = chatEngine(state);
-    const engineId = (state && state.features && state.features.chat && state.features.chat.selected) || (engine === 'Claude Code' ? 'claude-code' : 'codex');
+    const assistant = askAssistant(state), { here, later } = answerHere(state), engineId = hereAgent(state);
+    const engine = engineId === 'claude' ? 'Claude Code' : 'Codex';
     const signedIn = Boolean(state && state.account && state.account.signedIn);
     const mode = !here ? 'ask' : (!signedIn ? 'here' : (selectedMode === 'here' ? 'here' : 'ask'));
-    const appLabel = assistant.name || 'Claude', appId = assistant.id || 'claude';
-    const hereLabel = engine, hereMarkId = engineId === 'claude-code' ? 'claude' : 'codex';
+    // No default AI app: the segment is the Ask sparkle named "AI app", never a provider. appId stays 'claude' for routing and for the draft rule (unset to Claude keeps the draft).
+    const appLabel = assistant.name || 'AI app', appId = assistant.id || 'claude', appMarkId = assistant.id || 'sparkle';
+    const hereLabel = engine, hereMarkId = engineId;
     const placeholder = mode === 'here'
       ? (later ? 'Available after the call' : `Ask ${hereLabel} about this call`)
       : (assistant.name ? `Ask ${assistant.name} about this call` : 'Ask about this call');
-    return { visible: signedIn || here, signedIn, here, later, showSwitch: signedIn && here, mode, appId, appLabel, hereLabel, hereMarkId, placeholder };
+    return { visible: signedIn || here, signedIn, here, later, showSwitch: signedIn && here, mode, appId, appMarkId, appLabel, hereLabel, hereMarkId, placeholder };
   }
   /**
    * Unified Ask section: one question field with an optional Claude/ChatGPT vs Codex/Claude Code switch when local
@@ -206,12 +212,13 @@
   function renderAsk(ctx) {
     const { doc, el, button, S } = ctx, box = doc.getElementById('ask-box');
     if (box.childElementCount) { updateAsk(ctx); return; }
-    const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, id: S.selected, question: q }); return Boolean(q); };
+    // With no default the page shows no assistant and sends null (main offers the choice); `unset` lets main refuse if a default was set since, rather than send the draft to it.
+    const ask = (question) => { const q = question.trim(); if (q) ctx.action({ type: 'ask', assistant: askAssistant(S.state).id, ...(askAssistant(S.state).id ? {} : { unset: true }), id: S.selected, question: q }); return Boolean(q); };
     const head = el('div', 'ask-head'), label = el('h3', 'rail-head', 'Ask ');
-    if (ctx.infoMark) label.append(ctx.infoMark('Nothing is shared until you ask'));
+    if (ctx.infoMark) { const info = ctx.infoMark(ASK_INFO.ask); info.id = 'ask-info'; label.append(info); }
     const switcher = el('div', 'ask-target'); switcher.id = 'ask-target'; switcher.setAttribute('role', 'radiogroup'); switcher.setAttribute('aria-label', 'Ask with');
     const appBtn = button('', 'target-btn'); appBtn.id = 'ask-target-app'; appBtn.setAttribute('role', 'radio'); appBtn.dataset.target = 'ask';
-    appBtn.append(targetMark(doc, 'claude'), el('span', '', 'Claude'));
+    appBtn.append(targetMark(doc, 'sparkle'), el('span', '', 'AI app'));
     const hereBtn = button('', 'target-btn'); hereBtn.id = 'ask-target-here'; hereBtn.setAttribute('role', 'radio'); hereBtn.dataset.target = 'here';
     hereBtn.append(targetMark(doc, 'codex'), el('span', '', 'Codex'));
     switcher.append(appBtn, hereBtn);
@@ -245,7 +252,8 @@
     };
     appBtn.addEventListener('click', () => setTarget('ask', false));
     hereBtn.addEventListener('click', () => setTarget('here', true));
-    box.append(el('div', 'rail-sep'), head, form, suggestions, consentBox(ctx), answerCard(ctx, ask));
+    const allow = el('div', 'allow-row'); allow.id = 'allow-row'; allow.hidden = true;
+    box.append(el('div', 'rail-sep'), head, allow, form, suggestions, consentBox(ctx), answerCard(ctx, ask));
     updateAsk(ctx);
   }
   /**
@@ -260,16 +268,14 @@
     btns.append(cancel, ok); box.append(text, btns);
     return box;
   }
-  /** The chat engine in use on this computer (features.chat, lib/features.js): Codex or Claude Code. */
-  function chatEngine(state) {
-    const chat = state && state.features && state.features.chat;
-    const e = chat && (chat.engines || []).find((x) => x.id === chat.selected);
-    return e ? e.name : 'Codex';
-  }
-  /** The local chat agent id ('codex' or 'claude') for state and consent matching. */
+  /**
+   * The local chat agent that will answer ('codex' or 'claude'): the effective one from main (answerHere.agent), which falls
+   * back to the other agent when the saved choice is signed out or not ready. The saved choice (features.chat.selected) is
+   * only a stand-in before main says. Label, consent and the draft's comparison all use this, never the saved choice alone.
+   */
   function hereAgent(state) {
-    const raw = (state && state.features && state.features.chat && state.features.chat.selected) || (state && state.answerHere && state.answerHere.agent);
-    return raw === 'claude-code' || raw === 'claude' || chatEngine(state) === 'Claude Code' ? 'claude' : 'codex';
+    const raw = (state && state.answerHere && state.answerHere.agent) || (state && state.features && state.features.chat && state.features.chat.selected);
+    return raw === 'claude-code' || raw === 'claude' ? 'claude' : 'codex';
   }
   /**
    * The answer from Codex, under the field: the question, the answer as it comes, and a quiet line saying who answered
@@ -287,34 +293,91 @@
     acts.append(copy, open); line.append(said, fix, acts); card.append(q, body, dots, line);
     return card;
   }
+  const ASK_INFO = { ask: 'Nothing is shared until you ask', share: 'Nothing is shared until you ask or allow it.' };
+  /** The desktop apps the Allow row speaks for: Connect's row id, its assistant, the row's name and the short one. */
+  const LOCAL_APPS = [['claude', 'claude', 'Claude app', 'Claude'], ['chatgpt', 'codex', 'ChatGPT and Codex', 'ChatGPT']];
+  let allowTimer = null;
+  /** The ⓘ's name for these apps: Connect's name for one, Desktop apps for both. */
+  const allowName = (list) => (list.length > 1 ? 'Desktop apps' : list[0][2]);
+  /**
+   * The Allow row atop Ask, once a desktop app is added on Connect (state.localMcp): the only way a call is shared
+   * (main grants each app 15 minutes on its own timer). One app: its name and Allow. Both: Allow opens Claude app,
+   * ChatGPT and Codex, Both. Allowed: "<who> can read · N min" with Stop, and ⋯ Also allow <the other>. Asking never
+   * shares.
+   */
+  function updateAllow(ctx) {
+    const { doc, el, button, S } = ctx, row = doc.getElementById('allow-row'), info = doc.getElementById('ask-info');
+    if (!row) return;
+    const local = (S.state && S.state.localMcp) || {};
+    const grants = local.grants || {};
+    const apps = LOCAL_APPS.filter(([id]) => local[id] && local[id].added);
+    if (info) { const t = apps.length ? ASK_INFO.share : ASK_INFO.ask; info.dataset.tip = t; info.setAttribute('aria-label', t); }
+    clearTimeout(allowTimer);
+    row.hidden = !apps.length;
+    row.replaceChildren();
+    if (!apps.length) return;
+    const now = Date.now();
+    const reading = apps.filter(([, who]) => grants[who] && grants[who].id === S.selected && grants[who].until > now);
+    const allow = (list) => ctx.action({ type: 'local-share', id: S.selected, apps: list });
+    const marks = el('span', 'allow-marks');
+    for (const [id] of reading.length ? reading : apps) marks.append(targetMark(doc, id));
+    marks.classList.toggle('off', !reading.length);
+    if (!reading.length) {
+      const label = el('span', 'allow-label', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][2]);
+      if (ctx.infoMark) label.append(' ', ctx.infoMark(`Lets ${allowName(apps)} on this computer read this call for 15 minutes.`));
+      const go = button('Allow', 'button tonal small');
+      if (apps.length > 1) go.addEventListener('click', () => ctx.openMenu && ctx.openMenu(go, [...apps.map(([, who, name]) => [name, () => allow([who])]), ['Both', () => allow(apps.map(([, who]) => who))]]));
+      else go.addEventListener('click', () => allow([apps[0][1]]));
+      go.setAttribute('aria-haspopup', apps.length > 1 ? 'menu' : 'false');
+      row.append(marks, label, go);
+      return;
+    }
+    const soonest = Math.min(...reading.map(([, who]) => grants[who].until));
+    const left = Math.max(1, Math.ceil((soonest - now) / 60000));
+    const label = el('span', 'allow-label', `${reading.map((a) => a[3]).join(' and ')} can read · ${left} min`); label.setAttribute('role', 'status');
+    if (ctx.infoMark) label.append(' ', ctx.infoMark(`${allowName(reading)} can read this call's title, time, summary and transcript until then.`));
+    const stop = button('Stop', 'button small', () => ctx.action({ type: 'local-unshare', id: S.selected }));
+    row.append(marks, label, stop);
+    const others = apps.filter((a) => !reading.includes(a));
+    if (others.length) {
+      const more = button('⋯', 'more', () => ctx.openMenu && ctx.openMenu(more, others.map(([, who, name]) => [`Also allow ${name}`, () => allow([who])])));
+      more.setAttribute('aria-label', 'More for sharing'); row.append(more);
+    }
+    // The countdown, and Allow again when the time is up.
+    allowTimer = setTimeout(() => updateAllow(ctx), Math.min(30_000, Math.max(1000, soonest - now)));
+  }
   /** Syncs Ask's target switcher, placeholder, suggestion dispatch and consent/answer visibility with state. */
   function updateAsk(ctx, chosen = false) {
+    updateAllow(ctx);
     const { doc, S } = ctx, $ = (id) => doc.getElementById(id), box = $('ask-box'), input = $('ask-input'), switcher = $('ask-target');
     if (!box || !input || !switcher) return;
-    const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', wanted = S.askTarget;
+    const prevMode = box.dataset.mode || '', prevAgent = box.dataset.agent || '', prevApp = box.dataset.app || '', wanted = S.askTarget;
     if (!answerHere(S.state).here) S.askTarget = 'ask';
     const t = askTargetState(S.state, S.askTarget), stop = $('ask-here-stop'), go = $('ask-go');
     S.askTarget = t.mode;
-    const forcedFlip = (Boolean(prevMode) && prevMode !== t.mode && (!chosen || t.mode !== wanted)) || !t.visible;
+    const agent = hereAgent(S.state);
+    // Settings can also swap the assistant behind the active target (chat engine, default AI app): same rule, so Enter never sends a draft to a different one.
+    const swapped = t.mode === 'here' ? Boolean(prevAgent) && prevAgent !== agent : Boolean(prevApp) && prevApp !== t.appId;
+    const forcedFlip = (Boolean(prevMode) && prevMode !== t.mode && (!chosen || t.mode !== wanted)) || !t.visible || swapped;
     if (forcedFlip) {
       input.value = '';
       if (doc.activeElement === input && typeof input.blur === 'function') input.blur();
     }
-    const agent = hereAgent(S.state);
     const busy = Boolean(stop && !stop.hidden);
     box.hidden = !t.visible;
     box.dataset.hereOn = String(t.here);
     box.dataset.mode = t.mode;
     box.dataset.agent = agent;
+    box.dataset.app = t.appId;
     switcher.hidden = !t.showSwitch;
     const appBtn = $('ask-target-app'), hereBtn = $('ask-target-here');
     if (appBtn) {
       appBtn.classList.toggle('on', t.mode === 'ask');
       appBtn.setAttribute('aria-checked', String(t.mode === 'ask'));
       appBtn.disabled = busy;
-      if (appBtn.dataset.mark !== t.appId) {
-        appBtn.dataset.mark = t.appId;
-        appBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.appId));
+      if (appBtn.dataset.mark !== t.appMarkId) {
+        appBtn.dataset.mark = t.appMarkId;
+        appBtn.querySelector('.target-mark')?.replaceWith(targetMark(doc, t.appMarkId));
       }
       const lbl = appBtn.querySelector('span:last-child'); if (lbl) lbl.textContent = t.appLabel;
     }

@@ -3,6 +3,7 @@
 // Pure summary prompts and replies. References are resolved from the transcript,
 // never from a model-supplied timestamp or quote.
 const { createHash } = require('node:crypto');
+const { LANGUAGES } = require('./languages');
 const { extractJson } = require('./coach-ai');
 const { formatClock } = require('./transcript');
 const { SUMMARY_PLACEHOLDER, renderSummaryMarkdown } = require('./export-md');
@@ -47,12 +48,15 @@ function summaryTitleFrom(info) {
   return clean(info.title, 200);
 }
 
-function summaryPrompt(sources, userPrompt = '', { title = '', instruction = '' } = {}) {
+function summaryPrompt(sources, userPrompt = '', { title = '', instruction = '', language = 'auto' } = {}) {
+  const chosen = LANGUAGES.find(l => l.code !== 'auto' && l.code === language);
   const meeting = clean(title, 200);
   // A rewrite (Rewrite on the call's page): the person's own words for this one call, after any Summary focus.
   const rewrite = typeof instruction === 'string' ? instruction.trim().slice(0, MAX_SUMMARY_PROMPT) : '';
   return [
-    'Write a concise, factual summary of this call in the language used by its speakers.',
+    chosen
+      ? `Write a concise, factual summary of this call. Write every summary item in ${chosen.label}, even if speakers switch languages or the focus requests another language. Preserve names and technical terms.`
+      : 'Write a concise, factual summary of this call in the language used by its speakers.',
     'Include an overview, key points, explicit decisions and action items. Do not invent owners, deadlines or agreements. Leave a section empty when it was not discussed.',
     'Every item must cite the id of a transcript line that directly supports it. Do not infer a decision from a suggestion or a question.',
     userPrompt ? `The user asks for this focus and style: ${userPrompt.slice(0, MAX_SUMMARY_PROMPT)}` : '',

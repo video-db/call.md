@@ -32,6 +32,7 @@ const store = require('./store');
 const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const Commit = require('./summary-commit');
+const ProgressDisplay = require('./progress-display');
 const { DEFAULTS, computeMetrics, longestTurn: longestStretch, mutedSpansFrom, shorten, words } = require('./coach');
 const { SUMMARY_PLACEHOLDER, mdText, mutedNote } = require('./export-md');
 const { SERVERS } = require('./release');
@@ -410,9 +411,10 @@ function buildReview(raw, { now = Date.now(), servers = SERVERS, claudeApp = cla
   const delivering = expStatus === 'pending' && exp.stage === 'delivering';
   if (delivering && recording.status === 'pending') {
     const d = exp.delivery && typeof exp.delivery === 'object' ? exp.delivery : {};
-    const percent = Number.isFinite(Number(d.percent)) && d.percent !== null ? Math.min(100, Math.max(0, Math.round(Number(d.percent)))) : null;
-    const endsAt = typeof d.ends_at === 'string' ? Date.parse(d.ends_at) : NaN;
-    recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(Number.isFinite(endsAt) ? { endsAt } : {}) };
+    // The number beside Processing, decided once for every surface (lib/progress-display.js).
+    const percent = ProgressDisplay.shownPercent(d, { saved: true });
+    const endsAt = ProgressDisplay.shownEndsAt(d, typeof d.ends_at === 'string' ? Date.parse(d.ends_at) : NaN, { saved: true });
+    recording.delivery = { state: ['finishing', 'waiting', 'sending', 'retrying'].includes(d.state) ? d.state : 'waiting', percent, ...(endsAt !== null ? { endsAt } : {}) };
   }
   if (recording.status === 'ready' && typeof exp.partial === 'string' && exp.partial) {
     recording.partial = true;

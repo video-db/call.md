@@ -44,7 +44,7 @@ function startControlServer(routes, { log = () => {} } = {}) {
       const url = new URL(req.url, 'http://127.0.0.1');
       const key = `${req.method} ${url.pathname}`;
       const route = Object.prototype.hasOwnProperty.call(routes, key) ? routes[key] : null;
-      if (typeof route !== 'function') return send(404, { error: `unknown endpoint ${req.method} ${url.pathname}` });
+      if (typeof route !== 'function') return send(404, { error: unknownEndpoint(`${req.method} ${url.pathname}`).message });
       const body = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
       if (key === 'POST /quit' && url.searchParams.has('when_idle')) return send(400, { error: 'when_idle belongs in the JSON body.' });
       const result = await route(body || {});
@@ -102,4 +102,9 @@ function readBody(req) {
   });
 }
 
-module.exports = { startControlServer, MAX_BODY };
+/** What the server answers for an endpoint it doesn't have; a route throws it to look the same. */
+function unknownEndpoint(key) {
+  return new RequestError(404, `unknown endpoint ${key}`);
+}
+
+module.exports = { startControlServer, unknownEndpoint, MAX_BODY };

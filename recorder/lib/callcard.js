@@ -82,6 +82,15 @@ const NON_CALL_APPS = new Set([
   'com.electron.wispr-flow',
   'wispr flow.exe',
   'wisprflow.exe',
+  'com.offrun.dev',
+  'offrun.exe',
+  'com.prakashjoshipax.voiceink',
+  'com.seewillow.willowmac',
+  'com.zeitalabs.jottleai', // Monologue
+  'com.pais.handy',
+  'now.typeless.desktop',
+  'com.gizmolabs.openwhispr',
+  'com.fluidapp.app', // FluidVoice
   'com.superduper.superwhisper',
   'superwhisper.exe',
   'com.goodsnooze.macwhisper',
@@ -90,8 +99,11 @@ const NON_CALL_APPS = new Set([
   'com.talonvoice.talon',
   'talon.exe',
   'com.aquavoice.aquavoice',
+  'com.electron.aqua-voice',
+  'aquavoice.macosbridge',
   'aqua voice.exe',
   'com.spokenly.app',
+  'app.spokenly',
   'voiceaccess.exe',
   'natspeak.exe',
   // Voice assistants

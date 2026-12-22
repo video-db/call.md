@@ -1,0 +1,1 @@
+- What’s new shows three 2.3.0 highlights, each with See it.

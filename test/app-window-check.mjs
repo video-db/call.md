@@ -471,6 +471,40 @@ try {
   const settingsPages = () => context.pages().filter(p => !p.isClosed() && p.url().endsWith('/settings.html')).length;
   const hiddenSettings = p => p.waitForFunction(() => document.body.dataset.hidden === 'true', null, { polling: 50 });
   const loadedSettings = async p => { await p.emulateMedia({ colorScheme: null }); await p.waitForFunction(() => document.body.getAttribute('aria-busy') === 'false'); };
+  // Exercise the actual buttons once the plugin ships the 2.3.0 bundle. The fixture starts signed out with summaries off.
+  if (await page.evaluate(async () => (await window.callmd.invoke('app', { type: 'state' })).whatsNew.version === '2.3.0')) {
+    const see = async target => {
+      await page.locator('#nav-help').click();
+      await page.locator('#help-whats-new').click();
+      await page.locator(`.wn-see-it[data-target="${target}"]`).click();
+    };
+    await see('sidebar.help');
+    await page.waitForFunction(() => {
+      const spot = document.querySelector('#edu-spot.pulse')?.getBoundingClientRect();
+      const help = document.getElementById('nav-help').getBoundingClientRect();
+      return spot && Math.abs(spot.left + 6 - help.left) < 1 && Math.abs(spot.top + 6 - help.top) < 1;
+    });
+    assert.equal(await page.locator('#view-title').textContent(), 'Calls');
+    await see('settings.ai.summaryLanguage');
+    const pane = await settingsPage();
+    await pane.locator('.row.edu-pulse #summary').waitFor();
+    assert.equal(await pane.locator('#summary').isChecked(), false);
+    const summaries = on => pane.evaluate(on => window.callmd.invoke('settings', { type: 'feature-on', feature: 'summary', on }), on);
+    const leave = async () => {
+      const closed = hiddenSettings(pane);
+      await page.locator('#nav-calls').click();
+      await closed;
+    };
+    await summaries(true);
+    await leave();
+    await see('settings.ai.summaryLanguage');
+    await pane.locator('#summary-language-row.edu-pulse').waitFor();
+    await summaries(false);
+    await leave();
+    await see('settings.search');
+    await pane.locator('.search-box.edu-pulse #settings-search').waitFor();
+    await leave();
+  }
   const account = async (message) => {
     await page.locator('#settings').click();
     const s = await settingsPage(); await loadedSettings(s);

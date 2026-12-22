@@ -526,7 +526,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
       entryState: () => 'added',
     },
   });
-  vm.runInContext([...['askDesktopAssistant', 'localMcpBundle', 'localMcpUndoAdd', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
+  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpBundle', 'localMcpUndoAdd', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
   return { seen, pin, tokens, state, dir, act };
 }

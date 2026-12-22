@@ -77,6 +77,6 @@ test('while a shortcut is pressed in Settings, the hints use the platform\'s key
 test('the minimise shortcut is platform specific and can be cleared or reassigned', () => {
   assert.equal(K.defaultHotkeys('linux').minimise, 'Control+Alt+Shift+M');
   assert.equal(K.keyLabel(K.defaultHotkeys('darwin').minimise, 'darwin'), '⌥⇧M');
-  assert.match(K.changeWarning({ minimise: 'same' }, {}, {}, 'darwin'), /Minimise controls needs its own shortcut/);
+  assert.match(K.changeWarning({ minimise: 'same' }, {}, {}, 'darwin'), /Shrink controls needs its own shortcut/);
   assert.equal(K.shortcutNote('minimise', { saved: '', active: '', problem: null }), null);
 });

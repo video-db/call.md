@@ -1,0 +1,1 @@
+- Rewrite summary can write one version in another language.

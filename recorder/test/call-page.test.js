@@ -214,7 +214,7 @@ test('rewriteControlState and appendChipText cover button visibility, fade, vers
   assert.equal(Summary.appendChipText('Shorter', 'Q1 summary'), 'Shorter, Q1 summary');
 });
 
-test('Summary.render builds safe text nodes without innerHTML and omits the language picker', () => {
+test('Summary.render builds safe text nodes without innerHTML and renders the language picker', () => {
   function fakeNode(tag, cls = '', value = '') {
     const attrs = new Map();
     const classes = new Set(String(cls).split(/\s+/).filter(Boolean));
@@ -269,6 +269,7 @@ test('Summary.render builds safe text nodes without innerHTML and omits the lang
         summaryRewrite: { can: true, running: false, why: null },
         summaryVersions: { count: 2, current: 1, list: [{ at: 1, instruction: null }, { at: 2, instruction: xss }] },
         summaryRecent: [xss],
+        summaryLanguage: { selected: 'fr', choices: require('../lib/languages').LANGUAGES },
         summaryEngine: { id: 'videodb', note: xss },
       },
     },
@@ -294,9 +295,18 @@ test('Summary.render builds safe text nodes without innerHTML and omits the lang
   assert.deepEqual(all.find((n) => n.id === 'rewrite-chips').children.map((n) => n.textContent), [...Summary.FIXED_CHIPS, xss]);
   assert.equal(all.find((n) => n.id === 'rewrite-cost-info').dataset.tip, xss);
   const crow = all.find((n) => n.classList.contains('crow'));
-  assert.equal(crow.children[0].id, 'rewrite-lang-slot', 'left slot reserved for language picker (PR 3)');
-  assert.equal(crow.children[0].children.length, 0);
-  assert.equal(all.find((n) => n.id === 'langBtn'), undefined, 'language picker is left out (PR 3)');
+  assert.equal(crow.children[0].id, 'rewrite-lang-slot');
+  const trigger = all.find((n) => n.id === 'rewrite-language');
+  assert.equal(trigger.children[0].classList.contains('globe'), true);
+  assert.equal(trigger.children[1].textContent, 'French');
+  const menu = all.find((n) => n.id === 'rewrite-languages');
+  assert.deepEqual(menu.children.map((n) => n.textContent), ctx.S.model.summaryLanguage.choices.map((l) => l.label));
+  trigger.click();
+  assert.equal(menu.hidden, false);
+  menu.children[0].click();
+  assert.equal(ctx.S.rewriteLanguage, 'auto');
+  assert.equal(menu.hidden, true);
+  assert.equal(trigger.children[1].textContent, 'Automatic');
   assert.deepEqual(Summary.usedLineOf({ at: 2, instruction: 'Shorter', language: 'es' }, 2, {}), { kind: 'rewritten', instruction: 'Shorter', text: 'Rewritten · “Shorter”' });
   assert.deepEqual(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 2, {}), { kind: 'first', instruction: '', text: 'First summary' });
   assert.equal(Summary.usedLineOf({ at: 1, instruction: null, language: null }, 1, {}), null);

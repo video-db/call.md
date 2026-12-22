@@ -140,7 +140,8 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
     --lift: 0 0 0 1px #34312d, 0 1px 2px rgba(0, 0, 0, .35), 0 8px 20px rgba(0, 0, 0, .3);
   }
 }
-.day-sheet { padding: 3px; border-radius: 12px; background: var(--sheet); box-shadow: inset 0 0 0 1px var(--hair); }
+.day-sheet { position: relative; overflow: hidden; isolation: isolate; border-radius: 12px; background: var(--sheet); }
+.day-sheet::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--hair); }
 .list-content .empty-icon { width: 52px; height: 52px; background: var(--win-raised); box-shadow: var(--lift); }
 .list-content .empty-icon svg { width: 22px; height: 22px; }
 /* Coming up, above the first day of calls. */
@@ -176,10 +177,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
   .disc.dusk { background: #2f2d3a; color: #c8c2e2; }
   .disc.stone { background: #302e2a; color: #b2aea6; }
 }
-.disc-wrap.live::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--live); opacity: .65; animation: live-ring 2.4s ease-in-out infinite; pointer-events: none; }
-.call-row.live.paused .disc-wrap.live::after { box-shadow: 0 0 0 1.5px var(--amber); opacity: .5; animation: none; }
 .call-row.live.paused .disc.live { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
-@keyframes live-ring { 0%, 100% { opacity: .75; transform: scale(1); } 50% { opacity: .22; transform: scale(1.16); } }
 /* Coming up shows up to two invitee discs. */
 .cu-lead { position: relative; width: 28px; height: 28px; }
 .cu-lead .av { position: absolute; right: 0; bottom: 0; width: 23px; height: 23px; border-radius: 50%; display: grid; place-items: center; font: 600 9.5px/1 var(--font); box-shadow: 0 0 0 2px var(--win-raised); transition: box-shadow var(--t-micro) var(--ease-out), transform var(--t-comp) var(--ease-out); }
@@ -240,13 +238,13 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 }
 
 /* A row: the warm disc, title and people, pill-free inline status, length and time; ⋯ takes the time's place under the pointer. */
-.call-row { position: relative; width: 100%; display: grid; grid-template-columns: 28px minmax(140px, 1fr) auto 58px 66px; align-items: center; column-gap: 12px; height: 48px; padding: 0 8px 0 4px; border-radius: 8px; text-align: left; cursor: pointer; user-select: none; transition: background-color 160ms var(--ease); }
-.call-row + .call-row::before { content: ''; position: absolute; left: 44px; right: 4px; top: 0; height: 1px; background: var(--hair); pointer-events: none; transition: opacity 120ms var(--ease); }
+.call-row { position: relative; width: 100%; display: grid; grid-template-columns: 28px minmax(0, 1fr) 112px 52px 66px; align-items: center; column-gap: 8px; height: 48px; padding: 0 14px 0 10px; text-align: left; cursor: pointer; user-select: none; transition: background-color 160ms var(--ease); }
+.call-row + .call-row::before { content: ''; position: absolute; left: 50px; right: 14px; top: 0; height: 1px; background: var(--hair); pointer-events: none; transition: opacity 120ms var(--ease); }
 .call-row:hover { background-color: var(--row-hover); }
-.call-row:focus-visible { outline: none; background: var(--selected); }
-.call-row:is(:hover, :focus-visible)::before, .call-row:is(:hover, :focus-visible) + .call-row::before { opacity: 0; }
-.call-row:not(.live):active { background-color: var(--win-pick); }
-.call-row.live { cursor: default; background-image: linear-gradient(90deg, var(--tonal-bg), transparent 70%); }
+.call-row:is(:focus-visible, :active), .call-row.live:focus { outline: none; background-color: var(--win-pick); }
+.call-row:is(:hover, :focus-visible, :active, .live:focus)::before,
+.call-row:is(:hover, :focus-visible, :active, .live:focus) + .call-row::before { opacity: 0; }
+.call-row.live { cursor: default; }
 /* A new call slides into its group and the list makes room. */
 .call-row.enter { overflow: hidden; animation: row-in var(--t-view) var(--ease-out) 80ms both; }
 @keyframes row-in { from { height: 0; opacity: 0; transform: translateY(-8px); } to { height: 48px; opacity: 1; transform: none; } }
@@ -266,11 +264,21 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .row-title small { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-title small.solo { color: var(--faint); }
 .row-duration, .row-time { font-size: 12.5px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.call-row.live .row-duration { color: var(--tonal-fg); font-weight: 650; }
-.call-row.live .row-time { color: var(--faint); }
-.call-row.live.paused .row-duration { color: var(--amber); }
+.call-row.live .row-duration { display: flex; justify-content: flex-end; }
+.call-row.live .row-time { color: var(--tonal-fg); font-weight: 650; }
+.live-wave { display: flex; align-items: center; justify-content: center; gap: 2px; width: 14px; height: 14px; color: var(--accent); }
+.live-wave i { width: 2.5px; height: 6px; border-radius: 1.25px; background: currentColor; }
+.live-wave i:nth-child(2) { height: 12px; animation-delay: -.3s; }
+.live-wave i:nth-child(3) { height: 8px; animation-delay: -.6s; }
+.call-row.live.paused :is(.live-wave, .row-time) { color: var(--amber); }
+@media (prefers-reduced-motion: no-preference) {
+  .call-row:not(.paused) .live-wave i { animation-name: idle-breath; animation-duration: 1.6s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+  .call-row:not(.paused) .live-wave.speaking i { animation-name: mic-activity; animation-duration: 1s; }
+}
+@keyframes idle-breath { 50% { transform: scaleY(.74); } }
+@keyframes mic-activity { 50% { transform: scaleY(.45); } }
 .row-time { transition: opacity var(--t-micro) var(--ease-out); }
-.row-more { position: absolute; right: 4px; top: 50%; translate: 0 -50%; width: 28px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); opacity: 0; }
+.row-more { position: absolute; right: 8px; top: 50%; translate: 0 -50%; width: 28px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); opacity: 0; }
 .call-row:hover .row-more, .call-row:focus-within .row-more, .row-more.open { opacity: 1; }
 .call-row:not(.failed):not(.live):is(:hover, :focus-within) .row-time, .call-row:has(.row-more.open) .row-time { opacity: 0; }
 .row-more:hover, .row-more:focus-visible, .row-more.open { background: var(--selected); color: var(--text); }
@@ -280,18 +288,16 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .row-menu button { display: block; width: 100%; padding: 5px 9px; border-radius: 8px; text-align: left; }
 .row-menu button:hover, .row-menu button:focus-visible { background: var(--hover); outline: none; }
 /* Inline pill-free status text + thin Phosphor glyphs. */
-.status-slot { display: flex; align-items: center; justify-content: flex-end; min-width: 122px; }
+.status-slot { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .inline-st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 580; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inline-st svg.icon { width: 11px; height: 11px; flex: none; }
-.inline-st.live { color: var(--tonal-fg); }
-.inline-st.live .ldot { width: 6px; height: 6px; border-radius: 50%; background: var(--live); animation: breathe 2s ease-in-out infinite; }
-.call-row.live.paused .inline-st.live { color: var(--amber); }
-.call-row.live.paused .inline-st.live .ldot { background: var(--amber); animation: none; }
 .inline-st.proc { color: var(--muted); }
 .spin-arc { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--edge); border-top-color: var(--amber); animation: spin 1.3s linear infinite; flex: none; }
 .inline-st.ready { color: var(--ok); animation: fade-in 240ms var(--ease-out) both; }
 .inline-st.failed { color: var(--win-bad); }
-.row-act-wrap { display: grid; grid-template-columns: 0fr; transition: grid-template-columns var(--t-comp) var(--ease-out); }
+/* Allow the failed row's action to extend into the title area without shifting either time column. */
+.call-row.failed:is(:hover, :focus-within) .row-title { margin-right: 96px; }
+.row-act-wrap { flex: none; display: grid; grid-template-columns: 0fr; transition: grid-template-columns var(--t-comp) var(--ease-out); }
 .row-act-wrap > span { overflow: hidden; min-width: 0; display: flex; align-items: center; }
 .row-act { display: inline-flex; align-items: center; height: 24px; margin-left: 8px; padding: 0 9px; border-radius: 6px; border: 0; background: var(--win-fill-2); color: var(--text); font: 580 12px var(--font); cursor: pointer; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-micro) var(--ease-out), background-color var(--t-micro) var(--ease-out); }
 .row-act:hover, .row-act:focus-visible { background: var(--selected); }
@@ -301,6 +307,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 @media (pointer: coarse) {
   .call-row.failed .row-act-wrap { grid-template-columns: 1fr; }
   .call-row.failed .row-act { opacity: 1; pointer-events: auto; }
+  .call-row.failed .row-title { margin-right: 96px; }
 }
 .pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: var(--win-wait); background: var(--win-wait-bg); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pill.ready { color: var(--ok); background: var(--ok-bg); animation: appear 260ms var(--ease); }
@@ -672,14 +679,12 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
   .toast-line { display: none; }
   .player-glow { animation: none !important; box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--accent) 70%, transparent); }
   .content.vfin, .tab-content.tab-in, .call-row.enter { animation: fade-in var(--t-comp) var(--ease-out) both !important; }
-  .disc-wrap.live::after { animation: none !important; opacity: .55; transform: none; }
-  .inline-st.live .ldot { animation: none !important; opacity: 1; transform: none; }
   .spin-arc { animation: none !important; border-color: var(--amber); opacity: .65; }
   .inline-st.ready { animation: none !important; opacity: 1; }
   .row-act-wrap, .row-act { transition: none; }
 }
-@media (max-width: 880px) { .sidebar { flex-basis: 170px; } .call-grid { grid-template-columns: minmax(0, 1fr) 260px; } .search { width: 180px; } .call-row { column-gap: 8px; grid-template-columns: 26px minmax(100px, 1fr) auto 44px 60px; } }
-@media (max-width: 720px) { .sidebar { flex-basis: 140px; } .call-header { padding: 12px 16px; flex-wrap: wrap; gap: 12px; } .call-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } .call-body, .rail { overflow-y: visible; } .call-body { padding: 14px 16px 20px; } .rail { max-width: 360px; padding: 14px 16px 16px; border-left: 0; border-top: 1px solid var(--hair); } .call-row { grid-template-columns: 26px minmax(100px, 1fr) auto; } .row-duration, .row-time { display: none; } .toolbar, .main:has(> .detail-content) .toolbar { padding: 0 16px; } .search { width: 150px; } .search kbd { display: none; } }
+@media (max-width: 880px) { .sidebar { flex-basis: 170px; } .call-grid { grid-template-columns: minmax(0, 1fr) 260px; } .search { width: 180px; } }
+@media (max-width: 720px) { .sidebar { flex-basis: 140px; } .call-header { padding: 12px 16px; flex-wrap: wrap; gap: 12px; } .call-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } .call-body, .rail { overflow-y: visible; } .call-body { padding: 14px 16px 20px; } .rail { max-width: 360px; padding: 14px 16px 16px; border-left: 0; border-top: 1px solid var(--hair); } .toolbar, .main:has(> .detail-content) .toolbar { padding: 0 16px; } .search { width: 150px; } .search kbd { display: none; } }
 /* Connect: the logo says the state (faded until set up, with its tip); one quiet action per row, the rest under ⋯. */
 .tipped { position: relative; }
 .assistant-mark.off { opacity: .4; }

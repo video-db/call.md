@@ -1,0 +1,1 @@
+- The live call shows a small wave, and call lengths and times line up.

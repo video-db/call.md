@@ -89,7 +89,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
   // Main decides the number (lib/progress-display.js); the list shows what it was given, and never 0 or 100.
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, '42%');
   assert.equal(UI.listStatus({ state: 'processing', percent: 100 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 0 }).text, 'Processing');
@@ -350,7 +350,7 @@ test('live row model reflects active recording state, calendar match, paused sta
     solo: true,
     paused: false,
     elapsedSec: 84,
-    timeLabel: 'Now',
+    speaking: false,
   });
   assert.equal(UI.liveRowModel({ ...state, namesHidden: true }).title, 'Meeting');
   assert.equal(UI.liveRowModel({ ...state, recording: { ...state.recording, paused: true } }).paused, true);
@@ -628,6 +628,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     byId,
     setDark(dark) { theme.matches = dark; theme.changed(); },
     update: updates => listener({ type: 'update', updates }),
+    speak: speaking => listener({ type: 'speaking', speaking }),
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -636,6 +637,66 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     },
   };
 }
+
+test('Calls gets only throttled speech changes, including silence after the last caption', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const CAP = require('../ui/captions');
+  const txModel = CAP.create(), txState = { running: true, muted: {} };
+  const messages = [], timers = [];
+  let now = 100;
+  const ctx = vm.createContext({
+    CAP, txModel, txState, recorder: { m: { live: true } }, Date: { now: () => now },
+    appWindow: { post: msg => messages.push({ ...msg }) },
+    setTimeout: (fn, ms) => { assert.equal(ms, 250); return timers.push(fn); },
+  });
+  vm.runInContext(main.match(/function callSpeaking\(now\)[\s\S]*?function scheduleSpeaking\(\) [\s\S]*?\n\}/)[0], ctx);
+  txModel.speakingUntil.me = now + CAP.SPEAKING_MS;
+  ctx.scheduleSpeaking();
+  ctx.scheduleSpeaking();
+  assert.equal(timers.length, 1);
+  const tick = () => { now += 250; timers.shift()(); };
+  tick();
+  tick();
+  txState.micSilent = true;
+  assert.equal(ctx.callSpeaking(now), false);
+  txModel.speakingUntil.them = now + CAP.SPEAKING_MS;
+  assert.equal(ctx.callSpeaking(now), true);
+  txState.muted.them = true;
+  assert.equal(ctx.callSpeaking(now), false);
+  txState.muted.them = false;
+  now += CAP.SPEAKING_MS;
+  tick();
+  assert.deepEqual(messages, [{ type: 'speaking', speaking: true }, { type: 'speaking', speaking: false }]);
+  assert.equal(timers.length, 0);
+});
+
+test('the live wave changes in place, pauses and keeps the timer accessible', async () => {
+  const recording = { active: true, status: 'recording', elapsedSec: 104 };
+  const app = mountListApp({ recording, calls: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  const wave = app.byId.get('live-wave');
+  assert.equal(wave.children.length, 3);
+  assert.equal(wave.classList.contains('speaking'), false);
+  assert.equal(app.byId.get('live-row-clock').getAttribute('aria-label'), 'Recording, 1:44');
+  app.speak(true);
+  assert.equal(wave.classList.contains('speaking'), true);
+  app.speak(false);
+  assert.equal(wave.classList.contains('speaking'), false);
+  app.pushState({ recording: { ...recording, paused: true, speaking: true }, calls: [] });
+  app.speak(true);
+  assert.equal(app.byId.get('live-wave').classList.contains('speaking'), false);
+  assert.equal(app.byId.get('live-row-clock').getAttribute('aria-label'), 'Paused, 1:44');
+});
+
+test('live and saved rows share fixed columns, with motion only when allowed and no ring or wash', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
+  assert.doesNotMatch(css, /live-ring|\.disc(?:-wrap)?\.live::after|\.call-row\.live\s*\{[^}]*gradient/);
+  assert.match(css, /prefers-reduced-motion: no-preference\)\s*\{\s*\.call-row:not\(\.paused\) \.live-wave i \{ animation-name: idle-breath;[\s\S]*?\.live-wave\.speaking i \{ animation-name: mic-activity;/);
+  assert.match(css, /\.call-row \{[^}]*112px 52px 66px;[^}]*column-gap: 8px;/);
+  assert.doesNotMatch(css, /\.call-row[^{}]*:hover[^{}]*\{[^}]*(grid-template-columns:.*px|\.row-duration)/);
+  assert.match(css, /\.row-more \{ position: absolute;/);
+  assert.match(css, /:hover, :focus-within\) \.row-time,[^{}]*\{ opacity: 0;/);
+});
 
 test('filtering out the live row shows No calls match and never enables Record a call while a recording runs', async () => {
   const idleEmpty = UI.listViewMode({ calls: [], recording: { active: false, status: 'idle' } }, '');

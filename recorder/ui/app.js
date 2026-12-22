@@ -94,11 +94,11 @@
     return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)} ${appInfo(c.app).name}`.toLocaleLowerCase().includes(q)))
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
-  /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
+  /** The row's status: the percentage while sending, then Processing, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   function listStatus(call, { justReady = false } = {}) {
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
     // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
-    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
+    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `${p}%`, kind: 'processing' }; }
     if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
     return { text: '', kind: 'none' };
   }
@@ -130,7 +130,7 @@
     const sub = rowSubtitle({ people: r.people, app: rawApp });
     const q = text(query).trim().toLocaleLowerCase();
     if (q && !`${title} ${sub.text} ${text(rawApp)}`.toLocaleLowerCase().includes(q)) return null;
-    return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, timeLabel: 'Now' };
+    return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, speaking: !r.paused && Boolean(r.speaking) };
   }
   /** Whether the Calls list shows rows, "No calls match" (including when search hides the live row), or the idle empty state. */
   function listViewMode(state, query = '') {
@@ -710,6 +710,10 @@
     const base = sec(r.elapsedSec) || 0;
     return r.active && !r.paused && sec(r.elapsedSec) !== null ? base + (Date.now() - (S.stateAt || Date.now())) / 1000 : base;
   }
+  function setLiveClock(node, elapsed, paused) {
+    node.textContent = elapsed;
+    node.setAttribute('aria-label', `${paused ? 'Paused' : 'Recording'}, ${elapsed}`);
+  }
   function renderList() {
     const view = listViewMode(S.state, S.query), { visible, live } = view, content = $('content');
     const fresh = (id) => S.justReady.has(id);
@@ -723,7 +727,10 @@
     renderComingUp();
     if (S.listStamp === stamp && !focusRow) {
       const liveClock = $('live-row-clock');
-      if (liveClock && live) liveClock.textContent = clock(currentLiveSec());
+      if (liveClock && live) {
+        setLiveClock(liveClock, clock(currentLiveSec()), live.paused);
+        $('live-wave').classList.toggle('speaking', live.speaking);
+      }
       return;
     }
     const scroll = content.scrollTop;
@@ -751,18 +758,24 @@
       if (live) {
         startDay('Today');
         const row = el('div', live.paused ? 'call-row live paused' : 'call-row live');
-        const wrap = el('span', 'disc-wrap live'); wrap.setAttribute('aria-hidden', 'true');
-        const disc = el('span', 'app-glyph disc live'); disc.append(icon('mic'));
-        wrap.append(disc);
+        row.tabIndex = 0;
+        const disc = el('span', 'app-glyph disc live');
+        disc.setAttribute('aria-hidden', 'true');
+        disc.append(icon('mic'));
         const title = el('span', 'row-title');
         title.append(el('strong', '', live.title), el('small', live.solo ? 'solo' : '', live.subtitle));
-        const slot = el('span', 'status-slot');
-        const st = el('span', 'inline-st live');
-        const ldot = el('span', 'ldot'); ldot.setAttribute('aria-hidden', 'true');
-        st.append(ldot, doc.createTextNode(live.paused ? 'Paused' : 'Recording'));
-        slot.append(st);
-        const dur = el('span', 'row-duration', clock(currentLiveSec())); dur.id = 'live-row-clock';
-        row.append(wrap, title, slot, dur, el('span', 'row-time', live.timeLabel));
+        const wave = el('span', 'live-wave');
+        wave.id = 'live-wave';
+        wave.setAttribute('aria-hidden', 'true');
+        wave.classList.toggle('speaking', live.speaking);
+        wave.append(el('i'), el('i'), el('i'));
+        const length = el('span', 'row-duration');
+        length.append(wave);
+        const elapsed = el('span', 'row-time');
+        elapsed.id = 'live-row-clock';
+        elapsed.setAttribute('role', 'timer');
+        setLiveClock(elapsed, clock(currentLiveSec()), live.paused);
+        row.append(disc, title, el('span', 'status-slot'), length, elapsed);
         sheet.append(row);
       }
       for (const call of visible) {
@@ -782,8 +795,8 @@
           const st = el('span', 'inline-st proc');
           const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
           const words = el('span');
-          const pct = /^(.*?)(\d+)%$/.exec(status.text);
-          if (pct) words.append(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
+          const pct = /^(\d+)%$/.exec(status.text);
+          if (pct) words.append(counting(`row-${call.id}`, Number(pct[1])));
           else words.textContent = status.text;
           st.append(arc, words);
           slot.append(st);
@@ -1615,6 +1628,11 @@
     if (!message || typeof message !== 'object') return;
     if (message.type === 'update') renderUpdate(message.updates);
     else if (message.type === 'state') receiveState(message.state);
+    else if (message.type === 'speaking' && S.state.recording?.active) {
+      const r = S.state.recording;
+      r.speaking = !r.paused && message.speaking === true;
+      $('live-wave')?.classList.toggle('speaking', r.speaking);
+    }
     else if (message.type === 'open') {
       if (message.row) {
         focusRow = message.row;
@@ -1635,7 +1653,7 @@
       const elapsed = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
       $('rec-clock').textContent = elapsed;
       const liveClock = $('live-row-clock');
-      if (liveClock) liveClock.textContent = elapsed;
+      if (liveClock) setLiveClock(liveClock, elapsed, false);
     }
   }, 1000);
   send({ type: 'ready' });

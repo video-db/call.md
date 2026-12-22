@@ -375,7 +375,9 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
         dayText: dayHead.textContent,
         hasHairline: afterStyle.height === '1px' && afterStyle.content !== 'none',
         liveRole: row.getAttribute('role'),
-        liveHasRing: Boolean(row.querySelector('.disc-wrap.live')),
+        liveHasRing: getComputedStyle(row.querySelector('.disc.live'), '::after').content !== 'none',
+        wash: getComputedStyle(row).backgroundImage,
+        timer: row.querySelector('.row-time').getAttribute('aria-label'),
         liveText: row.innerText,
         liveTime: row.querySelector('.row-time').textContent,
         procText: proc.textContent,
@@ -393,9 +395,34 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     assert.equal(liveInfo.dayText, 'Today');
     assert.equal(liveInfo.hasHairline, false, 'day headers end at their labels');
     assert.equal(liveInfo.liveRole, null, 'live row is not clickable');
-    assert.equal(liveInfo.liveHasRing, true, 'live row shows the ember ring');
-    assert.match(liveInfo.liveText, /Recording/);
-    assert.equal(liveInfo.liveTime, 'Now');
+    assert.equal(liveInfo.liveHasRing, false);
+    assert.equal(liveInfo.wash, 'none');
+    assert.doesNotMatch(liveInfo.liveText, /Recording|Now/);
+    assert.equal(liveInfo.timer, `Recording, ${liveInfo.liveTime}`);
+    const columns = () => p.locator('.call-row').evaluateAll(rows => rows.map(row =>
+      ['.status-slot', '.row-duration', '.row-time'].flatMap(selector => {
+        const { x, width } = row.querySelector(selector).getBoundingClientRect();
+        return [x, width];
+      })));
+    const before = await columns();
+    const x = before[0][0];
+    for (const row of before) assert.deepEqual(row, [x, 112, x + 120, 52, x + 180, 66]);
+    const saved = p.locator('[data-call-id="r1"]');
+    await saved.hover();
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="r1"] .row-time')).opacity === '0');
+    assert.equal(await saved.locator('.row-more').evaluate(n => getComputedStyle(n).opacity), '1');
+    assert.deepEqual(await columns(), before);
+    await p.mouse.move(0, 0);
+    const wave = () => p.locator('.live-wave i').evaluateAll(bars => bars.map(n => getComputedStyle(n).animationName));
+    assert.deepEqual(await wave(), Array(3).fill('idle-breath'));
+    await p.evaluate(() => window.qa.emit({ type: 'speaking', speaking: true }));
+    assert.deepEqual(await wave(), Array(3).fill('mic-activity'));
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    assert.deepEqual(await wave(), Array(3).fill('none'));
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await push({ recording: { active: true, paused: true, status: 'paused', elapsedSec: 84, speaking: true } });
+    assert.deepEqual(await wave(), Array(3).fill('none'));
+    await push({ recording: { active: true, paused: false, status: 'recording', elapsedSec: 84, title: 'Meeting at 10:48 PM' } });
     assert.equal(liveInfo.procText, 'Processing', 'no stuck 100%');
     assert.equal(liveInfo.procBg, 'rgba(0, 0, 0, 0)', 'processing status is pill-free');
     assert.equal(liveInfo.failedMore, 0, 'failed row keeps Open folder as its single action');
@@ -423,16 +450,16 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
 
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-live-${scheme}`); }
 
-    // 2. Processing 42% (single space, no flex double gap; no number at 0 or 100%), plus Coming up with attendee initials.
+    // 2. Sending shows only the percentage. No number at 0 or 100%.
     const sendingCalls = calls.map((c) => c.id === 'p1' ? { ...c, percent: 42 } : c.id === 'y1' ? { ...c, state: 'processing', percent: 0 } : c);
     await push({ calls: sendingCalls });
     await p.waitForFunction(() => /42%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
     assert.equal(await p.locator('[data-call-id="y1"] .inline-st.proc').textContent(), 'Processing', '0% shows no number');
     const procLayout = await p.locator('[data-call-id="p1"] .inline-st.proc').evaluate((n) => ({
       bg: getComputedStyle(n).backgroundColor,
-      children: n.children.length,
+      label: n.querySelector('.counting [aria-hidden]').textContent,
     }));
-    assert.deepEqual(procLayout, { bg: 'rgba(0, 0, 0, 0)', children: 2 }, 'processing wraps words and number in one flex child so spacing stays a single space');
+    assert.deepEqual(procLayout, { bg: 'rgba(0, 0, 0, 0)', label: '42%' });
     await p.mouse.move(0, 0);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
 

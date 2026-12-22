@@ -1404,11 +1404,29 @@ function flash(f) {
 const txModel = CAP.create({ maxLines: CAP.CALL_LINES }); // the whole call, for the popped-out transcript
 let txState = null; // the state txModel last followed (pushState)
 
+// Match the shrunk bar without sending captions or refreshing the whole Calls list on each word.
+function callSpeaking(now) {
+  return Boolean(recorder?.m?.live && !recorder.m.paused && txState &&
+    ((!txState.micSilent && CAP.speaking(txModel, txState, 'me', now)) || CAP.speaking(txModel, txState, 'them', now)));
+}
+let speakingTimer, lastSpeaking = false;
+function scheduleSpeaking() {
+  if (speakingTimer) return;
+  speakingTimer = setTimeout(() => {
+    speakingTimer = null;
+    const speaking = callSpeaking(Date.now());
+    if (speaking !== lastSpeaking) appWindow?.post({ type: 'speaking', speaking });
+    lastSpeaking = speaking;
+    if (speaking) scheduleSpeaking(); // silence has no caption to trigger an update
+  }, 250);
+}
+
 /** A live transcript line, final or still being spoken, for the transcript on the controls. */
 function caption(c) {
   if (!c || !c.text) return;
   const m = recorder && recorder.m;
   const line = CAP.addCaption(txModel, c, Date.now(), m && m.clock ? m.clock.elapsedMs(Date.now()) : 0);
+  scheduleSpeaking();
   const msg = { type: 'caption', caption: line ? { ...c, uid: line.uid, at: line.at } : c };
   sendWidget(msg);
   if (sidePanel) sidePanel.send(msg);
@@ -3997,7 +4015,7 @@ async function appState() {
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
     reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
-    recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    recording: { speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)

@@ -538,13 +538,20 @@ function fitStack(h, at, width, growth, left, right) {
   const align = place.dock === 'right' ? 1 : place.dock === 'left' ? 0 : .5;
   const origin = start + (foldedWidth - span) * align;
   const x = pixel(Math.max(left, Math.min(origin, right - span)));
+  // At a side dock, keep Welcome aligned with the bar and use all the room to the opposite edge.
+  const margin = align === .5 ? MARGIN : 0;
+  const welcomeLeft = place.dock === 'left' ? start : left + margin;
+  const welcomeRight = place.dock === 'right' ? start + foldedWidth : right - margin;
+  const welcomeWidth = Math.min(span, welcomeRight - welcomeLeft);
+  setLength(panel, '--welcome-width', welcomeWidth);
+  setLength(panel, '--welcome-x', pixel(Math.max(welcomeLeft, Math.min(origin, welcomeRight - welcomeWidth))));
   for (const el of [panel, txBox]) {
     setLength(el, '--stack-x', x);
     setLength(el, '--stack-width', span);
   }
 }
 
-// Toasts, Welcome and the in-call picker keep their own widths and
+// Toasts, feature lists and the in-call picker keep their own widths and
 // centre on the bar as far as the edge of the window allows.
 function placePopover() {
   if (panel.hidden) return;

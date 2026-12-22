@@ -1,1 +1,1 @@
-- Recognize detected calls by app icon and dismiss them without hovering
+- Recognize detected calls by app icon and dismiss the card without hovering.

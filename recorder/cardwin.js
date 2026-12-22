@@ -60,7 +60,7 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       webPreferences: windows.floatingPreferences(platform),
     });
     // On top, on every desktop, and not among the windows in Mission Control, as the floating controls.
-    windows.floatOnTop(win, platform);
+    windows.floatOnTop(win, platform, 2); // over the controls (1) and the pop-out transcript (0)
     win.setContentProtection(contentProtected());
     // Keep Windows' native hit testing. Toggling mouse forwarding on entry can swallow the leave.
     if (platform === 'win32') {
@@ -194,6 +194,8 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },
     refreshHover,
+    /** Over the pop-out transcript again after it was raised (a click on it), without taking focus. */
+    raise() { windows.raiseFloating(win); },
     reapplyShape() { applyShape(); },
     destroy() {
       if (win && !win.isDestroyed()) win.destroy();

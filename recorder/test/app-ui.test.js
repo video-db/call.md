@@ -204,9 +204,13 @@ test('the inline status strip reports only pending summary or coach notes, hidin
 
 test('the player slot owns media progress, failures and offline recording states', () => {
   assert.deepEqual(
-    Rail.playerPlaceholder({ recording: { status: 'pending', delivery: { percent: 64 } } }, { summaryReady: true }),
+    Rail.playerPlaceholder({ recording: { status: 'pending', delivery: { state: 'sending', percent: 64 } } }, { summaryReady: true }),
     { kind: 'processing', title: 'Recording', percent: 64, spinner: false, note: null, action: null },
   );
+  // Main gives no number (or 100): the calm spinner shows.
+  for (const delivery of [{ state: 'sending', percent: 100 }, { state: 'sending', percent: null }, { percent: 0 }]) {
+    assert.deepEqual(Rail.playerPlaceholder({ recording: { status: 'pending', delivery } }, { summaryReady: true }), { kind: 'processing', title: 'Processing recording', percent: null, spinner: true, note: null, action: null }, JSON.stringify(delivery));
+  }
   assert.deepEqual(
     Rail.playerPlaceholder({ recording: { status: 'pending' } }, { summaryReady: false }),
     { kind: 'processing', title: 'Processing recording', percent: null, spinner: true, note: null, action: null },

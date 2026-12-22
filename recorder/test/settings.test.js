@@ -12,6 +12,35 @@ const S = require('../lib/settings');
 
 const opts = { languages: [{ code: 'auto' }, { code: 'hi' }], maxPrompt: 2000, defaultPrompt: 'Default prompt.' };
 
+test('summary language is separate, validated, and saves its tip history across restarts', t => {
+  const T = require('../lib/tips');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ language: 'hi' }));
+  assert.equal(S.loadSettings(file).summary_language, 'auto');
+  for (const value of ['English', 'en\nignore', null, ['hi']]) {
+    assert.deepEqual(S.sanitizePatch({ summary_language: value }), {});
+    fs.writeFileSync(file, JSON.stringify({ language: 'hi', summary_language: value }));
+    assert.equal(S.loadSettings(file).summary_language, 'auto');
+  }
+  const id = 'summary-language';
+  const seen = () => S.loadSettings(file).tips.seen;
+  for (const call of ['a', 'a', 'b', 'c']) {
+    S.patchSettings(file, { tips: { seen: T.markTip(seen(), id, 'shown', Date.now(), call.repeat(64)) } });
+    assert.equal(seen()[id].shown, call === 'a' ? 1 : 2);
+  }
+  assert.equal(seen()[id].done, true);
+  fs.writeFileSync(file, JSON.stringify({ language: 'hi' }));
+  for (const summary_language of ['en', 'auto']) {
+    S.patchSettings(file, S.sanitizePatch({ summary_language }));
+    const s = S.loadSettings(file);
+    assert.equal(s.summary_language, summary_language);
+    assert.equal(s.language, 'hi');
+    assert.equal(seen()[id].done, true);
+  }
+});
+
 test('the bar shrinks on a fresh profile and after an unmarked full-bar setting', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-settings-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -480,7 +509,7 @@ test('Settings organises all existing controls across eight sidebar sections wit
     appearance: ['appearance', 'show', 'minimise-bar', 'share'],
     recording: ['call-action', 'muted-apps', 'stop-on-end', 'screen-default', 'screen-audio', 'quality', 'notice', 'quiet-stop', 'limit'],
     transcript: ['language', 'captions', 'names', 'coaching', 'review', 'coach-prompt', 'coach-default'],
-    ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt'],
+    ai: ['asst-claude', 'asst-chatgpt', 'open-during', 'ask-copy', 'answer-here', 'summary', 'summary-prompt', 'summary-language'],
     calendar: ['meetings-sync', 'meetings-info', 'meetings-more', 'meetings-setup', 'invite-note', 'reminders', 'dnd'],
     shortcuts: ['key-record', 'key-stop', 'key-minimise', 'use-suggested', 'use-defaults'],
     account: ['auth', 'credits', 'update-check', 'update-quit', 'diagnostics', 'share-usage', 'version'],
@@ -531,4 +560,20 @@ test('Settings organises all existing controls across eight sidebar sections wit
       assert.ok(actions.length <= 1, `at most one primary action per row: ${row}`);
     }
   }
+});
+
+test('the search count region is in the page from the start, empty, assertive and the only thing that announces it', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.html'), 'utf8');
+  assert.match(html, /<div id="search-status" class="sr-only" aria-live="assertive" aria-atomic="true"><\/div>/);
+  assert.doesNotMatch(html, /aria-(describedby|labelledby|details|owns)="[^"]*search-status/);
+  assert.equal((html.match(/id="search-status"/g) || []).length, 1);
+});
+
+test('the search count region is written only by the announce function: no refresh, render or results update touches it', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'settings.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function announceSearch('), src.indexOf('function runSearch('));
+  assert.equal((src.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, (fn.match(/searchStatus\.(replaceChildren|textContent|innerHTML|append|prepend)/g) || []).length, 'every write to the region is inside announceSearch');
+  assert.match(src, /const SEARCH_ANNOUNCE_MS = 900;/);
+  assert.match(src, /total === 0 \? 'No results'/);
+  assert.match(src, /announceSearch\(total, typed === true\)/, 'only an input event (typed) may start the wait');
 });

@@ -18,18 +18,21 @@ One feature PR owns the capability. Split unrelated features across releases. If
 
 ## Plan and merge
 
-Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.1`.
+Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.2`.
 
 1. Use Node 22.12+, Git and authenticated GitHub CLI with a complete clone. Fetch release branches and tags. Check that the latest stable tag matches the last published version.
 2. For an existing release, use its branch. To start a new release, plan the first change from the last published tag with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` at that tag using the computed version. For example, to work on the current release:
 
 ```sh
-git fetch origin release/2.1.1 --tags
-git switch -c my-change origin/release/2.1.1
+git fetch origin release/2.1.2 --tags
+git switch -c my-change origin/release/2.1.2
 ```
 
-3. Branch from that release branch for every change, including documentation, maintenance and tooling. Target the same release branch with the PR. For a user-visible change, add a fragment file under [changelog.d/](changelog.d/README.md) with one `- ` bullet in product language instead of editing [CHANGELOG.md](CHANGELOG.md) directly, and check it with `node scripts/assemble-changelog.mjs --check`. State what changed for the user, where to find it and any action needed. For example, “You can now choose which calendar supplies meeting reminders in Settings.” Keep implementation details and pull request numbers out of release notes.
+3. Branch from that release branch for every change, including documentation, maintenance and tooling. Target the same release branch with the PR. For a user-visible change, add a fragment file under [changelog.d/](changelog.d/README.md) with one `- ` bullet in product language instead of editing [CHANGELOG.md](CHANGELOG.md) directly, and check it with `node scripts/assemble-changelog.mjs --check`. Lead with the outcome in 15 words or fewer on one line, excluding any optional bold platform label. Omit explanations. Add pull request links to the GitHub release body only.
 4. Check recorder and root tests, affected interface walkthroughs and platform parity. Review public copy, outgoing commits and messages for sensitive data. Apply one type label before merging. Use merge commits or squash merges for individual changes. Put each pull request's entry in its own [changelog.d/](changelog.d/README.md) file so parallel changes do not conflict on [CHANGELOG.md](CHANGELOG.md).
+   - Test any code that parses a VideoDB API response against a real payload recorded from the API. Keep the returned keys and types intact. Do not substitute a hand-written fixture.
+   - Any script or test that uses a VideoDB key sets the API base URL explicitly and refuses to run if it is missing, so a key never reaches the wrong environment.
+   - Never commit key-shaped literals, even fake ones. This includes PEM key blocks and realistic key or token strings. Build test values at runtime or use obvious placeholders. If a commit contains one, rewrite the PR branch to remove it from the entire history.
 5. Run `node scripts/next-version.mjs` on the updated release branch **without** a plan. It reads merged PRs with `gh`, matches merge SHAs in the reachable tag-to-HEAD range and explains each label. It rejects missing or conflicting types, multiple feature PRs and unmatched first-parent commits. Use PRs for all changes. Do not rebase-merge or cherry-pick away their merge history. If the result changes, agree on the new scope and move the release work to the correctly named branch before freezing. Never discard an existing branch or its PRs.
 
 Reviewers check the **Behaviour** note alongside **Journeys**. Block a missing note or one that disagrees with the diff. Update the affected rows and Platforms cells in [scenarios](docs/scenarios.md) in the same PR. Record each intentional platform difference and its reason. On merge, give the documentation owner the merge SHA. Update affected interface flows, state tables, differences and source links that day, then move the guide pin to the release head even for a merge that leaves flows unchanged.
@@ -46,7 +49,7 @@ Every release candidate passes these on real machines before it is published, st
 | G4 | The floating controls: first click after launch and after hide and show, drag, ⋮, right-click, automatic shrink and peek, Stop | Every first click works. The bar shrinks to ■ time by default and stays full with the switch off. Hovering the screen icon causes no shake. Stop stops once. Clicks around the controls reach the app behind |
 | G5 | Open Settings from the window and from ⋮. Try every tab. On Windows, run the [2.1.0 Settings checks](#windows-settings-checks-for-210) | Every tab and its controls respond. The window accepts clicks after Settings closes |
 | G6 | The screen button before and during a call. Mac: the chooser (Audio only, a window, a display). Windows: the chooser (Audio only or a display). Ubuntu: no screen button | What its label promises happens; the recording has the chosen video (Mac, Windows); on Ubuntu the recording is audio only and plays |
-| G7 | During a call, drag the pop-out transcript beside the bar. Resize, dock and reopen it. Search and type in Ask. Bring Calls, Settings and another app forward in turn. On Windows, close Calls with × and check its taskbar icon and jump list when idle, recording and paused. | Dragging keeps the size. Dock returns the transcript to the bar. Reopening restores the size within the work area. Search finds matches and Ask accepts typing. Each window can cover the transcript without it jumping back on top. Calls stays on the Windows taskbar with no red dot. Right-click shows **New Recording** when idle or **Stop Recording** while recording or paused. **Settings** and **Quit Call.md** remain available. |
+| G7 | During a call, drag the pop-out transcript beside the bar. Resize, dock and reopen it. Search and type in Ask. Bring Calls, Settings and another app forward in turn. On Windows, close Calls with × and check its taskbar icon and jump list when idle, recording and paused. | Dragging keeps the size. Dock returns the transcript to the bar. Reopening restores the size within the work area. Search finds matches and Ask accepts typing. The transcript stays above Calls, Settings and other apps while recording or paused, never takes focus until clicked, and closes at Stop. Calls stays on the Windows taskbar with no red dot. Right-click shows **New Recording** when idle or **Stop Recording** while recording or paused. **Settings** and **Quit Call.md** remain available. |
 | G8 | Coming up and Join and record | The right meetings; Join opens the meeting and records |
 | G9 | A calendar reminder before a meeting: Join and record | Join and record works on the first click before the reminder expires, five minutes after the start, even under the pointer |
 | G10 | Where call detection is supported, the card for a detected call: point at it past 30 seconds, then move away | It offers Record, not Join; it stays while pointed at, then goes away after its remaining time |
@@ -78,13 +81,19 @@ Prepare and check the release on a clean preparation branch created from the rel
 
 ```sh
 node scripts/bump-version.mjs
+node scripts/bump-version.mjs --notes
+git status --short
 git diff --check
 git diff
 npm --prefix recorder test
 node --test test/*.test.mjs
 ```
 
-The bump computes the actual version again. It appends every [changelog.d/](changelog.d/README.md) fragment bullet in memory with `mergeFragments` without deduplicating text, validates section order (`Unreleased` before the first released version), symlink and raw-line rules, starting and next versions, manifests, lockfile, README links and Unreleased notes before modifying anything, writes the updated plugin and marketplace manifests, recorder package and lockfile, README downloads, Ubuntu command and CHANGELOG.md atomically (promoting Unreleased to the numbered heading), and then unlinks the consumed fragment files (you can also run `node scripts/assemble-changelog.mjs` separately beforehand). If deleting a merged fragment fails after `CHANGELOG.md` is written, it throws an error naming the leftover fragment files so they are deleted by hand instead of re-running assembly. It refuses an empty release, invalid fragments or inconsistent starting versions. `node scripts/release-preflight.mjs` rejects any unmerged fragments left in `changelog.d/`. Review the notes and the entire diff. Submit the bump as a `chore` PR into the release branch.
+The bump computes the version again and uses `gh` to find merged pull requests since the last stable tag. It matches each [fragment](changelog.d/README.md) to the change that added its file, even when a later change edited the wording. An unmatched or ambiguous addition, missing or conflicting release labels, or stale metadata stops assembly before files change.
+
+The bump validates the manifests, lockfile, README and guide downloads, Ubuntu commands and changelog order. It updates the versions, promotes Unreleased to the numbered section and removes the consumed fragments. If a deletion fails after the changelog was written, remove the named leftovers by hand. Preflight rejects outstanding fragments.
+
+Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
 
 After the bump PR merges, check the included PRs, computed version and changelog again. Build release files and test binaries only from a clean checkout of the matching release branch head. Set `VERSION` to the version without a leading v. In a clean worktree with the guide configured, run:
 
@@ -105,6 +114,7 @@ Preflight derives the branch from the plugin version and requires HEAD to match 
 - Reserve a build record named `X.Y.Z-N.json` before building, starting at attempt 1 for each version. Record the release branch SHA, UTC start, PRs, affected stories, documentation review and evidence. A rebuild or repackaging needs a new attempt, even for the same commit. Retain failed attempts and repeat checks on changed bytes.
 - Build both Mac architectures, Windows x64 and Ubuntu x64 from the same SHA. Follow the instructions in [Mac](scripts/build-standalone.mjs), [Windows](scripts/build-windows.mjs) and [Linux](scripts/build-linux.mjs). Verify signing policy, package contents, analytics configuration, delivery and opt-out. Test fresh installs, a real upgrade from the live version and recording on every platform.
 - On a Windows 11 desktop, run `npm --prefix recorder test` with the release Electron version. The Windows input check verifies the native targets of a painted control and its transparent margin before and after hiding the window. On a dedicated interactive desktop, set `CALL_MD_TEST_NATIVE_CLICKS=1` for this run to also send real mouse clicks to the control and test editor. Leave this unset when using the desktop for anything else. Also hide and show the installed controls from the tray, then try the first click and a drag with another app in front. Verify the other app keeps the keyboard.
+- Every build carries Claude Desktop's extension at `plugin/extension/call-md.mcpb` inside the app ([build script](scripts/build-mcpb.mjs)). 2.2.0 ships it unsigned: leave `CALL_MD_MCPB_CERT` and `CALL_MD_MCPB_KEY` unset, and check that each build prints "Claude Desktop extension: unsigned." Claude Desktop shows it as an unsigned extension. Unpack one copy per attempt and run `npx @anthropic-ai/mcpb@2.1.2 validate manifest.json` in that folder. Signing it later needs a signing certificate and key of its own; never export the Apple Developer ID key for it.
 - On Ubuntu, list the built DEB with `dpkg-deb --contents`. Check that everyone can read every path under `/opt/Call.md`, traverse directories and run the executables. Verify the update ZIP contains the same DEB with mode 0644 and launch both installs as a normal user.
 - Keep the [Mac stepping stone](scripts/lib/stepping-stones.mjs) and both published 2.0.9 ZIPs available. Macs on 2.0.5–2.0.8 must install 2.0.9 before the Developer ID build. Test the staged and direct paths on arm64 and x64. Document Rosetta coverage separately from native Intel. Copies older than 2.0.5 need a manual reinstall.
 - Run `node scripts/publish-update.mjs` on the built SHA. Verify all eight packages and SHA-256 sidecars, per-platform manifest digests and all three feeds with the shipped update key. Keep evidence and credentials outside the public repository.
@@ -131,6 +141,6 @@ gh release create "v$VERSION" --verify-tag --draft --title "Call.md $VERSION" --
 rm "$notes"
 ```
 
-4. Review the version-specific notes, upgrade instructions and four installer links on `artifacts.videodb.io`. The release owner publishes the GitHub Release and announces it. Keep binaries on the distribution service.
+4. Review the version-specific notes, upgrade instructions and four installer links on `artifacts.videodb.io`. `node scripts/bump-version.mjs --notes` renders the manifest version offline, including after tagging. Pass `--notes X.Y.Z` to render an earlier version with saved metadata. Features appear under New, improvements under Improved and fixes under Fixed. Empty sections and other labels are omitted. Review breaking changes and add any required migration instructions to the draft. The Download table uses the same installer URLs as the README. The release owner publishes the GitHub Release and announces it. Keep binaries on the distribution service.
 
 The first public baseline, [v2.0.10](https://github.com/video-db/call.md/tree/v2.0.10), points to the public source snapshot for the already shipped release. Later test changes are outside that tag.

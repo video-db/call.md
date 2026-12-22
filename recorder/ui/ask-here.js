@@ -111,7 +111,7 @@
   };
 
   const stateAgent = (s) => {
-    const raw = s?.features?.chat?.selected || s?.answerHere?.agent;
+    const raw = s?.answerHere?.agent || s?.features?.chat?.selected; // the effective agent first (main.js answerHereState)
     if (!raw) return null;
     return raw === 'claude-code' || raw === 'claude' ? 'claude' : 'codex';
   };
@@ -139,7 +139,9 @@
     hideConsent();
     const request = { id, form, question: q, expectedAgent: activeAgent() };
     waiting = request;
-    const r = await root.callmd.invoke('app', { type: 'ask-here', id, question: q });
+    const r = await root.callmd.invoke('app', { type: 'ask-here', id, question: q, agent: request.expectedAgent });
+    // main answered for another agent than the one shown (Settings changed before this page heard): nothing was sent. The refreshed label then follows the usual rule for a changed assistant.
+    if (r && r.mismatch) { hideConsent(); if (typeof root.callmdRefreshState === 'function') root.callmdRefreshState(); return; }
     if (!current(request)) return;
     const box = $('ask-here-consent');
     if (!box || !r || !r.needsConsent || !r.agent) return hideConsent();

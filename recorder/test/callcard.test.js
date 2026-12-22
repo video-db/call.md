@@ -21,7 +21,8 @@ test('titles follow the app, as Granola does: Huddle for Slack, Call for FaceTim
 
 test('a detected call gets a card unless something records, calls are off, the app is muted or "Not now" holds', () => {
   const card = C.detectedCard(detected('us.zoom.xos'), ctx());
-  assert.deepEqual([card.kind, card.title, card.sub, card.action.id, card.ttlMs, card.close], ['detected', 'Meeting detected', 'Zoom is using your microphone', 'record', 30_000, 'not-now']);
+  assert.deepEqual([card.kind, card.title, card.sub, card.action.id, card.ttlMs, card.close], ['detected', 'Meeting detected', '', 'record', 30_000, 'not-now']);
+  assert.equal(card.label, 'Meeting detected. Zoom is using your microphone', 'the app stays in the accessible name only');
   assert.deepEqual(card.menu.map((m) => m.id), ['not-now', 'mute', 'settings']);
   assert.equal(card.menu[1].label, 'Ignore this app');
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx({ recording: true })), null);
@@ -89,10 +90,10 @@ test('a call that ends while recording offers to stop, naming the app and the le
 test('a call noticed by the camera alone: the app in front names it; else "Camera on" or "Microphone in use", never "An app"', () => {
   const cam = { kind: 'detected', at: NOW, camera: true, microphone: false, app: null };
   const guessed = C.detectedCard({ ...cam, guess: 'com.google.Chrome' }, ctx());
-  assert.deepEqual([guessed.title, guessed.sub, guessed.recordTitle], ['Meeting detected', 'Google Chrome is using your camera', 'Meeting']);
+  assert.deepEqual([guessed.title, guessed.sub, guessed.label, guessed.recordTitle], ['Meeting detected', '', 'Meeting detected. Google Chrome is using your camera', 'Meeting']);
   assert.deepEqual(guessed.menu.map((m) => m.id), ['not-now', 'settings'], 'a guess is never muted by');
-  assert.deepEqual([C.detectedCard(cam, ctx()).sub, C.detectedCard(cam, ctx()).recordTitle], ['Your camera is on', 'Meeting']);
-  assert.equal(C.detectedCard({ ...cam, camera: false, microphone: true }, ctx()).sub, 'Your microphone is in use');
+  assert.deepEqual([C.detectedCard(cam, ctx()).sub, C.detectedCard(cam, ctx()).label, C.detectedCard(cam, ctx()).recordTitle], ['', 'Meeting detected. Your camera is on', 'Meeting']);
+  assert.equal(C.detectedCard({ ...cam, camera: false, microphone: true }, ctx()).label, 'Meeting detected. Your microphone is in use');
   assert.equal(C.detectedCard(detected('us.zoom.xos'), ctx()).recordTitle, 'Zoom call');
 });
 
@@ -207,7 +208,7 @@ test("a call app's helper is named, muted and put off as its app", () => {
   assert.equal(C.appInfo('com.tinyspeck.slackmacgap.helper').name, 'Slack');
 
   const card = C.detectedCard(detected('com.google.Chrome.helper'), ctx());
-  assert.deepEqual([card.title, card.sub, card.app], ['Meeting detected', 'Google Chrome is using your microphone', 'com.google.chrome']);
+  assert.deepEqual([card.title, card.sub, card.label, card.app], ['Meeting detected', '', 'Meeting detected. Google Chrome is using your microphone', 'com.google.chrome']);
   assert.equal(card.menu.find((m) => m.id === 'mute').label, 'Ignore this app');
   assert.equal(C.detectedCard(detected('com.tinyspeck.slackmacgap.helper'), ctx()).title, 'Huddle detected');
   assert.equal(C.endedCard({ kind: 'ended' }, { recording: true, title: 'x', startedAt: NOW, app: 'com.google.Chrome.helper', now: NOW }).title, 'The Google Chrome call ended');

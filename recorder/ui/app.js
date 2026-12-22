@@ -1464,7 +1464,7 @@
     pane.append(box);
   }
   /** The call page's modules (call-*.js) get what they share with this file: its builders, the player's seek and the state. */
-  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page, refreshCall, openRewriteComposer, closeRewriteComposer, toggleRewriteComposer };
+  const ctx = { doc, S, RM, el, button, icon, infoMark, mark, chip, seek, action, invoke, notice, quoteShow, quoteHide, changeTab, skeleton, counting, safeEmbed, page, openMenu, refreshCall, openRewriteComposer, closeRewriteComposer, toggleRewriteComposer };
   // The button shimmers while its step runs, then morphs into the setup state.
   function connecting(label, id, message) {
     const b = button(label, 'button primary', async () => {
@@ -1517,9 +1517,16 @@
     const m = assistants && assistants.claudeMcp;
     return Boolean(m && m.account && m.accountHealth === 'needs-auth');
   }
+  /** "10:42" today, else "Dec 20": when a desktop app last read Call.md. */
+  function lastUsed(iso) {
+    const d = new Date(iso || '');
+    if (Number.isNaN(d.getTime())) return 'recently';
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
   function renderConnect() {
     const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
-    const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others]);
+    const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others, S.state.localMcp]);
     if (S.connectStamp === stamp && $('content').classList.contains('connect-content')) return;
     const restoreFocus = keepFocus($('content'));
     S.connectStamp = stamp; $('content').className = 'content connect-content';
@@ -1566,6 +1573,32 @@
       actions.append(button('Copy MCP address', 'button small', () => action({ type: 'copy-address' })));
       other.append(mark('other'), label, actions); group.append(other);
     }
+    // On this computer: the Claude app (Call.md's extension, with Claude's own install dialog), then Developer tools.
+    // Shown signed in or out: they don't use the VideoDB account. The logo says the state: faded until added and first
+    // used (its tip gives the action), then full colour with when it was last used. Sharing a call is on the call's page.
+    const here = el('div', 'connect-group');
+    const local = S.state.localMcp || {};
+    for (const [id, nm, app, tip] of [
+      ['claude', 'Claude app', 'Claude', 'Lets the Claude app on this computer read a call you allow.'],
+      ['chatgpt', 'ChatGPT and Codex', 'ChatGPT and Codex', 'Lets ChatGPT and Codex on this computer read a call you allow.'],
+    ]) {
+      const r = local[id];
+      if (!r || !r.shown) continue;
+      const row = el('div', 'connect-row local-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
+      const name = el('strong', '', nm); name.append(' ', infoMark(tip));
+      label.append(name);
+      const logo = mark(id); logo.tabIndex = 0;
+      if (!(r.added && r.reached)) logo.classList.add('off');
+      const state = !r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet';
+      tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
+      if (r.added) {
+        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: id })], ['Turn off', () => action({ type: 'local-mcp-off', app: id })]]));
+        more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
+      } else {
+        actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
+      }
+      row.append(logo, label, actions); here.append(row);
+    }
     // Developer tools: a Call.md skill in Claude Code or Codex on this computer tells it where your calls are. One
     // quiet toggle each, its name only; the tip says what a click does.
     const agents = list(S.state.agents);
@@ -1581,9 +1614,10 @@
         tipped(b, agent.plugin ? `${nm}: Call.md plugin` : agent.other ? `${nm}: another skill has this name` : agent.added ? `Remove from ${nm}` : `Add to ${nm}`);
         actions.append(b);
       }
-      dev.append(mark('other'), label, actions); group.append(dev);
+      dev.append(mark('other'), label, actions); here.append(dev);
     }
     if (group.childElementCount) wrap.append(group);
+    if (here.childElementCount) wrap.append(el('h2', 'connect-chapter', 'On this computer'), here);
     if (signedIn && email) wrap.append(el('p', 'fine', `Signed in as ${email}`));
     $('content').replaceChildren(wrap); restoreFocus();
   }
@@ -1634,6 +1668,7 @@
     const linux = root.callmd.platform === 'linux';
     const rows = settingsRows || {};
     const visible = {
+      'summary-language-row': rows.summary,
       'login-row': rows.login, 'update-row': rows.updates, 'update-quit-row': rows.updates, 'credits-row': rows.credits,
       'muted-row': rows.muted && !linux, 'calls-head': !linux, 'calls-card': !linux, 'call-row': !linux, 'stop-row': !linux,
       'screen-row': !linux, 'quality-row': !linux, 'screen-audio': linux, 'ask-signed-out': !rows.credits, 'ask-default': rows.credits, 'ai-advanced': rows.credits,
@@ -1696,11 +1731,11 @@
           row.append(el('i', 'sk ' + kind));
         }
         card.append(row);
-      }
-      if (group.id === 'summary-card' && rows.summary) {
-        const prompt = el('i', 'sk prompt');
-        prompt.style.height = rows.promptHeight + 'px';
-        card.append(prompt);
+        if (source.querySelector('#summary') && rows.summary) {
+          const prompt = el('i', 'sk prompt');
+          prompt.style.height = rows.promptHeight + 'px';
+          card.append(prompt);
+        }
       }
       if (card.childElementCount) panelWrap.append(card);
     }
@@ -1984,6 +2019,7 @@
   });
   // The call shown, for ui/ask-here.js (Answer in Call.md).
   root.callmdSelectedCall = () => (S.view === 'call' ? S.selected : null);
+  root.callmdRefreshState = () => { refreshState(); }; // ui/ask-here.js, when main says the shown agent is out of date
   root.callmdRefreshAsk = () => { if (S.view === 'call') page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
   root.callmd.on('app', (message) => {
     if (!message || typeof message !== 'object') return;

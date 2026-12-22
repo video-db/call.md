@@ -522,7 +522,9 @@ const validId = (id) => typeof id === 'string' || (typeof id === 'number' && Num
  * One connection's worth of protocol: feed it parsed messages with handle(), and it calls
  * send() with each message for the client. Kept apart from the streams so tests can drive it.
  */
-export function createServer({ send, env = process.env, call = callTool, progressEveryMs = 15_000 } = {}) {
+export function createServer({ send, env = process.env, call = callTool, progressEveryMs = 15_000, tools = TOOLS, instructions = INSTRUCTIONS, serverInfo = SERVER_INFO } = {}) {
+  // tools, instructions and serverInfo: another server's (scripts/mcp-desktop.mjs) on this same protocol code.
+  const toolByName = tools === TOOLS ? TOOL_BY_NAME : new Map(tools.map((t) => [t.name, t]));
   /** Children of calls in flight, by request id, so a cancelled call stops its command. */
   const inFlight = new Map();
 
@@ -536,7 +538,7 @@ export function createServer({ send, env = process.env, call = callTool, progres
   }
 
   /** A result in the request's era: the stateless revision marks every result and names the server. */
-  const shaped = (era, result) => (era === 'modern' ? { resultType: 'complete', ...result, _meta: { [META_SERVER]: SERVER_INFO } } : result);
+  const shaped = (era, result) => (era === 'modern' ? { resultType: 'complete', ...result, _meta: { [META_SERVER]: serverInfo } } : result);
 
   async function handleRequest(msg) {
     const { id, method } = msg;
@@ -557,21 +559,21 @@ export function createServer({ send, env = process.env, call = callTool, progres
         return reply(id, {
           protocolVersion: LEGACY_VERSIONS.includes(asked) ? asked : LEGACY_VERSIONS[0],
           capabilities: { tools: {} },
-          serverInfo: SERVER_INFO,
-          instructions: INSTRUCTIONS,
+          serverInfo,
+          instructions,
         });
       }
       case 'server/discover': {
         if (era !== 'modern') return fail(id, INVALID_PARAMS, `Invalid params: _meta["${META_VERSION}"] is required. This server also answers initialize (${LEGACY_VERSIONS.join(', ')}).`);
-        return reply(id, shaped(era, { supportedVersions: MODERN_VERSIONS, capabilities: { tools: {} }, instructions: INSTRUCTIONS, ttlMs: LIST_TTL_MS, cacheScope: 'public' }));
+        return reply(id, shaped(era, { supportedVersions: MODERN_VERSIONS, capabilities: { tools: {} }, instructions, ttlMs: LIST_TTL_MS, cacheScope: 'public' }));
       }
       case 'ping':
         return reply(id, shaped(era, {}));
       case 'tools/list':
-        return reply(id, shaped(era, { tools: TOOLS.map(listing), ...(era === 'modern' ? { ttlMs: LIST_TTL_MS, cacheScope: 'public' } : {}) }));
+        return reply(id, shaped(era, { tools: tools.map(listing), ...(era === 'modern' ? { ttlMs: LIST_TTL_MS, cacheScope: 'public' } : {}) }));
       case 'tools/call': {
         const params = isObject(msg.params) ? msg.params : {};
-        const tool = typeof params.name === 'string' ? TOOL_BY_NAME.get(params.name) : null;
+        const tool = typeof params.name === 'string' ? toolByName.get(params.name) : null;
         if (!tool) return fail(id, INVALID_PARAMS, `Unknown tool: ${typeof params.name === 'string' ? params.name : '(no name)'}`);
         const entry = { child: null, cancelled: false };
         inFlight.set(id, entry);

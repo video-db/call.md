@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
+import { releasePlan } from './next-version.mjs';
 import { assembleChangelog } from './lib/release-version.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -9,7 +10,7 @@ try {
     throw Error('Usage: node scripts/assemble-changelog.mjs [--check]');
   }
   const check = args[0] === '--check';
-  const { updated, fragments } = assembleChangelog(root, { check });
+  const { updated, fragments } = assembleChangelog(root, { check, getSources: () => releasePlan().sources });
   if (check) {
     console.log(fragments.length
       ? 'Checked ' + fragments.length + ' changelog fragment(s): ' + fragments.map(f => f.name).join(', ')

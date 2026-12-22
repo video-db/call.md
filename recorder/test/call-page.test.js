@@ -74,23 +74,34 @@ test('Ask unifies app and local agent targets based on sign-in and Answer in Cal
   const signedIn = { account: { signedIn: true }, askDefault: 'claude', answerHere: { on: false } };
   assert.deepEqual(Rail.askTargetState(signedIn, 'ask'), {
     visible: true, signedIn: true, here: false, later: false, showSwitch: false, mode: 'ask',
-    appId: 'claude', appLabel: 'Claude', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Claude about this call',
+    appId: 'claude', appMarkId: 'claude', appLabel: 'Claude', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Claude about this call',
   });
   const both = { account: { signedIn: true }, askDefault: 'chatgpt', answerHere: { on: true }, features: { chat: { selected: 'claude-code', engines: [{ id: 'claude-code', name: 'Claude Code' }] } } };
   assert.deepEqual(Rail.askTargetState(both, 'ask'), {
     visible: true, signedIn: true, here: true, later: false, showSwitch: true, mode: 'ask',
-    appId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask ChatGPT about this call',
+    appId: 'chatgpt', appMarkId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask ChatGPT about this call',
   });
   assert.deepEqual(Rail.askTargetState(both, 'here'), {
     visible: true, signedIn: true, here: true, later: false, showSwitch: true, mode: 'here',
-    appId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask Claude Code about this call',
+    appId: 'chatgpt', appMarkId: 'chatgpt', appLabel: 'ChatGPT', hereLabel: 'Claude Code', hereMarkId: 'claude', placeholder: 'Ask Claude Code about this call',
   });
   assert.deepEqual(Rail.askTargetState({ ...both, recording: { active: true } }, 'here').placeholder, 'Available after the call');
   assert.deepEqual(Rail.askTargetState({ account: { signedIn: false }, answerHere: { on: true } }, 'ask'), {
     visible: true, signedIn: false, here: true, later: false, showSwitch: false, mode: 'here',
-    appId: 'claude', appLabel: 'Claude', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Codex about this call',
+    appId: 'claude', appMarkId: 'sparkle', appLabel: 'AI app', hereLabel: 'Codex', hereMarkId: 'codex', placeholder: 'Ask Codex about this call',
   });
   assert.equal(Rail.askTargetState({ account: { signedIn: false }, answerHere: { on: false } }).visible, false);
+});
+
+test('Ask with no default AI app names the segment "AI app" with the sparkle, never a provider, and keeps Claude for routing', () => {
+  for (const mode of ['ask', 'here']) {
+    const none = { account: { signedIn: true }, askDefault: null, answerHere: { on: true } };
+    const t = Rail.askTargetState(none, mode);
+    assert.deepEqual([t.appLabel, t.appMarkId, t.appId], ['AI app', 'sparkle', 'claude']);
+    assert.equal(t.placeholder, mode === 'ask' ? 'Ask about this call' : 'Ask Codex about this call');
+    assert.doesNotMatch(JSON.stringify([t.appLabel, t.appMarkId, mode === 'ask' ? t.placeholder : '']), /Claude|ChatGPT|OpenAI|Anthropic/);
+  }
+  assert.deepEqual(['claude', 'chatgpt'].map((id) => { const t = Rail.askTargetState({ account: { signedIn: true }, askDefault: id, answerHere: { on: true } }); return [t.appLabel, t.appMarkId]; }), [['Claude', 'claude'], ['ChatGPT', 'chatgpt']]);
 });
 
 const Transcript = require('../ui/call-transcript');

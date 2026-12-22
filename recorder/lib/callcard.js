@@ -208,7 +208,7 @@ function detectedCard(signal, ctx) {
   const until = ctx.dismissed && ctx.dismissed.get(key);
   if (until && until > ctx.now) return null;
   const info = named ? appInfo(named) : null;
-  // One line saying what happened, as a macOS notification would.
+  // The card shows only the title and Record. What happened stays in the accessible name, for a screen reader.
   const device = app ? (signal.microphone ? 'microphone' : 'camera') : signal.camera ? 'camera' : 'microphone';
   const what = info ? `${info.name} is using your ${device}` : signal.camera ? 'Your camera is on' : 'Your microphone is in use';
   const event = matchEvent(ctx.events, ctx.now);
@@ -217,7 +217,7 @@ function detectedCard(signal, ctx) {
   if (event) {
     return { ...base, line: 'solid', title: event.title, sub: `${info ? info.name : 'Started'} · ${range(Date.parse(event.start))}`, eventId: event.id, recordTitle: event.title };
   }
-  return { ...base, line: 'dashed', title: detectedTitle(named), sub: what, recordTitle: !info || info.browser || !BY_ID.has(String(named).toLowerCase()) ? 'Meeting' : `${info.name} call` };
+  return { ...base, line: 'dashed', title: detectedTitle(named), sub: '', label: `${detectedTitle(named)}. ${what}`, recordTitle: !info || info.browser || !BY_ID.has(String(named).toLowerCase()) ? 'Meeting' : `${info.name} call` };
 }
 
 /**

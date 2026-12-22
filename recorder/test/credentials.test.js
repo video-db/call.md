@@ -17,7 +17,7 @@ const D = require('../lib/diagnostics');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-credentials-'));
 const POSIX = process.platform !== 'win32'; // Windows has no owner-only file mode to read back
 const mode = (file) => fs.statSync(file).mode & 0o777;
-const SIGN_IN = { api_key: 'sk-a-test-key-0123456789', email: 'someone@example.com' };
+const SIGN_IN = { api_key: ['fake', 'saved', 'sign-in'].join('-'), email: 'someone@example.com' };
 
 /** Electron's safeStorage, refusing every use: reading any part of it fails the test. */
 const forbidden = () =>

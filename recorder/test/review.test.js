@@ -1,4 +1,5 @@
 'use strict';
+const { RUN } = require('../lib/progress-display');
 
 require('./temp.cjs');
 const test = require('node:test');
@@ -663,7 +664,8 @@ test('a recording still processing: the page says processing, how long, and that
   const sending = (delivery, extra = {}) => {
     const raw = meeting({ exported: false });
     raw.info.capture_local = true;
-    raw.info.export = { status: 'pending', stage: 'delivering', since: at(200), delivery, ...extra };
+    // Saved by this run (lib/progress-display.js RUN), unless a test says otherwise.
+    raw.info.export = { status: 'pending', stage: 'delivering', since: at(200), delivery: delivery && typeof delivery === 'object' ? { run: RUN, ...delivery } : delivery, ...extra };
     return raw;
   };
   const page = (raw, now = at(260)) => renderFixture(R.buildReview(raw, { now }));
@@ -677,7 +679,13 @@ test('a recording still processing: the page says processing, how long, and that
   // Never where the recording is, or that it is sent.
   for (const state of ['finishing', 'waiting', 'sending', 'retrying']) assert.doesNotMatch(page(sending({ state, percent: 40 })), /this computer|your Mac|[Ss]ending|upload/);
   // What the files say is read carefully: an unknown state is a wait, a wild number stays within 0 to 100.
-  assert.deepEqual(R.buildReview(sending({ state: 'nonsense', percent: 250 }), { now: at(260) }).recording.delivery, { state: 'waiting', percent: 100 });
+  assert.deepEqual(R.buildReview(sending({ state: 'nonsense', percent: 250 }), { now: at(260) }).recording.delivery, { state: 'waiting', percent: null });
+  // One rule (lib/progress-display.js): no number once uploaded, from an earlier run, or rounded up to 100.
+  // The exact state the hidden check found after a relaunch: saved with no run id, so not this run's.
+  { const raw = sending({ state: 'sending', percent: 73 }); delete raw.info.export.delivery.run; assert.match(page(raw), /<b>Processing the recording<\/b>/); assert.doesNotMatch(page(raw), /73%/); }
+  for (const d of [{ state: 'sending', percent: 70, uploaded: true }, { state: 'sending', percent: 42, run: 'an-earlier-run' }, { state: 'sending', percent: 99.6 }]) {
+    assert.match(page(sending(d)), /<b>Processing the recording<\/b>/, JSON.stringify(d));
+  }
   assert.deepEqual(R.buildReview(sending(null), { now: at(260) }).recording.delivery, { state: 'waiting', percent: null });
 
   // The page keeps looking for two hours, then stops refreshing and says where to look again.

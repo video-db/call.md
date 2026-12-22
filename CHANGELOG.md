@@ -10,7 +10,7 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - **A summary cut short by Quit or a crash is written when Call.md opens again.** The call page no longer stays on "Call.md closed before the summary finished" with the overview not written. Call.md finishes the summary and coach insights quietly in the background, once.
 - **The × on a Saved card** is white on its dark badge in the light theme too, so it stays readable when you point at the card.
 - **Search in Settings.** Screen readers now hear how many results a search found, or that no settings match, once you stop typing. Nothing changes on screen.
-- **Shrink controls.** The ⋮ item and the shortcut in Settings › Shortcuts now say **Shrink**, like **Shrink while recording**. Searching Settings for "minimise" still finds them. The Windows Start Menu shortcut describes Call.md as a meeting workflow.
+- **Shrink controls.** The ⋮ item and the shortcut in Settings › Shortcuts now say **Shrink**, like **Shrink while recording**. Searching Settings for "minimise" still finds them. For recorders started from the plugin, the Windows Start Menu shortcut now says “meeting workflow for Claude”.
 - **Transcripts** now include the first seconds of a call, said before the live transcript started.
 
 ## 2.1.1

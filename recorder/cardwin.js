@@ -158,6 +158,8 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       if (region.desired && !rejected) applyShape();
     } else if (msg.type === 'action' && card && typeof msg.id === 'string' && card.action && card.action.id === msg.id) {
       onAction(card, msg.id);
+    } else if (msg.type === 'choice' && card?.kind === 'detected' && card.menu.some(item => item.id === msg.id)) {
+      onMenu(card, msg.id);
     } else if (msg.type === 'menu' && card) {
       const items = (card.menu || []).map((m) => ({ label: m.label, toolTip: m.toolTip, click: () => onMenu(card, m.id) }));
       Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(Number(msg.x) || 0), y: Math.round(Number(msg.y) || 0) });
@@ -190,6 +192,11 @@ function createCardWindow({ log = () => {}, onAction, onMenu, onExpired, content
       log('info', 'call card', { shows: cards.map((c) => c.kind) });
     },
     cards: () => cards,
+    updateIcon(card) {
+      if (ready && cards.includes(card) && win && !win.isDestroyed()) {
+        win.webContents.send('card', { type: 'icon', card: card.id, url: card.appIcon });
+      }
+    },
     applyContentProtection() {
       if (win && !win.isDestroyed()) win.setContentProtection(contentProtected());
     },

@@ -358,7 +358,8 @@ test('live row model reflects active recording state, calendar match, paused sta
   assert.equal(UI.liveRowModel(state, 'missing'), null);
 });
 
-function mountListApp(initialState) {
+function mountListApp(initialState, onAction = () => ({ ok: true })) {
+  const theme = { matches: false, addEventListener(_, fn) { this.changed = fn; } };
   const byId = new Map();
   const matchesSimple = (node, sel) => {
     if (!node || !node.tagName || node.tagName === '#text') return false;
@@ -461,6 +462,16 @@ function mountListApp(initialState) {
       for (const node of items) { if (node.parentElement) node.remove(); node.parentElement = this; }
       this.children.unshift(...items);
     }
+    insertBefore(node, before) {
+      if (!before) return this.append(node);
+      node.parentElement = this;
+      this.children.splice(this.children.indexOf(before), 0, node);
+    }
+    replaceWith(node) {
+      const parent = this.parentElement;
+      parent.insertBefore(node, this);
+      this.remove();
+    }
     replaceChildren(...nodes) {
       this.children.forEach(resetFocusIfRemoved);
       this.children = [];
@@ -527,11 +538,11 @@ function mountListApp(initialState) {
     'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
     'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
     'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
-    'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
     'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
   ];
   for (const id of ids) {
-    const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record'].includes(id) ? 'button' : id === 'call-search' ? 'input' : 'div';
+    const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record', 'theme-toggle'].includes(id) ? 'button' : id === 'call-search' ? 'input' : 'div';
     const n = new Node(tag, id);
     if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
     if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
@@ -567,20 +578,20 @@ function mountListApp(initialState) {
     navigator: { platform: 'MacIntel' },
     innerWidth: 1180,
     innerHeight: 720,
-    matchMedia: () => ({ matches: false }),
+    matchMedia: query => query.includes('color-scheme') ? theme : { matches: false },
     requestAnimationFrame: (fn) => { fn(); return 1; },
     requestIdleCallback: () => 1,
     addEventListener: () => {},
     getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
     CallFormat: require('../ui/call-format'),
     CallmdInvitees: require('../lib/invitees'),
-    CallmdCalendar: { upcoming: () => [], relative: () => '', range: () => '', people: () => '', tile: () => null, joinable: () => false, clock: { format: () => '' } },
+    CallmdCalendar: require('../ui/coming-up-rules'),
     CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
     callmd: {
       platform: 'darwin',
       send: () => {},
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : msg.type === 'toggle-theme' ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -614,6 +625,7 @@ function mountListApp(initialState) {
   return {
     doc,
     byId,
+    setDark(dark) { theme.matches = dark; theme.changed(); },
     pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
     search: async (value) => {
       const input = byId.get('call-search');
@@ -739,4 +751,72 @@ test('re-renders keep keyboard focus on Open folder or the row more button by ca
   });
   assert.notEqual(app.doc.activeElement, app.doc.body);
   assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+});
+
+test('Calls switches the effective theme and tracks toolbar and Settings saves separately', async t => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const { loadSettings, saveSettingsFile, sanitizePatch } = require('../lib/settings');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'callmd-theme-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  const getSettings = () => loadSettings(file);
+  const nativeTheme = { shouldUseDarkColors: false };
+  const events = [];
+  let write;
+  const source = ['applyAppearance', 'toggleTheme', 'saveFromSettings']
+    .map(name => main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]).join('\n');
+  const { toggleTheme, saveFromSettings } = vm.runInNewContext(source + '\n({ toggleTheme, saveFromSettings })', {
+    nativeTheme, appWindow: null, sidePanel: null,
+    Analytics: require('../lib/analytics'),
+    sanitize: sanitizePatch, getSettings,
+    trySettings: patch => saveSettingsFile(file, patch, { write }).ok,
+    pushState() {}, refreshTray() {}, log() {},
+    track: (name, props) => events.push([name, { ...props }]),
+  });
+  const app = mountListApp({ calls: [], recording: {} }, msg => {
+    assert.equal(msg.type, 'toggle-theme');
+    return toggleTheme();
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const button = app.byId.get('theme-toggle');
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.tip, 'Dark theme');
+  assert.equal(button.getAttribute('aria-label'), 'Switch to dark theme');
+  await button.click();
+  assert.equal(getSettings().appearance, 'dark');
+  assert.equal(nativeTheme.themeSource, 'dark');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'dark' }]]);
+  nativeTheme.shouldUseDarkColors = true;
+  app.setDark(true);
+  assert.equal(button.dataset.tip, 'Light theme');
+  assert.equal(button.getAttribute('aria-label'), 'Switch to light theme');
+  await button.click();
+  assert.equal(getSettings().appearance, 'light');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'light' }]]);
+  app.setDark(false);
+  assert.equal(button.dataset.tip, 'Dark theme');
+  assert.equal(saveFromSettings({ appearance: 'system' }).ok, true);
+  assert.deepEqual(events.splice(0), [['callmd_settings_changed', { setting: 'appearance', value: 'system' }]]);
+  app.setDark(true);
+  assert.equal(button.dataset.tip, 'Light theme');
+  write = () => { throw new Error('Cannot write settings'); };
+  assert.equal(toggleTheme().ok, false);
+  assert.equal(getSettings().appearance, 'system');
+  assert.equal(nativeTheme.themeSource, 'system');
+  assert.deepEqual(events, []);
+});
+
+test('Coming up promotes the next joinable meeting, respecting skipped reminders', async () => {
+  const now = Date.now();
+  const upcoming = [{ id: 'next', title: 'Planning', start: now, end: now + 1800000, link: 'https://example.org/meeting', attendees: [] }];
+  const state = { calls: [], recording: {}, account: { signedIn: true }, features: { meetings: { on: true, upcoming } } };
+  const app = mountListApp(state);
+  await new Promise(resolve => setImmediate(resolve));
+  const row = app.doc.querySelector('.cu-row.next.joinable');
+  assert.ok(row);
+  assert.equal(row.querySelector('.cu-act').textContent, 'Join and record');
+  assert.equal(row.querySelector('.cu-act').disabled, false);
+  app.pushState({ ...state, reminders: { skipped: ['next'] } });
+  assert.equal(row.classList.contains('joinable'), false);
+  assert.equal(row.querySelector('.cu-act').disabled, true);
 });

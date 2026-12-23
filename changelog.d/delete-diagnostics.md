@@ -1,0 +1,1 @@
+- Diagnostics now include each delete step's outcome.

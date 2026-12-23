@@ -2740,3 +2740,89 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
     else assert.equal(store.readJson(state).review.headline, 'Saved review');
   });
 }
+
+function deleteLog(t) {
+  const f = actionFixture(t, 'title');
+  const logDir = path.join(f.rec.d.dataDir, 'logs');
+  const file = path.join(logDir, 'recorder.log');
+  const title = 'Private discussion';
+  const page = 'private-page';
+  const info = f.read();
+  store.writeJson(f.info, { ...info, title, shared_page: { id: page }, export: { ...info.export, tracks: [{ asset_id: asset.assetId }] } });
+  const attach = rec => {
+    rec.d.log = require('../lib/log-files').createLogger(file);
+    rec.pages.fetch = async () => new Response(null, { status: 204 });
+  };
+  attach(f.rec);
+  const privateValues = [title, page, id, stream, video.videoId, asset.assetId, info.capture_session_id, info.collection_id, f.info];
+  const lines = () => {
+    const raw = store.readText(file);
+    for (const value of privateValues) assert.ok(!raw.includes(value));
+    assert.doesNotMatch(raw, /https?:\/\//);
+    const report = require('../lib/diagnostics').collectReport('test', { logDir });
+    assert.equal(report['logs/recorder.log'].toString(), raw);
+    return store.readJsonLines(file).map(({ at, ...line }) => line);
+  };
+  return { ...f, attach, lines, sensitive: privateValues.join(' ') };
+}
+
+const started = { level: 'info', msg: 'call delete started', attempt: 1 };
+const finished = { level: 'info', msg: 'call delete finished', attempt: 1, outcome: 'ok' };
+const stepOk = step => ({ level: 'info', msg: 'call delete step', attempt: 1, step, outcome: 'ok' });
+
+test('diagnostics record one outcome per delete step, including multiple assets and duplicate clicks', async t => {
+  const f = deleteLog(t);
+  const task = f.rec.deletes.start(id, true);
+  assert.equal(f.rec.deletes.start(id, true), task);
+  assert.ok((await task).ok);
+  assert.deepEqual(removed(f), [video.videoId, asset.assetId]);
+  assert.deepEqual(f.lines(), [started, stepOk('page'), stepOk('media'), stepOk('local'), finished]);
+});
+
+for (const [step, reason, details] of [
+  ['page', 'timeout', { name: 'TimeoutError' }],
+  ['page', 'network', {}],
+  ['page', 'auth', { status: 401 }],
+  ['media', 'auth', { response: { status: 403 } }],
+  ['media', 'network', { cause: { code: 'ECONNRESET' } }],
+  ['media', 'unknown_media', null],
+  ['media', 'unknown', {}],
+  ['local', 'busy', { code: 'EBUSY' }],
+  ['local', 'not_found', { code: 'ENOENT' }],
+]) {
+  test('delete diagnostics log only the failure class for ' + step + ' ' + reason, async t => {
+    const f = deleteLog(t);
+    const fail = () => { throw Object.assign(new Error(f.sensitive), { code: f.sensitive, ...details }); };
+    if (step === 'page') f.rec.pages.fetch = async () => details.status ? new Response(null, details) : fail();
+    else if (!details) store.writeJson(f.info, { ...f.read(), export: { status: 'failed', reason: 'mix_failed', source: 'mix' } });
+    else if (step === 'media') f.replies.deleteAsset = fail;
+    else {
+      const unlink = fs.unlinkSync;
+      t.mock.method(fs, 'unlinkSync', file => file === f.info ? fail() : unlink(file));
+    }
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    const steps = ['page', 'media', 'local'];
+    const before = [started, ...steps.slice(0, steps.indexOf(step)).map(stepOk),
+      { level: 'warn', msg: 'call delete step', attempt: 1, step, outcome: 'failed', error_class: reason },
+      { ...finished, level: 'warn', outcome: 'failed' }];
+    assert.deepEqual(f.lines(), before);
+    if (reason === 'busy') {
+      fs.unlinkSync.mock.restore();
+      const next = f.make();
+      f.attach(next);
+      next.resumeExportPolls();
+      await until(() => !next.deletes.running.has(id));
+      assert.deepEqual(f.lines(), [...before, { ...started, msg: 'call delete resumed' }, stepOk('local'), finished]);
+    }
+  });
+}
+
+test('a retry uses a new attempt number and skips the completed page step', async t => {
+  const f = deleteLog(t);
+  f.replies.deleteAsset = () => { throw Object.assign(new Error(f.sensitive), { code: 'ETIMEDOUT' }); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  f.replies.deleteAsset = undefined;
+  assert.ok((await f.rec.deletes.start(id)).ok);
+  const retry = f.lines().filter(line => line.attempt === 2);
+  assert.deepEqual(retry, [started, stepOk('media'), stepOk('local'), finished].map(line => ({ ...line, attempt: 2 })));
+});

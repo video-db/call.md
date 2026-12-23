@@ -37,6 +37,16 @@ export function releaseConfigProblems(release) {
   return problems;
 }
 
+// Asks Apple with the stored credentials. Nothing is submitted.
+export function notaryProfileProblem(run = execFileSync) {
+  try {
+    run('/usr/bin/xcrun', ['notarytool', 'history', '--keychain-profile', NOTARY_PROFILE], { stdio: 'ignore' });
+    return null;
+  } catch {
+    return 'The notary profile could not be read. It may still be present. Have the owner unlock the Mac and retry while their session is active.';
+  }
+}
+
 export function checkReleaseSource(version, { cwd = ROOT } = {}) {
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
   if (git('rev-parse', '--show-prefix')) throw Error('Build from the repository root');
@@ -130,13 +140,10 @@ async function main() {
     } catch {
       missing.push(`"${SIGNING_NAME}" (the keychain could not be read)`);
     }
-    // Asks Apple with the stored credentials; nothing is submitted.
-    try {
-      execFileSync('/usr/bin/xcrun', ['notarytool', 'history', '--keychain-profile', NOTARY_PROFILE], { stdio: 'pipe' });
-    } catch {
-      missing.push(`the notary profile "${NOTARY_PROFILE}"`);
-    }
-    (missing.length ? fail : ok)(missing.length ? `this Mac lacks ${missing.join(', ')}; the release could not be signed, notarised or published` : 'Developer ID, notary profile and update key present');
+    const notaryProblem = notaryProfileProblem();
+    if (notaryProblem) fail(notaryProblem);
+    if (missing.length) fail(`this Mac lacks ${missing.join(', ')}; the release could not be signed, notarised or published`);
+    else if (!notaryProblem) ok('Developer ID, notary profile and update key present');
     // The Amplitude key (scripts/lib/analytics-key.mjs): without it the build works but sends no usage data.
     try {
       const a = readAnalyticsKey();

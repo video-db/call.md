@@ -82,6 +82,7 @@ const NON_CALL_APPS = new Set([
   'com.electron.wispr-flow',
   'wispr flow.exe',
   'wisprflow.exe',
+  'com.conductor.app',
   'com.offrun.dev',
   'offrun.exe',
   'com.prakashjoshipax.voiceink',

@@ -640,6 +640,42 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   };
 }
 
+test('Ask names one reader or Both and counts down to the first expiry', (t) => {
+  const { doc } = mountListApp({ calls: [], recording: {} });
+  const el = (tag, className, text = '') => Object.assign(doc.createElement(tag), { className, textContent: String(text) });
+  const row = el('div', 'allow-row');
+  row.id = 'allow-row';
+  const grants = {};
+  const localMcp = { claude: { added: true }, chatgpt: { added: true }, grants };
+  const ctx = { doc, el, S: { selected: 'call', state: { localMcp } }, button: (name, cls) => el('button', cls, name), icon: name => el('svg', name) };
+  t.after(() => { ctx.S.state = {}; Rail.updateAsk(ctx); }); // clear the countdown
+  const label = () => {
+    Rail.updateAsk(ctx);
+    const text = row.querySelector('.allow-text');
+    if (Object.keys(grants).length) {
+      assert.equal(text.getAttribute('role'), 'status');
+      assert.equal(text.getAttribute('aria-label'), text.textContent);
+    }
+    return text.textContent;
+  };
+  localMcp.claude.added = false;
+  assert.equal(label(), 'ChatGPT');
+  localMcp.claude.added = true;
+  Rail.updateAsk(ctx);
+  const names = row.querySelector('.allow-who');
+  assert.equal(names.querySelector('.long').textContent, 'Claude and ChatGPT');
+  assert.equal(names.querySelector('.short').textContent, 'Both apps');
+  assert.equal(names.getAttribute('aria-label'), 'Claude and ChatGPT');
+  grants.codex = { id: 'call', until: Date.now() + 15 * 60000 };
+  assert.equal(label(), 'ChatGPT can read · 15 min');
+  grants.claude = { id: 'call', until: Date.now() + 15 * 60000 };
+  assert.equal(label(), 'Both can read · 15 min');
+  grants.claude.until -= 6 * 60000;
+  assert.equal(label(), 'Both can read · 9 min');
+  delete grants.codex;
+  assert.equal(label(), 'Claude can read · 9 min');
+});
+
 test('Calls gets only throttled speech changes, including silence after the last caption', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const CAP = require('../ui/captions');

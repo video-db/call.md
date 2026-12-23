@@ -522,12 +522,25 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .askin .go:disabled { opacity: .35; }
 .askin .go svg.icon { width: 13px; height: 13px; }
 .sugg-list { display: flex; flex-direction: column; margin-top: 5px; }
-.allow-row { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 7px 8px 7px 10px; border-radius: 9px; background: var(--fill); }
+.allow-row { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 0 10px; padding: 0 8px 0 10px; border-radius: 9px; background: var(--fill); }
 .allow-row[hidden] { display: none; }
-.allow-marks { display: inline-flex; gap: 3px; }
+.allow-marks { display: inline-flex; align-items: center; gap: 3px; flex: none; }
 .allow-marks.off { opacity: .45; filter: grayscale(1); }
-.allow-marks .target-mark svg { width: 15px; height: 15px; }
-.allow-label { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 560; font-variant-numeric: tabular-nums; }
+.allow-marks .target-mark, .allow-marks .target-mark svg { flex: none; width: 16px; height: 16px; }
+.allow-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; font-size: 12.5px; line-height: 18px; font-weight: 560; white-space: nowrap; }
+.allow-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.allow-who .short { display: none; }
+@media (max-width: 880px) {
+  .allow-text[role="status"] .allow-who, .allow-who .long { display: none; }
+  .allow-who .short { display: inline; }
+}
+.allow-left { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.allow-left .n { display: inline-block; min-width: 2ch; text-align: right; }
+.allow-text .info { flex: none; width: 16px; vertical-align: 0; }
+.allow-row .button { flex: none; padding: 0 9px; }
+.allow-row .more { display: grid; place-items: center; flex: none; width: 20px; height: 28px; padding: 0; margin-left: -6px; border-radius: 7px; color: var(--muted); }
+.allow-row .more:hover { background: var(--selected); color: var(--text); }
+.allow-row .more svg { width: 16px; height: 16px; }
 .sugg-list .sugg-btn { width: 100%; padding: 6px 4px; border-radius: 0; border-bottom: 1px solid var(--hair); text-align: left; font-size: 12.5px; line-height: 16px; color: var(--muted); transition: color var(--t-micro) var(--ease-out), background-color var(--t-micro) var(--ease-out); }
 .sugg-list .sugg-btn:last-child { border-bottom-color: transparent; }
 .sugg-list .sugg-btn:not(:disabled):hover { color: var(--text); background: var(--fill); }

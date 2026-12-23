@@ -28,7 +28,7 @@ svg.icon { width: 15px; height: 15px; }
 .sidebar { position: relative; flex: 0 0 212px; display: flex; flex-direction: column; gap: 1px; padding: 0 10px 10px; background: var(--side); border-right: 1px solid var(--edge); }
 .sidebar nav { display: flex; flex-direction: column; gap: 1px; }
 .mac .brand > * { display: none; } /* the Mac's window controls take this row (appwin.js hiddenInset) */
-.brand { height: 52px; padding: 0 10px; display: flex; align-items: center; gap: 9px; font-weight: 730; -webkit-app-region: drag; }
+.brand { flex: none; height: 52px; padding: 0 10px; display: flex; align-items: center; gap: 9px; font-weight: 730; -webkit-app-region: drag; }
 .nav-item { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; border-radius: 8px; font-weight: 560; text-align: left; }
 .nav-icon { color: var(--muted); }
 .nav-item[aria-current] { background: var(--selected); color: var(--text); font-weight: 680; }
@@ -41,7 +41,11 @@ svg.icon { width: 15px; height: 15px; }
 .nav-item[aria-current] .nav-icon { color: var(--accent); }
 .nav-item:not([aria-current]):hover { background: var(--hover); }
 .count { margin-left: auto; font-size: 12.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.sidebar-spacer, .toolbar-spacer { flex: 1; }
+.toolbar-spacer { flex: 1; }
+.sidebar-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -10px; padding: 0 10px; }
+.sidebar-cards > * { flex: none; }
+/* Only the first visible card takes up spare room. The live announcement is out of flow. */
+.sidebar-cards > :nth-child(1 of :not([hidden], #update-announcement)) { margin-top: auto; }
 /* The credit balance above the account: Add credit a quiet button at the line's end, in the neutral fill of the
    window's other buttons (.button), with no dot (a button, not a link); under a low balance (amber) a full-width
    ember button. */
@@ -877,6 +881,7 @@ html.vt-back::view-transition-new(vt-page) { animation: vt-fade-in var(--t-view)
 .edu-title { display: block; font-weight: 650; }
 .edu-body { margin: 4px 0 10px; color: var(--muted); }
 .edu-acts { display: flex; align-items: center; gap: 6px; }
+.edu-coach.docked .edu-acts { flex-wrap: wrap; }
 .edu-gap { flex: 1; }
 @media (prefers-reduced-motion: reduce) { .edu-spot { transition: none; } .edu-coach.lift, .gs-step.done .gs-tick, .get-started { animation: none; } }
 .edu-acts .button { min-height: 26px; padding: 0 10px; font-size: 12.5px; }

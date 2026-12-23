@@ -1970,6 +1970,17 @@
   }
   new ResizeObserver(() => { if (S.view === 'settings') settingsBounds(); }).observe($('content'));
   new ResizeObserver(() => placeGlide(glideAt, false)).observe(doc.querySelector('.sidebar'));
+  // Show updates and credit the first time the cards overflow. From then on, leave scrolling to the user.
+  const cards = doc.querySelector('.sidebar-cards');
+  if (cards) {
+    const cardLayout = new ResizeObserver(() => {
+      if (cards.scrollHeight <= cards.clientHeight) return;
+      cardLayout.disconnect();
+      if (!cards.contains(doc.activeElement)) cards.scrollTop = cards.scrollHeight;
+    });
+    cardLayout.observe(cards);
+    for (const card of cards.children) cardLayout.observe(card);
+  }
   if (doc.fonts) doc.fonts.ready.then(() => { placeGlide(glideAt, false); if (S.view === 'call') moveThumb(); });
   function renderUpdate(u) {
     const downloading = u?.state === 'downloading';

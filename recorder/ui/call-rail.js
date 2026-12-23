@@ -325,9 +325,10 @@
     const label = el('span', 'allow-text');
     if (!reading.length) {
       const names = el('span', 'allow-who');
-      if (apps.length > 1) {
-        const long = el('span', 'long', 'Claude and ChatGPT');
-        const short = el('span', 'short', 'Both apps');
+      const both = apps.length > 1;
+      if (both || apps[0][0] === 'chatgpt') {
+        const long = el('span', 'long', both ? 'Claude and ChatGPT' : apps[0][2]);
+        const short = el('span', 'short', both ? 'Both apps' : apps[0][3]);
         names.setAttribute('role', 'group');
         names.setAttribute('aria-label', long.textContent);
         long.setAttribute('aria-hidden', 'true');

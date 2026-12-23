@@ -5716,3 +5716,22 @@ test('Calls Rename during recording, Stop and processing keeps files in place an
   assert.equal(m.dir, dir);
   assert.ok(before.every(name => files().includes(name)));
 });
+
+test('Delete rejects an active page PATCH and accepts a fresh confirmation after its reply', async t => {
+  const { rec, id, reply, requests, read } = await removalFixture(t, 'live');
+  const updating = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  assert.deepEqual(requests, ['PATCH one']);
+  const deletion = rec.deletes.start(id, true);
+  const queued = fs.existsSync(rec.deletes.file(id));
+  reply.resolve(Response.json({ id: 'one' }));
+  await updating;
+  assert.deepEqual(await deletion, { ok: false, accepted: false });
+  assert.equal(queued, false);
+  assert.equal(rec.deletes.state(id), undefined);
+  assert.equal(read().shared_page.id, 'one');
+  assert.deepEqual(requests, ['PATCH one']);
+  assert.ok((await rec.deletes.start(id, true)).ok);
+  assert.deepEqual(requests, ['PATCH one', 'DELETE one']);
+  assert.equal(read(), null);
+});

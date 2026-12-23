@@ -3132,3 +3132,32 @@ for (const restart of [false, true]) {
     assert.equal(f.read(), null);
   });
 }
+
+test('Delete rejects a ready mix during upload and a fresh confirmation removes the returned video', async t => {
+  const f = fixture(t, true);
+  const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+  f.replies.upload = () => { entered.resolve(); return reply.promise; };
+  const saving = f.step(f.rec);
+  await entered.promise;
+  const deletion = f.rec.deletes.start(id, true);
+  const journal = f.rec.deletes.file(id);
+  const queued = fs.existsSync(journal);
+  reply.resolve(pending('upload'));
+  await saving;
+  assert.deepEqual(await deletion, { ok: false, accepted: false });
+  assert.equal(queued, false);
+  assert.equal(f.rec.deletes.state(id), undefined);
+  assert.equal(f.read().export.save.job_url, pending('upload').jobUrl);
+  assert.deepEqual(removed(f), []);
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+  assert.deepEqual(removed(f), [video.videoId]);
+});
+
+test('Delete rejects an owned export even when the call already looks ready', async t => {
+  const f = actionFixture(t, 'title');
+  f.rec.exportChecks.set(id, Promise.resolve());
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false });
+  assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
+  f.rec.exportChecks.delete(id);
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+});

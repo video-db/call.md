@@ -663,6 +663,13 @@ class PageQueue {
     return this.jobs.has(id) || this.reads.has(id);
   }
 
+  // Queued timers can be cancelled by removal. Dispatched writes must
+  // keep their original call until the response has committed.
+  hasWriter(id) {
+    const job = this.jobs.get(id);
+    return Boolean(job?.running || job?.removing || this.reads.has(id) || this.copies.has(id));
+  }
+
   owner(credential) {
     try {
       return this.auth.pageOwner(credential);

@@ -297,6 +297,11 @@ class CallDeletes {
       } else {
         if (!confirmed || this.rec.closed || this.rec.quitting ||
             this.rec.m?.id === id || local.journal(file)) return reject();
+        // A writer already on the wire cannot use a later confirmation's
+        // metadata proof. Let it finish before taking the snapshot.
+        const { saveChecks, exportChecks, mediaWrites, pages } = this.rec;
+        if (saveChecks?.has(id) || exportChecks?.has(id) || pages?.hasWriter?.(id) ||
+            (mediaWrites && [...mediaWrites].some(job => job.id === id))) return reject(failed('busy'));
         const call = callInfo(this.rec.d.dataDir, id, store.readJsonStrict);
         if (!call) return reject();
         entry = local.confirmation(id, call.dir, call.info);
@@ -381,8 +386,6 @@ class CallDeletes {
       entry.step = 'media';
       save();
     }
-    // Wait for a mix upload already on the wire so its video cannot arrive after deletion.
-    await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
     // The upload reply can be durable while info.json still says file.
     // Replay only the receipt, never the request, before inspecting the stage.
     const job = new MediaJob(rec, id, current().info, { readCurrent: store.readJsonStrict, writeInfo });

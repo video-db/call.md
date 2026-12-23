@@ -2419,3 +2419,22 @@ test('Delete checks a timed-out upload without starting a second upload', async 
   assert.deepEqual(removed(f), [video.videoId]);
   assert.deepEqual(f.writes().map(([name]) => name), ['download', 'upload']);
 });
+
+test('Delete recovers the accepted upload after a crash with the file stage still on disk', async t => {
+  const { MediaJob, MediaReceipt } = require('../lib/media-job');
+  const f = fixture(t, true);
+  const exp = { ...mix, save: { stage: 'file', download_url: mp4 } };
+  store.writeJson(f.info, { ...f.read(), export: exp });
+  const job = new MediaJob(f.rec, id, f.read());
+  job.begin(await f.rec.d.auth.credential());
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false, 'an unknown outcome keeps the folder');
+  assert.ok(f.read().media_pending);
+  new MediaReceipt(f.rec, job.expected).write({ ...exp, save: { stage: 'video', job_url: pending('upload').jobUrl } });
+  const next = f.make();
+  next.resumeExportPolls();
+  await until(() => !next.deletes.running.has(id));
+  assert.deepEqual(f.requests.map(([name]) => name), ['uploadStatus', 'deleteAsset']);
+  assert.deepEqual(removed(f), [video.videoId]);
+  assert.equal(next.mediaWrites.size, 0);
+  assert.equal(f.read(), null);
+});

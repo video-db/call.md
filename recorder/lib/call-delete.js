@@ -140,11 +140,18 @@ class CallDeletes {
     }
     // Wait for a mix upload already on the wire so its video cannot arrive after deletion.
     await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
-    const latest = current().info;
+    // The upload reply can be durable while info.json still says file.
+    // Replay only the receipt, never the request, before inspecting the stage.
+    const job = new MediaJob(rec, id, current().info);
+    try {
+      await job.recover();
+    } finally {
+      rec.mediaWrites.delete(job);
+    }
+    const latest = job.current(current().info);
     if (latest.shared_page || latest.page_pending || latest.media_pending) throw new Error('Recording still changing');
     const { jobs, remaining } = media(latest, entry);
     if (jobs.size || remaining.length) {
-      const job = new MediaJob(rec, id, latest);
       await job.verifyOwner({ explicit: true });
       // A verified legacy capture gains a media owner during the lookup.
       entry.owner = job.guard().media_owner;

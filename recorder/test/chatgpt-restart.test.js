@@ -123,6 +123,16 @@ for (const platform of ['darwin', 'win32']) {
     await failed.afterAdd();
     await failed.click();
     assert.equal(failed.state().state, 'failed');
+    failed.reached();
+    for (const active of [null, failed.target, { ...failed.target, started: 11, file: 'elsewhere' }]) {
+      failed.control.inspect = async () => active;
+      await failed.recheck();
+      assert.equal(failed.state().state, 'failed');
+    }
+    failed.control.inspect = async () => ({ ...failed.target, started: 11 });
+    await failed.recheck();
+    assert.equal(failed.state(), null);
+    assert.deepEqual(failed.events, ['close', 'exit', 'verify']);
   });
 
   test(platform + ' native adapter uses only the requested graceful operation and requires exit', async () => {

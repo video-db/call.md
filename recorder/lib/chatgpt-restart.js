@@ -110,10 +110,10 @@ function createRestart({ platform, installed, connected, control, reopen, change
     if (id === view?.id && !pending) clear();
   }
 
-  // If the person completes a refused quit themselves, the next focus
+  // If the person quits or reopens ChatGPT themselves, the next focus
   // change can identify the fresh instance without a background poll.
   async function recheck() {
-    if (!original || !['manual', 'running'].includes(view?.state)) return;
+    if (!original || !['manual', 'running', 'failed'].includes(view?.state)) return;
     const id = generation;
     try {
       const active = await control.inspect();
@@ -125,7 +125,8 @@ function createRestart({ platform, installed, connected, control, reopen, change
   }
 
   function reached() {
-    if (['ready', 'hint', 'codex', 'manual', 'failed'].includes(view?.state)) clear();
+    // Codex shares this connection. Its use cannot prove ChatGPT reopened.
+    if (['ready', 'hint', 'codex', 'manual'].includes(view?.state)) clear();
   }
   return { afterAdd, restart, dismiss, clear, reached, recheck, state: () => view };
 }

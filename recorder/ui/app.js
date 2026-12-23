@@ -1412,6 +1412,7 @@
     restarting: 'Restarting ChatGPT…',
     done: 'ChatGPT is ready',
     manual: 'Quit ChatGPT yourself, then reopen it',
+    failed: 'ChatGPT closed. Open it to use Call.md',
     ready: 'Ready. Open ChatGPT to use Call.md',
     hint: 'Restart ChatGPT or Codex to use Call.md',
     codex: 'Start a new Codex session',
@@ -1422,6 +1423,7 @@
     if (state === 'restarting') line.append(el('i', 'restart-arc'));
     line.append(el('span', '', restartLines[state]));
     if (state === 'manual') line.append(infoMark('Clears once ChatGPT restarts'));
+    if (state === 'failed') line.append(infoMark("Call.md couldn't reopen ChatGPT."));
     label.append(line);
     if (state === 'running') {
       const restart = button('Restart ChatGPT', 'button tonal small', () => action({ type: 'chatgpt-restart', offer: id }));
@@ -1505,8 +1507,7 @@
       label.append(name);
       if (detail) label.append(el('small', '', detail));
       const prompt = !detail && r.added && r.restart;
-      // A failed launch leaves the app closed. Use the same open-it guidance.
-      const step = prompt?.state === 'failed' ? 'ready' : prompt?.state;
+      const step = prompt?.state;
       if (step) restartPrompt(label, actions, { state: step, id: prompt.id });
       const logo = mark(id); logo.tabIndex = 0;
       if (step ? step !== 'done' : !(r.added && r.reached)) logo.classList.add('off');
@@ -1515,7 +1516,7 @@
       if (!r.added && !detail) {
         actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
       }
-      if (!step && (r.added || r.canTurnOff)) {
+      if (step !== 'running' && step !== 'restarting' && (r.added || r.canTurnOff)) {
         const menu = [['Turn off', () => action({ type: 'local-mcp-off', app: id })]];
         if (r.added) menu.unshift(['Add again', () => action({ type: 'local-mcp-add', app: id })]);
         const more = button('⋯', 'more', () => openMenu(more, menu));

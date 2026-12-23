@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { until, tick } = require('./helpers');
 const UI = require('../ui/app');
 const Summary = require('../ui/call-summary');
 const Rail = require('../ui/call-rail');
@@ -1153,4 +1154,173 @@ test('Delete I/O: a missing index does not block deletion or create an index', a
   assert.equal(fs.existsSync(f.rec.paths.index), false);
   assert.equal(fs.existsSync(f.dir), false);
   assert.equal(fs.existsSync(f.journal), false);
+});
+
+// Simulate an actual process exit, not an exception that would run cleanup.
+function crashDelete(f, boundary) {
+  const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 5000,
+    input: `
+      const fs = require('node:fs');
+      const { CallDeletes } = require('../lib/call-delete');
+      const rec = (${deleteRecorder})(${JSON.stringify(f.rec.d.dataDir)}, ${JSON.stringify(f.rec.paths)});
+      const boundary = ${JSON.stringify(boundary)};
+      const unlink = fs.unlinkSync;
+      fs.unlinkSync = file => {
+        if (boundary === 'marked' && file === ${JSON.stringify(f.info)}) process.exit(73);
+        unlink(file);
+        if (boundary === 'unlinked' && file === ${JSON.stringify(f.info)}) process.exit(73);
+      };
+      const rmdir = fs.rmdirSync;
+      fs.rmdirSync = dir => {
+        rmdir(dir);
+        if (boundary === 'removed' && dir === ${JSON.stringify(f.dir)}) process.exit(73);
+      };
+      new CallDeletes(rec).start(${JSON.stringify(f.id)}, true);
+    `,
+  });
+  assert.equal(child.status, 73, child.stderr);
+  assert.equal(fs.existsSync(f.info), boundary === 'marked');
+  assert.equal(fs.existsSync(f.dir), boundary !== 'removed');
+  if (boundary === 'unlinked') assert.deepEqual(fs.readdirSync(f.dir), []);
+  const saved = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+  assert.equal(saved.step, 'local');
+  assert.equal(saved.finalizing, true);
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+}
+
+for (const [boundary, label] of [
+  ['marked', 'after marking before metadata unlink'],
+  ['unlinked', 'after metadata unlink before rmdir'],
+  ['removed', 'after rmdir before journal unlink'],
+]) {
+  test('Delete I/O: restart completes the local checkpoint ' + label, async t => {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    await relaunchDelete(f);
+    assert.equal(fs.existsSync(f.dir), false);
+    assert.equal(fs.existsSync(f.journal), false);
+    assert.deepEqual(f.indexState(), { name: false, path: false });
+    assert.deepEqual(f.logs, [
+      { level: 'info', msg: 'call delete resumed', attempt: 1 },
+      { level: 'info', msg: 'call delete step', attempt: 1, step: 'local', outcome: 'ok' },
+      { level: 'info', msg: 'call delete finished', attempt: 1, outcome: 'ok' },
+    ]);
+  });
+}
+
+for (const change of ['new file', 'subfolder', 'changed metadata', 'replaced metadata', 'index link', 'copied metadata']) {
+  test('Delete I/O: a marked deletion stops at ' + change, async t => {
+    const f = deleteFixture(t);
+    const index = fs.readFileSync(f.rec.paths.index, 'utf8');
+    crashDelete(f, 'marked');
+    const file = path.join(f.dir, 'personal.pdf');
+    if (change === 'new file') fs.writeFileSync(file, 'keep');
+    if (change === 'subfolder') {
+      fs.mkdirSync(file);
+      fs.writeFileSync(path.join(file, 'notes'), 'keep');
+    }
+    if (change === 'changed metadata') {
+      const info = JSON.parse(fs.readFileSync(f.info, 'utf8'));
+      fs.writeFileSync(f.info, JSON.stringify({ ...info, title: 'Changed' }));
+    }
+    if (change === 'replaced metadata') {
+      fs.renameSync(f.info, f.dir + '-original');
+      fs.copyFileSync(f.dir + '-original', f.info);
+    }
+    if (change === 'index link') fs.writeFileSync(f.rec.paths.index, index);
+    if (change === 'copied metadata') {
+      fs.renameSync(f.dir, f.dir + '-original');
+      fs.mkdirSync(f.dir);
+      fs.copyFileSync(path.join(f.dir + '-original', 'info.json'), f.info);
+    }
+    const before = [f.info, f.journal, f.rec.paths.index].map(file => fs.readFileSync(file, 'utf8'));
+    await relaunchDelete(f);
+    assert.deepEqual([f.info, f.journal, f.rec.paths.index].map(file => fs.readFileSync(file, 'utf8')), before);
+    if (change === 'new file') assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+    if (change === 'subfolder') assert.equal(fs.readFileSync(path.join(file, 'notes'), 'utf8'), 'keep');
+    assert.equal(f.logs.at(-1).outcome, 'failed');
+  });
+}
+
+test('Delete I/O: a partial inventory resumes only its surviving originals', async t => {
+  const f = deleteFixture(t);
+  for (const name of ['a', 'b']) fs.writeFileSync(path.join(f.dir, name), name);
+  let removed = 0;
+  const rm = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (file, options) => {
+    if (path.dirname(file) === f.dir && ++removed === 2) throw Object.assign(new Error(), { code: 'EBUSY' });
+    rm(file, options);
+  });
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, false);
+  fs.rmSync.mock.restore();
+  assert.equal(fs.readdirSync(f.dir).length, 2);
+  await relaunchDelete(f);
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+});
+
+test('Delete I/O: finishing a deletion cannot clear a successor journal', async t => {
+  const f = deleteFixture(t);
+  const rmdir = fs.rmdirSync;
+  const successor = 'another-generation';
+  t.mock.method(fs, 'rmdirSync', dir => {
+    rmdir(dir);
+    if (dir === f.dir) {
+      const entry = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+      fs.writeFileSync(f.journal, JSON.stringify({ ...entry, generation: successor }));
+    }
+  });
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, false);
+  fs.rmdirSync.mock.restore();
+  assert.equal(JSON.parse(fs.readFileSync(f.journal, 'utf8')).generation, successor);
+});
+
+for (const boundary of ['marked', 'removed']) {
+  test('Delete I/O: persistent busy journal parks after one delayed probe at ' + boundary, async t => {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    const d = f.rec.deletes;
+    t.after(() => d.close());
+    const reads = [];
+    const unlock = lockRead(t, f.journal, { onBusy: () => reads.push(performance.now()) });
+    const begin = performance.now();
+    d.resume();
+    d.resume([f.id]); // overlapping orphan and ordinary probes
+    assert.equal(reads.length, 1);
+    await until(() => d.delayed.size === 1);
+    assert.equal(d.probes.size, 0);
+    assert.ok(performance.now() - begin < 1500);
+    const first = reads.length;
+    await until(() => f.logs.length, 5000);
+    assert.ok(reads[first] - begin >= 2500);
+    assert.equal(d.delayed.size, 0);
+    assert.equal(d.probes.size, 0);
+    assert.deepEqual(f.logs, [
+      { level: 'warn', msg: 'call delete step', attempt: 1, step: 'resume', outcome: 'failed', error_class: 'busy' },
+    ]);
+    const total = reads.length;
+    await tick(100);
+    assert.equal(unlock(), total);
+    assert.equal(fs.existsSync(f.journal), true);
+    d.retry();
+    await Promise.all(d.running.values());
+    assert.equal(fs.existsSync(f.journal), false);
+  });
+}
+
+test('Delete I/O: the one delayed probe recovers a lock lasting 1884 ms', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'marked');
+  const d = f.rec.deletes;
+  t.after(() => d.close());
+  const unlock = lockRead(t, f.info);
+  d.resume([f.id]);
+  await tick(1884);
+  assert.equal(d.delayed.size, 1);
+  assert.equal(d.checking.size, 0);
+  unlock();
+  await until(() => !fs.existsSync(f.journal), 3500);
+  assert.equal(d.delayed.size, 0);
+  assert.equal(f.logs.at(-1).outcome, 'ok');
 });

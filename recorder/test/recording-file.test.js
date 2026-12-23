@@ -1841,8 +1841,16 @@ function failMeetingRead(t, dir, match, code = 'EAGAIN', times = 1) {
   const read = fs.readFileSync;
   const file = path.join(dir, 'info.json');
   let failures = 0;
+  // Include the page caller beyond the regular-file checks and mock frames.
+  const matchesCaller = () => {
+    const limit = Error.stackTraceLimit;
+    try {
+      Error.stackTraceLimit = 24;
+      return match(new Error().stack);
+    } finally { Error.stackTraceLimit = limit; }
+  };
   t.mock.method(fs, 'readFileSync', (name, ...args) => {
-    if (name === file && failures < times && match(new Error().stack)) {
+    if (name === file && failures < times && matchesCaller()) {
       failures++;
       throw Object.assign(new Error('temporary read error'), { code });
     }

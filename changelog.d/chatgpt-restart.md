@@ -1,0 +1,1 @@
+- You can restart ChatGPT from Call.md after connecting.

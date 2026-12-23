@@ -67,6 +67,8 @@ const { Auth, isWebUrl, looksLikeApiKey, MESSAGES: AUTH_MESSAGES } = require('./
 const { savedSignIns } = require('./lib/credentials');
 const Card = require('./lib/connect-card');
 const ChatGPTDraft = require('./lib/chatgpt-draft');
+const { createRestart } = require('./lib/chatgpt-restart');
+const { processControl } = require('./lib/chatgpt-process');
 const CodexConfig = require('./lib/codex-config');
 const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
@@ -1769,6 +1771,7 @@ const installedRecheck = installedWatcher({
   },
 });
 function recheckInstalled({ force = false } = {}) {
+  chatgptRestart.recheck();
   lookUpWindowsPackages({ force });
   installedRecheck({ force });
   chatgptFound({ fresh: true });
@@ -4133,6 +4136,12 @@ async function appAction(msg) {
       setSettings({ agent_skills: { [agent.id]: adding ? r.hash : null } });
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
     }
+    case 'chatgpt-restart':
+      await chatgptRestart.restart(msg.offer);
+      return { ok: true };
+    case 'chatgpt-later':
+      chatgptRestart.dismiss(msg.offer);
+      return { ok: true };
     case 'local-mcp-add': {
       if (msg.app === 'chatgpt') return addCodexEntry();
       // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
@@ -6225,6 +6234,7 @@ function localMcpState() {
     chatgpt: {
       shown: app('chatgpt') || codexHere || connection.canTurnOff || Boolean(connection.owner),
       owner: connection.owner, cleanup: connection.state === 'cleanup', canTurnOff: connection.canTurnOff,
+      restart: added.codex ? chatgptRestart.state() : null,
       added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null,
     },
     grants: localMcpPin.held(), // { claude: { id, until }, codex: … }: who may read which call, for the call page's Allow row
@@ -6243,6 +6253,14 @@ const codexConnection = codexMcp.createConnection({
   save: (codex) => trySettings({ local_mcp: { codex } }),
   revokeGrant: () => localMcpPin.revoke('codex'),
 });
+const chatgptRestart = createRestart({
+  platform: process.platform,
+  installed: () => installedFresh().includes('chatgpt'),
+  connected: () => codexConnection.status().added,
+  control: QA_NO_BROWSER || P.isTestRun() ? { inspect: async () => null } : processControl(),
+  reopen: async file => !QA_NO_BROWSER && !P.isTestRun() && !(await shell.openPath(file)),
+  changed: () => appWindow?.refresh(),
+});
 const CODEX_PROBLEM = {
   node: 'Needs Node.js 22.12 or newer on this computer.',
   other: 'Codex already has a different Call.md entry. Remove it in Codex, then try again.',
@@ -6259,13 +6277,17 @@ function codexProblem(reason, kind) {
 }
 
 function changeCodexEntry(action) {
+  if (action === 'off') chatgptRestart.clear();
   const r = codexConnection.change(action);
   if (!r.ok) {
     log('warn', 'Codex connection change failed', { action, reason: r.reason });
     return { ok: false, message: codexProblem(r.reason, r.kind) };
   }
+  // Add is the only path that can issue or replace the active credential.
+  // A startup path refresh keeps the credential and never prompts.
+  if (action === 'add') chatgptRestart.afterAdd();
   if (appWindow && !r.skipped) appWindow.refresh();
-  return { ok: true, message: action === 'off' ? 'ChatGPT can’t read your calls now.' : 'Restart ChatGPT or Codex to use it.' };
+  return action === 'off' ? { ok: true, message: 'ChatGPT can’t read your calls now.' } : { ok: true };
 }
 
 function addCodexEntry() {
@@ -6310,6 +6332,7 @@ function localMcpRoutes() {
       return who && localMcpAdded()[who] ? who : null;
     },
     onReach: (who) => {
+      if (who === 'codex') chatgptRestart.reached();
       const s = getSettings();
       const now = new Date().toISOString();
       const reached = (s.local_mcp_reached || {})[who];

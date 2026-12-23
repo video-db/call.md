@@ -2766,7 +2766,12 @@ class Recorder {
     let saved = false;
     try {
       this.append(m, { t: 'ended', reason, duration_sec: durationSec });
-      this.finalizeFiles(m, durationSec, endedAt);
+      // A transient identity read must not skip the final files. Leave
+      // info.json recording for launch recovery if the lock outlasts Stop.
+      const until = mono() + 500;
+      const finalized = store.withInfo(path.join(m.dir, 'info.json'), active =>
+        this.finalizeFiles(m, durationSec, endedAt, active), { read: store.readInfo, deadline: () => until });
+      if (finalized !== true && await finalized !== true) throw new Error('Could not finalize recording');
       m.info.status = 'processing';
       m.info.ended_at = new Date(endedAt).toISOString();
       m.info.duration_sec = durationSec;
@@ -3227,11 +3232,11 @@ class Recorder {
     return segments;
   }
 
-  finalizeFiles(m, durationSec, endedAt) {
-    if (this.deletes.state(m.id) || !m.dir || m.dir !== P.meetingDir(this.d.dataDir, m.id)) return;
-    const active = store.readInfo(path.join(m.dir, 'info.json'));
-    if (!active || active === store.READ_BUSY || active.meeting_id !== m.id ||
-        active.capture_session_id !== m.info?.capture_session_id) return;
+  finalizeFiles(m, durationSec, endedAt, active) {
+    if (this.deletes.state(m.id) || m.dir !== P.meetingDir(this.d.dataDir, m.id) ||
+        !active || active.meeting_id !== m.id || active.capture_session_id !== m.info?.capture_session_id) {
+      throw new Error('Recording changed during finalization');
+    }
     const segments = this.writeTranscript(m, false);
     // Muted and paused stretches from events.jsonl: talk share leaves them out, and metrics.md says so.
     const events = store.readJsonLines(path.join(m.dir, 'events.jsonl'));
@@ -3252,6 +3257,7 @@ class Recorder {
     } catch (error) {
       this.log('warn', 'index.md could not be updated', { meeting: m.id, error: String(error) });
     }
+    return true;
   }
 
   // ---------------------------------------------------- pause, resume, mute
@@ -5745,7 +5751,7 @@ class Recorder {
       attendees: info.attendees || [],
       clock: { elapsedMs: () => durationSec * 1000 },
     };
-    this.finalizeFiles(fake, durationSec, lastTs);
+    this.finalizeFiles(fake, durationSec, lastTs, info);
     info.status = 'processing';
     info.ended_at = new Date(lastTs).toISOString();
     info.duration_sec = durationSec;

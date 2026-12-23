@@ -12,6 +12,16 @@ function identity(info) {
   return JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]);
 }
 
+// Earlier versions discarded the track list on a failed mix and the
+// upload handle on timeout. Absence in those records is not proof of removal.
+function unknownMedia(exp) {
+  if (!exp) return false;
+  if (exp.media_unknown) return true;
+  if (exp.reason === 'mix_failed' && !exp.tracks?.some(track => track.asset_id)) return true;
+  if (exp.source === 'mix' && exp.reason === 'no_audio' && !exp.tracks) return true;
+  return exp.save?.reason === 'timeout' && !exp.video_id && !exp.save.job_url && !exp.save.no_job;
+}
+
 // A timed-out mix can still have live jobs under resume. A status read
 // must never start a replacement export or upload just to delete a call.
 function media(info, entry) {
@@ -24,6 +34,7 @@ function media(info, entry) {
   };
   function collect(exp) {
     if (!exp) return;
+    if (unknownMedia(exp)) throw new Error('Recording assets unknown');
     ids.add(exp.video_id);
     for (const track of exp.tracks || []) {
       ids.add(track.asset_id);
@@ -224,4 +235,4 @@ class CallDeletes {
   }
 }
 
-module.exports = { CallDeletes };
+module.exports = { CallDeletes, unknownMedia };

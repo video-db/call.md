@@ -2538,3 +2538,28 @@ for (const restart of [false, true]) {
     assert.equal(rec.pendingRenames.size, 0);
   });
 }
+
+for (const [name, exp] of [
+  ['failed mix without tracks', { status: 'failed', reason: 'mix_failed', source: 'mix' }],
+  ['timed-out upload without a job URL', { ...mix, tracks: [{ asset_id: 'audio' }], save: { status: 'failed', reason: 'timeout' } }],
+]) {
+  test('Delete keeps the folder on an older ' + name + ' even on retry', async t => {
+    const f = fixture(t, true);
+    store.writeJson(f.info, { ...f.read(), export: exp });
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    assert.equal(f.rec.deletes.state(id), 'media');
+    assert.equal((await f.rec.deletes.start(id)).ok, false);
+    assert.deepEqual(f.read().export, exp);
+    assert.deepEqual(f.requests, []);
+  });
+}
+
+test('a later server recording does not erase uncertainty about a legacy failed mix', async t => {
+  const f = fixture(t, true);
+  const exp = { status: 'failed', reason: 'mix_failed', source: 'mix' };
+  f.rec.labelVideo = f.rec.renderReview = () => {};
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), export: exp, page_removed: true });
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.equal(f.rec.deletes.state(id), 'media');
+  assert.equal(f.read().export.video_id, video.videoId);
+});

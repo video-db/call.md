@@ -43,7 +43,7 @@ const ProgressDisplay = require('./progress-display'); // the number beside Proc
 const { createCaptureLog } = require('./capture-log');
 const { SERVERS } = require('./release');
 const Pages = require('./pages');
-const { CallDeletes } = require('./call-delete');
+const { CallDeletes, unknownMedia } = require('./call-delete');
 const { callsOpenIn } = require('./settings');
 const { LANGUAGES, toLanguageCode, transcriptOptions } = require('./languages');
 const Picker = require('../ui/picker');
@@ -4718,7 +4718,10 @@ class Recorder {
     const file = path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json');
     const now = this.saveRecord(meetingId);
     if (!now) return false;
-    if (save.reason === 'timeout' && now.save.job_url) save = { ...now.save, ...save };
+    if (save.reason === 'timeout') {
+      if (now.info.media_pending) return false;
+      save = now.save.job_url || now.save.stage === 'video' ? { ...now.save, ...save } : { ...save, no_job: true };
+    }
     now.info.export = { ...now.exp, ...extra, save };
     delete now.info.export.status_check;
     store.writeJson(file, now.info);
@@ -5373,6 +5376,7 @@ class Recorder {
     }
     // A server recording can win after local mixing has already exported audio.
     const mix = was?.resume || was;
+    if (unknownMedia(mix)) record = { ...record, media_unknown: true };
     if (!record.tracks && mix?.tracks) record = { ...record, tracks: mix.tracks };
     if (!record.render && mix?.render?.job_url) record = { ...record, render: mix.render };
     if (record.source === 'file' && !record.length_sec) record = { ...record, length_sec: Number(info.duration_sec) || null };
@@ -5456,6 +5460,7 @@ class Recorder {
     const prior = info.export;
     const resume = mixed && reason === 'timeout' && prior?.status === 'pending' ? prior : prior?.resume;
     info.export = { status: 'failed', reason, at: new Date().toISOString(), ...(resume ? { resume } : {}), ...(file ? { source: 'file' } : mixed ? { source: 'mix' } : {}) };
+    if (unknownMedia(prior)) info.export.media_unknown = true;
     if (!resume && prior?.tracks) info.export.tracks = prior.tracks;
     if (!resume && prior?.result) info.export.result = prior.result;
     if (info.status === 'processing') info.status = 'complete';

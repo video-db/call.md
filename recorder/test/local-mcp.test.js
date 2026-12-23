@@ -485,7 +485,7 @@ test('main.js declares each function once, so no later one shadows another', () 
   assert.deepEqual(Object.entries(seen).filter(([, n]) => n > 1), []);
 });
 
-const LM_NOTE = { read: () => ({}), write: () => {} };
+
 
 /**
  * Connect and the call page, run: main.js's own appAction and every declaration of what it uses for the desktop apps,
@@ -518,17 +518,24 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
     openWeb: () => {}, IS_LINUX: false, launchProgram: () => {}, spawn: () => {},
     assistantAppPath: ({ id }) => `/Applications/${id}.app`,
     clipboard: { writeText: (t) => { seen.copied.push(t); if (clipboardWorks) board = t; else throw new Error('no clipboard'); }, readText: () => board },
-    LOCAL_MCP_SCRIPT: '/app/plugin/scripts/mcp-desktop.mjs', codexNote: LM_NOTE,
-    codexMcp: {
-      findNode: () => (codex.node === null ? null : { file: '/n', version: '22.22.2' }),
-      addEntry: (o) => (seen.codex.push(['add', o.token]), codex.add || { ok: true }),
-      removeEntry: () => (seen.codex.push(['remove']), codex.remove || { ok: true }),
-      entryState: () => 'added',
-    },
+    codexConnection: null,
   });
-  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpBundle', 'localMcpUndoAdd', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
+  const C = require('../lib/codex-mcp');
+  const env = { CODEX_HOME: path.join(dir, 'codex'), CALL_MD_STANDALONE_DATA: dir };
+  if (codex.add?.reason === 'other' || codex.add?.reason === 'uncertain' || codex.remove?.reason === 'other') {
+    fs.mkdirSync(env.CODEX_HOME);
+    fs.writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), codex.add?.reason === 'uncertain' ? '[' : '[mcp_servers.call-md]\ncommand = "mine"\n');
+  }
+  context.codexConnection = C.createConnection({
+    data: dir, kind: 'standalone', script: '/app/plugin/scripts/mcp-desktop.mjs', env, tokens,
+    node: () => codex.node === null ? null : { file: '/n' },
+    note: { write(v) { this.value = v; seen.codex.push(v.owner ? 'add' : 'remove'); }, read() { return this.value || {}; } },
+    enabled: () => state.added.codex, save: (on) => context.trySettings({ local_mcp: { codex: on } }),
+    revokeGrant: () => pin.revoke('codex'),
+  });
+  vm.runInContext([...['askDesktopAssistant', 'askUnsetIsStale', 'localMcpBundle', 'localMcpUndoAdd', 'changeCodexEntry', 'addCodexEntry', 'removeCodexEntry'].flatMap((n) => declarations(main, n)), 'const LOCAL_MCP_NOT_SAVED = "x"; const codexProblem = (r) => ["settings", "credential"].includes(r) ? "x" : `codex:${r}`;', ...declarations(main, 'appAction')].join('\n'), context);
   const act = async (msg) => JSON.parse(JSON.stringify(await context.appAction({ id: ID, ...msg }))); // across the VM's realm
-  return { seen, pin, tokens, state, dir, act };
+  return { seen, pin, tokens, state, dir, act, env };
 }
 
 test('the call page, run: Ask alone never shares; Allow does, and then Ask opens the Claude app on that call', async () => {
@@ -638,7 +645,8 @@ test('ChatGPT and Codex, run: Add writes Codex\'s own token into its entry; Allo
   const r = pageRun();
   assert.deepEqual(await r.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: true, message: 'Restart ChatGPT or Codex to use it.' });
   const token = r.tokens.get('codex');
-  assert.deepEqual(r.seen.codex, [['add', token]], 'the entry carries Codex\'s own token');
+  assert.deepEqual(r.seen.codex, ['add']);
+  assert.ok(require('../lib/codex-mcp').parseToml(fs.readFileSync(path.join(r.env.CODEX_HOME, 'config.toml'), 'utf8')).mcp_servers['call-md'].env.CALL_MD_ASSISTANT_TOKEN === token);
   assert.notEqual(token, r.tokens.get('claude'));
   await r.act({ type: 'local-share', apps: ['codex'] });
   assert.equal(r.pin.get('codex'), ID);
@@ -649,7 +657,7 @@ test('ChatGPT and Codex, run: Add writes Codex\'s own token into its entry; Allo
   assert.deepEqual(await r.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: true, message: 'ChatGPT can’t read your calls now.' });
   assert.equal(r.tokens.who(token), null, 'revoked');
   assert.equal(r.pin.get('codex'), null, 'its grant is gone');
-  assert.deepEqual(r.seen.codex.at(-1), ['remove']);
+  assert.equal(r.seen.codex.at(-1), 'remove');
 });
 
 test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing half-added', async () => {
@@ -662,7 +670,7 @@ test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing h
   const unsaved = pageRun({ failSettings: true });
   assert.deepEqual(await unsaved.act({ type: 'local-mcp-add', app: 'chatgpt' }), { ok: false, message: 'x' });
   assert.equal(unsaved.tokens.get('codex'), null);
-  assert.deepEqual(unsaved.seen.codex.map((c) => c[0]), ['add', 'remove'], 'the entry it wrote is taken out again');
+  assert.deepEqual(unsaved.seen.codex, ['add', 'remove'], 'the entry it wrote is taken out again');
   // Turn off: the token goes first, so ChatGPT reads nothing more even when the rest fails.
   const off = pageRun({ added: { claude: false, codex: true }, failSettings: true });
   const token = off.tokens.issue('codex');
@@ -670,10 +678,22 @@ test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing h
   assert.deepEqual(await off.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'x' });
   assert.equal(off.tokens.who(token), null);
   assert.equal(off.pin.get('codex'), null);
-  const linked = pageRun({ added: { claude: false, codex: true }, codex: { remove: { ok: false, reason: 'link' } } });
-  const t2 = linked.tokens.issue('codex');
-  assert.deepEqual(await linked.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'codex:link' });
-  assert.equal(linked.tokens.who(t2), null, 'revoked even so');
+  const linked = pageRun();
+  await linked.act({ type: 'local-mcp-add', app: 'chatgpt' });
+  const t2 = linked.tokens.get('codex');
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === path.join(linked.env.CODEX_HOME, 'config.toml')) throw new Error('busy');
+    return rename(from, to);
+  };
+  try {
+    assert.deepEqual(await linked.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'codex:cleanup' });
+    assert.equal(linked.tokens.who(t2), null, 'revoked even so');
+    assert.equal(linked.state.added.codex, false);
+    assert.equal((await linked.act({ type: 'local-mcp-add', app: 'chatgpt' })).message, 'codex:unverified');
+  } finally {
+    fs.renameSync = rename;
+  }
 });
 
 test('ChatGPT and Codex, run: Turn off with an entry that isn\'t Call.md\'s revokes and says where it is; Add again reads strictly first', async () => {
@@ -774,7 +794,7 @@ test('ChatGPT and Codex, run: its setup changes run one at a time in their own q
   const again = r.act({ type: 'local-mcp-add', app: 'chatgpt' });
   assert.equal((await off).ok, true);
   assert.equal((await again).ok, true);
-  assert.deepEqual(r.seen.codex.map((c) => c[0]), ['add', 'remove', 'add'], 'Turn off, then Add, in that order');
+  assert.deepEqual(r.seen.codex, ['add', 'remove', 'add'], 'Turn off, then Add, in that order');
   assert.equal(r.state.added.codex, true);
   assert.ok(r.tokens.get('codex'));
   release('');

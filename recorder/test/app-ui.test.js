@@ -439,6 +439,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     }
     get className() { return [...this._classes].join(' '); }
     set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get childElementCount() { return this.children.filter(child => child.tagName !== "#text").length; }
     get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
     set textContent(v) { this.children.forEach(resetFocusIfRemoved); this._text = String(v); this.children = []; }
     get firstChild() { return this.children[0] || null; }
@@ -1016,4 +1017,14 @@ test('a held deletion row shows Deleting without actions while other rows remain
   assert.equal(second.querySelector('.row-more').disabled, false);
   await second.querySelector('.row-more').click();
   assert.ok(app.doc.querySelector('.row-menu'));
+});
+
+test('Connect keeps Turn off reachable for a disconnected owner before refresh', async () => {
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: false, canTurnOff: true } } });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.ok(row.textContent.includes('Add'));
+  await row.querySelector('.more').click();
+  assert.equal(app.doc.querySelector('.row-menu button').textContent, 'Turn off');
 });

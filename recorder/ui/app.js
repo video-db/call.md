@@ -1474,10 +1474,13 @@
       if (!(r.added && r.reached)) logo.classList.add('off');
       const state = !r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet';
       tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
-      if (r.added) {
-        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: id })], ['Turn off', () => action({ type: 'local-mcp-off', app: id })]]));
+      if (r.added || r.canTurnOff) {
+        const menu = [['Turn off', () => action({ type: 'local-mcp-off', app: id })]];
+        if (r.added) menu.unshift(['Add again', () => action({ type: 'local-mcp-add', app: id })]);
+        const more = button('⋯', 'more', () => openMenu(more, menu));
         more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
-      } else {
+      }
+      if (!r.added) {
         actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
       }
       row.append(logo, label, actions); here.append(row);

@@ -13,7 +13,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
+import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, RECONNECT, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
 import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
 import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles, extensionLine } from '../scripts/build-mcpb.mjs';
 
@@ -114,12 +114,26 @@ test('a whole session: no call chosen, then the chosen call as text only', async
   assert.equal(wrong.result.isError, true, 'no argument names a call');
 });
 
+test('Codex speaks only to the bound profile, and malformed routes never try standalone', async (t) => {
+  const standalone = await app(), plugin = await app();
+  t.after(() => { standalone.server.close(); plugin.server.close(); });
+  const id = require('../recorder/lib/paths').profileId(plugin.data);
+  const route = [plugin.data, id];
+  assert.equal(findApp(standalone.env, route)?.port, plugin.port);
+  for (const bad of [[plugin.data], [id], ['relative', id], [plugin.data, ''], [standalone.data, id], [...route, id], [...route, ...route]]) {
+    assert.equal(findApp(standalone.env, bad), null);
+  }
+  fs.unlinkSync(path.join(plugin.data, 'recorder.json'));
+  assert.equal(findApp(standalone.env, route), null);
+  assert.equal(RECONNECT, 'Reconnect in Call.md › Connect, then restart ChatGPT');
+});
+
 test('with the pilot off, or the app closed, every tool says so and nothing else', async (t) => {
   const a = await app({ on: false });
   t.after(() => a.server.close());
   for (const tool of DESKTOP_TOOLS) {
     const args = tool.name === 'finish_check' ? { challenge: 'x', calendar_result: 'read' } : tool.name === 'save_upcoming_meetings' ? { events: [] } : {};
-    assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, OFF, tool.name);
+    assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, RECONNECT, tool.name);
     assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_STANDALONE_DATA: tmp() } })).content[0].text, NOT_OPEN, tool.name);
     assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_ASSISTANT_TOKEN: '' } })).content[0].text, OFF, `${tool.name}: no token of its own`);
   }

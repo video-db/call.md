@@ -4143,7 +4143,7 @@ async function appAction(msg) {
       try {
         had = Boolean(localMcpTokens.current('claude')); // Add again keeps the token the installed extension has
       } catch (error) {
-        log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+        log('warn', 'could not read the desktop assistants\' keys', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
       const before = localMcpAdded().claude;
@@ -4151,7 +4151,7 @@ async function appAction(msg) {
       try {
         file = localMcpBundle(localMcpTokens.issue('claude'));
       } catch (error) {
-        log('warn', 'could not make the Claude app\'s extension', { error: String(error && error.message).slice(0, 200) });
+        log('warn', 'could not make the Claude app\'s extension', { reason: 'credential' });
         if (!had) localMcpUndoAdd('claude', null);
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
@@ -4167,7 +4167,7 @@ async function appAction(msg) {
       }
       if (problem) {
         // Claude never saw it: a first Add is taken back whole (setting, copy and key); Add again leaves what works.
-        log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        log('warn', 'could not open the Claude app\'s extension', { reason: 'open' });
         if (!had) {
           trySettings({ local_mcp: { claude: before } });
           localMcpUndoAdd('claude', file);
@@ -4183,7 +4183,7 @@ async function appAction(msg) {
       try {
         localMcpTokens.revoke('claude');
       } catch (error) {
-        log('warn', 'could not revoke the Claude app\'s token', { error: String(error && error.message).slice(0, 200) });
+        log('warn', 'could not revoke the Claude app\'s token', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
       if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
@@ -6199,16 +6199,17 @@ const localMcpChecks = localMcp.createChecks();
 // Each assistant's own token, written into its own setup when it is added; never the name a request gives.
 const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
 /** Which desktop assistants are added: { claude, codex }. */
-function localMcpAdded(s = getSettings()) {
+function localMcpAdded(s = getSettings(), connection = codexConnection.status()) {
   const v = s.local_mcp && typeof s.local_mcp === 'object' ? s.local_mcp : {};
-  return { claude: v.claude === true, codex: v.codex === true };
+  return { claude: v.claude === true, codex: v.codex === true && connection.added };
 }
 /** Claude Desktop's extension inside the app (scripts/build-mcpb.mjs; not in a development checkout). */
 const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
 /** For the Connect page: { claude: { shown, added, reached } }. Shown only when the Claude app is on this computer. */
 function localMcpState() {
   const s = getSettings();
-  const added = localMcpAdded(s);
+  const connection = codexConnection.status();
+  const added = localMcpAdded(s, connection);
   const reached = s.local_mcp_reached && typeof s.local_mcp_reached === 'object' ? s.local_mcp_reached : {};
   const used = s.local_mcp_used && typeof s.local_mcp_used === 'object' ? s.local_mcp_used : {};
   const app = (id) => Boolean(assistantRoutes().find((r) => r.id === id)?.app);
@@ -6221,77 +6222,54 @@ function localMcpState() {
   return {
     claude: { shown: app('claude'), added: added.claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
     // ChatGPT and Codex: shown when the ChatGPT app or Codex's folder is here (both read Codex's list of MCP servers).
-    chatgpt: { shown: app('chatgpt') || codexHere, added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null },
+    chatgpt: { shown: app('chatgpt') || codexHere || connection.canTurnOff, canTurnOff: connection.canTurnOff, added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null },
     grants: localMcpPin.held(), // { claude: { id, until }, codex: … }: who may read which call, for the call page's Allow row
   };
 }
 /** The server Codex and the ChatGPT app start, with the person's own Node.js (lib/codex-mcp.js). */
 const LOCAL_MCP_SCRIPT = path.join(PLUGIN.root, 'scripts', 'mcp-desktop.mjs');
-/** Where Call.md remembers a final newline it had to add to Codex's config.toml, to take it out with its entry. */
-const codexNote = { read: () => store.readJson(path.join(DATA, 'codex-entry.json'), {}), write: (v) => store.writeJson(path.join(DATA, 'codex-entry.json'), v) };
+const codexReceipt = path.join(DATA, 'codex-entry.json');
+const codexConnection = codexMcp.createConnection({
+  data: DATA,
+  kind: standaloneAppPath() ? 'standalone' : path.basename(path.dirname(DATA)) === 'data' ? 'plugin' : 'other',
+  script: LOCAL_MCP_SCRIPT,
+  note: { read: () => localMcp.readJsonStrict(codexReceipt) || {}, write: (v) => store.writeJson(codexReceipt, v) },
+  tokens: localMcpTokens,
+  enabled: () => getSettings().local_mcp?.codex === true,
+  save: (codex) => trySettings({ local_mcp: { codex } }),
+  revokeGrant: () => localMcpPin.revoke('codex'),
+});
 const CODEX_PROBLEM = {
   node: 'Needs Node.js 22.12 or newer on this computer.',
   other: 'Codex already has a different Call.md entry. Remove it in Codex, then try again.',
 };
-const codexProblem = (reason) => CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
-/**
- * Add for ChatGPT and Codex, on the person's click: Codex's own token, then Call.md's entry in Codex's list with it,
- * then the setting, each checked; a step that fails undoes the ones before it (a token Codex already had stays).
- */
-function addCodexEntry() {
-  // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
-  let had;
-  try {
-    had = Boolean(localMcpTokens.current('codex'));
-  } catch (error) {
-    log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  let token;
-  try {
-    token = localMcpTokens.issue('codex');
-  } catch (error) {
-    log('warn', 'could not make Codex\'s token', { error: String(error && error.message).slice(0, 200) });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
-  log(r.ok ? 'info' : 'warn', 'add Call.md to Codex', { ok: r.ok, ...(r.reason ? { reason: r.reason } : {}) });
+// Keep the existing notice until the ownership and recovery wording is approved.
+function codexProblem(reason, kind) {
+  if (['foreign', 'cleanup', 'unverified'].includes(reason)) return CODEX_PROBLEM.other;
+  if (reason === 'settings' || reason === 'credential') return LOCAL_MCP_NOT_SAVED;
+  return CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
+}
+
+function changeCodexEntry(action) {
+  const r = codexConnection.change(action);
   if (!r.ok) {
-    if (!had) localMcpUndoAdd('codex', null);
-    return { ok: false, message: codexProblem(r.reason) };
+    log('warn', 'Codex connection change failed', { action, reason: r.reason });
+    return { ok: false, message: codexProblem(r.reason, r.kind) };
   }
-  if (!trySettings({ local_mcp: { codex: true } })) {
-    if (!had) {
-      codexMcp.removeEntry({ note: codexNote });
-      localMcpUndoAdd('codex', null);
-    }
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  return { ok: true, message: 'Restart ChatGPT or Codex to use it.' };
+  if (appWindow && !r.skipped) appWindow.refresh();
+  return { ok: true, message: action === 'off' ? 'ChatGPT can’t read your calls now.' : 'Restart ChatGPT or Codex to use it.' };
 }
-/** Turn off for ChatGPT and Codex: its token and grant go first, then its entry and the setting, each checked. */
+
+function addCodexEntry() {
+  return changeCodexEntry('add');
+}
+
 function removeCodexEntry() {
-  localMcpPin.revoke('codex');
-  try {
-    localMcpTokens.revoke('codex');
-  } catch (error) {
-    log('warn', 'could not revoke Codex\'s token', { error: String(error && error.message).slice(0, 200) });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  const r = codexMcp.removeEntry({ note: codexNote });
-  if (!r.ok && r.reason !== 'other') return { ok: false, message: codexProblem(r.reason) };
-  if (!trySettings({ local_mcp: { codex: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  if (appWindow) appWindow.refresh();
-  // Off, and its key revoked; the entry there isn't Call.md's to remove, so the person is told where it is.
-  if (!r.ok) return { ok: false, message: codexProblem('other') };
-  return { ok: true, message: 'ChatGPT can’t read your calls now.' };
+  return changeCodexEntry('off');
 }
-/** Codex's entry, brought up to date at launch: the app or Node.js may have moved since it was added. */
+
 function refreshCodexEntry() {
-  const token = localMcpTokens.get('codex');
-  if (!localMcpAdded().codex || !token || codexMcp.entryState() !== 'added') return;
-  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
-  if (!r.ok) log('warn', 'could not bring Codex\'s Call.md entry up to date', { reason: r.reason });
+  if (getSettings().local_mcp?.codex) changeCodexEntry('refresh');
 }
 const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
 /**
@@ -6312,8 +6290,8 @@ function localMcpBundle(token) {
 function localMcpUndoAdd(who, file) {
   try {
     localMcpTokens.revoke(who);
-  } catch (error) {
-    log('warn', 'could not undo a desktop assistant\'s token', { error: String(error && error.message).slice(0, 200) });
+  } catch {
+    log('warn', 'could not undo a desktop assistant\'s token', { reason: 'credential' });
   }
   if (file) fs.rmSync(file, { force: true });
 }

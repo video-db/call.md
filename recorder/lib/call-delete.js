@@ -104,6 +104,7 @@ class CallDeletes {
       entry = { id, identity: identity(info), owner: info.media_owner, step: 'page', removed: [] };
       this.pending.set(id, entry);
     }
+    this.rec.writing?.get(id)?.abort();
     const task = Promise.resolve().then(() => this.remove(entry)).then(() => {
       this.pending.delete(id);
       return { ok: true };

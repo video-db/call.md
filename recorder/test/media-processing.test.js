@@ -2438,3 +2438,31 @@ test('Delete recovers the accepted upload after a crash with the file stage stil
   assert.equal(next.mediaWrites.size, 0);
   assert.equal(f.read(), null);
 });
+
+for (const method of ['summarizeMeeting', 'coachReview']) {
+  for (const fail of [false, true]) {
+    test('Delete discards a late ' + method + (fail ? ' failure' : ' reply') + ' without recreating the folder', async t => {
+      const f = actionFixture(t, 'title');
+      const dir = path.dirname(f.info);
+      const { renderSummaryMarkdown } = require('../lib/export-md');
+      store.writeFileAtomic(path.join(dir, 'summary.md'), renderSummaryMarkdown({ title: 'Meeting', startedAt: Date.now(), durationSec: 120 }));
+      const reply = Promise.withResolvers();
+      let requests = 0;
+      const client = await f.rec.client();
+      client.generateText = () => { requests++; return reply.promise; };
+      f.rec.client = async () => client;
+      const writing = f.rec[method](id);
+      await until(() => requests === 1);
+      const deleting = f.rec.deletes.start(id, true);
+      assert.equal(await f.rec.summarizeMeeting(id), null);
+      assert.equal(await f.rec.coachReview(id), null);
+      assert.ok((await deleting).ok);
+      assert.equal(fs.existsSync(dir), false);
+      if (fail) reply.reject(new Error('Offline'));
+      else reply.resolve(JSON.stringify({ headline: 'Private review', overview: [{ text: 'Private summary', source: 0 }] }));
+      await writing;
+      assert.equal(requests, 1);
+      assert.equal(fs.existsSync(dir), false);
+    });
+  }
+}

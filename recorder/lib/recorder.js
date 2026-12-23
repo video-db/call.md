@@ -5491,7 +5491,15 @@ class Recorder {
    * mixed recording, once: one whose mix already failed is left as it is.
    */
   resumeExportPolls() {
-    this.deletes.resume();
+    const discovery = this.deletes.resume();
+    if (!discovery) return this.resumeKnownMeetings();
+    discovery.then(() => {
+      if (!this.closed) this.resumeKnownMeetings();
+    }).catch(error => this.log('warn', 'could not resume meetings', { error: String(error) }));
+    return [];
+  }
+
+  resumeKnownMeetings() {
     const recovered = [];
     for (const [index, id] of P.listMeetingIds(this.d.dataDir).entries()) {
       if (this.m?.id === id) continue;

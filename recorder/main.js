@@ -4007,6 +4007,7 @@ function askHere(msg) {
 }
 
 async function appState() {
+  if (recorder?.deletes?.discovery) await recorder.deletes.discovery;
   const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
   for (const [i, call] of calls.entries()) {
     const deletion = recorder?.deletes?.state(call.id);

@@ -75,21 +75,39 @@ class CallDeletes {
     return this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
   }
 
-  resume() {
+  discover() {
     let files;
     try { files = fs.readdirSync(this.dir); } catch (error) {
+      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
       if (error.code !== 'ENOENT') this.rec.log('warn', 'Could not read pending call deletions');
-      return;
+      return [];
     }
+    const entries = [];
     for (const file of files) {
-      const entry = store.readJson(path.join(this.dir, file));
-      if (P.isMeetingId(entry?.id) && path.basename(this.file(entry.id)) === file) this.pending.set(entry.id, entry);
+      if (!file.endsWith('.json')) continue;
+      const entry = store.readInfo(path.join(this.dir, file));
+      if (entry === store.READ_BUSY) return store.READ_BUSY;
+      if (P.isMeetingId(entry?.id) && path.basename(this.file(entry.id)) === file) entries.push(entry);
     }
-    this.retry();
+    return entries;
+  }
+
+  resume() {
+    if (this.discovery) return this.discovery;
+    // A busy journal is not an empty journal. Publish the whole set together
+    // before any normal meeting recovery or Calls list read can proceed.
+    const wait = store.withInfo(this.dir, entries => {
+      for (const entry of entries) {
+        if (!this.pending.has(entry.id)) this.pending.set(entry.id, entry);
+      }
+      for (const id of this.pending.keys()) this.start(id);
+    }, { read: () => this.discover(), cancelled: () => this.rec.closed });
+    if (wait) this.discovery = wait.finally(() => { this.discovery = null; });
+    return this.discovery;
   }
 
   retry() {
-    for (const id of this.pending.keys()) this.start(id);
+    return this.resume();
   }
 
   start(id, confirmed = false) {

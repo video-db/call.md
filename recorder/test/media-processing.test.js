@@ -2466,3 +2466,39 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
     });
   }
 }
+
+for (const method of ['readdirSync', 'readFileSync']) {
+  test('Launch waits for a busy deletion journal before resuming calls (' + method + ')', async t => {
+    const f = actionFixture(t, 'title');
+    f.replies.deleteAsset = () => { throw new Error('Offline'); };
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    const next = f.make();
+    const target = method === 'readdirSync' ? next.deletes.dir : next.deletes.file(id);
+    const read = fs[method];
+    let busy = true, attempts = 0;
+    t.mock.method(fs, method, (file, ...args) => {
+      if (file === target && busy) {
+        attempts++;
+        throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+      }
+      return read(file, ...args);
+    });
+    const resume = t.mock.method(next, 'resumeKnownMeetings');
+    next.resumeExportPolls();
+    const discovery = next.deletes.discovery;
+    assert.ok(discovery);
+    assert.equal(next.deletes.retry(), discovery);
+    await until(() => attempts >= 2);
+    assert.equal(resume.mock.callCount(), 0);
+    assert.ok(f.read());
+    busy = false;
+    await discovery;
+    await until(() => next.deletes.state(id) === 'media');
+    assert.equal(resume.mock.callCount(), 1);
+    assert.deepEqual(f.requests.map(([name]) => name), ['deleteAsset', 'deleteAsset']);
+    f.replies.deleteAsset = undefined;
+    next.deletes.retry();
+    await until(() => !next.deletes.running.has(id));
+    assert.equal(f.read(), null);
+  });
+}

@@ -809,6 +809,17 @@ test('Delete requires confirmation once, Cancel does nothing and a retry skips t
   assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
 });
 
+test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {
+  const kept = { id: 'keep', state: 'ready', startedAt: 1000 };
+  const deleting = { id: 'remove', state: 'ready', startedAt: 2000, deletion: 'deleting' };
+  const app = mountListApp({ calls: [deleting, kept] });
+  await new Promise(resolve => setImmediate(resolve));
+  app.pushState({ calls: [kept] });
+  assert.equal(app.doc.querySelector('.call-row.leaving')?.dataset.callId, deleting.id);
+  await new Promise(resolve => setTimeout(resolve, 210));
+  assert.deepEqual(app.doc.querySelectorAll('.call-row').map(row => row.dataset.callId), [kept.id]);
+});
+
 test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {
   const now = Date.now();
   const baseCalls = [

@@ -830,7 +830,7 @@
     visible.push(...visibleCalls([...S.leaving.values()], S.query));
     if (S.leaving.size) visible.sort((a, b) => time(b.startedAt) - time(a.startedAt));
     const liveKey = live ? [liveId, live.title, live.subtitle, live.paused] : null;
-    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], [...S.leaving.keys()], groupDate(Date.now())]);
     if (!content.classList.contains('list-content')) {
       content.className = 'content list-content';
       content.replaceChildren();

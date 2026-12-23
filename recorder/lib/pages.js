@@ -836,7 +836,7 @@ class PageQueue {
 
   // Receipt promotion and local removal are separate effects. A restore
   // can start between them. Never write back the discovery snapshot.
-  reconcileRemoval(id, info, expected, removalOnly) {
+  reconcileRemoval(id, info, expected, removalOnly, writeInfo) {
     const dir = this.dir(id);
     const identity = pageIdentity(id, info);
     const version = receiptVersion(expected);
@@ -851,14 +851,14 @@ class PageQueue {
           pageIdentity(id, latest) !== identity || requestBinding(id, latest) !== ack.binding ||
           (removalOnly && !this.owns(latest))) return latest;
       this.applyRemoval(latest);
-      store.writeJson(this.file(id), latest);
+      writeInfo(this.file(id), latest);
       return latest;
     });
     return result === SUPERSEDED ? null : result;
   }
 
   // Reconcile before scheduling and again after each wait before dispatch.
-  readForResume(id, explicit = false, info = store.readInfo(this.file(id)), { removalOnly = false } = {}) {
+  readForResume(id, explicit = false, info = store.readInfo(this.file(id)), { removalOnly = false, writeInfo = store.writeJson, receiptWrite } = {}) {
     const file = this.file(id);
     const attempt = attemptKey(id, info);
     const active = this.jobs.get(id);
@@ -876,7 +876,7 @@ class PageQueue {
       const candidate = staged?.ack ?? ack;
       if (removalOnly && !matchesRemoval(candidate, target, info.shared_page?.id, info.page_creation?.attempt)) return info;
       if (staged && !staged.archived) {
-        const guard = { version: staged.version, staged: staged.file, replay: staged,
+        const guard = { receiptWrite, version: staged.version, staged: staged.file, replay: staged,
           owns: latest => ownsStage(id, latest, staged) };
         const latest = this.compareAndSwapReceipt(id, guard, staged.ack);
         if (!guard.saved) return store.READ_BUSY;
@@ -885,7 +885,7 @@ class PageQueue {
       }
       if (matchesRemoval(ack, target, info.shared_page?.id, info.page_creation?.attempt) && !uncertainPage(info)) {
         if (ack.binding !== requestBinding(id, info)) return info;
-        return this.reconcileRemoval(id, info, ack, removalOnly);
+        return this.reconcileRemoval(id, info, ack, removalOnly, writeInfo);
       }
       if (removalOnly || !attempt || patchConflict(id, info, ack)) return info;
       if (ack?.attempt !== attempt && info.page_pending.post_in_flight) {
@@ -894,7 +894,7 @@ class PageQueue {
         const event = events.findLast(e => e?.attempt === attempt && e.t === 'page_created');
         if (!event || receiptVersion(ack) !== (event.previousReceipt ?? null) ||
             (event.binding && event.binding !== requestBinding(id, info))) return info;
-        const guard = { version: receiptVersion(ack), owns: latest => attemptKey(id, latest) === attempt &&
+        const guard = { receiptWrite, version: receiptVersion(ack), owns: latest => attemptKey(id, latest) === attempt &&
           (!event.binding || event.binding === requestBinding(id, latest)) };
         ack = { ...event, method: 'POST', creation: creationReceipt(id, info.page_owner, event) };
         const latest = this.compareAndSwapReceipt(id, guard, ack);
@@ -927,7 +927,7 @@ class PageQueue {
         // is a local no-op, never a second PATCH.
         info.page_pending = {};
       }
-      store.writeJson(file, info);
+      writeInfo(file, info);
       return info;
     } catch (error) {
       if (explicit && !store.TRANSIENT_IO.has(error.code)) throw error;
@@ -1351,7 +1351,8 @@ class PageQueue {
               (!raw || this.quitting() || this.copyOffer(id, raw) !== job.generation.offer)) {
             return { conflict: copyFailure() };
           }
-          const info = this.readForResume(id, true, raw);
+          remove?.checkCurrent?.();
+          const info = this.readForResume(id, true, raw, remove);
           if (info === store.READ_BUSY) return info;
           const receipt = readReceipt(this.acknowledgementFile(id));
           if (receipt === store.READ_BUSY) return receipt;
@@ -1635,7 +1636,7 @@ class PageQueue {
     return result;
   }
 
-  async remove(id, { timeoutMs, onError, receiptWrite } = {}) {
+  async remove(id, { timeoutMs, onError, receiptWrite, writeInfo = store.writeJson, checkCurrent } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
@@ -1654,7 +1655,8 @@ class PageQueue {
     const posting = job.posting;
     const owner = this.owner();
     const recovering = job.generation?.recovery;
-    const intent = { isCurrent, owner, posting, onError, receiptWrite, cancellingRestore: job.generation?.restore && !posting };
+    const intent = { isCurrent, owner, posting, onError, receiptWrite, writeInfo, checkCurrent,
+      cancellingRestore: job.generation?.restore && !posting };
     if (posting && posting.owner === owner) {
       posting.takeDown = true;
       posting.persist?.();
@@ -1696,7 +1698,7 @@ class PageQueue {
           }
           const snapshot = first;
           first = undefined;
-          return this.readForResume(id, false, snapshot);
+          return this.readForResume(id, false, snapshot, intent);
         },
         cancelled: () => this.closed || !isCurrent(),
       });
@@ -1729,7 +1731,7 @@ class PageQueue {
     if (blocked) return blocked;
     if (initial && !initial.media_owner) {
       try {
-        const read = await this.verifyLegacy(id, initial);
+        const read = await this.verifyLegacy(id, initial, intent.writeInfo);
         if (!isCurrent() || this.closed) return pending();
         initial = this.verifiedPage(initial, read);
       } catch (error) {
@@ -1751,7 +1753,7 @@ class PageQueue {
             info.shared_page || JSON.stringify(info.page_pending) !== work) return pending('invalid');
         this.applyRemoval(info);
         try {
-          store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+          intent.writeInfo(this.file(id), info, store.FILE_MODE, { tries: 1 });
         } catch (error) {
           if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
           throw error;
@@ -1804,7 +1806,7 @@ class PageQueue {
           if (removalTarget(id, intent, info) !== target) return pending('invalid');
           this.applyRemoval(info);
           try {
-            store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+            intent.writeInfo(this.file(id), info, store.FILE_MODE, { tries: 1 });
           } catch (error) {
             if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
             throw error;

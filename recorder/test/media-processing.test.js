@@ -3062,3 +3062,52 @@ test('Delete keeps replacement metadata across an offline media retry', async t 
   assert.ok(f.read());
   assert.ok(fs.existsSync(next.deletes.file(id)));
 });
+
+test('Delete binds the video before a crash immediately after confirmation', async t => {
+  const f = actionFixture(t, 'title');
+  const journal = f.rec.deletes.file(id);
+  const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 5000,
+    input: `
+      const { CallDeletes } = require('../lib/call-delete');
+      const store = require('../lib/store');
+      const write = store.writeJson;
+      store.writeJson = (file, ...args) => {
+        write(file, ...args);
+        if (file === ${JSON.stringify(journal)}) process.exit(73);
+      };
+      const d = { dataDir: ${JSON.stringify(f.rec.d.dataDir)} };
+      new CallDeletes({ d }).start(${JSON.stringify(id)}, true);
+    `,
+  });
+  assert.equal(child.status, 73, child.stderr);
+  const first = fs.readFileSync(journal, 'utf8');
+  assert.equal(JSON.parse(first).step, 'page');
+  const original = f.read();
+  const replacement = { ...original, export: { ...original.export, video_id: 'other-video' } };
+  store.writeJson(f.info, replacement);
+  const next = f.make();
+  next.resumeExportPolls();
+  await Promise.all(next.deletes.running.values());
+  assert.deepEqual(removed(f), []);
+  assert.deepEqual(f.read(), replacement);
+  assert.equal(fs.readFileSync(journal, 'utf8'), first);
+});
+
+test('Delete advances the confirmed metadata proof for guarded page and owner writes', async t => {
+  const f = deleteLog(t);
+  const { media_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  f.replies.owner = true;
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.equal(f.rec.deletes.state(id), 'media');
+  assert.equal(f.read().page_removed, true);
+  assert.equal(f.read().media_owner, media_owner);
+  f.replies.deleteAsset = undefined;
+  const next = f.make();
+  next.resumeExportPolls();
+  await Promise.all(next.deletes.running.values());
+  assert.equal(f.read(), null);
+  assert.deepEqual(removed(f), [video.videoId, video.videoId, asset.assetId]);
+});

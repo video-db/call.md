@@ -528,8 +528,8 @@ class Recorder {
     this.pages = new Pages.PageQueue({
       deleting: id => this.deletes.state(id),
       quitting: () => this.quitting,
-      verifyLegacy: async (id, info) => {
-        const job = new MediaJob(this, id, info);
+      verifyLegacy: async (id, info, writeInfo) => {
+        const job = new MediaJob(this, id, info, { writeInfo });
         await job.verifyOwner({ explicit: true });
         return () => job.guard();
       },

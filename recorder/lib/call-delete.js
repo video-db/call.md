@@ -345,8 +345,8 @@ class CallDeletes {
     rec.pendingRenames.delete(id);
     if (entry.step !== 'local') {
       await this.remote(entry, info, current, save, done);
+      current();
       entry.step = 'local';
-      entry.metadata = current().digest;
       save();
     }
     local.cleanup(rec, entry, current, save);
@@ -360,11 +360,13 @@ class CallDeletes {
   async remote(entry, info, current, save, done) {
     const { rec } = this;
     const { id } = entry;
+    const writeInfo = (...args) => local.writeMetadata(entry, current, save, ...args);
     if (entry.step === 'page') {
       if (info.media_owner && rec.pages.owner() !== info.media_owner && (info.shared_page || info.page_pending)) throw failed('signed_out');
       if (info.shared_page || info.page_pending || info.page_creation || rec.pages.hasWork(id)) {
         let reason;
         const result = await rec.pages.remove(id, {
+          writeInfo, checkCurrent: current,
           receiptWrite: (target, source) => local.receiptWrite(entry, current, save, target, source),
           timeoutMs: rec.t.deletePageMs ?? 30_000,
           onError: error => { reason = failureClass(error, rec, entry.owner); },
@@ -379,7 +381,7 @@ class CallDeletes {
     await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
     // The upload reply can be durable while info.json still says file.
     // Replay only the receipt, never the request, before inspecting the stage.
-    const job = new MediaJob(rec, id, current().info, { readCurrent: store.readJsonStrict });
+    const job = new MediaJob(rec, id, current().info, { readCurrent: store.readJsonStrict, writeInfo });
     try {
       await job.recover();
     } finally {
@@ -392,9 +394,7 @@ class CallDeletes {
       await job.verifyOwner({ explicit: true });
       // A verified legacy capture gains a media owner during the lookup.
       entry.owner = job.guard().media_owner;
-      // From here the only remote operations are reads and deletes. A
-      // delayed retry must not adopt a replacement metadata file either.
-      entry.metadata = current().digest;
+      current();
       save();
       const client = await rec.client();
       if (!client) throw failed('signed_out');

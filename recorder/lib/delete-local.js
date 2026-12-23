@@ -61,8 +61,22 @@ function confirmation(id, dir, info) {
     id, generation: randomUUID(), directory: fingerprint(s), identity: identity(info),
     owner: info.media_owner, step: 'page', removed: [], files: inventory(dir),
   };
-  requireMatch(JSON.stringify(metadata(dir, entry).info) === JSON.stringify(info));
+  const snapshot = metadata(dir, entry);
+  requireMatch(JSON.stringify(snapshot.info) === JSON.stringify(info));
+  entry.metadata = snapshot.digest;
   return entry;
+}
+
+// Only the producer of a guarded update may advance the proof. Never
+// adopt whatever happens to be on disk after a network wait or restart.
+function writeMetadata(entry, current, save, file, value, ...options) {
+  const { dir } = current();
+  requireMatch(file === path.join(dir, 'info.json') && !entry.finalizing);
+  store.writeJson(file, value, ...options);
+  const written = metadata(dir, { ...entry, metadata: undefined });
+  requireMatch(JSON.stringify(written.info) === JSON.stringify(value));
+  entry.metadata = written.digest;
+  save();
 }
 
 // Only the page producer can extend the inventory, synchronously around
@@ -95,7 +109,7 @@ function journal(file) {
   }
   requireMatch(entry?.generation && entry.directory && entry.identity && Array.isArray(entry.files) &&
     ['page', 'media', 'local'].includes(entry.step) && (!entry.finalizing || entry.step === 'local') &&
-    (entry.step !== 'local' || entry.metadata));
+    entry.metadata);
   return entry;
 }
 
@@ -180,4 +194,4 @@ function cleanup(rec, entry, current, save) {
   requireMatch(!stat(dir));
 }
 
-module.exports = { Replacement, confirmation, receiptWrite, journal, verify, inspect, probe, cleanup };
+module.exports = { Replacement, confirmation, writeMetadata, receiptWrite, journal, verify, inspect, probe, cleanup };

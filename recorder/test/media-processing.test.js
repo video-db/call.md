@@ -2596,3 +2596,33 @@ test('a legacy shared rename survives a signed-out restart and waits for verifie
   assert.equal(f.read().label.indexed, true);
   assert.deepEqual(updates, [id]);
 });
+
+test('a same-minute recording gets its own writers while the deleted call is still settling', async t => {
+  const f = actionFixture(t, 'title');
+  const rec = f.rec;
+  const { renderSummaryMarkdown } = require('../lib/export-md');
+  const dir = path.dirname(f.info);
+  store.writeFileAtomic(path.join(dir, 'summary.md'), renderSummaryMarkdown({ title: 'Sync', startedAt: Date.now(), durationSec: 120 }));
+  const first = Promise.withResolvers();
+  const client = await rec.client();
+  let requests = 0;
+  client.generateText = () => ++requests === 1 ? first.promise : JSON.stringify({ headline: 'Second call' });
+  rec.client = async () => client;
+  const writing = rec.summarizeMeeting(id);
+  await until(() => requests === 1);
+  const queued = rec.coachReview(id);
+  assert.ok((await rec.deletes.start(id, true)).ok);
+  const started = new Date(2026, 10, 3, 10, 0, 30).getTime();
+  t.mock.method(Date, 'now', () => started);
+  const second = rec.newMeeting({ title: 'Sync', source: 'cli', vdb: client, collectionId: 'collection-a' });
+  rec.goLive(second);
+  assert.equal(second.id, id + '-2');
+  store.writeJson(path.join(second.dir, 'info.json'), { ...second.info, status: 'complete', ended_at: new Date(started + 1000).toISOString() });
+  await rec.coachReview(second.id);
+  assert.equal(requests, 2);
+  first.resolve(JSON.stringify({ overview: [{ text: 'First call', source: 0 }] }));
+  await Promise.all([writing, queued]);
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(store.readJson(path.join(second.dir, 'coach.json')).review.headline, 'Second call');
+  assert.equal(rec.writing.size, 0);
+});

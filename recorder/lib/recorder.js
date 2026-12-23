@@ -2451,7 +2451,10 @@ class Recorder {
   goLive(m) {
     m.startedAt = Date.now();
     m.clock.start(m.startedAt);
-    const id = P.newMeetingId(m.title, new Date(m.startedAt), (candidate) => fs.existsSync(P.meetingDir(this.d.dataDir, candidate)));
+    // A deleted call can still own an aborted summary or coach promise.
+    // Reserve its name until both writers have released their jobs.
+    const id = P.newMeetingId(m.title, new Date(m.startedAt), candidate =>
+      this.writing?.has(candidate) || fs.existsSync(P.meetingDir(this.d.dataDir, candidate)));
     const dir = P.meetingDir(this.d.dataDir, id);
     store.ensureDir(dir);
     m.id = id;

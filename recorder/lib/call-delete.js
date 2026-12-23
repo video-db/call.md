@@ -144,25 +144,32 @@ class CallDeletes {
   }
 
   start(id, confirmed = false, { resumed = false } = {}) {
-    if (this.checking.has(id)) return { ok: false };
     if (this.running.has(id)) return this.running.get(id);
-    const call = callInfo(this.rec.d.dataDir, id);
-    const info = call?.info;
-    if (!info?.ended_at || info.meeting_id !== id || this.rec.m?.id === id || info.status === 'recording' ||
-        info.export?.status === 'pending' || (info.status === 'processing' && !['failed', 'ready'].includes(info.export?.status))) return { ok: false };
-    let entry = this.pending.get(id);
-    if (!entry) {
-      if (!confirmed) return { ok: false };
-      entry = { id, identity: identity(info), owner: info.media_owner, step: 'page', removed: [] };
-      this.pending.set(id, entry);
-    }
-    this.rec.writing?.get(id)?.abort();
     const attempt = ++this.attempt;
     const log = (msg, fields = {}) => {
       try {
         this.rec.log(fields.outcome === 'failed' ? 'warn' : 'info', msg, { attempt, ...fields });
       } catch { /* Diagnostics must never interrupt deletion. */ }
     };
+    const reject = error => {
+      log('call delete step', { step: 'confirm', outcome: 'failed', error_class: failureClass(error, this.rec) });
+      return { ok: false, accepted: false };
+    };
+    if (this.checking.has(id)) return reject(failed('busy'));
+    let info;
+    try {
+      info = callInfo(this.rec.d.dataDir, id, store.readJsonStrict)?.info;
+    } catch (error) {
+      return reject(error);
+    }
+    if (!info?.ended_at || info.meeting_id !== id || this.rec.m?.id === id || info.status === 'recording' ||
+        info.export?.status === 'pending' || (info.status === 'processing' && !['failed', 'ready'].includes(info.export?.status))) return reject();
+    let entry = this.pending.get(id);
+    if (!entry) {
+      if (!confirmed) return reject();
+      entry = { id, identity: identity(info), owner: info.media_owner, step: 'page', removed: [] };
+    }
+    this.rec.writing?.get(id)?.abort();
     const done = step => log('call delete step', { step, outcome: 'ok' });
     const task = Promise.resolve().then(async () => {
       log(resumed ? 'call delete resumed' : 'call delete started');
@@ -171,12 +178,13 @@ class CallDeletes {
         this.pending.delete(id);
         done('local');
         log('call delete finished', { outcome: 'ok' });
-        return { ok: true };
+        return { ok: true, accepted: true };
       } catch (error) {
+        if (!this.pending.has(id)) return reject(error);
         const step = ['page', 'media', 'local'].includes(entry.step) ? entry.step : 'unknown';
         log('call delete step', { step, outcome: 'failed', error_class: failureClass(error, this.rec, entry.owner) });
         log('call delete finished', { outcome: 'failed' });
-        return { ok: false };
+        return { ok: false, accepted: true };
       }
     }).finally(() => {
       this.running.delete(id);
@@ -201,6 +209,8 @@ class CallDeletes {
     const save = () => store.writeJson(this.file(id), entry);
     const { dir, info } = current();
     save();
+    // Only a durable confirmation may enter the retry queue.
+    this.pending.set(id, entry);
     rec.clearLabelRetry(id);
     rec.pendingRenames.delete(id);
     if (entry.step === 'page') {

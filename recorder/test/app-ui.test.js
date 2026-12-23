@@ -977,3 +977,144 @@ test('a held deletion row shows Deleting without actions while other rows remain
   await second.querySelector('.row-more').click();
   assert.ok(app.doc.querySelector('.row-menu'));
 });
+
+// Local-only calls. No Electron, credentials, client or remote assets.
+function deleteRecorder(dataDir, paths) {
+  return {
+    d: { dataDir }, paths, pages: { hasWork: () => false },
+    clearLabelRetry() {}, indexRecording() {}, log() {},
+    pendingRenames: new Map(), sessions: new Map(), mediaAnswers: new Map(),
+    saveChecks: new Map(), exportChecks: new Map(), mediaWrites: new Set(),
+  };
+}
+
+function deleteFixture(t) {
+  const P = require('../lib/paths');
+  const { CallDeletes } = require('../lib/call-delete');
+  const { updateIndex } = require('../lib/export-md');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'delete-io-'));
+  const previous = process.env.CALL_MD_MEETINGS_DIR;
+  process.env.CALL_MD_MEETINGS_DIR = path.join(root, 'meetings');
+  t.after(() => {
+    if (previous === undefined) delete process.env.CALL_MD_MEETINGS_DIR;
+    else process.env.CALL_MD_MEETINGS_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const dataDir = path.join(root, 'profile');
+  const paths = P.layout(dataDir);
+  assert.equal(paths.meetings, path.join(root, 'meetings'));
+  const id = '2026-01-12-1400-sample';
+  const title = 'Synthetic planning session';
+  const dir = P.meetingDir(dataDir, id);
+  const info = path.join(dir, 'info.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(info, JSON.stringify({
+    meeting_id: id, title, status: 'complete', started_at: '2026-01-12T14:00:00Z',
+    ended_at: '2026-01-12T14:12:00Z', capture_session_id: 'sample', collection_id: 'local',
+  }));
+  const other = '2026-01-12-1200-keep';
+  const kept = updateIndex('', { date: '2026-01-12', name: 'Keep', duration: '05:00', path: other });
+  fs.writeFileSync(paths.index, updateIndex(kept, { date: '2026-01-12', name: title, duration: '12:00', path: id }));
+  const rec = deleteRecorder(dataDir, paths);
+  const logs = [];
+  rec.log = (level, msg, fields) => logs.push({ level, msg, ...fields });
+  rec.deletes = new CallDeletes(rec);
+  const journal = rec.deletes.file(id);
+  // Bypass the application's fallback readers and the injected fault.
+  const read = fs.readFileSync;
+  const indexState = () => {
+    const raw = read(paths.index, 'utf8');
+    assert.ok(raw.includes(other), 'unrelated entry must survive');
+    return { name: raw.includes(title), path: raw.includes(id) };
+  };
+  assert.deepEqual(indexState(), { name: true, path: true });
+  return { rec, id, dir, title, info, journal, logs, indexState };
+}
+
+function lockRead(t, target, { firstOnly = false, onBusy } = {}) {
+  const read = fs.readFileSync;
+  let faults = 0;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === target && (!firstOnly || !faults)) {
+      faults++;
+      onBusy?.();
+      throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    }
+    return read(file, ...args);
+  });
+  return () => {
+    mock.mock.restore();
+    assert.ok(faults > 0, 'expected the targeted read');
+    return faults;
+  };
+}
+
+test('Delete I/O: unlocked control removes only the confirmed entry', async t => {
+  const f = deleteFixture(t);
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: true, accepted: true });
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.ok(f.logs.some(line => line.msg === 'call delete finished' && line.outcome === 'ok'));
+});
+
+test('Delete I/O: first metadata read busy on confirmation leaves a journal, visible failure or diagnostic', async t => {
+  const f = deleteFixture(t);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
+  const call = { id: f.id, title: f.title, state: 'ready' };
+  let reply, request;
+  const app = mountListApp({ calls: [call] }, async msg => {
+    request = { ...msg };
+    reply = await dispatch(msg);
+    return reply;
+  });
+  f.rec.d.callsChanged = () => app.pushState({ calls: [{ ...call, deletion: f.rec.deletes.state(f.id) }] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu .danger').click();
+  const unlock = lockRead(t, f.info, { firstOnly: true });
+  await app.doc.querySelector('.delete-call .danger').click();
+  assert.equal(unlock(), 1);
+  assert.deepEqual(request, { type: 'delete-call', id: f.id, confirmed: true });
+  const notice = app.byId.get('notice');
+  assert.equal(reply.ok, false);
+  assert.equal(reply.accepted, false);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /try Delete again/);
+  assert.deepEqual(f.logs, [
+    { level: 'warn', msg: 'call delete step', attempt: 1, step: 'confirm', outcome: 'failed', error_class: 'busy' },
+  ]);
+  assert.equal(fs.existsSync(f.journal), false);
+  await relaunchDelete(f);
+  assert.deepEqual(f.indexState(), { name: true, path: true });
+  assert.equal(fs.existsSync(f.info), true);
+  assert.equal(f.rec.deletes.state(f.id), undefined);
+});
+
+async function relaunchDelete(f) {
+  const { CallDeletes } = require('../lib/call-delete');
+  const deletes = f.rec.deletes = new CallDeletes(f.rec);
+  deletes.resume();
+  await Promise.all(deletes.checking.values());
+  await Promise.all(deletes.running.values());
+}
+
+test('Delete I/O: a failed initial journal write cannot queue a retry', async t => {
+  const f = deleteFixture(t);
+  const store = require('../lib/store');
+  const write = store.writeJson;
+  t.mock.method(store, 'writeJson', (file, value) => {
+    if (file === f.journal) throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    return write(file, value);
+  });
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, accepted: false });
+  assert.equal(f.rec.deletes.state(f.id), undefined);
+  assert.equal(fs.existsSync(f.journal), false);
+  store.writeJson.mock.restore();
+  f.rec.deletes.retry();
+  assert.equal(f.rec.deletes.running.size, 0);
+  await relaunchDelete(f);
+  assert.equal(fs.existsSync(f.info), true);
+});

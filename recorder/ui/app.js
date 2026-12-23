@@ -770,8 +770,12 @@
   }
 
   async function deleteCall(id, confirmed) {
-    try { await invoke({ type: 'delete-call', id, confirmed }); }
-    finally { await refreshState(); }
+    try {
+      const reply = await invoke({ type: 'delete-call', id, confirmed });
+      if (reply?.accepted === false) notice('Couldn’t start deleting this call. Please try Delete again.');
+    } catch {
+      notice('Couldn’t confirm deletion. Check the call and try again.');
+    } finally { await refreshState(); }
   }
 
   function confirmDelete(call, more) {

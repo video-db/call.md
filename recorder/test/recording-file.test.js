@@ -5599,6 +5599,7 @@ for (const failure of ['page', 'video', 'audio', 'local', 'missing']) {
     const info = infoOf(m.dir);
     info.export.tracks = [{ asset_id: 'a-one' }, { asset_id: 'a-one' }];
     store.writeJson(rec.pages.file(m.id), info);
+    const tomb = rec.deletes.tombstone(m.id);
     const steps = [];
     let fail = failure;
     rec.pages.fetch = async (_, init) => {
@@ -5609,16 +5610,16 @@ for (const failure of ['page', 'video', 'audio', 'local', 'missing']) {
     const client = await rec.client();
     const asset = kind => async id => {
       assert.equal(id, kind === 'video' ? info.export.video_id : 'a-one');
-      assert.ok(fs.existsSync(m.dir));
+      assert.ok(!fs.existsSync(m.dir) && fs.existsSync(tomb));
       steps.push(kind);
       if (kind === fail || fail === 'missing') throw Object.assign(new Error('Unavailable'), { status: fail === 'missing' ? 404 : 403 });
     };
     client.conn.getCollection = async () => ({ deleteVideo: asset('video'), deleteAudio: asset('audio') });
     rec.client = async () => client;
-    const remove = fs.rmSync;
-    t.mock.method(fs, 'rmSync', (file, ...args) => {
-      if (file === path.join(m.dir, 'info.json')) assert.fail('the retry record must go last');
-      if (fail === 'local' && path.dirname(file) === m.dir && path.basename(file) === 'events.jsonl') throw new Error('Busy');
+    const remove = fs.unlinkSync;
+    t.mock.method(fs, 'unlinkSync', (file, ...args) => {
+      if (file === path.join(tomb, 'info.json')) assert.deepEqual(fs.readdirSync(tomb), ['info.json']);
+      if (fail === 'local' && path.dirname(file) === tomb && path.basename(file) === 'events.jsonl') throw new Error('Busy');
       return remove(file, ...args);
     });
     assert.equal((await rec.deletes.start(m.id)).ok, false, 'no confirmation');
@@ -5631,10 +5632,10 @@ for (const failure of ['page', 'video', 'audio', 'local', 'missing']) {
     if (failure === 'missing') assert.ok(result.ok);
     else {
       assert.equal(result.ok, false);
-      assert.ok(infoOf(m.dir));
+      assert.ok(infoOf(tomb));
       const step = failure === 'local' ? 'local' : failure === 'page' ? 'page' : 'media';
       assert.equal(rec.deletes.state(m.id), step);
-      if (failure !== 'local') assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
+      if (failure !== 'local') assert.ok(fs.existsSync(path.join(tomb, 'transcript.md')));
       const attempted = failure === 'local' ? order : order.slice(0, order.indexOf(failure) + 1);
       assert.deepEqual(steps, attempted);
       fail = null;
@@ -5665,10 +5666,11 @@ test('Calls Delete stops on an uncertain page, even after a restart', async t =>
   c.delivered();
   await until(() => infoOf(m.dir).export.status === 'ready');
   assert.equal((await rec.deletes.start(m.id, true)).ok, false);
-  assert.equal(rec.deletes.state(m.id), 'page');
+  assert.equal(rec.deletes.state(m.id), undefined);
   const next = reopenPages(t, ctx);
-  next.resumeExportPolls({ resumeDeletions: true });
-  await until(() => next.deletes.state(m.id) === 'page');
+  next.resumeExportPolls();
+  assert.equal(next.deletes.state(m.id), undefined);
+  assert.equal(fs.existsSync(next.deletes.file(m.id)), false);
   assert.deepEqual(ctx.requests.map(r => r.method), ['POST']);
   assert.ok(fs.existsSync(path.join(m.dir, 'transcript.md')));
 });
@@ -5715,4 +5717,23 @@ test('Calls Rename during recording, Stop and processing keeps files in place an
   assert.equal(state.indexed.length, indexed);
   assert.equal(m.dir, dir);
   assert.ok(before.every(name => files().includes(name)));
+});
+
+test('Delete rejects an active page PATCH and accepts a fresh confirmation after its reply', async t => {
+  const { rec, id, reply, requests, read } = await removalFixture(t, 'live');
+  const updating = rec.pages.update(id, { immediate: true });
+  await until(() => requests.length);
+  assert.deepEqual(requests, ['PATCH one']);
+  const deletion = rec.deletes.start(id, true);
+  const queued = fs.existsSync(rec.deletes.file(id));
+  reply.resolve(Response.json({ id: 'one' }));
+  await updating;
+  assert.deepEqual(await deletion, { ok: false, accepted: false });
+  assert.equal(queued, false);
+  assert.equal(rec.deletes.state(id), undefined);
+  assert.equal(read().shared_page.id, 'one');
+  assert.deepEqual(requests, ['PATCH one']);
+  assert.ok((await rec.deletes.start(id, true)).ok);
+  assert.deepEqual(requests, ['PATCH one', 'DELETE one']);
+  assert.equal(read(), null);
 });

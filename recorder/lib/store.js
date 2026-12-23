@@ -4,12 +4,24 @@
 
 const fs = require('fs');
 const path = require('path');
-const { userPath } = require('./paths');
+const { userPath, isMeetingId } = require('./paths');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
-function ensureDir(dir) {
+// Once a recording owns a directory, a delayed writer cannot allocate it.
+const reserved = new Set();
+function reserve(dir, held) {
+  if (held) reserved.add(dir);
+  else reserved.delete(dir);
+}
+
+function ensureDir(dir, existing = false) {
+  if (reserved.has(dir) || path.basename(dir).startsWith('.deleting-')) throw new Error('Call unavailable');
+  if (existing && isMeetingId(path.basename(dir))) {
+    if (!fs.lstatSync(userPath(dir)).isDirectory()) throw new Error('Call unavailable');
+    return;
+  }
   fs.mkdirSync(userPath(dir), { recursive: true, mode: DIR_MODE });
 }
 
@@ -37,7 +49,7 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
 /** Write to a temp file, then rename, so readers never see half a file. */
 function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
-  ensureDir(path.dirname(file));
+  ensureDir(path.dirname(file), renameOptions?.existing);
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
@@ -102,6 +114,17 @@ function withInfo(file, consume, { waiting, cancelled, deadline, read = readInfo
   })();
 }
 
+function readIndex(file) {
+  try {
+    const s = fs.lstatSync(userPath(file));
+    if (!s.isFile() || s.nlink !== 1) throw new Error('Invalid meeting index');
+    return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  }
+}
+
 function readText(file, fallback = '') {
   try {
     return fs.readFileSync(userPath(file), 'utf8');
@@ -111,9 +134,9 @@ function readText(file, fallback = '') {
 }
 
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
-function appendJsonLine(file, value) {
+function appendJsonLine(file, value, existing = false) {
   userPath(file);
-  ensureDir(path.dirname(file));
+  ensureDir(path.dirname(file), existing);
   fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }
 
@@ -144,6 +167,8 @@ module.exports = {
   TRANSIENT,
   TRANSIENT_IO,
   ensureDir,
+  reserve,
+  readIndex,
   renameRetrying,
   sleepSync,
   writeFileAtomic,
@@ -157,3 +182,11 @@ module.exports = {
   appendJsonLine,
   readJsonLines,
 };
+
+// Recorder writers may still create profile directories. Only goLive can
+// allocate a meeting, even when a callback returns after journal clearance.
+module.exports.recorder = Object.assign(Object.create(module.exports), {
+  writeFileAtomic: (file, data, mode, options) => module.exports.writeFileAtomic(file, data, mode, { ...options, existing: true }),
+  writeJson: (file, data, mode, options) => module.exports.writeJson(file, data, mode, { ...options, existing: true }),
+  appendJsonLine: (file, value) => module.exports.appendJsonLine(file, value, true),
+});

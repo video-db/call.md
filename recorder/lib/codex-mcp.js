@@ -391,7 +391,7 @@ function entryText(node, script, token, eol = '\n', profile = null) {
 
 // ------------------------------------------------------------------ files
 
-/** Codex's folder and config.toml, checked: neither may be a link. { dir, file, text, exists }. */
+/** Codex's folder and config.toml, checked: neither may be a link. { dir, file, text, exists, stat? }. */
 function readConfig(env) {
   const file = configFile({ env });
   const dir = path.dirname(file);
@@ -411,19 +411,22 @@ function readConfig(env) {
   }
   if (st.isSymbolicLink() || !st.isFile()) throw Object.assign(new Error('config.toml is a link'), { reason: 'link' });
   if (st.size > MAX_BYTES) throw Object.assign(new Error('config.toml is too big'), { reason: 'uncertain' });
-  return { dir, file, text: fs.readFileSync(file, 'utf8'), exists: true };
+  return { dir, file, text: fs.readFileSync(file, 'utf8'), exists: true, stat: st };
 }
 
 const eolOf = (text) => (/\r\n/.test(text) ? '\r\n' : '\n');
 const fail = (reason) => ({ ok: false, reason });
 const reasonOf = (e) => e instanceof Uncertain ? 'uncertain' : ['link', 'changed'].includes(e?.reason) ? e.reason : 'write';
 
-function replace(read, next, env) {
+function replace(read, next, env, onPublish) {
   if (Buffer.byteLength(next) > MAX_BYTES) throw new Uncertain('config.toml too large');
   privateReplace(read.file, next, () => {
     const now = readConfig(env);
-    if (now.exists !== read.exists || now.text !== read.text) throw Object.assign(new Error('changed'), { reason: 'changed' });
-  });
+    if (now.exists !== read.exists || now.text !== read.text ||
+        (read.exists && (now.stat.dev !== read.stat.dev || now.stat.ino !== read.stat.ino))) {
+      throw Object.assign(new Error('changed'), { reason: 'changed' });
+    }
+  }, { onPublish });
 }
 
 // A marker identifies the intended profile, never the assistant. Verify the
@@ -526,13 +529,12 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
     const needs = entry ? receipt.added_final_newline : Boolean(read.text && !read.text.endsWith('\n'));
     const before = entry ? read.text.slice(0, entry.start) : read.text + (needs ? eol : '');
     const after = entry ? read.text.slice(entry.end) : '';
-    let committed = false, wrote = false, noted = false, next;
+    let committed = false, noted = false, published, next;
     try {
       const key = current || tokens.issue('codex');
       next = before + entryText(program.file, script, key, eol, profile) + after;
       if (next !== read.text) {
-        replace(read, next, env);
-        wrote = true;
+        replace(read, next, env, (stat) => { published = stat; });
         note.write({ added_final_newline: needs, owner: profile.id, command: program.file, script });
         noted = true;
       }
@@ -542,7 +544,7 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
     } finally {
       if (!committed) {
         try {
-          if (wrote) replace({ ...read, text: next, exists: true }, read.text, env);
+          if (published) replace({ ...read, text: next, exists: true, stat: published }, read.text, env);
           if (noted) note.write(receipt);
         } finally {
           if (!current) tokens.revoke('codex');

@@ -35,7 +35,7 @@ function windowsPrivate(file, create) {
     });
 }
 
-function privateReplace(file, text, check, { platform = process.platform, acl = windowsPrivate } = {}) {
+function privateReplace(file, text, check, { platform = process.platform, acl = windowsPrivate, onPublish } = {}) {
   const tmp = path.join(path.dirname(file), '.config.toml.' + randomUUID() + '.tmp');
   const windows = platform === 'win32';
   function verify(st) {
@@ -62,6 +62,8 @@ function privateReplace(file, text, check, { platform = process.platform, acl = 
     check();
     fs.renameSync(tmp, file);
     created = false;
+    // A final identity or ACL check can still fail after publication.
+    onPublish?.(initial);
     sameFile(file);
     if (windows) acl(file, false);
   } finally {

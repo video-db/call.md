@@ -296,6 +296,37 @@ test('legacy proof needs an independent receipt, matching script, unambiguous ke
   assert.ok(fresh.read() === edited);
 });
 
+test('a failed final check rolls back only the unchanged first Add and allows retry', (t) => {
+  const { renameSync, lstatSync } = fs;
+  let file, failNext, edit;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    renameSync(from, to);
+    if (to === file && failNext === false) failNext = true;
+  });
+  t.mock.method(fs, 'lstatSync', (name, ...args) => {
+    if (name === file && failNext) {
+      failNext = null;
+      if (edit) fs.writeFileSync(file, '# external edit\n');
+      throw new Error('final check failed');
+    }
+    return lstatSync(name, ...args);
+  });
+  for (edit of [false, true]) {
+    const h = home('# original\n');
+    h.current = null;
+    h.active = false;
+    h.note = C.memoryNote();
+    file = path.join(h.dir, 'config.toml');
+    failNext = false;
+    assert.equal(add(h).reason, edit ? 'changed' : 'write');
+    assert.ok(!h.current && !h.active);
+    assert.deepEqual(h.note.read(), {});
+    assert.ok(h.read() === (edit ? '# external edit\n' : '# original\n'));
+    assert.ok(add(h).ok);
+    assert.equal(state(h), 'owned');
+  }
+});
+
 test('one lock covers settings, competing cleanup, rollback and a refresh delayed past Turn off', () => {
   const h = home('a = 1\n');
   const other = connection(h);

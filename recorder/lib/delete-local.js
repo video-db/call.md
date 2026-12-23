@@ -24,7 +24,7 @@ function confirmation(id, dir, info) {
   const s = stat(dir);
   check(s?.isDirectory() && !stat(P.deletionFolder(id)));
   const files = inventory(dir);
-  const raw = fs.readFileSync(path.join(dir, 'info.json'));
+  const raw = P.readCallFile(path.join(dir, 'info.json'), null);
   check(JSON.stringify(JSON.parse(raw)) === JSON.stringify(info));
   const row = {
     id, title: typeof info.title === 'string' ? info.title : 'Meeting',
@@ -59,7 +59,7 @@ function inspect(entry) {
   for (const [name, value] of files) check(originals.get(name) === value);
   let info;
   if (files.some(([name]) => name === 'info.json')) {
-    const raw = fs.readFileSync(path.join(dir, 'info.json'));
+    const raw = P.readCallFile(path.join(dir, 'info.json'), null);
     check(hash('sha256', raw) === entry.digest);
     info = JSON.parse(raw);
     check(info.meeting_id === entry.id);
@@ -97,7 +97,7 @@ function move(entry, current, isolate) {
 }
 
 function display({ dir, files, info }) {
-  const text = name => files.some(([n]) => n === name) ? fs.readFileSync(path.join(dir, name), 'utf8') : '';
+  const text = name => files.some(([n]) => n === name) ? P.readCallFile(path.join(dir, name)) : '';
   const summary = text('summary.md');
   const saved = !summary && text('summary.json');
   // A damaged optional summary must not strand a call already removed

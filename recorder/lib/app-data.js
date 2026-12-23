@@ -34,14 +34,18 @@ function callInfo(dataDir, id, read = store.readJson) {
  */
 const rowCache = new Map(); // dir -> { key, row, pending }
 const stampOf = async (file) => {
-  try { const s = await fs.promises.stat(P.userPath(file)); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
+  try { const s = await fs.promises.lstat(P.userPath(file)); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
 };
+async function readCallText(file) {
+  if (!(await fs.promises.lstat(P.userPath(file))).isFile()) throw new Error('Invalid call file');
+  return fs.promises.readFile(file, { encoding: 'utf8', flag: P.callReadFlags });
+}
 async function readJsonAsync(file) {
-  try { return JSON.parse(await fs.promises.readFile(P.userPath(file), 'utf8')); } catch { return null; }
+  try { return JSON.parse(await readCallText(file)); } catch { return null; }
 }
 async function readLinesAsync(file) {
   let text = '';
-  try { text = await fs.promises.readFile(P.userPath(file), 'utf8'); } catch { return []; }
+  try { text = await readCallText(file); } catch { return []; }
   const out = [];
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* a half-written last line */ } }
   return out;

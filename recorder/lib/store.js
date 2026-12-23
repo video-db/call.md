@@ -4,7 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { userPath, isMeetingId } = require('./paths');
+const { userPath, isMeetingId, readCallFile } = require('./paths');
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -77,8 +77,14 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 const READ_BUSY = Symbol('read busy');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
+function readContents(file) {
+  const parent = path.basename(path.dirname(file));
+  return isMeetingId(parent) || parent.startsWith('.deleting-') || parent === 'media'
+    ? readCallFile(file) : fs.readFileSync(userPath(file), 'utf8');
+}
+
 function readJsonStrict(file) {
-  return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+  return JSON.parse(readContents(file));
 }
 
 function readJson(file, fallback = null, busy = fallback) {
@@ -127,7 +133,7 @@ function readIndex(file) {
 
 function readText(file, fallback = '') {
   try {
-    return fs.readFileSync(userPath(file), 'utf8');
+    return readContents(file);
   } catch {
     return fallback;
   }
@@ -144,7 +150,7 @@ function appendJsonLine(file, value, existing = false) {
 function readJsonLines(file, { strict = false } = {}) {
   let text;
   try {
-    text = fs.readFileSync(userPath(file), 'utf8');
+    text = readContents(file);
   } catch (error) {
     if (strict && error.code !== 'ENOENT') throw error;
     return [];

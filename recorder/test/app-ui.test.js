@@ -1334,6 +1334,25 @@ test('Slow ACL probe stays bounded', async t => {
   assert.equal(d.delayed.size, 0);
 });
 
+test('Delete rejects special metadata before opening it', async t => {
+  const f = deleteFixture(t);
+  const stat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    const s = stat(file, ...args);
+    if (file === f.info) s.isFile = () => false;
+    return s;
+  });
+  const read = fs.readFileSync;
+  let opened = false;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === f.info) { opened = true; throw new Error('Unexpected FIFO read'); }
+    return read(file, ...args);
+  });
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, accepted: false });
+  assert.equal(opened, false);
+  assert.ok(!fs.existsSync(f.journal));
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

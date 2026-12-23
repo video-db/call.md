@@ -5352,7 +5352,7 @@ class Recorder {
       // A tail without its newline is a line cut short: a new line would join it and both would be lost. Refuse, add nothing.
       let tail = '';
       try {
-        tail = fs.readFileSync(P.userPath(eventsFile), 'utf8');
+        tail = P.readCallFile(eventsFile);
       } catch (error) {
         if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
       }
@@ -6567,7 +6567,7 @@ class Recorder {
           const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
           let current = '';
           try {
-            current = fs.readFileSync(P.userPath(markdownFile), 'utf8');
+            current = P.readCallFile(markdownFile);
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
           }

@@ -301,10 +301,18 @@ function meetingRelPath(meetingId) {
   return meetingId;
 }
 
+// A named pipe can hang the main process even on the very first read.
+// Do not follow links or block if the file changes between lstat and open.
+const callReadFlags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
+function readCallFile(file, encoding = 'utf8') {
+  if (!fs.lstatSync(userPath(file)).isFile()) throw new Error('Invalid call file');
+  return fs.readFileSync(file, { encoding, flag: callReadFlags });
+}
+
 /** A meeting's info.json, or null. */
 function readInfo(dataDir, meetingId) {
   try {
-    return JSON.parse(fs.readFileSync(userPath(path.join(meetingDir(dataDir, meetingId), 'info.json')), 'utf8'));
+    return JSON.parse(readCallFile(path.join(meetingDir(dataDir, meetingId), 'info.json')));
   } catch {
     return null;
   }
@@ -411,6 +419,8 @@ module.exports = {
   newMeetingId,
   isMeetingId,
   meetingDir,
+  callReadFlags,
+  readCallFile,
   deletionFile,
   deletionFolder,
   meetingRelPath,

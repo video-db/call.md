@@ -87,7 +87,7 @@
     },
     {
       "fragment": "call-row-actions.md",
-      "text": "- Rename calls, copy page links and delete recordings everywhere from the Calls list.",
+      "text": "- Rename calls and copy page links from the Calls list.",
       "number": 253,
       "type": "improvement"
     },
@@ -102,12 +102,6 @@
       "text": "- See your current recording and each call’s status in the Calls list.",
       "number": 247,
       "type": "improvement"
-    },
-    {
-      "fragment": "delete-diagnostics.md",
-      "text": "- Export Diagnostics shows which steps succeeded or failed when deleting a call.",
-      "number": 254,
-      "type": "fix"
     },
     {
       "fragment": "dictation-tools.md",

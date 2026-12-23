@@ -5521,9 +5521,9 @@ class Recorder {
    * pending, or given up on before Call.md mixed recordings itself) gets the
    * mixed recording, once: one whose mix already failed is left as it is.
    */
-  resumeExportPolls() {
+  resumeExportPolls({ resumeDeletions = false } = {}) {
     const ids = P.listMeetingIds(this.d.dataDir);
-    this.deletes.resume(ids);
+    if (resumeDeletions) this.deletes.resume(ids);
     const recovered = [];
     for (const [index, id] of ids.entries()) {
       const resume = () => {
@@ -5541,7 +5541,7 @@ class Recorder {
           cancelled: () => this.closed,
         });
       };
-      const check = this.deletes.checking.get(id);
+      const check = resumeDeletions && this.deletes.checking.get(id);
       const result = check ? check.then(resume) : resume();
       if (result === true) recovered.push(id);
       else if (result) result.then(saved => {

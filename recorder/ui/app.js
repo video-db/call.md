@@ -158,7 +158,7 @@
       return u.href;
     } catch { return null; }
   }
-  function callMenuItems(call) {
+  function callMenuItems(call, deleteEnabled = false) {
     if (call.deletionHeld) return [];
     const rename = { label: 'Rename', icon: 'pencil' };
     if (call.state === 'live') return [
@@ -172,6 +172,7 @@
       const disabled = processing || !call.hasPage;
       items.push({ label: 'Copy link', icon: 'link', disabled, hint: disabled ? 'No page yet' : '' });
     }
+    if (!deleteEnabled) return items;
     const deleting = call.deletion === 'deleting';
     items.push({ label: 'Delete', icon: 'trash', divider: true, disabled: processing || deleting,
       hint: deleting ? 'Deleting' : call.deletion ? 'Try again' : processing ? 'When ready' : '' });
@@ -800,11 +801,11 @@
     const more = button('', 'row-more', e => {
       e.stopPropagation();
       if (call.deletionHeld) return;
-      openMenu(more, callMenuItems(call).map(spec => [spec.label, () => {
+      openMenu(more, callMenuItems(call, S.state.deleteEnabled === true).map(spec => [spec.label, () => {
         if (spec.control) return action({ type: 'live-control', id: call.id, control: spec.control });
         if (spec.icon === 'pencil') return editTitle(row, call);
         if (spec.icon === 'link') return action({ type: 'copy-existing-page', id: call.id });
-        return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
+        if (spec.icon === 'trash') return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
       }, spec]));
     });
     more.disabled = !!call.deletionHeld;

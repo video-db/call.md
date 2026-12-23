@@ -2431,7 +2431,7 @@ test('Delete recovers the accepted upload after a crash with the file stage stil
   assert.ok(f.read().media_pending);
   new MediaReceipt(f.rec, job.expected).write({ ...exp, save: { stage: 'video', job_url: pending('upload').jobUrl } });
   const next = f.make();
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   await until(() => !next.deletes.running.has(id));
   assert.deepEqual(f.requests.map(([name]) => name), ['uploadStatus', 'deleteAsset']);
   assert.deepEqual(removed(f), [video.videoId]);
@@ -2467,6 +2467,20 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
   }
 }
 
+test('Launch skips deletion journals and still resumes saved calls by default', t => {
+  const f = actionFixture(t, 'title');
+  const resumed = [];
+  const journal = f.rec.deletes.file(id);
+  store.writeJson(journal, { id, step: 'media' });
+  f.rec.deletes.resume = () => assert.fail('Deletion recovery started');
+  f.rec.resumeMeeting = call => { resumed.push(call); };
+  f.rec.resumeExportPolls();
+  assert.deepEqual(resumed, [id]);
+  assert.equal(f.rec.deletes.state(id), undefined);
+  assert.deepEqual(store.readJson(journal), { id, step: 'media' });
+  assert.deepEqual(f.requests, []);
+});
+
 for (const busyRecord of [true, false]) {
   test('launch isolates an unreadable deletion journal when the directory is busy and the record is ' + (busyRecord ? 'busy' : 'readable'), async t => {
     const f = actionFixture(t, 'title');
@@ -2489,7 +2503,7 @@ for (const busyRecord of [true, false]) {
     });
     const resumed = [];
     next.resumeMeeting = call => { resumed.push(call); };
-    next.resumeExportPolls();
+    next.resumeExportPolls({ resumeDeletions: true });
     assert.deepEqual(resumed, [other]);
     assert.equal(next.deletes.state(other), undefined);
     if (busy) {
@@ -2524,7 +2538,7 @@ test('a transient journal read on an unaffected call defers only that call and r
   });
   const resumed = [];
   f.rec.resumeMeeting = call => { resumed.push(call); };
-  f.rec.resumeExportPolls();
+  f.rec.resumeExportPolls({ resumeDeletions: true });
   assert.equal(f.rec.deletes.state(id), 'deleting');
   assert.deepEqual(resumed, []);
   busy = false;
@@ -2810,7 +2824,7 @@ for (const [step, reason, details] of [
       fs.unlinkSync.mock.restore();
       const next = f.make();
       f.attach(next);
-      next.resumeExportPolls();
+      next.resumeExportPolls({ resumeDeletions: true });
       await until(() => !next.deletes.running.has(id));
       assert.deepEqual(f.lines(), [...before, { ...started, msg: 'call delete resumed' }, stepOk('local'), finished]);
     }
@@ -2839,7 +2853,7 @@ test('delete diagnostics classify a media resume under another account as auth',
   f.sign('b1');
   const next = f.make();
   f.attach(next);
-  next.resumeExportPolls();
+  next.resumeExportPolls({ resumeDeletions: true });
   await until(() => !next.deletes.running.has(id));
   assert.equal(next.deletes.state(id), 'media');
   assert.equal(f.lines().at(-2).error_class, 'auth');

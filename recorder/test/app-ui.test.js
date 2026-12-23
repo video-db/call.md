@@ -790,16 +790,15 @@ test('filtering out the live row shows No calls match and never enables Record a
   assert.equal(content.querySelector('.empty .record').disabled, false);
 });
 
-test('Calls menus match each state and only offer an existing page link', () => {
+test('Calls menus omit Delete in every state and only offer an existing page link', () => {
   const menu = (state, extra) => UI.callMenuItems({ state, ...extra }).map(item => [item.label, item.hint || '', !!item.disabled]);
-  const rename = ['Rename', '', false], remove = ['Delete', '', false], missing = ['Copy link', 'No page yet', true];
-  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false], remove]);
-  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing, remove]);
-  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing, ['Delete', 'When ready', true]]);
-  assert.deepEqual(menu('failed'), [rename, remove]);
+  const rename = ['Rename', '', false], missing = ['Copy link', 'No page yet', true];
+  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false]]);
+  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing]);
+  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
+  assert.deepEqual(menu('failed'), [rename]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  assert.deepEqual(menu('ready', { deletion: 'deleting' }), [rename, ['Delete', 'Deleting', true]]);
-  assert.deepEqual(menu('ready', { deletion: 'media' }), [rename, ['Delete', 'Try again', false]]);
+  for (const deletion of ['deleting', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [rename]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -827,10 +826,34 @@ test('inline title editing survives progress, refuses blank input, cancels on Es
   assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
 });
 
-test('Delete requires confirmation once, Cancel does nothing and a retry skips the confirm', async () => {
+test('Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0];
+  const action = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const watch = main.match(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m)[0];
+  const calls = [];
+  let check;
+  const { run, reconnect } = vm.runInNewContext([flag, action, watch, '({ run: appAction, reconnect: watchMeetingsNetwork })'].join('\n'), {
+    recorder: { deletes: { start() { assert.fail('Delete dispatched'); }, retry() { assert.fail('Delete resumed'); } },
+      renameCall: (id, title) => { calls.push([id, title]); return { ok: true }; } },
+    callPageState: () => ({ pageUrl: 'https://example.org/call' }),
+    clipboard: { writeText: url => calls.push(url) },
+    setInterval(fn) { check = fn; return { unref() {} }; },
+    net: { online: true }, meetingsWasOnline: false, meetingsJobTick: reason => calls.push(reason),
+  });
+  for (const confirmed of [true, false]) assert.equal((await run({ type: 'delete-call', id: 'call', confirmed })).ok, false);
+  reconnect();
+  check();
+  assert.ok((await run({ type: 'rename-call', id: 'call', title: 'Title' })).ok);
+  assert.ok((await run({ type: 'copy-existing-page', id: 'call' })).ok);
+  assert.deepEqual(calls, ['network', ['call', 'Title'], 'https://example.org/call']);
+  assert.match(main, /recorder\.resumeExportPolls\(\{ resumeDeletions: DELETE_ENABLED \}\)/);
+});
+
+test('When enabled, Delete requires confirmation once, Cancel does nothing and a retry skips the confirm', async () => {
   const sent = [];
   const call = { id: 'f', state: 'failed', title: 'Sync' };
-  const app = mountListApp({ calls: [call] }, message => sent.push({ ...message }));
+  const app = mountListApp({ deleteEnabled: true, calls: [call] }, message => sent.push({ ...message }));
   await new Promise(resolve => setImmediate(resolve));
   const remove = async () => {
     await app.doc.querySelector('.row-more').click();
@@ -843,7 +866,7 @@ test('Delete requires confirmation once, Cancel does nothing and a retry skips t
   assert.deepEqual(sent, []);
   await remove();
   await app.doc.querySelector('.delete-call .danger').click();
-  app.pushState({ calls: [{ ...call, deletion: 'page' }] });
+  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'page' }] });
   assert.equal(app.doc.querySelector('.status-slot').dataset.tip, 'Nothing deleted yet');
   await remove();
   assert.equal(app.doc.querySelector('.delete-call'), null);

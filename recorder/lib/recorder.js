@@ -2453,8 +2453,17 @@ class Recorder {
     m.clock.start(m.startedAt);
     // A deleted call can still own an aborted summary or coach promise.
     // Reserve its name until both writers have released their jobs.
-    const id = P.newMeetingId(m.title, new Date(m.startedAt), candidate =>
-      this.writing?.has(candidate) || fs.existsSync(P.meetingDir(this.d.dataDir, candidate)));
+    // A completed folder removal can still have a journal. Probe its own
+    // path, including for the timestamp fallback, under one allocation budget.
+    const deadline = mono() + 500;
+    const reserved = candidate => {
+      if (mono() >= deadline) throw new Error('Meeting folder unavailable');
+      return this.writing?.has(candidate) ||
+        fs.lstatSync(P.meetingDir(this.d.dataDir, candidate), { throwIfNoEntry: false }) ||
+        fs.lstatSync(this.deletes.file(candidate), { throwIfNoEntry: false });
+    };
+    const id = P.newMeetingId(m.title, new Date(m.startedAt), reserved);
+    if (reserved(id) || mono() >= deadline) throw new Error('Meeting folder unavailable');
     const dir = P.meetingDir(this.d.dataDir, id);
     store.ensureDir(dir);
     m.id = id;
@@ -5541,7 +5550,7 @@ class Recorder {
           cancelled: () => this.closed,
         });
       };
-      const check = this.deletes.checking.get(id);
+      const check = this.deletes.waitForProbe(id);
       const result = check ? check.then(resume) : resume();
       if (result === true) recovered.push(id);
       else if (result) result.then(saved => {
@@ -7306,6 +7315,7 @@ class Recorder {
   async shutdown({ deadline } = {}) {
     const mediaDeadline = deadline ?? mono() + 1500;
     this.quitting = true; // from here on start() refuses
+    this.deletes.close();
     clearInterval(this.ticker);
     this.coolStart();
     if (this.meetingWatch) {

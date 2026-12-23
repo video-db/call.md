@@ -4009,7 +4009,7 @@ function askHere(msg) {
 async function appState() {
   const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
   for (const [i, call] of calls.entries()) {
-    const deletion = recorder?.deletes?.state(call.id);
+    const deletion = recorder?.deletes?.rowState(call.id);
     if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
   }
   const m = recorder && recorder.m;

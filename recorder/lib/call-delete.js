@@ -5,6 +5,7 @@ const path = require('node:path');
 const { hash } = require('node:crypto');
 const P = require('./paths');
 const store = require('./store');
+const local = require('./delete-local');
 const { callInfo } = require('./app-data');
 const { MediaJob, MediaPaused } = require('./media-job');
 const { isAuthError } = require('./videodb');
@@ -32,20 +33,6 @@ function failureClass(error, rec, owner) {
 
 function failed(code) {
   return Object.assign(new Error('Call deletion failed'), { code });
-}
-
-// A locked index still contains the call. Only a missing file needs no rewrite.
-function readIndex(file) {
-  try {
-    return fs.readFileSync(P.userPath(file), 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  }
-}
-
-function identity(info) {
-  return JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]);
 }
 
 // Earlier versions discarded the track list on a failed mix and the
@@ -113,6 +100,10 @@ class CallDeletes {
     this.dir = path.join(rec.d.dataDir, 'deletions');
     this.pending = new Map();
     this.checking = new Map();
+    this.probes = new Set();
+    this.deferred = new Map();
+    this.delayed = new Map();
+    this.blocked = new Set();
     this.running = new Map();
   }
 
@@ -120,40 +111,157 @@ class CallDeletes {
     return path.join(this.dir, hash('sha256', id) + '.json');
   }
 
+  // A probe can hold background work without attaching a deletion to an unverified row.
   state(id) {
-    return this.checking.has(id) || this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
+    if (!P.isMeetingId(id)) return;
+    const file = this.file(id);
+    return this.probes.has(file) || this.blocked.has(file) ? 'deleting' : this.rowState(id);
   }
 
-  // Journal names are deterministic. Probe only each meeting's own file,
-  // without depending on a directory listing or waiting for other records.
+  rowState(id) {
+    return this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
+  }
+
+  // Keep the normal launch continuation separate from the 500 ms guard.
+  // If the delayed pass finds a replacement, it still needs to resume.
+  waitForProbe(id) {
+    const file = this.file(id);
+    if (!this.probes.has(file) && !this.blocked.has(file)) return;
+    if (this.deferred.has(file)) return;
+    const { promise, resolve } = Promise.withResolvers();
+    this.deferred.set(file, resolve);
+    return promise;
+  }
+
+  release(file) {
+    this.deferred.get(file)?.();
+    this.deferred.delete(file);
+  }
+
+  cancel(file) {
+    clearTimeout(this.delayed.get(file));
+    this.delayed.delete(file);
+  }
+
+  close() {
+    for (const file of this.delayed.keys()) this.cancel(file);
+    this.deferred.clear();
+  }
+
+  // The directory listing only discovers orphans. Never make a normal meeting
+  // wait for it, or probe a journal from both routes in the same pass.
   resume(ids = P.listMeetingIds(this.rec.d.dataDir)) {
+    const known = new Set();
     for (const id of ids) {
-      if (this.checking.has(id) || this.running.has(id)) continue;
-      if (this.pending.has(id)) {
-        this.start(id);
-        continue;
-      }
-      const check = store.withInfo(this.file(id), entry => {
-        this.checking.delete(id);
-        if (entry?.id !== id) return;
-        this.pending.set(id, entry);
-        this.start(id, false, { resumed: true });
-      }, { cancelled: () => this.rec.closed });
-      // withInfo backs off independently per busy file. No foreground
-      // operation waits for it, including opening the Calls list.
-      if (check) this.checking.set(id, check.finally(() => {
-        this.checking.delete(id);
-        if (!this.rec.closed) this.rec.d.callsChanged?.();
-      }));
+      const file = this.file(id);
+      known.add(file);
+      this.probe(file, id);
     }
+    this.discover(known);
+  }
+
+  discover(known, background = false) {
+    this.bounded(this.dir, undefined, background, () => {
+      let names;
+      try {
+        names = fs.readdirSync(this.dir);
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      for (const name of names) {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        const file = path.join(this.dir, name);
+        if (!known.has(file)) this.probe(file);
+      }
+    }, () => this.discover(known, true));
+  }
+
+  probe(file, id, background = false, generation = this.pending.get(id)?.generation) {
+    if (this.running.has(id)) return;
+    this.bounded(file, id, background, () => {
+      const entry = local.journal(file);
+      if (!entry) {
+        if (generation) throw failed('not_found');
+        return;
+      }
+      if (!P.isMeetingId(entry.id) || this.file(entry.id) !== file) throw failed('unknown');
+      id = entry.id;
+      generation ??= this.pending.get(id)?.generation;
+      if (generation && generation !== entry.generation) throw failed('unknown');
+      generation = entry.generation;
+      if (this.running.has(id)) return;
+      local.probe(this.rec, entry);
+      return entry;
+    }, () => this.probe(file, id, true, generation));
+  }
+
+  // One bounded foreground read and one delayed pass. Do not keep polling a
+  // locked profile, or fall through to export recovery while it is ambiguous.
+  bounded(file, id, background, read, retry) {
+    if (this.probes.has(file) || this.rec.closed || this.rec.quitting) return;
+    this.cancel(file);
+    this.probes.add(file);
+    const end = performance.now() + 500;
+    let exhausted = false;
+    const consume = result => {
+      this.probes.delete(file);
+      this.checking.delete(id);
+      this.blocked.delete(file);
+      if (result?.error) {
+        if (result.error instanceof local.Replacement) {
+          this.pending.delete(id);
+        } else if (file !== this.dir) {
+          this.blocked.add(file);
+        }
+        this.probeFailure(result.error);
+      } else if (result) {
+        this.start(result.id, false, { resumed: true, entry: result });
+      }
+      if (!this.blocked.has(file)) this.release(file);
+    };
+    const check = store.withInfo(file, consume, {
+      cancelled: () => this.rec.closed || this.rec.quitting,
+      deadline: () => end,
+      read: () => {
+        try {
+          exhausted = false;
+          return read();
+        } catch (error) {
+          if (!store.TRANSIENT_IO.has(error.code)) return { error };
+          exhausted = true;
+          return store.READ_BUSY;
+        }
+      },
+    });
+    if (!check) return;
+    const wait = check.finally(() => {
+      this.probes.delete(file);
+      this.checking.delete(id);
+      if (this.rec.closed || this.rec.quitting) return;
+      if (exhausted) {
+        if (file !== this.dir) this.blocked.add(file);
+        if (background) this.probeFailure(failed('busy'));
+        else this.delayed.set(file, setTimeout(retry, 2500).unref());
+      }
+      this.rec.d.callsChanged?.();
+    });
+    if (id) this.checking.set(id, wait);
+  }
+
+  probeFailure(error) {
+    try {
+      this.rec.log('warn', 'call delete step', {
+        attempt: ++this.attempt, step: 'resume', outcome: 'failed', error_class: failureClass(error, this.rec),
+      });
+    } catch { /* A diagnostic must never interrupt recovery. */ }
   }
 
   retry() {
-    // Busy records already have an independent retry in progress.
-    this.resume(this.pending.keys());
+    this.resume(new Set([...this.pending.keys(), ...P.listMeetingIds(this.rec.d.dataDir)]));
   }
 
-  start(id, confirmed = false, { resumed = false } = {}) {
+  start(id, confirmed = false, { resumed = false, entry } = {}) {
     if (this.running.has(id)) return this.running.get(id);
     const attempt = ++this.attempt;
     const log = (msg, fields = {}) => {
@@ -165,32 +273,51 @@ class CallDeletes {
       log('call delete step', { step: 'confirm', outcome: 'failed', error_class: failureClass(error, this.rec) });
       return { ok: false, accepted: false };
     };
-    if (this.checking.has(id)) return reject(failed('busy'));
-    let info;
+    if (!P.isMeetingId(id)) return reject();
+    const file = this.file(id);
+    if (this.probes.has(file)) return reject(failed('busy'));
+    this.cancel(file);
+    const current = () => {
+      if (this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
+      local.verify(file, entry);
+      return local.inspect(this.rec, entry);
+    };
     try {
-      info = callInfo(this.rec.d.dataDir, id, store.readJsonStrict)?.info;
+      if (!entry && this.blocked.has(file)) entry = local.journal(file);
+      if (entry || this.pending.has(id)) {
+        entry ??= local.journal(file);
+        const existing = this.pending.get(id);
+        if (!entry || entry.id !== id || (existing && existing.generation !== entry.generation)) return reject();
+        current();
+      } else {
+        if (!confirmed || this.rec.closed || this.rec.quitting ||
+            this.rec.m?.id === id || local.journal(file)) return reject();
+        const call = callInfo(this.rec.d.dataDir, id, store.readJsonStrict);
+        if (!call) return reject();
+        entry = local.confirmation(id, call.dir, call.info);
+        local.inspect(this.rec, entry);
+        store.writeJson(file, entry);
+      }
     } catch (error) {
+      if (error instanceof local.Replacement) this.pending.delete(id);
+      else if (resumed) this.blocked.add(file);
       return reject(error);
     }
-    if (!info?.ended_at || info.meeting_id !== id || this.rec.m?.id === id || info.status === 'recording' ||
-        info.export?.status === 'pending' || (info.status === 'processing' && !['failed', 'ready'].includes(info.export?.status))) return reject();
-    let entry = this.pending.get(id);
-    if (!entry) {
-      if (!confirmed) return reject();
-      entry = { id, identity: identity(info), owner: info.media_owner, step: 'page', removed: [] };
-    }
+    this.blocked.delete(file);
+    this.pending.set(id, entry);
+    this.release(file);
     this.rec.writing?.get(id)?.abort();
     const done = step => log('call delete step', { step, outcome: 'ok' });
     const task = Promise.resolve().then(async () => {
       log(resumed ? 'call delete resumed' : 'call delete started');
       try {
-        await this.remove(entry, done);
+        await this.remove(entry, done, current);
         this.pending.delete(id);
         done('local');
         log('call delete finished', { outcome: 'ok' });
         return { ok: true, accepted: true };
       } catch (error) {
-        if (!this.pending.has(id)) return reject(error);
+        if (error instanceof local.Replacement) this.pending.delete(id);
         const step = ['page', 'media', 'local'].includes(entry.step) ? entry.step : 'unknown';
         log('call delete step', { step, outcome: 'failed', error_class: failureClass(error, this.rec, entry.owner) });
         log('call delete finished', { outcome: 'failed' });
@@ -205,29 +332,40 @@ class CallDeletes {
     return task;
   }
 
-  async remove(entry, done) {
+  async remove(entry, done, current) {
     const { rec } = this;
     const { id } = entry;
-    const current = () => {
-      // A failed read still stops deletion. Keep its error code instead
-      // of treating every unreadable file as a changed call.
-      const call = callInfo(rec.d.dataDir, id, store.readJsonStrict);
-      if (!call || call.info.meeting_id !== id || identity(call.info) !== entry.identity ||
-          (entry.owner && call.info.media_owner !== entry.owner) || rec.closed || rec.quitting || rec.m?.id === id || call.info.export?.status === 'pending') throw new Error('Call changed');
-      return call;
+    const file = this.file(id);
+    const save = () => {
+      local.verify(file, entry);
+      store.writeJson(file, entry);
     };
-    const save = () => store.writeJson(this.file(id), entry);
-    const { dir, info } = current();
-    save();
-    // Only a durable confirmation may enter the retry queue.
-    this.pending.set(id, entry);
+    const { info } = current();
     rec.clearLabelRetry(id);
     rec.pendingRenames.delete(id);
+    if (entry.step !== 'local') {
+      await this.remote(entry, info, current, save, done);
+      entry.step = 'local';
+      entry.metadata = current().digest;
+      save();
+    }
+    local.cleanup(rec, entry, current, save);
+    local.verify(file, entry);
+    fs.unlinkSync(file);
+    rec.indexRecording(id, {});
+    if (info) rec.sessions.delete(info.capture_session_id);
+    if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
+  }
+
+  async remote(entry, info, current, save, done) {
+    const { rec } = this;
+    const { id } = entry;
     if (entry.step === 'page') {
       if (info.media_owner && rec.pages.owner() !== info.media_owner && (info.shared_page || info.page_pending)) throw failed('signed_out');
       if (info.shared_page || info.page_pending || info.page_creation || rec.pages.hasWork(id)) {
         let reason;
         const result = await rec.pages.remove(id, {
+          receiptWrite: (target, source) => local.receiptWrite(entry, current, save, target, source),
           timeoutMs: rec.t.deletePageMs ?? 30_000,
           onError: error => { reason = failureClass(error, rec, entry.owner); },
         });
@@ -254,6 +392,9 @@ class CallDeletes {
       await job.verifyOwner({ explicit: true });
       // A verified legacy capture gains a media owner during the lookup.
       entry.owner = job.guard().media_owner;
+      // From here the only remote operations are reads and deletes. A
+      // delayed retry must not adopt a replacement metadata file either.
+      entry.metadata = current().digest;
       save();
       const client = await rec.client();
       if (!client) throw failed('signed_out');
@@ -282,25 +423,6 @@ class CallDeletes {
     const left = media(final, entry);
     if (final.shared_page || final.page_pending || final.media_pending || left.jobs.size || left.remaining.length) throw new Error('Call changed');
     if (entry.step === 'media') done('media');
-    entry.step = 'local';
-    save();
-    // Keep the list row and its retry available even if a file is locked.
-    for (const name of fs.readdirSync(dir)) {
-      if (name !== 'info.json') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-    }
-    const index = readIndex(rec.paths.index);
-    const kept = index.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n');
-    if (kept !== index) store.writeFileAtomic(rec.paths.index, kept);
-    const file = path.join(dir, 'info.json');
-    fs.unlinkSync(file);
-    try { fs.rmdirSync(dir); } catch (error) {
-      store.writeJson(file, final);
-      throw error;
-    }
-    rec.indexRecording(id, {});
-    rec.sessions.delete(final.capture_session_id);
-    if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
-    try { fs.unlinkSync(this.file(id)); } catch { /* No meeting remains to resume. */ }
   }
 }
 

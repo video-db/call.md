@@ -109,6 +109,8 @@ node scripts/release-preflight.mjs
 
 Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Each platform build command and `publish-update.mjs` repeat the clean checkout and remote head checks. Use a Git checkout with access to origin on every build machine. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
 
+If preflight cannot read the notary profile, it may still be present. Have the owner unlock the Mac and retry while their session is active.
+
 ## Verify one attempt
 
 - Reserve a build record named `X.Y.Z-N.json` before building, starting at attempt 1 for each version. Record the release branch SHA, UTC start, PRs, affected stories, documentation review and evidence. A rebuild or repackaging needs a new attempt, even for the same commit. Retain failed attempts and repeat checks on changed bytes.

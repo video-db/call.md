@@ -110,6 +110,7 @@ class CallDeletes {
     this.attempt = 0;
     this.dir = path.join(rec.d.dataDir, 'deletions');
     this.views = new Map();
+    this.heldRows = new Map();
     this.pending = new Map();
     this.checking = new Map();
     this.probes = new Set();
@@ -125,6 +126,11 @@ class CallDeletes {
 
   rows(calls) {
     const byId = new Map(calls.map(row => [row.id, row]));
+    // A readable journal can supply a retry even when the isolated
+    // folder is locked. Never hide an ordinary row with that evidence.
+    for (const { id, row, step } of this.heldRows.values()) {
+      if (!byId.has(id)) byId.set(id, { ...row, deletion: step });
+    }
     for (const [id, entry] of this.pending) {
       byId.set(id, { ...entry.row, deletion: this.rowState(id) });
     }
@@ -234,13 +240,20 @@ class CallDeletes {
     }, () => this.discover(known, true));
   }
 
-  current(file, entry) {
+  current(file, entry, probe = false) {
     if (this.rec.closed || this.rec.quitting || this.rec.m?.id === entry.id) throw failed('busy');
     J.current(file, entry);
-    return local.inspect(entry);
+    try {
+      return local.inspect(entry);
+    } catch (error) {
+      if (probe && store.TRANSIENT_IO.has(error.code) && !J.stat(P.meetingDir(null, entry.id))) {
+        this.heldRows.set(file, entry);
+      }
+      throw error;
+    }
   }
 
-  probe(file, id, background = false, generation = this.pending.get(id)?.generation) {
+  probe(file, id, background = false, generation = this.pending.get(id)?.generation ?? this.heldRows.get(file)?.generation) {
     if (this.running.has(id)) return;
     this.bounded(file, id, background, () => {
       const entry = J.read(file);
@@ -257,7 +270,7 @@ class CallDeletes {
       if (this.running.has(id)) return;
       // Keep the final generation and identity reads inside this deadline.
       // The consumer admits the verified entry synchronously.
-      this.current(file, entry);
+      this.current(file, entry, true);
       return entry;
     }, () => this.probe(file, id, true, generation));
   }
@@ -274,6 +287,7 @@ class CallDeletes {
       this.probes.delete(file);
       this.checking.delete(id);
       this.blocked.delete(file);
+      this.heldRows.delete(file);
       if (result?.error) {
         if (result.error instanceof local.Replacement) {
           this.pending.delete(id);
@@ -405,6 +419,7 @@ class CallDeletes {
         entry = prepared;
       }
       this.blocked.delete(file);
+      this.heldRows.delete(file);
       this.pending.set(id, entry);
       this.release(file);
       store.reserve(P.meetingDir(null, id), true);
@@ -415,11 +430,13 @@ class CallDeletes {
     };
     let lookup;
     try {
-      if (entry || this.pending.has(id)) {
-        const previous = this.pending.get(id);
+      const held = this.heldRows.get(file);
+      if (entry || held || this.pending.has(id)) {
+        const previous = this.pending.get(id) || held;
         entry ??= J.read(file);
         if (!entry || (previous && previous.generation !== entry.generation)) return reject();
         if (!resumed) this.current(file, entry);
+        if (held) resumed = true;
         admit();
       } else {
         if (!confirmed || this.blocked.has(file) || J.read(file)) return reject();
@@ -428,7 +445,7 @@ class CallDeletes {
         else admit(prepared);
       }
     } catch (error) {
-      if (this.pending.has(id) && store.TRANSIENT_IO.has(error.code)) {
+      if ((this.pending.has(id) || this.heldRows.has(file)) && store.TRANSIENT_IO.has(error.code)) {
         this.probe(file, id);
         return { ok: false, accepted: true };
       }

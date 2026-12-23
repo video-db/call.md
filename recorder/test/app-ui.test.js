@@ -1219,6 +1219,30 @@ test('Rejected Delete never resumes', async t => {
   }
 });
 
+test('Busy tombstone stays retryable', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'local');
+  const unlock = lockRead(t, f.frozen);
+  const d = f.rec.deletes;
+  d.resume();
+  await until(() => d.delayed.has(f.journal));
+  await until(() => d.probes.size === 0 && d.delayed.size === 0, 5000);
+  assert.equal(d.pending.size, 0, 'no writer cancellation before identity verification');
+  const rows = d.rows([]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, f.id);
+  assert.equal(rows[0].deletion, 'local');
+  assert.equal(UI.callMenuItems(rows[0]).find(item => item.icon === 'trash').hint, 'Try again');
+  const replacement = { id: f.id, title: 'New recording' };
+  assert.deepEqual(d.rows([replacement]), [replacement]);
+  assert.ok(fs.existsSync(f.journal) && fs.existsSync(f.frozen));
+  assert.equal(f.logs.length, 1);
+  unlock();
+  assert.deepEqual(await d.start(f.id), { ok: true, accepted: true });
+  assert.deepEqual(d.rows([]), []);
+  assert.equal(fs.existsSync(f.journal), false);
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

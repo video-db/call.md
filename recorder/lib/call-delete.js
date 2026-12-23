@@ -177,6 +177,12 @@ class CallDeletes {
     }, () => this.discover(known, true));
   }
 
+  current(file, entry) {
+    if (this.rec.closed || this.rec.quitting || this.rec.m?.id === entry.id) throw failed('busy');
+    local.verify(file, entry);
+    return local.inspect(this.rec, entry);
+  }
+
   probe(file, id, background = false, generation = this.pending.get(id)?.generation) {
     if (this.running.has(id)) return;
     this.bounded(file, id, background, () => {
@@ -192,6 +198,9 @@ class CallDeletes {
       generation = entry.generation;
       if (this.running.has(id)) return;
       local.probe(this.rec, entry);
+      // Keep the final generation and identity reads inside this deadline.
+      // The consumer admits the verified entry synchronously.
+      this.current(file, entry);
       return entry;
     }, () => this.probe(file, id, true, generation));
   }
@@ -277,18 +286,14 @@ class CallDeletes {
     const file = this.file(id);
     if (this.probes.has(file)) return reject(failed('busy'));
     this.cancel(file);
-    const current = () => {
-      if (this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
-      local.verify(file, entry);
-      return local.inspect(this.rec, entry);
-    };
+    const current = () => this.current(file, entry);
     try {
       if (!entry && this.blocked.has(file)) entry = local.journal(file);
       if (entry || this.pending.has(id)) {
         entry ??= local.journal(file);
         const existing = this.pending.get(id);
         if (!entry || entry.id !== id || (existing && existing.generation !== entry.generation)) return reject();
-        current();
+        if (!resumed) current();
       } else {
         if (!confirmed || this.rec.closed || this.rec.quitting ||
             this.rec.m?.id === id || local.journal(file)) return reject();
@@ -300,7 +305,6 @@ class CallDeletes {
       }
     } catch (error) {
       if (error instanceof local.Replacement) this.pending.delete(id);
-      else if (resumed) this.blocked.add(file);
       return reject(error);
     }
     this.blocked.delete(file);

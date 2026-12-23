@@ -1340,3 +1340,31 @@ test('Delete disables Rename and dismisses an existing title draft through failu
     assert.equal(app.doc.querySelector('.row-menu button').disabled, true);
   }
 });
+
+test('Delete I/O: a rowless orphan retries a busy second journal read within the probe budget', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'removed');
+  const d = f.rec.deletes;
+  t.after(() => d.close());
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === f.journal && ++reads >= 2) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  const start = performance.now();
+  d.resume();
+  assert.equal(reads, 2);
+  assert.equal(d.pending.size, 0);
+  assert.deepEqual(f.logs, []);
+  await until(() => d.delayed.has(f.journal));
+  assert.ok(performance.now() - start < 1500);
+  assert.equal(d.probes.size, 0);
+  assert.equal(d.running.size, 0);
+  assert.ok(fs.existsSync(f.journal));
+  fs.readFileSync.mock.restore();
+  await until(() => !fs.existsSync(f.journal), 4000);
+  assert.ok(performance.now() - start >= 2500);
+  assert.equal(d.delayed.size, 0);
+  assert.deepEqual(f.logs.filter(line => line.step).map(line => [line.step, line.outcome]), [['local', 'ok']]);
+});

@@ -18,19 +18,20 @@
       <button class="nav-item" id="nav-calls" aria-current="page"><span class="nav-icon" data-icon="calls"></span><span>Calls</span><span id="call-count" class="count"></span></button>
       <button class="nav-item" id="nav-connect"><span class="nav-icon" data-icon="plug"></span><span>Connect</span></button>
     </nav>
-    <div class="sidebar-spacer"></div>
-    <section class="get-started" id="get-started" aria-label="Get started" hidden></section>
-    <div class="tip-card" id="tip-card" role="note" hidden></div>
-    <button type="button" id="update-download" hidden>
-      <span class="update-line"><span data-icon="updateArrow"></span><span id="download-label"></span><span id="download-percent"></span></span>
-      <span class="update-bar"><span id="download-fill"></span></span>
-    </button>
-    <div id="update-ready" hidden>
-      <div class="update-line"><span class="update-tile" data-icon="updateArrow"></span><div><b>Update available</b><small id="update-version"></small></div></div>
-      <button type="button" id="update-restart">Restart to update</button>
+    <div class="sidebar-cards">
+      <section class="get-started" id="get-started" aria-label="Get started" hidden></section>
+      <div class="tip-card" id="tip-card" role="note" hidden></div>
+      <button type="button" id="update-download" hidden>
+        <span class="update-line"><span data-icon="updateArrow"></span><span id="download-label"></span><span id="download-percent"></span></span>
+        <span class="update-bar"><span id="download-fill"></span></span>
+      </button>
+      <div id="update-ready" hidden>
+        <div class="update-line"><span class="update-tile" data-icon="updateArrow"></span><div><b>Update available</b><small id="update-version"></small></div></div>
+        <button type="button" id="update-restart">Restart to update</button>
+      </div>
+      <span id="update-announcement" aria-live="polite" aria-atomic="true"></span>
+      <div class="credit" id="credit" hidden><span class="credit-left"><b id="credit-amount"></b> credit</span><button class="add-credit" id="add-credit">Add credit</button></div>
     </div>
-    <span id="update-announcement" aria-live="polite" aria-atomic="true"></span>
-    <div class="credit" id="credit" hidden><span class="credit-left"><b id="credit-amount"></b> credit</span><button class="add-credit" id="add-credit">Add credit</button></div>
     <div class="help-foot" id="help-foot">
       <div class="help-menu" id="help-menu" role="menu" aria-label="Help and what’s new" hidden>
         <button type="button" id="help-replay" role="menuitem">Replay guide</button>

@@ -1636,7 +1636,7 @@ class PageQueue {
     return result;
   }
 
-  async remove(id, { timeoutMs, onError, receiptWrite, writeInfo = store.writeJson, checkCurrent } = {}) {
+  async remove(id, { timeoutMs, onError, receiptWrite, writeInfo, checkCurrent } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
@@ -1753,7 +1753,7 @@ class PageQueue {
             info.shared_page || JSON.stringify(info.page_pending) !== work) return pending('invalid');
         this.applyRemoval(info);
         try {
-          intent.writeInfo(this.file(id), info, store.FILE_MODE, { tries: 1 });
+          (intent.writeInfo ?? store.writeJson)(this.file(id), info, store.FILE_MODE, { tries: 1 });
         } catch (error) {
           if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
           throw error;
@@ -1806,7 +1806,7 @@ class PageQueue {
           if (removalTarget(id, intent, info) !== target) return pending('invalid');
           this.applyRemoval(info);
           try {
-            intent.writeInfo(this.file(id), info, store.FILE_MODE, { tries: 1 });
+            (intent.writeInfo ?? store.writeJson)(this.file(id), info, store.FILE_MODE, { tries: 1 });
           } catch (error) {
             if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
             throw error;

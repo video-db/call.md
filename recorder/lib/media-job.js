@@ -82,7 +82,7 @@ class MediaReceipt {
 }
 
 class MediaJob {
-  constructor(recorder, id, info, { readCurrent = store.readJson, writeInfo = store.writeJson } = {}) {
+  constructor(recorder, id, info, { readCurrent = store.readJson, writeInfo } = {}) {
     this.writeInfo = writeInfo;
     this.readCurrent = readCurrent;
     this.rec = recorder;
@@ -195,7 +195,7 @@ class MediaJob {
       now.export = { status: 'ready', video_id: result.videoId, stream_url: streamUrl, player_url: playerUrl, length_sec: lengthSec };
       if (now.status === 'processing') now.status = 'complete';
     } else throw new MediaPaused();
-    this.writeInfo(this.file, now);
+    (this.writeInfo ?? store.writeJson)(this.file, now);
   }
 
   // Persist intent before a chargeable request. If the process disappears
@@ -239,7 +239,7 @@ class MediaJob {
         delete info.media_pending;
         let saved = false;
         try {
-          this.writeInfo(this.file, info);
+          (this.writeInfo ?? store.writeJson)(this.file, info);
           saved = true;
         } catch {
           // A local fault does not count against the service's attempt limit.

@@ -1243,6 +1243,20 @@ test('Busy tombstone stays retryable', async t => {
   assert.equal(fs.existsSync(f.journal), false);
 });
 
+test('Broken summary cannot strand cleanup', async t => {
+  const f = deleteFixture(t);
+  fs.writeFileSync(path.join(f.dir, 'summary.json'), '{"summary":');
+  fs.writeFileSync(path.join(f.dir, 'transcript.md'), 'Local transcript');
+  crashDelete(f, 'local');
+  const unlock = lockRead(t, f.rec.paths.index);
+  await relaunchDelete(f);
+  assert.equal(f.rec.deletes.detail(f.id).transcript, 'Local transcript');
+  unlock();
+  assert.ok((await f.rec.deletes.start(f.id)).ok);
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.equal(fs.existsSync(f.tomb), false);
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

@@ -100,9 +100,14 @@ function display({ dir, files, info }) {
   const text = name => files.some(([n]) => n === name) ? fs.readFileSync(path.join(dir, name), 'utf8') : '';
   const summary = text('summary.md');
   const saved = !summary && text('summary.json');
-  const sections = saved && JSON.parse(saved)?.summary;
+  // A damaged optional summary must not strand a call already removed
+  // online. Keep disk read failures separate from malformed content.
+  let sections;
+  if (saved) {
+    try { sections = JSON.parse(saved)?.summary; } catch { /* transcript only */ }
+  }
   const fallback = sections && ['overview', 'keyPoints', 'decisions', 'actionItems']
-    .flatMap(key => Array.isArray(sections[key]) ? sections[key].map(item => item?.text) : []).filter(Boolean).join('\n');
+    .flatMap(key => Array.isArray(sections[key]) ? sections[key].map(item => item?.text) : []).filter(line => typeof line === 'string').join('\n');
   const events = [];
   for (const line of text('events.jsonl').split('\n')) {
     if (!line.trim()) continue;

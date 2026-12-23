@@ -11,15 +11,20 @@ const { isAuthError } = require('./videodb');
 
 // Only fixed categories reach diagnostics. Even an error code or a journal
 // field can contain private data, so never log either value directly.
-function failureClass(error, rec) {
+function failureClass(error, rec, owner) {
   const code = error?.cause?.code || error?.code;
   const status = Number(error?.response?.status || error?.status || error?.statusCode);
   if (['auth', 'busy', 'not_found', 'network', 'unknown_media'].includes(code)) return code;
   if (['timeout', 'ETIMEDOUT', 'ECONNABORTED'].includes(code) || error?.name === 'TimeoutError' || status === 408 || status === 504) return 'timeout';
+  // The SDK wraps Axios timeouts without retaining the transport code.
+  if (/Request failed: timeout of \d+ms exceeded/i.test(error?.message || '')) return 'timeout';
   if (store.TRANSIENT_IO.has(code)) return 'busy';
   if (code === 'ENOENT' || status === 404) return 'not_found';
   if (code === 'signed_out' || error?.denied || status === 403 || status === 401 || isAuthError(error)) return 'auth';
-  if (error instanceof MediaPaused) return rec.pages.owner() ? 'unknown_media' : 'auth';
+  if (error instanceof MediaPaused) {
+    const account = rec.pages.owner();
+    return !account || (owner && owner !== account) ? 'auth' : 'unknown_media';
+  }
   if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code) ||
       status >= 500 || /fetch failed|network|socket hang up|request failed/i.test(error?.message || '')) return 'network';
   return 'unknown';
@@ -169,7 +174,7 @@ class CallDeletes {
         return { ok: true };
       } catch (error) {
         const step = ['page', 'media', 'local'].includes(entry.step) ? entry.step : 'unknown';
-        log('call delete step', { step, outcome: 'failed', error_class: failureClass(error, this.rec) });
+        log('call delete step', { step, outcome: 'failed', error_class: failureClass(error, this.rec, entry.owner) });
         log('call delete finished', { outcome: 'failed' });
         return { ok: false };
       }
@@ -186,7 +191,9 @@ class CallDeletes {
     const { rec } = this;
     const { id } = entry;
     const current = () => {
-      const call = callInfo(rec.d.dataDir, id);
+      // A failed read still stops deletion. Keep its error code instead
+      // of treating every unreadable file as a changed call.
+      const call = callInfo(rec.d.dataDir, id, store.readJsonStrict);
       if (!call || call.info.meeting_id !== id || identity(call.info) !== entry.identity ||
           (entry.owner && call.info.media_owner !== entry.owner) || rec.closed || rec.quitting || rec.m?.id === id || call.info.export?.status === 'pending') throw new Error('Call changed');
       return call;
@@ -202,7 +209,7 @@ class CallDeletes {
         let reason;
         const result = await rec.pages.remove(id, {
           timeoutMs: rec.t.deletePageMs ?? 30_000,
-          onError: error => { reason = failureClass(error, rec); },
+          onError: error => { reason = failureClass(error, rec, entry.owner); },
         });
         if (!result?.ok && !current().info.page_removed) throw failed(reason || result?.status);
       }
@@ -214,7 +221,7 @@ class CallDeletes {
     await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
     // The upload reply can be durable while info.json still says file.
     // Replay only the receipt, never the request, before inspecting the stage.
-    const job = new MediaJob(rec, id, current().info);
+    const job = new MediaJob(rec, id, current().info, { readCurrent: store.readJsonStrict });
     try {
       await job.recover();
     } finally {

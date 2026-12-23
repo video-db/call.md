@@ -2819,10 +2819,67 @@ for (const [step, reason, details] of [
 
 test('a retry uses a new attempt number and skips the completed page step', async t => {
   const f = deleteLog(t);
-  f.replies.deleteAsset = () => { throw Object.assign(new Error(f.sensitive), { code: 'ETIMEDOUT' }); };
+  // The SDK wraps the Axios timeout without its code.
+  f.replies.deleteAsset = () => { throw new Error('VideoDB Error: Request failed: timeout of 60000ms exceeded'); };
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.deepEqual(f.lines().filter(line => line.attempt === 1 && line.step === 'media'), [
+    { level: 'warn', msg: 'call delete step', attempt: 1, step: 'media', outcome: 'failed', error_class: 'timeout' },
+  ]);
   f.replies.deleteAsset = undefined;
   assert.ok((await f.rec.deletes.start(id)).ok);
   const retry = f.lines().filter(line => line.attempt === 2);
   assert.deepEqual(retry, [started, stepOk('media'), stepOk('local'), finished].map(line => ({ ...line, attempt: 2 })));
 });
+
+test('delete diagnostics classify a media resume under another account as auth', async t => {
+  const f = deleteLog(t);
+  f.replies.deleteAsset = () => { throw Object.assign(new Error(f.sensitive), { code: 'ECONNRESET' }); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  f.replies.deleteAsset = undefined;
+  f.sign('b1');
+  const next = f.make();
+  f.attach(next);
+  next.resumeExportPolls();
+  await until(() => !next.deletes.running.has(id));
+  assert.equal(next.deletes.state(id), 'media');
+  assert.equal(f.lines().at(-2).error_class, 'auth');
+  assert.deepEqual(removed(f), [video.videoId], 'only the original account attempted deletion');
+  assert.ok(f.read());
+});
+
+test('delete diagnostics classify denied legacy page ownership as auth', async t => {
+  const f = deleteLog(t);
+  const { media_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  f.replies.owner = false;
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.equal(f.rec.deletes.state(id), 'page');
+  assert.equal(f.lines().at(-2).error_class, 'auth');
+  assert.ok(f.read().shared_page);
+  assert.deepEqual(removed(f), []);
+});
+
+// Both the call identity check and the media revision check read the meeting.
+for (const [code, reason, readNumber] of [
+  ['EBUSY', 'busy', 1], ['ENOENT', 'not_found', 1],
+  ['EBUSY', 'busy', 2], ['ENOENT', 'not_found', 2],
+]) {
+  test('delete diagnostics retain ' + reason + ' on meeting read ' + readNumber + ' after a media request', async t => {
+    const f = deleteLog(t);
+    const read = fs.readFileSync;
+    let remaining = 0;
+    f.replies.deleteAsset = () => { remaining = readNumber; };
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === f.info && remaining && --remaining === 0) {
+        throw Object.assign(new Error(f.sensitive), { code });
+      }
+      return read(file, ...args);
+    });
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    assert.deepEqual(f.lines().at(-2), {
+      level: 'warn', msg: 'call delete step', attempt: 1, step: 'media', outcome: 'failed', error_class: reason,
+    });
+    assert.deepEqual(removed(f), [video.videoId]);
+    assert.ok(f.read());
+  });
+}

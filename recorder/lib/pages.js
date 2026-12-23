@@ -1724,6 +1724,7 @@ class PageQueue {
         if (!isCurrent() || this.closed) return pending();
         initial = this.verifiedPage(initial, read);
       } catch (error) {
+        intent.onError?.(error);
         const message = error.denied
           ? 'This page belongs to another account. Sign in with that account to take it down.'
           : "Couldn't take down this page right now. Try again later.";

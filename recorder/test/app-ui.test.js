@@ -758,8 +758,9 @@ test('Calls menus match each state and only offer an existing page link', () => 
   assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing, ['Delete', 'When ready', true]]);
   assert.deepEqual(menu('failed'), [rename, remove]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  assert.deepEqual(menu('ready', { deletion: 'deleting' }), [rename, ['Delete', 'Deleting', true]]);
-  assert.deepEqual(menu('ready', { deletion: 'media' }), [rename, ['Delete', 'Try again', false]]);
+  const unavailable = ['Rename', '', true];
+  assert.deepEqual(menu('ready', { deletion: 'deleting' }), [unavailable, ['Delete', 'Deleting', true]]);
+  assert.deepEqual(menu('ready', { deletion: 'media' }), [unavailable, ['Delete', 'Try again', false]]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -1323,4 +1324,19 @@ test('Delete I/O: the one delayed probe recovers a lock lasting 1884 ms', async 
   await until(() => !fs.existsSync(f.journal), 3500);
   assert.equal(d.delayed.size, 0);
   assert.equal(f.logs.at(-1).outcome, 'ok');
+});
+
+test('Delete disables Rename and dismisses an existing title draft through failure', async () => {
+  const call = { id: 'p', state: 'ready', title: 'Sync' };
+  const app = mountListApp({ calls: [call] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu button').click();
+  assert.ok(app.doc.querySelector('.rename-call'));
+  for (const deletion of ['deleting', 'page', 'media', 'local']) {
+    app.pushState({ calls: [{ ...call, deletion }] });
+    assert.equal(app.doc.querySelector('.rename-call'), null);
+    await app.doc.querySelector('.row-more').click();
+    assert.equal(app.doc.querySelector('.row-menu button').disabled, true);
+  }
 });

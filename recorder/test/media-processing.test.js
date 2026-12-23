@@ -3111,3 +3111,24 @@ test('Delete advances the confirmed metadata proof for guarded page and owner wr
   assert.equal(f.read(), null);
   assert.deepEqual(removed(f), [video.videoId, video.videoId, asset.assetId]);
 });
+
+for (const restart of [false, true]) {
+  test('Delete blocks Rename during media removal and after failure before ' + (restart ? 'relaunch' : 'retry'), async t => {
+    const f = actionFixture(t, 'title');
+    const before = fs.readFileSync(f.info, 'utf8');
+    f.replies.deleteAsset = () => { throw new Error('Offline'); };
+    const task = f.rec.deletes.start(id, true);
+    assert.equal(f.rec.renameCall(id, 'Changed').ok, false);
+    assert.equal((await task).ok, false);
+    assert.equal(f.rec.deletes.state(id), 'media');
+    assert.equal(f.rec.renameCall(id, 'Changed').ok, false);
+    assert.equal(fs.readFileSync(f.info, 'utf8'), before);
+    f.replies.deleteAsset = undefined;
+    const rec = restart ? f.make() : f.rec;
+    if (restart) rec.resumeExportPolls();
+    else await rec.deletes.start(id);
+    await Promise.all(rec.deletes.running.values());
+    assert.deepEqual(removed(f), [video.videoId, video.videoId]);
+    assert.equal(f.read(), null);
+  });
+}

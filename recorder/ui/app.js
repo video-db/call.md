@@ -160,7 +160,7 @@
   }
   function callMenuItems(call) {
     if (call.deletionHeld) return [];
-    const rename = { label: 'Rename', icon: 'pencil' };
+    const rename = { label: 'Rename', icon: 'pencil', disabled: !!call.deletion };
     if (call.state === 'live') return [
       call.paused ? { label: 'Resume', icon: 'play', control: 'resume' } : { label: 'Pause', icon: 'pause', control: 'pause' },
       { label: 'Stop recording', icon: 'stop', control: 'stop' },
@@ -739,6 +739,7 @@
   }
   let editing = null;
   function editTitle(row, call, draft = null) {
+    if (call.deletion) return;
     const strong = row.querySelector('.row-title strong');
     const input = el('input', 'rename-call');
     input.setAttribute('aria-label', 'Call title');

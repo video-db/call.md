@@ -6649,7 +6649,7 @@ class Recorder {
   }
 
   renameCall(id, value) {
-    if (this.deletes.checking.has(id)) return { ok: false };
+    if (this.deletes.state(id)) return { ok: false };
     const title = typeof value === 'string' && value.trim();
     const call = require('./app-data').callInfo(this.d.dataDir, id);
     if (!title || /[\r\n]/.test(title) || !call || call.info.meeting_id !== id) return { ok: false };
@@ -6659,8 +6659,8 @@ class Recorder {
     // Stop saves the live object. Keep both copies in sync, including during its final awaits.
     const edit = { title, title_source: 'given' };
     const video = info.export?.video_id || info.label?.video_id;
-    if (!m && video && !this.deletes.state(id)) edit.video_title_pending = video;
-    if (!m && !this.deletes.state(id) && !info.page_removed && (info.shared_page || info.page_pending)) {
+    if (!m && video) edit.video_title_pending = video;
+    if (!m && !info.page_removed && (info.shared_page || info.page_pending)) {
       // Same playback step, new title. An earlier PATCH can acknowledge only its own edit.
       edit.page_title_edit = randomUUID();
       edit.page_pending = info.page_pending || {};
@@ -6675,12 +6675,10 @@ class Recorder {
       if (current?.meeting_id === id) store.writeJson(this.paths.current, { ...current, title });
     } else {
       if (this.lastMeeting?.id === id) this.lastMeeting = { ...this.lastMeeting, title };
-      if (!this.deletes.state(id)) {
-        if (edit.page_title_edit) this.pages.update(id);
-        if (video) {
-          this.pendingRenames.set(id, video);
-          this.labelVideo(id, video, { renameOnly: true });
-        }
+      if (edit.page_title_edit) this.pages.update(id);
+      if (video) {
+        this.pendingRenames.set(id, video);
+        this.labelVideo(id, video, { renameOnly: true });
       }
     }
     this.publish();

@@ -4248,6 +4248,7 @@ class Recorder {
       const guard = () => job.guard(vdb.apiKey);
       if (read) guard();
       else {
+        if (this.deletes.state(job.id)) throw new MediaPaused();
         job.begin(vdb.apiKey);
         this.mediaWrites.add(job);
       }
@@ -4705,7 +4706,7 @@ class Recorder {
   /** The export record of a mixed recording that is still to be saved as a video, or null. */
   saveRecord(meetingId, info = store.readJson(path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json'))) {
     const exp = info && info.export;
-    if (this.deletes.state(meetingId) && exp?.save?.stage !== 'video') return null;
+    if (this.deletes.state(meetingId)) return null;
     if (!exp || exp.status !== 'ready' || exp.source !== 'mix' || exp.video_id) return null;
     if (!exp.save || exp.save.status || !exp.stream_url || !info.collection_id) return null;
     return { info, exp, save: exp.save };
@@ -4716,6 +4717,7 @@ class Recorder {
     const file = path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json');
     const now = this.saveRecord(meetingId);
     if (!now) return false;
+    if (save.reason === 'timeout' && now.save.job_url) save = { ...now.save, ...save };
     now.info.export = { ...now.exp, ...extra, save };
     delete now.info.export.status_check;
     store.writeJson(file, now.info);
@@ -4724,6 +4726,7 @@ class Recorder {
 
   /** One step of saving: 'pending' (ask again), 'done', 'failed', or null when there is nothing to save. */
   saveStep(meetingId) {
+    if (this.deletes.state(meetingId)) return Promise.resolve(null);
     if (!this.saveChecks.has(meetingId)) {
       const step = this.mediaStep(meetingId, true, job => this.runSaveStep(job))
         .finally(() => this.saveChecks.delete(meetingId));
@@ -5347,6 +5350,10 @@ class Recorder {
       if (record.source === 'file' && was.video_id && was.video_id !== record.video_id) this.log('info', 'another recording file of this meeting arrived', { meetingId, video_id: record.video_id });
       return was;
     }
+    // A server recording can win after local mixing has already exported audio.
+    const mix = was?.resume || was;
+    if (!record.tracks && mix?.tracks) record = { ...record, tracks: mix.tracks };
+    if (!record.render && mix?.render?.job_url) record = { ...record, render: mix.render };
     if (record.source === 'file' && !record.length_sec) record = { ...record, length_sec: Number(info.duration_sec) || null };
     if (was?.stage === 'linking' && was.video_id && was.video_id !== record.video_id) return was;
     const { streamUrl, playerUrl } = playbackLinks({ streamUrl: record.stream_url, playerUrl: record.player_url });
@@ -5425,8 +5432,11 @@ class Recorder {
     const mixed = !file && (Boolean(info.export && (info.export.stage || info.export.source === 'mix')) || reason === 'mix_failed' || reason === 'no_audio');
     // A wait expiring does not cancel any accepted track or render.
     // Opening the call later must resume the same work.
-    const resume = mixed && reason === 'timeout' && info.export?.status === 'pending' ? info.export : null;
+    const prior = info.export;
+    const resume = mixed && reason === 'timeout' && prior?.status === 'pending' ? prior : prior?.resume;
     info.export = { status: 'failed', reason, at: new Date().toISOString(), ...(resume ? { resume } : {}), ...(file ? { source: 'file' } : mixed ? { source: 'mix' } : {}) };
+    if (!resume && prior?.tracks) info.export.tracks = prior.tracks;
+    if (!resume && prior?.result) info.export.result = prior.result;
     if (info.status === 'processing') info.status = 'complete';
     try {
       store.writeJson(infoFile, info);
@@ -6750,7 +6760,7 @@ class Recorder {
     if (!info || !info.capture_session_id || (info.export && info.export.status === 'ready')) return;
     // undefined: the look took too long and goes on by itself; null: not signed in, or out of credits.
     const r = await withTimeout(this.checkExport(id), REVIEW_EXPORT_CHECK_MS, 'The recording check').catch(() => undefined);
-    if (r === null) return;
+    if (r === null || this.deletes.state(id)) return;
     const now = store.readJson(file, null);
     if (!now || !now.export) return;
     if (now.export.status === 'failed' && now.export.reason === 'timeout' && r && r.status === 'pending') {

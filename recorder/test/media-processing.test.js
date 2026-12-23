@@ -53,7 +53,8 @@ function fixture(t, saving = false) {
         return typeof replies[name] === 'function' ? replies[name]() : replies[name];
       };
       return {
-        apiKey, ownsCapture: (session, collection, user) => call('owner', session, collection, user),
+        apiKey, deleteAsset: (collection, asset) => call('deleteAsset', asset),
+        ownsCapture: (session, collection, user) => call('owner', session, collection, user),
         videoName: (collection, video) => call('name', collection, video),
         videoLinks: (collection, video) => call('links', collection, video),
         exportedRecording: (session, collection) => call('lookup', session, collection),
@@ -2365,3 +2366,56 @@ for (const older of ['POST', 'timeout']) {
     });
   }
 }
+
+function removed(f) {
+  return f.requests.filter(([name]) => name === 'deleteAsset').map(([, , asset]) => asset);
+}
+
+test('Delete resolves a timed-out track before removing any media and remembers its answer across restarts', async t => {
+  const f = fixture(t);
+  const tracks = [{ asset_id: 'audio-one' }, { state: 'pending', job_url: pending('track').jobUrl }];
+  store.writeJson(f.info, { ...f.read(), export: { status: 'pending', stage: 'exporting', tracks } });
+  f.rec.exportFailed(id, 'timeout');
+  assert.deepEqual(f.read().export.resume.tracks, tracks);
+  f.replies.exportStatus = { state: 'processing' };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.ok(f.read());
+  assert.deepEqual(removed(f), []);
+  f.replies.exportStatus = asset;
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id)).ok, false);
+  f.replies.deleteAsset = undefined;
+  const next = f.make();
+  next.deletes.resume();
+  await until(() => !next.deletes.running.has(id));
+  assert.equal(f.read(), null);
+  assert.equal(f.requests.filter(([name]) => name === 'exportStatus').length, 2);
+  assert.deepEqual(new Set(removed(f)), new Set(['audio-one', asset.assetId]));
+  assert.deepEqual(f.writes(), []);
+});
+
+test('Delete retains failed mix audio even when a server video replaces the mix', async t => {
+  const f = fixture(t);
+  const tracks = [{ asset_id: 'audio-one' }, { asset_id: 'audio-two' }];
+  store.writeJson(f.info, { ...f.read(), label: { video_id: 'old-video' }, export: { status: 'pending', stage: 'mixing', tracks } });
+  f.rec.exportFailed(id, 'mix_failed');
+  assert.deepEqual(f.read().export.tracks, tracks);
+  f.rec.labelVideo = () => {};
+  f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), page_removed: true });
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+  assert.deepEqual(removed(f), [video.videoId, 'old-video', 'audio-one', 'audio-two']);
+  assert.equal(f.read(), null);
+});
+
+test('Delete checks a timed-out upload without starting a second upload', async t => {
+  const f = fixture(t, true);
+  await f.step(f.rec);
+  f.rec.saveFailed(id, 'timeout');
+  f.replies.uploadStatus = pending('upload');
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.ok(f.read());
+  f.replies.uploadStatus = video;
+  assert.ok((await f.rec.deletes.start(id)).ok);
+  assert.deepEqual(removed(f), [video.videoId]);
+  assert.deepEqual(f.writes().map(([name]) => name), ['download', 'upload']);
+});

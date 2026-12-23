@@ -12,10 +12,49 @@ function identity(info) {
   return JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]);
 }
 
-function assets(info) {
-  const exp = info.export || {};
-  const ids = new Set([exp.video_id || info.label?.video_id, ...(exp.tracks || []).map(t => t.asset_id)]);
-  return [...ids].filter(Boolean);
+// A timed-out mix can still have live jobs under resume. A status read
+// must never start a replacement export or upload just to delete a call.
+function media(info, entry) {
+  const ids = new Set([info.export?.video_id, info.label?.video_id, ...Object.values(entry.resolved || {})]);
+  const jobs = new Map();
+  const check = (kind, url) => {
+    if (!url) throw new Error('Missing media job');
+    const key = hash('sha256', kind + ':' + url);
+    if (!Object.hasOwn(entry.resolved || {}, key)) jobs.set(key, { kind, url });
+  };
+  function collect(exp) {
+    if (!exp) return;
+    ids.add(exp.video_id);
+    for (const track of exp.tracks || []) {
+      ids.add(track.asset_id);
+      if (!track.asset_id && track.job_url) check('export', track.job_url);
+    }
+    if (exp.render?.job_url) check('render', exp.render.job_url);
+    if (exp.save?.stage === 'video' && !exp.video_id) check('upload', exp.save.job_url);
+    if (exp.save?.stage === 'file' && exp.save.job_url) check('download', exp.save.job_url);
+    collect(exp.resume);
+    collect(exp.result);
+  }
+  collect(info.export);
+  return { jobs, remaining: [...ids].filter(id => id && !entry.removed.includes(id)) };
+}
+
+async function resolveJob(client, { kind, url }) {
+  let result;
+  try {
+    result = await client[kind + 'Status'](url);
+  } catch (error) {
+    if (error.terminalJob) return null;
+    throw error;
+  }
+  if (kind === 'export') {
+    if (result.state === 'none') return null;
+    if (result.state === 'ready' && result.assetId) return result.assetId;
+  } else if (result.status === 'done') {
+    if (kind !== 'upload') return null;
+    if (result.videoId) return result.videoId;
+  }
+  throw new Error('Media job unresolved');
 }
 
 // Only a confirmation in this installation can authorize automatic deletion.
@@ -101,13 +140,10 @@ class CallDeletes {
     }
     // Wait for a mix upload already on the wire so its video cannot arrive after deletion.
     await Promise.all([rec.saveChecks.get(id), rec.exportChecks.get(id)]);
-    const exp = current().info.export;
-    if (exp?.save?.stage === 'video' && !exp.video_id) await rec.saveStep(id);
     const latest = current().info;
-    if (latest.shared_page || latest.page_pending || latest.media_pending ||
-        (latest.export?.save?.stage === 'video' && !latest.export.video_id)) throw new Error('Recording still changing');
-    const remaining = assets(latest).filter(asset => !entry.removed.includes(asset));
-    if (remaining.length) {
+    if (latest.shared_page || latest.page_pending || latest.media_pending) throw new Error('Recording still changing');
+    const { jobs, remaining } = media(latest, entry);
+    if (jobs.size || remaining.length) {
       const job = new MediaJob(rec, id, latest);
       await job.verifyOwner({ explicit: true });
       // A verified legacy capture gains a media owner during the lookup.
@@ -119,7 +155,16 @@ class CallDeletes {
         current();
         job.guard(client.apiKey);
       };
-      for (const asset of remaining) {
+      for (const [key, pending] of jobs) {
+        guard();
+        const asset = await resolveJob(client, pending);
+        guard();
+        // Keep the answer even if a later deletion fails and the job expires.
+        entry.resolved ??= {};
+        entry.resolved[key] = asset;
+        save();
+      }
+      for (const asset of media(latest, entry).remaining) {
         guard();
         await client.deleteAsset(latest.collection_id, asset, guard);
         guard();
@@ -128,7 +173,8 @@ class CallDeletes {
       }
     }
     const final = current().info;
-    if (final.shared_page || final.page_pending || assets(final).some(asset => !entry.removed.includes(asset))) throw new Error('Call changed');
+    const left = media(final, entry);
+    if (final.shared_page || final.page_pending || final.media_pending || left.jobs.size || left.remaining.length) throw new Error('Call changed');
     entry.step = 'local';
     save();
     // Keep the list row and its retry available even if a file is locked.

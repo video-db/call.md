@@ -3161,3 +3161,141 @@ test('Delete rejects an owned export even when the call already looks ready', as
   f.rec.exportChecks.delete(id);
   assert.ok((await f.rec.deletes.start(id, true)).ok);
 });
+
+function exitAtPageRemoval(f, before = false) {
+  const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 5000,
+    input: `
+      const fs = require('node:fs');
+      const { Recorder } = require('../lib/recorder');
+      const auth = { status: () => ({ signedIn: true }), credential: async () => 'a1', pageOwner: () => 'a' };
+      const rec = new Recorder({
+        dataDir: ${JSON.stringify(f.rec.d.dataDir)}, auth, getSettings: () => ({}),
+        ui: { state() {}, flash() {} }, notify() {}, log() {},
+      });
+      clearInterval(rec.ticker);
+      rec.pages.fetch = async () => new Response(null, { status: 204 });
+      rec.client = async () => null;
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to === ${JSON.stringify(f.info)} && JSON.parse(fs.readFileSync(from)).page_removed) {
+          if (!${before}) rename(from, to);
+          process.exit(73);
+        }
+        rename(from, to);
+      };
+      rec.deletes.start(${JSON.stringify(id)}, true);
+    `,
+  });
+  assert.equal(child.status, 73, child.stderr);
+  assert.equal(!!f.read().page_removed, !before);
+  assert.equal(store.readJsonStrict(f.rec.deletes.file(id)).step, 'page');
+}
+
+for (const before of [false, true]) {
+  test('Delete resumes a process exit ' + (before ? 'before' : 'after') + ' the page removal metadata rename', async t => {
+    const f = deleteLog(t);
+    exitAtPageRemoval(f, before);
+    const next = f.make();
+    const requests = [];
+    next.pages.fetch = async (_, options) => { requests.push(options.method); return new Response(null, { status: 204 }); };
+    next.resumeExportPolls();
+    await Promise.all(next.deletes.running.values());
+    assert.deepEqual(requests, []);
+    assert.deepEqual(removed(f), [video.videoId, asset.assetId]);
+    assert.equal(fs.existsSync(path.dirname(f.info)), false);
+    assert.equal(fs.existsSync(next.deletes.file(id)), false);
+  });
+}
+
+for (const change of ['edited video', 'identical copy']) {
+  test('Delete refuses an unrelated metadata replacement after the page rename with ' + change, async t => {
+    const f = deleteLog(t);
+    exitAtPageRemoval(f);
+    if (change === 'edited video') {
+      const info = f.read();
+      fs.writeFileSync(f.info, JSON.stringify({ ...info, export: { ...info.export, video_id: 'other-video' } }));
+    } else {
+      fs.renameSync(f.info, path.join(f.rec.d.dataDir, 'original'));
+      fs.copyFileSync(path.join(f.rec.d.dataDir, 'original'), f.info);
+    }
+    const original = fs.readFileSync(f.info, 'utf8');
+    const next = f.make();
+    next.resumeExportPolls();
+    await Promise.all(next.deletes.running.values());
+    assert.deepEqual(f.requests, []);
+    assert.equal(fs.readFileSync(f.info, 'utf8'), original);
+    assert.ok(fs.existsSync(next.deletes.file(id)));
+  });
+}
+
+for (const restart of [false, true]) {
+  test('Delete survives a failed journal save after page removal on ' + (restart ? 'relaunch' : 'retry'), async t => {
+    const f = deleteLog(t);
+    const journal = f.rec.deletes.file(id);
+    const write = store.writeJson;
+    let failed = 0;
+    t.mock.method(store, 'writeJson', (file, ...args) => {
+      if (file === journal && f.read().page_removed) {
+        failed++;
+        throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+      }
+      return write(file, ...args);
+    });
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    store.writeJson.mock.restore();
+    assert.ok(failed);
+    assert.equal(f.read().page_removed, true);
+    assert.ok(fs.existsSync(journal));
+    assert.deepEqual(removed(f), []);
+    const rec = restart ? f.make() : f.rec;
+    if (restart) rec.resumeExportPolls();
+    else await rec.deletes.start(id);
+    await Promise.all(rec.deletes.running.values());
+    assert.deepEqual(removed(f), [video.videoId, asset.assetId]);
+    assert.equal(fs.existsSync(path.dirname(f.info)), false);
+    assert.equal(fs.existsSync(journal), false);
+  });
+}
+
+test('Delete cannot reap a replacement page lock after the metadata rename', async t => {
+  const f = deleteLog(t);
+  exitAtPageRemoval(f);
+  const journal = f.rec.deletes.file(id);
+  const { pageLock } = store.readJsonStrict(journal);
+  const lock = path.join(path.dirname(f.info), pageLock.name);
+  fs.renameSync(lock, path.join(f.rec.d.dataDir, 'old-lock'));
+  const holder = path.join(lock, pageLock.token);
+  fs.mkdirSync(holder, { recursive: true });
+  const next = f.make();
+  next.resumeExportPolls();
+  await Promise.all(next.deletes.running.values());
+  assert.ok(fs.existsSync(holder));
+  assert.ok(fs.existsSync(journal));
+  assert.deepEqual(f.requests, []);
+});
+
+test('Delete leaves the original metadata intact if the transition cannot be journaled', async t => {
+  const f = deleteLog(t);
+  const journal = f.rec.deletes.file(id);
+  const write = store.writeJson;
+  const original = fs.readFileSync(f.info, 'utf8');
+  let refused = false;
+  t.mock.method(store, 'writeJson', (file, value, ...args) => {
+    if (file === journal && value.nextMetadata) {
+      refused = true;
+      throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    }
+    return write(file, value, ...args);
+  });
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  store.writeJson.mock.restore();
+  assert.ok(refused);
+  assert.equal(fs.readFileSync(f.info, 'utf8'), original);
+  assert.deepEqual(removed(f), []);
+  const next = f.make();
+  next.resumeExportPolls();
+  await Promise.all(next.deletes.running.values());
+  assert.deepEqual(removed(f), [video.videoId, asset.assetId]);
+  assert.equal(fs.existsSync(journal), false);
+});

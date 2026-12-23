@@ -595,7 +595,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -1053,4 +1053,87 @@ test('Connect offers only Turn off after partial removal', async () => {
   assert.equal(row.querySelector('.button'), null);
   await row.querySelector('.more').click();
   assert.equal(app.doc.querySelector('.row-menu').textContent, 'Turn off');
+});
+
+test('Connect offers a single explicit restart with a quiet Later icon and no setup menu', async () => {
+  const sent = [];
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: { state: 'running', id: 14 } } } }, msg => sent.push({ ...msg }));
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('small').textContent, 'ChatGPT needs a restart to use Call.md');
+  assert.equal(row.querySelector('.more'), null);
+  const later = row.querySelector('.icon-button');
+  assert.equal(later.getAttribute('aria-label'), 'Later');
+  assert.equal(later.dataset.tip, 'Later');
+  assert.ok(later.querySelector('svg'));
+  assert.equal(later.textContent, '');
+  assert.deepEqual(sent, []);
+  await later.click();
+  assert.deepEqual(sent, [{ type: 'chatgpt-later', offer: 14 }]);
+  assert.equal(row.querySelector('.tonal').textContent, 'Restart ChatGPT');
+  await row.querySelector('.tonal').click();
+  assert.deepEqual(sent.at(-1), { type: 'chatgpt-restart', offer: 14 });
+});
+
+test('Connect keeps the menu for every passive restart line and hides it while restarting', async () => {
+  for (const [state, line] of Object.entries({
+    restarting: 'Restarting ChatGPT…', manual: 'Quit ChatGPT yourself, then reopen it', done: 'ChatGPT is ready',
+    ready: 'Ready. Open ChatGPT to use Call.md', hint: 'Restart ChatGPT or Codex to use Call.md', codex: 'Start a new Codex session',
+  })) {
+    const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: { state, id: 1 } } } });
+    await new Promise(resolve => setImmediate(resolve));
+    await app.byId.get('nav-connect').click();
+    const row = app.doc.querySelector('.local-row');
+    assert.equal(row.querySelector('small').textContent, line);
+    const actions = row.querySelectorAll('.connect-actions button');
+    assert.deepEqual(actions.map(b => b.textContent), state === 'restarting' ? [] : ['⋯']);
+    assert.equal(Boolean(row.querySelector('.restart-arc')), state === 'restarting');
+    assert.equal(Boolean(row.querySelector('.assistant-mark.off')), state !== 'done');
+    if (state === 'manual') assert.equal(row.querySelector('small .info').dataset.tip, 'Clears once ChatGPT restarts');
+  }
+});
+
+test('Connect can turn off a newly added connection before its first use', async () => {
+  const sent = [];
+  const chatgpt = { shown: true, added: true, reached: false, restart: { state: 'ready', id: 1 } };
+  const app = mountListApp({ calls: [], localMcp: { chatgpt } }, msg => {
+    sent.push({ ...msg });
+    app.pushState({ calls: [], localMcp: { chatgpt: { shown: true, added: false } } });
+    return { ok: true };
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  await app.doc.querySelector('.local-row .more').click();
+  const items = app.doc.querySelectorAll('.row-menu button');
+  assert.deepEqual(items.map(item => item.textContent), ['Add again', 'Turn off']);
+  await items[1].click();
+  assert.deepEqual(sent, [{ type: 'local-mcp-off', app: 'chatgpt' }]);
+  assert.equal(app.doc.querySelector('.local-row .button').textContent, 'Add');
+  assert.equal(app.doc.querySelector('.restart-line'), null);
+});
+
+test('Connect explains a rejected reopen and keeps only the menu until a verified launch', async () => {
+  const { createRestart } = require('../lib/chatgpt-restart');
+  const target = { product: 'ChatGPT', file: '/fixture/ChatGPT.app', pid: 37, started: 10 };
+  const control = { inspect: async () => target, closeAndWait: async () => true, canReopen: async () => true };
+  const state = () => ({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: manager.state() } } });
+  const manager = createRestart({
+    platform: 'darwin', connected: () => true, installed: () => true, control, lock: () => () => {},
+    reopen: async () => { throw new Error('launch rejected'); },
+    changed: () => app.pushState(state()),
+  });
+  const app = mountListApp(state(), msg => manager.restart(msg.offer));
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  await manager.afterAdd();
+  await app.doc.querySelector('.local-row .tonal').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('.restart-line.failed').textContent, 'ChatGPT closed. Open it to use Call.md');
+  assert.equal(row.querySelector('small .info').dataset.tip, "Call.md couldn't reopen ChatGPT.");
+  assert.deepEqual(row.querySelectorAll('.connect-actions button').map(b => b.textContent), ['⋯']);
+  control.inspect = async () => ({ ...target, started: 11 });
+  await manager.recheck();
+  assert.equal(app.doc.querySelector('.restart-line'), null);
+  assert.ok(app.doc.querySelector('.local-row .more'));
 });

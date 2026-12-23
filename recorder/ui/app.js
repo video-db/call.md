@@ -1407,6 +1407,32 @@
     const today = new Date().toDateString() === d.toDateString();
     return today ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
+  const restartLines = {
+    running: 'ChatGPT needs a restart to use Call.md',
+    restarting: 'Restarting ChatGPT…',
+    done: 'ChatGPT is ready',
+    manual: 'Quit ChatGPT yourself, then reopen it',
+    failed: 'ChatGPT closed. Open it to use Call.md',
+    ready: 'Ready. Open ChatGPT to use Call.md',
+    hint: 'Restart ChatGPT or Codex to use Call.md',
+    codex: 'Start a new Codex session',
+  };
+  function restartPrompt(label, actions, { state, id }) {
+    const line = el('small', 'restart-line ' + state);
+    line.setAttribute('role', 'status');
+    if (state === 'restarting') line.append(el('i', 'restart-arc'));
+    line.append(el('span', '', restartLines[state]));
+    if (state === 'manual') line.append(infoMark('Clears once ChatGPT restarts'));
+    if (state === 'failed') line.append(infoMark("Call.md couldn't reopen ChatGPT."));
+    label.append(line);
+    if (state === 'running') {
+      const restart = button('Restart ChatGPT', 'button tonal small', () => action({ type: 'chatgpt-restart', offer: id }));
+      const later = button('', 'icon-button restart-later', () => action({ type: 'chatgpt-later', offer: id }));
+      later.append(icon('x'));
+      tipped(later, 'Later');
+      actions.append(restart, later);
+    }
+  }
   function renderConnect() {
     const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
     const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others, S.state.localMcp]);
@@ -1480,14 +1506,17 @@
       }
       label.append(name);
       if (detail) label.append(el('small', '', detail));
+      const prompt = !detail && r.added && r.restart;
+      const step = prompt?.state;
+      if (step) restartPrompt(label, actions, { state: step, id: prompt.id });
       const logo = mark(id); logo.tabIndex = 0;
-      if (!(r.added && r.reached)) logo.classList.add('off');
-      const state = detail || (!r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet');
+      if (step ? step !== 'done' : !(r.added && r.reached)) logo.classList.add('off');
+      const state = detail || restartLines[step] || (!r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet');
       tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
       if (!r.added && !detail) {
         actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
       }
-      if (r.added || r.canTurnOff) {
+      if (step !== 'running' && step !== 'restarting' && (r.added || r.canTurnOff)) {
         const menu = [['Turn off', () => action({ type: 'local-mcp-off', app: id })]];
         if (r.added) menu.unshift(['Add again', () => action({ type: 'local-mcp-add', app: id })]);
         const more = button('⋯', 'more', () => openMenu(more, menu));

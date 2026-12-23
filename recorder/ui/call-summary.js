@@ -160,6 +160,7 @@
       engineNote,
       lowCredit,
       shortcut: isMac ? '⌘↩' : 'Ctrl+Enter',
+      keyShortcut: isMac ? 'Meta+Enter' : 'Control+Enter',
     };
   }
 
@@ -309,7 +310,7 @@
     const choices = list(language?.choices);
     if (!choices.length) return slot;
 
-    const label = el('span');
+    const label = el('span', 'rewrite-language-label');
     const menu = el('div', 'rewrite-languages');
     menu.id = 'rewrite-languages';
     menu.setAttribute('role', 'listbox');
@@ -414,12 +415,14 @@
     for (const label of ctl.recentChips) addChip(label, true);
 
     const crow = el('div', 'crow');
-    crow.append(languagePicker(ctx), el('span', 'shead-grow'));
+    const lang = el('div', 'crow-lang');
+    lang.append(languagePicker(ctx));
     if (ctl.engineNote) {
       const info = ctx.infoMark(ctl.engineNote);
       info.id = 'rewrite-cost-info';
-      crow.append(info);
+      lang.append(info);
     }
+    const acts = el('div', 'crow-acts');
     const kbd = el('span', 'rewrite-kbd', ctl.shortcut);
     kbd.id = 'rewrite-kbd';
     const cancel = button('Cancel', 'rewrite-cancel', () => {
@@ -427,8 +430,11 @@
     });
     const submit = button('Rewrite', 'button primary', () => submitRewrite(ctx, textarea, submit));
     submit.id = 'rewrite-submit';
+    submit.setAttribute('aria-keyshortcuts', ctl.keyShortcut);
+    submit.title = ctl.shortcut;
     submit.disabled = Boolean(S.rewriteSubmitting);
-    crow.append(kbd, cancel, submit);
+    acts.append(kbd, cancel, submit);
+    crow.append(lang, acts);
 
     comp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {

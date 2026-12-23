@@ -1334,6 +1334,8 @@
       const tab = button('', '', () => changeTab(name)); tab.id = `tab-${name}`; tab.dataset.tab = name; tab.append(icon(name), doc.createTextNode(name));
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
     }
+    // The call column can cross the compact tab threshold without changing the selected tab.
+    new ResizeObserver(moveThumb).observe(tabs);
     const pane = el('section', 'tab-content'); pane.id = 'tab-content'; pane.setAttribute('role', 'tabpanel');
     const summaryLive = el('div', 'sr'); summaryLive.id = 'summary-live'; summaryLive.setAttribute('aria-live', 'polite'); summaryLive.setAttribute('aria-atomic', 'true');
     const recHead = el('h3', 'rail-head first', 'Recording');

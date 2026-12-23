@@ -579,6 +579,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       for (const fn of docListeners.get(type) || []) await fn({ stopPropagation() {}, preventDefault() {}, ...ev });
     },
   };
+  const observers = new Map();
   let listener = null;
   let state = structuredClone(initialState);
   const win = {
@@ -609,7 +610,11 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     innerHeight: 720,
     addEventListener: () => {},
     MutationObserver: class { observe() {} disconnect() {} },
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(node) { observers.set(node, this.callback); }
+      disconnect() {}
+    },
     getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
     setTimeout,
     clearTimeout,
@@ -633,6 +638,8 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   return {
     doc,
     byId,
+    openCall: id => listener({ type: 'open', id }),
+    resize: node => observers.get(node)(),
     setDark(dark) { theme.matches = dark; theme.changed(); },
     update: updates => listener({ type: 'update', updates }),
     speak: speaking => listener({ type: 'speaking', speaking }),
@@ -951,6 +958,37 @@ test('re-renders keep keyboard focus on the row more button by call id, includin
 test('a hand edit set aside is said once, in product words, with the file\'s name', () => {
   assert.equal(UI.keptEditLine('summary (kept 2026-12-22 10.15.07 #3).md'), 'Your edits are kept in “summary (kept 2026-12-22 10.15.07 #3).md”.');
   assert.doesNotMatch(UI.keptEditLine('x'), /error|fail|lost|conflict/i);
+});
+
+test('the selected tab underline remeasures when the call column changes width', async () => {
+  const app = mountListApp({ calls: [], recording: {} });
+  await new Promise(resolve => setImmediate(resolve));
+  app.openCall('test-call');
+  await new Promise(resolve => setImmediate(resolve));
+  const tabs = app.byId.get('tab-Summary').parentElement;
+  const thumb = tabs.querySelector('.tab-thumb');
+  for (const width of [80, 59, 80]) {
+    app.byId.get('tab-Summary').offsetWidth = width;
+    app.resize(tabs);
+    assert.equal(thumb.style.width, width + 'px');
+  }
+});
+
+test('Rewrite exposes its shortcut even when the hint is hidden', () => {
+  const { doc } = mountListApp({ calls: [], recording: {} });
+  const el = (tag, className = '', textContent = '') => Object.assign(doc.createElement(tag), { className, textContent });
+  const model = {
+    summaryData: { status: 'ready', summary: { overview: [{ text: 'Summary' }] } },
+    summaryRewrite: { can: true }, summaryLanguage: { choices: require('../lib/languages').LANGUAGES },
+  };
+  for (const [platform, keys, tip] of [['darwin', 'Meta+Enter', '⌘↩'], ['win32', 'Control+Enter', 'Ctrl+Enter'], ['linux', 'Control+Enter', 'Ctrl+Enter']]) {
+    const pane = el('section');
+    Summary.render({ S: { state: { platform }, model }, el, button: (name, cls) => el('button', cls, name), icon: () => el('svg'), chip: () => null }, pane);
+    const submit = pane.querySelector('.crow-acts #rewrite-submit');
+    assert.equal(submit.getAttribute('aria-keyshortcuts'), keys);
+    assert.equal(submit.title, tip);
+    assert.equal(pane.querySelector('#rewrite-kbd').textContent, tip);
+  }
 });
 
 test('Rewrite labels only a language explicitly chosen for that version', () => {

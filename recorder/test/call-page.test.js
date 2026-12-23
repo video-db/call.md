@@ -295,7 +295,11 @@ test('Summary.render builds safe text nodes without innerHTML and renders the la
   assert.deepEqual(all.find((n) => n.id === 'rewrite-chips').children.map((n) => n.textContent), [...Summary.FIXED_CHIPS, xss]);
   assert.equal(all.find((n) => n.id === 'rewrite-cost-info').dataset.tip, xss);
   const crow = all.find((n) => n.classList.contains('crow'));
-  assert.equal(crow.children[0].id, 'rewrite-lang-slot');
+  const [lang, acts] = crow.children;
+  assert.ok(lang.classList.contains('crow-lang'));
+  assert.deepEqual(lang.children.map(n => n.id), ['rewrite-lang-slot', 'rewrite-cost-info']);
+  assert.ok(acts.classList.contains('crow-acts'));
+  assert.deepEqual(acts.children.map(n => n.textContent), ['⌘↩', 'Cancel', 'Rewrite']);
   const trigger = all.find((n) => n.id === 'rewrite-language');
   assert.equal(trigger.children[0].classList.contains('globe'), true);
   assert.equal(trigger.children[1].textContent, 'French');

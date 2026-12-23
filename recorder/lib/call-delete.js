@@ -148,6 +148,7 @@ class CallDeletes {
     const { dir, info } = current();
     save();
     rec.clearLabelRetry(id);
+    rec.pendingRenames.delete(id);
     if (entry.step === 'page') {
       if (info.media_owner && rec.pages.owner() !== info.media_owner && (info.shared_page || info.page_pending)) throw new Error('Account changed');
       if (info.shared_page || info.page_pending || info.page_creation || rec.pages.hasWork(id)) {

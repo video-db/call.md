@@ -2502,3 +2502,39 @@ for (const method of ['readdirSync', 'readFileSync']) {
     assert.equal(f.read(), null);
   });
 }
+
+for (const restart of [false, true]) {
+  test('Rename of an old labelled call while signed out syncs on ' + (restart ? 'restart beyond the first 30 calls' : 'sign-in'), async t => {
+    const f = actionFixture(t, 'title');
+    const old = new Date(Date.now() - 90 * 86400000).toISOString();
+    const label = { video_id: video.videoId, name: 'Earlier', named: true, indexed: true, v: 2 };
+    store.writeJson(f.info, { ...f.read(), started_at: old, ended_at: old, label, transcript_head: { lines: 0 } });
+    f.sign(null);
+    assert.ok(f.rec.renameCall(id, 'Edited').ok);
+    await tick();
+    assert.equal(f.read().title, 'Edited');
+    assert.equal(f.read().video_title_pending, video.videoId);
+    assert.deepEqual(f.requests, []);
+    const rec = restart ? f.make() : f.rec;
+    const sent = [];
+    const client = rec.newClient;
+    rec.newClient = key => ({
+      ...client(key),
+      labelVideo: async (_, target, { name, index }) => {
+        sent.push({ target, name, index });
+        return { named: true, indexed: false };
+      },
+    });
+    f.sign('a1');
+    if (restart) rec.resumeMeeting(id, 80, f.read());
+    else rec.signedIn();
+    await until(() => !f.read().video_title_pending);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].target, video.videoId);
+    assert.equal(sent[0].index, false);
+    assert.match(sent[0].name, /^Edited/);
+    assert.equal(f.read().label.name, sent[0].name);
+    assert.equal(f.read().label.indexed, true);
+    assert.equal(rec.pendingRenames.size, 0);
+  });
+}

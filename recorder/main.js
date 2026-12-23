@@ -3485,7 +3485,7 @@ function startSignIn({ from = 'other' } = {}) {
 
 /** Signed in: the events say so, and from now on carry the VideoDB user ID (never the email). */
 function signedInEventsNow(method, startedAt) {
-  recorder?.pages.signedIn();
+  recorder?.signedIn();
   const first = !analytics.remember().signed_in_before;
   analytics.identify(auth.status().userId || null);
   track('callmd_flow_completed', { flow_name: 'sign_in', outcome: 'success', auth_method: method, ...(startedAt ? { seconds: (Date.now() - startedAt) / 1000 } : {}) });

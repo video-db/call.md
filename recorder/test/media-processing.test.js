@@ -2563,3 +2563,36 @@ test('a later server recording does not erase uncertainty about a legacy failed 
   assert.equal(f.rec.deletes.state(id), 'media');
   assert.equal(f.read().export.video_id, video.videoId);
 });
+
+test('a legacy shared rename survives a signed-out restart and waits for verified ownership', async t => {
+  const f = legacyPage(t);
+  const label = { video_id: video.videoId, name: 'Original', named: true, indexed: true, v: 2 };
+  const old = new Date(Date.now() - 90 * 86400000).toISOString();
+  store.writeJson(f.info, { ...f.page, label, started_at: old, ended_at: old, export: { ...f.page.export, video_id: video.videoId } });
+  f.sign(null);
+  f.rec.publish = f.rec.pages.update = () => {};
+  assert.ok(f.rec.renameCall(id, 'Edited').ok);
+  const next = f.make();
+  const updates = [];
+  next.pages.update = call => updates.push(call);
+  next.resumeMeeting(id, 80, f.read());
+  await tick();
+  assert.deepEqual(f.requests, []);
+  assert.equal(next.pendingRenames.get(id), video.videoId);
+  f.sign('b1');
+  f.replies.owner = false;
+  next.signedIn();
+  await until(() => f.read().media_denied?.length);
+  assert.deepEqual(f.requests.map(([name]) => name), ['owner']);
+  assert.deepEqual(updates, []);
+  f.sign('a1');
+  f.replies.owner = true;
+  f.replies.label = { named: true, indexed: false };
+  next.signedIn();
+  await until(() => !f.read().video_title_pending);
+  assert.deepEqual(f.requests.map(([name, key]) => [name, key]), [['owner', 'b1'], ['owner', 'a1'], ['label', 'a1']]);
+  assert.equal(f.read().media_owner, 'a');
+  assert.match(f.read().label.name, /^Edited/);
+  assert.equal(f.read().label.indexed, true);
+  assert.deepEqual(updates, [id]);
+});

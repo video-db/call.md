@@ -5187,7 +5187,13 @@ class Recorder {
       if (synced) this.pendingRenames.delete(meetingId);
     };
     const run = async () => {
-      if (renameOnly && !info.media_owner) await job.verifyOwner();
+      if (renameOnly && !info.media_owner) {
+        await job.verifyOwner({ explicit: true });
+        const verified = job.guard();
+        if (verified.page_pending && !Pages.uncertainPage(verified) && !this.deletes?.state(meetingId)) {
+          this.pages.update(meetingId, { resumed: true });
+        }
+      }
       job.guard();
       vdb = await this.client();
       if (!vdb) return null;
@@ -5549,6 +5555,11 @@ class Recorder {
   resumeMeeting(id, index, info) {
     if (this.deletes.state(id)) return;
     this.indexRecording(id, info);
+    // Registration must survive a signed-out launch, even when legacy page
+    // recovery has to wait for evidence of capture ownership.
+    const labelVideoId = info.export?.video_id || info.label?.video_id;
+    const rename = labelVideoId && info.video_title_pending === labelVideoId;
+    if (rename) this.pendingRenames.set(id, labelVideoId);
     if (!info.media_owner && info.status !== 'recording' &&
         (info.page_pending || Pages.needsRecordingUpdate(info, { legacy: true }) || info.export?.status === 'pending' || this.saveRecord(id, info))) {
       const job = new MediaJob(this, id, info);
@@ -5571,13 +5582,7 @@ class Recorder {
       if (Pages.uncertainPage(info)) this.pages.warnUncertain();
       else this.pages.update(id, { resumed: true });
     }
-    // Explicit edits survive sign-out and are independent of the recent-call backfill.
-    const labelVideoId = info.export?.video_id || info.label?.video_id;
-    const rename = labelVideoId && info.video_title_pending === labelVideoId;
-    if (rename) {
-      this.pendingRenames.set(id, labelVideoId);
-      this.labelVideo(id, labelVideoId, { renameOnly: true });
-    }
+    if (rename) this.labelVideo(id, labelVideoId, { renameOnly: true });
     if (index >= 30 && !this.pendingRecordings.has(id)) return;
     if (info.status === 'recording') {
       try {

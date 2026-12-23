@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { randomUUID, createHash } = require('crypto');
-const store = require('./store');
+const store = require('./store').recorder;
 const { deadline } = require('./deadline');
 const { userPath } = require('./paths');
 const R = require('./review');
@@ -658,6 +658,41 @@ class PageQueue {
     return this.jobs.has(id) || this.reads.has(id);
   }
 
+  hasWriter(id) {
+    const job = this.jobs.get(id);
+    return Boolean(job?.running || job?.removing || this.reads.has(id) || this.copies.has(id));
+  }
+
+  cancelQueued(id) {
+    clearTimeout(this.jobs.get(id)?.timer);
+    this.jobs.delete(id);
+  }
+
+  // Never reconcile, publish, stage a reply or edit a frozen call.
+  deletionTarget(dir, id, info) {
+    if (uncertainPage(info)) throw new PageError('Uncertain page');
+    if (info.page_removed && !info.shared_page) return null;
+    if (!info.shared_page && !info.page_creation && !info.page_pending?.post_id) return null;
+    const binding = pageBinding(dir, id, info);
+    if (binding === store.READ_BUSY) throw Object.assign(new PageError('Busy'), { code: 'EBUSY' });
+    if (binding.removed) return null;
+    if (binding.invalid || binding.superseded) throw new PageError('Invalid page');
+    const target = removalTarget(id, {
+      owner: info.media_owner, creation: binding.creation, legacy: info.shared_page?.id,
+    }, info);
+    if (!target) throw new PageError('Invalid page');
+    return target;
+  }
+
+  async removeBound(target, owner, guard, timeout) {
+    const credential = await deadline(this.auth.credential(), timeout, 'Page credential timeout');
+    guard();
+    if (!credential || this.owner(credential) !== owner) throw new PageError('Account changed', { code: 'signed_out' });
+    await deadline(unpublishPage({ fetch: this.fetch, base: SERVERS.pages, credential, id: target }), timeout, 'Page removal timeout');
+    guard();
+    if (this.owner(credential) !== owner) throw new PageError('Account changed', { code: 'signed_out' });
+  }
+
   owner(credential) {
     try {
       return this.auth.pageOwner(credential);
@@ -852,6 +887,7 @@ class PageQueue {
 
   // Reconcile before scheduling and again after each wait before dispatch.
   readForResume(id, explicit = false, info = store.readInfo(this.file(id)), { removalOnly = false } = {}) {
+    if (this.deleting(id)) return null;
     const file = this.file(id);
     const attempt = attemptKey(id, info);
     const active = this.jobs.get(id);
@@ -1010,6 +1046,7 @@ class PageQueue {
   // Claim an explicit copy before its first potentially delayed read. Background
   // updates can still mark the job dirty, but cannot inherit that permission.
   copy(id, retryUncertain, expectedPage) {
+    if (this.deleting(id)) return pending();
     if (this.closed || this.quitting()) return { page: copyFailure() };
     // A click during Take Down cannot copy the dead URL or authorize a restore.
     const generation = this.pageGenerations.get(id);
@@ -1101,6 +1138,7 @@ class PageQueue {
   }
 
   update(id, options = {}) {
+    if (this.deleting(id)) return pending();
     const generation = this.pageGenerations.get(id);
     if (this.jobs.get(id)?.removing) return pending();
     const read = Symbol();
@@ -1135,7 +1173,7 @@ class PageQueue {
     // persist this permission or pass it on to a timer, refresh or restart.
     if (held && !(retryUncertain && restore && immediate)) return held;
     if (held && info.page_pending.retryAt > Date.now()) return held;
-    if (!publishable(info) || (this.deleting(id) && !(retryUncertain && offer))) return pending();
+    if (!publishable(info) || this.deleting(id)) return pending();
     if (info.page_removed && !restore) return pending('removed');
     if (this.closed || !SERVERS.pages || !SERVERS.console) return pending('invalid');
     if (readOnlyPage(info)) return pending('invalid');
@@ -1210,7 +1248,7 @@ class PageQueue {
   // Render, bind the request marker and dispatch from a single snapshot.
   // A POST enters here under the creation guards, before the first await.
   async publishSnapshot(id, info, { client, job, creation, current, url, version }) {
-    if (!publishable(info) || (this.deleting(id) && !(job.generation.recovery && job.generation.offer))) return pending();
+    if (!publishable(info) || this.deleting(id)) return pending();
     const model = R.buildReview(R.loadMeeting(this.dir(id), info));
     // Regeneration can also come from progress, title changes or notes arriving
     // before the player. Send only visible steps, folding those changes into the next one.
@@ -1378,6 +1416,7 @@ class PageQueue {
   }
 
   run(id, job, generation, recovery = null) {
+    if (this.deleting(id)) return pending();
     const current = () => this.jobs.get(id) === job && job.generation === generation &&
       generation.page === this.pageGenerations.get(id);
     const cancelled = () => this.closed || job.removing || !current();
@@ -1627,6 +1666,7 @@ class PageQueue {
   }
 
   async remove(id, { timeoutMs, onError } = {}) {
+    if (this.deleting(id)) return pending();
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued

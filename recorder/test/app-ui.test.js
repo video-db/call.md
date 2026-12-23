@@ -1294,6 +1294,46 @@ test('Interrupted Windows ACL setup recovers', t => {
   assert.equal(fs.existsSync(f.journal), false);
 });
 
+test('Slow ACL probe stays bounded', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'removed');
+  const d = f.rec.deletes;
+  const acl = require('../lib/delete-acl');
+  const child = require('node:child_process');
+  if (!process.env.SystemRoot) {
+    process.env.SystemRoot = f.rec.d.dataDir;
+    t.after(() => { delete process.env.SystemRoot; });
+  }
+  t.mock.method(acl, 'enabled', () => true);
+  const sync = t.mock.method(child, 'spawnSync', () => { throw new Error('Synchronous probe'); });
+  const budgets = [];
+  let killed = 0;
+  t.mock.method(child, 'execFile', (_exe, _args, opts, callback) => {
+    budgets.push(opts.timeout);
+    // A sharing violation, then a hung helper, then one fresh background pass.
+    if (budgets.length === 1) setTimeout(() => callback(Object.assign(new Error(), { code: 3 })), 50);
+    if (budgets.length === 3) setImmediate(() => callback(null));
+    return { kill() { killed++; } };
+  });
+  const start = performance.now();
+  d.resume();
+  assert.equal(budgets.length, 1);
+  await until(() => d.delayed.has(f.journal), 1500);
+  assert.ok(performance.now() - start < 1200);
+  assert.equal(d.probes.size, 0);
+  assert.equal(killed, 1);
+  assert.equal(budgets.length, 2);
+  assert.ok(budgets[0] <= 500 && budgets[1] < budgets[0] && budgets[1] > 0);
+  assert.ok(fs.existsSync(f.journal));
+  assert.deepEqual(f.logs, []);
+  await until(() => !fs.existsSync(f.journal), 4000);
+  assert.ok(performance.now() - start >= 2500);
+  assert.equal(budgets.length, 3);
+  assert.ok(budgets[2] > budgets[1] && budgets[2] <= 500);
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(d.delayed.size, 0);
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

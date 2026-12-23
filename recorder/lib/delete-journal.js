@@ -33,20 +33,46 @@ function privateStat(s, dir = false) {
 
 // Cache only a verified Windows file version. ACL updates change ctime.
 const checked = new Map();
+const version = s => s && fingerprint(s) + ':' + s.ctimeNs;
+
+// A synchronous recheck inside a probe must never start a fresh timeout.
+let deadline;
+function within(end, operation) {
+  const previous = deadline;
+  deadline = end;
+  try { return operation(); } finally { deadline = previous; }
+}
+
+function preflight(file, end) {
+  if (!acl.enabled()) return;
+  const s = stat(file);
+  if (!s) return;
+  const dir = path.dirname(file), parent = stat(dir);
+  privateStat(parent, true);
+  privateStat(s);
+  if (checked.get(dir) === version(parent) && checked.get(file) === version(s)) return;
+  return acl.probe(file, end).then(() => {
+    if (performance.now() >= end || version(stat(dir)) !== version(parent) || version(stat(file)) !== version(s)) throw acl.busy();
+    if (checked.size > 128) checked.clear();
+    checked.set(dir, version(parent));
+    checked.set(file, version(s));
+  });
+}
+
 function verify(file, dir = false, create = false) {
   const s = stat(file);
   privateStat(s, dir);
   if (acl.enabled()) {
-    const key = fingerprint(s) + ':' + s.ctimeNs;
+    const key = version(s);
     if (create || checked.get(file) !== key) {
       // A crash before ACL setup can leave an empty directory or
       // an empty reserved stage. Never repair a populated checkpoint.
       const repair = dir ? !fs.readdirSync(file).length : s.size === 0n && stage.test(path.basename(file));
-      acl.run(file, repair);
+      acl.run(file, repair, undefined, deadline);
       const installed = stat(file);
       check(fingerprint(installed) === fingerprint(s));
       if (checked.size > 128) checked.clear();
-      checked.set(file, fingerprint(installed) + ':' + installed.ctimeNs);
+      checked.set(file, version(installed));
     }
   }
   return s;
@@ -85,7 +111,12 @@ function writeStage(tmp, data, platform = process.platform, secure = acl.run) {
     fs.closeSync(fd);
   }
   check(fingerprint(stat(tmp)) === fingerprint(original));
-  if (platform === 'win32') secure(tmp, true, data);
+  if (platform === 'win32') {
+    secure(tmp, true, data, deadline);
+    const written = stat(tmp);
+    check(fingerprint(written) === fingerprint(original) && written.size === BigInt(data.length));
+    checked.set(tmp, version(written));
+  }
   return original;
 }
 
@@ -127,4 +158,4 @@ function sweep(file, entry) {
   check(!list().length);
 }
 
-module.exports = { check, stat, fingerprint, read, current, save, sweep, stage, writeStage };
+module.exports = { preflight, within, check, stat, fingerprint, read, current, save, sweep, stage, writeStage };

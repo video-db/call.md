@@ -272,17 +272,16 @@ class CallDeletes {
       // The consumer admits the verified entry synchronously.
       this.current(file, entry, true);
       return entry;
-    }, () => this.probe(file, id, true, generation));
+    }, () => this.probe(file, id, true, generation), end => J.preflight(file, end));
   }
 
   // One bounded foreground read and one delayed pass. Do not keep polling a
   // locked profile, or fall through to export recovery while it is ambiguous.
-  bounded(file, id, background, read, retry) {
+  bounded(file, id, background, read, retry, preflight) {
     if (this.probes.has(file) || this.rec.closed || this.rec.quitting) return;
     this.cancel(file);
     this.probes.add(file);
     const end = performance.now() + 500;
-    let exhausted = false;
     const consume = result => {
       this.probes.delete(file);
       this.checking.delete(id);
@@ -301,33 +300,42 @@ class CallDeletes {
       }
       if (!this.blocked.has(file)) this.release(file);
     };
-    const check = store.withInfo(file, consume, {
-      cancelled: () => this.rec.closed || this.rec.quitting,
-      deadline: () => end,
-      read: () => {
-        try {
-          exhausted = false;
-          return read();
-        } catch (error) {
-          if (!store.TRANSIENT_IO.has(error.code)) return { error };
-          exhausted = true;
-          return store.READ_BUSY;
+    const cancelled = () => this.rec.closed || this.rec.quitting;
+    const run = async () => {
+      let waiting = false;
+      try {
+        for (let delay = 10; !cancelled() && performance.now() < end; delay *= 2) {
+          let result;
+          try {
+            const permissions = preflight?.(end);
+            if (permissions) {
+              waiting = true;
+              await permissions;
+              if (cancelled()) return;
+            }
+            result = J.within(end, read);
+          } catch (error) {
+            if (!store.TRANSIENT_IO.has(error.code)) return consume({ error });
+            const left = end - performance.now();
+            if (left <= 1) break;
+            waiting = true;
+            await new Promise(resolve => setTimeout(resolve, Math.min(delay, left)));
+            continue;
+          }
+          return consume(result);
         }
-      },
-    });
-    if (!check) return;
-    const wait = check.finally(() => {
-      this.probes.delete(file);
-      this.checking.delete(id);
-      if (this.rec.closed || this.rec.quitting) return;
-      if (exhausted) {
+        if (cancelled()) return;
         if (file !== this.dir) this.blocked.add(file);
         if (background) this.probeFailure(failed('busy'));
         else this.delayed.set(file, setTimeout(retry, 2500).unref());
+      } finally {
+        this.probes.delete(file);
+        this.checking.delete(id);
+        if (waiting && !cancelled()) this.rec.d.callsChanged?.();
       }
-      this.rec.d.callsChanged?.();
-    });
-    if (id) this.checking.set(id, wait);
+    };
+    const wait = run();
+    if (id && this.probes.has(file)) this.checking.set(id, wait);
   }
 
   probeFailure(error) {
@@ -500,7 +508,7 @@ class CallDeletes {
       // If isolation landed but dispatch intent did not, launch restores
       // the original. After intent even a missing reply is finish-only.
       let complete = false, restore;
-      await store.withInfo(file, () => {
+      await store.withInfo(file, () => J.within(end, () => {
         try {
           restore ??= entry.phase === 'restoring' || (resumed && current().isolated);
           if (restore && entry.phase !== 'restoring') save({ phase: 'restoring' });
@@ -515,7 +523,7 @@ class CallDeletes {
           if (!store.TRANSIENT_IO.has(error.code)) throw error;
           return store.READ_BUSY;
         }
-      }, { read: () => true, deadline: () => end, cancelled: () => rec.closed || rec.quitting });
+      }), { read: () => true, deadline: () => end, cancelled: () => rec.closed || rec.quitting });
       if (!complete) throw failed('EBUSY');
       if (entry.phase === 'restoring') return true;
     }

@@ -1118,3 +1118,39 @@ test('Delete I/O: a failed initial journal write cannot queue a retry', async t 
   await relaunchDelete(f);
   assert.equal(fs.existsSync(f.info), true);
 });
+
+test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
+  const f = deleteFixture(t);
+  let checkpoint;
+  const unlock = lockRead(t, f.rec.paths.index, {
+    onBusy() { checkpoint = JSON.parse(fs.readFileSync(f.journal, 'utf8')).step; },
+  });
+  const result = await f.rec.deletes.start(f.id, true);
+  unlock();
+  assert.equal(checkpoint, 'local');
+  assert.deepEqual(result, { ok: false, accepted: true });
+  assert.deepEqual(f.indexState(), { name: true, path: true });
+  assert.equal(fs.existsSync(f.info), true);
+  assert.equal(JSON.parse(fs.readFileSync(f.journal, 'utf8')).step, 'local');
+  assert.deepEqual(f.logs.at(-2), {
+    level: 'warn', msg: 'call delete step', attempt: 1, step: 'local', outcome: 'failed', error_class: 'busy',
+  });
+  assert.equal(f.logs.at(-1).outcome, 'failed');
+
+  f.logs.length = 0;
+  await relaunchDelete(f);
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.deepEqual(f.logs.map(line => line.step || line.msg), ['call delete resumed', 'local', 'call delete finished']);
+  assert.equal(f.logs.at(-1).outcome, 'ok');
+});
+
+test('Delete I/O: a missing index does not block deletion or create an index', async t => {
+  const f = deleteFixture(t);
+  fs.unlinkSync(f.rec.paths.index);
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, true);
+  assert.equal(fs.existsSync(f.rec.paths.index), false);
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+});

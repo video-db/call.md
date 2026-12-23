@@ -34,6 +34,16 @@ function failed(code) {
   return Object.assign(new Error('Call deletion failed'), { code });
 }
 
+// A locked index still contains the call. Only a missing file needs no rewrite.
+function readIndex(file) {
+  try {
+    return fs.readFileSync(P.userPath(file), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
 function identity(info) {
   return JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]);
 }
@@ -278,7 +288,7 @@ class CallDeletes {
     for (const name of fs.readdirSync(dir)) {
       if (name !== 'info.json') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
     }
-    const index = store.readText(rec.paths.index);
+    const index = readIndex(rec.paths.index);
     const kept = index.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n');
     if (kept !== index) store.writeFileAtomic(rec.paths.index, kept);
     const file = path.join(dir, 'info.json');

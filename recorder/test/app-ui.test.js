@@ -1391,6 +1391,66 @@ test('Delete confirmation cannot follow a replacement capture', async t => {
   }
 });
 
+test('Busy prepared source stays retryable after unlock', async t => {
+  const f = deleteFixture(t);
+  fs.writeFileSync(path.join(f.dir, 'summary.md'), 'Original notes');
+  crashDelete(f, 'prepared');
+  const unlock = lockRead(t, f.info);
+  const d = f.rec.deletes;
+  d.resume();
+  await until(() => d.delayed.has(f.journal));
+  await until(() => !d.probes.size && !d.delayed.size, 5000);
+  unlock();
+  const rows = d.rows(await require('../lib/app-data').listCalls(f.rec.d.dataDir));
+  assert.equal(rows[0].deletion, 'page');
+  assert.equal(UI.callMenuItems(rows[0]).find(item => item.icon === 'trash').hint, 'Try again');
+  assert.equal(d.detail(f.id).readOnly, true);
+  assert.match(d.detail(f.id).summary, /Original notes/);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
+  const stale = await dispatch({ type: 'delete-call', id: f.id, confirmed: false, deleteProof: 'stale' });
+  assert.equal(stale.accepted, false);
+  let result;
+  const app = mountListApp({ calls: rows }, async msg => (result = await dispatch(msg)));
+  await tick();
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu .danger').click();
+  assert.ok(result.ok);
+  assert.ok(!fs.existsSync(f.dir) && !fs.existsSync(f.journal));
+});
+
+test('Cleanup conflict keeps the checkpoint readable without unlinking survivors', async t => {
+  for (const fault of ['extra', 'busy']) {
+    const f = deleteFixture(t);
+    fs.writeFileSync(path.join(f.dir, 'summary.md'), 'Last notes');
+    fs.writeFileSync(path.join(f.dir, 'transcript.md'), 'Last transcript');
+    crashDelete(f, 'marked');
+    const extra = path.join(f.tomb, 'personal.pdf');
+    if (fault === 'extra') fs.writeFileSync(extra, 'keep');
+    const unlock = fault === 'busy' && lockRead(t, f.frozen);
+    const d = f.rec.deletes;
+    d.resume();
+    if (unlock) await until(() => d.delayed.has(f.journal));
+    const row = d.rows([])[0];
+    assert.equal(row?.deletion, 'local', fault);
+    const view = d.detail(f.id);
+    assert.equal(view.readOnly, true);
+    assert.match(view.summary, /Last notes/);
+    assert.equal(view.transcript, 'Last transcript');
+    assert.ok(fs.existsSync(f.frozen) && fs.existsSync(f.journal));
+    if (unlock) unlock();
+    else {
+      assert.equal((await d.start(f.id)).ok, false);
+      assert.equal(fs.readFileSync(extra, 'utf8'), 'keep');
+      assert.ok(fs.existsSync(f.frozen));
+      fs.unlinkSync(extra);
+    }
+    assert.ok((await d.start(f.id)).ok);
+    assert.ok(!fs.existsSync(f.tomb) && !fs.existsSync(f.journal));
+  }
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

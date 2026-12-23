@@ -126,10 +126,12 @@ class CallDeletes {
 
   rows(calls) {
     const byId = new Map(calls.map(row => [row.id, row]));
-    // A readable journal can supply a retry even when the isolated
-    // folder is locked. Never hide an ordinary row with that evidence.
-    for (const { id, row, step, generation } of this.heldRows.values()) {
-      if (!byId.has(id)) byId.set(id, { ...row, deletion: step, deleteProof: generation });
+    // A prepared call can still be at its original path. Only overlay
+    // the listed capture that was confirmed, never a replacement.
+    for (const { id, row, step, generation, proof } of this.heldRows.values()) {
+      if (!byId.has(id) || (proof && byId.get(id).deleteProof === proof)) {
+        byId.set(id, { ...row, deletion: step, deleteProof: generation });
+      }
     }
     for (const [id, entry] of this.pending) {
       byId.set(id, { ...entry.row, deletion: this.rowState(id), deleteProof: entry.generation });
@@ -138,16 +140,21 @@ class CallDeletes {
   }
 
   detail(id) {
-    const entry = this.pending.get(id);
+    const file = this.file(id);
+    const entry = this.pending.get(id) || this.heldRows.get(file);
     if (!entry) return { ok: false };
     try {
-      const snapshot = this.current(this.file(id), entry);
-      const view = entry.display || local.display(snapshot);
-      this.current(this.file(id), entry);
+      // Cleanup may already have removed the last notes file. A verified
+      // checkpoint is sufficient for display, never for another unlink.
+      const saved = this.verifyJournal(file, entry);
+      if (saved.phase === 'cleanup' && saved.display) return saved.display;
+      const view = local.display(local.inspect(entry));
+      this.current(file, entry);
       this.views.set(entry.generation, view);
       return view;
-    } catch {
-      return this.views.get(entry.generation) || entry.display || { ok: false };
+    } catch (error) {
+      if (store.TRANSIENT_IO.has(error.code)) return entry.display || this.views.get(entry.generation) || { ok: false };
+      return { ok: false };
     }
   }
 
@@ -159,6 +166,7 @@ class CallDeletes {
   state(id) {
     if (!P.isMeetingId(id)) return;
     const file = this.file(id);
+    if (this.heldRows.has(file)) return this.heldRows.get(file).step;
     return this.probes.has(file) || this.blocked.has(file) ? 'deleting' : this.rowState(id);
   }
 
@@ -240,17 +248,14 @@ class CallDeletes {
     }, () => this.discover(known, true));
   }
 
-  current(file, entry, probe = false) {
+  verifyJournal(file, entry) {
     if (this.rec.closed || this.rec.quitting || this.rec.m?.id === entry.id) throw failed('busy');
-    J.current(file, entry);
-    try {
-      return local.inspect(entry);
-    } catch (error) {
-      if (probe && store.TRANSIENT_IO.has(error.code) && !J.stat(P.meetingDir(null, entry.id))) {
-        this.heldRows.set(file, entry);
-      }
-      throw error;
-    }
+    return J.current(file, entry);
+  }
+
+  current(file, entry) {
+    this.verifyJournal(file, entry);
+    return local.inspect(entry);
   }
 
   probe(file, id, background = false, generation = this.pending.get(id)?.generation ?? this.heldRows.get(file)?.generation) {
@@ -270,7 +275,15 @@ class CallDeletes {
       if (this.running.has(id)) return;
       // Keep the final generation and identity reads inside this deadline.
       // The consumer admits the verified entry synchronously.
-      this.current(file, entry, true);
+      this.verifyJournal(file, entry);
+      try {
+        local.inspect(entry);
+      } catch (error) {
+        if (error instanceof local.Replacement) throw error;
+        if (store.TRANSIENT_IO.has(error.code)) this.heldRows.set(file, entry);
+        else if (entry.phase === 'cleanup' && entry.display) return { error, held: entry };
+        throw error;
+      }
       return entry;
     }, () => this.probe(file, id, true, generation), end => J.preflight(file, end));
   }
@@ -286,7 +299,8 @@ class CallDeletes {
       this.probes.delete(file);
       this.checking.delete(id);
       this.blocked.delete(file);
-      this.heldRows.delete(file);
+      if (result?.held) this.heldRows.set(file, result.held);
+      else this.heldRows.delete(file);
       if (result?.error) {
         if (result.error instanceof local.Replacement) {
           this.pending.delete(id);

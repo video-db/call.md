@@ -48,8 +48,9 @@ function confirmation(id, dir, info) {
 // directory, then match every survivor to the original direct children.
 function inspect(entry) {
   const source = P.meetingDir(null, entry.id), target = P.deletionFolder(entry.id);
-  const s = stat(source), t = stat(target);
+  const s = stat(source);
   if (s && fingerprint(s) !== entry.directory) throw new Replacement();
+  const t = stat(target);
   check(!(s && t));
   const partial = entry.phase === 'cleanup';
   if (!s && !t) {

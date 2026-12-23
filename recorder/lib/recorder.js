@@ -5522,30 +5522,27 @@ class Recorder {
    * mixed recording, once: one whose mix already failed is left as it is.
    */
   resumeExportPolls() {
-    const discovery = this.deletes.resume();
-    if (!discovery) return this.resumeKnownMeetings();
-    discovery.then(() => {
-      if (!this.closed) this.resumeKnownMeetings();
-    }).catch(error => this.log('warn', 'could not resume meetings', { error: String(error) }));
-    return [];
-  }
-
-  resumeKnownMeetings() {
+    const ids = P.listMeetingIds(this.d.dataDir);
+    this.deletes.resume(ids);
     const recovered = [];
-    for (const [index, id] of P.listMeetingIds(this.d.dataDir).entries()) {
-      if (this.m?.id === id) continue;
-      const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
-      const result = store.withInfo(file, info => {
-        if (!info) {
-          if (this.pendingRecordings.get(id) === 'checking') this.indexRecording(id, {});
-          return;
-        }
-        return this.resumeMeeting(id, index, info);
-      }, {
-        read: () => this.pages.readForResume(id),
-        waiting: () => this.pendingRecordings.set(id, 'checking'),
-        cancelled: () => this.closed,
-      });
+    for (const [index, id] of ids.entries()) {
+      const resume = () => {
+        if (this.closed || this.m?.id === id || this.deletes.state(id)) return;
+        const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+        return store.withInfo(file, info => {
+          if (!info) {
+            if (this.pendingRecordings.get(id) === 'checking') this.indexRecording(id, {});
+            return;
+          }
+          return this.resumeMeeting(id, index, info);
+        }, {
+          read: () => this.pages.readForResume(id),
+          waiting: () => this.pendingRecordings.set(id, 'checking'),
+          cancelled: () => this.closed,
+        });
+      };
+      const check = this.deletes.checking.get(id);
+      const result = check ? check.then(resume) : resume();
       if (result === true) recovered.push(id);
       else if (result) result.then(saved => {
         if (saved) this.announceRecovered([id]);
@@ -6615,6 +6612,7 @@ class Recorder {
   }
 
   renameCall(id, value) {
+    if (this.deletes.checking.has(id)) return { ok: false };
     const title = typeof value === 'string' && value.trim();
     const call = require('./app-data').callInfo(this.d.dataDir, id);
     if (!title || /[\r\n]/.test(title) || !call || call.info.meeting_id !== id) return { ok: false };

@@ -75,6 +75,7 @@ class CallDeletes {
     this.rec = rec;
     this.dir = path.join(rec.d.dataDir, 'deletions');
     this.pending = new Map();
+    this.checking = new Map();
     this.running = new Map();
   }
 
@@ -83,45 +84,40 @@ class CallDeletes {
   }
 
   state(id) {
-    return this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
+    return this.checking.has(id) || this.running.has(id) ? 'deleting' : this.pending.get(id)?.step;
   }
 
-  discover() {
-    let files;
-    try { files = fs.readdirSync(this.dir); } catch (error) {
-      if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
-      if (error.code !== 'ENOENT') this.rec.log('warn', 'Could not read pending call deletions');
-      return [];
-    }
-    const entries = [];
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue;
-      const entry = store.readInfo(path.join(this.dir, file));
-      if (entry === store.READ_BUSY) return store.READ_BUSY;
-      if (P.isMeetingId(entry?.id) && path.basename(this.file(entry.id)) === file) entries.push(entry);
-    }
-    return entries;
-  }
-
-  resume() {
-    if (this.discovery) return this.discovery;
-    // A busy journal is not an empty journal. Publish the whole set together
-    // before any normal meeting recovery or Calls list read can proceed.
-    const wait = store.withInfo(this.dir, entries => {
-      for (const entry of entries) {
-        if (!this.pending.has(entry.id)) this.pending.set(entry.id, entry);
+  // Journal names are deterministic. Probe only each meeting's own file,
+  // without depending on a directory listing or waiting for other records.
+  resume(ids = P.listMeetingIds(this.rec.d.dataDir)) {
+    for (const id of ids) {
+      if (this.checking.has(id) || this.running.has(id)) continue;
+      if (this.pending.has(id)) {
+        this.start(id);
+        continue;
       }
-      for (const id of this.pending.keys()) this.start(id);
-    }, { read: () => this.discover(), cancelled: () => this.rec.closed });
-    if (wait) this.discovery = wait.finally(() => { this.discovery = null; });
-    return this.discovery;
+      const check = store.withInfo(this.file(id), entry => {
+        this.checking.delete(id);
+        if (entry?.id !== id) return;
+        this.pending.set(id, entry);
+        this.start(id);
+      }, { cancelled: () => this.rec.closed });
+      // withInfo backs off independently per busy file. No foreground
+      // operation waits for it, including opening the Calls list.
+      if (check) this.checking.set(id, check.finally(() => {
+        this.checking.delete(id);
+        if (!this.rec.closed) this.rec.d.callsChanged?.();
+      }));
+    }
   }
 
   retry() {
-    return this.resume();
+    // Busy records already have an independent retry in progress.
+    this.resume(this.pending.keys());
   }
 
   start(id, confirmed = false) {
+    if (this.checking.has(id)) return { ok: false };
     if (this.running.has(id)) return this.running.get(id);
     const call = callInfo(this.rec.d.dataDir, id);
     const info = call?.info;

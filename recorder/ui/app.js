@@ -159,6 +159,7 @@
     } catch { return null; }
   }
   function callMenuItems(call) {
+    if (call.deletionHeld) return [];
     const rename = { label: 'Rename', icon: 'pencil' };
     if (call.state === 'live') return [
       call.paused ? { label: 'Resume', icon: 'play', control: 'resume' } : { label: 'Pause', icon: 'pause', control: 'pause' },
@@ -798,6 +799,7 @@
   function rowActions(row, call) {
     const more = button('', 'row-more', e => {
       e.stopPropagation();
+      if (call.deletionHeld) return;
       openMenu(more, callMenuItems(call).map(spec => [spec.label, () => {
         if (spec.control) return action({ type: 'live-control', id: call.id, control: spec.control });
         if (spec.icon === 'pencil') return editTitle(row, call);
@@ -805,6 +807,7 @@
         return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
       }, spec]));
     });
+    more.disabled = !!call.deletionHeld;
     more.setAttribute('aria-label', `More for ${call.title || 'this call'}`);
     more.setAttribute('aria-haspopup', 'menu');
     more.setAttribute('aria-expanded', 'false');
@@ -905,9 +908,14 @@
         const row = el('div', 'call-row');
         if (S.leaving.has(call.id)) { row.classList.add('leaving'); row.inert = true; }
         else if (arrived(call.id)) row.classList.add('enter');
-        row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
-        row.addEventListener('click', () => openCall(call.id));
-        row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        row.dataset.callId = call.id;
+        if (call.deletionHeld) row.setAttribute('aria-disabled', 'true');
+        else {
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          row.addEventListener('click', () => openCall(call.id));
+          row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        }
         const sub = rowSubtitle(call);
         const title = el('span', 'row-title');
         const line = el('small', sub.solo ? 'solo' : '');
@@ -948,7 +956,7 @@
         rowActions(row, call);
         sheet.append(row);
         S.arrived.delete(call.id);
-        if (draft?.id === call.id) editTitle(row, call, draft.input);
+        if (!call.deletionHeld && draft?.id === call.id) editTitle(row, call, draft.input);
         else if (activeTarget?.id === call.id && !focusRow) {
           (activeTarget.action === 'more' ? row.querySelector('.row-more') : row).focus({ preventScroll: true });
         }

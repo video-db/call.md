@@ -962,3 +962,18 @@ test('Calls shows only active downloads and ready updates, including a Debian in
   assert.equal(restart.textContent, 'Restarts after processing');
   assert.equal(restart.disabled, true);
 });
+
+test('a held deletion row shows Deleting without actions while other rows remain usable', async () => {
+  const held = { id: 'held', startedAt: 2000, state: 'ready', deletion: 'deleting', deletionHeld: true, hasPage: true };
+  const other = { id: 'other', startedAt: 1000, state: 'ready' };
+  const app = mountListApp({ calls: [held, other] });
+  await new Promise(resolve => setImmediate(resolve));
+  const [first, second] = app.doc.querySelectorAll('.call-row');
+  assert.equal(first.querySelector('.status-slot').textContent, 'Deleting');
+  assert.equal(first.getAttribute('aria-disabled'), 'true');
+  assert.equal(first.querySelector('.row-more').disabled, true);
+  assert.deepEqual(UI.callMenuItems(held), []);
+  assert.equal(second.querySelector('.row-more').disabled, false);
+  await second.querySelector('.row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu'));
+});

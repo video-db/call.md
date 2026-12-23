@@ -4007,11 +4007,10 @@ function askHere(msg) {
 }
 
 async function appState() {
-  if (recorder?.deletes?.discovery) await recorder.deletes.discovery;
   const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
   for (const [i, call] of calls.entries()) {
     const deletion = recorder?.deletes?.state(call.id);
-    if (deletion) calls[i] = { ...call, deletion };
+    if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
   }
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
@@ -4092,6 +4091,7 @@ async function appAction(msg) {
     case 'rename-call': return recorder.renameCall(msg.id, msg.title);
     case 'delete-call': return recorder.deletes.start(msg.id, msg.confirmed === true);
     case 'copy-existing-page': {
+      if (recorder.deletes.checking.has(msg.id)) return { ok: false };
       const { pageUrl } = callPageState(msg.id);
       if (!pageUrl) return { ok: false, message: 'No page yet' };
       clipboard.writeText(pageUrl);

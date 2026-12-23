@@ -2467,34 +2467,45 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
   }
 }
 
-for (const method of ['readdirSync', 'readFileSync']) {
-  test('Launch waits for a busy deletion journal before resuming calls (' + method + ')', async t => {
+for (const busyRecord of [true, false]) {
+  test('launch isolates an unreadable deletion journal when the directory is busy and the record is ' + (busyRecord ? 'busy' : 'readable'), async t => {
     const f = actionFixture(t, 'title');
     f.replies.deleteAsset = () => { throw new Error('Offline'); };
     assert.equal((await f.rec.deletes.start(id, true)).ok, false);
     const next = f.make();
-    const target = method === 'readdirSync' ? next.deletes.dir : next.deletes.file(id);
-    const read = fs[method];
-    let busy = true, attempts = 0;
-    t.mock.method(fs, method, (file, ...args) => {
-      if (file === target && busy) {
+    const other = id + '-other';
+    store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...f.read(), meeting_id: other });
+    const blocked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
+    const list = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, ...args) => dir === next.deletes.dir ? blocked() : list(dir, ...args));
+    const read = fs.readFileSync;
+    let busy = busyRecord, attempts = 0;
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === next.deletes.file(id) && busy) {
         attempts++;
-        throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+        blocked();
       }
       return read(file, ...args);
     });
-    const resume = t.mock.method(next, 'resumeKnownMeetings');
+    const resumed = [];
+    next.resumeMeeting = call => { resumed.push(call); };
     next.resumeExportPolls();
-    const discovery = next.deletes.discovery;
-    assert.ok(discovery);
-    assert.equal(next.deletes.retry(), discovery);
-    await until(() => attempts >= 2);
-    assert.equal(resume.mock.callCount(), 0);
-    assert.ok(f.read());
-    busy = false;
-    await discovery;
+    assert.deepEqual(resumed, [other]);
+    assert.equal(next.deletes.state(other), undefined);
+    if (busy) {
+      const check = next.deletes.checking.get(id);
+      assert.equal(next.deletes.state(id), 'deleting');
+      assert.equal(next.renameCall(id, 'Changed').ok, false);
+      assert.equal((await next.deletes.start(id, true)).ok, false);
+      next.deletes.retry();
+      assert.equal(next.deletes.checking.get(id), check);
+      await until(() => attempts >= 2);
+      assert.deepEqual(resumed, [other]);
+      busy = false;
+      await check;
+    }
     await until(() => next.deletes.state(id) === 'media');
-    assert.equal(resume.mock.callCount(), 1);
+    assert.deepEqual(resumed, [other]);
     assert.deepEqual(f.requests.map(([name]) => name), ['deleteAsset', 'deleteAsset']);
     f.replies.deleteAsset = undefined;
     next.deletes.retry();
@@ -2502,6 +2513,25 @@ for (const method of ['readdirSync', 'readFileSync']) {
     assert.equal(f.read(), null);
   });
 }
+
+test('a transient journal read on an unaffected call defers only that call and resumes it once', async t => {
+  const f = actionFixture(t, 'title');
+  const read = fs.readFileSync;
+  let busy = true;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === f.rec.deletes.file(id) && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  const resumed = [];
+  f.rec.resumeMeeting = call => { resumed.push(call); };
+  f.rec.resumeExportPolls();
+  assert.equal(f.rec.deletes.state(id), 'deleting');
+  assert.deepEqual(resumed, []);
+  busy = false;
+  await until(() => resumed.length);
+  assert.deepEqual(resumed, [id]);
+  assert.equal(f.rec.deletes.state(id), undefined);
+});
 
 for (const restart of [false, true]) {
   test('Rename of an old labelled call while signed out syncs on ' + (restart ? 'restart beyond the first 30 calls' : 'sign-in'), async t => {

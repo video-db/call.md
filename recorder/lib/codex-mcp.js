@@ -432,7 +432,7 @@ function cleanupProof(text, entry, profile) {
   return createHash('sha256').update(profile.id).update(text.slice(entry.start, entry.end)).digest('hex');
 }
 
-function inspect(text, profile, current, receipt, script) {
+function inspect(text, profile, current, receipt, script, legacyNode) {
   const tree = parseToml(text);
   const entry = findEntry(lex(text, tree), tree);
   if (!entry) return { state: 'none' };
@@ -447,9 +447,9 @@ function inspect(text, profile, current, receipt, script) {
   if (!current || env?.CALL_MD_ASSISTANT_TOKEN !== current || typeof command !== 'string' ||
       !Array.isArray(args) || typeof args[0] !== 'string' || typeof receipt.added_final_newline !== 'boolean') return unknown;
   // Legacy entries had no route. A copied key alone cannot identify their
-  // owner. Require the original installer note, local script and default route.
+  // owner. Require the original note, default route and both independently located paths.
   if (!owner) {
-    if (!profile.legacy || receipt.owner || script !== args[0]) return unknown;
+    if (!profile.legacy || receipt.owner || script !== args[0] || command !== legacyNode()?.file) return unknown;
   } else if (receipt.owner !== profile.id || receipt.command !== command || receipt.script !== args[0]) return unknown;
   const block = text.slice(entry.start, entry.end);
   if (block !== entryText(command, args[0], current, eolOf(block), owner ? profile : null)) return unknown;
@@ -459,16 +459,22 @@ function inspect(text, profile, current, receipt, script) {
 function createConnection({ data, kind, script, note, tokens, enabled, save, revokeGrant, env = process.env, node = findNode }) {
   const dir = P.realFolder(data);
   const profile = { dir, kind, id: P.profileId(dir), legacy: kind === 'standalone' && dir === P.realFolder(P.standaloneDataDir(env)) };
-  function proof(read, current, receipt) {
+  // Avoid spawning Node on every state poll. Mutations always probe afresh.
+  let statusNode;
+  function legacyStatusNode() {
+    if (statusNode === undefined) statusNode = node();
+    return statusNode;
+  }
+  function proof(read, current, receipt, legacyNode) {
     // The same key under multiple assistants cannot identify a client.
     if (current && tokens.current('claude') === current) return { state: 'unverified' };
-    return inspect(read.text, profile, current, receipt, script);
+    return inspect(read.text, profile, current, receipt, script, legacyNode);
   }
 
   function status() {
     try {
       const current = tokens.current('codex');
-      const result = proof(readConfig(env), current, note.read());
+      const result = proof(readConfig(env), current, note.read(), legacyStatusNode);
       const owned = result.state === 'owned';
       const cleanup = result.state === 'cleanup';
       const status = { added: owned && enabled(), canTurnOff: owned || cleanup, state: result.state };
@@ -490,7 +496,7 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
       return fail('credential');
     }
     const receipt = note.read();
-    const { state, entry, kind: otherKind } = proof(read, current, receipt);
+    const { state, entry, kind: otherKind } = proof(read, current, receipt, action === 'off' ? node : () => program);
     if (action === 'refresh' && (!wasEnabled || state !== 'owned')) return { ok: true, skipped: true };
     if (action === 'off') {
       if (state === 'owned') note.write({ ...receipt, cleanup: cleanupProof(read.text, entry, profile) });
@@ -548,7 +554,7 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
   function change(action) {
     if (!['add', 'off', 'refresh'].includes(action)) return fail('other');
     try {
-      // Do not hold the shared lock while locating Node. No earlier state
+      // Locate Node ahead of Add and refresh. No earlier state
       // check authorizes a write, including a delayed startup refresh.
       const program = action === 'off' ? null : node();
       const folder = path.dirname(configFile({ env }));

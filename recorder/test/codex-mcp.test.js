@@ -85,7 +85,7 @@ test('a file without a final newline gets one only for the entry, and gets it ba
 
 test('bringing the entry up to date replaces only Call.md\'s bytes, with tables and comments after it', () => {
   const tail = '\n# theirs\n[mcp_servers.other]\ncommand = "x"\n';
-  const h = home(`a = 1\n${C.entryText('/old/node', SCRIPT, TOKEN)}${tail}`);
+  const h = home(`a = 1\n${C.entryText(NODE.file, SCRIPT, TOKEN)}${tail}`);
   add(h);
   assert.ok(h.read() === `a = 1\n${C.entryText(NODE.file, SCRIPT, TOKEN, '\n', h.profile)}${tail}`);
 });
@@ -122,7 +122,7 @@ test('anything uncertain is refused, never guessed: a file that doesn\'t read, m
     assert.equal(h.read(), before);
   }
   // A comment after Call.md's keys belongs to what follows, and stays when the entry goes.
-  const noted = home(`a = 1\n${C.entryText('/n', SCRIPT, TOKEN)}# my note\n`);
+  const noted = home(`a = 1\n${C.entryText(NODE.file, SCRIPT, TOKEN)}# my note\n`);
   assert.deepEqual(remove(noted), { ok: true });
   assert.equal(noted.read(), 'a = 1\n# my note\n');
   // A marker inside a multi-line string is text, not Call.md's: Turn off leaves it alone.
@@ -252,6 +252,19 @@ test('two profiles, including equal labels and copied credentials, never silentl
     assert.deepEqual(b.change('add'), { ok: false, reason: 'foreign', kind: first === second ? 'other' : first });
     fs.rmdirSync(h.data);
     assert.equal(b.change('add').reason, 'foreign', 'a removed owner cannot be silently claimed');
+    assert.ok(h.read() === original);
+  }
+});
+
+test('an edited or unverifiable legacy command prevents adoption and removal', () => {
+  for (const program of [NODE, null]) {
+    const original = C.entryText(program ? '/edited/node' : NODE.file, SCRIPT, TOKEN);
+    const h = home(original);
+    const c = connection(h, { node: () => program });
+    assert.equal(c.status().state, 'unverified');
+    assert.deepEqual(c.change('refresh'), { ok: true, skipped: true });
+    assert.equal(c.change('add').reason, 'unverified');
+    assert.equal(c.change('off').ok, false);
     assert.ok(h.read() === original);
   }
 });

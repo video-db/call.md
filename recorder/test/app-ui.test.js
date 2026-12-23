@@ -1192,6 +1192,33 @@ test('Delete I/O: a failed initial journal write cannot queue a retry', async t 
   assert.equal(fs.existsSync(f.info), true);
 });
 
+test('Rejected Delete never resumes', async t => {
+  for (const landed of [false, true]) {
+    const f = deleteFixture(t);
+    const rename = fs.renameSync, stat = fs.lstatSync;
+    let verifying = false, faults = 0;
+    const busy = () => { faults++; throw Object.assign(new Error(), { code: 'EBUSY' }); };
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === f.journal && !landed) busy();
+      rename(from, to);
+      if (to === f.journal && !faults) verifying = true;
+    });
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+      if (file === f.journal && verifying) { verifying = false; busy(); }
+      return stat(file, ...args);
+    });
+    const result = await f.rec.deletes.start(f.id, true);
+    fs.renameSync.mock.restore();
+    fs.lstatSync.mock.restore();
+    assert.equal(faults, 1);
+    assert.equal(result.accepted, landed);
+    await relaunchDelete(f);
+    assert.equal(fs.existsSync(f.info), !landed);
+    assert.deepEqual(f.indexState(), { name: !landed, path: !landed });
+    assert.equal(fs.existsSync(f.journal), false);
+  }
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

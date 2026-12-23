@@ -390,12 +390,18 @@ class CallDeletes {
     const file = this.file(id);
     if (this.probes.has(file)) return reject(failed('busy'));
     this.cancel(file);
+    let publicationError;
     const admit = prepared => {
       if (prepared) {
         if (this.writer(id) || this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
         local.inspect(prepared);
         J.sweep(file);
-        J.save(file, prepared);
+        try {
+          J.save(file, prepared);
+        } catch (error) {
+          if (!prepared.serial) throw error;
+          publicationError = error;
+        }
         entry = prepared;
       }
       this.blocked.delete(file);
@@ -435,6 +441,7 @@ class CallDeletes {
       }
       log(resumed ? 'call delete resumed' : 'call delete started');
       try {
+        if (publicationError) throw publicationError;
         const restored = await this.remove(entry, done, resumed, end);
         this.pending.delete(id);
         this.views.delete(entry.generation);

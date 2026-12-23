@@ -140,8 +140,10 @@ function save(file, entry, patch) {
   else check(!stat(file));
   check(fingerprint(verify(tmp)) === fingerprint(original));
   fs.renameSync(tmp, file);
-  check(fingerprint(verify(file)) === fingerprint(original));
+  // Publication commits the intent. A failed readback must stop work,
+  // but cannot turn an installed confirmation into a rejection.
   Object.assign(entry, next);
+  check(fingerprint(verify(file)) === fingerprint(original));
 }
 
 // A first-write orphan has no authority. Only the private stage itself

@@ -324,7 +324,17 @@
     marks.classList.toggle('off', !reading.length);
     const label = el('span', 'allow-text');
     if (!reading.length) {
-      label.append(el('span', 'allow-who', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][3]));
+      const names = el('span', 'allow-who');
+      if (apps.length > 1) {
+        const long = el('span', 'long', 'Claude and ChatGPT');
+        const short = el('span', 'short', 'Both apps');
+        names.setAttribute('role', 'group');
+        names.setAttribute('aria-label', long.textContent);
+        long.setAttribute('aria-hidden', 'true');
+        short.setAttribute('aria-hidden', 'true');
+        names.append(long, short);
+      } else names.textContent = apps[0][3];
+      label.append(names);
       if (ctx.infoMark) label.append(ctx.infoMark(`Lets ${allowName(apps)} on this computer read this call for 15 minutes.`));
       const go = button('Allow', 'button tonal small');
       if (apps.length > 1) go.addEventListener('click', () => ctx.openMenu && ctx.openMenu(go, [...apps.map(([, who, name]) => [name, () => allow([who])]), ['Both', () => allow(apps.map(([, who]) => who))]]));

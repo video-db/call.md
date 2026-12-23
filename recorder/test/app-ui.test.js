@@ -658,7 +658,14 @@ test('Ask names one reader or Both and counts down to the first expiry', (t) => 
     }
     return text.textContent;
   };
-  assert.equal(label(), 'Claude and ChatGPT');
+  localMcp.claude.added = false;
+  assert.equal(label(), 'ChatGPT');
+  localMcp.claude.added = true;
+  Rail.updateAsk(ctx);
+  const names = row.querySelector('.allow-who');
+  assert.equal(names.querySelector('.long').textContent, 'Claude and ChatGPT');
+  assert.equal(names.querySelector('.short').textContent, 'Both apps');
+  assert.equal(names.getAttribute('aria-label'), 'Claude and ChatGPT');
   grants.codex = { id: 'call', until: Date.now() + 15 * 60000 };
   assert.equal(label(), 'ChatGPT can read · 15 min');
   grants.claude = { id: 'call', until: Date.now() + 15 * 60000 };

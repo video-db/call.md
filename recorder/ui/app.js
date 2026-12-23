@@ -1469,10 +1469,20 @@
       if (!r || !r.shown) continue;
       const row = el('div', 'connect-row local-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
       const name = el('strong', '', nm); name.append(' ', infoMark(tip));
+      const owner = r.owner === 'standalone' ? 'the standalone Call.md app' : r.owner === 'plugin' ? 'Call.md for Claude Code' : 'another copy of Call.md';
+      const detail = r.cleanup ? 'Access is off. The entry is still in Codex' : r.owner ? `Connected to ${owner}` : '';
+      if (detail) {
+        const server = 'call-md';
+        const recovery = `If that copy is gone, remove only the ${server} server from Codex's MCP settings, then choose Add here.`;
+        const hint = r.cleanup ? `Call.md turned off access but couldn't edit Codex's settings. Try Turn off again, or remove ${server} there.`
+          : r.owner === 'other' ? `Open the copy of Call.md you connected and turn it off there. ${recovery}` : `Turn off the connection there first. ${recovery}`;
+        name.replaceChildren(nm, ' ', infoMark(hint));
+      }
       label.append(name);
+      if (detail) label.append(el('small', '', detail));
       const logo = mark(id); logo.tabIndex = 0;
       if (!(r.added && r.reached)) logo.classList.add('off');
-      const state = !r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet';
+      const state = detail || (!r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet');
       tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
       if (r.added || r.canTurnOff) {
         const menu = [['Turn off', () => action({ type: 'local-mcp-off', app: id })]];
@@ -1480,7 +1490,7 @@
         const more = button('⋯', 'more', () => openMenu(more, menu));
         more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
       }
-      if (!r.added) {
+      if (!r.added && !detail) {
         actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
       }
       row.append(logo, label, actions); here.append(row);

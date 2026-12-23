@@ -125,7 +125,7 @@ test('Codex speaks only to the bound profile, and malformed routes never try sta
   }
   fs.unlinkSync(path.join(plugin.data, 'recorder.json'));
   assert.equal(findApp(standalone.env, route), null);
-  assert.equal(RECONNECT, 'Reconnect in Call.md › Connect, then restart ChatGPT');
+  assert.equal(RECONNECT, 'Reconnect in Call.md › Connect, then restart ChatGPT.');
 });
 
 test('with the pilot off, or the app closed, every tool says so and nothing else', async (t) => {

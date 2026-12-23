@@ -529,7 +529,7 @@ function pageRun({ added = { claude: false, codex: false }, opens = 'app', exist
   context.codexConnection = C.createConnection({
     data: dir, kind: 'standalone', script: '/app/plugin/scripts/mcp-desktop.mjs', env, tokens,
     node: () => codex.node === null ? null : { file: '/n' },
-    note: { write(v) { this.value = v; seen.codex.push(v.owner ? 'add' : 'remove'); }, read() { return this.value || {}; } },
+    note: { write(v) { this.value = v; if (!v.cleanup) seen.codex.push(v.owner ? 'add' : 'remove'); }, read() { return this.value || {}; } },
     enabled: () => state.added.codex, save: (on) => context.trySettings({ local_mcp: { codex: on } }),
     revokeGrant: () => pin.revoke('codex'),
   });
@@ -690,10 +690,12 @@ test('ChatGPT and Codex, run: each failure is reported, and Add leaves nothing h
     assert.deepEqual(await linked.act({ type: 'local-mcp-off', app: 'chatgpt' }), { ok: false, message: 'codex:cleanup' });
     assert.equal(linked.tokens.who(t2), null, 'revoked even so');
     assert.equal(linked.state.added.codex, false);
-    assert.equal((await linked.act({ type: 'local-mcp-add', app: 'chatgpt' })).message, 'codex:unverified');
+    assert.equal((await linked.act({ type: 'local-mcp-add', app: 'chatgpt' })).message, 'codex:cleanup');
   } finally {
     fs.renameSync = rename;
   }
+  assert.equal((await linked.act({ type: 'local-mcp-off', app: 'chatgpt' })).ok, true);
+  assert.ok(!fs.readFileSync(path.join(linked.env.CODEX_HOME, 'config.toml'), 'utf8'));
 });
 
 test('ChatGPT and Codex, run: Turn off with an entry that isn\'t Call.md\'s revokes and says where it is; Add again reads strictly first', async () => {

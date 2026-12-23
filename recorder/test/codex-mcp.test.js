@@ -341,3 +341,26 @@ test('errors disclose no config content or raw exception message', () => {
   assert.deepEqual(c.change('add'), { ok: false, reason: 'write' });
   assert.throws(() => C.parseToml('bad = private-contents'), { message: 'config.toml: invalid document' });
 });
+
+test('interrupted cleanup survives relaunch, grants no access and cannot remove edited bytes', () => {
+  for (const edit of [false, true]) {
+    const h = home();
+    assert.ok(add(h).ok);
+    const original = h.read();
+    const c = connection(h, { save: () => { throw new Error('interrupted after revoke'); } });
+    assert.ok(!c.change('off').ok);
+    const after = connection(h);
+    assert.deepEqual(after.status(), { state: 'cleanup', added: false, canTurnOff: true });
+    assert.ok(after.change('refresh').skipped);
+    if (edit) {
+      const changed = original.replace('command = ', 'command  = ');
+      fs.writeFileSync(path.join(h.dir, 'config.toml'), changed);
+      assert.equal(after.status().canTurnOff, false);
+      assert.equal(after.change('off').ok, false);
+      assert.ok(h.read() === changed);
+    } else {
+      assert.equal(after.change('off').ok, true);
+      assert.ok(!h.read());
+    }
+  }
+});

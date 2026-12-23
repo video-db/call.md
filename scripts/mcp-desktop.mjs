@@ -99,7 +99,7 @@ export const DESKTOP_TOOLS = [
   },
 ];
 
-export const RECONNECT = 'Reconnect in Call.md › Connect, then restart ChatGPT';
+export const RECONNECT = 'Reconnect in Call.md › Connect, then restart ChatGPT.';
 export const OFF = 'Call.md has this turned off.';
 /** This app's own credential, which Call.md wrote into its setup when it was added on Connect. */
 export const TOKEN_ENV = 'CALL_MD_ASSISTANT_TOKEN';

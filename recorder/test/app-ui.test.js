@@ -1028,3 +1028,29 @@ test('Connect keeps Turn off reachable for a disconnected owner before refresh',
   await row.querySelector('.more').click();
   assert.equal(app.doc.querySelector('.row-menu button').textContent, 'Turn off');
 });
+
+test('Connect explains ownership and manual recovery without offering a takeover', async () => {
+  for (const [owner, label] of [['standalone', 'the standalone Call.md app'], ['plugin', 'Call.md for Claude Code'], ['other', 'another copy of Call.md']]) {
+    const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: false, owner } } });
+    await new Promise(resolve => setImmediate(resolve));
+    await app.byId.get('nav-connect').click();
+    const row = app.doc.querySelector('.local-row');
+    assert.equal(row.querySelector('small').textContent, 'Connected to ' + label);
+    assert.equal(row.querySelector('.connect-actions button'), null);
+    const hint = row.querySelector('.info').getAttribute('aria-label');
+    assert.ok(hint.startsWith(owner === 'other' ? 'Open the copy of Call.md' : 'Turn off the connection there first.'));
+    assert.ok(hint.endsWith("remove only the call-md server from Codex's MCP settings, then choose Add here."));
+  }
+});
+
+test('Connect offers only Turn off after partial removal', async () => {
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, cleanup: true, canTurnOff: true } } });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('small').textContent, 'Access is off. The entry is still in Codex');
+  assert.ok(row.querySelector('.info').dataset.tip.includes('Try Turn off again'));
+  assert.equal(row.querySelector('.button'), null);
+  await row.querySelector('.more').click();
+  assert.equal(app.doc.querySelector('.row-menu').textContent, 'Turn off');
+});

@@ -6222,7 +6222,11 @@ function localMcpState() {
   return {
     claude: { shown: app('claude'), added: added.claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
     // ChatGPT and Codex: shown when the ChatGPT app or Codex's folder is here (both read Codex's list of MCP servers).
-    chatgpt: { shown: app('chatgpt') || codexHere || connection.canTurnOff, canTurnOff: connection.canTurnOff, added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null },
+    chatgpt: {
+      shown: app('chatgpt') || codexHere || connection.canTurnOff || Boolean(connection.owner),
+      owner: connection.owner, cleanup: connection.state === 'cleanup', canTurnOff: connection.canTurnOff,
+      added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null,
+    },
     grants: localMcpPin.held(), // { claude: { id, until }, codex: … }: who may read which call, for the call page's Allow row
   };
 }
@@ -6243,9 +6247,13 @@ const CODEX_PROBLEM = {
   node: 'Needs Node.js 22.12 or newer on this computer.',
   other: 'Codex already has a different Call.md entry. Remove it in Codex, then try again.',
 };
-// Keep the existing notice until the ownership and recovery wording is approved.
 function codexProblem(reason, kind) {
-  if (['foreign', 'cleanup', 'unverified'].includes(reason)) return CODEX_PROBLEM.other;
+  if (reason === 'foreign') {
+    const app = kind === 'standalone' ? 'the standalone Call.md app' : kind === 'plugin' ? 'Call.md for Claude Code' : 'another copy of Call.md';
+    return `ChatGPT and Codex are connected to ${app}. Turn off the connection there first.`;
+  }
+  if (reason === 'unverified') return 'Open the copy of Call.md you connected and turn it off there first.';
+  if (reason === 'cleanup') return 'Access is off. The entry is still in Codex';
   if (reason === 'settings' || reason === 'credential') return LOCAL_MCP_NOT_SAVED;
   return CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
 }

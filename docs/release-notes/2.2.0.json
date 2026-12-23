@@ -133,7 +133,7 @@
     },
     {
       "fragment": "chatgpt-restart.md",
-      "text": "- You can restart ChatGPT from Call.md after connecting.",
+      "text": "- Call.md tells you when ChatGPT needs a restart after connecting.",
       "number": 261,
       "type": "fix"
     },

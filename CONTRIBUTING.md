@@ -7,7 +7,7 @@ We welcome contributions! Here's how to get started:
 You need Node.js 22.12 or later.
 
 ```bash
-git clone --branch release/2.1.2 https://github.com/video-db/call.md.git
+git clone --branch release/2.2.0 https://github.com/video-db/call.md.git
 cd call.md/recorder
 npm ci
 npm start

@@ -1,0 +1,1 @@
+- Delete now reports blocked requests and resumes interrupted cleanup after restart.

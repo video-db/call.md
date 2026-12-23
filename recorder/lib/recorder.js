@@ -6370,7 +6370,9 @@ class Recorder {
   }
 
   canWriteCall(id) {
-    return !this.deletes?.state(id) && fs.existsSync(P.userPath(path.join(P.meetingDir(this.d.dataDir, id), 'info.json')));
+    // A temporary read failure does not cancel a writer. Its local commit
+    // waits for a readable meeting, and a missing meeting stops it.
+    return !this.deletes?.state(id) && store.readInfo(path.join(P.meetingDir(this.d.dataDir, id), 'info.json')) !== null;
   }
 
   // A delete invalidates both writers even if the folder name is reused before they return.
@@ -6378,7 +6380,20 @@ class Recorder {
     this.writing ??= new Map();
     if (!this.writing.has(id)) this.writing.set(id, new AbortController());
     const { signal } = this.writing.get(id);
-    return () => !signal.aborted && this.canWriteCall(id);
+    const file = path.join(P.meetingDir(this.d.dataDir, id), 'info.json');
+    const writable = () => !signal.aborted && this.canWriteCall(id);
+    // Retry only the local operation. Never repeat generation or write into
+    // a deleted call, including when a deletion interrupts the retry delay.
+    const commit = write => store.withInfo(file, info => {
+      if (!info || signal.aborted || this.deletes?.state(id)) return null;
+      try {
+        return write(info);
+      } catch (error) {
+        if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+        throw error;
+      }
+    }, { cancelled: () => signal.aborted || this.closed });
+    return { writable, commit };
   }
 
   // The page is built from the meeting itself. Its update must survive a failed local coach write.
@@ -6443,7 +6458,7 @@ class Recorder {
   summarizeMeeting(meetingId) {
     if (!this.canWriteCall(meetingId)) return Promise.resolve(null);
     if (this.summaryJobs.has(meetingId)) return this.summaryJobs.get(meetingId);
-    const writable = this.writingGuard(meetingId);
+    const { writable, commit } = this.writingGuard(meetingId);
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const file = path.join(dir, SUMMARY.SUMMARY_JSON);
     const markdownFile = path.join(dir, 'summary.md');
@@ -6452,23 +6467,23 @@ class Recorder {
       if (settings.summary === false || this.closed || this.quitting) return null;
       const previous = store.readJson(file, null);
       if (previous?.status === 'ready') return previous;
-      const info = store.readJson(path.join(dir, 'info.json'), null);
-      if (!info || ['recording', 'starting'].includes(info.status)) return null;
-      const saveState = state => {
-        if (!writable()) return null;
+      const info = await commit(current => current);
+      if (!info || !writable() || ['recording', 'starting'].includes(info.status)) return null;
+      const saveState = state => commit(() => {
         const next = { ...state, at: Date.now() };
+        store.writeJson(file, next);
         if (['ready', 'skipped', 'failed'].includes(state.status)) {
           this.track('callmd_summary_finished', { status: state.status, error_code: state.reason, custom_prompt: Boolean(SUMMARY.summaryPromptFrom(this.d.getSettings())) });
         }
-        store.writeJson(file, next);
         if (!this.closed) this.rerenderReview(meetingId);
         return next;
-      };
+      });
       if (!SUMMARY.hasSummaryPlaceholder(store.readText(markdownFile))) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
       const model = R.buildReview(R.loadMeeting(dir));
       const sources = SUMMARY.summarySources(model.segments);
       if (!sources.length) return saveState({ status: 'skipped', reason: 'no_speech', message: 'No speech was transcribed to summarize.' });
-      saveState({ status: 'pending' });
+      const pending = await saveState({ status: 'pending' });
+      if (!pending || !writable()) return null;
       const stopped = () => {
         if (!writable() || this.closed || this.quitting) return { status: 'failed', reason: 'interrupted', message: 'Call.md closed before the summary finished.' };
         if (this.d.getSettings().summary === false) return { status: 'skipped', reason: 'disabled', message: 'Summaries are off in Settings.' };
@@ -6517,14 +6532,20 @@ class Recorder {
           summary = SUMMARY.parseSummary(raw, sources);
         }
         if (!summary) throw new Error('The summary reply had no supported transcript references.');
-        const latest = store.readJson(path.join(dir, 'info.json'), info);
-        const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
-        const merged = SUMMARY.mergeSummaryMarkdown(store.readText(markdownFile), generated);
-        if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-        if (!writable()) return null;
-        store.writeFileAtomic(markdownFile, merged);
-        const result = saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
-        return result;
+        return commit(latest => {
+          const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
+          let current = '';
+          try {
+            current = fs.readFileSync(P.userPath(markdownFile), 'utf8');
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+          const merged = SUMMARY.mergeSummaryMarkdown(current, generated);
+          if (merged === null) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
+          store.writeFileAtomic(markdownFile, merged);
+          // Once Markdown is committed only its JSON state needs retrying.
+          return saveState({ status: 'ready', engine, ...fallback, model: engine === 'claude' ? 'claude-code' : engine === 'codex' ? 'codex' : SUMMARY.SUMMARY_MODEL, prompt_custom: Boolean(SUMMARY.summaryPromptFrom(settings)), markdown_hash: SUMMARY.summaryBodyHash(merged), summary });
+        });
       } catch (error) {
         const credit = credits.asInsufficientCredit(error, this.billingUrl());
         this.log('warn', 'summary failed', { meetingId, reason: credit ? 'credits' : 'error' });
@@ -6538,26 +6559,32 @@ class Recorder {
   coachReview(meetingId) {
     if (!this.canWriteCall(meetingId)) return Promise.resolve(null);
     if (this.reviewJobs.has(meetingId)) return this.reviewJobs.get(meetingId);
-    const writable = this.writingGuard(meetingId);
+    const { writable, commit } = this.writingGuard(meetingId);
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const file = path.join(dir, R.COACH_JSON);
+    const saveState = state => commit(() => {
+      store.writeJson(file, state);
+      return state;
+    });
     const work = (async () => {
       // The summary arrives first; a failed summary still allows the coach to run.
       const summaryJob = this.summaryJobs.get(meetingId);
       if (summaryJob) await summaryJob.catch(() => {});
       if (!writable()) return null;
       if (this.closed || this.quitting) {
-        store.writeJson(file, { status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+        await saveState({ status: 'failed', at: Date.now(), reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
         return null;
       }
-      const info = store.readJson(path.join(dir, 'info.json'), null);
+      const info = await commit(current => current);
+      if (!info || !writable()) return null;
       const vdb = info && info.collection_id ? await this.client() : null;
       if (!writable()) return null;
       if (!vdb) {
-        store.writeJson(file, { status: 'failed', at: Date.now(), reason: 'signin', message: this.credentialMessage('Sign in to VideoDB for the AI coach.') });
-        return this.renderReview(meetingId);
+        await saveState({ status: 'failed', at: Date.now(), reason: 'signin', message: this.credentialMessage('Sign in to VideoDB for the AI coach.') });
+        return writable() ? this.renderReview(meetingId) : null;
       }
-      store.writeJson(file, { status: 'pending', at: Date.now() });
+      const pending = await saveState({ status: 'pending', at: Date.now() });
+      if (!pending || !writable()) return null;
       const settings = this.d.getSettings();
       try {
         const model = R.buildReview(R.loadMeeting(dir));
@@ -6573,13 +6600,14 @@ class Recorder {
         if (!writable()) return null;
         const review = AI.parseCoachReview(raw);
         if (!review) throw new Error('The coach replied in a shape Call.md could not read.');
-        store.writeJson(file, { status: 'ready', at: Date.now(), model: AI.REVIEW_MODEL, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
+        const saved = await saveState({ status: 'ready', at: Date.now(), model: AI.REVIEW_MODEL, prompt_custom: Boolean(settings.coach_prompt && settings.coach_prompt.trim()), review });
+        if (!saved) return null;
         if (review.partial) this.log('warn', 'the coach review was cut off at the length limit; what arrived whole is kept', { meetingId });
         this.log('info', 'coach review written', { meetingId, partial: Boolean(review.partial) });
       } catch (error) {
         if (!writable()) return null;
         const credit = credits.asInsufficientCredit(error, this.billingUrl());
-        store.writeJson(file, {
+        await saveState({
           status: 'failed',
           at: Date.now(),
           reason: credit ? 'credits' : 'error',
@@ -6588,7 +6616,7 @@ class Recorder {
         });
         this.log('warn', 'coach review failed', { meetingId, error: String(error) });
       }
-      return this.renderReview(meetingId);
+      return writable() ? this.renderReview(meetingId) : null;
     })();
     return this.trackWritingJob(this.reviewJobs, meetingId, work);
   }

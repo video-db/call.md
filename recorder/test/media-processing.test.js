@@ -2701,3 +2701,42 @@ test('a late page credential cannot dispatch a timed-out Delete', async t => {
   assert.ok(f.read().shared_page);
   assert.deepEqual(removed(f), []);
 });
+
+for (const method of ['summarizeMeeting', 'coachReview']) {
+  test(method + ' retries a busy local completion without dropping or regenerating the reply', async t => {
+    const f = actionFixture(t, 'title');
+    const dir = path.dirname(f.info);
+    const summary = method === 'summarizeMeeting';
+    const state = path.join(dir, summary ? 'summary.json' : 'coach.json');
+    const reply = Promise.withResolvers();
+    const client = await f.rec.client();
+    let requests = 0;
+    client.generateText = () => { requests++; return reply.promise; };
+    f.rec.client = async () => client;
+    const job = f.rec[method](id);
+    await until(() => requests === 1);
+    assert.equal(store.readJson(state).status, 'pending');
+    const exists = fs.existsSync, read = fs.readFileSync, write = store.writeJson;
+    let busy = true, reads = 0, saves = 0;
+    const locked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
+    t.mock.method(fs, 'existsSync', file => file === f.info && busy ? false : exists(file));
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === f.info && busy) { reads++; locked(); }
+      return read(file, ...args);
+    });
+    t.mock.method(store, 'writeJson', (file, value, ...args) => {
+      if (file === state && ++saves === 1) locked();
+      return write(file, value, ...args);
+    });
+    reply.resolve(JSON.stringify({ headline: 'Saved review', overview: [{ text: 'Saved summary', source: 0 }] }));
+    await tick(30);
+    busy = false;
+    await job;
+    assert.ok(reads >= 2);
+    assert.equal(saves, 2);
+    assert.equal(requests, 1);
+    assert.equal(store.readJson(state).status, 'ready');
+    if (summary) assert.match(store.readText(path.join(dir, 'summary.md')), /Saved summary/);
+    else assert.equal(store.readJson(state).review.headline, 'Saved review');
+  });
+}

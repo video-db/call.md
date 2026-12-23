@@ -18,3 +18,12 @@ jobs:
             throw Error('Apply exactly one label from ' + types.join(', '));
           }
           JS
+  naming:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test --test-timeout=60000 test/naming.test.mjs

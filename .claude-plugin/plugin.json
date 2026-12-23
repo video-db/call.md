@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "call-md",
   "displayName": "Call.md",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "Records your meetings from a tiny floating button and gives Claude the live transcript, so it can coach you during the call, then recap, clip and share it after.",
   "icon": "./.claude-plugin/icon.png",
   "author": {

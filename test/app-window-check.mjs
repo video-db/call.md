@@ -138,6 +138,44 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     await give({});
     await p.locator('#ask-form').waitFor();
     const rail = p.locator('#call-rail');
+    // Both rail widths must leave the timer, info icon and actions on one line.
+    const viewport = await p.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    for (const width of [340, 260]) {
+      await p.setViewportSize({ ...viewport, width: width === 260 ? 880 : 1120 });
+      assert.equal((await rail.boundingBox()).width, width);
+      for (const both of [false, true]) {
+        const grant = { id, until: Date.now() + 15 * 60000 };
+        await give({ localMcp: { claude: { added: true }, chatgpt: { added: true }, grants: { codex: grant, ...(both && { claude: grant }) } } });
+        const layout = await p.locator('#allow-row').evaluate(async row => {
+          await document.fonts.ready;
+          const rect = row.getBoundingClientRect();
+          const who = row.querySelector('.allow-who');
+          const parts = row.querySelectorAll('.target-mark, .allow-who, .allow-left, .info, .button, .more');
+          return {
+            height: rect.height, fits: row.scrollWidth <= row.clientWidth, clipped: who.scrollWidth > who.clientWidth,
+            named: who.getClientRects().length > 0,
+            centred: [...parts].filter(part => part.getClientRects().length).every(part => {
+              const r = part.getBoundingClientRect();
+              return Math.abs(r.top + r.height / 2 - rect.top - rect.height / 2) < 1;
+            }),
+          };
+        });
+        assert.equal(layout.height, 44);
+        assert.ok(layout.fits && layout.centred, `Ask share row at ${width}px, both reading: ${both}`);
+        assert.equal(layout.named, width === 340);
+        if (width === 340) assert.equal(layout.clipped, false);
+      }
+    }
+    await give({ localMcp: { chatgpt: { added: true }, grants: {} } });
+    const connection = p.locator('#allow-row .allow-who');
+    for (const width of [879, 880, 1120]) {
+      await p.setViewportSize({ ...viewport, width });
+      assert.equal(await connection.innerText(), width <= 880 ? 'ChatGPT' : 'ChatGPT and Codex');
+      assert.equal(await connection.getAttribute('aria-label'), 'ChatGPT and Codex');
+      assert.ok(await connection.evaluate(node => node.scrollWidth <= node.clientWidth));
+    }
+    await p.setViewportSize(viewport);
+    await give({});
     const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
     const look = () => p.evaluate(() => {
       const $ = (id) => document.getElementById(id), seen = (n) => Boolean(n) && n.getClientRects().length > 0;
@@ -308,8 +346,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
 }
 /**
  * Calls list refresh (Option B): live recording row at the top of Today (even when empty), pill-free inline status
- * (sending < 100%, indeterminate Processing, Ready settle, Couldn't process with single Open folder action), warm
- * 5-tint discs with app-icon hook, " · <app>" subtitles, hairline day headers, Coming up and empty state.
+ * (sending < 100%, indeterminate Processing, status fade and failure), warm
+ * 5-tint discs with app-icon hook, " · <app>" subtitles, grouped day sheets, Coming up and empty state.
  */
 async function callsListRefreshCheck() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-list-refresh-'));
@@ -340,7 +378,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     const svgIcon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2d8cff"/><circle cx="12" cy="12" r="5" fill="#fff"/></svg>').toString('base64');
     const calls = [
       { id: 'p1', title: 'Meeting at 10:44 PM', startedAt: now - 4 * min, durationSec: 62, state: 'processing', percent: 100, people: [], app: null },
-      { id: 'r1', title: 'Email automation and storage migration', startedAt: now - 90 * min, durationSec: 1500, state: 'ready', people: ['Speaker A'], app: 'Google Meet' },
+      { id: 'r1', title: 'Email automation and storage migration', startedAt: now - 90 * min, durationSec: 1500, state: 'ready', hasPage: true, people: ['Speaker A'], app: 'Google Meet' },
       { id: 'r2', title: 'Zoom architecture check', startedAt: now - 120 * min, durationSec: 480, state: 'ready', people: ['Priya'], app: 'Zoom', appIcon: svgIcon },
       { id: 'f1', title: 'Meeting at 11:12 AM', startedAt: now - 180 * min, durationSec: 37, state: 'failed', people: [], app: null },
       { id: 'y1', title: 'Meeting at 6:57 PM', startedAt: now - day, durationSec: 60, state: 'ready', people: [], app: 'Zoom' },
@@ -360,14 +398,15 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     const push = (patch) => p.evaluate((next) => { window.qa.state = next; window.qa.emit({ type: 'state', state: next }); }, { ...baseState, ...patch });
     const save = async (name) => { if (!shots) return; await sleep(220); await p.screenshot({ path: path.join(shots, `${name}.png`) }); };
 
-    // 1. Live recording row + Coming up + Processing (no stuck 100%) + Failed + Avatars + hairline day headers.
+    // 1. Live recording row + Coming up + Processing (no stuck 100%) + Failed + Avatars + grouped day sheets.
     await push({ recording: { active: true, paused: false, status: 'recording', elapsedSec: 84, title: 'Meeting at 10:48 PM' } });
     await p.locator('.call-row.live').waitFor();
     const liveInfo = await p.evaluate(() => {
       const row = document.querySelector('.call-row.live');
-      const dayHead = row.previousElementSibling;
+      const sheet = row.closest('.day-sheet');
+      const dayHead = sheet.previousElementSibling;
       const afterStyle = getComputedStyle(dayHead, '::after');
-      const proc = document.querySelector('[data-call-id="p1"] .inline-st.proc');
+      const proc = document.querySelector('[data-call-id="p1"] .status-slot.processing');
       const failed = document.querySelector('[data-call-id="f1"]');
       const spk = document.querySelector('[data-call-id="r1"]');
       const iconRow = document.querySelector('[data-call-id="r2"]');
@@ -375,13 +414,15 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
         dayText: dayHead.textContent,
         hasHairline: afterStyle.height === '1px' && afterStyle.content !== 'none',
         liveRole: row.getAttribute('role'),
-        liveHasRing: Boolean(row.querySelector('.disc-wrap.live')),
+        liveHasRing: getComputedStyle(row.querySelector('.disc.live'), '::after').content !== 'none',
+        wash: getComputedStyle(row).backgroundImage,
+        timer: row.querySelector('.row-time').getAttribute('aria-label'),
         liveText: row.innerText,
         liveTime: row.querySelector('.row-time').textContent,
         procText: proc.textContent,
         procBg: getComputedStyle(proc).backgroundColor,
         failedMore: failed.querySelectorAll('.row-more').length,
-        failedText: failed.querySelector('.inline-st.failed').textContent,
+        failedText: failed.querySelector('.status-slot.failed').textContent,
         spkDisc: spk.querySelector('.disc').textContent,
         spkSub: spk.querySelector('.row-title small').textContent,
         webexSub: document.querySelector('[data-call-id="w1"] .row-title small').textContent,
@@ -391,19 +432,46 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
       };
     });
     assert.equal(liveInfo.dayText, 'Today');
-    assert.equal(liveInfo.hasHairline, true, 'day headers draw an extending hairline');
+    assert.equal(liveInfo.hasHairline, false, 'day headers end at their labels');
     assert.equal(liveInfo.liveRole, null, 'live row is not clickable');
-    assert.equal(liveInfo.liveHasRing, true, 'live row shows the ember ring');
-    assert.match(liveInfo.liveText, /Recording/);
-    assert.equal(liveInfo.liveTime, 'Now');
+    assert.equal(liveInfo.liveHasRing, false);
+    assert.equal(liveInfo.wash, 'none');
+    assert.doesNotMatch(liveInfo.liveText, /Recording|Now/);
+    assert.equal(liveInfo.timer, `Recording, ${liveInfo.liveTime}`);
+    const times = () => p.locator('.call-row').evaluateAll(rows => rows.map(row => {
+      const time = row.querySelector('.row-time').getBoundingClientRect();
+      const more = row.querySelector('.row-more');
+      const rect = more.getBoundingClientRect();
+      return [time.right, rect.x - time.right, getComputedStyle(more).opacity, getComputedStyle(row.querySelector('.row-time')).opacity];
+    }));
+    const before = await times();
+    for (const row of before) assert.deepEqual(row, [before[0][0], 2, '1', '1']);
+    const saved = p.locator('[data-call-id="r1"]');
+    await saved.hover();
+    assert.deepEqual(await times(), before);
+    await p.locator('.call-row.live .row-more').click();
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Pause', 'Stop recording', 'Rename']);
+    assert.deepEqual(await times(), before);
+    await p.keyboard.press('Escape');
+    await p.mouse.move(0, 0);
+    const wave = () => p.locator('.live-wave i').evaluateAll(bars => bars.map(n => getComputedStyle(n).animationName));
+    assert.deepEqual(await wave(), Array(3).fill('idle-breath'));
+    await p.evaluate(() => window.qa.emit({ type: 'speaking', speaking: true }));
+    assert.deepEqual(await wave(), Array(3).fill('mic-activity'));
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    assert.deepEqual(await wave(), Array(3).fill('none'));
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await push({ recording: { active: true, paused: true, status: 'paused', elapsedSec: 84, speaking: true } });
+    assert.deepEqual(await wave(), Array(3).fill('none'));
+    await push({ recording: { active: true, paused: false, status: 'recording', elapsedSec: 84, title: 'Meeting at 10:48 PM' } });
     assert.equal(liveInfo.procText, 'Processing', 'no stuck 100%');
     assert.equal(liveInfo.procBg, 'rgba(0, 0, 0, 0)', 'processing status is pill-free');
-    assert.equal(liveInfo.failedMore, 0, 'failed row keeps Open folder as its single action');
+    assert.equal(liveInfo.failedMore, 1);
     assert.equal(liveInfo.failedText, 'Couldn’t process');
     assert.equal(liveInfo.spkDisc, 'S', 'uses the first other person initial');
-    assert.equal(liveInfo.spkSub, 'You, Speaker A · Google Meet');
-    assert.equal(liveInfo.webexSub, 'You, Nadia · Webex Meetings');
-    assert.equal(liveInfo.teamsSub, 'You, Sam · Teams Meeting');
+    assert.equal(liveInfo.spkSub, '25 min·You, Speaker A · Google Meet');
+    assert.equal(liveInfo.webexSub, '9 min·You, Nadia · Webex Meetings');
+    assert.equal(liveInfo.teamsSub, '7 min·You, Sam · Teams Meeting');
     assert.equal(liveInfo.iconImg, true, 'appIcon hook renders an image disc');
     assert.equal(liveInfo.soloWave, true, 'solo row without app icon uses the quiet waveform disc');
 
@@ -423,109 +491,36 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
 
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-live-${scheme}`); }
 
-    // 2. Processing 42% (single space, no flex double gap; no number at 0 or 100%), plus Coming up with attendee initials.
+    // 2. Sending includes progress. No number at 0 or 100%.
     const sendingCalls = calls.map((c) => c.id === 'p1' ? { ...c, percent: 42 } : c.id === 'y1' ? { ...c, state: 'processing', percent: 0 } : c);
     await push({ calls: sendingCalls });
-    await p.waitForFunction(() => /42%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
-    assert.equal(await p.locator('[data-call-id="y1"] .inline-st.proc').textContent(), 'Processing', '0% shows no number');
-    const procLayout = await p.locator('[data-call-id="p1"] .inline-st.proc').evaluate((n) => ({
+    await p.waitForFunction(() => /42%/.test(document.querySelector('[data-call-id="p1"] .status-slot.processing')?.textContent || ''));
+    assert.equal(await p.locator('[data-call-id="y1"] .status-slot.processing').textContent(), 'Processing', '0% shows no number');
+    const procLayout = await p.locator('[data-call-id="p1"] .status-slot.processing').evaluate((n) => ({
       bg: getComputedStyle(n).backgroundColor,
-      children: n.children.length,
+      label: n.getAttribute('aria-label'), text: n.textContent,
     }));
-    assert.deepEqual(procLayout, { bg: 'rgba(0, 0, 0, 0)', children: 2 }, 'processing wraps words and number in one flex child so spacing stays a single space');
+    assert.deepEqual(procLayout, { bg: 'rgba(0, 0, 0, 0)', label: 'Processing 42%', text: 'Sending 42%' });
     await p.mouse.move(0, 0);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
 
-    // 3. Failed row keeps "Couldn’t process" visible at rest, on hover, on focus and on touch (pointer: coarse),
-    // with Open folder beside it to the right, its accessible name preserved, and no ⋯ menu.
-    const cdpSession = await p.context().newCDPSession(p);
+    // 3. Both failed and processing rows have a menu.
     const failedRow = p.locator('[data-call-id="f1"]');
-    const failedState = () => failedRow.evaluate((row) => {
-      const st = row.querySelector('.inline-st.failed');
-      const wrap = row.querySelector('.row-act-wrap');
-      const act = row.querySelector('.row-act');
-      const stRect = st.getBoundingClientRect();
-      const wrapRect = wrap.getBoundingClientRect();
-      const actRect = act.getBoundingClientRect();
-      return {
-        more: row.querySelectorAll('.row-more').length,
-        stText: st.textContent,
-        stDisplay: getComputedStyle(st).display,
-        stRight: stRect.right,
-        stVisible: stRect.width > 0 && stRect.height > 0 && getComputedStyle(st).visibility !== 'hidden',
-        wrapWidth: wrapRect.width,
-        actLeft: actRect.left,
-        actOpacity: getComputedStyle(act).opacity,
-        actPointer: getComputedStyle(act).pointerEvents,
-        actFocused: document.activeElement === act,
-      };
-    });
-    const assertFailedAx = async (label) => {
-      const { nodes } = await cdpSession.send('Accessibility.getFullAXTree');
-      const node = nodes.find((n) => n.role?.value === 'button' && (n.name?.value || '').includes('Meeting at 11:12 AM'));
-      assert.ok(node && node.name.value.includes('Couldn’t process'), `${label}: failed row accessible name includes Couldn’t process (got ${node?.name?.value})`);
-    };
-    const saveBoth = async (base) => {
-      for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`${base}-${scheme}`); }
-    };
-
-    // Rest
-    await p.mouse.move(0, 0);
-    await p.evaluate(() => document.activeElement?.blur());
-    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '0');
-    const restInfo = await failedState();
-    assert.equal(restInfo.more, 0);
-    assert.equal(restInfo.stText, 'Couldn’t process');
-    assert.equal(restInfo.stVisible, true);
-    assert.equal(restInfo.wrapWidth, 0);
-    assert.equal(restInfo.actOpacity, '0');
-    await assertFailedAx('rest');
-    await saveBoth('calls-list-failed-rest');
-
-    // Hover
-    await failedRow.hover();
-    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
-    const hoverInfo = await failedState();
-    assert.equal(hoverInfo.stVisible, true);
-    assert.equal(hoverInfo.actOpacity, '1');
-    assert.ok(hoverInfo.actLeft >= hoverInfo.stRight, `hover places Open folder right of status (${hoverInfo.actLeft} >= ${hoverInfo.stRight})`);
-    await assertFailedAx('hover');
-    await saveBoth('calls-list-failed-hover');
-
-    // Focus
-    await p.mouse.move(0, 0);
-    await failedRow.focus();
-    await p.keyboard.press('Tab');
-    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
-    const focusInfo = await failedState();
-    assert.equal(focusInfo.actFocused, true, 'Tab from failed row focuses Open folder');
-    assert.equal(focusInfo.stVisible, true);
-    assert.equal(focusInfo.actOpacity, '1');
-    assert.ok(focusInfo.actLeft >= focusInfo.stRight, `focus places Open folder right of status (${focusInfo.actLeft} >= ${focusInfo.stRight})`);
-    await assertFailedAx('focus');
-    await saveBoth('calls-list-failed-focus');
-
-    // Touch (pointer: coarse)
-    await p.mouse.move(0, 0);
-    await p.evaluate(() => document.activeElement?.blur());
-    await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-    assert.equal(await p.evaluate(() => matchMedia('(pointer: coarse)').matches), true);
-    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
-    const touchInfo = await failedState();
-    assert.equal(touchInfo.stVisible, true);
-    assert.equal(touchInfo.actOpacity, '1');
-    assert.equal(touchInfo.actPointer, 'auto');
-    assert.ok(touchInfo.actLeft >= touchInfo.stRight, `touch places Open folder right of status (${touchInfo.actLeft} >= ${touchInfo.stRight})`);
-    await assertFailedAx('touch');
-    await saveBoth('calls-list-failed-touch');
-    await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-    assert.equal(await p.evaluate(() => matchMedia('(pointer: coarse)').matches), false);
-
-    await p.emulateMedia({ colorScheme: 'dark' });
-    await failedRow.hover();
-    await p.waitForFunction(() => getComputedStyle(document.querySelector('[data-call-id="f1"] .row-act')).opacity === '1');
-    await failedRow.locator('.row-act').click();
-    assert.equal(await p.evaluate(() => window.qa.sent.some((m) => m.type === 'open-folder' && m.id === 'f1')), true, 'Open folder invokes open-folder for the failed row');
+    const pending = p.locator('[data-call-id="p1"]');
+    const timeRight = () => pending.locator('.row-time').evaluate(n => n.getBoundingClientRect().right);
+    const anchor = await timeRight();
+    await pending.locator('.row-more').click();
+    assert.deepEqual(await p.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet']);
+    await p.keyboard.press('Escape');
+    await failedRow.locator('.row-more').click();
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename']);
+    await p.keyboard.press('Escape');
+    assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'delete-call')), false);
+    await saved.locator('.row-more').click();
+    await p.locator('.row-menu button').first().click();
+    await p.locator('.rename-call').fill('Draft');
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('.rename-call').count(), 0);
 
     // 3b. ⋯ is reachable with Tab, opens with Enter or Space, and re-renders keep focus on the same action by call id.
     const r1Row = p.locator('[data-call-id="r1"]');
@@ -533,25 +528,35 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     await p.keyboard.press('Tab');
     assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Tab reaches ⋯ on a saved row');
     await p.keyboard.press('Enter');
-    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files'], 'Enter opens ⋯ menu');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link'], 'Enter opens ⋯ menu');
     await p.keyboard.press('Escape');
     assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Escape returns focus to ⋯');
     await p.keyboard.press('Space');
-    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files'], 'Space opens ⋯ menu');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link'], 'Space opens ⋯ menu');
     await p.keyboard.press('Escape');
     await push({ calls: sendingCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)) });
-    await p.waitForFunction(() => /55%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
+    await p.waitForFunction(() => /55%/.test(document.querySelector('[data-call-id="p1"] .status-slot.processing')?.textContent || ''));
     assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 're-render keeps focus on ⋯ for r1');
-    await failedRow.locator('.row-act').focus();
+    await failedRow.locator('.row-more').focus();
     await push({ calls: sendingCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 68 } : c)) });
-    await p.waitForFunction(() => /68%/.test(document.querySelector('[data-call-id="p1"] .inline-st.proc')?.textContent || ''));
-    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="f1"] .row-act')), true, 're-render keeps focus on Open folder for f1');
+    await p.waitForFunction(() => /68%/.test(document.querySelector('[data-call-id="p1"] .status-slot.processing')?.textContent || ''));
+    assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="f1"] .row-more')), true, 're-render keeps focus on ⋮ for f1');
 
-    // 4. Ready settle (brief check without pill) and Coming up not-connected card.
+    // 4. Ready settle (status alone fades) and Coming up not-connected card.
     const readyCalls = calls.map((c) => c.id === 'p1' ? { ...c, state: 'ready', percent: 100 } : c);
     await push({ calls: readyCalls, features: { meetings: { on: false, configured: false } } });
-    await p.waitForFunction(() => document.querySelector('[data-call-id="p1"] .inline-st.ready')?.textContent === 'Ready');
-    assert.equal(await p.locator('[data-call-id="p1"] .inline-st.ready').evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)');
+    assert.equal(await timeRight(), anchor);
+    const status = pending.locator('.status-slot');
+    assert.equal(await status.evaluate(n => getComputedStyle(n).animationDuration), '0.2s');
+    await sleep(260);
+    assert.equal(await status.evaluate(n => getComputedStyle(n).opacity), '0');
+    assert.equal(await timeRight(), anchor);
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await push({ calls: sendingCalls });
+    await push({ calls: readyCalls, features: { meetings: { on: false, configured: false } } });
+    assert.deepEqual(await status.evaluate(n => [getComputedStyle(n).animationName, getComputedStyle(n).opacity]), ['none', '0']);
+    assert.equal(await timeRight(), anchor);
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
     assert.equal(await p.locator('.cu-row.setup').count(), 1, 'Coming up shows Connect your calendar');
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-setup-ready-${scheme}`); }
 
@@ -1046,11 +1051,11 @@ try {
   const errors = []; page.on('pageerror', error => errors.push(String(error)));
   await page.emulateMedia({ colorScheme: null });
   await page.getByRole('button', { name: /^Design review/ }).waitFor();
-  // Rows as the prototype: You and the people, processing with its percentage, ⋯ with Open and Show files.
-  assert.match(await page.locator('.call-row .row-title small').innerText(), /^You, Taylor$/);
+  // Processing keeps Copy link unavailable.
+  assert.match(await page.locator('.call-row .row-title small').innerText(), /·You, Taylor$/);
   await page.locator('.call-row').hover();
   await page.locator('.row-more').click();
-  assert.deepEqual(await page.locator('.row-menu button').allInnerTexts(), ['Open', 'Show files']);
+  assert.deepEqual(await page.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet']);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.row-menu').count(), 0);
   // The fixture's 42% was saved by another run (the check writes it before Call.md starts): not live, so no number
@@ -1103,6 +1108,18 @@ try {
     await see('settings.search');
     await pane.locator('.search-box.edu-pulse #settings-search').waitFor();
     await leave();
+  }
+  // The Calls button writes through Settings and follows the resulting native theme.
+  const themeButton = page.locator('#theme-toggle');
+  for (const mode of ['light', 'dark']) {
+    await page.getByRole('button', { name: 'Switch to ' + mode + ' theme' }).click();
+    await page.waitForFunction(m => matchMedia(`(prefers-color-scheme: ${m})`).matches, mode);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8')).appearance, mode);
+    await page.locator('#settings').click();
+    const s = await settingsPage(); await loadedSettings(s);
+    assert.ok(await themeButton.isHidden());
+    await s.waitForFunction(m => document.querySelector('#appearance [aria-pressed="true"]')?.dataset.v === m, mode);
+    const closed = hiddenSettings(s); await page.locator('#nav-calls').click(); await closed;
   }
   const account = async (message) => {
     await page.locator('#settings').click();

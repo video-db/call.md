@@ -119,6 +119,7 @@ const EVENTS = Object.freeze({
   callmd_coach_tip_acted: { kind: oneOf(...COACH_KINDS) },
   callmd_ask_opened: { assistant: oneOf(...ASSISTANTS), opens: oneOf('app', 'web', 'clipboard', 'in_app'), topic: oneOf('call', 'calls', 'check'), from: oneOf('controls', 'call_page', 'transcript', 'settings', 'app', 'tip', 'during_call', 'other'), own_question: bool, live: bool },
   callmd_call_opened: { from: oneOf('saved_card', 'recent_calls', 'call_list', 'menu', 'other') },
+  callmd_theme_toggled: { theme: oneOf('light', 'dark') },
   callmd_settings_changed: { setting: oneOf(...SETTING_KEYS), value: oneOf(...SETTING_VALUES) },
   callmd_diagnostics_exported: { from: oneOf('menu', 'settings', 'controls', 'other') },
 });

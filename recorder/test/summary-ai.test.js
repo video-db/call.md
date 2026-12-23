@@ -89,6 +89,10 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   let calls = 0;
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
+  rec.paths = { state: path.join(root, 'state.json'), meetings: root };
+  rec.delivery = { summary: () => null };
+  rec.pendingRecordings = new Map();
+  rec.d.ui = { state() {} };
   return { rec, id, dir, settings, calls: () => calls, state: () => store.readJson(path.join(dir, 'summary.json')) };
 }
 
@@ -243,6 +247,28 @@ test('meeting ids cannot escape the meetings folder', t => {
   const ctx = fixture(t);
   assert.throws(() => ctx.rec.summarizeMeeting('../outside'), /Not a meeting id/);
 });
+
+for (const last of ['summary', 'coach']) {
+  test(`the last writing job (${last}) enables restart in Settings and the sidebar without a click`, async t => {
+    const { rec, id } = fixture(t);
+    rec.renderReview = () => null;
+    const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const functions = ['updateView', 'publishUpdate', 'updatesBusy', 'syncUpdateBusy'].map(name =>
+      main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
+    const sidebar = [], settings = [];
+    rec.d.ui.state = require('node:vm').runInNewContext([...functions, 'snap => syncUpdateBusy(snap.busy)'].join('\n'), {
+      recorder: rec, updater: { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) },
+      appWindow: { post: m => sidebar.push(m.updates.busy) }, settingsOpen: () => true,
+      settingsContents: { send: (_, m) => settings.push(m.updates.busy) },
+      updateBusyShown: false, updateRestartTimer: null,
+    });
+    const summary = rec.summarizeMeeting(id);
+    const coach = last === 'coach' && rec.coachReview(id);
+    await Promise.all([summary, coach]);
+    assert.deepEqual(sidebar, [true, false]);
+    assert.deepEqual(settings, [true, false]);
+  });
+}
 
 test('the coach waits for the summary to settle before making its generation call', async t => {
   let finish;

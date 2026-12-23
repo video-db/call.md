@@ -595,6 +595,22 @@ class VideoDB {
     return video && typeof video.name === 'string' ? video.name : null;
   }
 
+  async deleteAsset(collectionId, assetId, guard) {
+    if (![collectionId, assetId].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id))) throw new Error('Invalid recording');
+    try {
+      const collection = await this.conn.getCollection(collectionId);
+      guard();
+      const result = await (/^m-/.test(assetId) ? collection.deleteVideo(assetId) : collection.deleteAudio(assetId));
+      if (result === false || result?.success === false) {
+        throw Object.assign(new Error('Could not delete recording'), { status: result?.statusCode || result?.status_code });
+      }
+    } catch (error) {
+      // A lost DELETE reply is safe to retry. A 403, unlike a 404, must keep the local call.
+      const status = Number(error.response?.status || error.status || error.statusCode);
+      if (status !== 404 && (status || !/^(Error|.*HTTP) ?[(]?404[): ]/i.test(error.message))) throw error;
+    }
+  }
+
   async labelVideo(collectionId, videoId, { name = null, desiredName, metadata = null, index = true, languageCode = null, guard = () => {} } = {}) {
     const coll = await this.conn.getCollection(collectionId);
     guard();

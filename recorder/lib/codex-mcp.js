@@ -5,7 +5,7 @@
  * the ChatGPT desktop app reads too. The entry starts scripts/mcp-desktop.mjs with the person's own Node.js (the app's
  * Electron can't run it: its RunAsNode fuse is off), and carries Codex's own token (lib/local-mcp.js createTokens).
  *
- * Written only on the person's click on Connect, and only Call.md's own entry: one [mcp_servers.call-md] table under a
+ * Created on Connect and refreshed only by its owning profile: one [mcp_servers.call-md] table under a
  * marker line, with command, args and env. The file is read with a TOML lexer (strings of every kind, arrays, inline
  * tables, comments), so its tables and keys are found exactly. Anything uncertain is refused with a reason, never
  * guessed: a file that doesn't lex, a call-md server defined any other way (quoted or dotted keys, an inline table, a
@@ -17,8 +17,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { execFileSync } = require('child_process');
 const P = require('./paths');
+const { acquire } = require('./profile-lock');
+const { privateReplace } = require('./private-config');
 const { searchFolders } = require('./agent-programs');
 const { configFile, MAX_BYTES } = require('./codex-config');
 const { createRequire } = require('module');
@@ -51,6 +54,7 @@ function tomlParser() {
 
 const NAME = 'call-md';
 const MARK = '# Added by Call.md: remove from Call.md › Connect';
+const OWNER = /^# Added by Call\.md v2 owner=(standalone|plugin|other):([a-f0-9]{64})$/;
 const MIN_NODE = [22, 12, 0];
 const OWN_KEYS = Object.freeze(['command', 'args', 'env']);
 
@@ -105,8 +109,8 @@ function parseToml(text) {
   const TOML = tomlParser(); // Uncertain when it can't be loaded: the change is refused
   try {
     return TOML.parse(text);
-  } catch (error) {
-    throw new Uncertain(`config.toml: ${String((error && error.message) || error).split('\n')[0].slice(0, 120)}`);
+  } catch {
+    throw new Uncertain('config.toml: invalid document');
   }
 }
 
@@ -123,10 +127,10 @@ function serverInTree(tree) {
   return { envOnlyToken: Boolean(envOnlyToken) };
 }
 
-function lex(text) {
+function lex(text, parsed) {
   // The whole document is parsed by a TOML 1.0 parser first: anything it refuses, Call.md refuses. This lexer only finds
   // where each statement is, so Call.md can change its own bytes and nothing else.
-  parseToml(text);
+  if (!parsed) parseToml(text);
   let i = 0;
   const n = text.length;
   const out = [];
@@ -353,8 +357,8 @@ function findEntry(statements, tree = null) {
   const head = defs[0];
   const plain = head.s.kind === 'header' && head.s.path.length === 2 && !head.s.array;
   // The marker: the statement just before the header, blank lines between not allowed (Call.md writes none).
-  const marked = plain && head.at > 0 && statements[head.at - 1].kind === 'comment' && statements[head.at - 1].text === MARK;
-  if (!marked) return { ours: false };
+  const marker = plain && head.at > 0 && statements[head.at - 1].kind === 'comment' && statements[head.at - 1].text;
+  if (marker !== MARK && !OWNER.test(marker)) return { ours: false };
   // Its body: key/values Call.md writes, up to the next header; nothing else may be in it.
   let end = head.at + 1;
   while (end < statements.length && statements[end].kind !== 'header') end++;
@@ -374,19 +378,20 @@ function findEntry(statements, tree = null) {
   }
   // No other definition anywhere (a subtable, a dotted key elsewhere).
   if (defs.some((d) => d.at < head.at || d.at > last)) return { ours: false };
-  return { ours: true, start: statements[head.at - 1].start, end: statements[last].end };
+  return { ours: true, marker, start: statements[head.at - 1].start, end: statements[last].end };
 }
 
 /** The text of Call.md's entry, in the file's line endings, ending with one. TOML basic strings take JSON's escapes. */
-function entryText(node, script, token, eol = '\n') {
-  const lines = [MARK, `[mcp_servers.${NAME}]`, `command = ${JSON.stringify(node)}`, `args = [${JSON.stringify(script)}]`];
-  if (token) lines.push(`env = { CALL_MD_ASSISTANT_TOKEN = ${JSON.stringify(token)} }`);
-  return lines.map((l) => `${l}${eol}`).join('');
+function entryText(node, script, token, eol = '\n', profile = null) {
+  const marker = profile ? `# Added by Call.md v2 owner=${profile.kind}:${profile.id}` : MARK;
+  const args = profile ? [script, profile.dir, profile.id] : [script];
+  return [marker, `[mcp_servers.${NAME}]`, `command = ${JSON.stringify(node)}`, `args = ${JSON.stringify(args)}`,
+    `env = { CALL_MD_ASSISTANT_TOKEN = ${JSON.stringify(token)} }`, ''].join(eol);
 }
 
 // ------------------------------------------------------------------ files
 
-/** Codex's folder and config.toml, checked: neither may be a link. { dir, file, text, mode, exists }. */
+/** Codex's folder and config.toml, checked: neither may be a link. { dir, file, text, exists, stat? }. */
 function readConfig(env) {
   const file = configFile({ env });
   const dir = path.dirname(file);
@@ -402,100 +407,180 @@ function readConfig(env) {
     st = fs.lstatSync(file);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return { dir, file, text: '', mode: 0o600, exists: false };
+    return { dir, file, text: '', exists: false };
   }
   if (st.isSymbolicLink() || !st.isFile()) throw Object.assign(new Error('config.toml is a link'), { reason: 'link' });
   if (st.size > MAX_BYTES) throw Object.assign(new Error('config.toml is too big'), { reason: 'uncertain' });
-  return { dir, file, text: fs.readFileSync(file, 'utf8'), mode: st.mode & 0o777, exists: true };
-}
-
-/** Writes next in place of what was read, unless the file changed meanwhile (then nothing is written). */
-function writeConfig(read, next) {
-  fs.mkdirSync(read.dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(read.dir, `.config.toml.${process.pid}.${Date.now()}.tmp`);
-  try {
-    fs.writeFileSync(tmp, next, { mode: read.mode, flag: 'wx' });
-    fs.chmodSync(tmp, read.mode);
-    // Checked again just before it is replaced: another writer's change is never overwritten.
-    let now = '';
-    let there = false;
-    try {
-      const st = fs.lstatSync(read.file);
-      if (st.isSymbolicLink() || !st.isFile()) throw Object.assign(new Error('config.toml is a link'), { reason: 'link' });
-      there = true;
-      now = fs.readFileSync(read.file, 'utf8');
-    } catch (error) {
-      if (error.reason) throw error;
-      if (error.code !== 'ENOENT') throw error;
-    }
-    if (there !== read.exists || now !== read.text) throw Object.assign(new Error('config.toml changed'), { reason: 'changed' });
-    fs.renameSync(tmp, read.file);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
+  return { dir, file, text: fs.readFileSync(file, 'utf8'), exists: true, stat: st };
 }
 
 const eolOf = (text) => (/\r\n/.test(text) ? '\r\n' : '\n');
-const reasonOf = (error) => (error instanceof Uncertain ? 'uncertain' : error && error.reason ? error.reason : 'write');
+const fail = (reason) => ({ ok: false, reason });
+const reasonOf = (e) => e instanceof Uncertain ? 'uncertain' : ['link', 'changed'].includes(e?.reason) ? e.reason : 'write';
 
-/** 'none', 'added' (Call.md's entry) or 'other' (a call-md server Call.md didn't write, or a file it can't read). */
-function entryState({ env = process.env } = {}) {
-  try {
-    const { text } = readConfig(env);
-    const e = findEntry(lex(text), parseToml(text));
-    return !e ? 'none' : e.ours ? 'added' : 'other';
-  } catch {
-    return 'other';
-  }
-}
-
-/**
- * Adds (or brings up to date) Call.md's entry. script: the app's scripts/mcp-desktop.mjs. node: findNode()'s answer.
- * token: Codex's own token. note: { read(), write(v) } where Call.md remembers a final newline it added.
- * Returns { ok, reason? } with reason 'node', 'other', 'uncertain', 'link', 'changed' or 'write'.
- */
-function addEntry({ script, node, token, env = process.env, note = memoryNote() } = {}) {
-  if (!node || !node.file) return { ok: false, reason: 'node' };
-  try {
-    const read = readConfig(env);
-    const { text } = read;
-    const e = findEntry(lex(text), parseToml(text));
-    if (e && !e.ours) return { ok: false, reason: 'other' };
-    const eol = eolOf(text);
-    const block = entryText(node.file, script, token, eol);
-    let next;
-    if (e) next = text.slice(0, e.start) + block + text.slice(e.end);
-    else {
-      const needs = text.length > 0 && !/\r?\n$/.test(text);
-      next = text + (needs ? eol : '') + block;
-      note.write({ added_final_newline: needs });
+function replace(read, next, env, onPublish) {
+  if (Buffer.byteLength(next) > MAX_BYTES) throw new Uncertain('config.toml too large');
+  privateReplace(read.file, next, () => {
+    const now = readConfig(env);
+    if (now.exists !== read.exists || now.text !== read.text ||
+        (read.exists && (now.stat.dev !== read.stat.dev || now.stat.ino !== read.stat.ino))) {
+      throw Object.assign(new Error('changed'), { reason: 'changed' });
     }
-    if (next !== text) writeConfig(read, next);
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: reasonOf(error) };
-  }
+  }, { onPublish });
 }
 
-/** Removes Call.md's entry, and only its bytes. { ok, reason? }. */
-function removeEntry({ env = process.env, note = memoryNote() } = {}) {
-  try {
-    const read = readConfig(env);
-    const { text } = read;
-    const e = findEntry(lex(text), parseToml(text));
-    if (!e) return { ok: true };
-    if (!e.ours) return { ok: false, reason: 'other' };
-    let before = text.slice(0, e.start);
-    const after = text.slice(e.end);
-    const n = note.read() || {};
-    // The final newline Call.md added before its entry, when the entry was the end of the file.
-    if (n.added_final_newline && !after && /\r?\n$/.test(before)) before = before.replace(/\r?\n$/, '');
-    writeConfig(read, before + after);
-    note.write({});
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: reasonOf(error) };
+// A marker identifies the intended profile, never the assistant. Verify the
+// exact generated bytes as well as the independent record of the last Add.
+function cleanupProof(text, entry, profile) {
+  return createHash('sha256').update(profile.id).update(text.slice(entry.start, entry.end)).digest('hex');
+}
+
+function inspect(text, profile, current, receipt, script, legacyNode) {
+  const tree = parseToml(text);
+  const entry = findEntry(lex(text, tree), tree);
+  if (!entry) return { state: 'none' };
+  if (!entry.ours) return { state: 'other' };
+  const owner = OWNER.exec(entry.marker);
+  if (owner && owner[2] !== profile.id) return { state: 'foreign', kind: owner[1] };
+  // After revocation the old credential is gone. Only an exact match with
+  // this profile's pre-revocation receipt permits retrying removal.
+  if (!current && receipt.cleanup && receipt.cleanup === cleanupProof(text, entry, profile)) return { state: 'cleanup', entry };
+  const unknown = { state: 'unverified' };
+  const { command, args, env } = tree.mcp_servers[NAME];
+  if (!current || env?.CALL_MD_ASSISTANT_TOKEN !== current || typeof command !== 'string' ||
+      !Array.isArray(args) || typeof args[0] !== 'string' || typeof receipt.added_final_newline !== 'boolean') return unknown;
+  // Legacy entries had no route. A copied key alone cannot identify their
+  // owner. Require the original note, default route and both independently located paths.
+  if (!owner) {
+    if (!profile.legacy || receipt.owner || script !== args[0] || command !== legacyNode()?.file) return unknown;
+  } else if (receipt.owner !== profile.id || receipt.command !== command || receipt.script !== args[0]) return unknown;
+  const block = text.slice(entry.start, entry.end);
+  // The saved label can outlive a change in how the same data folder was opened.
+  const saved = owner ? { ...profile, kind: owner[1] } : null;
+  if (block !== entryText(command, args[0], current, eolOf(block), saved)) return unknown;
+  return { state: 'owned', entry, saved };
+}
+
+function createConnection({ data, kind, script, note, tokens, enabled, save, revokeGrant, env = process.env, node = findNode }) {
+  const dir = P.realFolder(data);
+  const profile = { dir, kind, id: P.profileId(dir), legacy: kind === 'standalone' && dir === P.realFolder(P.standaloneDataDir(env)) };
+  // Avoid spawning Node on every state poll. Mutations always probe afresh.
+  let statusNode;
+  function legacyStatusNode() {
+    if (statusNode === undefined) statusNode = node();
+    return statusNode;
   }
+  function proof(read, current, receipt, legacyNode) {
+    // The same key under multiple assistants cannot identify a client.
+    if (current && tokens.current('claude') === current) return { state: 'unverified' };
+    return inspect(read.text, profile, current, receipt, script, legacyNode);
+  }
+
+  function status() {
+    try {
+      const current = tokens.current('codex');
+      const result = proof(readConfig(env), current, note.read(), legacyStatusNode);
+      const owned = result.state === 'owned';
+      const cleanup = result.state === 'cleanup';
+      const status = { added: owned && enabled(), canTurnOff: owned || cleanup, state: result.state };
+      if (result.state === 'foreign') status.owner = result.kind === kind ? 'other' : result.kind;
+      if (result.state === 'unverified') status.owner = 'other';
+      return status;
+    } catch {
+      return { added: false, canTurnOff: false, state: 'other' };
+    }
+  }
+
+  function update(action, program) {
+    const read = readConfig(env);
+    const wasEnabled = enabled();
+    let current;
+    try {
+      current = tokens.current('codex');
+    } catch {
+      return fail('credential');
+    }
+    const receipt = note.read();
+    const { state, entry, saved, kind: otherKind } = proof(read, current, receipt, action === 'off' ? node : () => program);
+    if (action === 'refresh' && (!wasEnabled || state !== 'owned')) return { ok: true, skipped: true };
+    if (action === 'off') {
+      if (state === 'owned') note.write({ ...receipt, cleanup: cleanupProof(read.text, entry, profile) });
+      revokeGrant();
+      tokens.revoke('codex');
+      const saved = save(false);
+      if (entry) {
+        let before = read.text.slice(0, entry.start);
+        const after = read.text.slice(entry.end);
+        if (receipt.added_final_newline && !after) before = before.replace(/\r?\n$/, '');
+        try {
+          replace(read, before + after, env);
+          note.write({});
+        } catch {
+          return fail('cleanup');
+        }
+      } else if (state !== 'none') return fail('other');
+      return saved ? { ok: true } : fail('settings');
+    }
+    if (state === 'cleanup') return fail('cleanup');
+    if (state === 'foreign') return { ...fail(state), kind: otherKind === kind ? 'other' : otherKind };
+    if (!entry && state !== 'none') return fail(state);
+    if (!program?.file) return fail('node');
+    if (!entry && current && current === tokens.current('claude')) return fail('unverified');
+
+    const eol = eolOf(read.text);
+    const needs = entry ? receipt.added_final_newline : Boolean(read.text && !read.text.endsWith('\n'));
+    const before = entry ? read.text.slice(0, entry.start) : read.text + (needs ? eol : '');
+    const after = entry ? read.text.slice(entry.end) : '';
+    let committed = false, noted = false, published, next;
+    try {
+      const key = current || tokens.issue('codex');
+      next = before + entryText(program.file, script, key, eol, saved || profile) + after;
+      if (next !== read.text) {
+        replace(read, next, env, (stat) => { published = stat; });
+        note.write({ added_final_newline: needs, owner: profile.id, command: program.file, script });
+        noted = true;
+      }
+      if (action === 'add' && !save(true)) return fail('settings');
+      committed = true;
+      return { ok: true };
+    } finally {
+      if (!committed) {
+        try {
+          if (published) replace({ ...read, text: next, exists: true, stat: published }, read.text, env);
+          if (noted) note.write(receipt);
+        } finally {
+          if (!current) tokens.revoke('codex');
+        }
+      }
+    }
+  }
+
+  function change(action) {
+    if (!['add', 'off', 'refresh'].includes(action)) return fail('other');
+    try {
+      // Locate Node ahead of Add and refresh. No earlier state
+      // check authorizes a write, including a delayed startup refresh.
+      const program = action === 'off' ? null : node();
+      const folder = path.dirname(configFile({ env }));
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      if (!fs.lstatSync(folder).isDirectory()) return fail('link');
+      let release;
+      try {
+        release = acquire(path.join(folder, '.callmd-entry.lock'));
+      } catch {
+        return fail('busy');
+      }
+      if (!release) return fail('busy');
+      try {
+        return update(action, program);
+      } finally {
+        release();
+      }
+    } catch (error) {
+      return fail(reasonOf(error));
+    }
+  }
+  return { status, change };
 }
 
 function memoryNote() {
@@ -503,4 +588,4 @@ function memoryNote() {
   return { read: () => v, write: (x) => (v = x || {}) };
 }
 
-module.exports = { NAME, MARK, useRuntime, nodeOk, findNode, lex, parseToml, serverInTree, findEntry, entryText, entryState, addEntry, removeEntry, memoryNote, Uncertain };
+module.exports = { NAME, MARK, useRuntime, nodeOk, findNode, lex, parseToml, serverInTree, findEntry, entryText, createConnection, memoryNote };

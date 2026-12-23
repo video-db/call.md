@@ -238,10 +238,10 @@ function quitNowPill() {
  *   'quit' (stop the recording and quit?), 'quit-now' (quit while a recording still processes): 'card', on the
  *     floating controls, which show for it. They exist from launch, before anything can record or process, so a
  *     quit question never needs a window or an alert.
- *   'update' (what Check for Updates found): 'sheet', on the Call.md window, when it is open or can be opened
+ *   Other questions use 'sheet', on the Call.md window, when it is open or can be opened
  *     (window: true), during a recording too: a sheet holds up that window only, never the controls. With no window
- *     to show while a recording is made or processed (busy): 'notice', a short message on the controls. An update
- *     never goes in then, so there is nothing to choose. 'box', an alert of its own, only when neither applies.
+ *     to show while a recording is made or processed (busy): 'notice', a short message on the controls.
+ *     'box', an alert of its own, only when neither applies.
  */
 function askWay(question, { window = false, busy = false } = {}) {
   if (question === 'quit' || question === 'quit-now') return 'card';

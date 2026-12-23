@@ -91,7 +91,8 @@ test('the real reply, unchanged, through Rewrite: it becomes version 2 in summar
   const prompts = [];
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, {
-    d: { dataDir: root, getSettings: () => ({ summary: true, review: false, coaching: false }), track() {} },
+    d: { dataDir: root, auth: { status: () => ({ signedIn: true }) }, ui: { state() {} }, getSettings: () => ({ summary: true, review: false, coaching: false }), track() {} },
+    pendingRecordings: new Map(), paths: { state: path.join(root, 'state.json'), meetings: root }, delivery: { summary: () => null },
     summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
     client: async () => { const v = vdbReplying(reply); const ask = v.generateText.bind(v); v.generateText = (c, prompt, o) => { prompts.push(prompt); return ask(c, prompt, o); }; return v; },
     log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},
@@ -188,7 +189,8 @@ test('the real Rewrite reply, unchanged, through rewriteSummary: summary.json an
   let reply = real.automatic;
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, {
-    d: { dataDir: root, getSettings: () => ({ summary: true, review: false, coaching: false }), track() {} },
+    d: { dataDir: root, auth: { status: () => ({ signedIn: true }) }, ui: { state() {} }, getSettings: () => ({ summary: true, review: false, coaching: false }), track() {} },
+    pendingRecordings: new Map(), paths: { state: path.join(root, 'state.json'), meetings: root }, delivery: { summary: () => null },
     summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
     client: async () => vdbReplying(reply), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},
   });

@@ -659,7 +659,11 @@ test('Ask names one reader or Both and counts down to the first expiry', (t) => 
     return text.textContent;
   };
   localMcp.claude.added = false;
-  assert.equal(label(), 'ChatGPT');
+  Rail.updateAsk(ctx);
+  const connection = row.querySelector('.allow-who');
+  assert.equal(connection.querySelector('.long').textContent, 'ChatGPT and Codex');
+  assert.equal(connection.querySelector('.short').textContent, 'ChatGPT');
+  assert.equal(connection.getAttribute('aria-label'), 'ChatGPT and Codex');
   localMcp.claude.added = true;
   Rail.updateAsk(ctx);
   const names = row.querySelector('.allow-who');

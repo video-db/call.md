@@ -18,14 +18,14 @@ One feature PR owns the capability. Split unrelated features across releases. If
 
 ## Plan and merge
 
-Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.1.2`.
+Call.md stays on release branches. Never merge into `main`. Leave [the 2.1.0 release pull request](https://github.com/video-db/call.md/pull/98) unmerged. The active branch is `release/2.2.0`.
 
 1. Use Node 22.12+, Git and authenticated GitHub CLI with a complete clone. Fetch release branches and tags. Check that the latest stable tag matches the last published version.
 2. For an existing release, use its branch. To start a new release, plan the first change from the last published tag with `--plan feature`, `--plan fix`, `--plan improvement` or `--plan breaking`. Create `release/X.Y.Z` at that tag using the computed version. For example, to work on the current release:
 
 ```sh
-git fetch origin release/2.1.2 --tags
-git switch -c my-change origin/release/2.1.2
+git fetch origin release/2.2.0 --tags
+git switch -c my-change origin/release/2.2.0
 ```
 
 3. Branch from that release branch for every change, including documentation, maintenance and tooling. Target the same release branch with the PR. For a user-visible change, add a fragment file under [changelog.d/](changelog.d/README.md) with one `- ` bullet in product language instead of editing [CHANGELOG.md](CHANGELOG.md) directly, and check it with `node scripts/assemble-changelog.mjs --check`. Lead with the outcome in 15 words or fewer on one line, excluding any optional bold platform label. Omit explanations. Add pull request links to the GitHub release body only.
@@ -93,7 +93,7 @@ The bump computes the version again and uses `gh` to find merged pull requests s
 
 The bump validates the manifests, lockfile, README and guide downloads, Ubuntu commands and changelog order. It updates the versions, promotes Unreleased to the numbered section and removes the consumed fragments. If a deletion fails after the changelog was written, remove the named leftovers by hand. Preflight rejects outstanding fragments.
 
-Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
+Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. If follow-up pull requests refine the same outcome without their own fragments, list their numbers in the original entry’s optional `related` array. The release body links them in order on that same line. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
 
 After the bump PR merges, check the included PRs, computed version and changelog again. Build release files and test binaries only from a clean checkout of the matching release branch head. Set `VERSION` to the version without a leading v. In a clean worktree with the guide configured, run:
 
@@ -108,6 +108,8 @@ node scripts/release-preflight.mjs
 ```
 
 Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Each platform build command and `publish-update.mjs` repeat the clean checkout and remote head checks. Use a Git checkout with access to origin on every build machine. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
+
+If preflight cannot read the notary profile, it may still be present. Have the owner unlock the Mac and retry while their session is active.
 
 ## Verify one attempt
 

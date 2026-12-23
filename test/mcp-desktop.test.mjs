@@ -13,7 +13,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
+import { DESKTOP_TOOLS, DESKTOP_SERVER_INFO, OFF, RECONNECT, NOT_OPEN, findApp, callDesktopTool } from '../scripts/mcp-desktop.mjs';
 import { createServer, TOOLS } from '../scripts/mcp-server.mjs';
 import { mcpbFiles, SERVER_FILES, MANIFEST, writeMcpb, signingFiles, extensionLine } from '../scripts/build-mcpb.mjs';
 
@@ -47,8 +47,8 @@ async function app({ on = true } = {}) {
 }
 
 /** The server as a host starts it, spoken to over standard input and output. */
-function session(env, server = SERVER) {
-  const child = spawn(process.execPath, [server], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+function session(env, server = SERVER, route = []) {
+  const child = spawn(process.execPath, [server, ...route], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map();
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const m = JSON.parse(line);
@@ -112,6 +112,40 @@ test('a whole session: no call chosen, then the chosen call as text only', async
   assert.ok(!textOf(r).includes(a.token));
   const wrong = await s.ask('tools/call', { name: 'call_context', arguments: { meeting: ID } });
   assert.equal(wrong.result.isError, true, 'no argument names a call');
+});
+
+test('Codex speaks only to the bound profile, and malformed routes never try standalone', async (t) => {
+  const standalone = await app(), plugin = await app();
+  t.after(() => { standalone.server.close(); plugin.server.close(); });
+  const id = require('../recorder/lib/paths').profileId(plugin.data);
+  const route = [plugin.data, id];
+  assert.equal(findApp(standalone.env, route)?.port, plugin.port);
+  for (const bad of [[plugin.data], [id], ['relative', id], [plugin.data, ''], [standalone.data, id], [...route, id], [...route, ...route]]) {
+    assert.equal(findApp(standalone.env, bad), null);
+  }
+  fs.unlinkSync(path.join(plugin.data, 'recorder.json'));
+  assert.equal(findApp(standalone.env, route), null);
+});
+
+test('a recorder 404 on the bound Codex route gives the ChatGPT reconnect instructions', async (t) => {
+  const a = await app({ on: false });
+  const route = [a.data, require('../recorder/lib/paths').profileId(a.data)];
+  const s = session({ ...a.env, CALL_MD_STANDALONE_DATA: tmp() }, SERVER, route);
+  t.after(async () => { await s.close(); a.server.close(); });
+  const reply = await s.ask('tools/call', { name: 'call_context', arguments: {} });
+  assert.equal(reply.result.isError, true);
+  assert.equal(textOf(reply), RECONNECT);
+  assert.equal(RECONNECT, 'Reconnect in Call.md › Connect, then restart ChatGPT.');
+});
+
+test('a recorder 404 without a route keeps the Claude Desktop and legacy off message', async (t) => {
+  const a = await app({ on: false });
+  const s = session(a.env);
+  t.after(async () => { await s.close(); a.server.close(); });
+  const reply = await s.ask('tools/call', { name: 'call_context', arguments: {} });
+  assert.equal(reply.result.isError, true);
+  assert.equal(textOf(reply), OFF);
+  assert.equal(OFF, 'Call.md has this turned off.');
 });
 
 test('with the pilot off, or the app closed, every tool says so and nothing else', async (t) => {

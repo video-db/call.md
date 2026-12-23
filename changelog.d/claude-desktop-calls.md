@@ -1,1 +1,0 @@
-- The Claude app can read a call you allow, for 15 minutes.

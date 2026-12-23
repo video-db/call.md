@@ -82,7 +82,8 @@ class MediaReceipt {
 }
 
 class MediaJob {
-  constructor(recorder, id, info) {
+  constructor(recorder, id, info, { readCurrent = store.readJson } = {}) {
+    this.readCurrent = readCurrent;
     this.rec = recorder;
     this.id = id;
     this.info = info;
@@ -91,7 +92,7 @@ class MediaJob {
     this.generation = recorder.balanceAccount;
   }
 
-  current(info = store.readJson(this.file)) {
+  current(info = this.readCurrent(this.file)) {
     if (!info || this.expected !== revision(info)) throw new MediaPaused();
     return info;
   }

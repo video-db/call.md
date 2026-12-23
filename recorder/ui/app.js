@@ -94,16 +94,22 @@
     return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)} ${appInfo(c.app).name}`.toLocaleLowerCase().includes(q)))
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
-  /** The row's status: Processing with its percentage, Ready for a moment once it finished while the window was open, or what to do when it failed. */
   /** The once-only note for a hand edit set aside as a backup (lib/summary-commit.js): product words, no "error". */
   function keptEditLine(name) {
     return `Your edits are kept in “${text(name).slice(0, 80)}”.`;
   }
-  function listStatus(call, { justReady = false } = {}) {
+  function listStatus(call, platform) {
+    if (call.deletion === 'deleting') return { text: 'Deleting', kind: 'deleting' };
+    if (call.deletion) {
+      const tip = call.deletion === 'page' ? 'Nothing deleted yet' : call.deletion === 'media' ? 'Page removed. Still in VideoDB'
+        : platform === 'darwin' ? 'Removed online. Folder still on this Mac' : 'Removed online. Folder still on this computer';
+      return { text: 'Couldn’t delete', kind: 'failed', tip };
+    }
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
-    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `Processing ${p}%`, kind: 'processing' }; }
-    if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
+    if (call.state === 'processing') {
+      const p = percent(call.percent);
+      return p > 0 && p < 100 ? { text: `Sending ${p}%`, kind: 'processing', percent: p } : { text: 'Processing', kind: 'processing' };
+    }
     return { text: '', kind: 'none' };
   }
   /** The row's leading disc: meeting app icon when supplied, else first other person's tinted initial, else waveform. */
@@ -134,7 +140,7 @@
     const sub = rowSubtitle({ people: r.people, app: rawApp });
     const q = text(query).trim().toLocaleLowerCase();
     if (q && !`${title} ${sub.text} ${text(rawApp)}`.toLocaleLowerCase().includes(q)) return null;
-    return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, timeLabel: 'Now' };
+    return { title, subtitle: sub.text, solo: sub.solo, paused: Boolean(r.paused), elapsedSec: sec(r.elapsedSec) || 0, speaking: !r.paused && Boolean(r.speaking) };
   }
   /** Whether the Calls list shows rows, "No calls match" (including when search hides the live row), or the idle empty state. */
   function listViewMode(state, query = '') {
@@ -156,10 +162,24 @@
       return u.href;
     } catch { return null; }
   }
-  function callMenuItems({ id, unresolvedPage, pageOffer }, open, act) {
-    const items = [['Open', () => open(id)]];
-    if (unresolvedPage) items.push(['Copy page link', () => act({ type: 'copy-call-page', id, pageOffer })]);
-    items.push(['Show files', () => act({ type: 'open-folder', id })]);
+  function callMenuItems(call, deleteEnabled = false) {
+    if (call.deletionHeld) return [];
+    const rename = { label: 'Rename', icon: 'pencil' };
+    if (call.state === 'live') return [
+      call.paused ? { label: 'Resume', icon: 'play', control: 'resume' } : { label: 'Pause', icon: 'pause', control: 'pause' },
+      { label: 'Stop recording', icon: 'stop', control: 'stop' },
+      { ...rename, divider: true },
+    ];
+    const items = [rename];
+    const processing = call.state === 'processing';
+    if (!call.deletion && call.state !== 'failed') {
+      const disabled = processing || !call.hasPage;
+      items.push({ label: 'Copy link', icon: 'link', disabled, hint: disabled ? 'No page yet' : '' });
+    }
+    if (!deleteEnabled) return items;
+    const deleting = call.deletion === 'deleting';
+    items.push({ label: 'Delete', icon: 'trash', divider: true, disabled: processing || deleting,
+      hint: deleting ? 'Deleting' : call.deletion ? 'Try again' : processing ? 'When ready' : '' });
     return items;
   }
   /** The call page's header actions: Share (existing link, never publishes), Open in VideoDB, and the ⋯ menu. */
@@ -200,6 +220,9 @@
   const invoke = (message) => root.callmd.invoke('app', message);
   const send = (message) => root.callmd.send('app', message);
   const ICONS = {
+    updateArrow: 'M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm37.66-101.66a8,8,0,0,1-11.32,11.32L136,107.31V168a8,8,0,0,1-16,0V107.31l-18.34,18.35a8,8,0,0,1-11.32-11.32l32-32a8,8,0,0,1,11.32,0Z',
+    moon: 'M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z',
+    sun: 'M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z',
     refresh: 'M244,56v48a12,12,0,0,1-12,12H184a12,12,0,1,1,0-24H201.1l-19-17.38c-.13-.12-.26-.24-.38-.37A76,76,0,1,0,127,204h1a75.53,75.53,0,0,0,52.15-20.72,12,12,0,0,1,16.49,17.45A99.45,99.45,0,0,1,128,228h-1.37A100,100,0,1,1,198.51,57.06L220,76.72V56a12,12,0,0,1,24,0Z',
     calendar: 'M208,28H188V24a12,12,0,0,0-24,0v4H92V24a12,12,0,0,0-24,0v4H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28ZM68,52a12,12,0,0,0,24,0h72a12,12,0,0,0,24,0h16V76H52V52ZM52,204V100H204V204Z',
     calls: 'M76,64A12,12,0,0,1,88,52H216a12,12,0,0,1,0,24H88A12,12,0,0,1,76,64Zm140,52H88a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24Zm0,64H88a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24ZM44,112a16,16,0,1,0,16,16A16,16,0,0,0,44,112Zm0-64A16,16,0,1,0,60,64,16,16,0,0,0,44,48Zm0,128a16,16,0,1,0,16,16A16,16,0,0,0,44,176Z',
@@ -211,6 +234,11 @@
     video: 'M249.45,69.31a12,12,0,0,0-12.51,1L212,88.43V72a20,20,0,0,0-20-20H32A20,20,0,0,0,12,72V184a20,20,0,0,0,20,20H192a20,20,0,0,0,20-20V167.57l24.94,18.14A12,12,0,0,0,256,176V80A12,12,0,0,0,249.45,69.31ZM188,180H36V76H188Zm44-27.57-20-14.54V118.11l20-14.54Z',
     folder: 'M216,68H133.39l-26-29.29a20,20,0,0,0-15-6.71H40A20,20,0,0,0,20,52V200.62A19.41,19.41,0,0,0,39.38,220H216.89A19.13,19.13,0,0,0,236,200.89V88A20,20,0,0,0,216,68ZM44,56H90.61l10.67,12H44ZM212,196H44V92H212Z',
     copy: 'M216,28H88A12,12,0,0,0,76,40V76H40A12,12,0,0,0,28,88V216a12,12,0,0,0,12,12H168a12,12,0,0,0,12-12V180h36a12,12,0,0,0,12-12V40A12,12,0,0,0,216,28ZM156,204H52V100H156Zm48-48H180V88a12,12,0,0,0-12-12H100V52H204Z',
+    pencil: 'M230.14,70.54,185.46,25.85a20,20,0,0,0-28.29,0L33.86,149.17A19.85,19.85,0,0,0,28,163.31V208a20,20,0,0,0,20,20H92.69a19.86,19.86,0,0,0,14.14-5.86L230.14,98.82a20,20,0,0,0,0-28.28ZM91,204H52V165l84-84,39,39ZM192,103,153,64l18.34-18.34,39,39Z',
+    trash: 'M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a12,12,0,0,0,0,24h4V208a20,20,0,0,0,20,20H192a20,20,0,0,0,20-20V72h4a12,12,0,0,0,0-24ZM100,40a4,4,0,0,1,4-4h48a4,4,0,0,1,4,4v8H100ZM188,204H68V72H188Zm-88-84v48a12,12,0,0,1-24,0V120a12,12,0,0,1,24,0Zm48,0v48a12,12,0,0,1-24,0V120a12,12,0,0,1,24,0Z',
+    stop: 'M216,56V200a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40H200A16,16,0,0,1,216,56Z',
+    play: 'M234.49,111.07,90.41,22.94A20,20,0,0,0,60,39.87V216.13a20,20,0,0,0,30.41,16.93l144.08-88.13a19.82,19.82,0,0,0,0-33.86ZM84,208.85V47.15L216.16,128Z',
+    pause: [[84, 44, 24, 168, 12], [148, 44, 24, 168, 12]],
     more: 'M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z',
     pin: 'M238.15,78.54,177.46,17.86a20,20,0,0,0-28.3,0L97.2,70c-12.43-3.33-36.68-5.72-61.74,14.5a20,20,0,0,0-1.6,29.73l45.46,45.47-39.8,39.8a12,12,0,0,0,17,17l39.8-39.81,45.47,45.46A20,20,0,0,0,155.91,228c.46,0,.93,0,1.4-.05A20,20,0,0,0,171.87,220c4.69-6.23,11-16.13,14.44-28s3.45-22.88.16-33.4l51.7-51.87A20,20,0,0,0,238.15,78.54Zm-74.26,68.79a12,12,0,0,0-2.23,13.84c3.43,6.86,6.9,21-6.28,40.65L54.08,100.53c21.09-14.59,39.53-6.64,41-6a11.67,11.67,0,0,0,13.81-2.29l54.43-54.61,55,55Z',
     up: 'M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z',
@@ -225,6 +253,9 @@
     globe: 'M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,104a87.61,87.61,0,0,1-3.33,24H174.16a157.44,157.44,0,0,0,0-48h38.51A87.61,87.61,0,0,1,216,128ZM102,168H154a115.11,115.11,0,0,1-26,45A115.27,115.27,0,0,1,102,168Zm-3.9-16a140.84,140.84,0,0,1,0-48h59.88a140.84,140.84,0,0,1,0,48ZM40,128a87.61,87.61,0,0,1,3.33-24H81.84a157.44,157.44,0,0,0,0,48H43.33A87.61,87.61,0,0,1,40,128ZM154,88H102a115.11,115.11,0,0,1,26-45A115.27,115.27,0,0,1,154,88Zm52.33,0H170.71a135.28,135.28,0,0,0-22.3-45.6A88.29,88.29,0,0,1,206.37,88ZM107.59,42.4A135.28,135.28,0,0,0,85.29,88H49.63A88.29,88.29,0,0,1,107.59,42.4ZM49.63,168H85.29a135.28,135.28,0,0,0,22.3,45.6A88.29,88.29,0,0,1,49.63,168Zm98.78,45.6a135.28,135.28,0,0,0,22.3-45.6h35.66A88.29,88.29,0,0,1,148.41,213.6Z',
     rewrite: 'M197.67,186.37a8,8,0,0,1,0,11.29C196.58,198.73,170.82,224,128,224c-37.39,0-64.53-22.4-80-39.85V208a8,8,0,0,1-16,0V160a8,8,0,0,1,8-8H88a8,8,0,0,1,0,16H55.44C67.76,183.35,93,208,128,208c36,0,58.14-21.46,58.36-21.68A8,8,0,0,1,197.67,186.37ZM216,40a8,8,0,0,0-8,8V71.85C192.53,54.4,165.39,32,128,32,85.18,32,59.42,57.27,58.34,58.34a8,8,0,0,0,11.3,11.34C69.86,69.46,92,48,128,48c35,0,60.24,24.65,72.56,40H168a8,8,0,0,0,0,16h48a8,8,0,0,0,8-8V48A8,8,0,0,0,216,40Z',
     sparkle: 'M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z',
+    mic: 'M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z',
+    waveform: 'M56,96v64a8,8,0,0,1-16,0V96a8,8,0,0,1,16,0ZM88,24a8,8,0,0,0-8,8V224a8,8,0,0,0,16,0V32A8,8,0,0,0,88,24Zm40,32a8,8,0,0,0-8,8V192a8,8,0,0,0,16,0V64A8,8,0,0,0,128,56Zm40,32a8,8,0,0,0-8,8v64a8,8,0,0,0,16,0V96A8,8,0,0,0,168,88Zm40-16a8,8,0,0,0-8,8v96a8,8,0,0,0,16,0V80A8,8,0,0,0,208,72Z',
+    warn: 'M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z',
     // A call's tabs: lines for Summary, three waves for Transcript, a lightbulb for Coach.
     Summary: 'M208,28H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28Zm-4,176H52V52H204ZM76,92A12,12,0,0,1,88,80h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,92Zm0,36a12,12,0,0,1,12-12h80a12,12,0,0,1,0,24H88A12,12,0,0,1,76,128Zm0,36a12,12,0,0,1,12-12h48a12,12,0,0,1,0,24H88A12,12,0,0,1,76,164Z',
     Transcript: [[61, 85, 30, 86, 15], [113, 45, 30, 166, 15], [165, 85, 30, 86, 15]],
@@ -291,7 +322,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pendingPulse: '', pendingNotesScroll: false, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null, rewriteOpen: false, rewriteSettled: false, rewriteSubmitting: false, rewriteDraft: '', rewriteChips: [], rewriteLanguage: undefined, summaryAnim: '', prevRewriteState: null, pendingSlideDir: 0, pendingVersionFocus: '', announcedVersionKey: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Map(), leaving: new Map(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', whatsNewStamp: '', windowNote: '', seeItRun: 0, pendingPulse: '', pendingNotesScroll: false, pulseTimer: null, playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null, rewriteOpen: false, rewriteSettled: false, rewriteSubmitting: false, rewriteDraft: '', rewriteChips: [], rewriteLanguage: undefined, summaryAnim: '', prevRewriteState: null, pendingSlideDir: 0, pendingVersionFocus: '', announcedVersionKey: null };
   const recordingBusy = () => {
     const r = S.state.recording || {};
     return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
@@ -492,6 +523,7 @@
     $('view-title').textContent = S.view === 'connect' ? 'Connect' : S.view === 'settings' ? 'Settings' : S.view === 'whats-new' ? 'What’s new' : 'Calls';
     $('view-title').hidden = S.view === 'call';
     $('back').hidden = S.view !== 'call' && S.view !== 'whats-new';
+    $('theme-toggle').hidden = S.view !== 'calls';
     $('search-label').hidden = S.view !== 'calls';
     const dot = $('wn-dot');
     if (dot) dot.hidden = !(S.state.whatsNew && S.state.whatsNew.dot === true);
@@ -702,10 +734,12 @@
   }
 
   function meetingLead(names) {
-    const lead = el('span', 'disc-wrap');
+    const lead = el('span', names.length > 1 ? 'cu-lead' : 'cu-lead one');
     lead.setAttribute('aria-hidden', 'true');
-    const front = el('span', 'disc ' + (names[0] ? discTint(names[0]) : 'stone'));
-    if (names[0]) front.textContent = names[0].trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
+    const initials = name => name.trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join('');
+    if (names[1]) lead.append(el('span', 'av rear ' + discTint(names[1]), initials(names[1])));
+    const front = el('span', 'av ' + (names[0] ? discTint(names[0]) : 'stone'));
+    if (names[0]) front.textContent = initials(names[0]);
     else front.append(icon('calendar'));
     lead.append(front);
     return lead;
@@ -864,8 +898,19 @@
   function openMenu(more, items) {
     const wasOpen = rowMenu?.more === more; closeRowMenu(); if (wasOpen) return;
     const menu = el('div', 'row-menu'); menu.setAttribute('role', 'menu');
-    for (const [label, run] of items) {
-      const item = button(label, '', () => { closeRowMenu(); run(); }); item.setAttribute('role', 'menuitem'); menu.append(item);
+    for (const [label, run, spec] of items) {
+      if (spec?.divider) menu.append(el('hr'));
+      const item = button('', '', () => { closeRowMenu(); return run(); });
+      item.setAttribute('role', 'menuitem');
+      if (spec) {
+        menu.classList.add('call-options');
+        item.disabled = Boolean(spec.disabled);
+        if (spec.icon === 'trash' && !item.disabled) item.classList.add('danger');
+        item.append(icon(spec.icon));
+      }
+      item.append(doc.createTextNode(label));
+      if (spec?.hint) item.append(el('small', '', spec.hint));
+      menu.append(item);
     }
     const r = more.getBoundingClientRect();
     menu.style.top = `${r.bottom + 4}px`;
@@ -875,6 +920,84 @@
     if (r.bottom + 4 + menu.offsetHeight > root.innerHeight) menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
     more.classList.add('open'); more.setAttribute('aria-expanded', 'true'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
+  let editing = null;
+  function editTitle(row, call, draft = null) {
+    const strong = row.querySelector('.row-title strong');
+    const input = el('input', 'rename-call');
+    input.setAttribute('aria-label', 'Call title');
+    input.value = draft?.value ?? call.title;
+    strong.hidden = true;
+    strong.parentElement.append(input);
+    editing = { id: call.id, input };
+    const finish = () => {
+      if (editing?.input !== input) return;
+      editing = null;
+      strong.hidden = false;
+      input.remove();
+    };
+    input.addEventListener('click', e => e.stopPropagation());
+    input.addEventListener('blur', finish);
+    input.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      const title = input.value.trim();
+      if (e.key === 'Enter' && !title) { input.setAttribute('aria-invalid', 'true'); return; }
+      finish();
+      row.querySelector('.row-more').focus({ preventScroll: true });
+      if (e.key === 'Enter') return action({ type: 'rename-call', id: call.id, title });
+    });
+    input.focus({ preventScroll: true });
+    if (draft) input.setSelectionRange?.(draft.selectionStart, draft.selectionEnd);
+    else input.select();
+  }
+
+  async function deleteCall(id, confirmed) {
+    try { await invoke({ type: 'delete-call', id, confirmed }); }
+    finally { await refreshState(); }
+  }
+
+  function confirmDelete(call, more) {
+    const dialog = el('dialog', 'delete-call');
+    dialog.setAttribute('aria-labelledby', 'delete-title');
+    dialog.setAttribute('aria-describedby', 'delete-detail');
+    const heading = el('h2', '', 'Delete this call?');
+    heading.id = 'delete-title';
+    const detail = el('p', '', 'Its recording, page and notes are removed everywhere.');
+    detail.id = 'delete-detail';
+    const lines = el('ul');
+    lines.append(el('li', '', 'The call page is taken down'), el('li', '', 'Video and audio are deleted from your VideoDB account'),
+      el('li', '', S.state.platform === 'darwin' ? 'The meeting folder on this Mac is deleted' : 'The meeting folder on this computer is deleted'));
+    const buttons = el('div');
+    buttons.append(button('Cancel', '', () => dialog.close()), button('Delete', 'danger', () => {
+      dialog.close();
+      return deleteCall(call.id, true);
+    }));
+    dialog.append(heading, detail, lines, buttons);
+    dialog.addEventListener('close', () => { dialog.remove(); more.focus({ preventScroll: true }); });
+    doc.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function rowActions(row, call) {
+    const more = button('', 'row-more', e => {
+      e.stopPropagation();
+      if (call.deletionHeld) return;
+      openMenu(more, callMenuItems(call, S.state.deleteEnabled === true).map(spec => [spec.label, () => {
+        if (spec.control) return action({ type: 'live-control', id: call.id, control: spec.control });
+        if (spec.icon === 'pencil') return editTitle(row, call);
+        if (spec.icon === 'link') return action({ type: 'copy-existing-page', id: call.id });
+        if (spec.icon === 'trash') return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
+      }, spec]));
+    });
+    more.disabled = !!call.deletionHeld;
+    more.setAttribute('aria-label', `More for ${call.title || 'this call'}`);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.append(icon('more'));
+    row.append(more);
+  }
+
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
   let focusRow = null;
@@ -883,11 +1006,17 @@
     const base = sec(r.elapsedSec) || 0;
     return r.active && !r.paused && sec(r.elapsedSec) !== null ? base + (Date.now() - (S.stateAt || Date.now())) / 1000 : base;
   }
+  function setLiveClock(node, elapsed, paused) {
+    node.textContent = elapsed;
+    node.setAttribute('aria-label', `${paused ? 'Paused' : 'Recording'}, ${elapsed}`);
+  }
   function renderList() {
     const view = listViewMode(S.state, S.query), { visible, live } = view, content = $('content');
-    const fresh = (id) => S.justReady.has(id);
-    const liveKey = live ? [live.title, live.subtitle, live.paused] : null;
-    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    const liveId = S.state.recording?.id;
+    visible.push(...visibleCalls([...S.leaving.values()], S.query));
+    if (S.leaving.size) visible.sort((a, b) => time(b.startedAt) - time(a.startedAt));
+    const liveKey = live ? [liveId, live.title, live.subtitle, live.paused] : null;
+    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], [...S.leaving.keys()], groupDate(Date.now())]);
     if (!content.classList.contains('list-content')) {
       content.className = 'content list-content';
       content.replaceChildren();
@@ -909,94 +1038,123 @@
     }
     if (S.listStamp === stamp && !focusRow) {
       const liveClock = $('live-row-clock');
-      if (liveClock && live) liveClock.textContent = clock(currentLiveSec());
+      if (liveClock && live) {
+        setLiveClock(liveClock, clock(currentLiveSec()), live.paused);
+        $('live-wave').classList.toggle('speaking', live.speaking);
+      }
       return;
     }
+    const draft = editing;
+    editing = null;
     const scroll = content.scrollTop;
     const activeNode = rowMenu && rowMenu.more && !rowMenu.more.matches('.cu-more') && doc.activeElement && rowMenu.menu.contains(doc.activeElement)
       ? rowMenu.more
       : doc.activeElement;
     const activeRowEl = activeNode && activeNode.closest && content.contains(activeNode) ? activeNode.closest('.call-row[data-call-id]') : null;
     const activeTarget = activeRowEl
-      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-act') ? 'open-folder' : activeNode.classList.contains('row-more') ? 'more' : 'row' }
+      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-more') ? 'more' : 'row' }
       : null;
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
     for (const child of [...content.children]) if (child !== comingUp && child !== noteBanner) child.remove();
     S.listStamp = stamp;
-    if (view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
-    else if (view.kind === 'no-match') {
+    if (!visible.length && view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
+    else if (!visible.length && view.kind === 'no-match') {
       const box = el('div', 'no-match'), q = el('b', '', `“${view.query}”`);
       box.append(doc.createTextNode('No calls match '), q); content.append(box);
     } else {
-      let day = null;
+      let day, sheet;
+      function startDay(group) {
+        day = group;
+        sheet = el('div', 'day-sheet');
+        content.append(el('h2', 'day', group), sheet);
+      }
       if (live) {
-        content.append(el('h2', 'day', 'Today'));
-        day = 'Today';
+        startDay('Today');
         const row = el('div', live.paused ? 'call-row live paused' : 'call-row live');
-        const wrap = el('span', 'disc-wrap live'); wrap.setAttribute('aria-hidden', 'true');
-        const disc = el('span', 'app-glyph disc live'); disc.append(icon('mic'));
-        wrap.append(disc);
+        row.tabIndex = 0;
+        const disc = el('span', 'app-glyph disc live');
+        disc.setAttribute('aria-hidden', 'true');
+        disc.append(icon('mic'));
         const title = el('span', 'row-title');
         title.append(el('strong', '', live.title), el('small', live.solo ? 'solo' : '', live.subtitle));
-        const slot = el('span', 'status-slot');
-        const st = el('span', 'inline-st live');
-        const ldot = el('span', 'ldot'); ldot.setAttribute('aria-hidden', 'true');
-        st.append(ldot, doc.createTextNode(live.paused ? 'Paused' : 'Recording'));
-        slot.append(st);
-        const dur = el('span', 'row-duration', clock(currentLiveSec())); dur.id = 'live-row-clock';
-        row.append(wrap, title, slot, dur, el('span', 'row-time', live.timeLabel));
-        content.append(row);
+        const wave = el('span', 'live-wave');
+        wave.id = 'live-wave';
+        wave.setAttribute('aria-hidden', 'true');
+        wave.classList.toggle('speaking', live.speaking);
+        wave.append(el('i'), el('i'), el('i'));
+        const corner = el('span', 'corner');
+        const elapsed = el('span', 'row-time');
+        elapsed.id = 'live-row-clock';
+        elapsed.setAttribute('role', 'timer');
+        setLiveClock(elapsed, clock(currentLiveSec()), live.paused);
+        corner.append(wave, elapsed);
+        row.append(disc, title, corner);
+        const call = { ...live, id: liveId, state: 'live' };
+        row.dataset.callId = liveId || 'live';
+        rowActions(row, call);
+        sheet.append(row);
+        if (draft && draft.id === liveId) editTitle(row, call, draft.input);
+        else if (activeTarget?.id === row.dataset.callId) (activeTarget.action === 'more' ? row.querySelector('.row-more') : row).focus({ preventScroll: true });
       }
       for (const call of visible) {
         const group = groupDate(call.startedAt);
-        if (group !== day) { content.append(el('h2', 'day', group)); day = group; }
-        const status = listStatus(call, { justReady: fresh(call.id) });
-        const isFailed = status.kind === 'failed';
-        // A row is a button made of parts, so its status can hold a button of its own (Open folder).
-        const row = el('div', [arrived(call.id) ? 'call-row enter' : 'call-row', isFailed ? 'failed' : ''].filter(Boolean).join(' '));
-        row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
-        row.addEventListener('click', () => openCall(call.id));
-        row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        if (group !== day) startDay(group);
+        const settled = call.state === 'ready' && !call.deletion && S.justReady.get(call.id);
+        const status = settled?.status || listStatus(call, S.state.platform);
+        const row = el('div', 'call-row');
+        if (S.leaving.has(call.id)) { row.classList.add('leaving'); row.inert = true; }
+        else if (arrived(call.id)) row.classList.add('enter');
+        row.dataset.callId = call.id;
+        if (call.deletionHeld) row.setAttribute('aria-disabled', 'true');
+        else {
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          row.addEventListener('click', () => openCall(call.id));
+          row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        }
         const sub = rowSubtitle(call);
-        const title = el('span', 'row-title'); title.append(el('strong', '', call.title || 'Meeting'), el('small', sub.solo ? 'solo' : '', sub.text));
-        const slot = el('span', 'status-slot');
-        if (status.kind === 'processing') {
-          const st = el('span', 'inline-st proc');
-          const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
-          const words = el('span');
-          const pct = /^(.*?)(\d+)%$/.exec(status.text);
-          if (pct) words.append(doc.createTextNode(pct[1]), counting(`row-${call.id}`, Number(pct[2])));
-          else words.textContent = status.text;
-          st.append(arc, words);
-          slot.append(st);
-        } else if (status.kind === 'ready') {
-          const st = el('span', 'inline-st ready');
-          st.append(icon('check'), doc.createTextNode(status.text));
-          slot.append(st);
-        } else if (isFailed) {
-          const st = el('span', 'inline-st failed');
-          st.id = `failed-st-${call.id}`;
-          st.append(icon('warn'), doc.createTextNode(status.text));
-          const actWrap = el('span', 'row-act-wrap');
-          const actInner = el('span');
-          const openDir = button('Open folder', 'row-act', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
-          openDir.setAttribute('aria-describedby', st.id);
-          actInner.append(openDir);
-          actWrap.append(actInner);
-          slot.append(st, actWrap);
+        const title = el('span', 'row-title');
+        const line = el('small', sub.solo ? 'solo' : '');
+        line.append(doc.createTextNode(duration(call.durationSec)), el('span', 'row-dot', '·'), doc.createTextNode(sub.text));
+        title.append(el('strong', '', call.title || 'Meeting'), line);
+        const lead = el('span', 'disc-wrap');
+        lead.append(renderRowAvatar(call));
+        const corner = el('span', 'corner');
+        if (status.text) {
+          const slot = el('span', 'status-slot ' + status.kind, status.text);
+          if (status.kind === 'processing') {
+            lead.classList.add(status.percent ? 'ring' : 'spin');
+            if (status.percent) {
+              lead.style.setProperty('--progress', status.percent + '%');
+              slot.setAttribute('role', 'status');
+              slot.setAttribute('aria-label', `Processing ${status.percent}%`);
+            }
+          } else if (status.kind === 'failed') {
+            const badge = el('span', 'badge', '!');
+            badge.setAttribute('aria-hidden', 'true');
+            lead.append(badge);
+            if (status.tip) {
+              slot.dataset.tip = status.tip;
+              slot.classList.add('tipped');
+              slot.setAttribute('aria-description', status.tip);
+              slot.tabIndex = 0;
+            }
+          }
+          if (settled) {
+            row.classList.add('settled');
+            row.style.setProperty('--elapsed', Math.min(0, settled.at - Date.now()) + 'ms');
+            slot.setAttribute('aria-hidden', 'true');
+          }
+          corner.append(slot);
         }
-        row.append(renderRowAvatar(call), title, slot, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)));
-        if (!isFailed) {
-          const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
-          more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); more.append(icon('more'));
-          row.append(more);
-        }
-        content.append(row); S.arrived.delete(call.id);
-        if (activeTarget && activeTarget.id === call.id && !focusRow) {
-          const nextFocus = (activeTarget.action === 'open-folder' && row.querySelector('.row-act'))
-            || (activeTarget.action === 'more' && row.querySelector('.row-more'))
-            || row;
-          nextFocus.focus({ preventScroll: true });
+        corner.append(el('span', 'row-time', rowWhen(call.startedAt)));
+        row.append(lead, title, corner);
+        rowActions(row, call);
+        sheet.append(row);
+        S.arrived.delete(call.id);
+        if (!call.deletionHeld && draft?.id === call.id) editTitle(row, call, draft.input);
+        else if (activeTarget?.id === call.id && !focusRow) {
+          (activeTarget.action === 'more' ? row.querySelector('.row-more') : row).focus({ preventScroll: true });
         }
       }
       if (activeTarget && !focusRow && (!doc.activeElement || doc.activeElement === doc.body)) {
@@ -1525,6 +1683,32 @@
     const today = new Date().toDateString() === d.toDateString();
     return today ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
+  const restartLines = {
+    running: 'ChatGPT needs a restart to use Call.md',
+    restarting: 'Restarting ChatGPT…',
+    done: 'ChatGPT is ready',
+    manual: 'Quit ChatGPT yourself, then reopen it',
+    failed: 'ChatGPT closed. Open it to use Call.md',
+    ready: 'Ready. Open ChatGPT to use Call.md',
+    hint: 'Restart ChatGPT or Codex to use Call.md',
+    codex: 'Start a new Codex session',
+  };
+  function restartPrompt(label, actions, { state, id }) {
+    const line = el('small', 'restart-line ' + state);
+    line.setAttribute('role', 'status');
+    if (state === 'restarting') line.append(el('i', 'restart-arc'));
+    line.append(el('span', '', restartLines[state]));
+    if (state === 'manual') line.append(infoMark('Clears once ChatGPT restarts'));
+    if (state === 'failed') line.append(infoMark("Call.md couldn't reopen ChatGPT."));
+    label.append(line);
+    if (state === 'running') {
+      const restart = button('Restart ChatGPT', 'button tonal small', () => action({ type: 'chatgpt-restart', offer: id }));
+      const later = button('', 'icon-button restart-later', () => action({ type: 'chatgpt-later', offer: id }));
+      later.append(icon('x'));
+      tipped(later, 'Later');
+      actions.append(restart, later);
+    }
+  }
   function renderConnect() {
     const email = text(S.state.account && S.state.account.email), signedIn = Boolean(S.state.account && S.state.account.signedIn);
     const stamp = JSON.stringify([S.state.routes, S.state.assistants && S.state.assistants.claudeMcp, S.state.connected, S.state.agents, email, signedIn, S.state.connectCard, S.state.others, S.state.localMcp]);
@@ -1587,16 +1771,32 @@
       if (!r || !r.shown) continue;
       const row = el('div', 'connect-row local-row'), label = el('span', 'connect-label'), actions = el('div', 'connect-actions');
       const name = el('strong', '', nm); name.append(' ', infoMark(tip));
+      const owner = r.owner === 'standalone' ? 'the standalone Call.md app' : r.owner === 'plugin' ? 'Call.md for Claude Code' : 'another copy of Call.md';
+      const detail = r.cleanup ? 'Access is off. The entry is still in Codex' : r.owner ? `Connected to ${owner}` : '';
+      if (detail) {
+        const server = 'call‑md';
+        const recovery = `If that copy is gone, remove only the ${server} server from Codex's MCP settings, then choose Add here.`;
+        const hint = r.cleanup ? `Call.md turned off access but couldn't edit Codex's settings. Try Turn off again, or remove ${server} there.`
+          : r.owner === 'other' ? `Open the copy of Call.md you connected and turn it off there. ${recovery}` : `Turn off the connection there first. ${recovery}`;
+        name.replaceChildren(nm, ' ', infoMark(hint));
+      }
       label.append(name);
+      if (detail) label.append(el('small', '', detail));
+      const prompt = !detail && r.added && r.restart;
+      const step = prompt?.state;
+      if (step) restartPrompt(label, actions, { state: step, id: prompt.id });
       const logo = mark(id); logo.tabIndex = 0;
-      if (!(r.added && r.reached)) logo.classList.add('off');
-      const state = !r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet';
+      if (step ? step !== 'done' : !(r.added && r.reached)) logo.classList.add('off');
+      const state = detail || restartLines[step] || (!r.added ? `Add to ${app}` : r.reached ? `Added · last used ${lastUsed(r.usedAt)}` : 'Added · not used yet');
       tipped(logo, state); row.setAttribute('aria-label', `${nm}: ${state}`); row.setAttribute('role', 'group');
-      if (r.added) {
-        const more = button('⋯', 'more', () => openMenu(more, [['Add again', () => action({ type: 'local-mcp-add', app: id })], ['Turn off', () => action({ type: 'local-mcp-off', app: id })]]));
-        more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
-      } else {
+      if (!r.added && !detail) {
         actions.append(button('Add', 'button tonal small', () => action({ type: 'local-mcp-add', app: id })));
+      }
+      if (step !== 'running' && step !== 'restarting' && (r.added || r.canTurnOff)) {
+        const menu = [['Turn off', () => action({ type: 'local-mcp-off', app: id })]];
+        if (r.added) menu.unshift(['Add again', () => action({ type: 'local-mcp-add', app: id })]);
+        const more = button('⋯', 'more', () => openMenu(more, menu));
+        more.setAttribute('aria-label', `More for ${nm}`); actions.append(more);
       }
       row.append(logo, label, actions); here.append(row);
     }
@@ -1893,19 +2093,54 @@
   new ResizeObserver(() => { if (S.view === 'settings') settingsBounds(); }).observe($('content'));
   new ResizeObserver(() => placeGlide(glideAt, false)).observe(doc.querySelector('.sidebar'));
   if (doc.fonts) doc.fonts.ready.then(() => { placeGlide(glideAt, false); if (S.view === 'call') moveThumb(); });
+  function renderUpdate(u) {
+    const downloading = u?.state === 'downloading';
+    const ready = u?.state === 'ready';
+    $('update-download').hidden = !downloading;
+    $('update-ready').hidden = !ready;
+    if (downloading) {
+      $('download-label').textContent = `Downloading ${u.version}`;
+      $('download-percent').textContent = u.progress + '%';
+      $('download-fill').style.width = u.progress + '%';
+    }
+    if (!ready) return;
+    if ($('update-version').textContent !== u.version) {
+      $('update-version').textContent = u.version;
+      $('update-announcement').textContent = `Update available, ${u.version}`;
+    }
+    const restart = $('update-restart');
+    restart.disabled = u.queued;
+    restart.classList.toggle('waiting', u.busy && !u.queued);
+    restart.textContent = u.queued ? 'Restarts after processing' : u.busy ? 'Restart when done' : 'Restart to update';
+  }
+  $('update-download').addEventListener('click', () => send({ type: 'settings', tab: 'account' }));
+  $('update-restart').addEventListener('click', () => action({ type: 'update-restart' }));
+
   function receiveState(state) {
     if (!state || typeof state !== 'object') return;
+    const previous = S.state.calls;
     S.state = { ...state, calls: list(state.calls), routes: list(state.routes) }; S.stateAt = Date.now();
+    renderUpdate(state.updates);
     const ids = new Set(S.state.calls.map((c) => c && c.id));
     if (S.knownIds) for (const id of ids) if (!S.knownIds.has(id)) S.arrived.set(id, Date.now());
     S.knownIds = ids;
-    // A call that finishes processing while the window is open says Ready for a moment, and once in a notice.
+    for (const old of previous) {
+      if (ids.has(old.id)) continue;
+      S.justReady.delete(old.id);
+      S.processing.delete(old.id);
+      if (old.deletion && !RM.matches && S.view === 'calls') {
+        S.leaving.set(old.id, old);
+        setTimeout(() => { S.leaving.delete(old.id); if (S.view === 'calls') renderList(); }, 200);
+      }
+    }
     for (const call of S.state.calls) {
-      if (call.state === 'processing') S.processing.add(call.id);
-      else if (S.processing.delete(call.id) && call.state === 'ready') {
-        S.justReady.set(call.id, Date.now());
+      const status = S.processing.get(call.id);
+      if (call.state === 'processing') {
+        S.justReady.delete(call.id);
+        S.processing.set(call.id, listStatus(call));
+      } else if (S.processing.delete(call.id) && call.state === 'ready') {
+        S.justReady.set(call.id, { at: Date.now(), status });
         if (S.view !== 'call' || S.selected !== call.id) notice(`${call.title || 'Your call'} is ready`);
-        setTimeout(() => { S.justReady.delete(call.id); if (S.view === 'calls') renderList(); }, 3200);
       }
     }
     if (recordingBusy()) {
@@ -1955,8 +2190,8 @@
     closeHelpMenu();
   });
   doc.addEventListener('focusin', (e) => {
-    if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
     if (rowMenu && !rowMenu.menu.contains(e.target) && !rowMenu.more.contains(e.target)) closeRowMenu();
+    if (helpMenuOpen() && !navHelpPress && !(e.target && e.target.closest && e.target.closest('#help-menu'))) closeHelpMenu();
   });
   doc.addEventListener('pointercancel', () => { navHelpPress = false; }, true);
   $('help-replay')?.addEventListener('click', () => { closeHelpMenu(); if (!recordingBusy()) action({ type: 'education-replay' }); });
@@ -1964,6 +2199,19 @@
   $('help-notes')?.addEventListener('click', () => { closeHelpMenu(); showWhatsNew(true); });
   $('settings').addEventListener('click', () => { S.pendingNotesScroll = false; S.seeItRun++; send({ type: 'settings' }); });
   $('add-credit').addEventListener('click', () => action({ type: 'credits' }));
+  const themeToggle = $('theme-toggle');
+  const darkTheme = root.matchMedia('(prefers-color-scheme: dark)');
+  function syncThemeToggle() {
+    themeToggle.dataset.tip = darkTheme.matches ? 'Light theme' : 'Dark theme';
+    themeToggle.setAttribute('aria-label', darkTheme.matches ? 'Switch to light theme' : 'Switch to dark theme');
+  }
+  darkTheme.addEventListener?.('change', syncThemeToggle);
+  syncThemeToggle();
+  themeToggle.addEventListener('click', () => {
+    const update = () => action({ type: 'toggle-theme' });
+    if (RM.matches || !doc.startViewTransition) return update();
+    doc.startViewTransition({ types: ['theme'], update });
+  });
   $('record').addEventListener('click', () => action({ type: 'record' }));
   $('stop').addEventListener('click', () => action({ type: 'stop' }));
   $('call-search').addEventListener('input', (e) => { S.query = e.target.value; if (S.query) S.windowNote = ''; renderList(); });
@@ -2024,7 +2272,13 @@
   root.callmdRefreshAsk = () => { if (S.view === 'call') page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
   root.callmd.on('app', (message) => {
     if (!message || typeof message !== 'object') return;
-    if (message.type === 'state') receiveState(message.state);
+    if (message.type === 'update') renderUpdate(message.updates);
+    else if (message.type === 'state') receiveState(message.state);
+    else if (message.type === 'speaking' && S.state.recording?.active) {
+      const r = S.state.recording;
+      r.speaking = !r.paused && message.speaking === true;
+      $('live-wave')?.classList.toggle('speaking', r.speaking);
+    }
     else if (message.type === 'open') {
       if (message.row) {
         focusRow = message.row;
@@ -2070,7 +2324,7 @@
       const elapsed = clock(r.elapsedSec + (Date.now() - (S.stateAt || Date.now())) / 1000);
       $('rec-clock').textContent = elapsed;
       const liveClock = $('live-row-clock');
-      if (liveClock) liveClock.textContent = elapsed;
+      if (liveClock) setLiveClock(liveClock, elapsed, false);
     }
   }, 1000);
   send({ type: 'ready' });

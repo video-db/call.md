@@ -48,7 +48,8 @@ function fixture(t, { replies = [first], settings: patch = {} } = {}) {
   const queue = [...replies];
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, {
-    d: { dataDir: root, getSettings: () => settings, track: (name, props) => tracked.push([name, props]), summaryRewriteFailed: (mid, message) => failed.push(message), summaryRewriteChanged: (mid) => changed.push(mid) },
+    d: { dataDir: root, auth: { status: () => ({ signedIn: true }) }, ui: { state() {} }, getSettings: () => settings, track: (name, props) => tracked.push([name, props]), summaryRewriteFailed: (mid, message) => failed.push(message), summaryRewriteChanged: (mid) => changed.push(mid) },
+    pendingRecordings: new Map(), paths: { state: path.join(root, 'state.json'), meetings: root }, delivery: { summary: () => null },
     summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
     client: async () => ({ generateText: async (collection, prompt) => { prompts.push(prompt); const next = queue.length > 1 ? queue.shift() : queue[0]; return typeof next === 'function' ? next() : next; } }),
     log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},

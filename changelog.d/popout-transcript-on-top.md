@@ -1,1 +1,0 @@
-- **Transcript pop-out** stays above other apps while recording, without taking focus.

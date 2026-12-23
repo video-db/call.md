@@ -698,15 +698,16 @@ test('cold window Card -> Release notes waits for delayed state to scroll once, 
     sidebar.classList.add('sidebar');
     body.append(sidebar);
     for (const id of [
+      'update-download', 'download-label', 'download-percent', 'download-fill', 'update-ready', 'update-version', 'update-restart', 'update-announcement',
       'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
       'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
       'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
-      'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+      'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
       'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
     ]) {
-      const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record'].includes(id) ? 'button' : 'div';
+      const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record', 'theme-toggle', 'update-download', 'update-restart'].includes(id) ? 'button' : 'div';
       const n = new Node(tag, id);
-      if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
+      if (['theme-toggle', 'update-download', 'update-ready', 'get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
       if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
       else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
       else body.append(n);

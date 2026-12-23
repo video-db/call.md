@@ -60,7 +60,8 @@ function fixture(t, { replies = [first], settings: patch = {}, codex = null, tra
   const make = () => {
     const rec = Object.create(Recorder.prototype);
     Object.assign(rec, {
-      d: { dataDir: root, getSettings: () => settings, track: (n, p) => tracked.push([n, p]), summaryRewriteFailed: (mid, m) => failed.push(m), ...(codex ? { codexText: codex } : {}), ...(trashFn ? { trash: trashFn } : {}) },
+      d: { dataDir: root, auth: { status: () => ({ signedIn: true }) }, ui: { state() {} }, getSettings: () => settings, track: (n, p) => tracked.push([n, p]), summaryRewriteFailed: (mid, m) => failed.push(m), ...(codex ? { codexText: codex } : {}), ...(trashFn ? { trash: trashFn } : {}) },
+      pendingRecordings: new Map(), paths: { state: path.join(root, 'state.json'), meetings: root }, delivery: { summary: () => null },
       summaryJobs: new Map(), summaryRewrites: new Set(), reviewJobs: new Map(),
       client: async () => ({ generateText: async () => (queue.length > 1 ? queue.shift() : queue[0]) }),
       log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {},

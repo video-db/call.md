@@ -5,6 +5,7 @@ const path = require('node:path');
 const { hash, randomUUID } = require('node:crypto');
 const P = require('./paths');
 const store = require('./store');
+const { inspectHolder } = require('./pages');
 
 class Replacement extends Error {}
 
@@ -41,17 +42,20 @@ function inventory(dir) {
 
 // Only page and media processing may update metadata during remote work.
 // Once local cleanup starts, even metadata is frozen.
-function metadata(dir, entry) {
-  const file = path.join(dir, 'info.json');
-  const stamp = fileStamp(stat(file));
+function metadata(dir, entry, file = path.join(dir, 'info.json')) {
+  const s = stat(file);
+  const stamp = fileStamp(s);
   const raw = fs.readFileSync(file);
   const info = JSON.parse(raw);
-  const digest = stamp + ':' + hash('sha256', raw);
+  const content = hash('sha256', raw);
+  const digest = stamp + ':' + content;
+  // Rename and chmod can change ctime. The file identity and bytes must survive both.
+  const staged = [fingerprint(s), s.size, s.mtimeNs, content].join(':');
   requireMatch(fileStamp(stat(file)) === stamp);
   if (info.meeting_id !== entry.id || identity(info) !== entry.identity ||
       (entry.owner && info.media_owner !== entry.owner)) throw new Replacement();
-  if (entry.metadata) requireMatch(digest === entry.metadata);
-  return { info, digest };
+  if (entry.metadata) requireMatch(digest === entry.metadata || staged === entry.nextMetadata);
+  return { info, digest, staged, stamp };
 }
 
 function confirmation(id, dir, info) {
@@ -67,16 +71,61 @@ function confirmation(id, dir, info) {
   return entry;
 }
 
-// Only the producer of a guarded update may advance the proof. Never
-// adopt whatever happens to be on disk after a network wait or restart.
-function writeMetadata(entry, current, save, file, value, ...options) {
+// Save the exact staged file before replacing metadata. A crash can leave
+// either the old file and a temp, or the renamed file with its new ctime.
+function writeMetadata(entry, current, save, file, value, mode, options) {
   const { dir } = current();
-  requireMatch(file === path.join(dir, 'info.json') && !entry.finalizing);
-  store.writeJson(file, value, ...options);
-  const written = metadata(dir, { ...entry, metadata: undefined });
-  requireMatch(JSON.stringify(written.info) === JSON.stringify(value));
-  entry.metadata = written.digest;
+  requireMatch(file === path.join(dir, 'info.json') && entry.step !== 'local');
+  store.writeJson(file, value, mode, {
+    ...options,
+    rename(from, to) {
+      const next = metadata(dir, { ...entry, metadata: undefined }, from);
+      requireMatch(JSON.stringify(next.info) === JSON.stringify(value));
+      entry.nextMetadata = next.staged;
+      const files = new Map(entry.files);
+      files.set(path.basename(from), next.stamp);
+      entry.files = [...files];
+      save();
+      current();
+      requireMatch(fileStamp(stat(from)) === next.stamp);
+      fs.renameSync(from, to);
+    },
+  });
+  settleMetadata(entry, current(), save);
+}
+
+function settleMetadata(entry, snapshot, save) {
+  if (!entry.nextMetadata) return;
+  requireMatch(entry.step !== 'local' && snapshot.digest);
+  entry.metadata = snapshot.digest;
+  delete entry.nextMetadata;
   save();
+}
+
+// An exit during the page commit bypasses the removal lock's finally.
+// Only the exact abandoned reservation may be released, never a successor.
+function pageLock(dir, holder) {
+  const lock = path.dirname(holder);
+  requireMatch(path.dirname(lock) === dir);
+  return { name: path.basename(lock), directory: fingerprint(stat(lock)),
+    token: path.basename(holder), holder: fingerprint(stat(holder)) };
+}
+
+function releasePageLock(dir, proof) {
+  requireMatch(/^\.page-delete-[a-f0-9]{64}\.lock$/.test(proof.name) && /^\d+-[a-f0-9-]+$/.test(proof.token));
+  const lock = path.join(dir, proof.name);
+  const s = stat(lock);
+  if (!s) return;
+  requireMatch(s.isDirectory() && fingerprint(s) === proof.directory);
+  const items = fs.readdirSync(lock);
+  if (items.length) {
+    requireMatch(items.length === 1 && inspectHolder(lock) === proof.token);
+    const holder = path.join(lock, proof.token);
+    const h = stat(holder);
+    requireMatch(h?.isDirectory() && fingerprint(h) === proof.holder);
+    fs.rmdirSync(holder);
+  }
+  fs.rmdirSync(lock);
 }
 
 // Only the page producer can extend the inventory, synchronously around
@@ -109,7 +158,7 @@ function journal(file) {
   }
   requireMatch(entry?.generation && entry.directory && entry.identity && Array.isArray(entry.files) &&
     ['page', 'media', 'local'].includes(entry.step) && (!entry.finalizing || entry.step === 'local') &&
-    entry.metadata);
+    entry.metadata && (entry.step !== 'local' || !entry.nextMetadata));
   return entry;
 }
 
@@ -194,4 +243,4 @@ function cleanup(rec, entry, current, save) {
   requireMatch(!stat(dir));
 }
 
-module.exports = { Replacement, confirmation, writeMetadata, receiptWrite, journal, verify, inspect, probe, cleanup };
+module.exports = { Replacement, confirmation, writeMetadata, settleMetadata, pageLock, releasePageLock, receiptWrite, journal, verify, inspect, probe, cleanup };

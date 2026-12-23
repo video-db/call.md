@@ -93,10 +93,12 @@ function reserve(dir, name, reclaim = true) {
     }
     return store.READ_BUSY;
   }
-  return () => {
+  const release = () => {
     releaseReceiptLock(lock, holder);
     if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
   };
+  release.holder = holder;
+  return release;
 }
 
 // Never wait while holding a short lock. Only the POST and DELETE reservations
@@ -1316,6 +1318,7 @@ class PageQueue {
           const release = reserve(this.dir(id), removalLock(remove.guard.identity));
           if (typeof release !== 'function') return pending('invalid');
           remove.release = release;
+          remove.onLock?.(release.holder);
           if (!this.owns(info, credential)) return this.unavailable();
           const deleted = await unpublishPage({ ...client, id: target });
           if (!deleted && !this.owns(info, credential)) return pending('invalid');
@@ -1643,7 +1646,7 @@ class PageQueue {
     return result;
   }
 
-  async remove(id, { timeoutMs, onError, receiptWrite, writeInfo, checkCurrent } = {}) {
+  async remove(id, { timeoutMs, onError, onLock, receiptWrite, writeInfo, checkCurrent } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
@@ -1662,7 +1665,7 @@ class PageQueue {
     const posting = job.posting;
     const owner = this.owner();
     const recovering = job.generation?.recovery;
-    const intent = { isCurrent, owner, posting, onError, receiptWrite, writeInfo, checkCurrent,
+    const intent = { isCurrent, owner, posting, onError, onLock, receiptWrite, writeInfo, checkCurrent,
       cancellingRestore: job.generation?.restore && !posting };
     if (posting && posting.owner === owner) {
       posting.takeDown = true;
@@ -1839,4 +1842,4 @@ class PageQueue {
   }
 }
 
-module.exports = { publishPage, unpublishPage, PageError, PageQueue, hasPage, pageBinding, uncertainPage, readOnlyPage, needsRecordingUpdate };
+module.exports = { publishPage, unpublishPage, PageError, PageQueue, inspectHolder, hasPage, pageBinding, uncertainPage, readOnlyPage, needsRecordingUpdate };

@@ -349,7 +349,10 @@ class CallDeletes {
       local.verify(file, entry);
       store.writeJson(file, entry);
     };
-    const { info } = current();
+    const snapshot = current();
+    if (entry.step === 'page' && entry.pageLock) local.releasePageLock(snapshot.dir, entry.pageLock);
+    local.settleMetadata(entry, snapshot, save);
+    const { info } = snapshot;
     rec.clearLabelRetry(id);
     rec.pendingRenames.delete(id);
     if (entry.step !== 'local') {
@@ -376,6 +379,10 @@ class CallDeletes {
         let reason;
         const result = await rec.pages.remove(id, {
           writeInfo, checkCurrent: current,
+          onLock: holder => {
+            entry.pageLock = local.pageLock(current().dir, holder);
+            save();
+          },
           receiptWrite: (target, source) => local.receiptWrite(entry, current, save, target, source),
           timeoutMs: rec.t.deletePageMs ?? 30_000,
           onError: error => { reason = failureClass(error, rec, entry.owner); },
@@ -383,6 +390,7 @@ class CallDeletes {
         if (!result?.ok && !current().info.page_removed) throw failed(reason || result?.status);
       }
       done('page');
+      delete entry.pageLock;
       entry.step = 'media';
       save();
     }

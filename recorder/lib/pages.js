@@ -673,12 +673,15 @@ class PageQueue {
     if (uncertainPage(info)) throw new PageError('Uncertain page');
     if (info.page_removed && !info.shared_page) return null;
     if (!info.shared_page && !info.page_creation && !info.page_pending?.post_id) return null;
-    const binding = pageBinding(dir, id, info);
+    const receipt = readReceipt(path.join(dir, 'page-ack.json'));
+    const binding = pageBinding(dir, id, info, receipt);
     if (binding === store.READ_BUSY) throw Object.assign(new PageError('Busy'), { code: 'EBUSY' });
     if (binding.removed) return null;
-    if (binding.invalid || binding.superseded) throw new PageError('Invalid page');
+    if (binding.conflict || binding.invalid || binding.superseded) throw new PageError('Invalid page');
+    // As in Take Down, a conflicting creation can never become a legacy link.
+    const legacy = receipt === null || (receipt.method === 'PATCH' && receipt.page_id === info.shared_page?.id);
     const target = removalTarget(id, {
-      owner: info.media_owner, creation: binding.creation, legacy: info.shared_page?.id,
+      owner: info.media_owner, creation: binding.creation, legacy: legacy && info.shared_page?.id,
     }, info);
     if (!target) throw new PageError('Invalid page');
     return target;

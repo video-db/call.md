@@ -2683,6 +2683,21 @@ test('a same-minute recording gets its own writers while the deleted call is sti
   assert.equal(rec.writing.size, 0);
 });
 
+test('Delete refuses conflicting POST evidence on a legacy-looking link', async t => {
+  const f = deleteLog(t);
+  const dir = path.dirname(f.info);
+  const ack = { method: 'POST', status: 'accepted', step: 'processing', attempt: 'original',
+    page_id: 'page-a', ts: Date.now(), creation: { attempt: 'original', page: 'page-a', target: 'original-target' } };
+  store.writeJson(path.join(dir, 'page-ack.json'), ack);
+  let dispatched = 0;
+  f.rec.pages.fetch = async () => { dispatched++; return new Response(null, { status: 204 }); };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false });
+  assert.equal(dispatched, 0);
+  assert.deepEqual(f.requests, []);
+  assert.ok(!fs.existsSync(f.rec.deletes.file(id)));
+  assert.ok(fs.existsSync(f.info));
+});
+
 test('Delete refuses uncertain page evidence before isolating any file', async t => {
   const f = actionFixture(t, 'title');
   store.writeJson(f.info, { ...f.read(), page_pending: { post_in_flight: true } });

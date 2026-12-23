@@ -329,7 +329,6 @@
       if (both || apps[0][0] === 'chatgpt') {
         const long = el('span', 'long', both ? 'Claude and ChatGPT' : apps[0][2]);
         const short = el('span', 'short', both ? 'Both apps' : apps[0][3]);
-        if (!both) names.classList.add('chatgpt');
         names.setAttribute('role', 'group');
         names.setAttribute('aria-label', long.textContent);
         long.setAttribute('aria-hidden', 'true');

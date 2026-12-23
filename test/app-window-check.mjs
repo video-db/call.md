@@ -169,7 +169,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     const connection = p.locator('#allow-row .allow-who');
     for (const width of [879, 880, 1120]) {
       await p.setViewportSize({ ...viewport, width });
-      assert.equal(await connection.innerText(), width < 880 ? 'ChatGPT' : 'ChatGPT and Codex');
+      assert.equal(await connection.innerText(), width <= 880 ? 'ChatGPT' : 'ChatGPT and Codex');
       assert.equal(await connection.getAttribute('aria-label'), 'ChatGPT and Codex');
       assert.ok(await connection.evaluate(node => node.scrollWidth <= node.clientWidth));
     }

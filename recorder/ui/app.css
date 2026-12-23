@@ -534,12 +534,6 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
   .allow-text[role="status"] .allow-who, .allow-who .long { display: none; }
   .allow-who .short { display: inline; }
 }
-/* At exactly 880px the full consent label shares the narrow rail. Use its side padding. */
-@media (width: 880px) {
-  .allow-row:has(.allow-who.chatgpt) { margin-inline: -12px; }
-  .allow-who.chatgpt .long { display: inline; }
-  .allow-who.chatgpt .short { display: none; }
-}
 .allow-left { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .allow-left .n { display: inline-block; min-width: 2ch; text-align: right; }
 .allow-text .info { flex: none; width: 16px; vertical-align: 0; }

@@ -1,1 +1,0 @@
-- Calls shows the call being recorded, with calmer status and tidier rows.

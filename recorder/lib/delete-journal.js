@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { hash, randomUUID } = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const acl = require('./delete-acl');
 const P = require('./paths');
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -24,48 +24,6 @@ function fingerprint(s) {
   return [s.dev, s.ino, s.birthtimeNs].join(':');
 }
 
-// FileStream verifies the DACL through the open handle. Open without
-// truncation, reject reparse points and inherited or foreign grants.
-const acl = String.raw`
-$ErrorActionPreference = 'Stop'
-try {
-  $p = $env:CHECKPOINT
-  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  $sec = Get-Acl -LiteralPath $p
-  if ($env:SECURE -eq 'yes') {
-    $sec.SetAccessRuleProtection($true,$false)
-    foreach ($a in $sec.Access) { $sec.RemoveAccessRuleAll($a) }
-    $sec.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me,'FullControl','Allow'))
-    Set-Acl -LiteralPath $p -AclObject $sec
-  }
-  $item = Get-Item -Force -LiteralPath $p
-  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
-  if ($item.PSIsContainer) { $sec = $item.GetAccessControl() }
-  else {
-    $f = [IO.File]::Open($p,'Open','ReadWrite','Read')
-    $sec = $f.GetAccessControl()
-  }
-  if ($sec.GetOwner([Security.Principal.SecurityIdentifier]) -ne $me -or !$sec.AreAccessRulesProtected) { exit 2 }
-  $rules = $sec.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
-  if (!$rules.Count) { exit 2 }
-  foreach ($a in $rules) { if ($a.IdentityReference -ne $me -or $a.IsInherited) { exit 2 } }
-  if ($env:SECURE -eq 'yes' -and $f) {
-    if ($f.Length) { exit 2 }
-    [Console]::OpenStandardInput().CopyTo($f)
-    $f.Flush($true)
-  }
-} catch { exit 1 } finally { if ($f) { $f.Dispose() } }
-`;
-
-function windows(file, secure, input) {
-  const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(acl, 'utf16le').toString('base64')], {
-    windowsHide: true, env: { ...process.env, CHECKPOINT: file, SECURE: secure ? 'yes' : 'no' },
-    input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 5000,
-  });
-  check(result.status === 0);
-}
-
 function privateStat(s, dir = false) {
   check(dir ? s?.isDirectory() : s?.isFile() && s.nlink === 1n);
   if (process.platform !== 'win32') {
@@ -78,10 +36,13 @@ const checked = new Map();
 function verify(file, dir = false, create = false) {
   const s = stat(file);
   privateStat(s, dir);
-  if (process.platform === 'win32') {
+  if (acl.enabled()) {
     const key = fingerprint(s) + ':' + s.ctimeNs;
     if (create || checked.get(file) !== key) {
-      windows(file, create);
+      // A crash before ACL setup can leave an empty directory or
+      // an empty reserved stage. Never repair a populated checkpoint.
+      const repair = dir ? !fs.readdirSync(file).length : s.size === 0n && stage.test(path.basename(file));
+      acl.run(file, repair);
       const installed = stat(file);
       check(fingerprint(installed) === fingerprint(s));
       if (checked.size > 128) checked.clear();
@@ -110,7 +71,7 @@ function current(file, entry) {
 
 // Keep the verifier and the writer together so a failed check cannot
 // fall through to a different platform's write path.
-function writeStage(tmp, data, platform = process.platform, secure = windows) {
+function writeStage(tmp, data, platform = process.platform, secure = acl.run) {
   const fd = fs.openSync(tmp, 'wx', 0o600);
   let original;
   try {

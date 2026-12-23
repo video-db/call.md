@@ -1257,6 +1257,43 @@ test('Broken summary cannot strand cleanup', async t => {
   assert.equal(fs.existsSync(f.tomb), false);
 });
 
+test('Interrupted Windows ACL setup recovers', t => {
+  const f = deleteFixture(t);
+  const J = require('../lib/delete-journal');
+  const acl = require('../lib/delete-acl');
+  const dir = path.dirname(f.journal);
+  const tmp = path.join(dir, '.delete-' + path.basename(f.journal, '.json') + '-' +
+    require('node:crypto').randomUUID() + '-' + require('node:crypto').randomUUID() + '.tmp');
+  const secured = new Set();
+  let owned = true;
+  t.mock.method(acl, 'enabled', () => true);
+  t.mock.method(acl, 'run', (file, repair, data) => {
+    assert.equal(data, undefined);
+    if (secured.has(file)) return;
+    if (!owned || !repair) throw new Error('Denied');
+    assert.ok(file === dir ? !fs.readdirSync(file).length : fs.statSync(file).size === 0);
+    secured.add(file);
+  });
+  // Simulate exits between mkdir/open and applying the DACL.
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  J.sweep(f.journal);
+  assert.ok(secured.has(dir));
+  fs.writeFileSync(tmp, '', { mode: 0o600 });
+  owned = false;
+  assert.throws(() => J.sweep(f.journal));
+  assert.ok(fs.existsSync(tmp));
+  owned = true;
+  fs.writeFileSync(tmp, 'unverified');
+  assert.throws(() => J.sweep(f.journal));
+  assert.equal(fs.readFileSync(tmp, 'utf8'), 'unverified');
+  fs.truncateSync(tmp);
+  J.sweep(f.journal);
+  assert.ok(secured.has(tmp));
+  assert.equal(fs.existsSync(tmp), false);
+  assert.equal(fs.existsSync(f.info), true);
+  assert.equal(fs.existsSync(f.journal), false);
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

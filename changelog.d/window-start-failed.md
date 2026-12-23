@@ -1,1 +1,0 @@
-- A window recording that can't see the window now says what to do.

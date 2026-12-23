@@ -35,13 +35,13 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
 }
 
 /** Write to a temp file, then rename, so readers never see half a file. */
-function writeFileAtomic(file, data, mode = FILE_MODE) {
+function writeFileAtomic(file, data, mode = FILE_MODE, renameOptions) {
   userPath(file);
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(userPath(tmp), data, { mode });
-    renameRetrying(tmp, file);
+    renameRetrying(tmp, file, renameOptions);
   } catch (error) {
     try {
       fs.unlinkSync(userPath(tmp));
@@ -57,17 +57,21 @@ function writeFileAtomic(file, data, mode = FILE_MODE) {
   }
 }
 
-function writeJson(file, value, mode = FILE_MODE) {
-  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode);
+function writeJson(file, value, mode = FILE_MODE, renameOptions) {
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, mode, renameOptions);
 }
 
 // A temporarily unreadable meeting is different from a missing or invalid one.
 const READ_BUSY = Symbol('read busy');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
+function readJsonStrict(file) {
+  return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+}
+
 function readJson(file, fallback = null, busy = fallback) {
   try {
-    return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+    return readJsonStrict(file);
   } catch (error) {
     return TRANSIENT_IO.has(error?.code) ? busy : fallback;
   }
@@ -145,6 +149,7 @@ module.exports = {
   writeFileAtomic,
   writeJson,
   readJson,
+  readJsonStrict,
   READ_BUSY,
   readInfo,
   withInfo,

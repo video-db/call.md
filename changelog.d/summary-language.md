@@ -1,1 +1,0 @@
-- Choose one language for new summaries, even when speakers switch languages.

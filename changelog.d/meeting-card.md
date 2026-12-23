@@ -1,1 +1,0 @@
-- Recognize detected calls by app icon and dismiss them without hovering

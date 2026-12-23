@@ -142,6 +142,12 @@ function realFolder(dir, strict = false) {
   }
 }
 
+// Public profile identity. Both the config writer and the desktop child use
+// the real directory, so an app update never changes its destination.
+function profileId(dir) {
+  return require('node:crypto').createHash('sha256').update(dir).digest('hex');
+}
+
 /** Resolve the data root from --data-dir=, CLAUDE_PLUGIN_DATA or CALL_MD_DATA, as its real path (see realFolder). */
 function resolveDataDir(argv = process.argv, env = process.env) {
   const flag = argv.find((a) => a.startsWith('--data-dir='));
@@ -387,6 +393,7 @@ module.exports = {
   STANDALONE_ENV,
   standaloneDataDir,
   realFolder,
+  profileId,
   resolveDataDir,
   findInstalledDataDir,
   layout,

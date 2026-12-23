@@ -513,3 +513,31 @@ test('the real words stop where the live transcript begins, and a voice change o
   assert.deepEqual(parts.map((l) => l.text.split(' ').length), [14, 6, 7], 'voice A, voice B, then B again after the silence');
   assert.ok(parts.every((l) => l.src === 'them' && !/-/.test(l.text)));
 });
+
+test('a rename finishing after the initial index preserves the completed index', async t => {
+  const ctx = labelFixture(t, { label: { video_id: 'm-1', indexed: false, named: false } });
+  const initial = Promise.withResolvers(), rename = Promise.withResolvers();
+  const requests = [];
+  ctx.rec.client = async () => ({
+    labelVideo: async (_, video, { index }) => {
+      requests.push(index);
+      if (requests.length === 1) return initial.promise;
+      if (requests.length === 2) return rename.promise;
+      return { named: true, indexed: false };
+    },
+  });
+  const indexing = ctx.rec.labelVideo(ctx.id, 'm-1');
+  await Promise.resolve();
+  store.writeJson(path.join(ctx.dir, 'info.json'), { ...ctx.info(), title: 'Updated' });
+  const renaming = ctx.rec.labelVideo(ctx.id, 'm-1', { renameOnly: true });
+  await Promise.resolve();
+  assert.deepEqual(requests, [true, false]);
+  initial.resolve({ named: true, indexed: true });
+  await indexing;
+  assert.equal(ctx.info().label.indexed, true);
+  rename.resolve({ named: true, indexed: false });
+  await renaming;
+  assert.equal(ctx.info().label.indexed, true);
+  assert.match(ctx.info().label.name, /^Updated/);
+  assert.equal(requests.filter(Boolean).length, 1);
+});

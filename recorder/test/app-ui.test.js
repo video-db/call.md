@@ -50,12 +50,46 @@ test('call apps show as their tile and plain name', () => {
   assert.deepEqual({ ...UI.appInfo(null) }, { kind: 'other', letter: '', name: '' });
 });
 
+test('app names match known table entries exactly and show unknown names as given without substring mapping', () => {
+  const known = [
+    ['Google Meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['meet', { kind: 'meet', letter: 'M', name: 'Google Meet' }],
+    ['Zoom', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['zoom.us', { kind: 'zoom', letter: 'Z', name: 'Zoom' }],
+    ['Microsoft Teams', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Microsoft Teams (work or school)', { kind: 'teams', letter: 'T', name: 'Microsoft Teams' }],
+    ['Webex', { kind: 'other', letter: 'W', name: 'Webex' }],
+    ['Webex Meetings', { kind: 'other', letter: 'W', name: 'Webex Meetings' }],
+    ['GoToMeeting', { kind: 'other', letter: 'G', name: 'GoToMeeting' }],
+    ['Slack', { kind: 'slack', letter: 'S', name: 'Slack huddle' }],
+    ['FaceTime', { kind: 'other', letter: 'F', name: 'FaceTime' }],
+    ['WhatsApp', { kind: 'other', letter: 'W', name: 'WhatsApp' }],
+    ['Discord', { kind: 'other', letter: 'D', name: 'Discord' }],
+    ['Skype', { kind: 'other', letter: 'S', name: 'Skype' }],
+    ['Jitsi Meet', { kind: 'other', letter: 'J', name: 'Jitsi Meet' }],
+  ];
+  for (const [input, expected] of known) {
+    assert.deepEqual({ ...UI.appInfo(input) }, expected, input);
+  }
+  const nonMeet = ['Webex Meetings', 'Cisco Webex Meetings', 'Teams Meeting', 'GoToMeeting', 'Zoho Meeting', 'Zoomify', 'Custom Dialer'];
+  for (const raw of nonMeet) {
+    const info = UI.appInfo(raw);
+    assert.equal(info.kind, 'other', raw);
+    assert.equal(info.name, raw, raw);
+    assert.equal(UI.rowSubtitle({ people: ['Taylor'], app: raw }).text, `You, Taylor · ${raw}`, raw);
+    assert.equal(UI.rowAvatar({ app: raw, people: [] }).label, raw, raw);
+    assert.equal(UI.liveRowModel({ recording: { active: true, app: raw, title: 'Sync' } }).subtitle, `You · ${raw}`, raw);
+  }
+  const calls = nonMeet.map((app, i) => ({ id: `c${i}`, title: 'Sync', startedAt: 1000 + i, app }));
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet'), []);
+});
+
 test('processing percentages are only shown for finite reported numbers', () => {
   assert.equal(UI.listStatus({ state: 'processing' }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
   // Main decides the number (lib/progress-display.js); the list shows what it was given, and never 0 or 100.
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Processing 42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Sending 42%');
   assert.equal(UI.listStatus({ state: 'processing', percent: 100 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 0 }).text, 'Processing');
@@ -63,7 +97,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
   assert.equal(UI.listStatus({ state: 'ready' }).text, '', 'a ready call needs no pill');
-  assert.equal(UI.listStatus({ state: 'ready' }, { justReady: true }).text, 'Ready', 'only one that just finished says so');
+  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media' }).tip, 'Page removed. Still in VideoDB');
 });
 
 test('player embeds require an allowed HTTPS host, embed path and a video id', () => {
@@ -274,4 +308,855 @@ test('appAction copy-call-page returns the conflict message with ok: false inste
     assert.deepEqual({ ...await appAction(msg) }, { ok: false, message: conflictMessage });
   }
   assert.deepEqual(copied, []);
+});
+
+test('row avatars prefer a safe app icon, else the first other person initial, else a quiet waveform', () => {
+  const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(UI.safeAppIcon(iconUrl), iconUrl);
+  assert.equal(UI.safeAppIcon('https://example.com/icon.png'), null);
+  assert.equal(UI.safeAppIcon('javascript:alert(1)'), null);
+  assert.equal(UI.safeAppIcon('data:image/svg+xml,<svg/>'), null);
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', appIcon: iconUrl, people: ['Taylor'] }), { kind: 'icon', src: iconUrl, label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: 'Google Meet', appIcon: 'https://evil.example/x.png', people: ['You', 'Speaker A'] }), { kind: 'initial', initial: 'S', tint: UI.rowAvatar({ people: ['Speaker A'] }).tint, label: 'Speaker A' });
+  const jordan = UI.rowAvatar({ app: 'Microsoft Teams', people: ['Jordan', 'Maya'] });
+  assert.equal(jordan.kind, 'initial');
+  assert.equal(jordan.initial, 'J');
+  assert.ok(['sand', 'clay', 'sage', 'dusk', 'stone'].includes(jordan.tint));
+  assert.deepEqual(UI.rowAvatar({ app: 'Zoom', people: ['You'] }), { kind: 'waveform', tint: 'stone', label: 'Zoom' });
+  assert.deepEqual(UI.rowAvatar({ app: null, people: [] }), { kind: 'waveform', tint: 'stone', label: 'Call' });
+});
+
+test('row subtitles keep You, list other participants, and append the app name when known', () => {
+  assert.deepEqual(UI.rowSubtitle({ people: [] }), { text: 'You', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['You'], app: 'Zoom' }), { text: 'You · Zoom', solo: true });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Taylor'], app: null }), { text: 'You, Taylor', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: ['Speaker A'], app: 'Google Meet' }), { text: 'You, Speaker A · Google Meet', solo: false });
+  assert.deepEqual(UI.rowSubtitle({ people: [{ label: 'Jordan' }, { name: 'Maya' }], app: 'Microsoft Teams' }), { text: 'You, Jordan, Maya · Microsoft Teams', solo: false });
+  // Searching matches displayed app names as well as raw app strings.
+  const calls = [{ id: 'm1', title: 'Sync', startedAt: 1000, app: 'meet' }];
+  assert.deepEqual(UI.visibleCalls(calls, 'google meet').map((c) => c.id), ['m1']);
+});
+
+test('live row model reflects active recording state, calendar match, paused state and search', () => {
+  assert.equal(UI.liveRowModel({ recording: { active: false } }), null);
+  assert.equal(UI.liveRowModel({}), null);
+  const state = {
+    recording: { active: true, paused: false, elapsedSec: 84, calendar_event: { id: 'ev1' } },
+    features: { meetings: { upcoming: [{ id: 'ev1', title: 'Product Weekly' }] } },
+  };
+  assert.deepEqual(UI.liveRowModel(state), {
+    title: 'Product Weekly',
+    subtitle: 'You',
+    solo: true,
+    paused: false,
+    elapsedSec: 84,
+    speaking: false,
+  });
+  assert.equal(UI.liveRowModel({ ...state, namesHidden: true }).title, 'Meeting');
+  assert.equal(UI.liveRowModel({ ...state, recording: { ...state.recording, paused: true } }).paused, true);
+  assert.equal(UI.liveRowModel(state, 'product').title, 'Product Weekly');
+  assert.equal(UI.liveRowModel(state, 'missing'), null);
+});
+
+function mountListApp(initialState, onAction = () => ({ ok: true })) {
+  const theme = { matches: false, addEventListener(_, fn) { this.changed = fn; } };
+  const byId = new Map();
+  const matchesSimple = (node, sel) => {
+    if (!node || !node.tagName || node.tagName === '#text') return false;
+    let rest = sel.trim();
+    if (!rest) return false;
+    const notDisabled = rest.includes(':not(:disabled)');
+    rest = rest.replace(':not(:disabled)', '');
+    if (notDisabled && node.disabled) return false;
+    const attrs = [];
+    rest = rest.replace(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g, (_, name, val) => { attrs.push([name, val]); return ''; });
+    const idMatch = /#([a-zA-Z0-9_-]+)/.exec(rest);
+    if (idMatch) { if (node.id !== idMatch[1]) return false; rest = rest.replace(idMatch[0], ''); }
+    const classes = [...rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
+    rest = rest.replace(/\.[a-zA-Z0-9_-]+/g, '');
+    if (rest && node.tagName !== rest.toUpperCase()) return false;
+    for (const c of classes) if (!node.classList.contains(c)) return false;
+    for (const [k, v] of attrs) {
+      const got = node.getAttribute(k);
+      if (got === null || (v !== undefined && got !== v)) return false;
+    }
+    return true;
+  };
+  const matches = (node, sel) => sel.split(',').some((part) => {
+    const tokens = part.trim().split(/\s+/);
+    if (!matchesSimple(node, tokens[tokens.length - 1])) return false;
+    let cur = node.parentElement;
+    for (let i = tokens.length - 2; i >= 0; i--) {
+      while (cur && !matchesSimple(cur, tokens[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+  let doc;
+  const resetFocusIfRemoved = (node) => {
+    if (doc && doc.activeElement && node && node.contains && node.contains(doc.activeElement)) doc.activeElement = doc.body;
+  };
+  class Node {
+    constructor(tag, id = '') {
+      this.tagName = tag === '#text' ? '#text' : tag.toUpperCase();
+      this._id = id;
+      this.children = [];
+      this.parentElement = null;
+      this.attrs = id ? { id } : {};
+      this.listeners = new Map();
+      this.style = { setProperty() {} };
+      this._classes = new Set();
+      this._text = '';
+      this.value = '';
+      this.hidden = false;
+      this.disabled = false;
+      this.scrollTop = 0;
+      this.tabIndex = tag === 'button' ? 0 : -1;
+      const self = this;
+      this.classList = {
+        add: (...cs) => cs.forEach((c) => { if (c) self._classes.add(c); }),
+        remove: (...cs) => cs.forEach((c) => self._classes.delete(c)),
+        contains: (c) => self._classes.has(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !self._classes.has(c) : Boolean(force);
+          if (on) self._classes.add(c); else self._classes.delete(c);
+          return on;
+        },
+      };
+      this.dataset = new Proxy({}, {
+        get: (_, prop) => self.attrs[`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`],
+        set: (_, prop, val) => { self.attrs[`data-${String(prop).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`] = String(val); return true; },
+      });
+      if (id) byId.set(id, this);
+    }
+    get id() { return this._id; }
+    set id(v) {
+      if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+      this._id = String(v);
+      this.attrs.id = this._id;
+      if (this._id) byId.set(this._id, this);
+    }
+    get className() { return [...this._classes].join(' '); }
+    set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    get childElementCount() { return this.children.filter(child => child.tagName !== "#text").length; }
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children.forEach(resetFocusIfRemoved); this._text = String(v); this.children = []; }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children.at(-1) || null; }
+    get isConnected() {
+      let cur = this;
+      while (cur) { if (cur === doc.body) return true; cur = cur.parentElement; }
+      return false;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        const node = typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n;
+        if (node.parentElement) node.remove();
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    prepend(...nodes) {
+      const items = nodes.filter(Boolean).map((n) => (typeof n === 'string' ? Object.assign(new Node('#text'), { _text: n }) : n));
+      for (const node of items) { if (node.parentElement) node.remove(); node.parentElement = this; }
+      this.children.unshift(...items);
+    }
+    insertBefore(node, before) {
+      if (!before) return this.append(node);
+      node.parentElement = this;
+      this.children.splice(this.children.indexOf(before), 0, node);
+    }
+    replaceWith(node) {
+      const parent = this.parentElement;
+      parent.insertBefore(node, this);
+      this.remove();
+    }
+    replaceChildren(...nodes) {
+      this.children.forEach(resetFocusIfRemoved);
+      this.children = [];
+      this._text = '';
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      resetFocusIfRemoved(this);
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'id') this.id = String(v);
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    async dispatch(type, ev = {}) {
+      const event = { target: this, stopPropagation() {}, preventDefault() {}, ...ev };
+      for (const fn of this.listeners.get(type) || []) await fn(event);
+    }
+    async click() { await this.dispatch('click'); }
+    focus() { if (doc) doc.activeElement = this; }
+    select() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; this.dispatch('close'); }
+    scrollIntoView() {}
+    getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
+    getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
+    closest(sel) {
+      let cur = this;
+      while (cur) { if (matches(cur, sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    matches(sel) { return matches(this, sel); }
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((c) => c.contains && c.contains(node));
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (matches(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+  const body = new Node('body', 'body');
+  const rootEl = new Node('html');
+  const sidebar = new Node('aside');
+  sidebar.classList.add('sidebar');
+  const toolbar = new Node('div');
+  toolbar.classList.add('toolbar');
+  body.append(sidebar, toolbar);
+  const ids = [
+    'update-download', 'download-label', 'download-percent', 'download-fill', 'update-ready', 'update-version', 'update-restart', 'update-announcement',
+    'nav-glide', 'nav-calls', 'nav-connect', 'get-started', 'tip-card', 'credit', 'credit-amount',
+    'add-credit', 'nav-help', 'help-foot', 'help-menu', 'help-replay', 'help-whats-new', 'help-notes',
+    'wn-dot', 'call-count', 'settings', 'avatar', 'account-label', 'back', 'view-title',
+    'theme-toggle', 'search-label', 'call-search', 'search-shortcut', 'rec-pill', 'rec-label', 'rec-clock',
+    'stop', 'record', 'content', 'notice', 'quote', 'edu-spot', 'edu-coach',
+  ];
+  for (const id of ids) {
+    const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record', 'theme-toggle'].includes(id) ? 'button' : id === 'call-search' ? 'input' : 'div';
+    const n = new Node(tag, id);
+    if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
+    if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
+    else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
+    else if (id === 'record') toolbar.append(n);
+    else body.append(n);
+  }
+  const docListeners = new Map();
+  doc = {
+    documentElement: rootEl,
+    body,
+    activeElement: body,
+    hidden: false,
+    fonts: { ready: Promise.resolve() },
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new Node(tag),
+    createElementNS: (_ns, tag) => new Node(tag),
+    createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    _emit: async (type, ev = {}) => {
+      for (const fn of docListeners.get(type) || []) await fn({ stopPropagation() {}, preventDefault() {}, ...ev });
+    },
+  };
+  let listener = null;
+  let state = structuredClone(initialState);
+  const win = {
+    document: doc,
+    navigator: { platform: 'MacIntel' },
+    innerWidth: 1180,
+    innerHeight: 720,
+    matchMedia: query => query.includes('color-scheme') ? theme : { matches: false },
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    requestIdleCallback: () => 1,
+    addEventListener: () => {},
+    getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
+    CallFormat: require('../ui/call-format'),
+    CallmdInvitees: require('../lib/invitees'),
+    CallmdCalendar: require('../ui/coming-up-rules'),
+    CallPage: { summary: Summary, transcript: require('../ui/call-transcript'), coach: require('../ui/call-coach'), rail: Rail },
+    callmd: {
+      platform: 'darwin',
+      send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
+      on: (ch, fn) => { if (ch === 'app') listener = fn; },
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control', 'local-mcp-off', 'chatgpt-restart', 'chatgpt-later'].includes(msg.type) ? onAction(msg) : { ok: true }),
+    },
+  };
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
+  vm.runInNewContext(src, {
+    window: win,
+    innerWidth: 1180,
+    innerHeight: 720,
+    addEventListener: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ borderTopLeftRadius: '8px' }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    URL,
+    Date,
+    Intl,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+  });
+  return {
+    doc,
+    byId,
+    setDark(dark) { theme.matches = dark; theme.changed(); },
+    update: updates => listener({ type: 'update', updates }),
+    speak: speaking => listener({ type: 'speaking', speaking }),
+    pushState: (next) => { state = structuredClone(next); listener({ type: 'state', state }); },
+    search: async (value) => {
+      const input = byId.get('call-search');
+      input.value = value;
+      await input.dispatch('input');
+    },
+  };
+}
+
+test('Ask names one reader or Both and counts down to the first expiry', (t) => {
+  const { doc } = mountListApp({ calls: [], recording: {} });
+  const el = (tag, className, text = '') => Object.assign(doc.createElement(tag), { className, textContent: String(text) });
+  const row = el('div', 'allow-row');
+  row.id = 'allow-row';
+  const grants = {};
+  const localMcp = { claude: { added: true }, chatgpt: { added: true }, grants };
+  const ctx = { doc, el, S: { selected: 'call', state: { localMcp } }, button: (name, cls) => el('button', cls, name), icon: name => el('svg', name) };
+  t.after(() => { ctx.S.state = {}; Rail.updateAsk(ctx); }); // clear the countdown
+  const label = () => {
+    Rail.updateAsk(ctx);
+    const text = row.querySelector('.allow-text');
+    if (Object.keys(grants).length) {
+      assert.equal(text.getAttribute('role'), 'status');
+      assert.equal(text.getAttribute('aria-label'), text.textContent);
+    }
+    return text.textContent;
+  };
+  localMcp.claude.added = false;
+  Rail.updateAsk(ctx);
+  const connection = row.querySelector('.allow-who');
+  assert.equal(connection.querySelector('.long').textContent, 'ChatGPT and Codex');
+  assert.equal(connection.querySelector('.short').textContent, 'ChatGPT');
+  assert.equal(connection.getAttribute('aria-label'), 'ChatGPT and Codex');
+  localMcp.claude.added = true;
+  Rail.updateAsk(ctx);
+  const names = row.querySelector('.allow-who');
+  assert.equal(names.querySelector('.long').textContent, 'Claude and ChatGPT');
+  assert.equal(names.querySelector('.short').textContent, 'Both apps');
+  assert.equal(names.getAttribute('aria-label'), 'Claude and ChatGPT');
+  grants.codex = { id: 'call', until: Date.now() + 15 * 60000 };
+  assert.equal(label(), 'ChatGPT can read · 15 min');
+  grants.claude = { id: 'call', until: Date.now() + 15 * 60000 };
+  assert.equal(label(), 'Both can read · 15 min');
+  grants.claude.until -= 6 * 60000;
+  assert.equal(label(), 'Both can read · 9 min');
+  delete grants.codex;
+  assert.equal(label(), 'Claude can read · 9 min');
+});
+
+test('Calls gets only throttled speech changes, including silence after the last caption', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const CAP = require('../ui/captions');
+  const txModel = CAP.create(), txState = { running: true, muted: {} };
+  const messages = [], timers = [];
+  let now = 100;
+  const ctx = vm.createContext({
+    CAP, txModel, txState, recorder: { m: { live: true } }, Date: { now: () => now },
+    appWindow: { post: msg => messages.push({ ...msg }) },
+    setTimeout: (fn, ms) => { assert.equal(ms, 250); return timers.push(fn); },
+  });
+  vm.runInContext(main.match(/function callSpeaking\(now\)[\s\S]*?function scheduleSpeaking\(\) [\s\S]*?\n\}/)[0], ctx);
+  txModel.speakingUntil.me = now + CAP.SPEAKING_MS;
+  ctx.scheduleSpeaking();
+  ctx.scheduleSpeaking();
+  assert.equal(timers.length, 1);
+  const tick = () => { now += 250; timers.shift()(); };
+  tick();
+  tick();
+  txState.micSilent = true;
+  assert.equal(ctx.callSpeaking(now), false);
+  txModel.speakingUntil.them = now + CAP.SPEAKING_MS;
+  assert.equal(ctx.callSpeaking(now), true);
+  txState.muted.them = true;
+  assert.equal(ctx.callSpeaking(now), false);
+  txState.muted.them = false;
+  now += CAP.SPEAKING_MS;
+  tick();
+  assert.deepEqual(messages, [{ type: 'speaking', speaking: true }, { type: 'speaking', speaking: false }]);
+  assert.equal(timers.length, 0);
+});
+
+test('the live wave changes in place, pauses and keeps the timer accessible', async () => {
+  const recording = { active: true, status: 'recording', elapsedSec: 104 };
+  const app = mountListApp({ recording, calls: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  const wave = app.byId.get('live-wave');
+  assert.equal(wave.children.length, 3);
+  assert.equal(wave.classList.contains('speaking'), false);
+  assert.equal(app.byId.get('live-row-clock').getAttribute('aria-label'), 'Recording, 1:44');
+  app.speak(true);
+  assert.equal(wave.classList.contains('speaking'), true);
+  app.speak(false);
+  assert.equal(wave.classList.contains('speaking'), false);
+  app.pushState({ recording: { ...recording, paused: true, speaking: true }, calls: [] });
+  app.speak(true);
+  assert.equal(app.byId.get('live-wave').classList.contains('speaking'), false);
+  assert.equal(app.byId.get('live-row-clock').getAttribute('aria-label'), 'Paused, 1:44');
+});
+
+test('the time stays beside the visible menu while status settles, instantly under Reduce Motion', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
+  assert.doesNotMatch(css, /live-ring|\.disc(?:-wrap)?\.live::after|\.call-row\.live\s*\{[^}]*gradient/);
+  assert.match(css, /prefers-reduced-motion: no-preference\)\s*\{\s*\.call-row:not\(\.paused\) \.live-wave i \{ animation-name: idle-breath;[\s\S]*?\.live-wave\.speaking i \{ animation-name: mic-activity;/);
+  assert.match(css, /\.corner \{ flex: none; display: flex; align-items: center; gap: 8px;/);
+  assert.match(css, /\.row-more \{[^}]*width: 20px; height: 28px; margin-left: -10px;/);
+  assert.doesNotMatch(css, /\.row-(?:time|more)[^{)]*\{[^}]*opacity: 0/);
+  assert.match(css, /\.settled \.status-slot[^}]*animation: settle 200ms ease-out/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*?\.settled \.status-slot[^}]*animation: none !important; opacity: 0;/);
+});
+
+test('filtering out the live row shows No calls match and never enables Record a call while a recording runs', async () => {
+  const idleEmpty = UI.listViewMode({ calls: [], recording: { active: false, status: 'idle' } }, '');
+  assert.equal(idleEmpty.kind, 'empty');
+  assert.equal(idleEmpty.showRecord, true);
+  assert.equal(idleEmpty.canRecord, true);
+
+  const liveFiltered = UI.listViewMode({ calls: [], recording: { active: true, status: 'recording', title: 'Standup' } }, 'budget');
+  assert.equal(liveFiltered.kind, 'no-match');
+  assert.equal(liveFiltered.query, 'budget');
+  assert.equal(liveFiltered.showRecord, false);
+  assert.equal(liveFiltered.canRecord, false);
+
+  for (const status of ['starting', 'signin', 'recording', 'paused', 'stopping']) {
+    const active = status === 'recording' || status === 'paused';
+    const mode = UI.listViewMode({ calls: [], recording: { active, status } }, '');
+    assert.equal(mode.kind, active ? 'rows' : 'empty', status);
+    assert.equal(mode.showRecord, !active, status);
+    assert.equal(mode.canRecord, false, status);
+  }
+  const staleFlag = UI.listViewMode({ calls: [], recording: { active: false, status: 'recording' } }, '');
+  assert.equal(staleFlag.kind, 'empty');
+  assert.equal(staleFlag.showRecord, false);
+  assert.equal(staleFlag.canRecord, false);
+
+  const app = mountListApp({ calls: [], recording: { active: true, status: 'recording', elapsedSec: 12, title: 'Standup' } });
+  await new Promise((r) => setImmediate(r));
+  await app.search('budget');
+  const content = app.byId.get('content');
+  assert.equal(content.querySelectorAll('.empty').length, 0);
+  assert.equal(content.querySelector('.no-match').textContent, 'No calls match “budget”');
+  assert.equal(content.querySelectorAll('.record').length, 0);
+  assert.equal(app.byId.get('record').hidden, true);
+  assert.equal(app.byId.get('record').disabled, true);
+
+  await app.search('');
+  for (const status of ['starting', 'signin', 'recording', 'paused', 'stopping']) {
+    const active = status === 'recording' || status === 'paused';
+    app.pushState({ calls: [], recording: { active, status, elapsedSec: 5, title: 'Standup' } });
+    const enabled = [app.byId.get('record'), ...content.querySelectorAll('.empty .record')].filter((b) => !b.hidden && !b.disabled);
+    assert.equal(enabled.length, 0, `no enabled Record a call during ${status}`);
+  }
+
+  app.pushState({ calls: [], recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  assert.equal(app.byId.get('record').hidden, false);
+  assert.equal(app.byId.get('record').disabled, false);
+  assert.equal(content.querySelector('.empty .record').disabled, false);
+});
+
+test('Calls menus omit Delete in every state and only offer an existing page link', () => {
+  const menu = (state, extra) => UI.callMenuItems({ state, ...extra }).map(item => [item.label, item.hint || '', !!item.disabled]);
+  const rename = ['Rename', '', false], missing = ['Copy link', 'No page yet', true];
+  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false]]);
+  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing]);
+  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
+  assert.deepEqual(menu('failed'), [rename]);
+  for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
+  for (const deletion of ['deleting', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [rename]);
+});
+
+test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
+  const sent = [];
+  const call = { id: 'p', state: 'processing', title: 'Sync', percent: 23 };
+  const app = mountListApp({ calls: [call] }, message => sent.push({ ...message }));
+  await new Promise(resolve => setImmediate(resolve));
+  const edit = async () => {
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu button').click();
+    return app.doc.querySelector('.rename-call');
+  };
+  const input = await edit();
+  input.value = '   ';
+  await input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  await input.dispatch('keydown', { key: 'Escape' });
+  assert.equal(app.doc.querySelector('.rename-call'), null);
+  assert.deepEqual(sent, []);
+  (await edit()).value = ' Weekly sync ';
+  app.pushState({ calls: [{ ...call, percent: 45 }] });
+  await app.doc.querySelector('.rename-call').dispatch('keydown', { key: 'Enter' });
+  assert.deepEqual(sent, [{ type: 'rename-call', id: 'p', title: 'Weekly sync' }]);
+  app.pushState({ calls: [{ ...call, state: 'ready' }] });
+  assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
+});
+
+test('Delete IPC and reconnect refuse work while Rename and Copy link remain available', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const flag = main.match(/^const DELETE_ENABLED = .*;$/m)[0];
+  const action = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const watch = main.match(/^function watchMeetingsNetwork\(\)\s*\{[^]*?^\}/m)[0];
+  const calls = [];
+  let check;
+  const { run, reconnect } = vm.runInNewContext([flag, action, watch, '({ run: appAction, reconnect: watchMeetingsNetwork })'].join('\n'), {
+    recorder: { deletes: { start() { assert.fail('Delete dispatched'); }, retry() { assert.fail('Delete resumed'); } },
+      renameCall: (id, title) => { calls.push([id, title]); return { ok: true }; } },
+    callPageState: () => ({ pageUrl: 'https://example.org/call' }),
+    clipboard: { writeText: url => calls.push(url) },
+    setInterval(fn) { check = fn; return { unref() {} }; },
+    net: { online: true }, meetingsWasOnline: false, meetingsJobTick: reason => calls.push(reason),
+  });
+  for (const confirmed of [true, false]) assert.equal((await run({ type: 'delete-call', id: 'call', confirmed })).ok, false);
+  reconnect();
+  check();
+  assert.ok((await run({ type: 'rename-call', id: 'call', title: 'Title' })).ok);
+  assert.ok((await run({ type: 'copy-existing-page', id: 'call' })).ok);
+  assert.deepEqual(calls, ['network', ['call', 'Title'], 'https://example.org/call']);
+  assert.match(main, /recorder\.resumeExportPolls\(\{ resumeDeletions: DELETE_ENABLED \}\)/);
+});
+
+test('When enabled, Delete requires confirmation once, Cancel does nothing and a retry skips the confirm', async () => {
+  const sent = [];
+  const call = { id: 'f', state: 'failed', title: 'Sync' };
+  const app = mountListApp({ deleteEnabled: true, calls: [call] }, message => sent.push({ ...message }));
+  await new Promise(resolve => setImmediate(resolve));
+  const remove = async () => {
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+  };
+  assert.equal(app.doc.querySelector('.status-slot.failed').textContent, 'Couldn’t process');
+  assert.equal(app.doc.querySelector('.row-act'), null);
+  await remove();
+  await app.doc.querySelector('.delete-call button').click();
+  assert.deepEqual(sent, []);
+  await remove();
+  await app.doc.querySelector('.delete-call .danger').click();
+  app.pushState({ deleteEnabled: true, calls: [{ ...call, deletion: 'page' }] });
+  assert.equal(app.doc.querySelector('.status-slot').dataset.tip, 'Nothing deleted yet');
+  await remove();
+  assert.equal(app.doc.querySelector('.delete-call'), null);
+  assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
+});
+
+test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {
+  const kept = { id: 'keep', state: 'ready', startedAt: 1000 };
+  const deleting = { id: 'remove', state: 'ready', startedAt: 2000, deletion: 'deleting' };
+  const app = mountListApp({ calls: [deleting, kept] });
+  await new Promise(resolve => setImmediate(resolve));
+  app.pushState({ calls: [kept] });
+  assert.equal(app.doc.querySelector('.call-row.leaving')?.dataset.callId, deleting.id);
+  await new Promise(resolve => setTimeout(resolve, 210));
+  assert.deepEqual(app.doc.querySelectorAll('.call-row').map(row => row.dataset.callId), [kept.id]);
+});
+
+test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {
+  const now = Date.now();
+  const baseCalls = [
+    { id: 'p1', title: 'Uploading call', startedAt: now - 1000, durationSec: 40, state: 'processing', percent: 42, people: [], app: null },
+    { id: 'r1', title: 'Ready call', startedAt: now - 2000, durationSec: 120, state: 'ready', people: ['Priya'], app: 'Zoom' },
+    { id: 'f1', title: 'Failed call', startedAt: now - 3000, durationSec: 37, state: 'failed', people: [], app: null },
+  ];
+  const app = mountListApp({ calls: baseCalls, recording: { active: false, status: 'idle', elapsedSec: 0 } });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(app.doc.querySelector('[data-call-id="p1"] .status-slot').getAttribute('aria-label'), 'Processing 42%');
+  const initialMore = app.doc.querySelector('[data-call-id="r1"] .row-more');
+  assert.equal(initialMore.tabIndex, 0, 'row more button stays in natural Tab order');
+  assert.equal(initialMore.getAttribute('aria-expanded'), 'false');
+
+  // Focus the menu on failed call f1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="f1"] .row-more').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="f1"] .row-more'));
+
+  // Focus ⋯ on ready call r1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="r1"] .row-more').focus();
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 68 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+
+  // Open ⋯ menu on r1 (focus moves inside .row-menu), then force re-render.
+  await app.doc.querySelector('[data-call-id="r1"] .row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu').contains(app.doc.activeElement));
+  app.pushState({
+    calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 79 } : c)),
+    recording: { active: false, status: 'idle', elapsedSec: 0 },
+  });
+  assert.notEqual(app.doc.activeElement, app.doc.body);
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="r1"] .row-more'));
+});
+
+test('Calls switches the effective theme and tracks toolbar and Settings saves separately', async t => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const { loadSettings, saveSettingsFile, sanitizePatch } = require('../lib/settings');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'callmd-theme-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  const getSettings = () => loadSettings(file);
+  const nativeTheme = { shouldUseDarkColors: false };
+  const events = [];
+  let write;
+  const source = ['applyAppearance', 'toggleTheme', 'saveFromSettings']
+    .map(name => main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]).join('\n');
+  const { toggleTheme, saveFromSettings } = vm.runInNewContext(source + '\n({ toggleTheme, saveFromSettings })', {
+    nativeTheme, appWindow: null, sidePanel: null,
+    Analytics: require('../lib/analytics'),
+    sanitize: sanitizePatch, getSettings,
+    trySettings: patch => saveSettingsFile(file, patch, { write }).ok,
+    pushState() {}, refreshTray() {}, log() {},
+    track: (name, props) => events.push([name, { ...props }]),
+  });
+  const app = mountListApp({ calls: [], recording: {} }, msg => {
+    assert.equal(msg.type, 'toggle-theme');
+    return toggleTheme();
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const button = app.byId.get('theme-toggle');
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.tip, 'Dark theme');
+  assert.equal(button.getAttribute('aria-label'), 'Switch to dark theme');
+  await button.click();
+  assert.equal(getSettings().appearance, 'dark');
+  assert.equal(nativeTheme.themeSource, 'dark');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'dark' }]]);
+  nativeTheme.shouldUseDarkColors = true;
+  app.setDark(true);
+  assert.equal(button.dataset.tip, 'Light theme');
+  assert.equal(button.getAttribute('aria-label'), 'Switch to light theme');
+  await button.click();
+  assert.equal(getSettings().appearance, 'light');
+  assert.deepEqual(events.splice(0), [['callmd_theme_toggled', { theme: 'light' }]]);
+  app.setDark(false);
+  assert.equal(button.dataset.tip, 'Dark theme');
+  assert.equal(saveFromSettings({ appearance: 'system' }).ok, true);
+  assert.deepEqual(events.splice(0), [['callmd_settings_changed', { setting: 'appearance', value: 'system' }]]);
+  app.setDark(true);
+  assert.equal(button.dataset.tip, 'Light theme');
+  write = () => { throw new Error('Cannot write settings'); };
+  assert.equal(toggleTheme().ok, false);
+  assert.equal(getSettings().appearance, 'system');
+  assert.equal(nativeTheme.themeSource, 'system');
+  assert.deepEqual(events, []);
+});
+
+test('Coming up promotes the next joinable meeting, respecting skipped reminders', async () => {
+  const now = Date.now();
+  const upcoming = [{ id: 'next', title: 'Planning', start: now, end: now + 1800000, link: 'https://example.org/meeting', attendees: [] }];
+  const state = { calls: [], recording: {}, account: { signedIn: true }, features: { meetings: { on: true, upcoming } } };
+  const app = mountListApp(state);
+  await new Promise(resolve => setImmediate(resolve));
+  const row = app.doc.querySelector('.cu-row.next.joinable');
+  assert.ok(row);
+  assert.equal(row.querySelector('.cu-act').textContent, 'Join and record');
+  assert.equal(row.querySelector('.cu-act').disabled, false);
+  app.pushState({ ...state, reminders: { skipped: ['next'] } });
+  assert.equal(row.classList.contains('joinable'), false);
+  assert.equal(row.querySelector('.cu-act').disabled, true);
+});
+
+test('Calls shows only active downloads and ready updates, including a Debian install', async () => {
+  const actions = [];
+  const app = mountListApp({ platform: 'linux', calls: [], recording: {} }, m => actions.push({ ...m }));
+  await new Promise(resolve => setImmediate(resolve));
+  const get = id => app.byId.get(id);
+  const download = get('update-download'), ready = get('update-ready'), restart = get('update-restart');
+  assert.ok(download.hidden && ready.hidden);
+  const version = '2.2.1';
+  app.update({ state: 'downloading', version, progress: 42 });
+  assert.ok(!download.hidden && ready.hidden);
+  assert.equal(get('download-label').textContent, 'Downloading 2.2.1');
+  assert.equal(get('download-fill').style.width, '42%');
+  await download.click();
+  assert.deepEqual(actions.shift(), { type: 'settings', tab: 'account' });
+  for (const state of ['preparing', 'failed', 'idle', 'checking', 'current', 'unavailable']) {
+    app.update({ state, version });
+    assert.ok(download.hidden && ready.hidden, state);
+  }
+  app.update({ state: 'ready', version });
+  assert.ok(download.hidden && !ready.hidden);
+  assert.equal(get('update-announcement').textContent, 'Update available, 2.2.1');
+  assert.equal(restart.textContent, 'Restart to update');
+  app.update({ state: 'ready', version, busy: true });
+  assert.equal(restart.textContent, 'Restart when done');
+  await restart.click();
+  assert.deepEqual(actions.shift(), { type: 'update-restart' });
+  app.update({ state: 'ready', version, busy: true, queued: true });
+  assert.equal(restart.textContent, 'Restarts after processing');
+  assert.equal(restart.disabled, true);
+});
+
+test('a held deletion row shows Deleting without actions while other rows remain usable', async () => {
+  const held = { id: 'held', startedAt: 2000, state: 'ready', deletion: 'deleting', deletionHeld: true, hasPage: true };
+  const other = { id: 'other', startedAt: 1000, state: 'ready' };
+  const app = mountListApp({ calls: [held, other] });
+  await new Promise(resolve => setImmediate(resolve));
+  const [first, second] = app.doc.querySelectorAll('.call-row');
+  assert.equal(first.querySelector('.status-slot').textContent, 'Deleting');
+  assert.equal(first.getAttribute('aria-disabled'), 'true');
+  assert.equal(first.querySelector('.row-more').disabled, true);
+  assert.deepEqual(UI.callMenuItems(held), []);
+  assert.equal(second.querySelector('.row-more').disabled, false);
+  await second.querySelector('.row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu'));
+});
+
+test('Connect keeps Turn off reachable for a disconnected owner before refresh', async () => {
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: false, canTurnOff: true } } });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.deepEqual(row.querySelectorAll('.connect-actions button').map(b => b.textContent), ['Add', '⋯']);
+  await row.querySelector('.more').click();
+  assert.equal(app.doc.querySelector('.row-menu button').textContent, 'Turn off');
+});
+
+test('Connect explains ownership and manual recovery without offering a takeover', async () => {
+  for (const [owner, label] of [['standalone', 'the standalone Call.md app'], ['plugin', 'Call.md for Claude Code'], ['other', 'another copy of Call.md']]) {
+    const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: false, owner } } });
+    await new Promise(resolve => setImmediate(resolve));
+    await app.byId.get('nav-connect').click();
+    const row = app.doc.querySelector('.local-row');
+    assert.equal(row.querySelector('small').textContent, 'Connected to ' + label);
+    assert.equal(row.querySelector('.connect-actions button'), null);
+    const hint = row.querySelector('.info').getAttribute('aria-label');
+    assert.ok(hint.startsWith(owner === 'other' ? 'Open the copy of Call.md' : 'Turn off the connection there first.'));
+    assert.ok(hint.endsWith("remove only the call‑md server from Codex's MCP settings, then choose Add here."));
+  }
+});
+
+test('Connect offers only Turn off after partial removal', async () => {
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, cleanup: true, canTurnOff: true } } });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('small').textContent, 'Access is off. The entry is still in Codex');
+  assert.ok(row.querySelector('.info').dataset.tip.endsWith('Try Turn off again, or remove call‑md there.'));
+  assert.equal(row.querySelector('.button'), null);
+  await row.querySelector('.more').click();
+  assert.equal(app.doc.querySelector('.row-menu').textContent, 'Turn off');
+});
+
+test('Connect offers a single explicit restart with a quiet Later icon and no setup menu', async () => {
+  const sent = [];
+  const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: { state: 'running', id: 14 } } } }, msg => sent.push({ ...msg }));
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('small').textContent, 'ChatGPT needs a restart to use Call.md');
+  assert.equal(row.querySelector('.more'), null);
+  const later = row.querySelector('.icon-button');
+  assert.equal(later.getAttribute('aria-label'), 'Later');
+  assert.equal(later.dataset.tip, 'Later');
+  assert.ok(later.querySelector('svg'));
+  assert.equal(later.textContent, '');
+  assert.deepEqual(sent, []);
+  await later.click();
+  assert.deepEqual(sent, [{ type: 'chatgpt-later', offer: 14 }]);
+  assert.equal(row.querySelector('.tonal').textContent, 'Restart ChatGPT');
+  await row.querySelector('.tonal').click();
+  assert.deepEqual(sent.at(-1), { type: 'chatgpt-restart', offer: 14 });
+});
+
+test('Connect keeps the menu for every passive restart line and hides it while restarting', async () => {
+  for (const [state, line] of Object.entries({
+    restarting: 'Restarting ChatGPT…', manual: 'Quit ChatGPT yourself, then reopen it', done: 'ChatGPT is ready',
+    ready: 'Ready. Open ChatGPT to use Call.md', hint: 'Restart ChatGPT or Codex to use Call.md', codex: 'Start a new Codex session',
+  })) {
+    const app = mountListApp({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: { state, id: 1 } } } });
+    await new Promise(resolve => setImmediate(resolve));
+    await app.byId.get('nav-connect').click();
+    const row = app.doc.querySelector('.local-row');
+    assert.equal(row.querySelector('small').textContent, line);
+    const actions = row.querySelectorAll('.connect-actions button');
+    assert.deepEqual(actions.map(b => b.textContent), state === 'restarting' ? [] : ['⋯']);
+    assert.equal(Boolean(row.querySelector('.restart-arc')), state === 'restarting');
+    assert.equal(Boolean(row.querySelector('.assistant-mark.off')), state !== 'done');
+    if (state === 'manual') assert.equal(row.querySelector('small .info').dataset.tip, 'Clears once ChatGPT restarts');
+  }
+});
+
+test('Connect can turn off a newly added connection before its first use', async () => {
+  const sent = [];
+  const chatgpt = { shown: true, added: true, reached: false, restart: { state: 'ready', id: 1 } };
+  const app = mountListApp({ calls: [], localMcp: { chatgpt } }, msg => {
+    sent.push({ ...msg });
+    app.pushState({ calls: [], localMcp: { chatgpt: { shown: true, added: false } } });
+    return { ok: true };
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  await app.doc.querySelector('.local-row .more').click();
+  const items = app.doc.querySelectorAll('.row-menu button');
+  assert.deepEqual(items.map(item => item.textContent), ['Add again', 'Turn off']);
+  await items[1].click();
+  assert.deepEqual(sent, [{ type: 'local-mcp-off', app: 'chatgpt' }]);
+  assert.equal(app.doc.querySelector('.local-row .button').textContent, 'Add');
+  assert.equal(app.doc.querySelector('.restart-line'), null);
+});
+
+test('Connect explains a rejected reopen and keeps only the menu until a verified launch', async () => {
+  const { createRestart } = require('../lib/chatgpt-restart');
+  const target = { product: 'ChatGPT', file: '/fixture/ChatGPT.app', pid: 37, started: 10 };
+  const control = { inspect: async () => target, closeAndWait: async () => true, canReopen: async () => true };
+  const state = () => ({ calls: [], localMcp: { chatgpt: { shown: true, added: true, restart: manager.state() } } });
+  const manager = createRestart({
+    platform: 'darwin', connected: () => true, installed: () => true, control, lock: () => () => {},
+    reopen: async () => { throw new Error('launch rejected'); },
+    changed: () => app.pushState(state()),
+  });
+  const app = mountListApp(state(), msg => manager.restart(msg.offer));
+  await new Promise(resolve => setImmediate(resolve));
+  await app.byId.get('nav-connect').click();
+  await manager.afterAdd();
+  await app.doc.querySelector('.local-row .tonal').click();
+  const row = app.doc.querySelector('.local-row');
+  assert.equal(row.querySelector('.restart-line.failed').textContent, 'ChatGPT closed. Open it to use Call.md');
+  assert.equal(row.querySelector('small .info').dataset.tip, "Call.md couldn't reopen ChatGPT.");
+  assert.deepEqual(row.querySelectorAll('.connect-actions button').map(b => b.textContent), ['⋯']);
+  control.inspect = async () => ({ ...target, started: 11 });
+  await manager.recheck();
+  assert.equal(app.doc.querySelector('.restart-line'), null);
+  assert.ok(app.doc.querySelector('.local-row .more'));
 });

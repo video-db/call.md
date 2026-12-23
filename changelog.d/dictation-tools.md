@@ -1,1 +1,0 @@
-- Dictation tools such as Offrun no longer show up as meetings.

@@ -18,6 +18,13 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - Starting on a disk Call.md can't save to now says to check the disk.
 - Choose one language for new summaries, even when speakers switch languages.
 - A window recording that can't see the window now says what to do.
+- Rename calls, copy page links and delete recordings everywhere from the Calls list.
+- Switch themes and see your next meeting above calls grouped by day.
+- See your current recording and each call’s status in the Calls list.
+- Export Diagnostics shows which steps succeeded or failed when deleting a call.
+- Dictation tools such as Offrun no longer show up as meetings.
+- A wave follows live speech, and call lengths and times line up.
+- Track update progress in the sidebar and restart after your call finishes processing.
 
 ## 2.1.2
 

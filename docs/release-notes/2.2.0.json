@@ -84,6 +84,48 @@
       "text": "- A window recording that can't see the window now says what to do.",
       "number": 211,
       "type": "improvement"
+    },
+    {
+      "fragment": "call-row-actions.md",
+      "text": "- Rename calls, copy page links and delete recordings everywhere from the Calls list.",
+      "number": 253,
+      "type": "improvement"
+    },
+    {
+      "fragment": "calls-depth.md",
+      "text": "- Switch themes and see your next meeting above calls grouped by day.",
+      "number": 248,
+      "type": "improvement"
+    },
+    {
+      "fragment": "calls-list-refresh.md",
+      "text": "- See your current recording and each call’s status in the Calls list.",
+      "number": 247,
+      "type": "improvement"
+    },
+    {
+      "fragment": "delete-diagnostics.md",
+      "text": "- Export Diagnostics shows which steps succeeded or failed when deleting a call.",
+      "number": 254,
+      "type": "fix"
+    },
+    {
+      "fragment": "dictation-tools.md",
+      "text": "- Dictation tools such as Offrun no longer show up as meetings.",
+      "number": 252,
+      "type": "fix"
+    },
+    {
+      "fragment": "live-wave.md",
+      "text": "- A wave follows live speech, and call lengths and times line up.",
+      "number": 251,
+      "type": "improvement"
+    },
+    {
+      "fragment": "visible-updates.md",
+      "text": "- Track update progress in the sidebar and restart after your call finishes processing.",
+      "number": 249,
+      "type": "improvement"
     }
   ]
 }

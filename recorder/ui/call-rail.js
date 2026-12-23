@@ -302,7 +302,7 @@
   /**
    * The Allow row atop Ask, once a desktop app is added on Connect (state.localMcp): the only way a call is shared
    * (main grants each app 15 minutes on its own timer). One app: its name and Allow. Both: Allow opens Claude app,
-   * ChatGPT and Codex, Both. Allowed: "<who> can read · N min" with Stop, and ⋯ Also allow <the other>. Asking never
+   * ChatGPT and Codex, Both. Allowed: "<who> can read · N min" with Stop, and ⋮ Also allow <the other>. Asking never
    * shares.
    */
   function updateAllow(ctx) {
@@ -322,9 +322,10 @@
     const marks = el('span', 'allow-marks');
     for (const [id] of reading.length ? reading : apps) marks.append(targetMark(doc, id));
     marks.classList.toggle('off', !reading.length);
+    const label = el('span', 'allow-text');
     if (!reading.length) {
-      const label = el('span', 'allow-label', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][2]);
-      if (ctx.infoMark) label.append(' ', ctx.infoMark(`Lets ${allowName(apps)} on this computer read this call for 15 minutes.`));
+      label.append(el('span', 'allow-who', apps.length > 1 ? 'Claude and ChatGPT' : apps[0][3]));
+      if (ctx.infoMark) label.append(ctx.infoMark(`Lets ${allowName(apps)} on this computer read this call for 15 minutes.`));
       const go = button('Allow', 'button tonal small');
       if (apps.length > 1) go.addEventListener('click', () => ctx.openMenu && ctx.openMenu(go, [...apps.map(([, who, name]) => [name, () => allow([who])]), ['Both', () => allow(apps.map(([, who]) => who))]]));
       else go.addEventListener('click', () => allow([apps[0][1]]));
@@ -334,13 +335,18 @@
     }
     const soonest = Math.min(...reading.map(([, who]) => grants[who].until));
     const left = Math.max(1, Math.ceil((soonest - now) / 60000));
-    const label = el('span', 'allow-label', `${reading.map((a) => a[3]).join(' and ')} can read · ${left} min`); label.setAttribute('role', 'status');
-    if (ctx.infoMark) label.append(' ', ctx.infoMark(`${allowName(reading)} can read this call's title, time, summary and transcript until then.`));
+    const who = reading.length > 1 ? 'Both' : reading[0][3];
+    const time = el('span', 'allow-left');
+    time.append('· ', el('span', 'n', left), ' min');
+    label.setAttribute('role', 'status');
+    label.append(el('span', 'allow-who', `${who} can read`), ' ', time);
+    if (ctx.infoMark) label.append(ctx.infoMark(`${allowName(reading)} can read this call's title, time, summary and transcript until then.`));
     const stop = button('Stop', 'button small', () => ctx.action({ type: 'local-unshare', id: S.selected }));
     row.append(marks, label, stop);
     const others = apps.filter((a) => !reading.includes(a));
     if (others.length) {
-      const more = button('⋯', 'more', () => ctx.openMenu && ctx.openMenu(more, others.map(([, who, name]) => [`Also allow ${name}`, () => allow([who])])));
+      const more = button('', 'more', () => ctx.openMenu && ctx.openMenu(more, others.map(([, who, name]) => [`Also allow ${name}`, () => allow([who])])));
+      more.append(ctx.icon('more'));
       more.setAttribute('aria-label', 'More for sharing'); row.append(more);
     }
     // The countdown, and Allow again when the time is up.

@@ -137,6 +137,32 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     await give({});
     await p.locator('#ask-form').waitFor();
     const rail = p.locator('#call-rail');
+    // Both rail widths must leave the timer, info icon and actions on one line.
+    for (const width of [340, 260]) {
+      await rail.evaluate((node, px) => { node.style.width = px + 'px'; }, width);
+      for (const both of [false, true]) {
+        const grant = { id, until: Date.now() + 15 * 60000 };
+        await give({ localMcp: { claude: { added: true }, chatgpt: { added: true }, grants: { codex: grant, ...(both && { claude: grant }) } } });
+        const layout = await p.locator('#allow-row').evaluate(async row => {
+          await document.fonts.ready;
+          const rect = row.getBoundingClientRect();
+          const who = row.querySelector('.allow-who');
+          const parts = row.querySelectorAll('.target-mark, .allow-who, .allow-left, .info, .button, .more');
+          return {
+            height: rect.height, fits: row.scrollWidth <= row.clientWidth, clipped: who.scrollWidth > who.clientWidth,
+            centred: [...parts].every(part => {
+              const r = part.getBoundingClientRect();
+              return Math.abs(r.top + r.height / 2 - rect.top - rect.height / 2) < 1;
+            }),
+          };
+        });
+        assert.equal(layout.height, 44);
+        assert.ok(layout.fits && layout.centred, `Ask share row at ${width}px, both reading: ${both}`);
+        if (width === 340) assert.equal(layout.clipped, false);
+      }
+    }
+    await rail.evaluate(node => node.style.removeProperty('width'));
+    await give({});
     const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
     const look = () => p.evaluate(() => {
       const $ = (id) => document.getElementById(id), seen = (n) => Boolean(n) && n.getClientRects().length > 0;

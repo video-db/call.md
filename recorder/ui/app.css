@@ -529,6 +529,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .allow-marks .target-mark, .allow-marks .target-mark svg { flex: none; width: 16px; height: 16px; }
 .allow-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; font-size: 12.5px; line-height: 18px; font-weight: 560; white-space: nowrap; }
 .allow-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 880px) { .allow-text[role="status"] .allow-who { display: none; } }
 .allow-left { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .allow-left .n { display: inline-block; min-width: 2ch; text-align: right; }
 .allow-text .info { flex: none; width: 16px; vertical-align: 0; }

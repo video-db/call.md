@@ -651,7 +651,12 @@ test('Ask names one reader or Both and counts down to the first expiry', (t) => 
   t.after(() => { ctx.S.state = {}; Rail.updateAsk(ctx); }); // clear the countdown
   const label = () => {
     Rail.updateAsk(ctx);
-    return row.querySelector('.allow-text').textContent;
+    const text = row.querySelector('.allow-text');
+    if (Object.keys(grants).length) {
+      assert.equal(text.getAttribute('role'), 'status');
+      assert.equal(text.getAttribute('aria-label'), text.textContent);
+    }
+    return text.textContent;
   };
   assert.equal(label(), 'Claude and ChatGPT');
   grants.codex = { id: 'call', until: Date.now() + 15 * 60000 };

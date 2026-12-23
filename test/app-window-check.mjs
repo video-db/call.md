@@ -138,8 +138,10 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
     await p.locator('#ask-form').waitFor();
     const rail = p.locator('#call-rail');
     // Both rail widths must leave the timer, info icon and actions on one line.
+    const viewport = await p.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     for (const width of [340, 260]) {
-      await rail.evaluate((node, px) => { node.style.width = px + 'px'; }, width);
+      await p.setViewportSize({ ...viewport, width: width === 260 ? 880 : 1120 });
+      assert.equal((await rail.boundingBox()).width, width);
       for (const both of [false, true]) {
         const grant = { id, until: Date.now() + 15 * 60000 };
         await give({ localMcp: { claude: { added: true }, chatgpt: { added: true }, grants: { codex: grant, ...(both && { claude: grant }) } } });
@@ -150,7 +152,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
           const parts = row.querySelectorAll('.target-mark, .allow-who, .allow-left, .info, .button, .more');
           return {
             height: rect.height, fits: row.scrollWidth <= row.clientWidth, clipped: who.scrollWidth > who.clientWidth,
-            centred: [...parts].every(part => {
+            named: who.getClientRects().length > 0,
+            centred: [...parts].filter(part => part.getClientRects().length).every(part => {
               const r = part.getBoundingClientRect();
               return Math.abs(r.top + r.height / 2 - rect.top - rect.height / 2) < 1;
             }),
@@ -158,10 +161,11 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
         });
         assert.equal(layout.height, 44);
         assert.ok(layout.fits && layout.centred, `Ask share row at ${width}px, both reading: ${both}`);
+        assert.equal(layout.named, width === 340);
         if (width === 340) assert.equal(layout.clipped, false);
       }
     }
-    await rail.evaluate(node => node.style.removeProperty('width'));
+    await p.setViewportSize(viewport);
     await give({});
     const railShot = async (name) => { if (!shots) return; await sleep(400); await rail.screenshot({ path: path.join(shots, `${name}.png`) }); };
     const look = () => p.evaluate(() => {

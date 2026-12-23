@@ -379,8 +379,10 @@ async function request({ fetch, base, credential }, method, id, body) {
       redirect: 'error',
       signal: AbortSignal.timeout(20_000),
     });
-  } catch {
-    throw new PageError('Could not reach VideoDB. Try again later.');
+  } catch (error) {
+    const failure = new PageError('Could not reach VideoDB. Try again later.');
+    if (method === 'DELETE') failure.cause = { code: error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+    throw failure;
   }
   if (res.ok || (id && res.status === 404)) return res;
   if (res.status === 401) throw new PageError('Sign in again to share pages.', { status: 401, code: 'signed_out' });
@@ -1354,6 +1356,7 @@ class PageQueue {
       });
     } catch (error) {
       if (!current()) return;
+      remove?.onError?.(error);
       // A 404 can also mean this login cannot see the original page.
       if (error instanceof PageError && error.code === 'missing' && job.pageOwner !== this.owner(credential)) return pending('invalid');
       if (job?.posting && error instanceof PageError && error.code === 'account_unavailable') return pending('failed');
@@ -1623,7 +1626,7 @@ class PageQueue {
     return result;
   }
 
-  async remove(id, { timeoutMs } = {}) {
+  async remove(id, { timeoutMs, onError } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
@@ -1642,7 +1645,7 @@ class PageQueue {
     const posting = job.posting;
     const owner = this.owner();
     const recovering = job.generation?.recovery;
-    const intent = { isCurrent, owner, posting, cancellingRestore: job.generation?.restore && !posting };
+    const intent = { isCurrent, owner, posting, onError, cancellingRestore: job.generation?.restore && !posting };
     if (posting && posting.owner === owner) {
       posting.takeDown = true;
       posting.persist?.();
@@ -1721,6 +1724,7 @@ class PageQueue {
         if (!isCurrent() || this.closed) return pending();
         initial = this.verifiedPage(initial, read);
       } catch (error) {
+        intent.onError?.(error);
         const message = error.denied
           ? 'This page belongs to another account. Sign in with that account to take it down.'
           : "Couldn't take down this page right now. Try again later.";

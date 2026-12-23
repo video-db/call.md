@@ -65,9 +65,13 @@ function writeJson(file, value, mode = FILE_MODE, renameOptions) {
 const READ_BUSY = Symbol('read busy');
 const TRANSIENT_IO = new Set([...TRANSIENT, 'EINTR', 'EMFILE', 'ENFILE', 'EIO', 'ENOMEM', 'ESTALE', 'ETIMEDOUT']);
 
+function readJsonStrict(file) {
+  return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+}
+
 function readJson(file, fallback = null, busy = fallback) {
   try {
-    return JSON.parse(fs.readFileSync(userPath(file), 'utf8'));
+    return readJsonStrict(file);
   } catch (error) {
     return TRANSIENT_IO.has(error?.code) ? busy : fallback;
   }
@@ -145,6 +149,7 @@ module.exports = {
   writeFileAtomic,
   writeJson,
   readJson,
+  readJsonStrict,
   READ_BUSY,
   readInfo,
   withInfo,

@@ -22,9 +22,9 @@ function callDir(dataDir, id) {
   } catch { return null; }
 }
 
-function callInfo(dataDir, id) {
+function callInfo(dataDir, id, read = store.readJson) {
   const dir = callDir(dataDir, id);
-  const info = dir && store.readJson(path.join(dir, 'info.json'), null);
+  const info = dir && read(path.join(dir, 'info.json'));
   return info && typeof info === 'object' ? { dir, info } : null;
 }
 

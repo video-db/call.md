@@ -1,1 +1,0 @@
-- ChatGPT and Codex stay connected to the copy of Call.md you chose.

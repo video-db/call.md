@@ -11,7 +11,11 @@
       "fragment": "chatgpt-desktop-calls.md",
       "text": "- ChatGPT and Codex can read a call you allow, for 15 minutes.",
       "number": 199,
-      "type": "improvement"
+      "type": "improvement",
+      "related": [
+        257,
+        259
+      ]
     },
     {
       "fragment": "claude-desktop-calls.md",
@@ -120,6 +124,24 @@
       "text": "- Track update progress in the sidebar and restart after your call finishes processing.",
       "number": 249,
       "type": "improvement"
+    },
+    {
+      "fragment": "codex-entry-owner.md",
+      "text": "- ChatGPT and Codex stay connected to the copy of Call.md you chose.",
+      "number": 260,
+      "type": "fix"
+    },
+    {
+      "fragment": "chatgpt-restart.md",
+      "text": "- You can restart ChatGPT from Call.md after connecting.",
+      "number": 261,
+      "type": "fix"
+    },
+    {
+      "fragment": "conductor-dictation.md",
+      "text": "- Conductor’s dictation no longer shows up as a meeting.",
+      "number": 262,
+      "type": "fix"
     }
   ]
 }

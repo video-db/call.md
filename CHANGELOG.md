@@ -24,6 +24,9 @@ The standalone app updates itself from 2.0.5 onwards. For earlier versions, inst
 - Dictation tools such as Offrun no longer show up as meetings.
 - A wave follows live speech, and call lengths and times line up.
 - Track update progress in the sidebar and restart after your call finishes processing.
+- ChatGPT and Codex stay connected to the copy of Call.md you chose.
+- You can restart ChatGPT from Call.md after connecting.
+- Conductor’s dictation no longer shows up as a meeting.
 
 ## 2.1.2
 

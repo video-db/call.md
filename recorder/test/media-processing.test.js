@@ -2698,6 +2698,54 @@ test('Delete refuses conflicting POST evidence on a legacy-looking link', async 
   assert.ok(fs.existsSync(f.info));
 });
 
+test('Delete checks the journal and bound media again after waiting for page credentials', async t => {
+  for (const change of ['receipt', 'journal', 'folder']) {
+    const f = deleteLog(t);
+    const waiting = Promise.withResolvers();
+    const credential = Promise.withResolvers();
+    f.rec.d.auth.credential = () => { waiting.resolve(); return credential.promise; };
+    let sent = 0;
+    f.rec.pages.fetch = async () => { sent++; return new Response(null, { status: 204 }); };
+    const original = f.read();
+    const task = f.rec.deletes.start(id, true);
+    await waiting.promise;
+    const file = f.rec.deletes.file(id);
+    const entry = store.readJsonStrict(file);
+    const dir = f.rec.deletes.tombstone(id);
+    assert.equal(entry.page, original.shared_page.id);
+    assert.deepEqual(entry.assets, [video.videoId, asset.assetId]);
+    assert.equal(entry.directory, require('../lib/delete-journal').fingerprint(fs.lstatSync(dir, { bigint: true })));
+    if (change === 'journal') store.writeJson(file, { ...entry, assets: ['replacement'] });
+    if (change === 'receipt') {
+      const { MediaReceipt, revision } = require('../lib/media-job');
+      const key = revision(original);
+      store.writeJson(MediaReceipt.path(f.rec.d.dataDir, key), { revision: key, next: { status: 'ready', video_id: 'replacement' } });
+    }
+    if (change === 'folder') {
+      fs.renameSync(dir, dir + '-original');
+      fs.cpSync(dir + '-original', dir, { recursive: true });
+    }
+    credential.resolve('a1');
+    assert.deepEqual(await task, { ok: false, accepted: true }, change);
+    assert.equal(sent, 0);
+    assert.ok(fs.existsSync(file));
+    assert.deepEqual(removed(f), []);
+  }
+});
+
+test('Delete refuses a new asset after waiting for the media client', async t => {
+  const f = actionFixture(t, 'title');
+  const client = await f.rec.client();
+  f.rec.client = async () => {
+    const info = store.readJsonStrict(frozen(f));
+    store.writeJson(frozen(f), { ...info, export: { ...info.export, video_id: 'replacement' } });
+    return client;
+  };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+  assert.deepEqual(removed(f), []);
+  assert.ok(fs.existsSync(frozen(f)) && fs.existsSync(f.rec.deletes.file(id)));
+});
+
 test('Delete refuses uncertain page evidence before isolating any file', async t => {
   const f = actionFixture(t, 'title');
   store.writeJson(f.info, { ...f.read(), page_pending: { post_in_flight: true } });

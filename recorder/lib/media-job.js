@@ -38,11 +38,15 @@ class MediaPaused extends Error {}
 // A missing receipt is distinct from one we cannot read. Keep a reply
 // in memory until the local commit succeeds, even if both files are busy.
 class MediaReceipt {
+  static path(dataDir, key) {
+    return path.join(dataDir, 'media', key + '.json');
+  }
+
   constructor(recorder, key) {
     this.answers = recorder.mediaAnswers;
     this.key = key;
     this.cacheKey = key;
-    this.file = path.join(recorder.d.dataDir, 'media', key + '.json');
+    this.file = MediaReceipt.path(recorder.d.dataDir, key);
   }
 
   stored(required = false, read = store.readJson) {
@@ -266,4 +270,4 @@ class MediaJob {
   }
 }
 
-module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner, revision };

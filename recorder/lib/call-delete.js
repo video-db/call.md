@@ -8,7 +8,7 @@ const store = require('./store');
 const J = require('./delete-journal');
 const local = require('./delete-local');
 const { callInfo } = require('./app-data');
-const { MediaJob, MediaPaused, MediaReceipt } = require('./media-job');
+const { MediaJob, MediaPaused, MediaReceipt, revision } = require('./media-job');
 const { isAuthError } = require('./videodb');
 
 // Only fixed categories reach diagnostics. Even an error code or a journal
@@ -128,11 +128,11 @@ class CallDeletes {
     const byId = new Map(calls.map(row => [row.id, row]));
     // A readable journal can supply a retry even when the isolated
     // folder is locked. Never hide an ordinary row with that evidence.
-    for (const { id, row, step } of this.heldRows.values()) {
-      if (!byId.has(id)) byId.set(id, { ...row, deletion: step });
+    for (const { id, row, step, generation } of this.heldRows.values()) {
+      if (!byId.has(id)) byId.set(id, { ...row, deletion: step, deleteProof: generation });
     }
     for (const [id, entry] of this.pending) {
-      byId.set(id, { ...entry.row, deletion: this.rowState(id) });
+      byId.set(id, { ...entry.row, deletion: this.rowState(id), deleteProof: entry.generation });
     }
     return [...byId.values()].sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id));
   }
@@ -356,7 +356,31 @@ class CallDeletes {
       (mediaWrites && [...mediaWrites].some(job => job.id === id));
   }
 
-  prepare(id) {
+  targets(entry, info) {
+    const receipt = new MediaReceipt(this.rec, revision(info));
+    // A cached reply must never conceal a replacement on disk.
+    const next = receipt.stored(Object.hasOwn(info, 'media_pending'), store.readJsonStrict);
+    const cached = this.rec.mediaAnswers.get(receipt.key);
+    if ((cached && JSON.stringify(cached.next) !== JSON.stringify(next)) ||
+        next?.status === 'starting' || (info.media_pending && !next)) throw failed('unknown_media');
+    const { jobs, remaining } = media(next ? { ...info, export: next } : info);
+    return { proof: local.deleteProof(entry.directory, info, next), jobs: [...jobs], assets: remaining };
+  }
+
+  verifyTargets(entry, { dir, info }) {
+    const { proof, jobs, assets } = this.targets(entry, info);
+    J.check(proof === entry.proof && info.collection_id === entry.collection && info.capture_session_id === entry.session &&
+      (!info.media_owner || info.media_owner === entry.owner) &&
+      JSON.stringify([jobs, assets]) === JSON.stringify([entry.jobs, entry.assets]));
+    if (entry.page !== undefined || info.shared_page || info.page_creation || info.page_pending) {
+      const page = this.rec.pages.deletionTarget(dir, entry.id, {
+        ...info, media_owner: entry.owner, page_owner: info.page_owner || entry.owner,
+      });
+      J.check(page === entry.page);
+    }
+  }
+
+  prepare(id, proof) {
     const rec = this.rec;
     if (this.writer(id) || rec.closed || rec.quitting || rec.m?.id === id) throw failed('busy');
     const call = callInfo(rec.d.dataDir, id, store.readJsonStrict);
@@ -364,14 +388,9 @@ class CallDeletes {
     if (!info?.ended_at || info.meeting_id !== id || info.status === 'recording' ||
         info.export?.status === 'pending' || (info.status === 'processing' && !['failed', 'ready'].includes(info.export?.status))) throw failed('busy');
     const entry = local.confirmation(id, call.dir, info);
-    const job = new MediaJob(rec, id, info);
-    const receipt = new MediaReceipt(rec, job.expected);
-    const next = receipt.read(Object.hasOwn(info, 'media_pending'), store.readJsonStrict);
-    if (next?.status === 'starting' || (info.media_pending && !next)) throw failed('unknown_media');
-    const { jobs, remaining } = media(next ? { ...info, export: next } : info);
-    entry.jobs = [...jobs];
-    entry.assets = remaining;
-    const hasMedia = jobs.size || remaining.length;
+    Object.assign(entry, this.targets(entry, info));
+    if (proof !== undefined && proof !== entry.proof) throw failed('unknown');
+    const hasMedia = entry.jobs.length || entry.assets.length;
     if (hasMedia && !valid(entry.collection)) throw failed('unknown_media');
     const verify = () => {
       if (hasMedia || info.shared_page || info.page_creation || info.page_pending) {
@@ -387,7 +406,7 @@ class CallDeletes {
       if (!owner || !entry.session || !entry.collection) throw failed('signed_out');
       const proof = hash('sha256', JSON.stringify([id, entry.session, entry.collection, owner]));
       if (info.media_denied?.includes(proof)) throw failed('auth');
-      return job.checkCapture(owner, entry.session, entry.collection).then(result => {
+      return new MediaJob(rec, id, info).checkCapture(owner, entry.session, entry.collection).then(result => {
         if (result?.proof !== true) throw failed('auth');
         entry.owner = owner;
         return verify();
@@ -396,7 +415,7 @@ class CallDeletes {
     return verify();
   }
 
-  start(id, confirmed = false, { resumed = false, entry, background = false, end } = {}) {
+  start(id, confirmed = false, { resumed = false, entry, background = false, end, proof } = {}) {
     if (this.running.has(id)) return this.running.get(id);
     const attempt = ++this.attempt;
     const log = (msg, fields = {}) => {
@@ -416,7 +435,7 @@ class CallDeletes {
     const admit = prepared => {
       if (prepared) {
         if (this.writer(id) || this.rec.closed || this.rec.quitting || this.rec.m?.id === id) throw failed('busy');
-        local.inspect(prepared);
+        this.verifyTargets(prepared, local.inspect(prepared));
         J.sweep(file);
         try {
           J.save(file, prepared);
@@ -441,6 +460,7 @@ class CallDeletes {
       const held = this.heldRows.get(file);
       if (entry || held || this.pending.has(id)) {
         const previous = this.pending.get(id) || held;
+        if (proof !== undefined && (confirmed || proof !== previous?.generation)) return reject();
         entry ??= J.read(file);
         if (!entry || (previous && previous.generation !== entry.generation)) return reject();
         if (!resumed) this.current(file, entry);
@@ -448,7 +468,7 @@ class CallDeletes {
         admit();
       } else {
         if (!confirmed || this.blocked.has(file) || J.read(file)) return reject();
-        const prepared = this.prepare(id);
+        const prepared = this.prepare(id, proof);
         if (prepared?.then) lookup = prepared;
         else admit(prepared);
       }
@@ -502,6 +522,7 @@ class CallDeletes {
     const guard = key => {
       const snapshot = current();
       if (!snapshot.isolated || generation !== rec.balanceAccount || !owner || rec.pages.owner(key) !== owner) throw failed('signed_out');
+      this.verifyTargets(entry, snapshot);
       return snapshot;
     };
     if (entry.phase === 'prepared' || entry.phase === 'restoring') {
@@ -530,10 +551,8 @@ class CallDeletes {
     if (['local', 'cleanup'].includes(entry.phase)) J.sweep(file, entry);
     if (entry.phase === 'page') {
       if (entry.page) {
-        const { info, dir } = guard();
-        const target = rec.pages.deletionTarget(dir, id, { ...info, media_owner: owner, page_owner: info.page_owner || owner });
-        J.check(target === entry.page);
-        await rec.pages.removeBound(target, owner, guard, rec.t.deletePageMs ?? 30_000);
+        guard();
+        await rec.pages.removeBound(entry.page, owner, guard, rec.t.deletePageMs ?? 30_000);
       }
       save({ phase: 'media', step: 'media' });
       done('page');

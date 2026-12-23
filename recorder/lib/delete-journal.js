@@ -92,6 +92,10 @@ function read(file) {
 function current(file, entry) {
   const saved = read(file);
   check(saved && saved.generation === entry.generation && saved.serial === entry.serial);
+  // A serial alone cannot detect a changed target under the same generation.
+  // Do not repeatedly serialize the transcript during local cleanup.
+  const binding = ({ display, ...rest }) => JSON.stringify(rest);
+  check(binding(saved) === binding(entry));
   return saved;
 }
 

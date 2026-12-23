@@ -4095,7 +4095,7 @@ async function appAction(msg) {
     case 'update-restart': return restartForUpdate();
     case 'toggle-theme': return toggleTheme();
     case 'rename-call': return recorder.renameCall(msg.id, msg.title);
-    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, msg.confirmed === true) : { ok: false };
+    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, msg.confirmed === true, { proof: msg.deleteProof ?? null }) : { ok: false };
     case 'copy-existing-page': {
       if (DELETE_ENABLED && recorder.deletes.checking.has(msg.id)) return { ok: false };
       const { pageUrl } = callPageState(msg.id);

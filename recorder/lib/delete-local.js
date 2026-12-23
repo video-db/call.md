@@ -20,6 +20,12 @@ function inventory(dir) {
   return fs.readdirSync(dir).map(name => [name, stamp(stat(path.join(dir, name)))]);
 }
 
+// The renderer only receives an opaque reference to the listed capture.
+// Include the full export tree and the revision-matched media reply.
+function deleteProof(directory, info, next) {
+  return hash('sha256', JSON.stringify([directory, info, next]));
+}
+
 function confirmation(id, dir, info) {
   const s = stat(dir);
   check(s?.isDirectory() && !stat(P.deletionFolder(id)));
@@ -160,4 +166,4 @@ function finish(rec, entry, file, current) {
   if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
 }
 
-module.exports = { Replacement, confirmation, inspect, move, exclusiveMove, display, finish };
+module.exports = { Replacement, deleteProof, confirmation, inspect, move, exclusiveMove, display, finish };

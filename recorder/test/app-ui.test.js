@@ -1353,6 +1353,44 @@ test('Delete rejects special metadata before opening it', async t => {
   assert.ok(!fs.existsSync(f.journal));
 });
 
+test('Delete confirmation cannot follow a replacement capture', async t => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  for (const change of ['capture', 'directory', 'page', 'video', 'track', 'unchanged']) {
+    const f = deleteFixture(t);
+    const info = JSON.parse(fs.readFileSync(f.info));
+    const events = [];
+    Object.assign(f.rec, { t: {}, client: async () => ({ deleteAsset: async (_, asset) => events.push(asset) }) });
+    Object.assign(f.rec.pages, { owner: () => 'owner', deletionTarget: (_dir, _id, value) => value.shared_page.id,
+      removeBound: async page => events.push(page) });
+    Object.assign(info, { media_owner: 'owner', shared_page: { id: 'page' },
+      export: { status: 'ready', video_id: 'video', tracks: [{ asset_id: 'track' }] } });
+    fs.writeFileSync(f.info, JSON.stringify(info));
+    const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
+    const calls = await require('../lib/app-data').listCalls(f.rec.d.dataDir);
+    let result;
+    const app = mountListApp({ calls }, async msg => (result = await dispatch(msg)));
+    await tick();
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+    if (change === 'directory') {
+      fs.renameSync(f.dir, f.dir + '-original');
+      fs.mkdirSync(f.dir);
+    }
+    if (change === 'capture') info.capture_session_id = 'replacement';
+    if (change === 'page') info.shared_page.id = 'replacement';
+    if (change === 'video') info.export.video_id = 'replacement';
+    if (change === 'track') info.export.tracks[0].asset_id = 'replacement';
+    if (change !== 'unchanged') fs.writeFileSync(f.info, JSON.stringify(info));
+    await app.doc.querySelector('.delete-call .danger').click();
+    assert.equal(result.accepted, change === 'unchanged', change);
+    assert.equal(app.byId.get('notice').hidden, change === 'unchanged');
+    assert.deepEqual(events, change === 'unchanged' ? ['page', 'video', 'track'] : []);
+    assert.equal(fs.existsSync(f.info), change !== 'unchanged');
+    assert.ok(!fs.existsSync(f.journal));
+  }
+});
+
 test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
   const f = deleteFixture(t);
   let checkpoint;

@@ -774,9 +774,9 @@
     else input.select();
   }
 
-  async function deleteCall(id, confirmed) {
+  async function deleteCall({ id, deleteProof }, confirmed) {
     try {
-      const reply = await invoke({ type: 'delete-call', id, confirmed });
+      const reply = await invoke({ type: 'delete-call', id, confirmed, ...(deleteProof && { deleteProof }) });
       if (reply?.accepted === false) actionFailure(reply);
     } catch {
       actionFailure();
@@ -797,7 +797,7 @@
     const buttons = el('div');
     buttons.append(button('Cancel', '', () => dialog.close()), button('Delete', 'danger', () => {
       dialog.close();
-      return deleteCall(call.id, true);
+      return deleteCall(call, true);
     }));
     dialog.append(heading, detail, lines, buttons);
     dialog.addEventListener('close', () => { dialog.remove(); more.focus({ preventScroll: true }); });
@@ -813,7 +813,7 @@
         if (spec.control) return action({ type: 'live-control', id: call.id, control: spec.control });
         if (spec.icon === 'pencil') return editTitle(row, call);
         if (spec.icon === 'link') return action({ type: 'copy-existing-page', id: call.id });
-        if (spec.icon === 'trash') return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
+        if (spec.icon === 'trash') return call.deletion ? deleteCall(call, false) : confirmDelete(call, more);
       }, spec]));
     });
     more.disabled = !!call.deletionHeld;

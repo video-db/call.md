@@ -5200,7 +5200,9 @@ class Recorder {
       const unknownValue = (v) => v !== undefined && typeof v !== 'boolean';
       const current = now.label?.video_id === videoId ? now.label.indexed : undefined;
       let indexedNow = false;
-      if (r.indexed === true) indexedNow = true;
+      // A rename never requested an index. Only the latest label knows its outcome.
+      if (renameOnly) indexedNow = current;
+      else if (r.indexed === true) indexedNow = true;
       else if (unknownValue(prior)) indexedNow = prior;
       else if (alreadyIndexed) indexedNow = current === true ? true : unknownValue(current) ? current : false;
       const label = { video_id: videoId, named: r.named, indexed: indexedNow, at: new Date().toISOString() };

@@ -2536,10 +2536,12 @@ for (const busyRecord of [true, false]) {
 
 test('a transient journal read on an unaffected call defers only that call and resumes it once', async t => {
   const f = actionFixture(t, 'title');
+  const journal = f.rec.deletes.file(id);
   const read = fs.lstatSync;
   let busy = true;
   t.mock.method(fs, 'lstatSync', (file, ...args) => {
-    if (file === f.rec.deletes.file(id) && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    // Fail the journal probe itself, leaving temporary path validation intact.
+    if (file === journal && args[0]?.bigint && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
     return read(file, ...args);
   });
   const resumed = [];

@@ -1024,7 +1024,7 @@ test('Connect keeps Turn off reachable for a disconnected owner before refresh',
   await new Promise(resolve => setImmediate(resolve));
   await app.byId.get('nav-connect').click();
   const row = app.doc.querySelector('.local-row');
-  assert.ok(row.textContent.includes('Add'));
+  assert.deepEqual(row.querySelectorAll('.connect-actions button').map(b => b.textContent), ['Add', '⋯']);
   await row.querySelector('.more').click();
   assert.equal(app.doc.querySelector('.row-menu button').textContent, 'Turn off');
 });

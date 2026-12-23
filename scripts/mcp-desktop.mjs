@@ -7,7 +7,7 @@
 // It speaks MCP over standard input and output with the protocol code of scripts/mcp-server.mjs, and reaches the
 // running app only through the app's control server (127.0.0.1, the token in recorder.json): it opens no port, runs
 // no command and reads no meeting file itself. The app answers only once the person added an assistant on its Connect
-// page (recorder/lib/local-mcp.js); unknown assistants receive a reconnect hint.
+// page (recorder/lib/local-mcp.js). Only a bound Codex route gets the ChatGPT reconnect instructions.
 //
 // Codex supplies the owning recorder's directory and ID. Without arguments (Claude Desktop and legacy setups) the
 // server uses the standalone folder.
@@ -173,16 +173,16 @@ export function post(app, route, body) {
 const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
 
 /** A tool call: checked arguments, one request, and the app's answer as text. */
-export async function callDesktopTool(tool, args, { env = process.env, find = findApp, send = post } = {}) {
+export async function callDesktopTool(tool, args, { env = process.env, route = [], find = findApp, send = post } = {}) {
   const problem = argumentProblem(tool, args);
   if (problem) return text(problem, true);
   const token = typeof env[TOKEN_ENV] === 'string' ? env[TOKEN_ENV].trim() : '';
   if (!token) return text(OFF, true); // not added on Connect: nothing to ask with
-  const app = find(env);
+  const app = find(env, route);
   if (!app) return text(NOT_OPEN, true);
   const r = await send(app, tool.route, { ...tool.body(args || {}), assistant_token: token });
   if (r.error) return text(NOT_OPEN, true);
-  if (r.status === 404) return text(RECONNECT, true);
+  if (r.status === 404) return text(route.length === 2 ? RECONNECT : OFF, true);
   if (r.status === 401) return text(NOT_OPEN, true); // recorder.json from an earlier run
   if (r.status !== 200 || !r.body || typeof r.body !== 'object') return text('Call.md could not do that.', true);
   if (r.body.ok === false) return text(String(r.body.message || 'Call.md could not do that.'), true);
@@ -192,13 +192,13 @@ export async function callDesktopTool(tool, args, { env = process.env, find = fi
 
 function main() {
   process.stdout.on('error', () => process.exit(0));
-  const find = (env) => findApp(env, process.argv.slice(2));
+  const route = process.argv.slice(2);
   const server = createServer({
     send: (message) => process.stdout.write(`${JSON.stringify(message)}\n`),
     tools: DESKTOP_TOOLS,
     instructions: DESKTOP_INSTRUCTIONS,
     serverInfo: DESKTOP_SERVER_INFO,
-    call: (tool, args, { env }) => callDesktopTool(tool, args, { env, find }),
+    call: (tool, args, { env }) => callDesktopTool(tool, args, { env, route }),
   });
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   lines.on('line', (line) => {

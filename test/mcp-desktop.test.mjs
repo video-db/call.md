@@ -47,8 +47,8 @@ async function app({ on = true } = {}) {
 }
 
 /** The server as a host starts it, spoken to over standard input and output. */
-function session(env, server = SERVER) {
-  const child = spawn(process.execPath, [server], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+function session(env, server = SERVER, route = []) {
+  const child = spawn(process.execPath, [server, ...route], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map();
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const m = JSON.parse(line);
@@ -125,7 +125,27 @@ test('Codex speaks only to the bound profile, and malformed routes never try sta
   }
   fs.unlinkSync(path.join(plugin.data, 'recorder.json'));
   assert.equal(findApp(standalone.env, route), null);
+});
+
+test('a recorder 404 on the bound Codex route gives the ChatGPT reconnect instructions', async (t) => {
+  const a = await app({ on: false });
+  const route = [a.data, require('../recorder/lib/paths').profileId(a.data)];
+  const s = session({ ...a.env, CALL_MD_STANDALONE_DATA: tmp() }, SERVER, route);
+  t.after(async () => { await s.close(); a.server.close(); });
+  const reply = await s.ask('tools/call', { name: 'call_context', arguments: {} });
+  assert.equal(reply.result.isError, true);
+  assert.equal(textOf(reply), RECONNECT);
   assert.equal(RECONNECT, 'Reconnect in Call.md › Connect, then restart ChatGPT.');
+});
+
+test('a recorder 404 without a route keeps the Claude Desktop and legacy off message', async (t) => {
+  const a = await app({ on: false });
+  const s = session(a.env);
+  t.after(async () => { await s.close(); a.server.close(); });
+  const reply = await s.ask('tools/call', { name: 'call_context', arguments: {} });
+  assert.equal(reply.result.isError, true);
+  assert.equal(textOf(reply), OFF);
+  assert.equal(OFF, 'Call.md has this turned off.');
 });
 
 test('with the pilot off, or the app closed, every tool says so and nothing else', async (t) => {
@@ -133,7 +153,7 @@ test('with the pilot off, or the app closed, every tool says so and nothing else
   t.after(() => a.server.close());
   for (const tool of DESKTOP_TOOLS) {
     const args = tool.name === 'finish_check' ? { challenge: 'x', calendar_result: 'read' } : tool.name === 'save_upcoming_meetings' ? { events: [] } : {};
-    assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, RECONNECT, tool.name);
+    assert.equal((await callDesktopTool(tool, args, { env: a.env })).content[0].text, OFF, tool.name);
     assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_STANDALONE_DATA: tmp() } })).content[0].text, NOT_OPEN, tool.name);
     assert.equal((await callDesktopTool(tool, args, { env: { ...a.env, CALL_MD_ASSISTANT_TOKEN: '' } })).content[0].text, OFF, `${tool.name}: no token of its own`);
   }

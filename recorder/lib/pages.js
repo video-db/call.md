@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
+const { deadline } = require('./deadline');
 const { userPath } = require('./paths');
 const R = require('./review');
 const { playable, playerLink, pageStream } = require('./player');
@@ -1622,13 +1623,14 @@ class PageQueue {
     return result;
   }
 
-  async remove(id) {
+  async remove(id, { timeoutMs } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
     // clicks and updates cannot inherit permission to restore a removed page.
     const removal = Promise.withResolvers();
-    const isCurrent = () => this.pageGenerations.get(id) === removal.promise;
+    let active = true;
+    const isCurrent = () => active && this.pageGenerations.get(id) === removal.promise;
     this.pageGenerations.set(id, removal.promise);
     this.reads.delete(id);
     this.copies.delete(id);
@@ -1671,7 +1673,7 @@ class PageQueue {
           intent.legacy = first.shared_page?.id;
         }
       }
-      result = await store.withInfo(file, initial => this.removeOwned(id, initial, job, intent), {
+      const operation = store.withInfo(file, initial => this.removeOwned(id, initial, job, intent), {
         read: () => {
           if (saved === store.READ_BUSY) {
             saved = readReceipt(this.acknowledgementFile(id));
@@ -1686,6 +1688,7 @@ class PageQueue {
         },
         cancelled: () => this.closed || !isCurrent(),
       });
+      result = await (timeoutMs == null ? operation : deadline(operation, timeoutMs, 'Page removal timed out'));
       if (result?.status === 'uncertain' || (result?.status === 'invalid' && (posting?.accepted || intent.creation || needsReceipt))) {
         const message = posting?.accepted && !job.removal
           ? 'The page is still up. Choose Take Down again to remove it.'
@@ -1694,6 +1697,9 @@ class PageQueue {
       }
       return result;
     } finally {
+      // Invalidate delayed reads, credentials and local commits before
+      // releasing the removal lock or making a retry available.
+      active = false;
       intent.release?.();
       // An overlapping copy must not obscure the removal warning.
       removal.resolve(result?.ok ? pending('removed') : result || pending('invalid'));
@@ -1732,7 +1738,7 @@ class PageQueue {
             info.shared_page || JSON.stringify(info.page_pending) !== work) return pending('invalid');
         this.applyRemoval(info);
         try {
-          store.writeJson(this.file(id), info);
+          store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
         } catch (error) {
           if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
           throw error;
@@ -1764,7 +1770,7 @@ class PageQueue {
       const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: target,
         target: pageKey(id, current), creationAttempt: current.page_creation?.attempt, binding: intent.guard.binding };
       job.removal = ack;
-      return this.saveResponse(id, intent.guard, () => ack, info => {
+      return this.saveResponse(id, intent.guard, () => isCurrent() ? ack : null, info => {
         if (!isCurrent()) return pending();
         // A late DELETE acknowledges only the ID it targeted.
         const newer = uncertainPage(info);
@@ -1784,7 +1790,7 @@ class PageQueue {
           if (removalTarget(id, intent, info) !== target) return pending('invalid');
           this.applyRemoval(info);
           try {
-            store.writeJson(this.file(id), info);
+            store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
           } catch (error) {
             if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
             throw error;
@@ -1793,7 +1799,7 @@ class PageQueue {
         job.dirty = false;
         if (!this.closed) this.changed(id, pending('removed'), info);
         return { ok: true, meeting_id: id, title: info.title, message: 'Page taken down' };
-      });
+      }, { cancelled: () => !isCurrent() });
     }, { cancelled: () => this.closed || !isCurrent() });
   }
 

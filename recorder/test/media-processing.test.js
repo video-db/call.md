@@ -2656,3 +2656,48 @@ test('a same-minute recording gets its own writers while the deleted call is sti
   assert.equal(store.readJson(path.join(second.dir, 'coach.json')).review.headline, 'Second call');
   assert.equal(rec.writing.size, 0);
 });
+
+test('Delete times out a locked unsent page and invalidates the write before offering retry', async t => {
+  const f = actionFixture(t, 'title');
+  store.writeJson(f.info, { ...f.read(), page_pending: {} });
+  f.rec.t.deletePageMs = 60;
+  let busy = true, attempts = 0;
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.info) {
+      attempts++;
+      if (busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    }
+    return rename(from, to);
+  });
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.equal(f.rec.deletes.state(id), 'page');
+  assert.ok(attempts >= 1);
+  const stopped = attempts;
+  busy = false;
+  await tick(120);
+  assert.equal(attempts, stopped, 'a late retry cannot acknowledge the unsent page');
+  assert.deepEqual(f.read().page_pending, {});
+  assert.deepEqual(f.requests, []);
+  assert.ok((await f.rec.deletes.start(id)).ok);
+  assert.deepEqual(removed(f), [video.videoId]);
+  assert.equal(f.read(), null);
+});
+
+test('a late page credential cannot dispatch a timed-out Delete', async t => {
+  const f = actionFixture(t, 'title');
+  store.writeJson(f.info, { ...f.read(), shared_page: { id: 'original' } });
+  f.rec.t.deletePageMs = 60;
+  const credential = Promise.withResolvers();
+  let asked = false, sends = 0;
+  f.rec.d.auth.credential = () => { asked = true; return credential.promise; };
+  f.rec.pages.fetch = async () => { sends++; return Response.json({}); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  assert.equal(asked, true);
+  assert.equal(f.rec.deletes.state(id), 'page');
+  credential.resolve('a1');
+  await tick();
+  assert.equal(sends, 0);
+  assert.ok(f.read().shared_page);
+  assert.deepEqual(removed(f), []);
+});

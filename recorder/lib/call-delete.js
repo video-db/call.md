@@ -159,7 +159,7 @@ class CallDeletes {
     if (entry.step === 'page') {
       if (info.media_owner && rec.pages.owner() !== info.media_owner && (info.shared_page || info.page_pending)) throw new Error('Account changed');
       if (info.shared_page || info.page_pending || info.page_creation || rec.pages.hasWork(id)) {
-        const result = await rec.pages.remove(id);
+        const result = await rec.pages.remove(id, { timeoutMs: rec.t.deletePageMs ?? 30_000 });
         if (!result?.ok && !current().info.page_removed) throw new Error('Page still present');
       }
       entry.step = 'media';

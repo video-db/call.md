@@ -11,10 +11,6 @@ const { check, stat, fingerprint } = J;
 
 class Replacement extends Error {}
 
-function tombstone(id) {
-  return P.userPath(path.join(P.meetingsRoot(), '.deleting-' + hash('sha256', id)));
-}
-
 function stamp(s) {
   check(s?.isFile() && s.nlink === 1n);
   return [fingerprint(s), s.size, s.mtimeNs, s.ctimeNs].join(':');
@@ -26,7 +22,7 @@ function inventory(dir) {
 
 function confirmation(id, dir, info) {
   const s = stat(dir);
-  check(s?.isDirectory() && !stat(tombstone(id)));
+  check(s?.isDirectory() && !stat(P.deletionFolder(id)));
   const files = inventory(dir);
   const raw = fs.readFileSync(path.join(dir, 'info.json'));
   check(JSON.stringify(JSON.parse(raw)) === JSON.stringify(info));
@@ -45,7 +41,7 @@ function confirmation(id, dir, info) {
 // No path from a checkpoint is used for an unlink. Enumerate the actual
 // directory, then match every survivor to the original direct children.
 function inspect(entry) {
-  const source = P.meetingDir(null, entry.id), target = tombstone(entry.id);
+  const source = P.meetingDir(null, entry.id), target = P.deletionFolder(entry.id);
   const s = stat(source), t = stat(target);
   if (s && fingerprint(s) !== entry.directory) throw new Replacement();
   check(!(s && t));
@@ -95,7 +91,7 @@ function move(entry, current, isolate) {
   if (before.isolated === isolate) return;
   let failure;
   try {
-    module.exports.exclusiveMove(before.dir, isolate ? tombstone(entry.id) : P.meetingDir(null, entry.id));
+    module.exports.exclusiveMove(before.dir, isolate ? P.deletionFolder(entry.id) : P.meetingDir(null, entry.id));
   } catch (error) { failure = error; }
   if (current().isolated !== isolate) throw failure || new Error('Move unconfirmed');
 }
@@ -159,4 +155,4 @@ function finish(rec, entry, file, current) {
   if (rec.lastMeeting?.id === id) rec.lastMeeting = null;
 }
 
-module.exports = { Replacement, tombstone, confirmation, inspect, move, exclusiveMove, display, finish };
+module.exports = { Replacement, confirmation, inspect, move, exclusiveMove, display, finish };

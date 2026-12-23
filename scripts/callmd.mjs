@@ -704,6 +704,22 @@ const commands = {
       const id = meeting || latestFinished();
       if (!id) return fail('No meetings recorded yet.');
       const file = path.join(paths.meetingDir(dataDir, id), 'info.json');
+      // A crash can leave a confirmed call at its original path. The
+      // offline writer has no recorder in memory to enforce the reservation.
+      const checkWritable = () => {
+        try {
+          if (![paths.deletionFile(dataDir, id), paths.deletionFolder(id)].some(target =>
+            fs.lstatSync(target, { throwIfNoEntry: false }))) return;
+        } catch { /* An unreadable reservation also stops the write. */ }
+        fail('Processing…', { meeting_id: id, opened: false });
+      };
+      const write = next => {
+        checkWritable();
+        store.recorder.writeJson(file, next, store.FILE_MODE, {
+          rename(from, to) { checkWritable(); fs.renameSync(from, to); },
+        });
+      };
+      checkWritable();
       const info = store.readJson(file);
       const held = uncertainPage(info);
       if (held) return fail(held.message, { ...held, meeting_id: id, opened: false });
@@ -711,13 +727,13 @@ const commands = {
       if (link === store.READ_BUSY) return fail('Processing…', { meeting_id: id, opened: false });
       if (link.removed) return fail("This call's page is taken down", { meeting_id: id, opened: false });
       if (link.conflict) {
-        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) store.writeJson(file, { ...info, page_pending: { ...info.page_pending, conflict: true } });
+        if (!link.superseded && !link.invalid && !info.page_pending?.conflict) write({ ...info, page_pending: { ...info.page_pending, conflict: true } });
         return fail(link.conflict.message, { ...link.conflict, meeting_id: id, opened: false });
       }
       const { url } = link;
       if (url && readOnlyPage(info)) return print(url, { ok: true, meeting_id: id, url, opened: false, skipped: true });
       if (refresh && !url && !info?.page_pending) return print('That meeting has no review page, so there was nothing to update.', { ok: true, skipped: true, meeting_id: id });
-      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) store.writeJson(file, { ...info, page_pending: {} });
+      if (info && !info.page_removed && info.export?.status === 'ready' && !info.page_pending) write({ ...info, page_pending: {} });
       const message = info?.page_removed ? "This call's page is taken down" : 'The page will update when Call.md opens again.';
       return print([url, message].filter(Boolean).join('\n'), { ok: true, meeting_id: id, url, opened: false, message });
     }

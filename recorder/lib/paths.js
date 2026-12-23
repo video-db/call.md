@@ -36,6 +36,7 @@
  */
 
 const fs = require('fs');
+const { hash } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 
@@ -286,6 +287,14 @@ function meetingDir(dataDir, meetingId) {
   return userPath(path.join(meetingsRoot(), meetingId));
 }
 
+function deletionFile(dataDir, id) {
+  return userPath(path.join(dataDir, 'deletions', hash('sha256', id) + '.json'));
+}
+
+function deletionFolder(id) {
+  return userPath(path.join(meetingsRoot(), '.deleting-' + hash('sha256', id)));
+}
+
 /** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */
 function meetingRelPath(meetingId) {
   if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
@@ -402,6 +411,8 @@ module.exports = {
   newMeetingId,
   isMeetingId,
   meetingDir,
+  deletionFile,
+  deletionFolder,
   meetingRelPath,
   listMeetingIds,
   findMeetingId,

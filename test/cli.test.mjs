@@ -196,6 +196,27 @@ test('live --since takes 10m, 10 min, 90s or 1h, and means the end of a meeting 
 
 // ------------------------------------------------------------ review --refresh
 
+test('Offline refresh respects prepared', () => {
+  const data = tmp();
+  const { id, dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });
+  const file = path.join(dir, 'info.json');
+  const journal = path.join(data, 'deletions', createHash('sha256').update(id).digest('hex') + '.json');
+  fs.mkdirSync(path.dirname(journal), { mode: 0o700 });
+  fs.writeFileSync(journal, JSON.stringify({ id, phase: 'prepared' }), { mode: 0o600 });
+  for (const extra of [{}, { page_creation: { page: 'other' } }]) {
+    const saved = { ...JSON.parse(fs.readFileSync(file)), export: { status: 'ready' }, page_owner: 'owner',
+      media_owner: 'owner', shared_page: { id: 'original' }, ...extra };
+    fs.writeFileSync(file, JSON.stringify(saved));
+    const before = fs.statSync(file, { bigint: true });
+    const result = cli(['review', '--refresh', '--json'], { data });
+    assert.equal(JSON.parse(result.out).ok, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(saved));
+    const after = fs.statSync(file, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.ctimeNs, before.ctimeNs);
+  }
+});
+
 test('review --refresh leaves a legacy public link without an owner read-only', () => {
   const data = tmp();
   const { dir } = meeting(data, { id: '2026-10-30-1030-sample', title: 'Sample', startedAt: '2026-10-30T05:00:00Z' });

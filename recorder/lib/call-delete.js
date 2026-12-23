@@ -120,7 +120,7 @@ class CallDeletes {
   }
 
   tombstone(id) {
-    return local.tombstone(id);
+    return P.deletionFolder(id);
   }
 
   rows(calls) {
@@ -146,7 +146,7 @@ class CallDeletes {
   }
 
   file(id) {
-    return path.join(this.dir, hash('sha256', id) + '.json');
+    return P.deletionFile(this.rec.d.dataDir, id);
   }
 
   // A probe can hold background work without attaching a deletion to an unverified row.

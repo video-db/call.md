@@ -591,12 +591,14 @@
     sample.append(el('span', 'sample-badge', 'Sample'), el('span', '', 'Sample call'));
     box.replaceChildren(head, ...rows, sample);
   }
+  let revealDockedStep = null;
   async function startStep(step) {
     const view = EDU_VIEW[step];
     if (!view) return;
     if (view === 'calls' && S.view !== 'calls') showCalls();
     if (view === 'call' && !(S.view === 'call' && S.selected === S.state.education?.sample)) await openCall(text(S.state.education?.sample));
     if (view === 'call') changeTab(step === 'transcript' ? 'Summary' : S.tab);
+    revealDockedStep = view === 'settings' ? step : null;
     await action({ type: 'education-point', step });
   }
   async function stepDone(step) {
@@ -630,6 +632,11 @@
       spot.hidden = true;
       if (coach.parentNode !== $('get-started')) $('get-started').append(coach);
       coach.classList.add('docked'); coach.style.left = ''; coach.style.top = '';
+      // Only a requested step reveals the coach. Refreshes can reattach it after the user has scrolled away.
+      if (revealDockedStep === p.step) {
+        revealDockedStep = null;
+        coach.scrollIntoView({ block: 'nearest' });
+      }
       return;
     }
     if (coach.parentNode !== doc.body) doc.body.append(coach);
@@ -2092,6 +2099,17 @@
   }
   new ResizeObserver(() => { if (S.view === 'settings') settingsBounds(); }).observe($('content'));
   new ResizeObserver(() => placeGlide(glideAt, false)).observe(doc.querySelector('.sidebar'));
+  // Show updates and credit the first time the cards overflow. From then on, leave scrolling to the user.
+  const cards = doc.querySelector('.sidebar-cards');
+  if (cards) {
+    const cardLayout = new ResizeObserver(() => {
+      if (cards.scrollHeight <= cards.clientHeight) return;
+      cardLayout.disconnect();
+      if (!cards.contains(doc.activeElement)) cards.scrollTop = cards.scrollHeight;
+    });
+    cardLayout.observe(cards);
+    for (const card of cards.children) cardLayout.observe(card);
+  }
   if (doc.fonts) doc.fonts.ready.then(() => { placeGlide(glideAt, false); if (S.view === 'call') moveThumb(); });
   function renderUpdate(u) {
     const downloading = u?.state === 'downloading';

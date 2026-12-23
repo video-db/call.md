@@ -128,8 +128,8 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 .rec-pill .stop svg { width: 9px; height: 9px; fill: currentColor; }
 @keyframes breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.62); opacity: .45; } }
 .content { flex: 1; min-height: 0; padding: 6px 22px 16px; overflow-y: auto; }
-.content.list-content { padding: 12px 26px 24px 32px; }
-.day { display: flex; align-items: center; gap: 10px; margin: 14px 4px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.content.list-content { padding: 12px 22px 24px 32px; }
+.day { display: flex; align-items: center; gap: 10px; margin: 14px 10px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
 .list-content, .sidebar {
   --sheet: #f7f6f3; --row-hover: rgba(60, 45, 20, .045);
   --lift: 0 0 0 .5px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .05), 0 6px 16px rgba(60, 40, 20, .07);
@@ -283,7 +283,7 @@ html:active-view-transition-type(theme)::view-transition-new(root) { animation: 
 }
 @keyframes idle-breath { 50% { transform: scaleY(.74); } }
 @keyframes mic-activity { 50% { transform: scaleY(.45); } }
-.row-more { display: grid; place-items: center; flex: none; width: 20px; height: 28px; margin-left: -10px; border-radius: 7px; translate: 0 -.5px; color: color-mix(in oklab, var(--faint) 72%, transparent); }
+.row-more { padding: 0; display: grid; place-items: center; flex: none; width: 20px; height: 28px; margin-left: -10px; border-radius: 7px; translate: 0 -.5px; color: color-mix(in oklab, var(--faint) 72%, transparent); }
 .row-more svg.icon { width: 16px; height: 16px; }
 .call-row:is(:hover, :focus-within) .row-more, .row-more.open { color: var(--text); }
 .row-more:hover, .row-more:focus-visible, .row-more.open { background: var(--win-pick); }

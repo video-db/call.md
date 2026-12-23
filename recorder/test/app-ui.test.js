@@ -1039,7 +1039,7 @@ test('Connect explains ownership and manual recovery without offering a takeover
     assert.equal(row.querySelector('.connect-actions button'), null);
     const hint = row.querySelector('.info').getAttribute('aria-label');
     assert.ok(hint.startsWith(owner === 'other' ? 'Open the copy of Call.md' : 'Turn off the connection there first.'));
-    assert.ok(hint.endsWith("remove only the call-md server from Codex's MCP settings, then choose Add here."));
+    assert.ok(hint.endsWith("remove only the call‑md server from Codex's MCP settings, then choose Add here."));
   }
 });
 
@@ -1049,7 +1049,7 @@ test('Connect offers only Turn off after partial removal', async () => {
   await app.byId.get('nav-connect').click();
   const row = app.doc.querySelector('.local-row');
   assert.equal(row.querySelector('small').textContent, 'Access is off. The entry is still in Codex');
-  assert.ok(row.querySelector('.info').dataset.tip.includes('Try Turn off again'));
+  assert.ok(row.querySelector('.info').dataset.tip.endsWith('Try Turn off again, or remove call‑md there.'));
   assert.equal(row.querySelector('.button'), null);
   await row.querySelector('.more').click();
   assert.equal(app.doc.querySelector('.row-menu').textContent, 'Turn off');

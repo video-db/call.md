@@ -1472,7 +1472,7 @@
       const owner = r.owner === 'standalone' ? 'the standalone Call.md app' : r.owner === 'plugin' ? 'Call.md for Claude Code' : 'another copy of Call.md';
       const detail = r.cleanup ? 'Access is off. The entry is still in Codex' : r.owner ? `Connected to ${owner}` : '';
       if (detail) {
-        const server = 'call-md';
+        const server = 'call‑md';
         const recovery = `If that copy is gone, remove only the ${server} server from Codex's MCP settings, then choose Add here.`;
         const hint = r.cleanup ? `Call.md turned off access but couldn't edit Codex's settings. Try Turn off again, or remove ${server} there.`
           : r.owner === 'other' ? `Open the copy of Call.md you connected and turn it off there. ${recovery}` : `Turn off the connection there first. ${recovery}`;

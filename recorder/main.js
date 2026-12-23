@@ -4009,16 +4009,20 @@ function askHere(msg) {
   return { ok: true, token, agent: agentId };
 }
 
+// One switch for the Calls menu, IPC and automatic deletion recovery.
+const DELETE_ENABLED = false;
+
 async function appState() {
   const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
   for (const [i, call] of calls.entries()) {
-    const deletion = recorder?.deletes?.state(call.id);
+    const deletion = DELETE_ENABLED && recorder?.deletes?.state(call.id);
     if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
   }
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
   return {
+    deleteEnabled: DELETE_ENABLED,
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
@@ -4092,9 +4096,9 @@ async function appAction(msg) {
     case 'update-restart': return restartForUpdate();
     case 'toggle-theme': return toggleTheme();
     case 'rename-call': return recorder.renameCall(msg.id, msg.title);
-    case 'delete-call': return recorder.deletes.start(msg.id, msg.confirmed === true);
+    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, msg.confirmed === true) : { ok: false };
     case 'copy-existing-page': {
-      if (recorder.deletes.checking.has(msg.id)) return { ok: false };
+      if (DELETE_ENABLED && recorder.deletes.checking.has(msg.id)) return { ok: false };
       const { pageUrl } = callPageState(msg.id);
       if (!pageUrl) return { ok: false, message: 'No page yet' };
       clipboard.writeText(pageUrl);
@@ -5796,7 +5800,7 @@ function watchMeetingsNetwork() {
     const online = net.online !== false;
     if (online && !meetingsWasOnline) {
       meetingsJobTick('network');
-      recorder?.deletes?.retry();
+      if (DELETE_ENABLED) recorder?.deletes?.retry();
     }
     meetingsWasOnline = online;
   }, 15 * 1000).unref();
@@ -7180,7 +7184,7 @@ async function boot() {
     for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => refreshCardInput(event), 1000));
   }
 
-  recorder.resumeExportPolls();
+  recorder.resumeExportPolls({ resumeDeletions: DELETE_ENABLED });
   if (quitOnBoot) {
     quitOnBoot = false;
     await requestQuit({ fromMenu: true });

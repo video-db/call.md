@@ -493,6 +493,7 @@ test('appState does not read or receive the Settings calendar preview, and gets 
     upcomingMeetings: () => [{ id: 'e1', title: 'Coming up fixture', start: new Date(start).toISOString(), end: new Date(start + 60_000).toISOString(), link: null, attendees: ['A One', 'b@example.org', 'Self'] }],
   });
   vm.runInContext(main.match(/function featuresState\([\s\S]*?\n\}/)[0], context);
+  vm.runInContext(main.match(/^const DELETE_ENABLED = .*;$/m)[0], context);
   vm.runInContext(main.match(/async function appState\([\s\S]*?\n\}/)[0], context);
   const app = await context.appState();
   assert.equal('preview' in app.features.meetings.run, false);

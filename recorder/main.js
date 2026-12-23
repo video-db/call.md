@@ -2288,6 +2288,7 @@ const CHAIN_WAIT_MS = 15_000; // a press that hangs never blocks the next one fo
 function recordAction(source, extra = {}) {
   const previous = Promise.race([mainChain, new Promise((resolve) => setTimeout(resolve, CHAIN_WAIT_MS).unref())]);
   const run = previous.then(() => {
+    if (extra.liveId && (recorder.m?.id !== extra.liveId || !['recording', 'paused'].includes(recorder.status))) return null;
     if (source === 'taskbar' && recorder.status !== 'idle') return null;
     return recordActionNow(source === 'taskbar' ? 'menu' : source, extra);
   }).catch((error) => {
@@ -3484,7 +3485,7 @@ function startSignIn({ from = 'other' } = {}) {
 
 /** Signed in: the events say so, and from now on carry the VideoDB user ID (never the email). */
 function signedInEventsNow(method, startedAt) {
-  recorder?.pages.signedIn();
+  recorder?.signedIn();
   const first = !analytics.remember().signed_in_before;
   analytics.identify(auth.status().userId || null);
   track('callmd_flow_completed', { flow_name: 'sign_in', outcome: 'success', auth_method: method, ...(startedAt ? { seconds: (Date.now() - startedAt) / 1000 } : {}) });
@@ -4007,6 +4008,10 @@ function askHere(msg) {
 
 async function appState() {
   const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
+  for (const [i, call] of calls.entries()) {
+    const deletion = recorder?.deletes?.state(call.id);
+    if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
+  }
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -4015,7 +4020,7 @@ async function appState() {
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
     reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
-    recording: { speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    recording: { id: m?.id, title: m?.renamed ? m.title : undefined, speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
@@ -4083,6 +4088,21 @@ async function appAction(msg) {
     case 'meeting-skip': return meetingAction(msg);
     case 'update-restart': return restartForUpdate();
     case 'toggle-theme': return toggleTheme();
+    case 'rename-call': return recorder.renameCall(msg.id, msg.title);
+    case 'delete-call': return recorder.deletes.start(msg.id, msg.confirmed === true);
+    case 'copy-existing-page': {
+      if (recorder.deletes.checking.has(msg.id)) return { ok: false };
+      const { pageUrl } = callPageState(msg.id);
+      if (!pageUrl) return { ok: false, message: 'No page yet' };
+      clipboard.writeText(pageUrl);
+      return { ok: true, message: 'Call page link copied' };
+    }
+    case 'live-control': {
+      if (!recorder.m?.live || recorder.m.id !== msg.id) return { ok: false };
+      if (msg.control === 'stop') stopAction();
+      else if (msg.control === (recorder.m.paused ? 'resume' : 'pause')) await recordAction('app', { liveId: msg.id });
+      return { ok: true };
+    }
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
@@ -5765,7 +5785,10 @@ const meetingsReadyOrConfigured = (agent, s = getSettings()) => ((s.meetings_job
 function watchMeetingsNetwork() {
   setInterval(() => {
     const online = net.online !== false;
-    if (online && !meetingsWasOnline) meetingsJobTick('network');
+    if (online && !meetingsWasOnline) {
+      meetingsJobTick('network');
+      recorder?.deletes?.retry();
+    }
     meetingsWasOnline = online;
   }, 15 * 1000).unref();
 }
@@ -7007,6 +7030,7 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
     recordingStarted: () => callOffQuit('a recording started'),

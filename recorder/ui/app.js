@@ -94,12 +94,18 @@
     return list(calls).filter((c) => c && typeof c.id === 'string' && (!q || `${text(c.title)} ${people(c)} ${text(c.app)} ${appInfo(c.app).name}`.toLocaleLowerCase().includes(q)))
       .slice().sort((a, b) => (time(b.startedAt) || 0) - (time(a.startedAt) || 0));
   }
-  /** The row's status: the percentage while sending, then Processing, Ready for a moment once it finished while the window was open, or what to do when it failed. */
-  function listStatus(call, { justReady = false } = {}) {
+  function listStatus(call, platform) {
+    if (call.deletion === 'deleting') return { text: 'Deleting', kind: 'deleting' };
+    if (call.deletion) {
+      const tip = call.deletion === 'page' ? 'Nothing deleted yet' : call.deletion === 'media' ? 'Page removed. Still in VideoDB'
+        : platform === 'darwin' ? 'Removed online. Folder still on this Mac' : 'Removed online. Folder still on this computer';
+      return { text: 'Couldn’t delete', kind: 'failed', tip };
+    }
     if (call.state === 'failed') return { text: 'Couldn’t process', kind: 'failed' };
-    // call.percent is already decided in main (lib/progress-display.js): a number only while it is being sent.
-    if (call.state === 'processing') { const p = percent(call.percent); return { text: p === null || p <= 0 || p >= 100 ? 'Processing' : `${p}%`, kind: 'processing' }; }
-    if (call.state === 'ready' && justReady) return { text: 'Ready', kind: 'ready' };
+    if (call.state === 'processing') {
+      const p = percent(call.percent);
+      return p > 0 && p < 100 ? { text: `Sending ${p}%`, kind: 'processing', percent: p } : { text: 'Processing', kind: 'processing' };
+    }
     return { text: '', kind: 'none' };
   }
   /** The row's leading disc: meeting app icon when supplied, else first other person's tinted initial, else waveform. */
@@ -152,10 +158,23 @@
       return u.href;
     } catch { return null; }
   }
-  function callMenuItems({ id, unresolvedPage, pageOffer }, open, act) {
-    const items = [['Open', () => open(id)]];
-    if (unresolvedPage) items.push(['Copy page link', () => act({ type: 'copy-call-page', id, pageOffer })]);
-    items.push(['Show files', () => act({ type: 'open-folder', id })]);
+  function callMenuItems(call) {
+    if (call.deletionHeld) return [];
+    const rename = { label: 'Rename', icon: 'pencil' };
+    if (call.state === 'live') return [
+      call.paused ? { label: 'Resume', icon: 'play', control: 'resume' } : { label: 'Pause', icon: 'pause', control: 'pause' },
+      { label: 'Stop recording', icon: 'stop', control: 'stop' },
+      { ...rename, divider: true },
+    ];
+    const items = [rename];
+    const processing = call.state === 'processing';
+    if (!call.deletion && call.state !== 'failed') {
+      const disabled = processing || !call.hasPage;
+      items.push({ label: 'Copy link', icon: 'link', disabled, hint: disabled ? 'No page yet' : '' });
+    }
+    const deleting = call.deletion === 'deleting';
+    items.push({ label: 'Delete', icon: 'trash', divider: true, disabled: processing || deleting,
+      hint: deleting ? 'Deleting' : call.deletion ? 'Try again' : processing ? 'When ready' : '' });
     return items;
   }
   /** The call page's header actions: Share (existing link, never publishes), Open in VideoDB, and the ⋯ menu. */
@@ -210,6 +229,11 @@
     video: 'M249.45,69.31a12,12,0,0,0-12.51,1L212,88.43V72a20,20,0,0,0-20-20H32A20,20,0,0,0,12,72V184a20,20,0,0,0,20,20H192a20,20,0,0,0,20-20V167.57l24.94,18.14A12,12,0,0,0,256,176V80A12,12,0,0,0,249.45,69.31ZM188,180H36V76H188Zm44-27.57-20-14.54V118.11l20-14.54Z',
     folder: 'M216,68H133.39l-26-29.29a20,20,0,0,0-15-6.71H40A20,20,0,0,0,20,52V200.62A19.41,19.41,0,0,0,39.38,220H216.89A19.13,19.13,0,0,0,236,200.89V88A20,20,0,0,0,216,68ZM44,56H90.61l10.67,12H44ZM212,196H44V92H212Z',
     copy: 'M216,28H88A12,12,0,0,0,76,40V76H40A12,12,0,0,0,28,88V216a12,12,0,0,0,12,12H168a12,12,0,0,0,12-12V180h36a12,12,0,0,0,12-12V40A12,12,0,0,0,216,28ZM156,204H52V100H156Zm48-48H180V88a12,12,0,0,0-12-12H100V52H204Z',
+    pencil: 'M230.14,70.54,185.46,25.85a20,20,0,0,0-28.29,0L33.86,149.17A19.85,19.85,0,0,0,28,163.31V208a20,20,0,0,0,20,20H92.69a19.86,19.86,0,0,0,14.14-5.86L230.14,98.82a20,20,0,0,0,0-28.28ZM91,204H52V165l84-84,39,39ZM192,103,153,64l18.34-18.34,39,39Z',
+    trash: 'M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a12,12,0,0,0,0,24h4V208a20,20,0,0,0,20,20H192a20,20,0,0,0,20-20V72h4a12,12,0,0,0,0-24ZM100,40a4,4,0,0,1,4-4h48a4,4,0,0,1,4,4v8H100ZM188,204H68V72H188Zm-88-84v48a12,12,0,0,1-24,0V120a12,12,0,0,1,24,0Zm48,0v48a12,12,0,0,1-24,0V120a12,12,0,0,1,24,0Z',
+    stop: 'M216,56V200a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40H200A16,16,0,0,1,216,56Z',
+    play: 'M234.49,111.07,90.41,22.94A20,20,0,0,0,60,39.87V216.13a20,20,0,0,0,30.41,16.93l144.08-88.13a19.82,19.82,0,0,0,0-33.86ZM84,208.85V47.15L216.16,128Z',
+    pause: [[84, 44, 24, 168, 12], [148, 44, 24, 168, 12]],
     more: 'M112,60a16,16,0,1,1,16,16A16,16,0,0,1,112,60Zm16,52a16,16,0,1,0,16,16A16,16,0,0,0,128,112Zm0,68a16,16,0,1,0,16,16A16,16,0,0,0,128,180Z',
     pin: 'M238.15,78.54,177.46,17.86a20,20,0,0,0-28.3,0L97.2,70c-12.43-3.33-36.68-5.72-61.74,14.5a20,20,0,0,0-1.6,29.73l45.46,45.47-39.8,39.8a12,12,0,0,0,17,17l39.8-39.81,45.47,45.46A20,20,0,0,0,155.91,228c.46,0,.93,0,1.4-.05A20,20,0,0,0,171.87,220c4.69-6.23,11-16.13,14.44-28s3.45-22.88.16-33.4l51.7-51.87A20,20,0,0,0,238.15,78.54Zm-74.26,68.79a12,12,0,0,0-2.23,13.84c3.43,6.86,6.9,21-6.28,40.65L54.08,100.53c21.09-14.59,39.53-6.64,41-6a11.67,11.67,0,0,0,13.81-2.29l54.43-54.61,55,55Z',
     up: 'M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z',
@@ -287,7 +311,7 @@
     return span;
   }
   doc.querySelectorAll('[data-icon]').forEach((n) => n.append(icon(n.dataset.icon)));
-  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Set(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
+  const S = { arrival: null, arrived: new Map(), knownIds: null, justReady: new Map(), processing: new Map(), leaving: new Map(), view: 'calls', state: { calls: [], routes: [], recording: {} }, selected: null, model: null, tab: 'Summary', talkOpen: null, pinsOpen: true, askTarget: 'ask', query: '', transcriptQuery: '', ticks: new Map(), load: 0, pending: false, detailStamp: '', listStamp: '', connectStamp: '', playerUrl: null, noticeTimer: null, shareTimer: null, vdbTimer: null };
   const recordingBusy = () => {
     const r = S.state.recording || {};
     return Boolean(r.active || (typeof r.status === 'string' && r.status !== 'idle'));
@@ -691,8 +715,19 @@
   function openMenu(more, items) {
     const wasOpen = rowMenu?.more === more; closeRowMenu(); if (wasOpen) return;
     const menu = el('div', 'row-menu'); menu.setAttribute('role', 'menu');
-    for (const [label, run] of items) {
-      const item = button(label, '', () => { closeRowMenu(); run(); }); item.setAttribute('role', 'menuitem'); menu.append(item);
+    for (const [label, run, spec] of items) {
+      if (spec?.divider) menu.append(el('hr'));
+      const item = button('', '', () => { closeRowMenu(); return run(); });
+      item.setAttribute('role', 'menuitem');
+      if (spec) {
+        menu.classList.add('call-options');
+        item.disabled = Boolean(spec.disabled);
+        if (spec.icon === 'trash' && !item.disabled) item.classList.add('danger');
+        item.append(icon(spec.icon));
+      }
+      item.append(doc.createTextNode(label));
+      if (spec?.hint) item.append(el('small', '', spec.hint));
+      menu.append(item);
     }
     const r = more.getBoundingClientRect();
     menu.style.top = `${r.bottom + 4}px`;
@@ -702,6 +737,84 @@
     if (r.bottom + 4 + menu.offsetHeight > root.innerHeight) menu.style.top = `${Math.max(8, r.top - menu.offsetHeight - 4)}px`;
     more.classList.add('open'); more.setAttribute('aria-expanded', 'true'); rowMenu = { menu, more }; menu.firstChild.focus();
   }
+  let editing = null;
+  function editTitle(row, call, draft = null) {
+    const strong = row.querySelector('.row-title strong');
+    const input = el('input', 'rename-call');
+    input.setAttribute('aria-label', 'Call title');
+    input.value = draft?.value ?? call.title;
+    strong.hidden = true;
+    strong.parentElement.append(input);
+    editing = { id: call.id, input };
+    const finish = () => {
+      if (editing?.input !== input) return;
+      editing = null;
+      strong.hidden = false;
+      input.remove();
+    };
+    input.addEventListener('click', e => e.stopPropagation());
+    input.addEventListener('blur', finish);
+    input.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      const title = input.value.trim();
+      if (e.key === 'Enter' && !title) { input.setAttribute('aria-invalid', 'true'); return; }
+      finish();
+      row.querySelector('.row-more').focus({ preventScroll: true });
+      if (e.key === 'Enter') return action({ type: 'rename-call', id: call.id, title });
+    });
+    input.focus({ preventScroll: true });
+    if (draft) input.setSelectionRange?.(draft.selectionStart, draft.selectionEnd);
+    else input.select();
+  }
+
+  async function deleteCall(id, confirmed) {
+    try { await invoke({ type: 'delete-call', id, confirmed }); }
+    finally { await refreshState(); }
+  }
+
+  function confirmDelete(call, more) {
+    const dialog = el('dialog', 'delete-call');
+    dialog.setAttribute('aria-labelledby', 'delete-title');
+    dialog.setAttribute('aria-describedby', 'delete-detail');
+    const heading = el('h2', '', 'Delete this call?');
+    heading.id = 'delete-title';
+    const detail = el('p', '', 'Its recording, page and notes are removed everywhere.');
+    detail.id = 'delete-detail';
+    const lines = el('ul');
+    lines.append(el('li', '', 'The call page is taken down'), el('li', '', 'Video and audio are deleted from your VideoDB account'),
+      el('li', '', S.state.platform === 'darwin' ? 'The meeting folder on this Mac is deleted' : 'The meeting folder on this computer is deleted'));
+    const buttons = el('div');
+    buttons.append(button('Cancel', '', () => dialog.close()), button('Delete', 'danger', () => {
+      dialog.close();
+      return deleteCall(call.id, true);
+    }));
+    dialog.append(heading, detail, lines, buttons);
+    dialog.addEventListener('close', () => { dialog.remove(); more.focus({ preventScroll: true }); });
+    doc.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function rowActions(row, call) {
+    const more = button('', 'row-more', e => {
+      e.stopPropagation();
+      if (call.deletionHeld) return;
+      openMenu(more, callMenuItems(call).map(spec => [spec.label, () => {
+        if (spec.control) return action({ type: 'live-control', id: call.id, control: spec.control });
+        if (spec.icon === 'pencil') return editTitle(row, call);
+        if (spec.icon === 'link') return action({ type: 'copy-existing-page', id: call.id });
+        return call.deletion ? deleteCall(call.id, false) : confirmDelete(call, more);
+      }, spec]));
+    });
+    more.disabled = !!call.deletionHeld;
+    more.setAttribute('aria-label', `More for ${call.title || 'this call'}`);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.append(icon('more'));
+    row.append(more);
+  }
+
   // A call that appears while the window is open slides into the list once, within a few seconds of arriving.
   const arrived = (id) => S.arrived.has(id) && Date.now() - S.arrived.get(id) < 4000;
   let focusRow = null;
@@ -716,9 +829,11 @@
   }
   function renderList() {
     const view = listViewMode(S.state, S.query), { visible, live } = view, content = $('content');
-    const fresh = (id) => S.justReady.has(id);
-    const liveKey = live ? [live.title, live.subtitle, live.paused] : null;
-    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], groupDate(Date.now())]);
+    const liveId = S.state.recording?.id;
+    visible.push(...visibleCalls([...S.leaving.values()], S.query));
+    if (S.leaving.size) visible.sort((a, b) => time(b.startedAt) - time(a.startedAt));
+    const liveKey = live ? [liveId, live.title, live.subtitle, live.paused] : null;
+    const stamp = JSON.stringify([view.kind, liveKey, view.showRecord, view.canRecord, visible, S.query, [...S.justReady.keys()], [...S.leaving.keys()], groupDate(Date.now())]);
     if (!content.classList.contains('list-content')) {
       content.className = 'content list-content';
       content.replaceChildren();
@@ -733,19 +848,21 @@
       }
       return;
     }
+    const draft = editing;
+    editing = null;
     const scroll = content.scrollTop;
     const activeNode = rowMenu && rowMenu.more && !rowMenu.more.matches('.cu-more') && doc.activeElement && rowMenu.menu.contains(doc.activeElement)
       ? rowMenu.more
       : doc.activeElement;
     const activeRowEl = activeNode && activeNode.closest && content.contains(activeNode) ? activeNode.closest('.call-row[data-call-id]') : null;
     const activeTarget = activeRowEl
-      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-act') ? 'open-folder' : activeNode.classList.contains('row-more') ? 'more' : 'row' }
+      ? { id: activeRowEl.dataset.callId, action: activeNode.classList.contains('row-more') ? 'more' : 'row' }
       : null;
     if (!content.querySelector('.cu-more.open')) closeRowMenu();
     for (const child of [...content.children]) if (child !== comingUp) child.remove();
     S.listStamp = stamp;
-    if (view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
-    else if (view.kind === 'no-match') {
+    if (!visible.length && view.kind === 'empty') content.append(empty('Your calls will show up here', 'Record a call, or take one when Call.md asks. Each one gets a summary, the recording and the transcript.', view.showRecord));
+    else if (!visible.length && view.kind === 'no-match') {
       const box = el('div', 'no-match'), q = el('b', '', `“${view.query}”`);
       box.append(doc.createTextNode('No calls match '), q); content.append(box);
     } else {
@@ -769,69 +886,79 @@
         wave.setAttribute('aria-hidden', 'true');
         wave.classList.toggle('speaking', live.speaking);
         wave.append(el('i'), el('i'), el('i'));
-        const length = el('span', 'row-duration');
-        length.append(wave);
+        const corner = el('span', 'corner');
         const elapsed = el('span', 'row-time');
         elapsed.id = 'live-row-clock';
         elapsed.setAttribute('role', 'timer');
         setLiveClock(elapsed, clock(currentLiveSec()), live.paused);
-        row.append(disc, title, el('span', 'status-slot'), length, elapsed);
+        corner.append(wave, elapsed);
+        row.append(disc, title, corner);
+        const call = { ...live, id: liveId, state: 'live' };
+        row.dataset.callId = liveId || 'live';
+        rowActions(row, call);
         sheet.append(row);
+        if (draft && draft.id === liveId) editTitle(row, call, draft.input);
+        else if (activeTarget?.id === row.dataset.callId) (activeTarget.action === 'more' ? row.querySelector('.row-more') : row).focus({ preventScroll: true });
       }
       for (const call of visible) {
         const group = groupDate(call.startedAt);
         if (group !== day) startDay(group);
-        const status = listStatus(call, { justReady: fresh(call.id) });
-        const isFailed = status.kind === 'failed';
-        // A row is a button made of parts, so its status can hold a button of its own (Open folder).
-        const row = el('div', [arrived(call.id) ? 'call-row enter' : 'call-row', isFailed ? 'failed' : ''].filter(Boolean).join(' '));
-        row.dataset.callId = call.id; row.tabIndex = 0; row.setAttribute('role', 'button');
-        row.addEventListener('click', () => openCall(call.id));
-        row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        const settled = call.state === 'ready' && !call.deletion && S.justReady.get(call.id);
+        const status = settled?.status || listStatus(call, S.state.platform);
+        const row = el('div', 'call-row');
+        if (S.leaving.has(call.id)) { row.classList.add('leaving'); row.inert = true; }
+        else if (arrived(call.id)) row.classList.add('enter');
+        row.dataset.callId = call.id;
+        if (call.deletionHeld) row.setAttribute('aria-disabled', 'true');
+        else {
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          row.addEventListener('click', () => openCall(call.id));
+          row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); openCall(call.id); } });
+        }
         const sub = rowSubtitle(call);
-        const title = el('span', 'row-title'); title.append(el('strong', '', call.title || 'Meeting'), el('small', sub.solo ? 'solo' : '', sub.text));
-        const slot = el('span', 'status-slot');
-        if (status.kind === 'processing') {
-          const st = el('span', 'inline-st proc');
-          const arc = el('span', 'spin-arc'); arc.setAttribute('aria-hidden', 'true');
-          const words = el('span');
-          const pct = /^(\d+)%$/.exec(status.text);
-          if (pct) {
-            slot.setAttribute('role', 'status');
-            slot.setAttribute('aria-label', `Processing ${status.text}`);
-            words.setAttribute('aria-hidden', 'true');
-            words.append(counting(`row-${call.id}`, Number(pct[1])));
-          } else words.textContent = status.text;
-          st.append(arc, words);
-          slot.append(st);
-        } else if (status.kind === 'ready') {
-          const st = el('span', 'inline-st ready');
-          st.append(icon('check'), doc.createTextNode(status.text));
-          slot.append(st);
-        } else if (isFailed) {
-          const st = el('span', 'inline-st failed');
-          st.id = `failed-st-${call.id}`;
-          st.append(icon('warn'), doc.createTextNode(status.text));
-          const actWrap = el('span', 'row-act-wrap');
-          const actInner = el('span');
-          const openDir = button('Open folder', 'row-act', (e) => { e.stopPropagation(); action({ type: 'open-folder', id: call.id }); });
-          openDir.setAttribute('aria-describedby', st.id);
-          actInner.append(openDir);
-          actWrap.append(actInner);
-          slot.append(st, actWrap);
+        const title = el('span', 'row-title');
+        const line = el('small', sub.solo ? 'solo' : '');
+        line.append(doc.createTextNode(duration(call.durationSec)), el('span', 'row-dot', '·'), doc.createTextNode(sub.text));
+        title.append(el('strong', '', call.title || 'Meeting'), line);
+        const lead = el('span', 'disc-wrap');
+        lead.append(renderRowAvatar(call));
+        const corner = el('span', 'corner');
+        if (status.text) {
+          const slot = el('span', 'status-slot ' + status.kind, status.text);
+          if (status.kind === 'processing') {
+            lead.classList.add(status.percent ? 'ring' : 'spin');
+            if (status.percent) {
+              lead.style.setProperty('--progress', status.percent + '%');
+              slot.setAttribute('role', 'status');
+              slot.setAttribute('aria-label', `Processing ${status.percent}%`);
+            }
+          } else if (status.kind === 'failed') {
+            const badge = el('span', 'badge', '!');
+            badge.setAttribute('aria-hidden', 'true');
+            lead.append(badge);
+            if (status.tip) {
+              slot.dataset.tip = status.tip;
+              slot.classList.add('tipped');
+              slot.setAttribute('aria-description', status.tip);
+              slot.tabIndex = 0;
+            }
+          }
+          if (settled) {
+            row.classList.add('settled');
+            row.style.setProperty('--elapsed', Math.min(0, settled.at - Date.now()) + 'ms');
+            slot.setAttribute('aria-hidden', 'true');
+          }
+          corner.append(slot);
         }
-        row.append(renderRowAvatar(call), title, slot, el('span', 'row-duration', duration(call.durationSec)), el('span', 'row-time', rowWhen(call.startedAt)));
-        if (!isFailed) {
-          const more = button('', 'row-more', (e) => { e.stopPropagation(); openMenu(more, callMenuItems(call, openCall, action)); });
-          more.setAttribute('aria-label', `More for ${call.title || 'this call'}`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); more.append(icon('more'));
-          row.append(more);
-        }
-        sheet.append(row); S.arrived.delete(call.id);
-        if (activeTarget && activeTarget.id === call.id && !focusRow) {
-          const nextFocus = (activeTarget.action === 'open-folder' && row.querySelector('.row-act'))
-            || (activeTarget.action === 'more' && row.querySelector('.row-more'))
-            || row;
-          nextFocus.focus({ preventScroll: true });
+        corner.append(el('span', 'row-time', rowWhen(call.startedAt)));
+        row.append(lead, title, corner);
+        rowActions(row, call);
+        sheet.append(row);
+        S.arrived.delete(call.id);
+        if (!call.deletionHeld && draft?.id === call.id) editTitle(row, call, draft.input);
+        else if (activeTarget?.id === call.id && !focusRow) {
+          (activeTarget.action === 'more' ? row.querySelector('.row-more') : row).focus({ preventScroll: true });
         }
       }
       if (activeTarget && !focusRow && (!doc.activeElement || doc.activeElement === doc.body)) {
@@ -1540,18 +1667,29 @@
 
   function receiveState(state) {
     if (!state || typeof state !== 'object') return;
+    const previous = S.state.calls;
     S.state = { ...state, calls: list(state.calls), routes: list(state.routes) }; S.stateAt = Date.now();
     renderUpdate(state.updates);
     const ids = new Set(S.state.calls.map((c) => c && c.id));
     if (S.knownIds) for (const id of ids) if (!S.knownIds.has(id)) S.arrived.set(id, Date.now());
     S.knownIds = ids;
-    // A call that finishes processing while the window is open says Ready for a moment, and once in a notice.
+    for (const old of previous) {
+      if (ids.has(old.id)) continue;
+      S.justReady.delete(old.id);
+      S.processing.delete(old.id);
+      if (old.deletion && !RM.matches && S.view === 'calls') {
+        S.leaving.set(old.id, old);
+        setTimeout(() => { S.leaving.delete(old.id); if (S.view === 'calls') renderList(); }, 200);
+      }
+    }
     for (const call of S.state.calls) {
-      if (call.state === 'processing') S.processing.add(call.id);
-      else if (S.processing.delete(call.id) && call.state === 'ready') {
-        S.justReady.set(call.id, Date.now());
+      const status = S.processing.get(call.id);
+      if (call.state === 'processing') {
+        S.justReady.delete(call.id);
+        S.processing.set(call.id, listStatus(call));
+      } else if (S.processing.delete(call.id) && call.state === 'ready') {
+        S.justReady.set(call.id, { at: Date.now(), status });
         if (S.view !== 'call' || S.selected !== call.id) notice(`${call.title || 'Your call'} is ready`);
-        setTimeout(() => { S.justReady.delete(call.id); if (S.view === 'calls') renderList(); }, 3200);
       }
     }
     header();

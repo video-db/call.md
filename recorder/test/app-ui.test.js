@@ -89,7 +89,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'processing', percent: null }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: '42' }).text, 'Processing');
   // Main decides the number (lib/progress-display.js); the list shows what it was given, and never 0 or 100.
-  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, '42%');
+  assert.equal(UI.listStatus({ state: 'processing', percent: 42.4 }).text, 'Sending 42%');
   assert.equal(UI.listStatus({ state: 'processing', percent: 100 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 900 }).text, 'Processing');
   assert.equal(UI.listStatus({ state: 'processing', percent: 0 }).text, 'Processing');
@@ -97,7 +97,7 @@ test('processing percentages are only shown for finite reported numbers', () => 
   assert.equal(UI.listStatus({ state: 'failed' }).text, 'Couldn’t process');
   assert.equal(UI.listStatus({ state: 'none' }).text, '');
   assert.equal(UI.listStatus({ state: 'ready' }).text, '', 'a ready call needs no pill');
-  assert.equal(UI.listStatus({ state: 'ready' }, { justReady: true }).text, 'Ready', 'only one that just finished says so');
+  assert.equal(UI.listStatus({ state: 'ready', deletion: 'media' }).tip, 'Page removed. Still in VideoDB');
 });
 
 test('player embeds require an allowed HTTPS host, embed path and a video id', () => {
@@ -501,6 +501,8 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     async click() { await this.dispatch('click'); }
     focus() { if (doc) doc.activeElement = this; }
     select() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; this.dispatch('close'); }
     scrollIntoView() {}
     getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
     getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
@@ -592,7 +594,7 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
       platform: 'darwin',
       send: (_ch, msg) => { if (msg.type === 'settings') onAction(msg); },
       on: (ch, fn) => { if (ch === 'app') listener = fn; },
-      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart'].includes(msg.type) ? onAction(msg) : { ok: true }),
+      invoke: async (_ch, msg) => (msg.type === 'state' ? state : ['toggle-theme', 'update-restart', 'rename-call', 'copy-existing-page', 'delete-call', 'live-control'].includes(msg.type) ? onAction(msg) : { ok: true }),
     },
   };
   const src = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.js'), 'utf8');
@@ -688,14 +690,15 @@ test('the live wave changes in place, pauses and keeps the timer accessible', as
   assert.equal(app.byId.get('live-row-clock').getAttribute('aria-label'), 'Paused, 1:44');
 });
 
-test('live and saved rows share fixed columns, with motion only when allowed and no ring or wash', () => {
+test('the time stays beside the visible menu while status settles, instantly under Reduce Motion', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
   assert.doesNotMatch(css, /live-ring|\.disc(?:-wrap)?\.live::after|\.call-row\.live\s*\{[^}]*gradient/);
   assert.match(css, /prefers-reduced-motion: no-preference\)\s*\{\s*\.call-row:not\(\.paused\) \.live-wave i \{ animation-name: idle-breath;[\s\S]*?\.live-wave\.speaking i \{ animation-name: mic-activity;/);
-  assert.match(css, /\.call-row \{[^}]*112px 52px 66px;[^}]*column-gap: 8px;/);
-  assert.doesNotMatch(css, /\.call-row[^{}]*:hover[^{}]*\{[^}]*(grid-template-columns:.*px|\.row-duration)/);
-  assert.match(css, /\.row-more \{ position: absolute;/);
-  assert.match(css, /:hover, :focus-within\) \.row-time,[^{}]*\{ opacity: 0;/);
+  assert.match(css, /\.corner \{ flex: none; display: flex; align-items: center; gap: 8px;/);
+  assert.match(css, /\.row-more \{[^}]*width: 20px; height: 28px; margin-left: -10px;/);
+  assert.doesNotMatch(css, /\.row-(?:time|more)[^{)]*\{[^}]*opacity: 0/);
+  assert.match(css, /\.settled \.status-slot[^}]*animation: settle 200ms ease-out/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*?\.settled \.status-slot[^}]*animation: none !important; opacity: 0;/);
 });
 
 test('filtering out the live row shows No calls match and never enables Record a call while a recording runs', async () => {
@@ -746,34 +749,78 @@ test('filtering out the live row shows No calls match and never enables Record a
   assert.equal(content.querySelector('.empty .record').disabled, false);
 });
 
-test('failed rows always keep Couldn’t process visible beside Open folder on hover, focus and touch, with no more menu', async () => {
-  const now = Date.now();
-  const app = mountListApp({
-    calls: [{ id: 'f1', title: 'Failed sync', startedAt: now, durationSec: 37, state: 'failed', people: [], app: null }],
-    recording: { active: false, status: 'idle', elapsedSec: 0 },
-  });
-  await new Promise((r) => setImmediate(r));
-  const row = app.doc.querySelector('[data-call-id="f1"]');
-  assert.ok(row);
-  const status = row.querySelector('.inline-st.failed');
-  const wrap = row.querySelector('.row-act-wrap');
-  const act = row.querySelector('.row-act');
-  assert.equal(status.textContent, 'Couldn’t process');
-  assert.equal(status.id, 'failed-st-f1');
-  assert.ok(wrap);
-  assert.equal(act.textContent, 'Open folder');
-  assert.equal(act.getAttribute('aria-describedby'), status.id);
-  assert.equal(wrap.contains(act), true);
-  assert.equal(row.querySelectorAll('.row-more').length, 0);
-
-  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
-  assert.doesNotMatch(css, /\.inline-st\.failed\s*\{\s*display:\s*none/);
-  assert.match(css, /\.call-row\.failed:is\(:hover,\s*:focus-visible,\s*:focus-within\)\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
-  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.call-row\.failed\s*\.row-act-wrap\s*\{\s*grid-template-columns:\s*1fr;/);
-  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.call-row\.failed\s*\.row-act\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;/);
+test('Calls menus match each state and only offer an existing page link', () => {
+  const menu = (state, extra) => UI.callMenuItems({ state, ...extra }).map(item => [item.label, item.hint || '', !!item.disabled]);
+  const rename = ['Rename', '', false], remove = ['Delete', '', false], missing = ['Copy link', 'No page yet', true];
+  assert.deepEqual(menu('ready', { hasPage: true }), [rename, ['Copy link', '', false], remove]);
+  for (const state of ['ready', 'none']) assert.deepEqual(menu(state), [rename, missing, remove]);
+  assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing, ['Delete', 'When ready', true]]);
+  assert.deepEqual(menu('failed'), [rename, remove]);
+  for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
+  assert.deepEqual(menu('ready', { deletion: 'deleting' }), [rename, ['Delete', 'Deleting', true]]);
+  assert.deepEqual(menu('ready', { deletion: 'media' }), [rename, ['Delete', 'Try again', false]]);
 });
 
-test('re-renders keep keyboard focus on Open folder or the row more button by call id without dropping to BODY, and row more is tabbable', async () => {
+test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
+  const sent = [];
+  const call = { id: 'p', state: 'processing', title: 'Sync', percent: 23 };
+  const app = mountListApp({ calls: [call] }, message => sent.push({ ...message }));
+  await new Promise(resolve => setImmediate(resolve));
+  const edit = async () => {
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu button').click();
+    return app.doc.querySelector('.rename-call');
+  };
+  const input = await edit();
+  input.value = '   ';
+  await input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  await input.dispatch('keydown', { key: 'Escape' });
+  assert.equal(app.doc.querySelector('.rename-call'), null);
+  assert.deepEqual(sent, []);
+  (await edit()).value = ' Weekly sync ';
+  app.pushState({ calls: [{ ...call, percent: 45 }] });
+  await app.doc.querySelector('.rename-call').dispatch('keydown', { key: 'Enter' });
+  assert.deepEqual(sent, [{ type: 'rename-call', id: 'p', title: 'Weekly sync' }]);
+  app.pushState({ calls: [{ ...call, state: 'ready' }] });
+  assert.equal(app.doc.querySelector('.settled .status-slot').getAttribute('aria-hidden'), 'true');
+});
+
+test('Delete requires confirmation once, Cancel does nothing and a retry skips the confirm', async () => {
+  const sent = [];
+  const call = { id: 'f', state: 'failed', title: 'Sync' };
+  const app = mountListApp({ calls: [call] }, message => sent.push({ ...message }));
+  await new Promise(resolve => setImmediate(resolve));
+  const remove = async () => {
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+  };
+  assert.equal(app.doc.querySelector('.status-slot.failed').textContent, 'Couldn’t process');
+  assert.equal(app.doc.querySelector('.row-act'), null);
+  await remove();
+  await app.doc.querySelector('.delete-call button').click();
+  assert.deepEqual(sent, []);
+  await remove();
+  await app.doc.querySelector('.delete-call .danger').click();
+  app.pushState({ calls: [{ ...call, deletion: 'page' }] });
+  assert.equal(app.doc.querySelector('.status-slot').dataset.tip, 'Nothing deleted yet');
+  await remove();
+  assert.equal(app.doc.querySelector('.delete-call'), null);
+  assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
+});
+
+test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {
+  const kept = { id: 'keep', state: 'ready', startedAt: 1000 };
+  const deleting = { id: 'remove', state: 'ready', startedAt: 2000, deletion: 'deleting' };
+  const app = mountListApp({ calls: [deleting, kept] });
+  await new Promise(resolve => setImmediate(resolve));
+  app.pushState({ calls: [kept] });
+  assert.equal(app.doc.querySelector('.call-row.leaving')?.dataset.callId, deleting.id);
+  await new Promise(resolve => setTimeout(resolve, 210));
+  assert.deepEqual(app.doc.querySelectorAll('.call-row').map(row => row.dataset.callId), [kept.id]);
+});
+
+test('re-renders keep keyboard focus on the row more button by call id, including failed calls', async () => {
   const now = Date.now();
   const baseCalls = [
     { id: 'p1', title: 'Uploading call', startedAt: now - 1000, durationSec: 40, state: 'processing', percent: 42, people: [], app: null },
@@ -788,14 +835,14 @@ test('re-renders keep keyboard focus on Open folder or the row more button by ca
   assert.equal(initialMore.tabIndex, 0, 'row more button stays in natural Tab order');
   assert.equal(initialMore.getAttribute('aria-expanded'), 'false');
 
-  // Focus Open folder on failed call f1, force re-render via percent update on p1.
-  app.doc.querySelector('[data-call-id="f1"] .row-act').focus();
+  // Focus the menu on failed call f1, force re-render via percent update on p1.
+  app.doc.querySelector('[data-call-id="f1"] .row-more').focus();
   app.pushState({
     calls: baseCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)),
     recording: { active: false, status: 'idle', elapsedSec: 0 },
   });
   assert.notEqual(app.doc.activeElement, app.doc.body);
-  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="f1"] .row-act'));
+  assert.equal(app.doc.activeElement, app.doc.querySelector('[data-call-id="f1"] .row-more'));
 
   // Focus ⋯ on ready call r1, force re-render via percent update on p1.
   app.doc.querySelector('[data-call-id="r1"] .row-more').focus();
@@ -914,4 +961,19 @@ test('Calls shows only active downloads and ready updates, including a Debian in
   app.update({ state: 'ready', version, busy: true, queued: true });
   assert.equal(restart.textContent, 'Restarts after processing');
   assert.equal(restart.disabled, true);
+});
+
+test('a held deletion row shows Deleting without actions while other rows remain usable', async () => {
+  const held = { id: 'held', startedAt: 2000, state: 'ready', deletion: 'deleting', deletionHeld: true, hasPage: true };
+  const other = { id: 'other', startedAt: 1000, state: 'ready' };
+  const app = mountListApp({ calls: [held, other] });
+  await new Promise(resolve => setImmediate(resolve));
+  const [first, second] = app.doc.querySelectorAll('.call-row');
+  assert.equal(first.querySelector('.status-slot').textContent, 'Deleting');
+  assert.equal(first.getAttribute('aria-disabled'), 'true');
+  assert.equal(first.querySelector('.row-more').disabled, true);
+  assert.deepEqual(UI.callMenuItems(held), []);
+  assert.equal(second.querySelector('.row-more').disabled, false);
+  await second.querySelector('.row-more').click();
+  assert.ok(app.doc.querySelector('.row-menu'));
 });

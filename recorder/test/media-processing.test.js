@@ -2883,3 +2883,182 @@ for (const [code, reason, readNumber] of [
     assert.ok(f.read());
   });
 }
+
+for (const restart of [false, true]) for (const change of ['added', 'replaced']) {
+  test('Delete keeps a file ' + change + ' during offline media retry on ' + (restart ? 'launch' : 'reconnect'), async t => {
+    const f = actionFixture(t, 'title');
+    const dir = path.dirname(f.info);
+    const original = path.join(dir, 'events.jsonl');
+    const added = path.join(dir, 'personal.pdf');
+    const target = change === 'added' ? added : original;
+    const keep = path.join(dir, 'summary.md');
+    fs.writeFileSync(keep, 'original');
+    f.replies.deleteAsset = () => { throw new Error('Offline'); };
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    assert.equal(f.rec.deletes.state(id), 'media');
+    if (change === 'replaced') fs.unlinkSync(target);
+    fs.writeFileSync(target, 'personal');
+    f.replies.deleteAsset = undefined;
+    const rec = restart ? f.make() : f.rec;
+    if (restart) rec.resumeExportPolls();
+    else rec.deletes.retry();
+    await until(() => !rec.deletes.running.has(id));
+    assert.equal(rec.deletes.state(id), 'local');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'personal');
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'original');
+    assert.equal(fs.existsSync(f.info), true);
+    assert.equal(fs.existsSync(rec.deletes.file(id)), true);
+    assert.equal(removed(f).length, 2);
+  });
+}
+
+test('Delete verifies the directory before suppressing or aborting a replacement call', async t => {
+  const f = actionFixture(t, 'title');
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  const dir = path.dirname(f.info);
+  const old = path.join(f.rec.d.dataDir, 'old');
+  fs.renameSync(dir, old);
+  fs.mkdirSync(dir);
+  fs.copyFileSync(path.join(old, 'info.json'), f.info);
+  const next = f.make();
+  let aborted = false;
+  next.writing = new Map();
+  next.writing.set(id, { abort() { aborted = true; } });
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls();
+  assert.deepEqual(resumed, [id]);
+  assert.equal(aborted, false);
+  next.writing.delete(id);
+  assert.equal(next.deletes.state(id), undefined);
+  assert.equal(removed(f).length, 1);
+  assert.ok(f.read());
+});
+
+test('Delete reserves an id after journal unlink fails even when listing is blocked', async t => {
+  const f = actionFixture(t, 'title');
+  const rec = f.rec;
+  const file = rec.deletes.file(id);
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', target => {
+    if (target === file) throw Object.assign(new Error(), { code: 'EBUSY' });
+    unlink(target);
+  });
+  assert.equal((await rec.deletes.start(id, true)).ok, false);
+  assert.equal(fs.existsSync(path.dirname(f.info)), false);
+  assert.ok(fs.existsSync(file));
+  const next = f.make();
+  const list = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    if (dir === next.deletes.dir) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return list(dir, ...args);
+  });
+  next.deletes.resume();
+  t.mock.method(Date, 'now', () => new Date(2026, 10, 3, 10, 0, 30).getTime());
+  const second = next.newMeeting({ title: 'Sync', source: 'cli', vdb: await next.client(), collectionId: 'collection-a' });
+  next.goLive(second);
+  assert.equal(second.id, id + '-2');
+  fs.unlinkSync.mock.restore();
+  fs.readdirSync.mock.restore();
+  next.deletes.close();
+  const last = f.make();
+  last.deletes.resume();
+  await Promise.all(last.deletes.running.values());
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(second.dir), true);
+});
+
+test('Delete journal access failure cannot multiply the allocation deadline by every suffix', async t => {
+  const { rec } = actionFixture(t, 'title');
+  const second = rec.newMeeting({ title: 'Unavailable', source: 'cli', vdb: await rec.client(), collectionId: 'collection-a' });
+  let probes = 0;
+  const stat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (path.dirname(file) === rec.deletes.dir) {
+      probes++;
+      throw Object.assign(new Error(), { code: 'EBUSY' });
+    }
+    return stat(file, ...args);
+  });
+  const start = performance.now();
+  assert.throws(() => rec.goLive(second));
+  assert.equal(probes, 1);
+  assert.ok(performance.now() - start < 1000);
+  assert.ok(!second.dir);
+});
+
+test('Delete never allows an unchecked timestamp fallback for a recording id', async t => {
+  const { rec } = actionFixture(t, 'title');
+  const second = rec.newMeeting({ title: 'Reserved', source: 'cli', vdb: await rec.client(), collectionId: 'collection-a' });
+  const stat = fs.lstatSync;
+  const checked = new Set();
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (path.dirname(file) === rec.deletes.dir) {
+      checked.add(file);
+      return {};
+    }
+    return stat(file, ...args);
+  });
+  assert.throws(() => rec.goLive(second), /Meeting folder unavailable/);
+  assert.equal(checked.size, 100);
+  assert.ok(!second.dir);
+});
+
+test('Delete releases a replacement after a delayed journal probe without delaying other calls', async t => {
+  const f = actionFixture(t, 'title');
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  const next = f.make();
+  const other = id + '-other';
+  store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...f.read(), meeting_id: other });
+  const read = fs.readFileSync;
+  const journal = next.deletes.file(id);
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === journal) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls();
+  assert.deepEqual(resumed, [other]);
+  assert.equal(next.deletes.rowState(id), undefined);
+  await until(() => next.deletes.delayed.has(journal));
+  fs.readFileSync.mock.restore();
+  const original = f.read();
+  fs.renameSync(path.dirname(f.info), path.join(next.d.dataDir, 'old'));
+  store.writeJson(f.info, original);
+  await until(() => resumed.includes(id), 4000);
+  assert.deepEqual(resumed, [other, id]);
+  assert.equal(next.deletes.state(id), undefined);
+  assert.equal(removed(f).length, 1);
+});
+
+test('Delete never adopts a replacement page receipt during media retry', async t => {
+  const f = deleteLog(t);
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  const file = path.join(path.dirname(f.info), 'page-ack.json');
+  assert.equal(store.readJsonStrict(file).method, 'DELETE');
+  fs.unlinkSync(file);
+  fs.writeFileSync(file, 'keep');
+  f.replies.deleteAsset = undefined;
+  assert.equal((await f.rec.deletes.start(id)).ok, false);
+  assert.equal(f.rec.deletes.state(id), 'local');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+});
+
+test('Delete keeps replacement metadata across an offline media retry', async t => {
+  const f = actionFixture(t, 'title');
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  fs.renameSync(f.info, path.join(f.rec.d.dataDir, 'original'));
+  fs.copyFileSync(path.join(f.rec.d.dataDir, 'original'), f.info);
+  f.replies.deleteAsset = undefined;
+  const next = f.make();
+  next.resumeExportPolls();
+  await Promise.all(next.deletes.running.values());
+  assert.equal(removed(f).length, 1);
+  assert.ok(f.read());
+  assert.ok(fs.existsSync(next.deletes.file(id)));
+});

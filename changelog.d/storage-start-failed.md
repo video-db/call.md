@@ -1,1 +1,0 @@
-- Starting on a disk Call.md can't save to now says to check the disk.

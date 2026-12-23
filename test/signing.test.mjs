@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { notaryProfileProblem } from '../scripts/release-preflight.mjs';
 import { finish, codeToSign, notarize, runtimePackages } from '../scripts/build-standalone.mjs';
 import { signingIdentity, isDeveloperIdRequirement, developerIdRequirement, SIGNING_NAME, TEAM_ID } from '../scripts/lib/signing.mjs';
 
@@ -25,6 +26,15 @@ const calls = (answers = {}) => {
     },
   };
 };
+
+test('notary preflight advises unlocking the Mac without exposing keychain output', () => {
+  const fake = calls({
+    '/usr/bin/xcrun notarytool history --keychain-profile': () => { throw new Error('No Keychain password item found'); },
+  });
+  assert.equal(notaryProfileProblem(fake.run),
+    'The notary profile could not be read. It may still be present. Have the owner unlock the Mac and retry while their session is active.');
+  assert.equal(notaryProfileProblem(calls().run), null);
+});
 
 const machO = (file, magic = 'cffaedfe00000000') => {
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -559,8 +559,9 @@ function showAsk(ask, account) {
 function updateLine(u) {
   if (!u) return '';
   if (u.state === 'checking') return 'Checking for updates…';
-  if (u.state === 'downloading') return `Downloading ${u.version}…`;
-  if (u.state === 'ready') return u.on_quit === false ? `${u.version} is ready. Check for updates to restart with it.` : `${u.version} is ready. It goes in when Call.md quits.`;
+  if (u.state === 'downloading') return `Downloading ${u.version} · ${u.progress}%`;
+  if (u.state === 'preparing') return `Preparing ${u.version}…`;
+  if (u.state === 'ready') return u.queued ? 'Restarts after processing' : `${u.version} is ready`;
   if (u.state === 'unavailable') return platform === 'linux' ? 'Install Call.md from its package to get updates.' : 'Move Call.md to your Applications folder to get updates.';
   if (u.state === 'failed') return 'Could not check for updates. It tries again later.';
   if (u.state === 'current') {
@@ -571,14 +572,42 @@ function updateLine(u) {
   return 'Looks for updates by itself';
 }
 
-$('update-check').addEventListener('click', async () => {
-  $('update-check').disabled = true;
-  try {
-    await window.callmd.invoke('settings', { type: 'update-check' }).catch(() => null);
-  } finally {
-    $('update-check').disabled = false;
-    load();
+const updateButton = $('update-check');
+let updateTimer;
+function showUpdate(u) {
+  clearTimeout(updateTimer);
+  $('update-status').textContent = updateLine(u);
+  const state = u?.state || 'idle';
+  const downloading = state === 'downloading';
+  const preparing = state === 'preparing';
+  const ready = state === 'ready';
+  const remaining = state === 'current' ? u.checkedAt + 3000 - Date.now() : 0;
+  const button = updateButton;
+  button.dataset.state = remaining > 0 ? 'current' : state === 'current' ? 'idle' : state;
+  button.classList.toggle('tonal', ready && u.busy && !u.queued);
+  button.disabled = Boolean(u?.queued);
+  button.textContent = state === 'checking' ? 'Checking…'
+    : downloading ? `Downloading ${u.version}`
+    : preparing ? 'Preparing…'
+    : ready ? (u.busy || u.queued ? 'Restart when done' : 'Restart to update')
+    : remaining > 0 ? 'Up to date'
+    : state === 'failed' ? 'Try again' : 'Check for updates';
+  button.style.setProperty('--progress', downloading ? u.progress + '%' : '0%');
+  for (const key of ['aria-disabled', 'role', 'aria-valuenow', 'aria-label', 'aria-valuetext']) button.removeAttribute(key);
+  if (state === 'checking' || downloading || preparing) button.setAttribute('aria-disabled', 'true');
+  if (downloading || preparing) {
+    button.setAttribute('role', 'progressbar');
+    button.setAttribute('aria-valuenow', String(downloading ? u.progress : 100));
+    if (downloading) button.setAttribute('aria-label', `Downloading ${u.version}, ${u.progress} percent`);
+    else button.setAttribute('aria-valuetext', 'Preparing…');
   }
+  if (remaining > 0) updateTimer = setTimeout(() => showUpdate(u), remaining);
+}
+
+updateButton.addEventListener('click', () => {
+  if (updateButton.disabled || updateButton.getAttribute('aria-disabled') === 'true') return;
+  const type = updateButton.dataset.state === 'ready' ? 'update-restart' : 'update-check';
+  window.callmd.invoke('settings', { type }).catch(() => load());
 });
 $('update-quit').addEventListener('change', () => save({ update_on_quit: $('update-quit').checked }));
 $('share-usage').addEventListener('change', () => save({ share_usage: $('share-usage').checked }));
@@ -665,7 +694,7 @@ function apply(data, { initial = false } = {}) {
   $('screen-audio').hidden = platform !== 'linux';
   $('screen-row').hidden = !screenOn;
   $('quality-row').hidden = !screenOn;
-  $('update-status').textContent = updateLine(data.updates);
+  showUpdate(data.updates);
   $('version').textContent = data.version || '';
   $('update-row').hidden = !data.updates;
   $('update-quit-row').hidden = !data.updates;
@@ -1039,6 +1068,7 @@ function clearGuideRing() {
 window.callmd.on('settings', (msg) => {
   if (!msg) return;
   if (msg.type === 'unpoint') { clearGuideRing(); return; }
+  if (msg.type === 'update') return showUpdate(msg.updates);
   if (msg.type === 'hide') {
     clearGuideRing();
     flushPrompts();

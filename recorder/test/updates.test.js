@@ -484,3 +484,56 @@ test('a required step retries after each cooldown, even across restarts, without
   assert.deepEqual(staged.status().ready, { version: '2.3.11' });
   assert.deepEqual(downloads, [], 'a restart keeps the fresh retry without downloading it again');
 });
+
+test('byte progress is throttled and a manual check never waits on a download or preparation', async t => {
+  const s = await setup(t);
+  const states = [];
+  let elapsed = 0, downloads = 0, stream, bytes, preparing;
+  const updater = make(s, {
+    now: () => elapsed,
+    onState(state) {
+      states.push(state);
+      if (state.state === 'preparing') preparing = updater.checkNow();
+    },
+    async fetchImpl(url, options) {
+      const response = await fetch(url, options);
+      if (!url.endsWith('.zip')) return response;
+      downloads++;
+      bytes = Buffer.from(await response.arrayBuffer());
+      return new Response(new ReadableStream({ start(controller) { stream = controller; } }));
+    },
+  });
+  const background = updater.check();
+  await waitFor(() => stream);
+  const part = Math.floor(bytes.length / 4);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  elapsed = 249;
+  stream.enqueue(bytes.subarray(0, part));
+  await flush();
+  assert.equal(updater.shown().progress, 0);
+  elapsed = 250;
+  stream.enqueue(bytes.subarray(part, part * 2));
+  await waitFor(() => updater.shown().progress > 0);
+  const half = { state: 'downloading', version: '2.3.11', progress: Math.floor(200 * part / bytes.length) };
+  assert.deepEqual(updater.shown(), half);
+  assert.deepEqual(await Promise.race([updater.checkNow(), flush()]), half, 'returns before the stream finishes');
+  assert.deepEqual(updater.shown(), half);
+  elapsed = 260;
+  stream.enqueue(bytes.subarray(part * 2, part * 3));
+  await flush();
+  stream.enqueue(bytes.subarray(part * 3));
+  stream.close();
+  await background;
+  assert.equal(downloads, 1);
+  assert.deepEqual(await preparing, { state: 'preparing', version: '2.3.11' });
+  assert.deepEqual(states.map(s => s.progress ?? s.state), [0, half.progress, 100, 'preparing', 'ready']);
+});
+
+test('a background download failure clears visible progress', async t => {
+  const states = [];
+  const updater = make(await setup(t, { tamper: true }), { onState: s => states.push(s.state) });
+  await updater.check();
+  assert.ok(states.includes('downloading'));
+  assert.equal(updater.shown().state, 'failed');
+  assert.equal(updater.hasUpdate(), false);
+});

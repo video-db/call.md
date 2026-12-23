@@ -577,3 +577,56 @@ test('the search count region is written only by the announce function: no refre
   assert.match(src, /total === 0 \? 'No results'/);
   assert.match(src, /announceSearch\(total, typed === true\)/, 'only an input event (typed) may start the wait');
 });
+
+test('About reports update progress without resetting a busy check and offers a deferred restart', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../ui/settings.js'), 'utf8');
+  const attrs = new Map(), actions = [], hint = {};
+  let click, timer, now = 1000;
+  const button = {
+    dataset: {}, classList: { toggle() {} }, style: { setProperty() {} },
+    setAttribute: (key, value) => attrs.set(key, value), getAttribute: key => attrs.get(key),
+    removeAttribute: key => attrs.delete(key), addEventListener: (_, fn) => { click = fn; },
+  };
+  const show = require('node:vm').runInNewContext(src.slice(src.indexOf('function updateLine('), src.indexOf("$('update-quit').addEventListener")) + '\nshowUpdate', {
+    $: id => id === 'update-check' ? button : hint, platform: 'linux', Date: { now: () => now },
+    window: { callmd: { invoke: async (_, m) => actions.push(m.type) } },
+    clearTimeout() {}, setTimeout(fn, ms) { timer = fn; assert.equal(ms, 3000); },
+  });
+  const paint = (state, extra) => show({ state, version: '2.2.1', ...extra });
+  paint('idle');
+  assert.equal(button.textContent, 'Check for updates');
+  click();
+  paint('checking');
+  assert.equal(button.textContent, 'Checking…');
+  click();
+  paint('downloading', { progress: 42 });
+  click();
+  assert.equal(button.textContent, 'Downloading 2.2.1');
+  assert.equal(hint.textContent, 'Downloading 2.2.1 · 42%');
+  assert.equal(attrs.get('role'), 'progressbar');
+  assert.equal(attrs.get('aria-valuenow'), '42');
+  assert.equal(attrs.get('aria-label'), 'Downloading 2.2.1, 42 percent');
+  paint('preparing');
+  assert.equal(button.textContent, 'Preparing…');
+  click();
+  assert.deepEqual(actions, ['update-check']);
+  paint('ready');
+  assert.equal(attrs.has('role'), false);
+  assert.equal(button.textContent, 'Restart to update');
+  paint('ready', { busy: true });
+  assert.equal(button.textContent, 'Restart when done');
+  click();
+  paint('ready', { busy: true, queued: true });
+  assert.equal(hint.textContent, 'Restarts after processing');
+  click();
+  assert.deepEqual(actions, ['update-check', 'update-restart']);
+  paint('current', { checkedAt: now });
+  assert.equal(button.textContent, 'Up to date');
+  now += 3000;
+  timer();
+  assert.equal(button.textContent, 'Check for updates');
+  paint('failed');
+  assert.equal(button.textContent, 'Try again');
+  paint('unavailable');
+  assert.match(hint.textContent, /package/);
+});

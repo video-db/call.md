@@ -431,6 +431,23 @@ test('standalone assembly and bump preserve each PR, group outcomes and link the
   assert.throws(() => releaseNotes(root, '2.1.0'), /stale PR metadata/);
 });
 
+test('related pull requests share the original outcome and section in the release notes', t => {
+  const { root, put } = fixture(t);
+  bump(root, { ...plan('feature'), sources: sources() });
+  const file = 'docs/release-notes/2.1.0.json';
+  const notes = JSON.parse(readFileSync(join(root, file), 'utf8'));
+  const original = releaseNotes(root);
+  const link = n => '[#' + n + '](https://github.com/video-db/call.md/pull/' + n + ')';
+  notes.entries[0].related = [2, 3];
+  put(file, notes);
+  assert.equal(releaseNotes(root), original.replace(link(1), [1, 2, 3].map(link).join(', ')));
+  for (const invalid of [null, '2', [0], [1], [2, 2], ['3'], [1.5]]) {
+    notes.entries[0].related = invalid;
+    put(file, notes);
+    assert.throws(() => releaseNotes(root), /Invalid related/);
+  }
+});
+
 test('freeze rejects a relabelled or already assembled fragment before changing files', t => {
   const { root, put } = fixture(t);
   const mapping = sources();

@@ -2,6 +2,32 @@
 
 The standalone app updates itself from 2.0.5 onwards. For earlier versions, install the latest [download](README.md#download) by hand.
 
+## 2.2.0
+
+- Call.md warns of low battery, then stops and saves at 5% or less.
+- ChatGPT and Codex can read a call you allow, for 15 minutes.
+- The Claude app can read a call you allow, for 15 minutes.
+- **Mac:** Move to Applications now quits and reopens Call.md from Applications at once.
+- Recognize detected calls by app icon and dismiss the card without hovering.
+- Call.md records while another VideoDB recorder, like Record.md, is running.
+- **Mac, Windows, X11 and XWayland:** The transcript pop-out stays on top without taking focus.
+- A processing call no longer shows a stuck “100%” while it finishes.
+- Settings search now announces the result count once to screen readers.
+- Slow recordings stay processing instead of being marked failed too early.
+- Stopping a recording while it is starting now cancels it right away.
+- Starting on a disk Call.md can't save to now says to check the disk.
+- Choose one language for new summaries, even when speakers switch languages.
+- A window recording that can't see the window now says what to do.
+- Rename calls and copy page links from the Calls list.
+- Switch themes and see your next meeting above calls grouped by day.
+- See your current recording and each call’s status in the Calls list.
+- Dictation tools such as Offrun no longer show up as meetings.
+- A wave follows live speech, and call lengths and times line up.
+- Track update progress in the sidebar and restart after your call finishes processing.
+- ChatGPT and Codex stay connected to the copy of Call.md you chose.
+- You can restart ChatGPT from Call.md after connecting.
+- Conductor’s dictation no longer shows up as a meeting.
+
 ## 2.1.2
 
 - **Ask on a call's page.** Changing the chat engine or the default AI app in Settings clears any unsent question, so pressing Enter cannot send it to a different assistant.

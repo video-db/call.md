@@ -275,11 +275,15 @@ function checkNotes(changelog, version, entries) {
   if (!body || entries.map(e => e?.text).join('\n') !== body) {
     throw Error('Missing or stale PR metadata for ' + version + ' in CHANGELOG.md');
   }
-  for (const { fragment, text, number, type } of entries) {
+  for (const { fragment, text, number, type, related = [] } of entries) {
     if (!fragment || typeof text !== 'string' || !/^- \S[^\r\n\u2028\u2029]*$/.test(text) ||
         !Number.isSafeInteger(number) || number < 1 ||
         (!groups.has(type) && !['breaking', 'chore', 'docs'].includes(type))) {
       throw Error('Invalid PR or release type for ' + fragment);
+    }
+    if (!Array.isArray(related) || related.some(n => !Number.isSafeInteger(n) || n < 1 || n === number) ||
+        new Set(related).size !== related.length) {
+      throw Error('Invalid related PRs for ' + fragment);
     }
     validateOutcome(fragment, text);
   }
@@ -312,9 +316,10 @@ export function releaseNotes(root, version = JSON.parse(readFileSync(join(root, 
   checkNotes(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), version, entries);
   const sections = [];
   for (const [type, title] of groups) {
-    const bullets = entries.filter(e => e.type === type).map(({ text, number }) => {
+    const bullets = entries.filter(e => e.type === type).map(({ text, number, related = [] }) => {
       const line = text.replace(/\]\((?![a-z]+:|#|\/)([^)]+)\)/gi, '](' + repo + '/blob/v' + version + '/$1)');
-      return line + ' ([#' + number + '](' + repo + '/pull/' + number + '))';
+      const links = [number, ...related].map(n => '[#' + n + '](' + repo + '/pull/' + n + ')');
+      return line + ' (' + links.join(', ') + ')';
     });
     if (bullets.length) sections.push('## ' + title + '\n' + bullets.join('\n'));
   }

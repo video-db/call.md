@@ -1,1 +1,0 @@
-- Stopping a recording while it is starting now cancels it right away.

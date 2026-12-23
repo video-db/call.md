@@ -93,7 +93,7 @@ The bump computes the version again and uses `gh` to find merged pull requests s
 
 The bump validates the manifests, lockfile, README and guide downloads, Ubuntu commands and changelog order. It updates the versions, promotes Unreleased to the numbered section and removes the consumed fragments. If a deletion fails after the changelog was written, remove the named leftovers by hand. Preflight rejects outstanding fragments.
 
-Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
+Review and include the new `docs/release-notes/X.Y.Z.json` file in the bump's `chore` PR. It preserves the final bullet, filename, pull request number and type for each entry. If you assembled separately, the bump also removes the temporary `Unreleased.json`. If follow-up pull requests refine the same outcome without their own fragments, list their numbers in the original entry’s optional `related` array. The release body links them in order on that same line. Keep the JSON and the changelog in sync. Review the complete diff and the rendered notes before submitting.
 
 After the bump PR merges, check the included PRs, computed version and changelog again. Build release files and test binaries only from a clean checkout of the matching release branch head. Set `VERSION` to the version without a leading v. In a clean worktree with the guide configured, run:
 
@@ -108,6 +108,8 @@ node scripts/release-preflight.mjs
 ```
 
 Preflight derives the branch from the plugin version and requires HEAD to match its remote tip. Each platform build command and `publish-update.mjs` repeat the clean checkout and remote head checks. Use a Git checkout with access to origin on every build machine. Stop if the version, scope, release label history or checkout differs. Record the full SHA and repeat preflight after any later merge.
+
+If preflight cannot read the notary profile, it may still be present. Have the owner unlock the Mac and retry while their session is active.
 
 ## Verify one attempt
 

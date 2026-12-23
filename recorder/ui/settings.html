@@ -501,6 +501,20 @@
     .row label, .row > span:first-child:not(.value) { font-weight: 500; }
     .engine-note .install strong, .sheet-email { font-weight: 570; }
   }
+  #update-check { position: relative; overflow: hidden; isolation: isolate; min-width: 150px; height: 30px; padding: 0 13px; border-radius: 8px; background: var(--win-fill-2); color: var(--text); font: 600 13px var(--font); display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; transition: background-color .2s, color .2s; }
+  #update-check[aria-disabled=true] { cursor: default; }
+  #update-check[data-state=checking]::before { content: ''; width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: check-spin .9s linear infinite; }
+  #update-check:is([data-state=downloading], [data-state=preparing])::before { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--progress); background: color-mix(in srgb, var(--accent) 22%, transparent); z-index: -1; transition: width .3s linear; }
+  #update-check[data-state=preparing]::before { width: 40%; animation: prepare-slide 1.3s ease-in-out infinite; }
+  #update-check[data-state=ready]:not(:disabled) { background: var(--accent); color: white; }
+  #update-check[data-state=ready].tonal { background: var(--tonal-bg); color: var(--tonal-fg); }
+  #update-check[data-state=current], #update-check:disabled { color: var(--muted); }
+  @keyframes check-spin { to { transform: rotate(360deg); } }
+  @keyframes prepare-slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+  @media (prefers-reduced-motion: reduce) {
+    #update-check, #update-check::before { transition: none !important; animation: none !important; }
+    #update-check[data-state=checking]::before { border-right-color: currentColor; }
+  }
 </style>
 </head>
 <body aria-busy="true">

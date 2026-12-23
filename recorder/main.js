@@ -67,6 +67,8 @@ const { Auth, isWebUrl, looksLikeApiKey, MESSAGES: AUTH_MESSAGES } = require('./
 const { savedSignIns } = require('./lib/credentials');
 const Card = require('./lib/connect-card');
 const ChatGPTDraft = require('./lib/chatgpt-draft');
+const { createRestart } = require('./lib/chatgpt-restart');
+const { processControl } = require('./lib/chatgpt-process');
 const CodexConfig = require('./lib/codex-config');
 const Clients = require('./lib/connected-clients');
 const { SHOW_CONNECTED, firstChoice, installedAssistants, installedWatcher, packagesDue, launchProgram, downloadPage, routes: askRoutes, askAbout, askQuestion, cleanQuestion, callsQuestion, askLink, appPath: assistantAppPath, ASK_AFTER_MS } = require('./lib/assistants');
@@ -1414,11 +1416,29 @@ function flash(f) {
 const txModel = CAP.create({ maxLines: CAP.CALL_LINES }); // the whole call, for the popped-out transcript
 let txState = null; // the state txModel last followed (pushState)
 
+// Match the shrunk bar without sending captions or refreshing the whole Calls list on each word.
+function callSpeaking(now) {
+  return Boolean(recorder?.m?.live && !recorder.m.paused && txState &&
+    ((!txState.micSilent && CAP.speaking(txModel, txState, 'me', now)) || CAP.speaking(txModel, txState, 'them', now)));
+}
+let speakingTimer, lastSpeaking = false;
+function scheduleSpeaking() {
+  if (speakingTimer) return;
+  speakingTimer = setTimeout(() => {
+    speakingTimer = null;
+    const speaking = callSpeaking(Date.now());
+    if (speaking !== lastSpeaking) appWindow?.post({ type: 'speaking', speaking });
+    lastSpeaking = speaking;
+    if (speaking) scheduleSpeaking(); // silence has no caption to trigger an update
+  }, 250);
+}
+
 /** A live transcript line, final or still being spoken, for the transcript on the controls. */
 function caption(c) {
   if (!c || !c.text) return;
   const m = recorder && recorder.m;
   const line = CAP.addCaption(txModel, c, Date.now(), m && m.clock ? m.clock.elapsedMs(Date.now()) : 0);
+  scheduleSpeaking();
   const msg = { type: 'caption', caption: line ? { ...c, uid: line.uid, at: line.at } : c };
   sendWidget(msg);
   if (sidePanel) sidePanel.send(msg);
@@ -1764,6 +1784,7 @@ const installedRecheck = installedWatcher({
   },
 });
 function recheckInstalled({ force = false } = {}) {
+  chatgptRestart.recheck();
   lookUpWindowsPackages({ force });
   installedRecheck({ force });
   chatgptFound({ fresh: true });
@@ -2283,6 +2304,7 @@ const CHAIN_WAIT_MS = 15_000; // a press that hangs never blocks the next one fo
 function recordAction(source, extra = {}) {
   const previous = Promise.race([mainChain, new Promise((resolve) => setTimeout(resolve, CHAIN_WAIT_MS).unref())]);
   const run = previous.then(() => {
+    if (extra.liveId && (recorder.m?.id !== extra.liveId || !['recording', 'paused'].includes(recorder.status))) return null;
     if (source === 'taskbar' && recorder.status !== 'idle') return null;
     return recordActionNow(source === 'taskbar' ? 'menu' : source, extra);
   }).catch((error) => {
@@ -2887,7 +2909,7 @@ const menuAction = (source) => ({
     showSetup();
   },
   restart: () => restartApp(),
-  updates: () => checkForUpdates(),
+  updates: () => { openSettings({ tab: 'account' }); return checkForUpdates(); },
   diagnostics: () => exportDiagnostics({ from: 'menu' }),
   credits: () => openWeb(menuState().creditsUrl, BILLING_URL),
   signin: () => startSignIn({ from: 'menu' }),
@@ -3498,7 +3520,7 @@ function startSignIn({ from = 'other' } = {}) {
 
 /** Signed in: the events say so, and from now on carry the VideoDB user ID (never the email). */
 function signedInEventsNow(method, startedAt) {
-  recorder?.pages.signedIn();
+  recorder?.signedIn();
   const first = !analytics.remember().signed_in_before;
   analytics.identify(auth.status().userId || null);
   track('callmd_flow_completed', { flow_name: 'sign_in', outcome: 'success', auth_method: method, ...(startedAt ? { seconds: (Date.now() - startedAt) / 1000 } : {}) });
@@ -4293,17 +4315,25 @@ function educationRecorded() {
   });
 }
 
+// One switch for the Calls menu, IPC and automatic deletion recovery.
+const DELETE_ENABLED = false;
+
 async function appState() {
-  const calls = await appData.listCalls(DATA, recorder?.pages);
+  const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
+  for (const [i, call] of calls.entries()) {
+    const deletion = DELETE_ENABLED && recorder?.deletes?.state(call.id);
+    if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
+  }
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
   return {
+    deleteEnabled: DELETE_ENABLED,
     calls, routes: assistantRoutes(), connected: connectedWords(), // each assistant's state, and Connected's words while they show
     account: { email: signed.email || null, signedIn: Boolean(signed.signedIn) },
     namesHidden: Boolean(m && m.live), // The Calls window is visible in screen shares.
     reminders: signed.signedIn ? { enabled: reminders?.enabled !== false, lead_minutes: reminders?.lead_minutes, paused: dndActive(), skipped: loadReminders().skipped } : null,
-    recording: { calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
+    recording: { id: m?.id, title: m?.renamed ? m.title : undefined, speaking: Boolean(m?.live && callSpeaking(Date.now())), calendar_event: m?.event ? { id: m.event.id } : null, active: Boolean(m && m.live), paused: Boolean(m && m.paused), status: recorder ? recorder.status : 'idle', elapsedSec: m && m.clock ? Math.round(m.clock.elapsedMs(Date.now()) / 1000) : 0 },
     platform: process.platform, others: Boolean(SERVERS.mcpDocs),
     askDefault: (getSettings().assistants || {}).default || null, // the assistant Ask on a call's page opens
     connectCard: connectCard && connectCard.where === 'window' ? connectCardView() : null, // the window's connect card (ui/app.js)
@@ -4314,6 +4344,7 @@ async function appState() {
     assistants: assistantsState(), // ChatGPT set up (codex_apps), and the Codex and Claude Code cards
     // The sidebar foot's balance: the last one read, never waited for (lib/recorder.js creditBalance); null hides it.
     credit: signed.signedIn && recorder ? creditFoot(recorder.creditBalance(() => appWindow && appWindow.refresh())) : null,
+    updates: updateView(),
     tip: windowTip, // the tip at the foot of the sidebar ({ id, title, line, actions }), or null
   };
 }
@@ -4339,7 +4370,7 @@ function callPageState(id) {
 }
 function appCall(id) {
   if (SampleCall.isSample(id)) return SampleCall.sampleDetail(recorder.reviewOptions());
-  const model = appData.callDetail(DATA, id, recorder.reviewOptions());
+  const model = appData.callDetail(DATA, id, recorder.reviewOptions(), recorder.delivery);
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
   return { ...model, hasPage, pageOffer, pagePublishable };
@@ -4369,11 +4400,28 @@ async function appAction(msg) {
     }
     case 'meeting-join':
     case 'meeting-skip': return meetingAction(msg);
+    case 'update-restart': return restartForUpdate();
+    case 'toggle-theme': return toggleTheme();
+    case 'rename-call': return recorder.renameCall(msg.id, msg.title);
+    case 'delete-call': return DELETE_ENABLED ? recorder.deletes.start(msg.id, msg.confirmed === true) : { ok: false };
+    case 'copy-existing-page': {
+      if (DELETE_ENABLED && recorder.deletes.checking.has(msg.id)) return { ok: false };
+      const { pageUrl } = callPageState(msg.id);
+      if (!pageUrl) return { ok: false, message: 'No page yet' };
+      clipboard.writeText(pageUrl);
+      return { ok: true, message: 'Call page link copied' };
+    }
+    case 'live-control': {
+      if (!recorder.m?.live || recorder.m.id !== msg.id) return { ok: false };
+      if (msg.control === 'stop') stopAction();
+      else if (msg.control === (recorder.m.paused ? 'resume' : 'pause')) await recordAction('app', { liveId: msg.id });
+      return { ok: true };
+    }
     case 'record': recordAction('app'); break;
     case 'stop': stopAction(); break;
     case 'settings':
       if (msg.focus === 'meetings-setup') openSettings({ tab: 'assistants', focus: 'meetings-setup' });
-      else openSettings({ tab: msg.tab === 'assistants' ? 'assistants' : null });
+      else openSettings({ tab: ['assistants', 'account'].includes(msg.tab) ? msg.tab : null });
       break;
     case 'credits': menuAction('app').credits(); break; // Add credit in the sidebar foot
     case 'tip-action': return { ok: useTip(String(msg.id || ''), String(msg.act || ''), 'window') };
@@ -4411,6 +4459,12 @@ async function appAction(msg) {
       setSettings({ agent_skills: { [agent.id]: adding ? r.hash : null } });
       return { ok: true, message: adding ? `${agent.name} can find your calls now.` : `Removed from ${agent.name}.` };
     }
+    case 'chatgpt-restart':
+      await chatgptRestart.restart(msg.offer);
+      return { ok: true };
+    case 'chatgpt-later':
+      chatgptRestart.dismiss(msg.offer);
+      return { ok: true };
     case 'local-mcp-add': {
       if (msg.app === 'chatgpt') return addCodexEntry();
       // Only on the person's click: the Claude app's own token, in a copy of Call.md's extension made for it; Claude
@@ -4421,7 +4475,7 @@ async function appAction(msg) {
       try {
         had = Boolean(localMcpTokens.current('claude')); // Add again keeps the token the installed extension has
       } catch (error) {
-        log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
+        log('warn', 'could not read the desktop assistants\' keys', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
       const before = localMcpAdded().claude;
@@ -4429,7 +4483,7 @@ async function appAction(msg) {
       try {
         file = localMcpBundle(localMcpTokens.issue('claude'));
       } catch (error) {
-        log('warn', 'could not make the Claude app\'s extension', { error: String(error && error.message).slice(0, 200) });
+        log('warn', 'could not make the Claude app\'s extension', { reason: 'credential' });
         if (!had) localMcpUndoAdd('claude', null);
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
@@ -4445,7 +4499,7 @@ async function appAction(msg) {
       }
       if (problem) {
         // Claude never saw it: a first Add is taken back whole (setting, copy and key); Add again leaves what works.
-        log('warn', 'could not open the Claude app\'s extension', { error: String(problem).slice(0, 200) });
+        log('warn', 'could not open the Claude app\'s extension', { reason: 'open' });
         if (!had) {
           trySettings({ local_mcp: { claude: before } });
           localMcpUndoAdd('claude', file);
@@ -4461,7 +4515,7 @@ async function appAction(msg) {
       try {
         localMcpTokens.revoke('claude');
       } catch (error) {
-        log('warn', 'could not revoke the Claude app\'s token', { error: String(error && error.message).slice(0, 200) });
+        log('warn', 'could not revoke the Claude app\'s token', { reason: 'credential' });
         return { ok: false, message: LOCAL_MCP_NOT_SAVED };
       }
       if (!trySettings({ local_mcp: { claude: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
@@ -4932,7 +4986,7 @@ function settingsData() {
     limits: S.RECORDING_LIMITS_MIN,
     options: optionsState(), // Open at login and Show the controls, shared with the ⋮ list
     version: PLUGIN.version || null, // About
-    updates: updater ? { ...updater.shown(), on_quit: s.update_on_quit !== false } : null, // About: the standalone app's updates
+    updates: updateView(), // About: the standalone app's updates
     window: windowSupport({ platform: RECORD_PLATFORM, support: s.window_support, runtimeKey: RUNTIME_KEY, shipped: WINDOW_ON }),
     // Which servers this build uses, and whether this is a team test build (VideoDB's test servers).
     servers: { test: SERVERS.name !== 'production', console_host: CONSOLE_HOST, sign_in: auth.mode(), build: `Call.md ${PLUGIN.version || '?'}${RUNTIME_KEY ? `, ${RUNTIME_KEY}` : ''}` },
@@ -4985,7 +5039,14 @@ function dndActive(now = Date.now()) {
   return Number(getSettings().dnd_until) > now;
 }
 
-function saveFromSettings(patch) {
+function toggleTheme() {
+  const theme = nativeTheme.shouldUseDarkColors ? 'light' : 'dark';
+  const result = saveFromSettings({ appearance: theme }, { fromThemeToggle: true });
+  if (result.ok) track('callmd_theme_toggled', { theme });
+  return result;
+}
+
+function saveFromSettings(patch, { fromThemeToggle = false } = {}) {
   const before = getSettings();
   const { hotkeys, ...rest } = sanitize(patch);
   // Settings shows a change that could not be saved as not saved (ui/settings.js save), and nothing else follows from it.
@@ -5016,7 +5077,10 @@ function saveFromSettings(patch) {
   pushState();
   refreshTray(true);
   log('info', 'settings saved', { fields: Object.keys(patch || {}), warning: Boolean(warning) });
-  for (const change of Analytics.settingChanges(before, getSettings())) track('callmd_settings_changed', change);
+  for (const change of Analytics.settingChanges(before, getSettings())) {
+    if (fromThemeToggle && change.setting === 'appearance') continue;
+    track('callmd_settings_changed', change);
+  }
   return { ok: true, warning, note };
 }
 
@@ -5176,7 +5240,8 @@ async function settingsInvoke(event, msg) {
   }
   if (msg.type === 'apikey') return { ...(await signInWithKey(typeof msg.key === 'string' ? msg.key : '')), ...settingsData() };
   if (msg.type === 'signout') return { ...signOut(), ...settingsData() };
-  if (msg.type === 'update-check') return { ...(await checkForUpdates()), ...settingsData() };
+  if (msg.type === 'update-check') return checkForUpdates();
+  if (msg.type === 'update-restart') return restartForUpdate();
   if (msg.type === 'diagnostics') return exportDiagnostics({ parent: settingsParent(), from: 'settings' });
   if (msg.type === 'credits') {
     openWeb(menuState().creditsUrl, BILLING_URL);
@@ -6074,7 +6139,10 @@ const meetingsReadyOrConfigured = (agent, s = getSettings()) => ((s.meetings_job
 function watchMeetingsNetwork() {
   setInterval(() => {
     const online = net.online !== false;
-    if (online && !meetingsWasOnline) meetingsJobTick('network');
+    if (online && !meetingsWasOnline) {
+      meetingsJobTick('network');
+      if (DELETE_ENABLED) recorder?.deletes?.retry();
+    }
     meetingsWasOnline = online;
   }, 15 * 1000).unref();
 }
@@ -6485,16 +6553,17 @@ const localMcpChecks = localMcp.createChecks();
 // Each assistant's own token, written into its own setup when it is added; never the name a request gives.
 const localMcpTokens = localMcp.createTokens({ file: path.join(DATA, 'local-mcp.json') });
 /** Which desktop assistants are added: { claude, codex }. */
-function localMcpAdded(s = getSettings()) {
+function localMcpAdded(s = getSettings(), connection = codexConnection.status()) {
   const v = s.local_mcp && typeof s.local_mcp === 'object' ? s.local_mcp : {};
-  return { claude: v.claude === true, codex: v.codex === true };
+  return { claude: v.claude === true, codex: v.codex === true && connection.added };
 }
 /** Claude Desktop's extension inside the app (scripts/build-mcpb.mjs; not in a development checkout). */
 const LOCAL_MCPB = path.join(PLUGIN.root, 'extension', 'call-md.mcpb');
 /** For the Connect page: { claude: { shown, added, reached } }. Shown only when the Claude app is on this computer. */
 function localMcpState() {
   const s = getSettings();
-  const added = localMcpAdded(s);
+  const connection = codexConnection.status();
+  const added = localMcpAdded(s, connection);
   const reached = s.local_mcp_reached && typeof s.local_mcp_reached === 'object' ? s.local_mcp_reached : {};
   const used = s.local_mcp_used && typeof s.local_mcp_used === 'object' ? s.local_mcp_used : {};
   const app = (id) => Boolean(assistantRoutes().find((r) => r.id === id)?.app);
@@ -6507,77 +6576,75 @@ function localMcpState() {
   return {
     claude: { shown: app('claude'), added: added.claude, reached: Boolean(reached.claude), usedAt: used.claude || null },
     // ChatGPT and Codex: shown when the ChatGPT app or Codex's folder is here (both read Codex's list of MCP servers).
-    chatgpt: { shown: app('chatgpt') || codexHere, added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null },
+    chatgpt: {
+      shown: app('chatgpt') || codexHere || connection.canTurnOff || Boolean(connection.owner),
+      owner: connection.owner, cleanup: connection.state === 'cleanup', canTurnOff: connection.canTurnOff,
+      restart: added.codex ? chatgptRestart.state() : null,
+      added: added.codex, reached: Boolean(reached.codex), usedAt: used.codex || null,
+    },
     grants: localMcpPin.held(), // { claude: { id, until }, codex: … }: who may read which call, for the call page's Allow row
   };
 }
 /** The server Codex and the ChatGPT app start, with the person's own Node.js (lib/codex-mcp.js). */
 const LOCAL_MCP_SCRIPT = path.join(PLUGIN.root, 'scripts', 'mcp-desktop.mjs');
-/** Where Call.md remembers a final newline it had to add to Codex's config.toml, to take it out with its entry. */
-const codexNote = { read: () => store.readJson(path.join(DATA, 'codex-entry.json'), {}), write: (v) => store.writeJson(path.join(DATA, 'codex-entry.json'), v) };
+const codexReceipt = path.join(DATA, 'codex-entry.json');
+const codexConnection = codexMcp.createConnection({
+  data: DATA,
+  kind: standaloneAppPath() ? 'standalone' : path.basename(path.dirname(DATA)) === 'data' ? 'plugin' : 'other',
+  script: LOCAL_MCP_SCRIPT,
+  note: { read: () => localMcp.readJsonStrict(codexReceipt) || {}, write: (v) => store.writeJson(codexReceipt, v) },
+  tokens: localMcpTokens,
+  enabled: () => getSettings().local_mcp?.codex === true,
+  save: (codex) => trySettings({ local_mcp: { codex } }),
+  revokeGrant: () => localMcpPin.revoke('codex'),
+});
+const chatgptRestart = createRestart({
+  platform: process.platform,
+  installed: () => installedFresh().includes('chatgpt'),
+  connected: () => codexConnection.status().added,
+  control: QA_NO_BROWSER || P.isTestRun() ? { inspect: async () => null } : processControl(),
+  reopen: async file => !QA_NO_BROWSER && !P.isTestRun() && !(await shell.openPath(file)),
+  changed: () => appWindow?.refresh(),
+});
 const CODEX_PROBLEM = {
   node: 'Needs Node.js 22.12 or newer on this computer.',
   other: 'Codex already has a different Call.md entry. Remove it in Codex, then try again.',
 };
-const codexProblem = (reason) => CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
-/**
- * Add for ChatGPT and Codex, on the person's click: Codex's own token, then Call.md's entry in Codex's list with it,
- * then the setting, each checked; a step that fails undoes the ones before it (a token Codex already had stays).
- */
-function addCodexEntry() {
-  // Read strictly first: with the key store unreadable nothing is changed, so a working setup is never lost.
-  let had;
-  try {
-    had = Boolean(localMcpTokens.current('codex'));
-  } catch (error) {
-    log('warn', 'could not read the desktop assistants\' keys', { code: (error && error.code) || 'parse' });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
+function codexProblem(reason, kind) {
+  if (reason === 'foreign') {
+    const app = kind === 'standalone' ? 'the standalone Call.md app' : kind === 'plugin' ? 'Call.md for Claude Code' : 'another copy of Call.md';
+    return `ChatGPT and Codex are connected to ${app}. Turn off the connection there first.`;
   }
-  let token;
-  try {
-    token = localMcpTokens.issue('codex');
-  } catch (error) {
-    log('warn', 'could not make Codex\'s token', { error: String(error && error.message).slice(0, 200) });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
-  log(r.ok ? 'info' : 'warn', 'add Call.md to Codex', { ok: r.ok, ...(r.reason ? { reason: r.reason } : {}) });
+  if (reason === 'unverified') return 'Open the copy of Call.md you connected and turn it off there first.';
+  if (reason === 'cleanup') return 'Access is off. The entry is still in Codex';
+  if (reason === 'settings' || reason === 'credential') return LOCAL_MCP_NOT_SAVED;
+  return CODEX_PROBLEM[reason] || 'Couldn’t change Codex’s settings.';
+}
+
+function changeCodexEntry(action) {
+  if (action === 'off') chatgptRestart.clear();
+  const r = codexConnection.change(action);
   if (!r.ok) {
-    if (!had) localMcpUndoAdd('codex', null);
-    return { ok: false, message: codexProblem(r.reason) };
+    log('warn', 'Codex connection change failed', { action, reason: r.reason });
+    return { ok: false, message: codexProblem(r.reason, r.kind) };
   }
-  if (!trySettings({ local_mcp: { codex: true } })) {
-    if (!had) {
-      codexMcp.removeEntry({ note: codexNote });
-      localMcpUndoAdd('codex', null);
-    }
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  return { ok: true, message: 'Restart ChatGPT or Codex to use it.' };
+  // Add is the only path that can issue or replace the active credential.
+  // A startup path refresh keeps the credential and never prompts.
+  if (action === 'add') chatgptRestart.afterAdd();
+  if (appWindow && !r.skipped) appWindow.refresh();
+  return action === 'off' ? { ok: true, message: 'ChatGPT can’t read your calls now.' } : { ok: true };
 }
-/** Turn off for ChatGPT and Codex: its token and grant go first, then its entry and the setting, each checked. */
+
+function addCodexEntry() {
+  return changeCodexEntry('add');
+}
+
 function removeCodexEntry() {
-  localMcpPin.revoke('codex');
-  try {
-    localMcpTokens.revoke('codex');
-  } catch (error) {
-    log('warn', 'could not revoke Codex\'s token', { error: String(error && error.message).slice(0, 200) });
-    return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  }
-  const r = codexMcp.removeEntry({ note: codexNote });
-  if (!r.ok && r.reason !== 'other') return { ok: false, message: codexProblem(r.reason) };
-  if (!trySettings({ local_mcp: { codex: false } })) return { ok: false, message: LOCAL_MCP_NOT_SAVED };
-  if (appWindow) appWindow.refresh();
-  // Off, and its key revoked; the entry there isn't Call.md's to remove, so the person is told where it is.
-  if (!r.ok) return { ok: false, message: codexProblem('other') };
-  return { ok: true, message: 'ChatGPT can’t read your calls now.' };
+  return changeCodexEntry('off');
 }
-/** Codex's entry, brought up to date at launch: the app or Node.js may have moved since it was added. */
+
 function refreshCodexEntry() {
-  const token = localMcpTokens.get('codex');
-  if (!localMcpAdded().codex || !token || codexMcp.entryState() !== 'added') return;
-  const r = codexMcp.addEntry({ script: LOCAL_MCP_SCRIPT, node: codexMcp.findNode(), token, note: codexNote });
-  if (!r.ok) log('warn', 'could not bring Codex\'s Call.md entry up to date', { reason: r.reason });
+  if (getSettings().local_mcp?.codex) changeCodexEntry('refresh');
 }
 const LOCAL_MCP_NOT_SAVED = 'Couldn’t save that. Try again.';
 /**
@@ -6598,8 +6665,8 @@ function localMcpBundle(token) {
 function localMcpUndoAdd(who, file) {
   try {
     localMcpTokens.revoke(who);
-  } catch (error) {
-    log('warn', 'could not undo a desktop assistant\'s token', { error: String(error && error.message).slice(0, 200) });
+  } catch {
+    log('warn', 'could not undo a desktop assistant\'s token', { reason: 'credential' });
   }
   if (file) fs.rmSync(file, { force: true });
 }
@@ -6610,6 +6677,7 @@ function localMcpRoutes() {
       return who && localMcpAdded()[who] ? who : null;
     },
     onReach: (who) => {
+      if (who === 'codex') chatgptRestart.reached();
       const s = getSettings();
       const now = new Date().toISOString();
       const reached = (s.local_mcp_reached || {})[who];
@@ -6867,7 +6935,7 @@ function quitAfterProcessing() {
     wait.stopping = false;
     checkQuit();
   }, (error) => {
-    if (quitPending === wait) callOffQuit('stop failed');
+    if (quitPending === wait) cancelFailedQuit('stop failed');
     report(error);
   });
 }
@@ -6892,7 +6960,7 @@ function recordingChanged(failedId, pageIssue) {
     queueMicrotask(checkQuit);
     return;
   }
-  callOffQuit('processing failed');
+  cancelFailedQuit('processing failed');
   notify({
     body: recorder.notReady().length
       ? "One of your recordings couldn't be processed. Call.md is staying open."
@@ -6935,6 +7003,16 @@ function callOffQuit(why) {
   quitPending = null;
   setPill('quit-now', null);
   log('info', `quit called off: ${why}`);
+}
+
+// A failed save promises to stay open, even if Restart when done was requested first.
+function cancelFailedQuit(why) {
+  const wasWaiting = Boolean(quitPending);
+  callOffQuit(why);
+  if (!wasWaiting || !updateRestartTimer) return;
+  clearInterval(updateRestartTimer);
+  updateRestartTimer = null;
+  publishUpdate();
 }
 
 function answerQuitNow(id, intent) {
@@ -7034,7 +7112,8 @@ function standaloneAppPath() {
   return IS_WIN || IS_LINUX ? path.dirname(process.execPath) : path.resolve(process.execPath, '..', '..', '..');
 }
 
-let updateReadyTracked = null; // the version an update_ready event was sent for
+let updateRestartTimer = null; // Restart when done, for this run only
+let updateBusyShown = false;
 function startUpdates() {
   const appPath = standaloneAppPath();
   if (!appPath) return;
@@ -7042,6 +7121,10 @@ function startUpdates() {
     version: PLUGIN.version || '0.0.0',
     appPath,
     updatesDir: path.join(DATA, 'updates'),
+    onState: (shown) => {
+      publishUpdate();
+      if (shown.state === 'ready') track('callmd_update_ready', { to_version: shown.version });
+    },
     // Development only (CALL_MD_DEV=1): another feed, for trying an update end to end; it must still be signed with Call.md's update key.
     ...(process.env.CALL_MD_DEV === '1' && process.env.CALL_MD_UPDATE_FEED ? { feedUrl: process.env.CALL_MD_UPDATE_FEED } : {}),
     log: (message) => log('info', 'updates', { message }),
@@ -7058,10 +7141,6 @@ function startUpdates() {
       .then(() => {
         const shown = updater.shown();
         log('info', 'update check', { state: shown.state, version: shown.version || null });
-        if (updater.hasUpdate() && shown.version && updateReadyTracked !== shown.version) {
-          updateReadyTracked = shown.version;
-          track('callmd_update_ready', { to_version: shown.version });
-        }
       })
       .catch((error) => {
         track('callmd_update_failed', { stage: 'check' });
@@ -7088,6 +7167,7 @@ function updatesBusy() {
  */
 async function updateOnQuit(why, busy) {
   for (const timer of updateTimers) clearTimeout(timer);
+  clearInterval(updateRestartTimer);
   if (!updater || !updater.hasUpdate() || busy || !['quit', 'update'].includes(why)) return false;
   if (!updateRestart && getSettings().update_on_quit === false) return false;
   let started = false;
@@ -7102,40 +7182,46 @@ async function updateOnQuit(why, busy) {
   return started;
 }
 
-/** What a check says, as Call.md 1.1.0 says it. */
-function updateCheckMessage(state) {
-  if (state === 'current') return 'Call.md is up to date.';
-  if (state === 'unavailable') return IS_LINUX ? 'Install Call.md from its package to get updates.' : 'Move Call.md to your Applications folder to get updates.';
-  return 'Could not check for updates. Try again later.';
+function updateView() {
+  if (!updater) return null;
+  const shown = updater.shown();
+  return shown.state === 'ready' ? { ...shown, busy: updatesBusy(), queued: Boolean(updateRestartTimer) } : shown;
 }
 
-/**
- * Help ▸ Check for Updates (and Settings, About): looks now, then says how it went, on the Call.md window (ask). An
- * update that is ready offers a restart, unless a recording is being made or processed: it then goes in later.
- */
-async function checkForUpdates() {
+// Progress goes straight to the two rows, without reloading calls or resetting a Settings edit.
+function publishUpdate() {
+  const updates = updateView();
+  const message = { type: 'update', updates };
+  appWindow?.post(message);
+  if (settingsOpen()) settingsContents.send('settings', message);
+  updateBusyShown = Boolean(updates.busy);
+}
+
+function syncUpdateBusy(busy) {
+  if (updater?.hasUpdate() && busy !== updateBusyShown) publishUpdate();
+}
+
+function restartForUpdate() {
+  if (quitting || !updater?.hasUpdate()) return { ok: false };
+  if (updatesBusy()) {
+    if (updateRestartTimer) return { ok: true };
+    // Keep waiting even when both windows close. A cancelled timer may already have a tick queued.
+    const timer = setInterval(() => {
+      if (updateRestartTimer === timer && !quitting && !updatesBusy()) restartForUpdate();
+    }, 500);
+    updateRestartTimer = timer;
+    publishUpdate();
+  } else {
+    updateRestart = true;
+    beginQuit('update');
+  }
+  return { ok: true };
+}
+
+function checkForUpdates() {
   if (!updater) return { ok: false };
-  try {
-    await updater.checkNow();
-  } catch (error) {
-    report(error);
-  }
-  const state = updater.shown().state;
-  const box = (options) => ask('update', { box: options });
-  if (updater.hasUpdate()) {
-    if (updatesBusy()) {
-      await box({ message: 'A Call.md update is ready.', detail: 'It goes in once the recording has finished processing.', buttons: ['OK'] });
-      return { ok: true, state };
-    }
-    const { response } = await box({ message: 'A Call.md update is ready.', buttons: ['Restart and Update', 'Later'], defaultId: 0, cancelId: 1 });
-    if (response === 0 && !updatesBusy()) {
-      updateRestart = true;
-      beginQuit('update');
-    }
-    return { ok: true, state };
-  }
-  await box({ message: updateCheckMessage(state), buttons: ['OK'] });
-  return { ok: true, state };
+  updater.checkNow().catch(report);
+  return { ok: true, ...updater.shown() };
 }
 
 /**
@@ -7314,11 +7400,12 @@ async function boot() {
 
   recorder = new Recorder({
     dataDir: DATA,
+    callsChanged: () => appWindow?.refresh(),
     recordingChanged,
     quitWaiting: () => Boolean(quitPending),
     recordingStarted: () => { callOffQuit('a recording started'); educationInterrupt(); },
     recordingBegan: () => educationRecorded(),
-    saveInterrupted: () => callOffQuit('saving failed'),
+    saveInterrupted: () => cancelFailedQuit('saving failed'),
     // The calendar's meetings as main allows them (upcomingMeetings: no other engine's, paused or stopped list), and
     // the person's own names, so a call never copies stale or self entries and the call's page never names them.
     upcomingEvents: () => upcomingMeetings(),
@@ -7351,6 +7438,7 @@ async function boot() {
     ui: {
       state: (snap) => {
         onRecorderState(snap);
+        syncUpdateBusy(snap.busy);
         pushState();
         refreshTray();
       },
@@ -7473,7 +7561,7 @@ async function boot() {
     for (const event of ['unlock-screen', 'resume']) powerMonitor.on(event, () => setTimeout(() => refreshCardInput(event), 1000));
   }
 
-  recorder.resumeExportPolls();
+  recorder.resumeExportPolls({ resumeDeletions: DELETE_ENABLED });
   if (quitOnBoot) {
     quitOnBoot = false;
     await requestQuit({ fromMenu: true });

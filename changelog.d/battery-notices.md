@@ -1,1 +1,0 @@
-- Call.md warns when the battery is low, then stops and saves the recording at 5%.

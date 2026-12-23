@@ -1,0 +1,1 @@
+- Help and Settings stay within reach in short windows.

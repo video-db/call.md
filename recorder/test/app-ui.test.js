@@ -534,6 +534,9 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
   const rootEl = new Node('html');
   const sidebar = new Node('aside');
   sidebar.classList.add('sidebar');
+  const cards = new Node('div');
+  cards.classList.add('sidebar-cards');
+  sidebar.append(cards);
   const toolbar = new Node('div');
   toolbar.classList.add('toolbar');
   body.append(sidebar, toolbar);
@@ -549,7 +552,8 @@ function mountListApp(initialState, onAction = () => ({ ok: true })) {
     const tag = ['nav-calls', 'nav-connect', 'nav-help', 'help-replay', 'help-whats-new', 'help-notes', 'settings', 'add-credit', 'back', 'stop', 'record', 'theme-toggle'].includes(id) ? 'button' : id === 'call-search' ? 'input' : 'div';
     const n = new Node(tag, id);
     if (['get-started', 'help-menu', 'wn-dot', 'tip-card', 'credit', 'back', 'rec-pill', 'notice', 'quote', 'edu-spot', 'edu-coach'].includes(id)) n.hidden = true;
-    if (['nav-help', 'nav-glide', 'get-started'].includes(id)) sidebar.append(n);
+    if (['get-started', 'tip-card', 'update-download', 'update-ready', 'update-announcement', 'credit'].includes(id)) cards.append(n);
+    else if (['nav-help', 'nav-glide', 'settings', 'help-foot'].includes(id)) sidebar.append(n);
     else if (['help-replay', 'help-whats-new', 'help-notes'].includes(id)) byId.get('help-menu').append(n);
     else if (id === 'record') toolbar.append(n);
     else body.append(n);
@@ -711,6 +715,22 @@ test('Calls gets only throttled speech changes, including silence after the last
   tick();
   assert.deepEqual(messages, [{ type: 'speaking', speaking: true }, { type: 'speaking', speaking: false }]);
   assert.equal(timers.length, 0);
+});
+
+test('a checklist, ready update and low credit leave Help and Settings outside the scrolling cards', async () => {
+  const app = mountListApp({
+    account: { email: 'demo@example.com' }, calls: [], education: { steps: require('../lib/education').STEPS },
+    updates: { state: 'ready', version: '2.3.0' }, credit: { amount: '$0.50', low: true },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const id of ['get-started', 'update-ready', 'credit', 'nav-help', 'settings']) assert.equal(app.byId.get(id).hidden, false, id);
+  assert.equal(app.doc.querySelector('.gs-close').title, 'Close');
+  await app.byId.get('nav-help').click();
+  assert.equal(app.byId.get('help-menu').hidden, false);
+  assert.equal(app.doc.querySelector('.sidebar-cards #nav-help'), null);
+  assert.equal(app.doc.querySelector('.sidebar-cards #settings'), null);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ui', 'app.css'), 'utf8');
+  assert.match(css, /\.sidebar-cards \{[^}]*min-height: 0;[^}]*overflow-y: auto;/);
 });
 
 test('the live wave changes in place, pauses and keeps the timer accessible', async () => {

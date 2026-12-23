@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { until, tick } = require('./helpers');
 const UI = require('../ui/app');
 const Summary = require('../ui/call-summary');
 const Rail = require('../ui/call-rail');
@@ -798,7 +799,9 @@ test('Calls menus omit Delete in every state and only offer an existing page lin
   assert.deepEqual(menu('processing', { hasPage: true }), [rename, missing]);
   assert.deepEqual(menu('failed'), [rename]);
   for (const paused of [true, false]) assert.deepEqual(menu('live', { paused }), [[paused ? 'Resume' : 'Pause', '', false], ['Stop recording', '', false], rename]);
-  for (const deletion of ['deleting', 'page', 'media', 'local']) assert.deepEqual(menu('ready', { deletion }), [rename]);
+  const unavailable = ['Rename', '', true];
+  assert.deepEqual(menu('ready', { deletion: 'deleting' }), [unavailable, ['Delete', 'Deleting', true]]);
+  assert.deepEqual(menu('ready', { deletion: 'media' }), [unavailable, ['Delete', 'Try again', false]]);
 });
 
 test('inline title editing survives progress, refuses blank input, cancels on Escape and saves on Enter', async () => {
@@ -1025,6 +1028,589 @@ test('Calls shows only active downloads and ready updates, including a Debian in
   app.update({ state: 'ready', version, busy: true, queued: true });
   assert.equal(restart.textContent, 'Restarts after processing');
   assert.equal(restart.disabled, true);
+});
+
+// Local-only calls. No Electron, credentials, client or remote assets.
+function deleteRecorder(dataDir, paths) {
+  return {
+    d: { dataDir }, paths, pages: { hasWork: () => false },
+    clearLabelRetry() {}, indexRecording() {}, log() {},
+    pendingRenames: new Map(), sessions: new Map(), mediaAnswers: new Map(),
+    saveChecks: new Map(), exportChecks: new Map(), mediaWrites: new Set(),
+  };
+}
+
+function deleteFixture(t) {
+  const P = require('../lib/paths');
+  const { CallDeletes } = require('../lib/call-delete');
+  const { updateIndex } = require('../lib/export-md');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'delete-io-'));
+  const previous = process.env.CALL_MD_MEETINGS_DIR;
+  process.env.CALL_MD_MEETINGS_DIR = path.join(root, 'meetings');
+  t.after(() => {
+    if (previous === undefined) delete process.env.CALL_MD_MEETINGS_DIR;
+    else process.env.CALL_MD_MEETINGS_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const dataDir = path.join(root, 'profile');
+  const paths = P.layout(dataDir);
+  assert.equal(paths.meetings, path.join(root, 'meetings'));
+  const id = '2026-01-12-1400-sample';
+  const title = 'Synthetic planning session';
+  const dir = P.meetingDir(dataDir, id);
+  const info = path.join(dir, 'info.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(info, JSON.stringify({
+    meeting_id: id, title, status: 'complete', started_at: '2026-01-12T14:00:00Z',
+    ended_at: '2026-01-12T14:12:00Z', capture_session_id: 'sample', collection_id: 'local',
+  }));
+  const other = '2026-01-12-1200-keep';
+  const kept = updateIndex('', { date: '2026-01-12', name: 'Keep', duration: '05:00', path: other });
+  fs.writeFileSync(paths.index, updateIndex(kept, { date: '2026-01-12', name: title, duration: '12:00', path: id }));
+  const rec = deleteRecorder(dataDir, paths);
+  const logs = [];
+  rec.log = (level, msg, fields) => logs.push({ level, msg, ...fields });
+  rec.deletes = new CallDeletes(rec);
+  const journal = rec.deletes.file(id);
+  // Bypass the application's fallback readers and the injected fault.
+  const read = fs.readFileSync;
+  const indexState = () => {
+    const raw = read(paths.index, 'utf8');
+    assert.ok(raw.includes(other), 'unrelated entry must survive');
+    return { name: raw.includes(title), path: raw.includes(id) };
+  };
+  assert.deepEqual(indexState(), { name: true, path: true });
+  const tomb = rec.deletes.tombstone(id);
+  t.after(() => rec.deletes.close());
+  return { rec, id, dir, title, info, journal, tomb, frozen: path.join(tomb, 'info.json'), logs, indexState };
+}
+
+function lockRead(t, target, { firstOnly = false, onBusy } = {}) {
+  const read = fs.readFileSync;
+  let faults = 0;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === target && (!firstOnly || !faults)) {
+      faults++;
+      onBusy?.();
+      throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    }
+    return read(file, ...args);
+  });
+  return () => {
+    mock.mock.restore();
+    assert.ok(faults > 0, 'expected the targeted read');
+    return faults;
+  };
+}
+
+test('Delete I/O: unlocked control removes only the confirmed entry', async t => {
+  const f = deleteFixture(t);
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: true, accepted: true });
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.ok(f.logs.some(line => line.msg === 'call delete finished' && line.outcome === 'ok'));
+});
+
+test('Delete I/O: first metadata read busy on confirmation leaves a journal, visible failure or diagnostic', async t => {
+  const f = deleteFixture(t);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const source = main.match(/^async function appAction\(msg\)\s*\{[^]*?^\}/m)[0];
+  const dispatch = vm.runInNewContext(source + '\nappAction', { recorder: f.rec });
+  const call = { id: f.id, title: f.title, state: 'ready' };
+  let reply, request;
+  const app = mountListApp({ calls: [call] }, async msg => {
+    request = { ...msg };
+    reply = await dispatch(msg);
+    return reply;
+  });
+  f.rec.d.callsChanged = () => app.pushState({ calls: [{ ...call, deletion: f.rec.deletes.state(f.id) }] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu .danger').click();
+  const unlock = lockRead(t, f.info, { firstOnly: true });
+  await app.doc.querySelector('.delete-call .danger').click();
+  assert.equal(unlock(), 1);
+  assert.deepEqual(request, { type: 'delete-call', id: f.id, confirmed: true });
+  const notice = app.byId.get('notice');
+  assert.equal(reply.ok, false);
+  assert.equal(reply.accepted, false);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /try Delete again/);
+  assert.deepEqual(f.logs, [
+    { level: 'warn', msg: 'call delete step', attempt: 1, step: 'confirm', outcome: 'failed', error_class: 'busy' },
+  ]);
+  assert.equal(fs.existsSync(f.journal), false);
+  await relaunchDelete(f);
+  assert.deepEqual(f.indexState(), { name: true, path: true });
+  assert.equal(fs.existsSync(f.info), true);
+  assert.equal(f.rec.deletes.state(f.id), undefined);
+});
+
+async function relaunchDelete(f) {
+  const { CallDeletes } = require('../lib/call-delete');
+  f.rec.deletes.close();
+  const deletes = f.rec.deletes = new CallDeletes(f.rec);
+  deletes.resume();
+  await Promise.all(deletes.checking.values());
+  await Promise.all(deletes.running.values());
+}
+
+test('Delete I/O: a failed initial journal write cannot queue a retry', async t => {
+  const f = deleteFixture(t);
+  const store = require('../lib/delete-journal');
+  const write = store.save;
+  t.mock.method(store, 'save', (file, value) => {
+    if (file === f.journal) throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    return write(file, value);
+  });
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, accepted: false });
+  assert.equal(f.rec.deletes.state(f.id), undefined);
+  assert.equal(fs.existsSync(f.journal), false);
+  store.save.mock.restore();
+  f.rec.deletes.retry();
+  assert.equal(f.rec.deletes.running.size, 0);
+  await relaunchDelete(f);
+  assert.equal(fs.existsSync(f.info), true);
+});
+
+test('Delete I/O: a busy index cannot report success with the name or path still present', async t => {
+  const f = deleteFixture(t);
+  let checkpoint;
+  const unlock = lockRead(t, f.rec.paths.index, {
+    onBusy() { checkpoint = JSON.parse(fs.readFileSync(f.journal, 'utf8')).step; },
+  });
+  const result = await f.rec.deletes.start(f.id, true);
+  unlock();
+  assert.equal(checkpoint, 'local');
+  assert.deepEqual(result, { ok: false, accepted: true });
+  assert.deepEqual(f.indexState(), { name: true, path: true });
+  assert.equal(fs.existsSync(f.frozen), true);
+  assert.equal(JSON.parse(fs.readFileSync(f.journal, 'utf8')).step, 'local');
+  assert.deepEqual(f.logs.at(-2), {
+    level: 'warn', msg: 'call delete step', attempt: 1, step: 'local', outcome: 'failed', error_class: 'busy',
+  });
+  assert.equal(f.logs.at(-1).outcome, 'failed');
+
+  f.logs.length = 0;
+  await relaunchDelete(f);
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.deepEqual(f.logs.map(line => line.step || line.msg), ['call delete resumed', 'local', 'call delete finished']);
+  assert.equal(f.logs.at(-1).outcome, 'ok');
+});
+
+test('Delete I/O: a missing index does not block deletion or create an index', async t => {
+  const f = deleteFixture(t);
+  fs.unlinkSync(f.rec.paths.index);
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, true);
+  assert.equal(fs.existsSync(f.rec.paths.index), false);
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.journal), false);
+});
+
+// Simulate an actual process exit, not an exception that would run cleanup.
+function crashDelete(f, boundary) {
+  const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 30000,
+    input: `
+      const fs = require('node:fs');
+      const { CallDeletes } = require('../lib/call-delete');
+      const rec = (${deleteRecorder})(${JSON.stringify(f.rec.d.dataDir)}, ${JSON.stringify(f.rec.paths)});
+      const boundary = ${JSON.stringify(boundary)};
+      const J = require('../lib/delete-journal');
+      const save = J.save;
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (boundary === 'stray' && to === ${JSON.stringify(f.journal)} && JSON.parse(fs.readFileSync(from)).display) process.exit(73);
+        rename(from, to);
+      };
+      J.save = (...args) => {
+        save(...args);
+        if (args[1].phase === boundary) process.exit(73);
+      };
+      const local = require('../lib/delete-local');
+      const move = local.exclusiveMove;
+      local.exclusiveMove = (...args) => {
+        move(...args);
+        if (boundary === 'isolated') process.exit(73);
+      };
+      const unlink = fs.unlinkSync;
+      fs.unlinkSync = file => {
+        if (boundary === 'marked' && file === ${JSON.stringify(f.frozen)}) process.exit(73);
+        unlink(file);
+        if (boundary === 'unlinked' && file === ${JSON.stringify(f.frozen)}) process.exit(73);
+      };
+      const rmdir = fs.rmdirSync;
+      fs.rmdirSync = dir => {
+        rmdir(dir);
+        if (boundary === 'removed' && dir === ${JSON.stringify(f.tomb)}) process.exit(73);
+      };
+      new CallDeletes(rec).start(${JSON.stringify(f.id)}, true);
+    `,
+  });
+  assert.equal(child.status, 73, child.stderr);
+  if (!['marked', 'unlinked', 'removed'].includes(boundary)) return;
+  assert.equal(fs.existsSync(f.frozen), boundary === 'marked');
+  assert.equal(fs.existsSync(f.tomb), boundary !== 'removed');
+  if (boundary === 'unlinked') assert.deepEqual(fs.readdirSync(f.tomb), []);
+  const saved = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+  assert.equal(saved.step, 'local');
+  assert.equal(saved.phase, 'cleanup');
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+}
+
+for (const [boundary, label] of [
+  ['marked', 'after marking before metadata unlink'],
+  ['unlinked', 'after metadata unlink before rmdir'],
+  ['removed', 'after rmdir before journal unlink'],
+]) {
+  test('Delete I/O: restart completes the local checkpoint ' + label, async t => {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    await relaunchDelete(f);
+    assert.equal(fs.existsSync(f.tomb), false);
+    assert.equal(fs.existsSync(f.journal), false);
+    assert.deepEqual(f.indexState(), { name: false, path: false });
+    assert.deepEqual(f.logs, [
+      { level: 'info', msg: 'call delete resumed', attempt: 1 },
+      { level: 'info', msg: 'call delete step', attempt: 1, step: 'local', outcome: 'ok' },
+      { level: 'info', msg: 'call delete finished', attempt: 1, outcome: 'ok' },
+    ]);
+  });
+}
+
+for (const change of ['new file', 'subfolder', 'changed metadata', 'replaced metadata', 'index link', 'copied metadata']) {
+  test('Delete I/O: a marked deletion stops at ' + change, async t => {
+    const f = deleteFixture(t);
+    const index = fs.readFileSync(f.rec.paths.index, 'utf8');
+    crashDelete(f, 'marked');
+    const file = path.join(f.tomb, 'personal.pdf');
+    if (change === 'new file') fs.writeFileSync(file, 'keep');
+    if (change === 'subfolder') {
+      fs.mkdirSync(file);
+      fs.writeFileSync(path.join(file, 'notes'), 'keep');
+    }
+    if (change === 'changed metadata') {
+      const info = JSON.parse(fs.readFileSync(f.frozen, 'utf8'));
+      fs.writeFileSync(f.frozen, JSON.stringify({ ...info, title: 'Changed' }));
+    }
+    if (change === 'replaced metadata') {
+      fs.renameSync(f.frozen, f.tomb + '-original');
+      fs.copyFileSync(f.tomb + '-original', f.frozen);
+    }
+    if (change === 'index link') fs.writeFileSync(f.rec.paths.index, index);
+    if (change === 'copied metadata') {
+      fs.renameSync(f.tomb, f.tomb + '-original');
+      fs.mkdirSync(f.tomb);
+      fs.copyFileSync(path.join(f.tomb + '-original', 'info.json'), f.frozen);
+    }
+    const before = [f.frozen, f.journal, f.rec.paths.index].map(file => fs.readFileSync(file, 'utf8'));
+    await relaunchDelete(f);
+    assert.deepEqual([f.frozen, f.journal, f.rec.paths.index].map(file => fs.readFileSync(file, 'utf8')), before);
+    if (change === 'new file') assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+    if (change === 'subfolder') assert.equal(fs.readFileSync(path.join(file, 'notes'), 'utf8'), 'keep');
+    assert.equal(f.logs.at(-1).outcome, 'failed');
+  });
+}
+
+test('Delete I/O: a partial inventory resumes only its surviving originals', async t => {
+  const f = deleteFixture(t);
+  for (const name of ['a', 'b']) fs.writeFileSync(path.join(f.dir, name), name);
+  let removed = 0;
+  const rm = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (file, options) => {
+    if (path.dirname(file) === f.tomb && ++removed === 2) throw Object.assign(new Error(), { code: 'EBUSY' });
+    rm(file, options);
+  });
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, false);
+  fs.unlinkSync.mock.restore();
+  assert.equal(fs.readdirSync(f.tomb).length, 2);
+  await relaunchDelete(f);
+  assert.equal(fs.existsSync(f.tomb), false);
+  assert.deepEqual(f.indexState(), { name: false, path: false });
+});
+
+test('Delete I/O: finishing a deletion cannot clear a successor journal', async t => {
+  const f = deleteFixture(t);
+  const rmdir = fs.rmdirSync;
+  const successor = 'another-generation';
+  t.mock.method(fs, 'rmdirSync', dir => {
+    rmdir(dir);
+    if (dir === f.tomb) {
+      const entry = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+      fs.writeFileSync(f.journal, JSON.stringify({ ...entry, generation: successor }));
+    }
+  });
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, false);
+  fs.rmdirSync.mock.restore();
+  assert.equal(JSON.parse(fs.readFileSync(f.journal, 'utf8')).generation, successor);
+});
+
+for (const boundary of ['marked', 'removed']) {
+  test('Delete I/O: persistent busy journal parks after one delayed probe at ' + boundary, async t => {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    const d = f.rec.deletes;
+    t.after(() => d.close());
+    const reads = [];
+    const unlock = lockRead(t, f.journal, { onBusy: () => reads.push(performance.now()) });
+    const begin = performance.now();
+    d.resume();
+    d.resume([f.id]); // overlapping orphan and ordinary probes
+    assert.equal(reads.length, 1);
+    await until(() => d.delayed.size === 1);
+    assert.equal(d.probes.size, 0);
+    assert.ok(performance.now() - begin < 1500);
+    const first = reads.length;
+    await until(() => f.logs.length, 5000);
+    assert.ok(reads[first] - begin >= 2500);
+    assert.equal(d.delayed.size, 0);
+    assert.equal(d.probes.size, 0);
+    assert.deepEqual(f.logs, [
+      { level: 'warn', msg: 'call delete step', attempt: 1, step: 'resume', outcome: 'failed', error_class: 'busy' },
+    ]);
+    const total = reads.length;
+    await tick(100);
+    assert.equal(unlock(), total);
+    assert.equal(fs.existsSync(f.journal), true);
+    d.retry();
+    await Promise.all(d.running.values());
+    assert.equal(fs.existsSync(f.journal), false);
+  });
+}
+
+test('Delete I/O: the one delayed probe recovers a lock lasting 1884 ms', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'marked');
+  const d = f.rec.deletes;
+  t.after(() => d.close());
+  const unlock = lockRead(t, f.frozen);
+  d.resume([f.id]);
+  await tick(1884);
+  assert.equal(d.delayed.size, 1);
+  assert.equal(d.checking.size, 0);
+  unlock();
+  await until(() => !fs.existsSync(f.journal), 3500);
+  assert.equal(d.delayed.size, 0);
+  assert.equal(f.logs.at(-1).outcome, 'ok');
+});
+
+test('Delete disables Rename and dismisses an existing title draft through failure', async () => {
+  const call = { id: 'p', state: 'ready', title: 'Sync' };
+  const app = mountListApp({ calls: [call] });
+  await new Promise(resolve => setImmediate(resolve));
+  await app.doc.querySelector('.row-more').click();
+  await app.doc.querySelector('.row-menu button').click();
+  assert.ok(app.doc.querySelector('.rename-call'));
+  for (const deletion of ['deleting', 'page', 'media', 'local']) {
+    app.pushState({ calls: [{ ...call, deletion }] });
+    assert.equal(app.doc.querySelector('.rename-call'), null);
+    await app.doc.querySelector('.row-more').click();
+    assert.equal(app.doc.querySelector('.row-menu button').disabled, true);
+  }
+});
+
+test('Delete I/O: a rowless orphan retries a busy second journal read within the probe budget', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'removed');
+  const d = f.rec.deletes;
+  t.after(() => d.close());
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === f.journal && ++reads >= 2) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  const start = performance.now();
+  d.resume();
+  assert.equal(reads, 2);
+  assert.equal(d.pending.size, 0);
+  assert.deepEqual(f.logs, []);
+  await until(() => d.delayed.has(f.journal));
+  assert.ok(performance.now() - start < 1500);
+  assert.equal(d.probes.size, 0);
+  assert.equal(d.running.size, 0);
+  assert.ok(fs.existsSync(f.journal));
+  fs.readFileSync.mock.restore();
+  await until(() => !fs.existsSync(f.journal), 4000);
+  assert.ok(performance.now() - start >= 2500);
+  assert.equal(d.delayed.size, 0);
+  assert.deepEqual(f.logs.filter(line => line.step).map(line => [line.step, line.outcome]), [['local', 'ok']]);
+});
+
+test('Delete resumes after a crash with a stray generation temp before rename', async t => {
+  const f = deleteFixture(t);
+  const note = 'Private transcript fixture';
+  fs.writeFileSync(path.join(f.dir, 'transcript.md'), note);
+  fs.writeFileSync(path.join(f.dir, 'info.json.abandoned.tmp'), note);
+  crashDelete(f, 'stray');
+  const entry = JSON.parse(fs.readFileSync(f.journal));
+  const folder = path.dirname(f.journal);
+  const stage = fs.readdirSync(folder).find(name => name.includes(entry.generation));
+  const stray = path.join(folder, stage);
+  assert.ok(fs.readFileSync(stray, 'utf8').includes(note));
+  const unrelated = path.join(folder, 'keep.tmp');
+  fs.writeFileSync(unrelated, 'keep');
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === stray) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return unlink(file);
+  });
+  await relaunchDelete(f);
+  assert.ok(fs.existsSync(f.journal) && fs.existsSync(stray));
+  assert.equal(f.logs.some(l => l.msg === 'call delete finished' && l.outcome === 'ok'), false);
+  fs.unlinkSync.mock.restore();
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.journal) {
+      assert.deepEqual(fs.readdirSync(folder).sort(), [path.basename(file), 'keep.tmp'].sort());
+      assert.equal(fs.existsSync(f.tomb), false);
+    }
+    return unlink(file);
+  });
+  await relaunchDelete(f);
+  assert.deepEqual(fs.readdirSync(folder), ['keep.tmp']);
+  assert.equal(f.logs.at(-1).outcome, 'ok');
+  assert.ok(!JSON.stringify(f.logs).includes(note));
+});
+
+test('Delete refuses checkpoint writes when permission verification fails', async t => {
+  const J = require('../lib/delete-journal');
+  const write = J.writeStage;
+  for (const platform of ['posix', 'win32']) for (const display of [false, true]) {
+    await t.test(platform + (display ? ' display' : ' initial'), async t => {
+      const f = deleteFixture(t);
+      const text = 'Private transcript fixture';
+      fs.writeFileSync(path.join(f.dir, 'transcript.md'), text);
+      let stage;
+      const stat = fs.fstatSync;
+      t.mock.method(J, 'writeStage', (file, data) => {
+        if (!!JSON.parse(data).display !== display) return write(file, data);
+        stage = file;
+        if (platform === 'posix') {
+          t.mock.method(fs, 'fstatSync', (...args) => {
+            const s = stat(...args);
+            if (process.platform === 'win32') s.nlink = 2n;
+            else s.mode |= 0o044n;
+            return s;
+          });
+        }
+        return write(file, data, platform, () => { throw new Error('Unverified ACL'); });
+      });
+      const result = await f.rec.deletes.start(f.id, true);
+      assert.deepEqual(result, { ok: false, accepted: display });
+      assert.equal(fs.statSync(stage).size, 0);
+      assert.equal(fs.existsSync(f.journal), display);
+      assert.equal(fs.readFileSync(path.join(display ? f.tomb : f.dir, 'transcript.md'), 'utf8'), text);
+      assert.ok(!JSON.stringify(f.logs).includes(text));
+      if (!display) assert.deepEqual(f.indexState(), { name: true, path: true });
+    });
+  }
+});
+
+for (const boundary of ['prepared', 'isolated', 'page', 'media', 'local', 'cleanup']) {
+  test('Delete recovers process exit at ' + boundary, async t => {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    const restore = boundary === 'isolated';
+    assert.equal(fs.existsSync(f.dir), boundary === 'prepared');
+    await relaunchDelete(f);
+    assert.equal(fs.existsSync(f.info), restore);
+    assert.equal(fs.existsSync(f.tomb), false);
+    assert.equal(fs.existsSync(f.journal), false);
+    assert.deepEqual(f.indexState(), { name: restore, path: restore });
+  });
+}
+
+for (const restore of [false, true]) {
+  test('Delete bounds blocked ' + (restore ? 'rollback' : 'isolation') + ' and leaves a visible retry', async t => {
+    const f = deleteFixture(t);
+    const local = require('../lib/delete-local');
+    if (restore) crashDelete(f, 'isolated');
+    let moves = 0;
+    t.mock.method(local, 'exclusiveMove', () => {
+      const code = ['EBUSY', 'EACCES', 'EPERM'][moves++ % 3];
+      throw Object.assign(new Error(), { code });
+    });
+    const begin = performance.now();
+    if (restore) await relaunchDelete(f);
+    else assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, accepted: true });
+    const d = f.rec.deletes;
+    assert.ok(performance.now() - begin < 1500 && moves >= 3);
+    assert.equal(d.delayed.size, 1);
+    assert.equal(d.rows([])[0].deletion, 'page');
+    assert.ok(d.detail(f.id).readOnly);
+    assert.ok(fs.existsSync(restore ? f.frozen : f.info));
+    assert.deepEqual(f.indexState(), { name: true, path: true });
+    local.exclusiveMove.mock.restore();
+    await d.start(f.id);
+    assert.equal(fs.existsSync(f.journal), false);
+    assert.equal(fs.existsSync(f.info), restore);
+    assert.equal(d.delayed.size, 0);
+  });
+}
+
+test('Delete shows verified notes after the last local unlink until journal clearance', async t => {
+  const f = deleteFixture(t);
+  fs.writeFileSync(path.join(f.dir, 'summary.md'), 'Project decisions');
+  fs.writeFileSync(path.join(f.dir, 'transcript.md'), 'Discussion');
+  crashDelete(f, 'removed');
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.journal) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return unlink(file);
+  });
+  await relaunchDelete(f);
+  const d = f.rec.deletes;
+  const notes = d.detail(f.id);
+  assert.equal(d.rows([])[0].deletion, 'local');
+  assert.equal(notes.readOnly, true);
+  assert.match(notes.summary, /Project decisions/);
+  assert.equal(notes.transcript, 'Discussion');
+  assert.equal(notes.dir, undefined);
+  assert.equal(fs.existsSync(f.dir), false);
+  assert.equal(fs.existsSync(f.tomb), false);
+});
+
+test('Delete resumes a landed rollback without dispatching or deleting the restored call', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'isolated');
+  const local = require('../lib/delete-local');
+  const move = local.exclusiveMove;
+  t.mock.method(local, 'exclusiveMove', (...args) => {
+    move(...args);
+    throw Object.assign(new Error(), { code: 'EBUSY' });
+  });
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.journal) throw new Error('Interrupted after restore');
+    unlink(file);
+  });
+  await relaunchDelete(f);
+  assert.equal(JSON.parse(fs.readFileSync(f.journal)).phase, 'restoring');
+  assert.ok(fs.existsSync(f.info));
+  fs.unlinkSync.mock.restore();
+  local.exclusiveMove.mock.restore();
+  await relaunchDelete(f);
+  assert.ok(fs.existsSync(f.info));
+  assert.equal(fs.existsSync(f.journal), false);
+  assert.deepEqual(f.indexState(), { name: true, path: true });
+});
+
+test('Delete never overwrites an unrelated empty destination in either direction', async t => {
+  const f = deleteFixture(t);
+  const local = require('../lib/delete-local');
+  fs.mkdirSync(f.tomb);
+  assert.throws(() => local.exclusiveMove(f.dir, f.tomb));
+  assert.equal(fs.existsSync(f.info), true);
+  fs.rmdirSync(f.tomb);
+  crashDelete(f, 'isolated');
+  fs.mkdirSync(f.dir);
+  assert.throws(() => local.exclusiveMove(f.tomb, f.dir));
+  await relaunchDelete(f);
+  assert.deepEqual(fs.readdirSync(f.dir), []);
+  assert.ok(fs.existsSync(f.frozen) && fs.existsSync(f.journal));
 });
 
 test('a held deletion row shows Deleting without actions while other rows remain usable', async () => {

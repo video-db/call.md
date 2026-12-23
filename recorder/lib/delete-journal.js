@@ -86,6 +86,16 @@ function read(file) {
   check(fingerprint(verify(file)) === fingerprint(before));
   check(P.isMeetingId(entry.id) && path.basename(file) === hash('sha256', entry.id) + '.json' &&
     validGeneration.test(entry.generation) && ['prepared', 'restoring', 'page', 'media', 'local', 'cleanup'].includes(entry.phase));
+  // A saved status answer can only complete a job in this confirmation.
+  // Render and download jobs never return an asset for deletion.
+  check(Array.isArray(entry.jobs) && entry.resolved && typeof entry.resolved === 'object' && !Array.isArray(entry.resolved));
+  const jobs = new Map(entry.jobs);
+  check(jobs.size === entry.jobs.length);
+  for (const [key, asset] of Object.entries(entry.resolved)) {
+    const job = jobs.get(key);
+    check(job && key === hash('sha256', job.kind + ':' + job.url));
+    check(asset === null || (['upload', 'export'].includes(job.kind) && typeof asset === 'string' && /^[a-zA-Z0-9_-]+$/.test(asset)));
+  }
   return entry;
 }
 

@@ -2375,6 +2375,44 @@ function removed(f) {
   return f.requests.filter(([name]) => name === 'deleteAsset').map(([, , asset]) => asset);
 }
 
+test('Delete refuses an unbound resolved asset on retry and relaunch', async t => {
+  for (const relaunch of [false, true]) for (const bound of [false, true]) {
+    await t.test((relaunch ? 'relaunch' : 'retry') + (bound ? ' with a bound job' : ' without jobs'), async t => {
+      const f = actionFixture(t, 'title');
+      if (bound) {
+        const info = f.read();
+        const tracks = [{ state: 'pending', job_url: pending('track').jobUrl }];
+        store.writeJson(f.info, { ...info, export: { ...info.export, tracks } });
+        f.replies.exportStatus = asset;
+      }
+      f.replies.deleteAsset = () => { throw new Error('Offline'); };
+      assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+      assert.deepEqual(removed(f), [video.videoId]);
+      const journal = f.rec.deletes.file(id);
+      const entry = store.readJsonStrict(journal);
+      assert.equal(entry.phase, 'media');
+      assert.equal(entry.jobs.length, Number(bound));
+      if (bound) assert.equal(entry.resolved[entry.jobs[0][0]], asset.assetId);
+      const key = require('node:crypto').hash('sha256', 'upload:' + pending('other').jobUrl);
+      entry.resolved[key] = 'video-b';
+      store.writeJson(journal, entry);
+      f.replies.deleteAsset = undefined;
+      f.requests.length = 0;
+      if (relaunch) {
+        const next = f.make();
+        next.deletes.resume();
+        await Promise.all(next.deletes.checking.values());
+        await Promise.all(next.deletes.running.values());
+      } else {
+        assert.equal((await f.rec.deletes.start(id)).ok, false);
+      }
+      assert.deepEqual(f.requests, []);
+      assert.deepEqual(store.readJsonStrict(journal), entry);
+      assert.ok(fs.existsSync(frozen(f)));
+    });
+  }
+});
+
 test('Delete resolves a timed-out track before removing any media and remembers its answer across restarts', async t => {
   const f = fixture(t);
   const tracks = [{ asset_id: 'audio-one' }, { state: 'pending', job_url: pending('track').jobUrl }];

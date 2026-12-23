@@ -585,8 +585,16 @@ class CallDeletes {
           if (asset !== null && !valid(asset)) throw failed('unknown_media');
           save({ resolved: { ...entry.resolved, [key]: asset } });
         }
-        for (const asset of new Set([...entry.assets, ...Object.values(entry.resolved)])) {
-          if (!asset || entry.removed.includes(asset)) continue;
+        // Only the frozen jobs, rechecked against the capture by guard(),
+        // can contribute a resolved asset to the confirmed list.
+        const assets = new Set(entry.assets);
+        for (const [key] of entry.jobs) {
+          J.check(Object.hasOwn(entry.resolved, key));
+          const asset = entry.resolved[key];
+          if (asset !== null) assets.add(asset);
+        }
+        for (const asset of assets) {
+          if (entry.removed.includes(asset)) continue;
           validAccount();
           await client.deleteAsset(entry.collection, asset, validAccount);
           validAccount();

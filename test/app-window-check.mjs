@@ -585,7 +585,8 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     // At minimum size only the cards scroll. Tab must bring the top of the checklist back into view.
     await p.setViewportSize({ width: 880, height: 440 });
     const steps = require('../recorder/lib/education').STEPS;
-    await push({ calls: [], education: { steps }, updates: { state: 'ready', version: '2.3.0' }, credit: { amount: '$0.50', low: true } });
+    const sidebarState = { calls: [], education: { steps }, updates: { state: 'ready', version: '2.3.0' }, credit: { amount: '$0.50', low: true } };
+    await push(sidebarState);
     const cards = p.locator('.sidebar-cards');
     await p.waitForFunction(() => document.querySelector('.sidebar-cards').scrollTop > 0);
     const reachable = selector => p.locator(selector).evaluate(el => {
@@ -623,6 +624,29 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     }
     await p.keyboard.press('Enter');
     assert.equal(await p.evaluate(() => window.qa.sent.at(-1).type), 'settings');
+
+    // Settings coach visible on open at minimum height. A Playwright click would scroll its target into view.
+    await cards.evaluate(c => { c.scrollTop = 0; });
+    const step = p.getByRole('button', { name: 'Choose where calls open' });
+    assert.ok(await reachable('.gs-step[aria-label="Choose where calls open"]'));
+    await step.evaluate(el => { el.focus({ preventScroll: true }); el.click(); });
+    assert.ok(await p.evaluate(() => window.qa.sent.some(m => m.type === 'education-point' && m.step === 'open-calls')));
+    const { POINTERS } = require('../recorder/lib/education');
+    const pointer = { step: 'open-calls', view: 'settings', ...POINTERS['open-calls'] };
+    await p.evaluate(() => window.qa.emit({ type: 'open', view: 'settings', tab: 'general' }));
+    await push({ ...sidebarState, education: { steps, pointer } });
+    const coach = cards.locator('#edu-coach.docked');
+    await coach.waitFor();
+    assert.equal(await coach.locator('.button.primary').textContent(), 'Done');
+    assert.ok(await reachable('#edu-coach .edu-body'), 'Settings coach body is visible on open');
+    assert.ok(await reachable('#edu-coach .button.primary'), 'Done is visible on open');
+    assert.ok(await step.evaluate(el => document.activeElement === el), 'revealing the coach leaves focus in place');
+    await cards.evaluate(c => { c.scrollTop = 0; });
+    await push({ ...sidebarState, education: { steps, pointer } });
+    await push({ ...sidebarState, education: { steps: steps.map(s => ({ ...s, done: s.id === 'record' })), pointer } });
+    await resize(440);
+    assert.equal(await cards.evaluate(c => c.scrollTop), 0, 'refresh and checklist rebuild respect the reader’s scroll');
+
     await push({ calls: [], tip: { id: 'connect', title: 'Ask about any call', line: 'Connect Claude or ChatGPT to your calls.' } });
     assert.equal(await cards.locator('.tip-close').getAttribute('title'), 'Close', 'native tooltip escapes the scroller');
     assert.equal(await cards.locator('.info, .tipped, [role="menu"], [role="tooltip"]').count(), 0);

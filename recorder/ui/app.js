@@ -546,12 +546,14 @@
     sample.append(el('span', 'sample-badge', 'Sample'), el('span', '', 'Sample call'));
     box.replaceChildren(head, ...rows, sample);
   }
+  let revealDockedStep = null;
   async function startStep(step) {
     const view = EDU_VIEW[step];
     if (!view) return;
     if (view === 'calls' && S.view !== 'calls') showCalls();
     if (view === 'call' && !(S.view === 'call' && S.selected === S.state.education?.sample)) await openCall(text(S.state.education?.sample));
     if (view === 'call') changeTab(step === 'transcript' ? 'Summary' : S.tab);
+    revealDockedStep = view === 'settings' ? step : null;
     await action({ type: 'education-point', step });
   }
   async function stepDone(step) {
@@ -585,6 +587,11 @@
       spot.hidden = true;
       if (coach.parentNode !== $('get-started')) $('get-started').append(coach);
       coach.classList.add('docked'); coach.style.left = ''; coach.style.top = '';
+      // Only a requested step reveals the coach. Refreshes can reattach it after the user has scrolled away.
+      if (revealDockedStep === p.step) {
+        revealDockedStep = null;
+        coach.scrollIntoView({ block: 'nearest' });
+      }
       return;
     }
     if (coach.parentNode !== doc.body) doc.body.append(coach);

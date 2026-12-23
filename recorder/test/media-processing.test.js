@@ -3020,17 +3020,27 @@ test('Delete journal access failure cannot multiply the allocation deadline by e
 test('Delete never allows an unchecked timestamp fallback for a recording id', async t => {
   const { rec } = actionFixture(t, 'title');
   const second = rec.newMeeting({ title: 'Reserved', source: 'cli', vdb: await rec.client(), collectionId: 'collection-a' });
-  const stat = fs.lstatSync;
+  // Real reservations keep the temporary root verifier and the allocator
+  // looking at the same filesystem, including for the timestamp fallback.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const journals = new Set();
+  const fallback = P.newMeetingId(second.title, new Date(now), candidate => {
+    journals.add(rec.deletes.file(candidate));
+    return true;
+  });
+  journals.add(rec.deletes.file(fallback));
+  assert.equal(journals.size, 100);
+  fs.mkdirSync(rec.deletes.dir, { recursive: true, mode: 0o700 });
+  for (const file of journals) fs.writeFileSync(file, '{}', { mode: 0o600 });
   const checked = new Set();
+  const stat = fs.lstatSync;
   t.mock.method(fs, 'lstatSync', (file, ...args) => {
-    if (path.dirname(file) === rec.deletes.dir) {
-      checked.add(file);
-      return {};
-    }
+    if (journals.has(file)) checked.add(file);
     return stat(file, ...args);
   });
   assert.throws(() => rec.goLive(second), /Meeting folder unavailable/);
-  assert.equal(checked.size, 100);
+  assert.deepEqual(checked, journals);
   assert.ok(!second.dir);
 });
 

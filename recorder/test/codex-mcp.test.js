@@ -256,6 +256,19 @@ test('two profiles, including equal labels and copied credentials, never silentl
   }
 });
 
+test('the same profile can refresh and remove its entry after a change of app label', () => {
+  const h = home();
+  assert.ok(add(h).ok);
+  const script = '/updated/script';
+  const reopened = connection(h, { kind: 'plugin', script });
+  assert.equal(reopened.status().state, 'owned');
+  assert.deepEqual(reopened.change('refresh'), { ok: true });
+  assert.ok(h.read() === C.entryText(NODE.file, script, TOKEN, '\n', h.profile));
+  assert.ok(reopened.status().canTurnOff);
+  assert.deepEqual(reopened.change('off'), { ok: true });
+  assert.ok(!h.read());
+});
+
 test('an edited or unverifiable legacy command prevents adoption and removal', () => {
   for (const program of [NODE, null]) {
     const original = C.entryText(program ? '/edited/node' : NODE.file, SCRIPT, TOKEN);

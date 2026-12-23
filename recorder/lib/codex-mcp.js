@@ -455,8 +455,10 @@ function inspect(text, profile, current, receipt, script, legacyNode) {
     if (!profile.legacy || receipt.owner || script !== args[0] || command !== legacyNode()?.file) return unknown;
   } else if (receipt.owner !== profile.id || receipt.command !== command || receipt.script !== args[0]) return unknown;
   const block = text.slice(entry.start, entry.end);
-  if (block !== entryText(command, args[0], current, eolOf(block), owner ? profile : null)) return unknown;
-  return { state: 'owned', entry };
+  // The saved label can outlive a change in how the same data folder was opened.
+  const saved = owner ? { ...profile, kind: owner[1] } : null;
+  if (block !== entryText(command, args[0], current, eolOf(block), saved)) return unknown;
+  return { state: 'owned', entry, saved };
 }
 
 function createConnection({ data, kind, script, note, tokens, enabled, save, revokeGrant, env = process.env, node = findNode }) {
@@ -499,7 +501,7 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
       return fail('credential');
     }
     const receipt = note.read();
-    const { state, entry, kind: otherKind } = proof(read, current, receipt, action === 'off' ? node : () => program);
+    const { state, entry, saved, kind: otherKind } = proof(read, current, receipt, action === 'off' ? node : () => program);
     if (action === 'refresh' && (!wasEnabled || state !== 'owned')) return { ok: true, skipped: true };
     if (action === 'off') {
       if (state === 'owned') note.write({ ...receipt, cleanup: cleanupProof(read.text, entry, profile) });
@@ -532,7 +534,7 @@ function createConnection({ data, kind, script, note, tokens, enabled, save, rev
     let committed = false, noted = false, published, next;
     try {
       const key = current || tokens.issue('codex');
-      next = before + entryText(program.file, script, key, eol, profile) + after;
+      next = before + entryText(program.file, script, key, eol, saved || profile) + after;
       if (next !== read.text) {
         replace(read, next, env, (stat) => { published = stat; });
         note.write({ added_final_newline: needs, owner: profile.id, command: program.file, script });

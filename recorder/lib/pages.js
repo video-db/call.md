@@ -247,13 +247,18 @@ function stagedReply(dir, id, info, current, { verifiedOnly = false } = {}) {
 
 // Retain the fact of deletion after the ordinary receipt advances again.
 // Never clean up a response just because its filename looks familiar.
-function retireStage(dir, id, info, file, current) {
+function retireStage(dir, id, info, file, current, receiptWrite) {
   const staged = store.readInfo(file);
   if (!staged?.ack || receiptVersion(staged.ack) !== receiptVersion(current) || !ownsStage(id, info, staged)) return;
   try {
     if (current.method === 'DELETE') {
       const identity = pageIdentity(id, info);
-      if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
+      if (staged.identity === identity) {
+        const target = tombstoneFile(dir, identity);
+        const written = receiptWrite?.(target, file);
+        fs.renameSync(file, target);
+        written?.();
+      }
     } else fs.unlinkSync(file);
   } catch {
     // Failed cleanup leaves the same verified evidence available to readers.
@@ -805,7 +810,9 @@ class PageQueue {
           if (prior?.file) retireStage(this.dir(id), id, info, prior.file, current);
         }
         try {
+          const written = guard.receiptWrite?.(file);
           store.writeJson(file, ack);
+          written?.();
         } catch {
           // The meeting can still retain this response while the receipt is busy.
           return info;
@@ -820,7 +827,7 @@ class PageQueue {
       guard.version = next;
       guard.saved = ack;
       if (guard.staged) {
-        retireStage(this.dir(id), id, info, guard.staged, ack);
+        retireStage(this.dir(id), id, info, guard.staged, ack, guard.receiptWrite);
         delete guard.staged;
       }
       return info;
@@ -1480,7 +1487,9 @@ class PageQueue {
         const staged = path.join(this.dir(id), `${stagePrefix(identity)}${randomUUID()}.json`);
         try {
           const write = () => {
+            const saved = guard.receiptWrite?.(staged);
             store.writeJson(staged, { identity, binding, version, ack });
+            saved?.();
             return true;
           };
           // Copy and creation require BOTH locks. Either one alone excludes
@@ -1626,7 +1635,7 @@ class PageQueue {
     return result;
   }
 
-  async remove(id, { timeoutMs, onError } = {}) {
+  async remove(id, { timeoutMs, onError, receiptWrite } = {}) {
     const job = this.jobs.get(id) || {};
     if (this.closed || job.removing) return pending();
     // Reserve the meeting before even the first read can yield. Queued
@@ -1645,7 +1654,7 @@ class PageQueue {
     const posting = job.posting;
     const owner = this.owner();
     const recovering = job.generation?.recovery;
-    const intent = { isCurrent, owner, posting, onError, cancellingRestore: job.generation?.restore && !posting };
+    const intent = { isCurrent, owner, posting, onError, receiptWrite, cancellingRestore: job.generation?.restore && !posting };
     if (posting && posting.owner === owner) {
       posting.takeDown = true;
       posting.persist?.();
@@ -1774,6 +1783,7 @@ class PageQueue {
       const ack = { ts: Date.now(), method: 'DELETE', status: 'removed', page_id: target,
         target: pageKey(id, current), creationAttempt: current.page_creation?.attempt, binding: intent.guard.binding };
       job.removal = ack;
+      intent.guard.receiptWrite = intent.receiptWrite;
       return this.saveResponse(id, intent.guard, () => isCurrent() ? ack : null, info => {
         if (!isCurrent()) return pending();
         // A late DELETE acknowledges only the ID it targeted.

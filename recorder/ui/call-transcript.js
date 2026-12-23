@@ -42,10 +42,12 @@
       if (who.style) who.style.zIndex = String(total + 1);
       name.append(highlighted(ctx, turn.name, query));
       const time = button(clock(turn.start), 't', () => ctx.seek(turn.start, box.querySelector('.bub'))); time.setAttribute('aria-label', `Play from ${clock(turn.start)}`);
+      if (S.model.readOnly) time.disabled = true;
       who.append(name, time); box.append(who);
       for (let i = 0; i < total; i++) {
         const line = turn.lines[i];
         const bubble = button('', 'bub', () => ctx.seek(line.start, bubble)); bubble.dataset.at = String(line.start);
+        if (S.model.readOnly) bubble.disabled = true;
         if (bubble.style) bubble.style.zIndex = String(total - i);
         bubble.append(highlighted(ctx, line.text, query)); box.append(bubble);
       }

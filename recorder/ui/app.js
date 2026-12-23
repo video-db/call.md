@@ -160,7 +160,7 @@
   }
   function callMenuItems(call, deleteEnabled = false) {
     if (call.deletionHeld) return [];
-    const rename = { label: 'Rename', icon: 'pencil' };
+    const rename = { label: 'Rename', icon: 'pencil', disabled: !!call.deletion };
     if (call.state === 'live') return [
       call.paused ? { label: 'Resume', icon: 'play', control: 'resume' } : { label: 'Pause', icon: 'pause', control: 'pause' },
       { label: 'Stop recording', icon: 'stop', control: 'stop' },
@@ -740,6 +740,7 @@
   }
   let editing = null;
   function editTitle(row, call, draft = null) {
+    if (call.deletion) return;
     const strong = row.querySelector('.row-title strong');
     const input = el('input', 'rename-call');
     input.setAttribute('aria-label', 'Call title');
@@ -771,8 +772,12 @@
   }
 
   async function deleteCall(id, confirmed) {
-    try { await invoke({ type: 'delete-call', id, confirmed }); }
-    finally { await refreshState(); }
+    try {
+      const reply = await invoke({ type: 'delete-call', id, confirmed });
+      if (reply?.accepted === false) notice('Couldn’t start deleting this call. Please try Delete again.');
+    } catch {
+      notice('Couldn’t confirm deletion. Check the call and try again.');
+    } finally { await refreshState(); }
   }
 
   function confirmDelete(call, more) {
@@ -1119,7 +1124,8 @@
     });
     moreMenu.append(sumItem, linkItem);
     actions.append(shareBtn, vdbBtn, moreBtn, moreMenu);
-    head.append(titleWrap, actions);
+    head.append(titleWrap);
+    if (!S.model.readOnly) head.append(actions);
     const strip = el('div', 'status-strip'); strip.id = 'status-strip'; strip.dataset.statusStrip = ''; strip.setAttribute('role', 'status'); strip.hidden = true;
     const spin = el('span', 'status-spin'); spin.setAttribute('aria-hidden', 'true');
     const stripText = el('span'); stripText.id = 'status-text'; stripText.dataset.statusText = '';
@@ -1130,7 +1136,7 @@
     rail.addEventListener('scroll', closeCallMenu);
     const tabs = el('div', 'tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Call views');
     const thumb = el('i', 'tab-thumb'); thumb.setAttribute('aria-hidden', 'true'); tabs.append(thumb);
-    for (const name of ['Summary', 'Transcript', 'Coach']) {
+    for (const name of S.model.readOnly ? ['Summary', 'Transcript'] : TABS) {
       const tab = button('', '', () => changeTab(name)); tab.id = `tab-${name}`; tab.dataset.tab = name; tab.append(icon(name), doc.createTextNode(name));
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', 'tab-content'); tabs.append(tab);
     }
@@ -1141,7 +1147,10 @@
     const pins = el('div'); pins.id = 'pins-box'; pins.hidden = true;
     const rest = el('div'); rest.id = 'rail-rest';
     const ask = el('div'); ask.id = 'ask-box';
-    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body, rail); $('content').replaceChildren(head, grid);
+    body.append(strip, tabs, pane); rail.append(recHead, player, track, pins, rest, ask); grid.append(body);
+    if (S.model.readOnly) grid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+    else grid.append(rail);
+    $('content').replaceChildren(head, grid);
     S.playerUrl = null; S.detailStamp = '';
   }
   async function openCall(id) {
@@ -1166,7 +1175,8 @@
         $('content').replaceChildren(empty('This call couldn’t be opened', model && model.message || 'Go back to Calls and try again.'));
         return;
       }
-      const first = !S.model;
+      const first = !S.model || !!model.readOnly !== !!S.model.readOnly;
+      if (model.readOnly && S.tab === 'Coach') S.tab = 'Summary';
       S.model = model;
       if (first || !$('call-body')) detailShell();
       renderCall();
@@ -1224,6 +1234,7 @@
     });
     $('call-title').textContent = m.title || 'Meeting';
     meta.replaceChildren(...nodes);
+    if (m.readOnly) return;
     const summaryReady = ['ready', 'markdown'].includes(page.summary.summaryState(m).kind);
     const actions = callHeaderActions(m, { summaryReady });
     const shareBtn = $('share-call');
@@ -1277,6 +1288,11 @@
     const restoreFocus = keepFocus($('content'));
     quoteHide();
     renderCallHeader(m);
+    if (m.readOnly) {
+      renderTab();
+      restoreFocus();
+      return;
+    }
     renderStatusStrip(m);
     // Do not disturb a transcript search caret when processing status changes.
     const focused = doc.activeElement, editing = focused && focused.id === 'transcript-search', cursor = editing ? focused.selectionStart : 0;
@@ -1293,6 +1309,7 @@
   const TABS = ['Summary', 'Transcript', 'Coach'];
   let tabSeq = 0;
   function changeTab(name) {
+    if (S.model?.readOnly && name === 'Coach') return;
     if (!TABS.includes(name) || !S.model || name === S.tab) return;
     const dir = TABS.indexOf(name) > TABS.indexOf(S.tab) ? 1 : -1, html = doc.documentElement, pane = $('tab-content');
     S.tab = name; quoteHide(); html.style.setProperty('--dir', dir);
@@ -1334,6 +1351,7 @@
     moveThumb();
     pane.setAttribute('aria-labelledby', `tab-${S.tab}`);
     if (S.tab === 'Summary') page.summary.render(ctx, pane);
+    else if (S.tab === 'Transcript' && S.model.readOnly && S.model.transcript) pane.append(el('pre', 'read', S.model.transcript));
     else if (S.tab === 'Transcript') page.transcript.render(ctx, pane);
     else page.coach.render(ctx, pane);
     if (arrive) {
@@ -1736,7 +1754,13 @@
       }
     }
     header();
-    if (S.view === 'calls') renderList(); else if (S.view === 'connect') renderConnect(); else if (S.view === 'call') page.rail.updateAsk(ctx);
+    if (S.view === 'calls') renderList();
+    else if (S.view === 'connect') renderConnect();
+    else if (S.view === 'call') {
+      const row = S.state.calls.find(call => call.id === S.selected);
+      if (row && !!row.deletion !== !!S.model?.readOnly) refreshCall();
+      else if (!S.model?.readOnly) page.rail.updateAsk(ctx);
+    }
     $('content').setAttribute('aria-busy', 'false');
   }
   async function refreshState() {
@@ -1808,7 +1832,7 @@
   // The call shown, for ui/ask-here.js (Answer in Call.md).
   root.callmdSelectedCall = () => (S.view === 'call' ? S.selected : null);
   root.callmdRefreshState = () => { refreshState(); }; // ui/ask-here.js, when main says the shown agent is out of date
-  root.callmdRefreshAsk = () => { if (S.view === 'call') page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
+  root.callmdRefreshAsk = () => { if (S.view === 'call' && !S.model?.readOnly) page.rail.updateAsk(ctx); }; // ui/ask-here.js, after an answer ends
   root.callmd.on('app', (message) => {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'update') renderUpdate(message.updates);

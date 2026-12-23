@@ -4013,11 +4013,8 @@ function askHere(msg) {
 const DELETE_ENABLED = false;
 
 async function appState() {
-  const calls = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
-  for (const [i, call] of calls.entries()) {
-    const deletion = DELETE_ENABLED && recorder?.deletes?.state(call.id);
-    if (deletion) calls[i] = { ...call, deletion, deletionHeld: recorder.deletes.checking.has(call.id) };
-  }
+  const saved = await appData.listCalls(DATA, recorder?.pages, recorder?.delivery);
+  const calls = DELETE_ENABLED && recorder?.deletes ? recorder.deletes.rows(saved) : saved;
   const m = recorder && recorder.m;
   const signed = auth ? auth.status() : {};
   const reminders = getSettings().reminders;
@@ -4063,12 +4060,14 @@ function callPageState(id) {
   return { hasPage: Boolean(pageUrl), pageUrl, pageOffer, pagePublishable };
 }
 function appCall(id) {
+  if (recorder.deletes?.state(id)) return recorder.deletes.detail(id);
   const model = appData.callDetail(DATA, id, recorder.reviewOptions(), recorder.delivery);
   if (!model || model.ok === false) return model;
   const { hasPage, pageOffer, pagePublishable } = callPageState(id);
   return { ...model, hasPage, pageOffer, pagePublishable };
 }
 async function appAction(msg) {
+  if (msg.id && msg.type !== 'delete-call' && typeof recorder !== 'undefined' && recorder?.deletes?.state?.(msg.id)) return { ok: false };
   // One setup change at a time for each desktop assistant (Add, Add again, Turn off): each waits for the one before
   // it, whatever that returned, so a late failure from an earlier attempt can't undo a later one. The mark is a
   // symbol, so nothing sent from a window can skip the queue.
@@ -7121,7 +7120,7 @@ async function boot() {
   appWindow = createAppWindow({ state: appState, detail: appCall, onSelect: id => {
     // A call picked in the window's list; one a card or menu just opened is not counted twice.
     if (!(callOpened.id === id && Date.now() - callOpened.at < 10_000)) track('callmd_call_opened', { from: 'call_list' });
-    return recorder.review(id, { open: false, spend: false });
+    if (!recorder.deletes.state(id)) return recorder.review(id, { open: false, spend: false });
   }, onSummary: () => considerTip('window', true).catch(report), onView: view => track('callmd_page_viewed', { section: 'app', page_name: view }), onShown: () => {
     considerTip('window').catch(report);
     meetingsJobTick('window'); // a check when the list shown is over 15 minutes old (lib/meetings-sync.js)

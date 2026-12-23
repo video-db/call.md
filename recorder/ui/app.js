@@ -330,16 +330,19 @@
     const box = $('notice'); clearTimeout(S.noticeTimer); box.classList.add('leaving');
     S.noticeTimer = setTimeout(() => { box.hidden = true; box.classList.remove('leaving', 'show'); }, 140);
   }
+  function actionFailure(reply) {
+    notice(reply?.message || 'That action couldn’t be completed. Please try again.');
+  }
   async function action(message) {
     try {
       const reply = await invoke(message);
       if (reply?.refresh === 'queued-recording') notice('Checks after this recording');
       else if (reply?.refresh === 'cooldown') notice('Checked a moment ago');
       else if (reply && reply.message) notice(reply.message);
-      else if (reply && reply.ok === false) notice('That action couldn’t be completed. Please try again.');
+      else if (reply && reply.ok === false) actionFailure();
       await refreshState();
       if (S.view === 'call') await refreshCall();
-    } catch { notice('That action couldn’t be completed. Please try again.'); }
+    } catch { actionFailure(); }
   }
   async function seek(at, source = null) {
     if (!S.model || sec(at) === null) return;
@@ -774,9 +777,9 @@
   async function deleteCall(id, confirmed) {
     try {
       const reply = await invoke({ type: 'delete-call', id, confirmed });
-      if (reply?.accepted === false) notice('Couldn’t start deleting this call. Please try Delete again.');
+      if (reply?.accepted === false) actionFailure(reply);
     } catch {
-      notice('Couldn’t confirm deletion. Check the call and try again.');
+      actionFailure();
     } finally { await refreshState(); }
   }
 

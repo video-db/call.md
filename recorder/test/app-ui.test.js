@@ -876,6 +876,24 @@ test('When enabled, Delete requires confirmation once, Cancel does nothing and a
   assert.deepEqual(sent, [true, false].map(confirmed => ({ type: 'delete-call', id: 'f', confirmed })));
 });
 
+test('Delete uses the action notice only for refused or unanswered confirmations', async () => {
+  const call = { id: 'f', state: 'ready', title: 'Sync' };
+  for (const [respond, expected] of [
+    [() => ({ ok: false, accepted: false, message: 'Please try again.' }), 'Please try again.'],
+    [() => { throw new Error('Unavailable'); }, 'That action couldn’t be completed. Please try again.'],
+    [() => ({ ok: false, accepted: true }), null],
+  ]) {
+    const app = mountListApp({ calls: [call] }, respond);
+    await new Promise(resolve => setImmediate(resolve));
+    await app.doc.querySelector('.row-more').click();
+    await app.doc.querySelector('.row-menu .danger').click();
+    await app.doc.querySelector('.delete-call .danger').click();
+    const notice = app.byId.get('notice');
+    assert.equal(notice.hidden, expected === null);
+    if (expected) assert.equal(notice.textContent, expected);
+  }
+});
+
 test('a deleted row starts collapsing even when the other calls stay unchanged', async () => {
   const kept = { id: 'keep', state: 'ready', startedAt: 1000 };
   const deleting = { id: 'remove', state: 'ready', startedAt: 2000, deletion: 'deleting' };
@@ -1136,7 +1154,7 @@ test('Delete I/O: first metadata read busy on confirmation leaves a journal, vis
   assert.equal(reply.ok, false);
   assert.equal(reply.accepted, false);
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /try Delete again/);
+  assert.equal(notice.textContent, 'That action couldn’t be completed. Please try again.');
   assert.deepEqual(f.logs, [
     { level: 'warn', msg: 'call delete step', attempt: 1, step: 'confirm', outcome: 'failed', error_class: 'busy' },
   ]);

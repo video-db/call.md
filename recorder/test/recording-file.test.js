@@ -535,7 +535,7 @@ test('a file still being closed when its time was up and Call.md restarted: the 
 test('a file whose capture process was ended while closing it, and which the next one reports as failed with no length: said so, and nothing on disk is deleted', async () => {
   const ctx = setup({ deliveryTiming: { finishWaitMs: 80 } });
   const { m, c } = await recordAndStop(ctx);
-  const before = fs.readdirSync(m.dir);
+  const before = fs.readdirSync(m.dir).filter((name) => !/^\.page-.*\.lock$/.test(name)); // not the page's locks: they come and go
   await until(() => !ctx.rec.delivery.finishing(), 2000, 'the wait to run out');
   assert.equal(ctx.rec.start({ title: 'Next call' }).ok, true);
   Object.assign(FakeCaptureClient.files[0], { stage: 'failed', durationSeconds: null });

@@ -815,7 +815,7 @@ class Recorder {
 
   /** The capture program is still closing the last recording's file: the one reason a start is refused with nothing recording. */
   fileClosing() {
-    return this.delivery.finishing();
+    return this.delivery.startHeld();
   }
 
   /** Whether a start would be accepted now, for the ones that wait for it (main.js startWaiting). */

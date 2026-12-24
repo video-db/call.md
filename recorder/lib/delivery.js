@@ -152,6 +152,7 @@ class Delivery {
     this.closed = false;
     this.toldFinishing = false; // what publish() last showed of finishing()
     this.closing = new Map(); // session id -> { since, ms }: a meeting with a file that is still being closed, and how long that may take
+    this.unlisted = new Set(); // session ids whose time was up with no list to go by: a new recording still waits (startHeld)
     this.closingIn = null; // the capture process that closes them
     this.heard = 0; // how often a file was said to be closed or lost: a list asked for before that is old
   }
@@ -175,9 +176,21 @@ class Delivery {
     return Boolean(this.kept) && this.closingIn === this.kept && this.closing.size > 0;
   }
 
+  /**
+   * Whether a new recording has to wait: while a file is being closed, and also when its time is up but the capture program
+   * could not list its files, or a signed-out person's file is not listed. Ending that process could then cut a file off
+   * unseen. Restart, Quit and the installer go by finishing().
+   */
+  startHeld() {
+    return this.finishing() || (Boolean(this.kept) && this.closingIn === this.kept && this.unlisted.size > 0);
+  }
+
   /** Files are closed by one capture process: what an earlier one left open is for the list of the next to say. */
   closingBy(client) {
-    if (this.closingIn !== client) this.closing.clear();
+    if (this.closingIn !== client) {
+      this.closing.clear();
+      this.unlisted.clear();
+    }
     this.closingIn = client;
   }
 
@@ -191,19 +204,20 @@ class Delivery {
     this.closingBy(client);
     const late = [];
     for (const [sessionId, files] of bySession) {
+      this.unlisted.delete(sessionId);
       const job = this.jobs.get(sessionId);
       const entry = this.closing.get(sessionId) || (job && { since: job.since, ms: this.finishBudget(job) });
       if (!entry || !files.some(isOpen)) this.closing.delete(sessionId);
       else if (Date.now() - entry.since <= entry.ms) this.closing.set(sessionId, entry);
       else late.push(sessionId);
     }
-    this.giveWay(client, late);
+    this.giveWay(client, late, { listed: true });
     this.tellFinishing();
   }
 
   /** The bar and the menus offer Record only when a start is accepted: they hear of the change at once, whatever caused it. */
   tellFinishing() {
-    const now = this.finishing();
+    const now = this.startHeld();
     if (now === this.toldFinishing) return;
     this.toldFinishing = now;
     this.tell('publish');
@@ -227,7 +241,7 @@ class Delivery {
    * The same without a list to go by, or for a file it does not list. justUp: the next list to show a file open only notes
    * that the time is up, and the one after it chooses the file to send. The longest may close in between.
    */
-  giveWay(client, sessionIds = [...this.closing.keys()]) {
+  giveWay(client, sessionIds = [...this.closing.keys()], { listed = false } = {}) {
     for (const sessionId of sessionIds) {
       const entry = this.closing.get(sessionId);
       if (!entry || Date.now() - entry.since <= entry.ms) continue;
@@ -235,8 +249,9 @@ class Delivery {
         this.closing.delete(sessionId);
         continue;
       }
-      this.timeIsUp(sessionId);
       const job = this.jobs.get(sessionId);
+      if (!listed && job && !job.terminal) this.unlisted.add(sessionId);
+      this.timeIsUp(sessionId);
       if (job && !job.terminal && job.state === 'finishing') this.setJob(sessionId, { state: 'waiting', stuck: true, justUp: true });
       else this.tellFinishing();
     }
@@ -421,7 +436,10 @@ class Delivery {
     const other = Boolean(known && known.several && known.recordingId && recordingId && known.recordingId !== recordingId);
     // A call's only file is closed once it is ready, lost or on its way. With several, one of them says nothing about the
     // others: only the list does (runLook).
-    if (known && !known.several && name !== 'recording-token-needed' && name !== 'recording-token-error') this.closing.delete(id);
+    if (known && !known.several && name !== 'recording-token-needed' && name !== 'recording-token-error') {
+      this.closing.delete(id);
+      this.unlisted.delete(id);
+    }
     const still = known && known.state === 'finishing' ? 'finishing' : 'waiting'; // for one of several, until the list was read
     switch (name) {
       case 'local-recording-ready': {
@@ -521,6 +539,7 @@ class Delivery {
   finish(sessionId, name, value) {
     const job = this.jobs.get(sessionId);
     if (job?.terminal && (job.terminal.name === 'onReady' || name !== 'onReady')) return;
+    this.unlisted.delete(sessionId);
     this.setJob(sessionId, { terminal: { name, value }, percent: null, endsAt: null }, { quiet: true });
     this.save(sessionId);
   }

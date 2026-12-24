@@ -375,7 +375,7 @@ function runTask(action) {
   if (!tasksReady) return pendingTasks.push(action);
   if (quitting || exiting || !Taskbar.eligible(action, recorder.status)) return;
   if (action === 'quit') return requestQuit({ fromMenu: true }).catch(report);
-  callOffQuit('reopened');
+  callOffQuit(action === 'stop' ? 'taskbar stop' : 'reopened');
   if (action === 'start') return recordAction('taskbar');
   if (action === 'stop') return stopAction();
   if (action === 'settings') return openSettings();

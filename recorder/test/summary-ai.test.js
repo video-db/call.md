@@ -578,6 +578,19 @@ test('an interrupted coach review is written again after the summary, one call a
   assert.equal(store.readJson(path.join(ctx.dir, 'coach.json')).status, 'ready');
 });
 
+test('at launch the coach waits for a held transcript before it decides whether enough was said', async t => {
+  const ctx = fixture(t, { settings: { review: true }, meeting: ended(), generate: async () => ({ headline: 'A useful discussion.', summary: 'You agreed on a release date.' }) });
+  ctx.rec.renderReview = () => null;
+  store.writeJson(path.join(ctx.dir, 'coach.json'), { status: 'failed', at: 1, reason: 'interrupted', message: 'Call.md closed before the coach finished.' });
+  const at = Date.parse('2026-12-10T09:00:00Z');
+  for (let i = 0; i < 60; i++) store.appendJsonLine(path.join(ctx.dir, 'events.jsonl'), { t: 'transcript', ts: at + (i + 1) * 1000, src: i % 2 ? 'them' : 'me', start: at + i * 1000, end: at + (i + 1) * 1000, text: 'We talked about the release plan and who owns each part of it today.' });
+  holdFor(t, path.join(ctx.dir, 'events.jsonl'), 300);
+  ctx.rec.resumeInterruptedWriting(ctx.id, store.readJson(path.join(ctx.dir, 'info.json')));
+  await settled(ctx);
+  assert.equal(ctx.calls(), 1);
+  assert.equal(store.readJson(path.join(ctx.dir, 'coach.json')).status, 'ready');
+});
+
 test('what is wanted is worked out again when the call\'s turn comes: a try from the call page that finished first wins', async t => {
   const ctx = fixture(t, { meeting: ended(), settings: { review: true } });
   ctx.rec.renderReview = () => null;
@@ -1046,6 +1059,44 @@ test('Try again on a summary waits for a held call, without blocking or writing 
   assert.equal(rec.summaryJobs.get(id), job, 'a second click joins the first');
   assert.equal((await job).status, 'ready');
   assert.equal(calls(), 1);
+});
+
+test('a held transcript is waited for, never taken for a call without speech', async t => {
+  const { rec, id, dir, calls, state } = fixture(t);
+  holdFor(t, path.join(dir, 'events.jsonl'), 500);
+  const job = rec.summarizeMeeting(id);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(state().status, 'pending', 'so a summary cut short by Quit is written at the next launch');
+  assert.equal((await job).status, 'ready');
+  assert.equal(calls(), 1);
+});
+
+test('a transcript that cannot be read at all fails the summary, so it can be tried again', async t => {
+  const { rec, id, dir, calls, state } = fixture(t);
+  fs.rmSync(path.join(dir, 'events.jsonl'));
+  fs.mkdirSync(path.join(dir, 'events.jsonl'));
+  await rec.summarizeMeeting(id);
+  assert.deepEqual([state().status, state().reason, calls()], ['failed', 'error', 0]);
+});
+
+test('a ready summary whose state is held is kept, not written again', async t => {
+  const { rec, id, dir, calls, state } = fixture(t);
+  await rec.summarizeMeeting(id);
+  const before = fs.readFileSync(path.join(dir, 'summary.json'), 'utf8');
+  holdFor(t, path.join(dir, 'summary.json'), 200);
+  assert.equal((await rec.summarizeMeeting(id)).status, 'ready');
+  assert.equal(calls(), 1);
+  assert.equal(JSON.stringify(state()), JSON.stringify(JSON.parse(before)));
+});
+
+test('the coach waits for a held transcript instead of reviewing an empty call', async t => {
+  let prompt = '';
+  const { rec, id, dir } = fixture(t, { generate: async (_, text) => { prompt = text; return { headline: 'A useful discussion.', summary: 'You agreed on a release date.' }; } });
+  rec.renderReview = () => {};
+  holdFor(t, path.join(dir, 'events.jsonl'), 500);
+  await rec.coachReview(id);
+  assert.equal(store.readJson(path.join(dir, 'coach.json')).status, 'ready');
+  assert.match(prompt, /ship Friday/);
 });
 
 test('a folder replaced before a held call is first read gets nothing from it', async t => {

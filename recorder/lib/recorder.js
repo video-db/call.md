@@ -188,6 +188,18 @@ const commandOut = () => new Promise((resolve) => setImmediate(resolve));
 /** Rejects when a promise takes longer than ms. */
 // A local step that had to wait answers later; one that did not goes on at once.
 const after = (value, next) => value instanceof Promise ? value.then(next) : next(value);
+/** Runs a local step on the call origin was made for, again while its files are held. Null when the call was replaced. */
+const commitTo = ({ file, read }, write, cancelled) => store.withInfo(file, info => {
+  if (!info) return null;
+  try {
+    return write(info);
+  } catch (error) {
+    if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
+    throw error;
+  }
+}, { read, cancelled });
+/** The saved call, to write from. Throws while its transcript is held: read as empty, it would say nobody spoke. */
+const savedCall = (dir, info) => R.buildReview(R.loadMeeting(dir, info, { strict: true }));
 const withTimeout = (promise, ms, what) => deadline(promise, ms, `${what} took longer than ${Math.round(ms / 1000)} s.`);
 
 const clean = (s, max = 200) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -5734,7 +5746,13 @@ class Recorder {
   linkRecordingInSummary(dir, playerUrl, origin) {
     if (!playerUrl || (origin && !origin.current())) return;
     const file = path.join(dir, 'summary.md');
-    const text = store.readText(file);
+    let text;
+    try {
+      text = fs.readFileSync(P.userPath(file), 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error; // held: whenFree reads it again
+    }
     if (!text) return;
     const line = `**Recording:** [Watch the recording](${playerUrl})`;
     const next = /^\*\*Recording:\*\*.*$/m.test(text)
@@ -5904,7 +5922,8 @@ class Recorder {
       await this.waitForHeadFill(id);
       if (wanted().summary) await this.summarizeMeeting(id, origin);
       // The summary can take a while: ask again before the coach starts, and write "pending" only for a coach that will run.
-      if (wanted().coach && R.coachable(R.buildReview(R.loadMeeting(dir)).metrics.speechSec)) {
+      const call = wanted().coach ? await commitTo(origin, info => savedCall(dir, info), () => this.closed) : null;
+      if (call && wanted().coach && R.coachable(call.metrics.speechSec)) {
         if (this.markCoachPending(origin)) await this.coachReview(id, origin);
       }
     }).catch((error) => this.log('warn', 'could not write an interrupted call again', { meetingId: id, error: String(error) }));
@@ -6655,16 +6674,7 @@ class Recorder {
     const controller = new AbortController();
     const read = () => controller.signal.aborted ? null : origin.read();
     const writable = () => !controller.signal.aborted && origin.current();
-    // Retry only the local operation, always against the original capture.
-    const commit = write => store.withInfo(origin.file, info => {
-      if (!info) return null;
-      try {
-        return write(info);
-      } catch (error) {
-        if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
-        throw error;
-      }
-    }, { read, cancelled: () => controller.signal.aborted || this.closed });
+    const commit = write => commitTo({ file: origin.file, read }, write, () => controller.signal.aborted || this.closed);
     const waitForCapture = () => commit(() => true);
     const guard = { ...origin, read, current: writable, waitForCapture, commit, abort: () => controller.abort() };
     this.writing.set(id, guard);
@@ -6743,7 +6753,7 @@ class Recorder {
       const settings = this.d.getSettings();
       if (settings.summary === false || this.closed || this.quitting) return null;
       if (!await guard.waitForCapture()) return null;
-      const previous = store.readJson(file, null);
+      const previous = await commit(() => store.readJson(file, null, store.READ_BUSY));
       if (previous?.status === 'ready') return previous;
       const info = await commit(current => current);
       if (!info || ['recording', 'starting'].includes(info.status)) return null;
@@ -6757,7 +6767,16 @@ class Recorder {
         return next;
       });
       if (!SUMMARY.hasSummaryPlaceholder(store.readText(markdownFile))) return saveState({ status: 'skipped', reason: 'existing', message: 'Your saved summary is kept.' });
-      const model = R.buildReview(R.loadMeeting(dir));
+      let model;
+      try {
+        // Still held: say the summary is on its way, so that one cut short by Quit is written at the next launch.
+        const reading = commit(current => savedCall(dir, current));
+        [model] = await Promise.all([reading, reading instanceof Promise && saveState({ status: 'pending' })]);
+      } catch (error) {
+        this.log('warn', 'summary failed', { meetingId, reason: 'transcript', error: error?.code });
+        return saveState({ status: 'failed', reason: 'error', message: 'The summary could not be written.' });
+      }
+      if (!model) return null;
       const sources = SUMMARY.summarySources(model.segments);
       if (!sources.length) return saveState({ status: 'skipped', reason: 'no_speech', message: 'No speech was transcribed to summarize.' });
       const pending = await saveState({ status: 'pending' });
@@ -6868,7 +6887,8 @@ class Recorder {
       if (!pending || !await guard.waitForCapture()) return null;
       const settings = this.d.getSettings();
       try {
-        const model = R.buildReview(R.loadMeeting(dir));
+        const model = await commit(current => savedCall(dir, current));
+        if (!model) return null;
         const prompt = AI.reviewPrompt(model, AI.coachPromptFrom(settings));
         if (!await guard.waitForCapture()) return null;
         const raw = await withTimeout(

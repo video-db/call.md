@@ -3223,8 +3223,8 @@ test('Review of a call that stays held gives up with an answer, not as a missing
   assert.deepEqual(f.requests, []);
 });
 
-for (const name of ['events.jsonl', 'summary.md']) for (const limit of [60000, 100]) {
-  test(limit === 100 ? `${name} held past the limit costs only that file` : `${name} held for half a second still gets the ready recording`, async t => {
+for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'written'], ['summary.md', 'read']]) for (const limit of [60000, 100]) {
+  test(limit === 100 ? `${name} that cannot be ${how} past the limit costs only that file` : `${name} that cannot be ${how} for half a second still gets the ready recording`, async t => {
     const f = fixture(t);
     f.rec.t.outcomeWaitMs = limit;
     const dir = path.dirname(f.info);
@@ -3241,10 +3241,17 @@ for (const name of ['events.jsonl', 'summary.md']) for (const limit of [60000, 1
       if (performance.now() < until) throw Object.assign(new Error('held'), { code: 'EBUSY' });
     };
     const open = fs.openSync, rename = fs.renameSync;
-    t.mock.method(fs, 'openSync', (file, ...args) => { held(file); return open(file, ...args); });
-    t.mock.method(fs, 'renameSync', (from, to) => { held(to); return rename(from, to); });
+    const read = fs.readFileSync;
+    if (how === 'read') t.mock.method(fs, 'readFileSync', (file, ...args) => { held(file); return read(file, ...args); });
+    else {
+      t.mock.method(fs, 'openSync', (file, ...args) => { held(file); return open(file, ...args); });
+      t.mock.method(fs, 'renameSync', (from, to) => { held(to); return rename(from, to); });
+    }
+    const logged = t.mock.method(f.rec, 'log', () => {});
     await f.rec.review(id, { open: false, spend: false });
     const lost = limit === 100 ? name : null;
+    until = 1; // released
+    assert.equal(logged.mock.calls.filter(call => call.arguments[1] === 'a file of the recording could not be written').length, lost ? 1 : 0);
     const url = f.read().export.player_url;
     assert.deepEqual(store.readJsonLines(path.join(dir, 'events.jsonl')).map(row => row.player_url), lost === 'events.jsonl' ? [] : [url]);
     assert.equal(store.readText(path.join(dir, 'summary.md')).includes(url), lost !== 'summary.md');

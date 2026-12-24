@@ -3101,7 +3101,7 @@ test('Delete verifies the directory before suppressing or aborting a replacement
 test('Delete reserves an id after journal unlink fails even when listing is blocked', async t => {
   const f = actionFixture(t, 'title');
   const rec = f.rec;
-  const file = rec.deletes.file(id);
+  const file = rec.deletes.file(id) + '.finish';
   const unlink = fs.unlinkSync;
   t.mock.method(fs, 'unlinkSync', target => {
     if (target === file) throw Object.assign(new Error(), { code: 'EBUSY' });
@@ -3217,7 +3217,7 @@ test('Delete binds the video before a crash immediately after confirmation', asy
       const write = store.save;
       store.save = (file, ...args) => {
         write(file, ...args);
-        if (file === ${JSON.stringify(journal)}) process.exit(73);
+        if (file === ${JSON.stringify(journal)} && args[0].phase === 'prepared') process.exit(73);
       };
       const d = { dataDir: ${JSON.stringify(f.rec.d.dataDir)} };
       new CallDeletes({ d, mediaAnswers: new Map(), pages: { owner: () => 'a', deletionTarget: () => null } }).start(${JSON.stringify(id)}, true);
@@ -3374,7 +3374,7 @@ for (const boundary of ['page', 'media', 'asset', 'local']) {
         J.save = (...args) => {
           save(...args);
           const entry = args[1];
-          if ((entry.removed.length === 1 ? 'asset' : entry.phase) === ${JSON.stringify(boundary)}) process.exit(73);
+          if ((entry.removed?.length === 1 ? 'asset' : entry.phase) === ${JSON.stringify(boundary)}) process.exit(73);
         };
         rec.deletes.start(${JSON.stringify(id)}, true);
       `,

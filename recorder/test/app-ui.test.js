@@ -894,6 +894,7 @@ test('Delete uses the action notice only for refused or unanswered confirmations
     [() => undefined, 'That action couldn’t be completed. Please try again.'],
     [() => { throw new Error('Unavailable'); }, 'That action couldn’t be completed. Please try again.'],
     [() => ({ ok: false, accepted: true }), null],
+    [() => ({ ok: false, pending: true }), null],
   ]) {
     const app = mountListApp({ deleteEnabled: true, calls: [call] }, respond);
     await new Promise(resolve => setImmediate(resolve));
@@ -1336,9 +1337,9 @@ test('Slow ACL probe stays bounded', async t => {
   assert.equal(killed, 1);
   assert.equal(budgets.length, 2);
   assert.ok(budgets[0] <= 500 && budgets[1] < budgets[0] && budgets[1] > 0);
-  assert.ok(fs.existsSync(f.journal));
+  assert.ok(fs.existsSync(f.journal + '.finish'));
   assert.deepEqual(f.logs, []);
-  await until(() => !fs.existsSync(f.journal), 4000);
+  await until(() => !fs.existsSync(f.journal + '.finish'), 4000);
   assert.ok(performance.now() - start >= 2500);
   assert.equal(budgets.length, 3);
   assert.ok(budgets[2] > budgets[1] && budgets[2] <= 500);
@@ -1510,12 +1511,21 @@ function crashDelete(f, boundary) {
       const boundary = ${JSON.stringify(boundary)};
       const J = require('../lib/delete-journal');
       const save = J.save;
+      const native = require('../lib/delete-move');
+      const publish = native.exclusive;
+      native.exclusive = (from, to, ...args) => {
+        publish(from, to, ...args);
+        if (boundary === 'installed' && to.endsWith('.callmd-deleting')) process.exit(73);
+        if (boundary === 'finish' && to.endsWith('.finish')) process.exit(73);
+        if (boundary === 'rollback' && to.endsWith('.rollback')) process.exit(73);
+      };
       const rename = fs.renameSync;
       fs.renameSync = (from, to) => {
         if (boundary === 'stray' && to === ${JSON.stringify(f.journal)} && JSON.parse(fs.readFileSync(from)).display) process.exit(73);
         rename(from, to);
       };
       J.save = (...args) => {
+        if (boundary === 'before-disposition' && args[2]?.phase === 'never-published') process.exit(73);
         save(...args);
         if (args[1].phase === boundary) process.exit(73);
       };
@@ -1529,6 +1539,8 @@ function crashDelete(f, boundary) {
       fs.unlinkSync = file => {
         if (boundary === 'marked' && file === ${JSON.stringify(f.frozen)}) process.exit(73);
         unlink(file);
+        if (boundary === 'after-proof' && file.includes('.callmd-marker-')) process.exit(73);
+        if (boundary === 'released' && file.endsWith('.callmd-deleting')) process.exit(73);
         if (boundary === 'unlinked' && file === ${JSON.stringify(f.frozen)}) process.exit(73);
       };
       const rmdir = fs.rmdirSync;
@@ -1536,15 +1548,17 @@ function crashDelete(f, boundary) {
         rmdir(dir);
         if (boundary === 'removed' && dir === ${JSON.stringify(f.tomb)}) process.exit(73);
       };
-      new CallDeletes(rec).start(${JSON.stringify(f.id)}, true);
+      const deletes = new CallDeletes(rec);
+      if (['before-disposition', 'never-published', 'after-proof', 'rollback'].includes(boundary)) deletes.resume();
+      else deletes.start(${JSON.stringify(f.id)}, true);
     `,
   });
   assert.equal(child.status, 73, child.stderr);
   if (!['marked', 'unlinked', 'removed'].includes(boundary)) return;
   assert.equal(fs.existsSync(f.frozen), boundary === 'marked');
   assert.equal(fs.existsSync(f.tomb), boundary !== 'removed');
-  if (boundary === 'unlinked') assert.deepEqual(fs.readdirSync(f.tomb), []);
-  const saved = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+  if (boundary === 'unlinked') assert.deepEqual(fs.readdirSync(f.tomb), ['.callmd-deleting']);
+  const saved = JSON.parse(fs.readFileSync(boundary === 'removed' ? f.journal + '.finish' : f.journal, 'utf8'));
   assert.equal(saved.step, 'local');
   assert.equal(saved.phase, 'cleanup');
   assert.deepEqual(f.indexState(), { name: false, path: false });
@@ -1559,12 +1573,13 @@ for (const [boundary, label] of [
     const f = deleteFixture(t);
     crashDelete(f, boundary);
     if (boundary === 'unlinked') {
-      assert.deepEqual(fs.readdirSync(f.tomb), []);
+      assert.deepEqual(fs.readdirSync(f.tomb), ['.callmd-deleting']);
       assert.equal(JSON.parse(fs.readFileSync(f.journal)).phase, 'cleanup');
     }
     await relaunchDelete(f);
     assert.equal(fs.existsSync(f.tomb), false);
     assert.equal(fs.existsSync(f.journal), false);
+    assert.equal(fs.existsSync(f.journal + '.finish'), false);
     assert.deepEqual(f.indexState(), { name: false, path: false });
     assert.deepEqual(f.logs, [
       { level: 'info', msg: 'call delete resumed', attempt: 1 },
@@ -1619,7 +1634,7 @@ test('Delete I/O: a partial inventory resumes only its surviving originals', asy
   });
   assert.equal((await f.rec.deletes.start(f.id, true)).ok, false);
   fs.unlinkSync.mock.restore();
-  assert.equal(fs.readdirSync(f.tomb).length, 2);
+  assert.equal(fs.readdirSync(f.tomb).length, 3);
   await relaunchDelete(f);
   assert.equal(fs.existsSync(f.tomb), false);
   assert.deepEqual(f.indexState(), { name: false, path: false });
@@ -1632,7 +1647,7 @@ test('Delete I/O: finishing a deletion cannot clear a successor journal', async 
   t.mock.method(fs, 'rmdirSync', dir => {
     rmdir(dir);
     if (dir === f.tomb) {
-      const entry = JSON.parse(fs.readFileSync(f.journal, 'utf8'));
+      const entry = JSON.parse(fs.readFileSync(f.journal + '.finish', 'utf8'));
       fs.writeFileSync(f.journal, JSON.stringify({ ...entry, generation: successor }));
     }
   });
@@ -1648,7 +1663,8 @@ for (const boundary of ['marked', 'removed']) {
     const d = f.rec.deletes;
     t.after(() => d.close());
     const reads = [];
-    const unlock = lockRead(t, f.journal, { onBusy: () => reads.push(performance.now()) });
+    const target = boundary === 'removed' ? f.journal + '.finish' : f.journal;
+    const unlock = lockRead(t, target, { onBusy: () => reads.push(performance.now()) });
     const begin = performance.now();
     d.resume();
     d.resume([f.id]); // overlapping orphan and ordinary probes
@@ -1667,10 +1683,10 @@ for (const boundary of ['marked', 'removed']) {
     const total = reads.length;
     await tick(100);
     assert.equal(unlock(), total);
-    assert.equal(fs.existsSync(f.journal), true);
+    assert.equal(fs.existsSync(target), true);
     d.retry();
     await Promise.all(d.running.values());
-    assert.equal(fs.existsSync(f.journal), false);
+    assert.equal(fs.existsSync(target), false);
   });
 }
 
@@ -1713,7 +1729,7 @@ test('Delete I/O: a rowless orphan retries a busy second journal read within the
   const read = fs.readFileSync;
   let reads = 0;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (file === f.journal && ++reads >= 2) throw Object.assign(new Error(), { code: 'EBUSY' });
+    if (file === f.journal + '.finish' && ++reads >= 2) throw Object.assign(new Error(), { code: 'EBUSY' });
     return read(file, ...args);
   });
   const start = performance.now();
@@ -1725,9 +1741,9 @@ test('Delete I/O: a rowless orphan retries a busy second journal read within the
   assert.ok(performance.now() - start < 1500);
   assert.equal(d.probes.size, 0);
   assert.equal(d.running.size, 0);
-  assert.ok(fs.existsSync(f.journal));
+  assert.ok(fs.existsSync(f.journal + '.finish'));
   fs.readFileSync.mock.restore();
-  await until(() => !fs.existsSync(f.journal), 4000);
+  await until(() => !fs.existsSync(f.journal + '.finish'), 4000);
   assert.ok(performance.now() - start >= 2500);
   assert.equal(d.delayed.size, 0);
   assert.deepEqual(f.logs.filter(line => line.step).map(line => [line.step, line.outcome]), [['local', 'ok']]);
@@ -1756,7 +1772,7 @@ test('Delete resumes after a crash with a stray generation temp before rename', 
   assert.equal(f.logs.some(l => l.msg === 'call delete finished' && l.outcome === 'ok'), false);
   fs.unlinkSync.mock.restore();
   t.mock.method(fs, 'unlinkSync', file => {
-    if (file === f.journal) {
+    if (file === f.journal + '.finish') {
       assert.deepEqual(fs.readdirSync(folder).sort(), [path.basename(file), 'keep.tmp'].sort());
       assert.equal(fs.existsSync(f.tomb), false);
     }
@@ -1851,7 +1867,7 @@ test('Delete shows verified notes after the last local unlink until journal clea
   crashDelete(f, 'removed');
   const unlink = fs.unlinkSync;
   t.mock.method(fs, 'unlinkSync', file => {
-    if (file === f.journal) throw Object.assign(new Error(), { code: 'EBUSY' });
+    if (file === f.journal + '.finish') throw Object.assign(new Error(), { code: 'EBUSY' });
     return unlink(file);
   });
   await relaunchDelete(f);
@@ -1877,17 +1893,17 @@ test('Delete resumes a landed rollback without dispatching or deleting the resto
   });
   const unlink = fs.unlinkSync;
   t.mock.method(fs, 'unlinkSync', file => {
-    if (file === f.journal) throw new Error('Interrupted after restore');
+    if (file === f.journal + '.rollback') throw new Error('Interrupted after restore');
     unlink(file);
   });
   await relaunchDelete(f);
-  assert.equal(JSON.parse(fs.readFileSync(f.journal)).phase, 'restoring');
+  assert.equal(JSON.parse(fs.readFileSync(f.journal + '.rollback')).phase, 'restoring');
   assert.ok(fs.existsSync(f.info));
   fs.unlinkSync.mock.restore();
   local.exclusiveMove.mock.restore();
   await relaunchDelete(f);
   assert.ok(fs.existsSync(f.info));
-  assert.equal(fs.existsSync(f.journal), false);
+  assert.equal(fs.existsSync(f.journal + '.rollback'), false);
   assert.deepEqual(f.indexState(), { name: true, path: true });
 });
 
@@ -2038,4 +2054,372 @@ test('Connect explains a rejected reopen and keeps only the menu until a verifie
   await manager.recheck();
   assert.equal(app.doc.querySelector('.restart-line'), null);
   assert.ok(app.doc.querySelector('.local-row .more'));
+});
+function otherProfile(t, f) {
+  const { CallDeletes } = require('../lib/call-delete');
+  const data = path.join(path.dirname(f.rec.d.dataDir), 'other-home');
+  const other = new CallDeletes(deleteRecorder(data, require('../lib/paths').layout(data)));
+  t.after(() => other.close());
+  return other;
+}
+
+function gateChild(f, code, status) {
+  const child = require('node:child_process').spawnSync(process.execPath, ['-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 15000,
+    input: `
+      const fs = require('node:fs'), path = require('node:path');
+      const G = require('../lib/meeting-guard');
+      const id = ${JSON.stringify(f.id)};
+      ${code}
+    `,
+  });
+  assert.equal(child.status, status, child.stderr);
+}
+
+test('Unpublished pre-intent retires after another profile deletes and reuses the id', async t => {
+  const G = require('../lib/meeting-guard');
+  for (const reuse of [false, true]) for (const boundary of ['before-disposition', 'never-published', 'after-proof']) {
+    await t.test(boundary + (reuse ? ' with successor' : ' without successor'), async t => {
+      const f = deleteFixture(t);
+      const successor = { ...JSON.parse(fs.readFileSync(f.info)), capture_session_id: 'other', title: 'RC 2.2.1 test successor' };
+      crashDelete(f, 'pre-intent');
+      const intent = JSON.parse(fs.readFileSync(f.journal));
+      const tmp = path.join(f.rec.paths.meetings, '.callmd-marker-' + intent.generation + '.tmp');
+      assert.equal(intent.phase, 'pre-intent');
+      assert.ok(fs.existsSync(tmp));
+      const other = otherProfile(t, f);
+      assert.deepEqual(await other.start(f.id, true), { ok: true, accepted: true });
+      if (reuse) {
+        G.claimNew(f.id, c => fs.writeFileSync(path.join(c.dir, 'info.json'), JSON.stringify(successor)));
+        G.withIndex(f.id, c => G.updateIndexLocked(c, text => text + 'Successor ' + f.id + '\n'));
+      }
+      const index = fs.readFileSync(f.rec.paths.index, 'utf8');
+      crashDelete(f, boundary);
+      assert.equal(JSON.parse(fs.readFileSync(f.journal)).phase, boundary === 'before-disposition' ? 'pre-intent' : 'never-published');
+      assert.equal(fs.existsSync(tmp), boundary !== 'after-proof');
+      await relaunchDelete(f);
+      assert.ok(!fs.existsSync(f.journal) && !fs.existsSync(tmp));
+      assert.equal(fs.readFileSync(f.rec.paths.index, 'utf8'), index);
+      assert.equal(f.rec.deletes.state(f.id), undefined);
+      assert.equal(f.logs.length, 0);
+      assert.equal(fs.existsSync(f.dir), reuse);
+      if (!reuse) return;
+      assert.deepEqual(JSON.parse(fs.readFileSync(f.info)), successor);
+      assert.equal(f.rec.deletes.rows([{ id: f.id, ...successor }])[0].title, successor.title);
+      G.withMutation(f.id, () => fs.writeFileSync(path.join(f.dir, 'summary.md'), 'New notes'));
+      assert.equal((await f.rec.deletes.start(f.id, true)).ok, true);
+    });
+  }
+});
+
+test('Pre-intent retirement requires intact private proof and no competing authority', async t => {
+  for (const fault of ['missing', 'copied', 'matching marker', 'receipt', 'busy']) {
+    const f = deleteFixture(t);
+    crashDelete(f, 'pre-intent');
+    const entry = JSON.parse(fs.readFileSync(f.journal));
+    const tmp = path.join(f.rec.paths.meetings, '.callmd-marker-' + entry.generation + '.tmp');
+    if (fault === 'missing') fs.unlinkSync(tmp);
+    if (fault === 'copied') {
+      fs.renameSync(tmp, tmp + '.old');
+      fs.copyFileSync(tmp + '.old', tmp);
+    }
+    if (fault === 'matching marker') fs.copyFileSync(tmp, path.join(f.dir, '.callmd-deleting'));
+    if (fault === 'receipt') fs.copyFileSync(f.journal, f.journal + '.rollback');
+    const release = fault === 'busy' && lockRead(t, tmp);
+    await relaunchDelete(f);
+    if (release) release();
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.journal)), entry);
+    assert.ok(fs.existsSync(f.info));
+    assert.equal(fs.existsSync(tmp), fault !== 'missing');
+    assert.equal(f.rec.deletes.pending.size, 0);
+    f.rec.deletes.close();
+  }
+});
+
+test('Crash after prepared publication cannot run pre-intent rollback', async t => {
+  const f = deleteFixture(t);
+  crashDelete(f, 'prepared');
+  const marker = path.join(f.dir, '.callmd-deleting');
+  const entry = JSON.parse(fs.readFileSync(f.journal));
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker)), { version: 1, generation: entry.generation });
+  await relaunchDelete(f);
+  assert.ok(!fs.existsSync(f.dir) && !fs.existsSync(f.tomb) && !fs.existsSync(f.journal));
+  for (const landed of [false, true]) {
+    const f = deleteFixture(t);
+    const rename = fs.renameSync, read = fs.readFileSync;
+    let uncertain = false;
+    const denied = () => { throw Object.assign(new Error(), { code: 'EPERM' }); };
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to !== f.journal) return rename(from, to);
+      if (landed) rename(from, to);
+      uncertain = true;
+      denied();
+    });
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (uncertain && file === f.journal) denied();
+      return read(file, ...args);
+    });
+    assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, pending: true });
+    fs.renameSync.mock.restore();
+    fs.readFileSync.mock.restore();
+    assert.equal(JSON.parse(read(f.journal)).phase, landed ? 'prepared' : 'pre-intent');
+    assert.ok(fs.existsSync(path.join(f.dir, '.callmd-deleting')));
+    await relaunchDelete(f);
+    assert.equal(fs.existsSync(f.info), !landed);
+    assert.ok(!fs.existsSync(f.journal) && !fs.existsSync(path.join(f.dir, '.callmd-deleting')));
+  }
+});
+
+test('Failed marker rollback remains recoverable without an accepted row', async t => {
+  const f = deleteFixture(t);
+  const G = require('../lib/meeting-guard');
+  const marker = path.join(f.dir, G.MARKER);
+  const unlink = fs.unlinkSync;
+  const deny = () => { throw Object.assign(new Error(), { code: 'EACCES' }); };
+  t.mock.method(G, 'sweepStages', deny);
+  t.mock.method(fs, 'unlinkSync', file => file === marker ? deny() : unlink(file));
+  const d = f.rec.deletes;
+  assert.deepEqual(await d.start(f.id, true), { ok: false, pending: true });
+  G.sweepStages.mock.restore();
+  assert.ok(fs.existsSync(f.journal + '.rollback') && fs.existsSync(marker));
+  assert.equal(d.rows([]).length, 0);
+  await until(() => !d.delayed.size && !d.probes.size, 5000);
+  assert.equal(d.pending.size, 0);
+  fs.unlinkSync.mock.restore();
+  const other = otherProfile(t, f);
+  other.resume();
+  assert.equal((await other.start(f.id, true)).accepted, false);
+  assert.throws(() => G.withMutation(f.id, assert.fail), { code: 'EBUSY' });
+  assert.ok(fs.existsSync(marker));
+  assert.equal((await d.start(f.id, true)).ok, false);
+  assert.ok(fs.existsSync(f.info) && !fs.existsSync(marker) && !fs.existsSync(f.journal + '.rollback'));
+  assert.equal((await d.start(f.id, true)).ok, true);
+  for (const boundary of ['installed', 'rollback']) {
+    const f = deleteFixture(t);
+    crashDelete(f, 'installed');
+    if (boundary === 'rollback') crashDelete(f, 'rollback');
+    await relaunchDelete(f);
+    assert.ok(fs.existsSync(f.info) && !fs.existsSync(path.join(f.dir, G.MARKER)));
+    assert.ok(!fs.existsSync(f.journal) && !fs.existsSync(f.journal + '.rollback'));
+  }
+});
+
+test('Late page reservation cannot change prepared S even on crash', async t => {
+  const f = deleteFixture(t);
+  const G = require('../lib/meeting-guard');
+  const local = require('../lib/delete-local');
+  const original = G.fingerprint(f.dir);
+  const info = JSON.parse(fs.readFileSync(f.info));
+  fs.writeFileSync(f.info, JSON.stringify({ ...info, export: { status: 'ready' }, media_owner: 'owner',
+    page_owner: 'owner', shared_page: { id: 'original' } }));
+  f.rec.t = {};  f.rec.pages.owner = () => 'owner';
+  f.rec.pages.deletionTarget = () => 'original';
+  let removed = 0;
+  f.rec.pages.removeBound = async () => { removed++; };
+  t.mock.method(local, 'exclusiveMove', () => { throw Object.assign(new Error(), { code: 'EPERM' }); });
+  assert.deepEqual(await f.rec.deletes.start(f.id, true), { ok: false, accepted: true });
+  local.exclusiveMove.mock.restore();
+  assert.equal(removed, 0);
+  const before = fs.readFileSync(f.info);
+  gateChild(f, `
+    try { G.withMutation(id, c => fs.mkdirSync(path.join(c.dir, '.page-post.lock')), ${JSON.stringify(original)}); }
+    catch (e) { if (e.code === 'EBUSY') process.exit(73); throw e; }
+  `, 73);
+  const other = otherProfile(t, f);
+  assert.equal((await other.start(f.id, true)).accepted, false);
+  const cli = require('node:child_process').spawnSync(process.execPath, [
+    path.resolve(__dirname, '../../scripts/callmd.mjs'), 'review', '--refresh', '--json', '--data', other.rec.d.dataDir,
+  ], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(JSON.parse(cli.stdout).ok, false);
+  assert.equal(JSON.parse(cli.stdout).meeting_id, f.id);
+  assert.deepEqual(fs.readFileSync(f.info), before);
+  assert.deepEqual(fs.readdirSync(f.dir).sort(), [G.MARKER, 'info.json']);
+  assert.equal((await f.rec.deletes.start(f.id)).ok, true);
+  assert.equal(removed, 1);
+});
+
+test('Delete A and Stop B preserve B and never resurrect A', async t => {
+  const G = require('../lib/meeting-guard');
+  for (const first of ['stop', 'delete']) {
+    const f = deleteFixture(t);
+    const b = '2026-01-12-1430-second';
+    G.claimNew(b, () => {});
+    const row = '| 2026-01-12 | [RC 2.2.1 test B](' + b + ') | 5:00 | B |\n';
+    const note = 'Keep hand-edited link [' + f.id + '](' + f.id + ')\r\n';
+    fs.appendFileSync(f.rec.paths.index, note);
+    const compete = id => gateChild(f, `
+      try { G.withIndex(${JSON.stringify(id)}, c => G.updateIndexLocked(c, () => 'stale')); }
+      catch (e) { if (e.code === 'EBUSY') process.exit(73); throw e; }
+    `, 73);
+    const stop = () => G.withIndex(b, c => G.updateIndexLocked(c, text => {
+      if (first === 'stop') compete(f.id);
+      return text + row;
+    }));
+    let paused = false;
+    const update = G.updateIndexLocked;
+    if (first === 'stop') stop();
+    else t.mock.method(G, 'updateIndexLocked', (c, transform) => update(c, text => {
+      if (!paused) { paused = true; compete(b); }
+      return transform(text);
+    }));
+    assert.equal((await f.rec.deletes.start(f.id, true)).ok, true);
+    if (first === 'delete') {
+      assert.equal(paused, true);
+      G.updateIndexLocked.mock.restore();
+      stop();
+    }
+    const final = fs.readFileSync(f.rec.paths.index, 'utf8');
+    assert.ok(final.includes(note) && final.includes(row) && final.includes('1200-keep'));
+    assert.equal(final.includes(f.title), false);
+  }
+});
+
+test('Other profile refuses Delete through direct clip and label dispatch, reply and crash', async t => {
+  const G = require('../lib/meeting-guard');
+  const f = deleteFixture(t);
+  const other = otherProfile(t, f);
+  const capture = G.fingerprint(f.dir);
+  const original = JSON.parse(fs.readFileSync(f.info));
+  const commit = info => G.withMutation(f.id, c => G.replace(c, f.info, JSON.stringify(info), () => G.check(c)), capture);
+  for (const [key, operation] of [
+    ['direct_clip_attempts', 'generateStream'], ['label_attempts', 'update'], ['label_attempts', 'indexSpokenWords'],
+  ]) {
+    const attempt = require('node:crypto').randomUUID();
+    const record = { operation, capture, video: 'original', owner: 'account' };
+    const pending = { ...original, [key]: { [attempt]: record } };
+    commit(pending);
+    const log = path.join(f.rec.paths.meetings, operation + '.requests');
+    for (const phase of ['dispatch', 'reply', 'lost reply']) {
+      if (phase === 'reply') {
+        // Simulate a provider accepting the call, followed by a process
+        // exit before the reply can be committed to the shared metadata.
+        gateChild(f, `
+          const info = G.withMutation(id, c => JSON.parse(fs.readFileSync(path.join(c.dir, 'info.json'))));
+          const attempt = ${JSON.stringify(attempt)};
+          if (!info[${JSON.stringify(key)}][attempt]) process.exit(2);
+          fs.appendFileSync(${JSON.stringify(log)}, attempt);
+          process.exit(73);
+        `, 73);
+      }
+      if (phase === 'lost reply') await relaunchDelete(f);
+      const deletes = phase === 'lost reply' ? f.rec.deletes : other;
+      assert.equal((await deletes.start(f.id, true)).accepted, false);
+      assert.equal(fs.existsSync(deletes.file(f.id)), false);
+      assert.deepEqual(JSON.parse(fs.readFileSync(f.info)), pending);
+      assert.ok(!fs.existsSync(path.join(f.dir, G.MARKER)));
+    }
+    assert.equal(fs.readFileSync(log, 'utf8'), attempt);
+    // Only the writer's matching receipt can retire this operation.
+    const saved = JSON.parse(fs.readFileSync(f.info));
+    assert.deepEqual(saved[key][attempt], record);
+    delete saved[key][attempt];
+    commit(saved);
+  }
+  for (const reservation of ['.callmd-recording', '.page-post.lock', '.clip-render.lock']) {
+    const token = path.join(f.dir, reservation);
+    fs.mkdirSync(token);
+    assert.equal((await other.start(f.id, true)).accepted, false);
+    assert.ok(!fs.existsSync(other.file(f.id)));
+    fs.rmdirSync(token);
+  }
+  assert.equal((await other.start(f.id, true)).ok, true);
+});
+
+test('Windows marker and receipt collisions preserve both files and reconcile landed EPERM', t => {
+  const f = deleteFixture(t);
+  const native = require('../lib/delete-move');
+  const J = require('../lib/delete-journal');
+  const move = native.exclusive;
+  for (const name of ['.callmd-deleting', 'journal', 'journal.finish', 'journal.rollback']) {
+    for (const fault of ['collision', 'unsupported', 'before', 'after']) {
+      const root = fs.mkdtempSync(path.join(f.rec.paths.meetings, 'move-'));
+      const from = path.join(root, 'original'), to = path.join(root, name);
+      const bytes = Buffer.from('checkpoint');
+      const identity = J.fingerprint(J.writeStage(from, bytes));
+      let other;
+      t.mock.method(native, 'exclusive', (a, b) => {
+        if (fault === 'collision') other = J.fingerprint(J.writeStage(b, Buffer.from('other')));
+        if (fault === 'after' || fault === 'collision') move(a, b);
+        throw Object.assign(new Error(), { code: fault === 'unsupported' ? 'ENOTSUP' : 'EPERM' });
+      });
+      const publish = () => J.publish(from, to, identity, bytes);
+      if (fault === 'after') {
+        publish();
+        assert.equal(fs.existsSync(from), false);
+        J.verifyBytes(to, identity, bytes);
+      } else {
+        assert.throws(publish);
+        J.verifyBytes(from, identity, bytes);
+        if (fault === 'collision') J.verifyBytes(to, other, Buffer.from('other'));
+        else assert.equal(fs.existsSync(to), false);
+      }
+      native.exclusive.mock.restore();
+    }
+  }
+});
+
+test('Delete release resumes only the receipt and preserves successor calls and markers', async t => {
+  for (const boundary of ['finish', 'released', 'removed']) {
+    const f = deleteFixture(t);
+    crashDelete(f, boundary);
+    const receipt = f.journal + '.finish';
+    assert.ok(fs.existsSync(receipt) && !fs.existsSync(f.journal));
+    const G = require('../lib/meeting-guard');
+    if (boundary === 'removed') {
+      G.claimNew(f.id, () => fs.writeFileSync(f.info, 'Successor'));
+      fs.appendFileSync(f.rec.paths.index, 'New call ' + f.id);
+    } else {
+      assert.throws(() => G.claimNew(f.id, assert.fail), { code: 'EEXIST' });
+      if (boundary === 'finish') {
+        const marker = path.join(f.tomb, G.MARKER);
+        fs.renameSync(marker, marker + '.original');
+        fs.copyFileSync(marker + '.original', marker);
+        await relaunchDelete(f);
+        assert.ok(fs.existsSync(receipt) && fs.existsSync(marker));
+        fs.unlinkSync(marker);
+        fs.renameSync(marker + '.original', marker);
+      }
+    }
+    const index = fs.readFileSync(f.rec.paths.index, 'utf8');
+    if (boundary === 'removed') {
+      const unlink = fs.unlinkSync;
+      t.mock.method(fs, 'unlinkSync', file => {
+        if (file === receipt) throw Object.assign(new Error(), { code: 'EBUSY' });
+        return unlink(file);
+      });
+      await relaunchDelete(f);
+      assert.equal(f.rec.deletes.state(f.id), undefined);
+      assert.ok(fs.existsSync(receipt));
+      assert.equal(f.rec.deletes.waitForProbe(f.id), undefined);
+      fs.unlinkSync.mock.restore();
+    }
+    await relaunchDelete(f);
+    assert.ok(!fs.existsSync(receipt) && !fs.existsSync(f.tomb));
+    assert.equal(fs.readFileSync(f.rec.paths.index, 'utf8'), index);
+    if (boundary === 'removed') {
+      assert.equal(fs.readFileSync(f.info, 'utf8'), 'Successor');
+      assert.equal(f.rec.deletes.state(f.id), undefined);
+    }
+  }
+});
+
+test('Delete sweeps only abandoned stages for the confirmed capture', async t => {
+  const f = deleteFixture(t);
+  const G = require('../lib/meeting-guard');
+  const keep = path.join(f.rec.paths.meetings, 'other.tmp');
+  fs.writeFileSync(keep, 'untouched');
+  gateChild(f, `
+    G.withMutation(id, c => G.replace(c, path.join(c.dir, 'info.json'), 'abandoned', () => process.exit(73)));
+  `, 73);
+  const stages = () => fs.readdirSync(f.rec.paths.meetings).filter(name => name.startsWith('.callmd-stage-'));
+  assert.equal(stages().length, 1);
+  const control = path.join(f.rec.paths.meetings, stages()[0], 'control');
+  const evidence = JSON.parse(fs.readFileSync(control));
+  fs.writeFileSync(control, JSON.stringify({ ...evidence, owner: require('../lib/meeting-lock').token() }));
+  assert.equal((await f.rec.deletes.start(f.id, true)).accepted, false);
+  assert.ok(fs.existsSync(f.info) && fs.existsSync(control));
+  fs.writeFileSync(control, JSON.stringify(evidence));
+  assert.equal((await f.rec.deletes.start(f.id, true)).ok, true);
+  assert.deepEqual(stages(), []);
+  assert.equal(fs.readFileSync(keep, 'utf8'), 'untouched');
 });

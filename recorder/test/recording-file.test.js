@@ -5626,7 +5626,7 @@ for (const failure of ['page', 'video', 'audio', 'local', 'missing']) {
     rec.client = async () => client;
     const remove = fs.unlinkSync;
     t.mock.method(fs, 'unlinkSync', (file, ...args) => {
-      if (file === path.join(tomb, 'info.json')) assert.deepEqual(fs.readdirSync(tomb), ['info.json']);
+      if (file === path.join(tomb, 'info.json')) assert.deepEqual(fs.readdirSync(tomb).sort(), ['.callmd-deleting', 'info.json']);
       if (fail === 'local' && path.dirname(file) === tomb && path.basename(file) === 'events.jsonl') throw new Error('Busy');
       return remove(file, ...args);
     });

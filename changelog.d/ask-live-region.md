@@ -1,0 +1,1 @@
+- Ask no longer repeats the sharing countdown to screen readers every minute.

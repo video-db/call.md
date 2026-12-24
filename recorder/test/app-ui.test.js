@@ -656,6 +656,8 @@ test('Ask names one reader or Both and counts down to the first expiry', (t) => 
     if (Object.keys(grants).length) {
       assert.equal(text.getAttribute('role'), 'status');
       assert.equal(text.getAttribute('aria-label'), text.textContent);
+      assert.equal(text.querySelector('.allow-who').getAttribute('aria-hidden'), 'true');
+      assert.equal(text.querySelector('.allow-left').getAttribute('aria-hidden'), 'true');
     }
     return text.textContent;
   };

@@ -387,20 +387,20 @@
     "linux-x64": {
       "host": "linux",
       "image": {
-        "name": "the ubuntu-22.04 runner image: GCC 11.4.0, binutils 2.38, glibc 2.35",
-        "runner": "ubuntu22"
+        "name": "the ubuntu-24.04 runner image: GCC 13.3.0, binutils 2.42, glibc 2.39",
+        "runner": "ubuntu24"
       },
       "tools": {
         "gcc": {
-          "path": "/usr/bin/gcc-11",
+          "path": "/usr/bin/gcc-13",
           "version_args": [
             "--version"
           ],
-          "version": "11.4.0",
+          "version": "13.3.0",
           "sha256": null
         },
         "cc1": {
-          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/cc1",
+          "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/cc1",
           "sha256": null
         },
         "as": {
@@ -408,7 +408,7 @@
           "version_args": [
             "--version"
           ],
-          "version": "2.38",
+          "version": "2.42",
           "sha256": null
         },
         "ld": {
@@ -416,7 +416,7 @@
           "version_args": [
             "--version"
           ],
-          "version": "2.38",
+          "version": "2.42",
           "sha256": null
         }
       },
@@ -438,15 +438,15 @@
           "sha256": null
         },
         "crtbeginS.o": {
-          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/crtbeginS.o",
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/13/crtbeginS.o",
           "sha256": null
         },
         "crtendS.o": {
-          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o",
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/13/crtendS.o",
           "sha256": null
         },
         "libgcc.a": {
-          "path": "/usr/lib/gcc/x86_64-linux-gnu/11/libgcc.a",
+          "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a",
           "sha256": null
         }
       },

@@ -130,8 +130,31 @@ test('many processes moving to one name: one wins, the others keep their file', 
   assert.equal(fs.readdirSync(dir).length, 8);
 });
 
-test('it loads again in a worker thread', options, async () => {
-  const worker = new Worker(`const { parentPort, workerData: w } = require('worker_threads'); parentPort.postMessage(require(w.loader).load(w).native);`, { eval: true, workerData: { loader: LOADER, runtimeDir, release } });
-  assert.equal((await once(worker, 'message'))[0], 'available');
-  await worker.terminate();
+test('it works in worker threads: two at once beside this one, after they end, and where only a worker loads it', options, async () => {
+  const dir = tmp();
+  const body = `const fs = require('fs'); const { parentPort, workerData: w } = require('worker_threads');
+    const { native, reason, disk } = require(w.loader).load(w); let said = native + ' ' + reason;
+    if (disk) { fs.writeFileSync(w.from, w.from); const { dev, ino } = fs.lstatSync(w.from, { bigint: true }); disk.moveExclusive(w.from, w.to, { dev, ino });
+      try { disk.moveExclusive(w.to, w.to, { dev, ino }); } catch (e) { said += ' ' + e.code; } }
+    parentPort.postMessage(said); parentPort.once('message', () => process.exit(0));`;
+  const start = (name) => new Worker(body, { eval: true, workerData: { loader: LOADER, runtimeDir, release, from: path.join(dir, `${name}-from`), to: path.join(dir, name) } });
+  const both = ['one', 'two'].map(start);
+  assert.deepEqual((await Promise.all(both.map((w) => once(w, 'message')))).map(([said]) => said), Array(2).fill('available ok EEXIST'));
+  const ended = both.map((w) => once(w, 'exit'));
+  both[0].postMessage('end');
+  await both[1].terminate();
+  await Promise.all(ended);
+  code('EEXIST', () => disk.moveExclusive(path.join(dir, 'one'), path.join(dir, 'two'), id(path.join(dir, 'one')))); // still fine here
+  const again = start('three');
+  assert.equal((await once(again, 'message'))[0], 'available ok EEXIST');
+  await again.terminate();
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['one', 'three', 'two']);
+  // A process whose main thread never loads it, and which goes on after the worker has ended.
+  const alone = `const { Worker } = require('worker_threads'); const data = JSON.parse(process.argv[1]); let said = '';
+    const w = new Worker(data.body, { eval: true, workerData: data }); w.once('message', (m) => { said = m; w.terminate(); }); w.once('exit', () => setTimeout(() => process.stdout.write(said), 50));`;
+  const kid = spawn(process.execPath, ['-e', alone, JSON.stringify({ body, loader: LOADER, runtimeDir, release, from: path.join(dir, 'four-from'), to: path.join(dir, 'four') })], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  kid.stdout.on('data', (d) => { out += d; });
+  const [status, signal] = await once(kid, 'close');
+  assert.deepEqual([status, signal, out], [0, null, 'available ok EEXIST']);
 });

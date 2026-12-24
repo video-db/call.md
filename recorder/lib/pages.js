@@ -624,7 +624,7 @@ function pending(status = 'pending') {
 // Persist intent, never the payload. Each attempt reads the newest files, including
 // changes made during backoff or while the previous request was in flight.
 class PageQueue {
-  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, timing, verifyLegacy, deleting = () => false, quitting = () => false }) {
+  constructor({ dir, auth, fetch, changed, resuming, warnUncertain, warnHeld, timing, verifyLegacy, deleting = () => false, quitting = () => false }) {
     this.dir = dir;
     this.verifyLegacy = verifyLegacy;
     this.deleting = deleting;
@@ -634,6 +634,7 @@ class PageQueue {
     this.changed = changed;
     this.resuming = resuming;
     this.warnUncertain = warnUncertain;
+    this.warnHeld = warnHeld;
     this.launch = randomUUID();
     this.jobs = new Map();
     this.reads = new Map();
@@ -1214,11 +1215,17 @@ class PageQueue {
     let call;
     try {
       call = R.loadMeeting(this.dir(id), info, { whole: true });
-    } catch {
+    } catch (error) {
       // Another program holds one of the call's files. A page built without it would be wrong, and its step
       // would keep it wrong: send nothing and try again later. A click on Copy link is never replayed.
-      return job.generation.restore || job.generation.recovery ? { superseded: copyFailure() } : pending('busy');
+      const clicked = job.generation.restore || job.generation.recovery;
+      // One line for the whole wait, and one for each refused click. Never the error itself: its message has the path.
+      if (clicked || !job.fileHeld) this.warnHeld(error.file, error.code || error.name);
+      if (clicked) return { superseded: copyFailure() };
+      job.fileHeld = true;
+      return pending('busy');
     }
+    job.fileHeld = false;
     const model = R.buildReview(call);
     // Regeneration can also come from progress, title changes or notes arriving
     // before the player. Send only visible steps, folding those changes into the next one.

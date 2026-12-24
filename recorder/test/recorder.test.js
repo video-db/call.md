@@ -5017,12 +5017,13 @@ function heldPageCall(t, { hold = [], timing, ...options } = {}) {
   const held = new Set(hold);
   const realRead = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (typeof file === 'string' && path.dirname(file) === ctx.dir && held.has(path.basename(file))) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+    if (typeof file === 'string' && path.dirname(file) === ctx.dir && held.has(path.basename(file))) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${file}'`), { code: 'EBUSY', path: file }); // as Node says it
     return realRead(file, ...args);
   });
+  const heldLines = () => ctx.logs.filter((l) => /could not be read/.test(l.msg));
   const update = (rec = ctx.rec) => rec.pages.update(ctx.id, { immediate: true });
   const settled = () => until(() => !read().page_pending && !ctx.rec.pages.hasWork(ctx.id), 2000, 'the page');
-  return { ...ctx, settings, files, held, sent, read, update, settled };
+  return { ...ctx, settings, files, held, sent, read, update, settled, heldLines };
 }
 
 const PAGE_PARTS = { 'events.jsonl': /We agreed to ship on Friday[^]*Paused once, for 20s|Paused once, for 20s[^]*We agreed to ship on Friday/, 'summary.md': /The release plan is set\./, 'coach.json': /A clear conversation\./ };
@@ -5085,6 +5086,24 @@ for (const name of ['events.jsonl', 'summary.md', 'summary.json', 'coach.json'])
   });
 }
 
+for (const name of ['events.jsonl', 'summary.md', 'summary.json', 'coach.json']) {
+  test(`a page that waits for ${name} says so in the log once, with the error's code and never the call's title or path`, async t => {
+    const ctx = heldPageCall(t);
+    const line = { level: 'warn', msg: "A shared page was not sent: one of the call's files could not be read", file: name, code: 'EBUSY' };
+    for (const lines of [[line], [line, line]]) {
+      ctx.held.add(name);
+      store.writeJson(ctx.file, { ...ctx.read(), page_step: 'processing' });
+      await ctx.update();
+      await until(() => ctx.rec.pages.jobs.get(ctx.id)?.attempts >= 3, 2000, 'three tries');
+      assert.deepEqual(ctx.heldLines(), lines, 'one line for each wait, not for each try');
+      ctx.held.clear();
+      await ctx.settled();
+    }
+    assert.doesNotMatch(JSON.stringify(ctx.heldLines()), /weekly/i);
+    assert.ok(!JSON.stringify(ctx.heldLines()).includes(ctx.dataDir));
+  });
+}
+
 test('a page that waits for a held file is sent at the next launch', async t => {
   const ctx = heldPageCall(t, { hold: ['events.jsonl'] });
   await ctx.update();
@@ -5112,8 +5131,11 @@ test('a page taken down while its update waits for a held file stays down, and a
   assert.equal(ctx.read().shared_page.id, 'one', 'the page online stays');
   assert.ok((await ctx.rec.unsharePage({ meeting: ctx.id })).ok);
   const share = () => ctx.rec.share({ meeting: ctx.id, what: 'page' });
-  const refused = await share();
-  assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+  for (const clicks of [1, 2]) {
+    const refused = await share();
+    assert.deepEqual([refused.ok, refused.message], [false, 'Could not copy the link. Try again later.']);
+    assert.equal(ctx.heldLines().length, 1 + clicks, 'one line for the wait, and one for each click');
+  }
   ctx.held.clear();
   await tick(150);
   assert.deepEqual(ctx.sent.map((r) => r.method), ['POST', 'DELETE']);

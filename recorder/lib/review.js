@@ -61,9 +61,17 @@ const clockOf = (sec) => T.formatClock(sec).replace(/^0(\d)/, '$1');
 /**
  * strict: a transcript that cannot be read throws, so it is never taken for a call without speech.
  * whole: so do the summary and the coach's take, for a page other people see. A file that is not there reads as none.
+ * The error's file is the file's name.
  */
 function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), null), { strict = false, whole = false } = {}) {
-  const text = (name) => store.readText(path.join(dir, name), '', { strict: whole });
+  const read = (name, how) => {
+    try {
+      return how(path.join(dir, name));
+    } catch (error) {
+      throw Object.assign(error, { file: name });
+    }
+  };
+  const text = (name) => read(name, (file) => store.readText(file, '', { strict: whole }));
   const json = (name) => {
     const saved = text(name);
     try {
@@ -75,7 +83,7 @@ function loadMeeting(dir, info = store.readJson(path.join(dir, 'info.json'), nul
   return {
     dir,
     info: info || {},
-    events: store.readJsonLines(path.join(dir, 'events.jsonl'), { strict: strict || whole }),
+    events: read('events.jsonl', (file) => store.readJsonLines(file, { strict: strict || whole })),
     summary: text('summary.md'),
     summaryData: json(SUMMARY.SUMMARY_JSON),
     coach: json(COACH_JSON),

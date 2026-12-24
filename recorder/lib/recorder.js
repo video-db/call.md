@@ -574,6 +574,7 @@ class Recorder {
         else if (!this.pendingRecordings.has(id)) this.pendingRecordings.set(id, 'page');
       },
       warnUncertain: () => this.log('warn', 'Page publication interrupted. A page may already exist.'),
+      warnHeld: (file, code) => this.log('warn', 'A shared page was not sent: one of the call\'s files could not be read', { file, code }),
     });
     this.resumedWriting = new Set(); // calls whose interrupted summary or review was started again this run
     this.resumeQueue = Promise.resolve(); // those restarts, one call at a time

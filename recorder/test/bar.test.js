@@ -7,6 +7,28 @@ const path = require('node:path');
 const Layout = require('../ui/layout');
 const { widgetRects } = require('../windows');
 
+test('a frozen speaker becomes inert before losing its name and recovers when muted again', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../ui/widget.js'), 'utf8');
+  const speaker = source.slice(source.indexOf('  const spkOff ='), source.indexOf("  expandBtn.classList.toggle('warning'"));
+  const speakerBtn = {
+    hidden: false, inert: false, dataset: { tip: 'Restore' },
+    removeAttribute(name) {
+      assert.equal(name, 'aria-label');
+      assert.equal(this.inert, true, 'the unnamed spacer cannot keep focus');
+    },
+  };
+  const render = them => require('node:vm').runInNewContext(speaker, {
+    speakerBtn, isLive: true, frozenWidths: [], muted: { them }, speakerTip: 'Restore',
+    setTip(button, text) { button.dataset.tip = text; },
+  });
+  render(false);
+  assert.equal(speakerBtn.hidden, false, 'the spacer still occupies its width');
+  assert.equal(speakerBtn.dataset.tip, undefined);
+  render(true);
+  assert.equal(speakerBtn.inert, false);
+  assert.equal(speakerBtn.dataset.tip, 'Restore');
+});
+
 test('the floating bar has its own colour roles in both themes', () => {
   const css = fs.readFileSync(path.join(__dirname, '../ui/theme.css'), 'utf8');
   const themes = css.split('@media (prefers-color-scheme: light)');

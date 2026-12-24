@@ -301,6 +301,7 @@ function renderBar(now) {
   );
   chMe.setAttribute('aria-pressed', String(micOff));
   const spkOff = isLive && Boolean(muted.them);
+  speakerBtn.inert = !spkOff;
   if (!frozenWidths) speakerBtn.hidden = !spkOff;
   if (spkOff) setTip(speakerBtn, speakerTip);
   else {

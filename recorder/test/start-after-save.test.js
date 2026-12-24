@@ -385,6 +385,30 @@ for (const [way, choose] of Object.entries(QUITS)) {
   });
 }
 
+test('a call that starts while Quit waits, and the quit is then called off: not offered, Record works at once, and the next call is noticed', async (t) => {
+  const a = await app(t);
+  await a.rec.stop('user');
+  a.client.fileReady({ sessionId: 'cap-1' });
+  await until(() => !a.rec.delivery.finishing(), 1000, 'the file to be closed');
+  a.context.requestQuit({ fromMenu: true });
+  assert.equal(quitWaits(a.context), true, 'Quit waits for the recording to arrive');
+  a.client.emit('meeting-detected', DETECTED);
+  a.context.callOffQuit('reopened');
+  await tick(200);
+  assert.deepEqual([a.seen.cards, a.seen.starts, a.context.waitingCall], [[], [], null], 'that call is not offered');
+  a.context.recordAction('widget', {});
+  assert.equal(a.accepted().length, 1, 'Record is accepted at once');
+  await until(() => a.rec.status === 'recording', 2000, 'the recording of that call');
+  const next = FakeCaptureClient.instances.at(-1);
+  await a.rec.stop('user');
+  next.fileReady({ sessionId: FakeCaptureClient.files.at(-1).sessionId });
+  await until(() => !a.rec.delivery.finishing(), 1000, 'its file to be closed');
+  next.emit('meeting-detected', { ...DETECTED, app: 'com.microsoft.teams2' });
+  await until(() => a.seen.cards.length === 1, 1000, 'the card of the next call');
+  assert.equal(a.seen.cards[0].kind, 'detected');
+  assert.deepEqual(a.seen.exits, []);
+});
+
 test('Quit was chosen while a detected call was about to be recorded: it is not', () => {
   const step = main.match(/async function recordActionNow\([\s\S]*?\n\}/)[0];
   assert.match(step, /await askMicrophoneFirst\(\);\n  if \(source === 'call-detected' && \(quitting \|\| quitPending\)\) return null;[^\n]*\n  const r = startRecording\(/, 'checked after the last wait, right before the start');

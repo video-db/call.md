@@ -84,7 +84,7 @@ svg.icon { width: 15px; height: 15px; }
 .tip-close { position: absolute; right: 5px; top: 5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--faint); }
 .tip-close:hover { background: var(--hover); color: var(--text); }
 .tip-close svg.icon { width: 12px; height: 12px; }
-.account { display: flex; align-items: center; gap: 9px; padding: 10px 6px 0 10px; border-top: 1px solid var(--edge); font-size: 12.5px; font-weight: 450; color: var(--muted); }
+.account { contain: inline-size; display: flex; align-items: center; gap: 9px; padding: 10px 6px 0 10px; border-top: 1px solid var(--edge); font-size: 12.5px; font-weight: 450; color: var(--muted); }
 #account-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { width: 24px; height: 24px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 730; }
 .avatar.none { background: var(--selected); }

@@ -13,6 +13,9 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const store = require('./store');
+const Gate = require('./meeting-guard');
+const Owner = require('./meeting-lock');
+const Info = require('./meeting-info');
 const { deadline } = require('./deadline');
 const { userPath } = require('./paths');
 const R = require('./review');
@@ -49,9 +52,12 @@ function releaseReceiptLock(lock, holder) {
 // True while live, the exact abandoned token for cleanup, or null for an
 // abandoned empty directory. Menu reads only inspect, never acquire or reap.
 function inspectHolder(lock) {
-  const [held] = fs.readdirSync(lock);
+  const entries = fs.readdirSync(lock);
+  if (entries.length !== 1) return true;
+  const [held] = entries;
+  if (held.includes('.')) return Owner.abandoned(held, undefined, true) ? held : true;
   if (!held || !/^\d+-[a-f0-9-]+$/.test(held)) {
-    return Date.now() - fs.statSync(lock).mtimeMs < 10000 ? true : null;
+    return true;
   }
   try {
     process.kill(Number(held.split('-')[0]), 0);
@@ -63,9 +69,18 @@ function inspectHolder(lock) {
 
 // A rename alone cannot stop two processes from replacing the same version.
 // Release the lock between attempts, including while waiting for disk access.
-function reserve(dir, name, reclaim = true) {
+function reserve(dir, name, expected) {
+  const id = path.basename(dir);
+  try {
+    return Gate.withMutation(id, c => reserveLocked(dir, name, c), expected);
+  } catch (error) {
+    return ['ENOENT', 'ESTALE'].includes(error.code) ? SUPERSEDED : store.READ_BUSY;
+  }
+}
+
+function reserveLocked(dir, name, c, reclaim = true) {
   const lock = userPath(path.join(dir, name));
-  const holder = path.join(lock, `${process.pid}-${randomUUID()}`);
+  const holder = path.join(lock, Owner.token());
   if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
   let created = false;
   try {
@@ -86,17 +101,27 @@ function reserve(dir, name, reclaim = true) {
         if (holder === true) return store.READ_BUSY;
         if (holder) fs.rmdirSync(path.join(lock, holder));
         fs.rmdirSync(lock);
-        if (reclaim) return reserve(dir, name, false);
+        if (reclaim) return reserveLocked(dir, name, c, false);
       } catch {
         // A concurrent release or a transient lock. Recheck on the next attempt.
       }
     }
     return store.READ_BUSY;
   }
-  return () => {
-    releaseReceiptLock(lock, holder);
-    if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
+  const identity = Gate.fingerprint(lock);
+  const release = (delay = 10) => {
+    try {
+      Gate.withMutation(c.id, () => {
+        if (!Owner.stat(lock) || Gate.fingerprint(lock) !== identity) return;
+        releaseReceiptLock(lock, holder);
+        if (finishedHolders.has(lock)) releaseReceiptLock(lock, finishedHolders.get(lock));
+        if (finishedHolders.has(lock)) Owner.fail();
+      }, c.source);
+    } catch (error) {
+      if (store.TRANSIENT_IO.has(error.code) && delay <= 320) setTimeout(() => release(delay * 2), delay).unref();
+    }
   };
+  return release;
 }
 
 // Never wait while holding a short lock. Only the POST and DELETE reservations
@@ -251,10 +276,12 @@ function retireStage(dir, id, info, file, current) {
   const staged = store.readInfo(file);
   if (!staged?.ack || receiptVersion(staged.ack) !== receiptVersion(current) || !ownsStage(id, info, staged)) return;
   try {
-    if (current.method === 'DELETE') {
-      const identity = pageIdentity(id, info);
-      if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
-    } else fs.unlinkSync(file);
+    Gate.withMutation(id, () => {
+      if (current.method === 'DELETE') {
+        const identity = pageIdentity(id, info);
+        if (staged.identity === identity) fs.renameSync(file, tombstoneFile(dir, identity));
+      } else fs.unlinkSync(file);
+    }, Info.witness(info));
   } catch {
     // Failed cleanup leaves the same verified evidence available to readers.
   }
@@ -844,7 +871,7 @@ class PageQueue {
           pageIdentity(id, latest) !== identity || requestBinding(id, latest) !== ack.binding ||
           (removalOnly && !this.owns(latest))) return latest;
       this.applyRemoval(latest);
-      store.writeJson(this.file(id), latest);
+      store.commitInfo(this.file(id), latest, { strict: true });
       return latest;
     });
     return result === SUPERSEDED ? null : result;
@@ -920,7 +947,7 @@ class PageQueue {
         // is a local no-op, never a second PATCH.
         info.page_pending = {};
       }
-      store.writeJson(file, info);
+      store.commitInfo(file, info, { strict: true });
       return info;
     } catch (error) {
       if (explicit && !store.TRANSIENT_IO.has(error.code)) throw error;
@@ -937,7 +964,7 @@ class PageQueue {
       info.page_pending = { ...info.page_pending, conflict: true };
       if (reply) info.page_pending.patch_reply = reply;
       try {
-        store.writeJson(this.file(id), info);
+        store.commitInfo(this.file(id), info, { strict: true });
       } catch (error) {
         if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
         throw error;
@@ -989,8 +1016,9 @@ class PageQueue {
   markLegacyPlayback(id, info) {
     if (!info.page_owner || info.page_removed || !info.shared_page?.id || info.page_playback_version != null ||
         !/^ready(:|$)/.test(info.page_step) || uncertainPage(info)) return;
-    store.writeJson(this.file(id), { ...info, page_playback_version: 0 });
     info.page_playback_version = 0;
+    try { store.commitInfo(this.file(id), info, { strict: true }); }
+    catch (error) { delete info.page_playback_version; throw error; }
   }
 
   // An earlier click must not authorize a different page after a
@@ -1151,7 +1179,7 @@ class PageQueue {
       // the recording wait if the page still needs its first playable version.
       if (info.page_pending?.conflict) {
         delete info.page_pending.conflict;
-        store.writeJson(file, info);
+        store.commitInfo(file, info, { strict: true });
       }
     }
     this.markLegacyPlayback(id, info);
@@ -1159,7 +1187,7 @@ class PageQueue {
     // its POST marker is durable, a restart must still see a removed page.
     if (!info.page_pending && !info.page_removed) {
       info.page_pending = {};
-      store.writeJson(file, info);
+      store.commitInfo(file, info, { strict: true });
     }
     if (!job) {
       const { status, retryAt } = info.page_pending || {};
@@ -1236,7 +1264,7 @@ class PageQueue {
       delete info.page_removed;
       info.page_creation = null;
       info.page_pending = { post_in_flight: true, post_id: randomUUID() };
-      store.writeJson(this.file(id), info);
+      store.commitInfo(this.file(id), info, { strict: true, intent: true });
       job.attempt = attemptKey(id, info);
       job.optionalPatch = false;
       const posting = { attempt: job.attempt, owner: info.page_owner, prior: info.shared_page?.id };
@@ -1253,7 +1281,7 @@ class PageQueue {
       const request = randomUUID();
       const binding = { request, target: pageKey(id, info), version };
       info.page_pending = { patch_id: request, patch_binding: binding, missing: previous || undefined };
-      store.writeJson(this.file(id), info);
+      store.commitInfo(this.file(id), info, { strict: true, intent: true });
       job.patchId = request;
       job.guard = { version, binding: requestBinding(id, info), identity: pageIdentity(id, info),
         owns: latest => latest.page_pending?.patch_id === request };
@@ -1299,7 +1327,7 @@ class PageQueue {
           const binding = requestBinding(id, info);
           remove.guard = { version, binding, identity: pageIdentity(id, info), owner: info.page_owner,
             owns: latest => removalTarget(id, remove, latest) === target && requestBinding(id, latest) === binding };
-          const release = reserve(this.dir(id), removalLock(remove.guard.identity));
+          const release = reserve(this.dir(id), removalLock(remove.guard.identity), Info.witness(info));
           if (typeof release !== 'function') return pending('invalid');
           remove.release = release;
           if (!this.owns(info, credential)) return this.unavailable();
@@ -1313,7 +1341,7 @@ class PageQueue {
         // second queue cannot mistake this POST for an abandoned marker.
         const dir = this.dir(id);
         const identity = pageIdentity(id, info);
-        const release = reserve(dir, postLock);
+        const release = reserve(dir, postLock, Info.witness(info));
         if (typeof release !== 'function') {
           if (release === store.READ_BUSY && !job.generation.offer && !recovery) job.dirty = true;
           return { superseded: copyFailure() };
@@ -1356,6 +1384,10 @@ class PageQueue {
       });
     } catch (error) {
       if (!current()) return;
+      if (job && !job.posting && !job.patchId && store.TRANSIENT_IO.has(error.code)) {
+        job.dirty = true;
+        return pending();
+      }
       remove?.onError?.(error);
       // A 404 can also mean this login cannot see the original page.
       if (error instanceof PageError && error.code === 'missing' && job.pageOwner !== this.owner(credential)) return pending('invalid');
@@ -1607,7 +1639,7 @@ class PageQueue {
       next.dirty = true;
     }
     try {
-      store.writeJson(file, info);
+      store.commitInfo(file, info, { strict: true });
       if (job.posting && result.ok) job.posting.accepted = ack;
       if (result.ok) result.identity = pageIdentity(id, info);
       if (job.posting && info.page_removed) job.posting.cancelled = true;
@@ -1742,7 +1774,7 @@ class PageQueue {
             info.shared_page || JSON.stringify(info.page_pending) !== work) return pending('invalid');
         this.applyRemoval(info);
         try {
-          store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+          store.commitInfo(this.file(id), info, { strict: true });
         } catch (error) {
           if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
           throw error;
@@ -1794,7 +1826,7 @@ class PageQueue {
           if (removalTarget(id, intent, info) !== target) return pending('invalid');
           this.applyRemoval(info);
           try {
-            store.writeJson(this.file(id), info, store.FILE_MODE, { tries: 1 });
+            store.commitInfo(this.file(id), info, { strict: true });
           } catch (error) {
             if (store.TRANSIENT_IO.has(error.code)) return store.READ_BUSY;
             throw error;

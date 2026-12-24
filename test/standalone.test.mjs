@@ -193,6 +193,9 @@ test('the build puts the recorder, the CLI, the tools and the runtime inside the
   assert.deepEqual({ ...config, built_at: null }, { standalone: true, version: '9.8.7', electron: '42.11.18', videodb: '0.3.2', built_at: null });
   assert.ok(!('data_dir' in config), 'no data folder is written into the app: it is the same for everyone');
   for (const part of PLUGIN_PARTS) assert.ok(has('plugin', part), `plugin/${part}`);
+  for (const name of ['meeting-guard', 'meeting-info', 'meeting-stage', 'meeting-lock', 'meeting-index', 'meeting-attempt', 'recording-owner']) {
+    assert.ok(has('plugin', 'recorder', 'lib', name + '.js'), name);
+  }
   for (const file of [['recorder', 'main.js'], ['recorder', 'lib', 'paths.js'], ['recorder', 'ui'], ['scripts', 'callmd.mjs'], ['scripts', 'mcp-server.mjs'], ['scripts', 'lib', 'common.mjs'], ['skills', 'record', 'SKILL.md'], ['.claude-plugin', 'plugin.json']]) {
     assert.ok(has('plugin', ...file), file.join('/'));
   }

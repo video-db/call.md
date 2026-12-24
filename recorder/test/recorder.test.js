@@ -15,7 +15,7 @@ const S = require('../lib/schedule');
 const { meetingStep } = require('../lib/callcard');
 const { harness: meetingHandler } = require('./meeting-handler.cjs');
 const { loadSettings, patchSettings } = require('../lib/settings');
-const { fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
+const { abandonedRecording, fakeSdk, FakeCaptureClient, authError, httpError, mockClock, tick, until, useMeetingsDir } = require('./helpers');
 
 /** Short waits, so the tests run in seconds; the real ones are in recorder.js TIMING. */
 const FAST = {
@@ -353,6 +353,7 @@ test('labels come from the plain-words request', () => {
   assert.equal(labelFrom('Flag every competitor mention'), 'competitor mention');
 });
 
+// A recording without owner evidence cannot safely be assumed abandoned.
 test('an interrupted meeting is finished from its events on the next launch', async () => {
   const ctx = setup();
   const id = '2026-10-30-1030-standup';
@@ -360,6 +361,7 @@ test('an interrupted meeting is finished from its events on the next launch', as
   fs.mkdirSync(dir, { recursive: true });
   const t0 = Date.parse('2026-10-30T05:00:00Z');
   store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Standup', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  abandonedRecording(dir);
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 60_000, src: 'me', text: 'Morning all', start: t0 + 58_000, end: t0 + 59_000 });
   ctx.rec.resumeExportPolls();
@@ -1525,6 +1527,7 @@ test('a stop that cannot write its files still ends idle, and the next launch fi
   await ctx.rec.shutdown();
   // Next launch, with the disk fixed.
   fs.rmdirSync(path.join(m.dir, 'metrics.md'));
+  abandonedRecording(m.dir);
   const next = setup({ dataDir: ctx.dataDir });
   next.rec.resumeExportPolls();
   assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1, 'one "ended" per meeting');
@@ -2972,6 +2975,7 @@ test('a meeting cut short by a crash gets its review page (not opened), its coac
   fs.mkdirSync(dir, { recursive: true });
   const t0 = Date.now() - 30 * 60 * 60 * 1000;
   store.writeJson(path.join(dir, 'info.json'), { meeting_id: id, title: 'Old call', page_owner: 'owner-a', media_owner: 'owner-a', status: 'recording', started_at: new Date(t0).toISOString(), capture_session_id: 'cap-9', collection_id: 'c-1' });
+  abandonedRecording(dir);
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'started', ts: t0, started_at: new Date(t0).toISOString() });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 40_000, src: 'me', text: 'We should talk about pricing for the team.', start: t0 + 1000, end: t0 + 30_000 });
   store.appendJsonLine(path.join(dir, 'events.jsonl'), { t: 'transcript', ts: t0 + 70_000, src: 'them', text: 'Sure, what does it cost for ten people?', start: t0 + 31_000, end: t0 + 60_000 });
@@ -4416,6 +4420,8 @@ function pageAccounts(t, { fetchImpl, refresh } = {}) {
   const file = path.join(m.dir, 'info.json');
   const read = () => store.readJson(file);
   store.writeJson(file, { ...read(), status: 'processing', ended_at: new Date().toISOString() });
+  // This fixture skips Stop. Release its live claim after the simulated transition too.
+  require('../lib/meeting-guard').withMutation(m.id, c => require('../lib/recording-owner').release(c, m.claim));
   const expire = () => {
     const { issuer, clientId } = auth.config();
     saved = { issuer, client_id: clientId, user_id: 'first-user', access_token: 'old', refresh_token: 'refresh', expires_at: 1 };
@@ -5024,4 +5030,52 @@ test('exportFailed with no_audio preserves an unplayable export record that alre
   await tick(50);
   assert.deepEqual(out, linkingExport);
   assert.deepEqual(store.readJson(infoPath).export, linkingExport);
+});
+
+test('Stop keeps a title committed by another writer during teardown', async t => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx, { title: 'Initial' });
+  const file = path.join(m.dir, 'info.json');
+  const teardown = ctx.rec.teardown.bind(ctx.rec);
+  t.mock.method(ctx.rec, 'teardown', async (...args) => {
+    await teardown(...args);
+    const other = Object.create(ctx.rec);
+    other.m = null;
+    assert.equal(other.renameCall(m.id, 'Revised').ok, true);
+    assert.equal(other.renameCall(m.id, 'Final name').ok, true);
+    store.writeJson(file, { ...store.readJsonStrict(file), unrelated: 1 });
+  });
+  const stopped = await ctx.rec.stop();
+  assert.equal(stopped.saved, true);
+  const info = store.readJsonStrict(file);
+  assert.equal(info.title, 'Final name');
+  assert.equal(info.title_source, 'given');
+  assert.equal(info.unrelated, 1);
+  assert.equal(info.status, 'processing');
+  assert.equal(ctx.rec.lastMeeting.title, info.title);
+  assert.ok(fs.readFileSync(ctx.rec.paths.index, 'utf8').includes('[Final name](' + m.id + ')'));
+});
+
+test('page reservation cannot overwrite a rename committed during rendering', async t => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const m = await started(ctx, { title: 'Before' });
+  const file = path.join(m.dir, 'info.json');
+  const review = require('../lib/review');
+  const render = review.renderSharedHtml;
+  let edited = false;
+  t.mock.method(review, 'renderSharedHtml', (...args) => {
+    const html = render(...args);
+    if (!edited) {
+      edited = true;
+      assert.equal(ctx.rec.renameCall(m.id, 'After').ok, true);
+    }
+    return html;
+  });
+  await ctx.rec.stop();
+  await until(() => edited);
+  await tick(30);
+  assert.equal(store.readJsonStrict(file).title, 'After');
+  assert.equal(ctx.fetches.some(r => r.body?.name === 'Before' && r.body?.content), false);
 });

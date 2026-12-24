@@ -5,6 +5,8 @@ const path = require('node:path');
 const { hash } = require('node:crypto');
 const P = require('./paths');
 const store = require('./store');
+const Gate = require('./meeting-guard');
+const Info = require('./meeting-info');
 const { callInfo } = require('./app-data');
 const { MediaJob, MediaPaused } = require('./media-job');
 const { isAuthError } = require('./videodb');
@@ -200,6 +202,11 @@ class CallDeletes {
     };
     const save = () => store.writeJson(this.file(id), entry);
     const { dir, info } = current();
+    const source = Info.witness(info);
+    Gate.withMutation(id, c => {
+      const fresh = current().info;
+      if (Object.keys(fresh.label_attempts || {}).length || Object.keys(fresh.direct_clip_attempts || {}).length) throw failed('busy');
+    }, source);
     save();
     rec.clearLabelRetry(id);
     rec.pendingRenames.delete(id);
@@ -264,19 +271,34 @@ class CallDeletes {
     if (entry.step === 'media') done('media');
     entry.step = 'local';
     save();
-    // Keep the list row and its retry available even if a file is locked.
-    for (const name of fs.readdirSync(dir)) {
-      if (name !== 'info.json') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-    }
-    const index = store.readText(rec.paths.index);
-    const kept = index.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n');
-    if (kept !== index) store.writeFileAtomic(rec.paths.index, kept);
-    const file = path.join(dir, 'info.json');
-    fs.unlinkSync(file);
-    try { fs.rmdirSync(dir); } catch (error) {
-      store.writeJson(file, final);
-      throw error;
-    }
+    const verifyLocal = c => {
+      Gate.check(c, source);
+      const fresh = current().info;
+      if (JSON.stringify(fresh) !== JSON.stringify(final) || Gate.hasReservations(dir, fresh)) throw failed('busy');
+      Gate.sweepStages(id, source);
+      return fresh;
+    };
+    // Keep the retry record until the other files and exact link are clear.
+    Gate.withMutation(id, c => {
+      verifyLocal(c);
+      for (const name of fs.readdirSync(dir)) {
+        if (name !== 'info.json') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      }
+    }, source);
+    Gate.withIndex(id, c => {
+      verifyLocal(c);
+      Gate.updateIndexLocked(c, index => index.split('\n').filter(line => !line.startsWith('| ') || !line.includes('](' + id + ') |')).join('\n'));
+      c.releaseIndex();
+      const last = verifyLocal(c);
+      const file = path.join(dir, 'info.json');
+      fs.unlinkSync(file);
+      try { fs.rmdirSync(dir); } catch (error) {
+        // Never overwrite a successor or recreate a missing directory.
+        Gate.check(c, source);
+        Info.publish(c, file, null, last);
+        throw error;
+      }
+    });
     rec.indexRecording(id, {});
     rec.sessions.delete(final.capture_session_id);
     if (rec.lastMeeting?.id === id) rec.lastMeeting = null;

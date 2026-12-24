@@ -900,4 +900,15 @@ async function until(check, ms = 2000, what = 'the condition') {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-module.exports = { fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };
+function abandonedRecording(dir) {
+  const store = require('../lib/store');
+  const info = store.readJsonStrict(path.join(dir, 'info.json'));
+  const owner = require('../lib/meeting-lock').token().split('.');
+  owner[3] = '1'; // same PID, different process birth
+  const source = require('../lib/meeting-guard').fingerprint(dir);
+  store.writeJson(path.join(dir, '.callmd-recording'), {
+    id: info.meeting_id, source, started: info.started_at, session: info.capture_session_id, owner: owner.join('.'),
+  });
+}
+
+module.exports = { abandonedRecording, fakeSdk, FakeCaptureClient, FakeBinaryManager, FAKE_WINDOWS, PLACEHOLDER, binaryError, FakeSocket, FakeRaw, authError, httpError, mockClock, tick, until, useMeetingsDir };

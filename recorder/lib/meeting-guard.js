@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const P = require('./paths');
 const lock = require('./meeting-lock');
+const { stageRoot } = require('./meeting-stage');
 const { stat, stamp, fingerprint, fail } = lock;
 const MARKER = '.callmd-deleting';
 const RECORDING = '.callmd-recording';
@@ -13,7 +14,7 @@ const active = new Map();
 
 function paths(id) {
   if (!P.isMeetingId(id)) fail('EINVAL');
-  const root = P.userPath(fs.realpathSync(P.meetingsRoot()));
+  const root = fs.realpathSync.native(P.userPath(P.meetingsRoot()));
   const dir = path.join(root, id);
   const key = digest(id);
   return { id, root, dir, key, tombstone: path.join(root, '.callmd-deleting-' + key), marker: path.join(dir, MARKER) };
@@ -36,6 +37,7 @@ function enter(id, action, index, create) {
   if (active.size) fail();
   if (create) fs.mkdirSync(P.userPath(P.meetingsRoot()), { recursive: true, mode: 0o700 });
   const c = paths(id);
+  c.stageRoot = stageRoot(c.root);
   const gate = path.join(c.root, '.callmd-lock-' + c.key);
   const rootLock = path.join(c.root, '.callmd-index.lock');
   // Resolve abandoned holders before either lock. Never wait for a second lock.
@@ -105,7 +107,7 @@ function move(dir, to, expected) {
 }
 
 function stages(c) {
-  return fs.readdirSync(c.root).filter(name => name.startsWith('.callmd-stage-' + c.key + '-'));
+  return fs.readdirSync(c.stageRoot).filter(name => name.startsWith('.callmd-stage-' + c.key + '-'));
 }
 
 const finished = new Set();
@@ -119,7 +121,7 @@ function retire(c, dir, binding, control) {
     if (privateStat(file, false) !== payload) fail();
     fs.unlinkSync(file);
   }
-  const retired = path.join(c.root, '.callmd-retired-' + nonce);
+  const retired = path.join(c.stageRoot, '.callmd-retired-' + nonce);
   move(dir, retired, folder);
   const record = path.join(retired, 'control');
   if (privateStat(record, false) !== control) fail();
@@ -132,7 +134,7 @@ function sweepStages(id, capture) {
   const c = active.get(digest(id));
   if (!c || c.id !== id || !capture || ![c.source, c.target].includes(capture)) fail();
   for (const name of stages(c)) {
-    const dir = path.join(c.root, name);
+    const dir = path.join(c.stageRoot, name);
     const folder = privateStat(dir, true);
     const record = path.join(dir, 'control');
     const control = privateStat(record, false);
@@ -149,11 +151,11 @@ function sweepStages(id, capture) {
 
 // Never admit an unbound directory to the sweep. No private payload bytes
 // exist until both the record and the directory move have been verified.
-function replace(c, file, data, before, capture = c.source) {
+function replace(c, file, data, before, capture = c.source, intent = false) {
   if (active.get(c.key) !== c || !capture) fail();
   const nonce = randomUUID();
-  const temp = path.join(c.root, '.callmd-init-' + nonce);
-  const dir = path.join(c.root, '.callmd-stage-' + c.key + '-' + nonce);
+  const temp = path.join(c.stageRoot, '.callmd-init-' + nonce);
+  const dir = path.join(c.stageRoot, '.callmd-stage-' + c.key + '-' + nonce);
   const owner = lock.token();
   fs.mkdirSync(temp, { mode: 0o700 });
   const folder = privateStat(temp, true);
@@ -175,7 +177,7 @@ function replace(c, file, data, before, capture = c.source) {
     before();
     if (privateStat(bound, false) !== binding.payload) fail();
     try { fs.renameSync(bound, file); }
-    catch (error) { if (stat(bound) || !stat(file) || privateStat(file, false) !== binding.payload) throw error; }
+    catch (error) { if (intent || stat(bound) || !stat(file) || privateStat(file, false) !== binding.payload) throw error; }
     if (privateStat(file, false) !== binding.payload || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
   } finally {
     fs.closeSync(fd);

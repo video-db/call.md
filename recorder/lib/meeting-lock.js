@@ -79,6 +79,7 @@ function token() { return identity() + '.' + randomUUID(); }
 // A slow birth lookup runs before acquisition. Under a gate, defer a live
 // foreign PID until we can check it outside. Only cache definitive deaths.
 const dead = new Set();
+const checking = new Set();
 function abandoned(holder, probe = birth, fast = false) {
   if (!/^[a-f0-9]{24}\.[a-f0-9]{24}\.[1-9]\d{0,9}\.[1-9]\d{0,20}\.[a-f0-9-]{36}$/.test(holder)) return false;
   const [host, boot, id, start] = holder.split('.');
@@ -89,7 +90,12 @@ function abandoned(holder, probe = birth, fast = false) {
   catch (error) { return error.code === 'ESRCH'; }
   if (Number(id) === process.pid && probe === birth) return start !== own.split('.')[3];
   if (fast) {
-    setImmediate(() => { if (abandoned(holder)) dead.add(holder); }).unref();
+    if (checking.has(holder)) return false;
+    checking.add(holder);
+    setImmediate(() => {
+      checking.delete(holder);
+      if (abandoned(holder)) dead.add(holder);
+    }).unref();
     return false;
   }
   try {

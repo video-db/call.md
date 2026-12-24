@@ -10,9 +10,10 @@ const HOLD_MS = 120_000;
 // A rename can take effect even when it reports an error. For a local
 // result, only an exact read-back establishes that the commit succeeded.
 // Reservations and starting markers instead abort dispatch on any error.
-function writeClipJson(file, value) {
+function writeClipJson(file, value, base = value) {
   try {
-    store.writeJson(file, value);
+    if (path.basename(file) === 'info.json') store.commitInfo(file, value, { base, requires: ['media_owner', 'export'] });
+    else store.writeJson(file, value);
   } catch (error) {
     if (JSON.stringify(store.readJson(file)) !== JSON.stringify(value)) throw error;
   }
@@ -323,7 +324,7 @@ function reserveClip(file, info, key, decision) {
       info.clip_receipts = { ...info.clip_receipts, [key]: saved };
     }
     try {
-      store.writeJson(file, info);
+      store.commitInfo(file, info, { intent: true, requires: ['export', 'media_owner'] });
     } catch (error) {
       return { attempt, error };
     }

@@ -6657,8 +6657,8 @@ function commitQuit(why, mark = true) {
 function callOffQuit(why) {
   quitGeneration++;
   quitOnBoot = false;
-  if (why === 'reopened') cancelQueuedRestart();
   if (!quitPending) return;
+  if (why === 'reopened') cancelQueuedRestart();
   clearInterval(quitPending.timer);
   quitPending = null;
   setPill('quit-now', null);

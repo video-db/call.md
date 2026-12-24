@@ -23,7 +23,7 @@ const FAKES = `
   cp.execFile = (file, args, options, done) => {
     if (say.blocked) return setImmediate(done, Object.assign(new Error('blocked'), { code: 'EPERM' }));
     if (say.boot && /sysctl/.test(file)) return setImmediate(done, null, say.boot);
-    if (say.noStart && /osascript|powershell/.test(file) && !args.join(' ').includes(String(process.pid))) return setImmediate(done, new Error('no answer'));
+    if (say.noStart && (file === '/bin/ps' || /powershell/.test(file)) && !args.join(' ').includes(String(process.pid))) return setImmediate(done, new Error('no answer'));
     return real(file, args, options, done);
   };
   const L = require(${JSON.stringify(path.join(lib, 'meeting-lock'))});

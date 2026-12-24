@@ -13,17 +13,6 @@ const { execFile } = require('node:child_process');
 const LOOKUP_MS = 3000;
 const FOLDER_MS = 5000;
 
-// proc_bsdinfo is 136 bytes on both supported macOS architectures. Only
-// return the PID and kernel start time. A display date loses microseconds.
-const MAC_BIRTH = `
-ObjC.import('Foundation');
-ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'int', 'void *', 'int']]);
-function run(args) {
-  const data = $.NSMutableData.dataWithLength(136);
-  if ($.proc_pidinfo(Number(args[0]), 3, 0, data.mutableBytes, 136) !== 136) throw Error();
-  return ObjC.unwrap(data.base64EncodedStringWithOptions(0));
-}`;
-
 const sharedAsks = new Map();
 function once(key, run) {
   if (!sharedAsks.has(key)) sharedAsks.set(key, run().catch(() => null).finally(() => sharedAsks.delete(key)));
@@ -64,15 +53,21 @@ function birthNow(pid) {
   } catch { return null; }
 }
 
+/**
+ * The Mac's ps prints a start time as "Thu Dec 24 13:57:48 2026". In seconds since 1970, or null when it says
+ * anything else. A process number used again within that second looks like the same process: then a lock only waits.
+ */
+function startOf(text) {
+  const [, day, month, date, time, year] = /^(\w{3}) (\w{3}) +(\d{1,2}) ([\d:]{8}) (\d{4})$/.exec(text) || [];
+  const said = `${day}, ${date?.padStart(2, '0')} ${month} ${year} ${time} GMT`, at = Date.parse(said);
+  return Number.isFinite(at) && new Date(at).toUTCString() === said ? usable(String(at / 1000)) : null;
+}
+
 /** When a process started, in the system's own units, or null. */
 async function birth(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null;
   if (process.platform === 'darwin') {
-    return once('birth ' + pid, async () => {
-      const data = Buffer.from(await ask('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_BIRTH, String(pid)]), 'base64');
-      if (data.length !== 136 || data.readUInt32LE(12) !== pid) return null;
-      return usable(String(data.readBigUInt64LE(120) * 1000000n + data.readBigUInt64LE(128)));
-    });
+    return once('birth ' + pid, async () => startOf(await ask('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { env: { LC_ALL: 'C', TZ: 'UTC' } })));
   }
   if (process.platform === 'win32') {
     return once('birth ' + pid, async () => usable(await powershell('$p=[Diagnostics.Process]::GetProcessById(' + pid +

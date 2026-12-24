@@ -2593,10 +2593,15 @@ class Recorder {
     if (!m.dir) return;
     const dir = m.dir;
     m.dir = null;
-    try {
-      fs.rmSync(P.userPath(dir), { recursive: true, force: true });
-    } catch (error) {
-      this.log('warn', 'could not remove the unfinished meeting folder', { error: String(error) });
+    const there = m.info && identity(store.readJson(path.join(dir, 'info.json'), null));
+    if (there && there !== identity(m.info)) {
+      this.log('warn', 'an unfinished meeting folder was kept', { reason: 'another call is in it' });
+    } else {
+      try {
+        fs.rmSync(P.userPath(dir), { recursive: true, force: true });
+      } catch (error) {
+        this.log('warn', 'could not remove the unfinished meeting folder', { error: String(error) });
+      }
     }
     // Folders it left empty between it and the meetings folder (none today: meetings sit right in it).
     const root = path.resolve(this.paths.meetings);

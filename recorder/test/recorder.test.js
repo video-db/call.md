@@ -284,6 +284,25 @@ test('a start that fails after its meeting folder was made removes that folder, 
   await ctx.rec.shutdown();
 });
 
+test('a start that fails keeps the folder when another call is in it', async (t) => {
+  const ctx = setup();
+  const write = store.writeJson;
+  let there;
+  t.mock.method(store, 'writeJson', (file, ...args) => {
+    if (file !== ctx.rec.paths.current || there) return write(file, ...args);
+    there = path.join(ctx.meetingsDir, P.listMeetingIds(ctx.dataDir)[0]);
+    write(path.join(there, 'info.json'), { ...store.readJson(path.join(there, 'info.json')), title: 'Another call', capture_session_id: 'another', status: 'complete' });
+    fs.writeFileSync(path.join(there, 'summary.md'), 'Finished.');
+    throw new Error('no room');
+  });
+  ctx.rec.start({ title: 'Doomed' });
+  await ctx.rec.startPromise;
+  assert.equal(ctx.rec.m, null);
+  assert.equal(fs.readFileSync(path.join(there, 'summary.md'), 'utf8'), 'Finished.');
+  assert.equal(ctx.logs.filter((l) => l.msg === 'an unfinished meeting folder was kept').length, 1);
+  await ctx.rec.shutdown();
+});
+
 test('unsupported platforms say so before doing anything', () => {
   const ctx = setup({ platform: 'linux', arch: 'arm64' });
   const r = ctx.rec.start({});

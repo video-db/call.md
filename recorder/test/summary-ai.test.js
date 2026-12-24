@@ -90,7 +90,7 @@ function fixture(t, { generate = async () => reply, settings: patch = {}, speech
   const rec = Object.create(Recorder.prototype);
   Object.assign(rec, { d: { dataDir: root, getSettings: () => settings, auth: { status: () => ({ signedIn: true }) } }, summaryJobs: new Map(), reviewJobs: new Map(), resumedWriting: new Set(), resumeQueue: Promise.resolve(), client: async () => ({ generateText: async (...args) => { calls++; return generate(...args); } }), log() {}, billingUrl: () => 'https://console.videodb.io', rerenderReview() {} });
   rec.paths = { state: path.join(root, 'state.json'), meetings: root };
-  rec.delivery = { summary: () => null, finishing: () => false, startHeld: () => false };
+  rec.delivery = { summary: () => null, finishing: () => false, startHeld: () => false, holdsUpdate: () => false };
   rec.pendingRecordings = new Map();
   rec.d.ui = { state() {} };
   return { rec, id, dir, settings, calls: () => calls, state: () => store.readJson(path.join(dir, 'summary.json')) };
@@ -253,10 +253,10 @@ for (const last of ['summary', 'coach']) {
     const { rec, id } = fixture(t);
     rec.renderReview = () => null;
     const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-    const functions = ['updateView', 'publishUpdate', 'updatesBusy', 'syncUpdateBusy'].map(name =>
+    const functions = ['updateView', 'publishUpdate', 'updateHeld', 'syncUpdateBusy'].map(name =>
       main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
     const sidebar = [], settings = [];
-    rec.d.ui.state = require('node:vm').runInNewContext([...functions, 'snap => syncUpdateBusy(snap.busy)'].join('\n'), {
+    rec.d.ui.state = require('node:vm').runInNewContext([...functions, '() => syncUpdateBusy()'].join('\n'), {
       recorder: rec, updater: { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) },
       appWindow: { post: m => sidebar.push(m.updates.busy) }, settingsOpen: () => true,
       settingsContents: { send: (_, m) => settings.push(m.updates.busy) },

@@ -52,7 +52,39 @@ const CLIENT_NAME = 'call-md';
 function withCapturePin(client) {
   const installer = client && client.binaryManager && client.binaryManager.installer;
   if (installer && installer.binaryConfig && typeof installer.binaryConfig === 'object') installer.binaryConfig = captureConfig(installer.binaryConfig);
+  if (client && client.binaryManager) followProcesses(client.binaryManager);
   return client;
+}
+
+// The capture programs this launch started that still run. They are inside the app, so an update waits for them.
+const running = new Set();
+
+/** Keeps each process the SDK starts: the SDK forgets its own as soon as it is told to end it. */
+function followProcesses(binary) {
+  let current = binary.process;
+  const follow = (child) => {
+    if (!child || !child.pid || typeof child.once !== 'function') return;
+    running.add(child);
+    child.once('exit', () => running.delete(child));
+  };
+  follow(current);
+  Object.defineProperty(binary, 'process', {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set(child) {
+      current = child;
+      follow(child);
+    },
+  });
+}
+
+/** Waits up to ms until every capture program this launch started has ended. It never ends one itself. */
+async function captureEnded(ms) {
+  const until = performance.now() + ms;
+  const left = () => [...running].some((child) => child.exitCode === null && child.signalCode === null);
+  while (left() && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !left();
 }
 const { deadline } = require('./deadline');
 
@@ -1047,6 +1079,7 @@ class AudioCapture {
 
 module.exports = { CLIENT_NAME,
   withCapturePin,
+  captureEnded,
   meetingSignal,
   AudioCapture,
   platformSupport,

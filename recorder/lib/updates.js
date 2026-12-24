@@ -551,11 +551,17 @@ function createUpdater({
   // Swaps the update in once Call.md has exited, reopening it to the tray when asked. Runs
   // as Call.md quits, never before: a quit that is called off leaves nothing behind. The app
   // is checked again first. True when the script was started.
-  async function install({ relaunch }) {
+  async function install({ relaunch, held }) {
     if (!ready || installing) return false;
     installing = true;
     try {
       const app = await unpack(ready.dir, ready.payload, ready.file);
+      // The last look before anything starts. The checked download stays for the next time.
+      if (held && (await held())) {
+        log(`update ${ready.payload.version} waits for the next quit`);
+        installing = false;
+        return false;
+      }
       if (WIN) {
         // The installer waits for Call.md to close and runs silently; --force-run opens Call.md after it.
         fs.writeFileSync(userPath(path.join(ready.dir, 'tried')), String(Date.now()));
@@ -607,9 +613,10 @@ function createUpdater({
   }
 
   return {
-    applyOnQuit({ reopen = false } = {}) {
+    // held: asked once the update is checked again, just before it goes in. True keeps it for later.
+    applyOnQuit({ reopen = false, held = null } = {}) {
       if (!enabled || !ready) return Promise.resolve(false);
-      return install({ relaunch: reopen });
+      return install({ relaunch: reopen, held });
     },
     hasUpdate: () => enabled && !!ready && !installing,
     checkNow: () => enabled ? check({ manual: true }) : Promise.resolve(),

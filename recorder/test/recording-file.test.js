@@ -845,7 +845,7 @@ function quitMenu(recorder, updateReady = false) {
   const signals = main.slice(main.indexOf('  const onSignal ='), main.indexOf("  process.on('uncaughtException'"));
   const system = main.match(/^  powerMonitor.on\('shutdown'[^]*?^  }\);/m)[0];
   const powerMonitor = new EventEmitter();
-  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
+  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'updateHeld', 'installerHeld', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
   const menu = require('node:vm').runInNewContext([quit, routes, busy, ...gates, beforeQuit, signals, system, `({
     quitWaiting: () => Boolean(quitPending), restartForUpdate, updateView, requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, cancelFailedQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
   })`].join('\n'), {
@@ -1229,7 +1229,7 @@ for (const failWrite of [false, true]) {
   });
 }
 
-test('Quit, installer, restart, sign-out and update agree across old pending phases without a poll', async (t) => {
+test('Quit, the plugin, restart and sign-out agree across old pending phases without a poll; an export never holds the installer', async (t) => {
   const ctx = setup({ signedIn: false });
   const { rec } = ctx;
   t.after(() => rec.shutdown());
@@ -1246,7 +1246,7 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   const linking = add(36, { status: 'ready', video_id: 'waiting-for-links' });
   ids.push(linking);
   const menu = quitMenu(rec);
-  assert.ok(menu.post({ when_idle: true, installer: true }).ok);
+  assert.ok(menu.post({ when_idle: true }).ok);
   rec.resumeExportPolls();
   assert.deepEqual(rec.notReady(), ids);
   menu.timers.shift()();
@@ -1258,7 +1258,10 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
     assert.equal(menu.updatesBusy(), true);
     assert.equal(menu.signOut().ok, false);
     menu.restartApp();
-    assert.equal(menu.post({ when_idle: true, installer: true }).busy, true);
+    assert.equal(menu.post({ when_idle: true }).busy, true);
+    assert.equal(menu.status().update_held, false);
+    assert.equal(menu.post({ when_idle: true, installer: true }).ok, true);
+    menu.timers.length = 0; // only the answer counts here
     rec.exportFailed(id, 'timeout');
     if (id === linking) {
       assert.deepEqual(rec.notReady(), [linking]);
@@ -1268,6 +1271,7 @@ test('Quit, installer, restart, sign-out and update agree across old pending pha
   assert.deepEqual(rec.notReady(), []);
   menu.auth.pending = true;
   assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
   menu.auth.pending = false;
   assert.ok(menu.post({ when_idle: true, installer: true }).ok);
   menu.timers.shift()();
@@ -1351,7 +1355,8 @@ test('an eight-day-old server check resumes after sign-in and a failed read with
   rec.resumeExportPolls();
   await until(() => rec.processingAuth.has(m.id));
   await menu.quit();
-  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok, 'it goes on at the next launch');
   state.fail.getCaptureSession = [new Error('offline')];
   state.exported = true;
   account.signedIn = true;
@@ -1702,7 +1707,8 @@ test('Quit waits for the durable ready page step, not later summary or coach upd
   assert.equal(infoOf(m.dir).page_step, 'uploading');
   assert.deepEqual(menu.events, ['hidden']);
   assert.deepEqual(ctx.rec.notReady(), [m.id]);
-  assert.ok(menu.post({ when_idle: true, installer: true }).busy);
+  assert.ok(menu.post({ when_idle: true }).busy);
+  assert.ok(menu.post({ when_idle: true, installer: true }).ok, 'it goes on at the next launch');
   ctx.rec.summaryJobs.set(m.id, Promise.resolve());
   ctx.rec.reviewJobs.set(m.id, Promise.resolve());
   ctx.rec.rerenderReview(m.id);

@@ -173,28 +173,37 @@ function replace(c, file, data, before, capture = c.source, intent = false) {
   const folder = privateStat(temp, true);
   const payload = path.join(temp, 'payload');
   const record = path.join(temp, 'control');
-  const fd = fs.openSync(payload, 'wx', 0o600);
-  let control, binding;
+  // Windows needs the stage and its children closed for each move.
+  const empty = fs.openSync(payload, 'wx', 0o600);
+  let identity;
+  try { identity = stamp(fs.fstatSync(empty, { bigint: true })); }
+  finally { fs.closeSync(empty); }
+  if (privateStat(payload, false) !== identity) fail();
+  const binding = { owner, nonce, folder, capture, key: c.key, payload: identity };
+  let control;
   try {
-    binding = { owner, nonce, folder, capture, key: c.key, payload: privateStat(payload, false) };
     fs.writeFileSync(record, JSON.stringify(binding), { mode: 0o600, flag: 'wx', flush: true });
     control = privateStat(record, false);
     flush(temp);
     move(temp, dir, folder);
     const bound = path.join(dir, 'payload');
-    if (privateStat(bound, false) !== binding.payload || stamp(fs.fstatSync(fd, { bigint: true })) !== binding.payload ||
-        privateStat(path.join(dir, 'control'), false) !== control) fail();
-    fs.writeFileSync(fd, data);
-    fs.fsyncSync(fd);
+    if (privateStat(bound, false) !== binding.payload || privateStat(path.join(dir, 'control'), false) !== control) fail();
+    // Reopen without truncation and prove this is still the bound empty file.
+    const fd = fs.openSync(bound, 'r+');
+    try {
+      const current = fs.fstatSync(fd, { bigint: true });
+      if (stamp(current) !== binding.payload || current.nlink !== 1n || current.size !== 0n) fail();
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
     before();
     if (privateStat(bound, false) !== binding.payload) fail();
     try { fs.renameSync(bound, file); }
     catch (error) { if (intent || stat(bound) || !stat(file) || privateStat(file, false) !== binding.payload) throw error; }
     if (privateStat(file, false) !== binding.payload || !fs.readFileSync(file).equals(Buffer.from(data))) fail();
   } finally {
-    fs.closeSync(fd);
     // Cleanup cannot change the result of an already committed replacement.
-    if (binding && control) {
+    if (control) {
       finished.add(owner);
       try { retire(c, dir, binding, control); } catch { /* Swept under the same gate on retry or deletion. */ }
     }

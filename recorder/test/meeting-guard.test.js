@@ -80,6 +80,63 @@ test('a failed unlock retries the exact token and never replays a commit', async
   assert.equal(lock.abandoned(holder, () => { throw Error(); }), false);
 });
 
+test('Windows moves never rename a file or directory with an open handle', t => {
+  const { a } = setup();
+  const index = path.join(a.root, 'index.md');
+  const open = new Map(), moves = [];
+  const { openSync, closeSync, renameSync } = fs;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    const fd = openSync(file, ...args);
+    open.set(fd, path.resolve(file));
+    return fd;
+  });
+  t.mock.method(fs, 'closeSync', fd => {
+    closeSync(fd);
+    open.delete(fd);
+  });
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    const busy = [...open.values()].some(file => [from, to].some(name =>
+      file === path.resolve(name) || file.startsWith(path.resolve(name) + path.sep)));
+    moves.push({ to, busy });
+    if (busy) throw Object.assign(new Error('Open handle during rename'), { code: 'EPERM' });
+    renameSync(from, to);
+  });
+  const file = path.join(a.dir, 'info.json');
+  G.withMutation(A, c => G.replace(c, file, '{}', () => G.check(c)));
+  G.withIndex(A, c => G.updateIndexLocked(c, () => 'row'));
+  G.withDelete(A, c => {
+    G.replace(c, c.marker, 'generation', () => G.check(c), c.source, true);
+    fs.renameSync(c.dir, c.tombstone);
+    fs.renameSync(c.tombstone, c.dir);
+  });
+  assert.equal(moves.some(m => m.busy), false); // Retirement errors can be deferred.
+  for (const target of [file, index, a.marker]) assert.ok(moves.some(m => m.to === target));
+  for (const prefix of ['.callmd-stage-', '.callmd-retired-']) {
+    assert.equal(moves.filter(m => path.basename(m.to).startsWith(prefix)).length, 3);
+  }
+  assert.equal(open.size, 0);
+});
+
+test('a different handle after stage publication receives no private bytes', t => {
+  const { a, root } = setup();
+  const unrelated = path.join(root, 'unrelated');
+  fs.writeFileSync(unrelated, '');
+  const { openSync } = fs;
+  let redirected = false;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.basename(file) === 'payload' && path.basename(path.dirname(file)).startsWith('.callmd-stage-')) {
+      redirected = true;
+      return openSync(unrelated, ...args);
+    }
+    return openSync(file, ...args);
+  });
+  const file = path.join(a.dir, 'info.json');
+  assert.throws(() => G.withMutation(A, c => G.replace(c, file, 'private', () => G.check(c))), { code: 'EBUSY' });
+  assert.equal(redirected, true);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), '');
+  assert.equal(fs.existsSync(file), false);
+});
+
 for (const exit of ['mkdir','empty','retired','writing']) {
   test('Unbound empty stages cannot strand Delete after ' + exit, () => {
     const { a, root } = setup();

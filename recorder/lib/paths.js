@@ -36,6 +36,7 @@
  */
 
 const fs = require('fs');
+const { hash } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 
@@ -286,16 +287,38 @@ function meetingDir(dataDir, meetingId) {
   return userPath(path.join(meetingsRoot(), meetingId));
 }
 
+// The old deletions/ records do not bind a capture's files or assets.
+// Never admit them as tombstone checkpoints, even for a matching id.
+function deletionDir(dataDir) {
+  return userPath(path.join(dataDir, 'deletions-v2'));
+}
+
+function deletionFile(dataDir, id) {
+  return path.join(deletionDir(dataDir), hash('sha256', id) + '.json');
+}
+
+function deletionFolder(id) {
+  return userPath(path.join(meetingsRoot(), '.deleting-' + hash('sha256', id)));
+}
+
 /** Path of a meeting folder relative to the meetings folder, where index.md is (for its links). */
 function meetingRelPath(meetingId) {
   if (!isMeetingId(meetingId)) throw new Error(`Not a meeting id: ${meetingId}`);
   return meetingId;
 }
 
+// A named pipe can hang the main process even on the very first read.
+// Do not follow links or block if the file changes between lstat and open.
+const callReadFlags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
+function readCallFile(file, encoding = 'utf8') {
+  if (!fs.lstatSync(userPath(file)).isFile()) throw new Error('Invalid call file');
+  return fs.readFileSync(file, { encoding, flag: callReadFlags });
+}
+
 /** A meeting's info.json, or null. */
 function readInfo(dataDir, meetingId) {
   try {
-    return JSON.parse(fs.readFileSync(userPath(path.join(meetingDir(dataDir, meetingId), 'info.json')), 'utf8'));
+    return JSON.parse(readCallFile(path.join(meetingDir(dataDir, meetingId), 'info.json')));
   } catch {
     return null;
   }
@@ -402,6 +425,11 @@ module.exports = {
   newMeetingId,
   isMeetingId,
   meetingDir,
+  callReadFlags,
+  readCallFile,
+  deletionDir,
+  deletionFile,
+  deletionFolder,
   meetingRelPath,
   listMeetingIds,
   findMeetingId,

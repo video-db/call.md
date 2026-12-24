@@ -6,9 +6,12 @@ const path = require('path');
 const { shownPercent, shownEndsAt } = require('./progress-display');
 const P = require('./paths');
 const { hasPage } = require('./pages');
-const store = require('./store');
+const store = require('./store').recorder;
 const R = require('./review');
 const speakers = require('./speakers');
+const { fingerprint } = require('./delete-journal');
+const { deleteProof } = require('./delete-local');
+const { MediaReceipt, revision } = require('./media-job');
 const detailCache = new Map();
 const { summaryBodyHash, hasSummaryPlaceholder } = require('./summary-ai');
 
@@ -34,14 +37,21 @@ function callInfo(dataDir, id, read = store.readJson) {
  */
 const rowCache = new Map(); // dir -> { key, row, pending }
 const stampOf = async (file) => {
-  try { const s = await fs.promises.stat(P.userPath(file)); return `${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return '-'; }
+  try {
+    const s = await fs.promises.lstat(P.userPath(file), { bigint: true });
+    return [fingerprint(s), s.mtimeNs, s.ctimeNs, s.size].join(':');
+  } catch { return '-'; }
 };
+async function readCallText(file) {
+  if (!(await fs.promises.lstat(P.userPath(file))).isFile()) throw new Error('Invalid call file');
+  return fs.promises.readFile(file, { encoding: 'utf8', flag: P.callReadFlags });
+}
 async function readJsonAsync(file) {
-  try { return JSON.parse(await fs.promises.readFile(P.userPath(file), 'utf8')); } catch { return null; }
+  try { return JSON.parse(await readCallText(file)); } catch { return null; }
 }
 async function readLinesAsync(file) {
   let text = '';
-  try { text = await fs.promises.readFile(P.userPath(file), 'utf8'); } catch { return []; }
+  try { text = await readCallText(file); } catch { return []; }
   const out = [];
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* a half-written last line */ } }
   return out;
@@ -51,11 +61,13 @@ async function callRow(dataDir, id) {
   if (!dir) return null;
   const infoFile = path.join(dir, 'info.json');
   const eventsFile = path.join(dir, 'events.jsonl');
-  const key = `${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
+  let directory;
+  try { directory = fingerprint(await fs.promises.lstat(dir, { bigint: true })); } catch { return null; }
+  const key = `${directory}|${await stampOf(infoFile)}|${await stampOf(eventsFile)}`;
   const cached = rowCache.get(dir);
-  if (cached && cached.key === key) return cached;
+  if (cached?.key === key && (!cached.receipt || cached.stamp === await stampOf(cached.receipt))) return cached;
   const info = await readJsonAsync(infoFile);
-  let row = null;
+  let row = null, receipt, stamp;
   if (info && typeof info === 'object' && info.ended_at && info.status !== 'recording') {
     const exp = info.export || {};
     const startedAt = Date.parse(info.started_at);
@@ -73,13 +85,19 @@ async function callRow(dataDir, id) {
       percent: exp.status === 'pending' ? shownPercent(exp.delivery, { saved: true }) : null,
     };
   }
+  if (row && row.state !== 'processing') {
+    receipt = dataDir && MediaReceipt.path(dataDir, revision(info));
+    stamp = receipt && await stampOf(receipt);
+    const answer = stamp && stamp !== '-' ? await readJsonAsync(receipt) : null;
+    row.deleteProof = deleteProof(directory, info, answer?.next);
+  }
   const page = info?.page_pending && {
     meeting_id: id, page_owner: info.page_owner, media_owner: info.media_owner, collection_id: info.collection_id,
     started_at: info.started_at, capture_session_id: info.capture_session_id, export: info.export,
     shared_page: info.shared_page, page_pending: info.page_pending, page_creation: info.page_creation, page_removed: info.page_removed,
   };
   const sessionId = info?.export?.status === 'pending' && info.export.stage === 'delivering' ? info.capture_session_id : null;
-  const entry = { key, row, page, sessionId };
+  const entry = { key, row, page, sessionId, receipt, stamp };
   rowCache.set(dir, entry);
   return entry;
 }

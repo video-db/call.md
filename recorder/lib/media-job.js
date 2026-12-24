@@ -7,7 +7,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { deadline } = require('./deadline');
 const { playbackLinks, playable } = require('./player');
 const P = require('./paths');
-const store = require('./store');
+const store = require('./store').recorder;
 
 // Old versions could assign page_owner to whoever published first.
 function mediaOwner(info) {
@@ -38,11 +38,15 @@ class MediaPaused extends Error {}
 // A missing receipt is distinct from one we cannot read. Keep a reply
 // in memory until the local commit succeeds, even if both files are busy.
 class MediaReceipt {
+  static path(dataDir, key) {
+    return path.join(dataDir, 'media', key + '.json');
+  }
+
   constructor(recorder, key) {
     this.answers = recorder.mediaAnswers;
     this.key = key;
     this.cacheKey = key;
-    this.file = path.join(recorder.d.dataDir, 'media', key + '.json');
+    this.file = MediaReceipt.path(recorder.d.dataDir, key);
   }
 
   stored(required = false, read = store.readJson) {
@@ -57,11 +61,11 @@ class MediaReceipt {
     return answer.next;
   }
 
-  read(required = false) {
+  read(required = false, read = store.readJson) {
     const answer = this.answers.get(this.cacheKey);
     // A provisional marker must not hide a job link saved since the last check.
     if (!answer || answer.next?.status === 'starting') {
-      const next = this.stored(required);
+      const next = this.stored(required, read);
       if (next) this.answers.set(this.cacheKey, { revision: this.key, next });
       return next;
     }
@@ -93,6 +97,7 @@ class MediaJob {
   }
 
   current(info = this.readCurrent(this.file)) {
+    if (this.rec.deletes?.state(this.id)) throw new MediaPaused();
     if (!info || this.expected !== revision(info)) throw new MediaPaused();
     return info;
   }
@@ -227,6 +232,7 @@ class MediaJob {
     let backedUp = false;
     for (const delay of [0, 25, 100, 400]) {
       if (delay) await wait(delay);
+      if (this.rec.deletes?.state(this.id)) throw new MediaPaused();
       const info = store.readJson(this.file);
       if (info && revision(info) !== this.expected) throw new MediaPaused();
       if (info) {
@@ -264,4 +270,4 @@ class MediaJob {
   }
 }
 
-module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner };
+module.exports = { MediaJob, MediaPaused, MediaReceipt, mediaOwner, revision };

@@ -143,6 +143,38 @@ function say(m, src, text, atSec = 1, forSec = 4) {
   m.sockets[src].push({ channel: 'transcript', data: { text, is_final: true, start, end: start + forSec * 1000 } });
 }
 
+test('Stop retries final files', async t => {
+  for (const persistent of [false, true]) {
+    const ctx = setup();
+    const m = await started(ctx, { title: 'Final files' });
+    say(m, 'me', 'Keep this final line.');
+    const file = path.join(m.dir, 'info.json');
+    const read = store.readInfo;
+    let faults = 0;
+    t.mock.method(store, 'readInfo', target => {
+      if (target === file && (persistent || !faults)) {
+        faults++;
+        return store.READ_BUSY;
+      }
+      return read(target);
+    });
+    const result = await ctx.rec.stop();
+    store.readInfo.mock.restore();
+    assert.ok(faults > 0);
+    assert.equal(result.saved, !persistent);
+    if (persistent) {
+      assert.ok(faults > 1);
+      assert.equal(store.readJsonStrict(file).status, 'recording');
+      assert.ok(!m.infoSaved);
+    } else {
+      assert.match(fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8'), /Keep this final line/);
+      assert.ok(fs.existsSync(path.join(m.dir, 'metrics.md')));
+      assert.ok(fs.readFileSync(ctx.rec.paths.index, 'utf8').includes(m.id));
+    }
+    await ctx.rec.shutdown();
+  }
+});
+
 test('a recording writes the transcript, then the Call.md files when it stops', async () => {
   const ctx = setup();
   const m = await started(ctx, { title: 'Design review' });

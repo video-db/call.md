@@ -2367,9 +2367,51 @@ for (const older of ['POST', 'timeout']) {
   }
 }
 
+function frozen(f) {
+  return path.join(f.rec.deletes.tombstone(id), 'info.json');
+}
+
 function removed(f) {
   return f.requests.filter(([name]) => name === 'deleteAsset').map(([, , asset]) => asset);
 }
+
+test('Delete refuses an unbound resolved asset on retry and relaunch', async t => {
+  for (const relaunch of [false, true]) for (const bound of [false, true]) {
+    await t.test((relaunch ? 'relaunch' : 'retry') + (bound ? ' with a bound job' : ' without jobs'), async t => {
+      const f = actionFixture(t, 'title');
+      if (bound) {
+        const info = f.read();
+        const tracks = [{ state: 'pending', job_url: pending('track').jobUrl }];
+        store.writeJson(f.info, { ...info, export: { ...info.export, tracks } });
+        f.replies.exportStatus = asset;
+      }
+      f.replies.deleteAsset = () => { throw new Error('Offline'); };
+      assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+      assert.deepEqual(removed(f), [video.videoId]);
+      const journal = f.rec.deletes.file(id);
+      const entry = store.readJsonStrict(journal);
+      assert.equal(entry.phase, 'media');
+      assert.equal(entry.jobs.length, Number(bound));
+      if (bound) assert.equal(entry.resolved[entry.jobs[0][0]], asset.assetId);
+      const key = require('node:crypto').hash('sha256', 'upload:' + pending('other').jobUrl);
+      entry.resolved[key] = 'video-b';
+      store.writeJson(journal, entry);
+      f.replies.deleteAsset = undefined;
+      f.requests.length = 0;
+      if (relaunch) {
+        const next = f.make();
+        next.deletes.resume();
+        await Promise.all(next.deletes.checking.values());
+        await Promise.all(next.deletes.running.values());
+      } else {
+        assert.equal((await f.rec.deletes.start(id)).ok, false);
+      }
+      assert.deepEqual(f.requests, []);
+      assert.deepEqual(store.readJsonStrict(journal), entry);
+      assert.ok(fs.existsSync(frozen(f)));
+    });
+  }
+});
 
 test('Delete resolves a timed-out track before removing any media and remembers its answer across restarts', async t => {
   const f = fixture(t);
@@ -2379,7 +2421,7 @@ test('Delete resolves a timed-out track before removing any media and remembers 
   assert.deepEqual(f.read().export.resume.tracks, tracks);
   f.replies.exportStatus = { state: 'processing' };
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.ok(f.read());
+  assert.ok(store.readJson(frozen(f)));
   assert.deepEqual(removed(f), []);
   f.replies.exportStatus = asset;
   f.replies.deleteAsset = () => { throw new Error('Offline'); };
@@ -2413,7 +2455,7 @@ test('Delete checks a timed-out upload without starting a second upload', async 
   f.rec.saveFailed(id, 'timeout');
   f.replies.uploadStatus = pending('upload');
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.ok(f.read());
+  assert.ok(store.readJson(frozen(f)));
   f.replies.uploadStatus = video;
   assert.ok((await f.rec.deletes.start(id)).ok);
   assert.deepEqual(removed(f), [video.videoId]);
@@ -2431,7 +2473,8 @@ test('Delete recovers the accepted upload after a crash with the file stage stil
   assert.ok(f.read().media_pending);
   new MediaReceipt(f.rec, job.expected).write({ ...exp, save: { stage: 'video', job_url: pending('upload').jobUrl } });
   const next = f.make();
-  next.resumeExportPolls({ resumeDeletions: true });
+  assert.equal(fs.existsSync(next.deletes.file(id)), false);
+  assert.ok((await next.deletes.start(id, true)).ok);
   await until(() => !next.deletes.running.has(id));
   assert.deepEqual(f.requests.map(([name]) => name), ['uploadStatus', 'deleteAsset']);
   assert.deepEqual(removed(f), [video.videoId]);
@@ -2467,6 +2510,36 @@ for (const method of ['summarizeMeeting', 'coachReview']) {
   }
 }
 
+test('Delete ignores legacy journals on launch and reconnect and requires fresh confirmation', async t => {
+  const f = actionFixture(t, 'title');
+  const info = { ...f.read(), title: 'RC 2.2.1 test legacy journal' };
+  store.writeJson(f.info, info);
+  const legacy = path.join(f.rec.d.dataDir, 'deletions', require('node:crypto').hash('sha256', id) + '.json');
+  store.writeJson(legacy, {
+    id, identity: JSON.stringify([info.started_at, info.capture_session_id, info.collection_id]),
+    owner: info.media_owner, step: 'media', removed: [],
+  });
+  const original = fs.readFileSync(legacy);
+  const next = f.make();
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls({ resumeDeletions: true });
+  next.deletes.retry();
+  await Promise.all(next.deletes.running.values());
+  assert.deepEqual(resumed, [id]);
+  assert.deepEqual(f.requests, []);
+  assert.equal(next.deletes.state(id), undefined);
+  const rows = next.deletes.rows(await require('../lib/app-data').listCalls(next.d.dataDir));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].deletion, undefined);
+  assert.equal(rows[0].title, info.title);
+  assert.ok(!(await next.deletes.start(id, false)).accepted);
+  assert.deepEqual(f.requests, []);
+  assert.ok((await next.deletes.start(id, true, { proof: rows[0].deleteProof })).ok);
+  assert.deepEqual(f.requests, [['deleteAsset', 'a1', video.videoId]]);
+  assert.deepEqual(fs.readFileSync(legacy), original);
+});
+
 test('Launch skips deletion journals and still resumes saved calls by default', t => {
   const f = actionFixture(t, 'title');
   const resumed = [];
@@ -2488,7 +2561,7 @@ for (const busyRecord of [true, false]) {
     assert.equal((await f.rec.deletes.start(id, true)).ok, false);
     const next = f.make();
     const other = id + '-other';
-    store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...f.read(), meeting_id: other });
+    store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...store.readJson(frozen(f)), meeting_id: other });
     const blocked = () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); };
     const list = fs.readdirSync;
     t.mock.method(fs, 'readdirSync', (dir, ...args) => dir === next.deletes.dir ? blocked() : list(dir, ...args));
@@ -2507,21 +2580,22 @@ for (const busyRecord of [true, false]) {
     assert.deepEqual(resumed, [other]);
     assert.equal(next.deletes.state(other), undefined);
     if (busy) {
-      const check = next.deletes.checking.get(id);
+      const check = next.deletes.probes.size;
       assert.equal(next.deletes.state(id), 'deleting');
       assert.equal(next.renameCall(id, 'Changed').ok, false);
       assert.equal((await next.deletes.start(id, true)).ok, false);
       next.deletes.retry();
-      assert.equal(next.deletes.checking.get(id), check);
+      assert.equal(next.deletes.probes.size, check);
       await until(() => attempts >= 2);
       assert.deepEqual(resumed, [other]);
       busy = false;
-      await check;
+      await until(() => !next.deletes.probes.has(next.deletes.file(id)));
     }
     await until(() => next.deletes.state(id) === 'media');
     assert.deepEqual(resumed, [other]);
     assert.deepEqual(f.requests.map(([name]) => name), ['deleteAsset', 'deleteAsset']);
     f.replies.deleteAsset = undefined;
+    fs.readdirSync.mock.restore();
     next.deletes.retry();
     await until(() => !next.deletes.running.has(id));
     assert.equal(f.read(), null);
@@ -2530,10 +2604,12 @@ for (const busyRecord of [true, false]) {
 
 test('a transient journal read on an unaffected call defers only that call and resumes it once', async t => {
   const f = actionFixture(t, 'title');
-  const read = fs.readFileSync;
+  const journal = f.rec.deletes.file(id);
+  const read = fs.lstatSync;
   let busy = true;
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (file === f.rec.deletes.file(id) && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    // Fail the journal probe itself, leaving temporary path validation intact.
+    if (file === journal && args[0]?.bigint && busy) throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
     return read(file, ...args);
   });
   const resumed = [];
@@ -2589,11 +2665,15 @@ for (const [name, exp] of [
 ]) {
   test('Delete keeps the folder on an older ' + name + ' even on retry', async t => {
     const f = fixture(t, true);
-    store.writeJson(f.info, { ...f.read(), export: exp });
+    store.writeJson(f.info, { ...f.read(), shared_page: { id: 'original' }, export: exp });
+    let sends = 0;
+    f.rec.pages.fetch = () => { sends++; };
     assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-    assert.equal(f.rec.deletes.state(id), 'media');
+    assert.equal(f.rec.deletes.state(id), undefined);
     assert.equal((await f.rec.deletes.start(id)).ok, false);
     assert.deepEqual(f.read().export, exp);
+    assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
+    assert.equal(sends, 0);
     assert.deepEqual(f.requests, []);
   });
 }
@@ -2604,7 +2684,7 @@ test('a later server recording does not erase uncertainty about a legacy failed 
   f.rec.labelVideo = f.rec.renderReview = () => {};
   f.rec.commitRecording(id, { status: 'ready', video_id: video.videoId, stream_url: stream }, { ...f.read(), export: exp, page_removed: true });
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'media');
+  assert.equal(f.rec.deletes.state(id), undefined);
   assert.equal(f.read().export.video_id, video.videoId);
 });
 
@@ -2671,9 +2751,72 @@ test('a same-minute recording gets its own writers while the deleted call is sti
   assert.equal(rec.writing.size, 0);
 });
 
-test('Delete times out a locked unsent page and invalidates the write before offering retry', async t => {
+test('Delete refuses conflicting POST evidence on a legacy-looking link', async t => {
+  const f = deleteLog(t);
+  const dir = path.dirname(f.info);
+  const ack = { method: 'POST', status: 'accepted', step: 'processing', attempt: 'original',
+    page_id: 'page-a', ts: Date.now(), creation: { attempt: 'original', page: 'page-a', target: 'original-target' } };
+  store.writeJson(path.join(dir, 'page-ack.json'), ack);
+  let dispatched = 0;
+  f.rec.pages.fetch = async () => { dispatched++; return new Response(null, { status: 204 }); };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false });
+  assert.equal(dispatched, 0);
+  assert.deepEqual(f.requests, []);
+  assert.ok(!fs.existsSync(f.rec.deletes.file(id)));
+  assert.ok(fs.existsSync(f.info));
+});
+
+test('Delete checks the journal and bound media again after waiting for page credentials', async t => {
+  for (const change of ['receipt', 'journal', 'folder']) {
+    const f = deleteLog(t);
+    const waiting = Promise.withResolvers();
+    const credential = Promise.withResolvers();
+    f.rec.d.auth.credential = () => { waiting.resolve(); return credential.promise; };
+    let sent = 0;
+    f.rec.pages.fetch = async () => { sent++; return new Response(null, { status: 204 }); };
+    const original = f.read();
+    const task = f.rec.deletes.start(id, true);
+    await waiting.promise;
+    const file = f.rec.deletes.file(id);
+    const entry = store.readJsonStrict(file);
+    const dir = f.rec.deletes.tombstone(id);
+    assert.equal(entry.page, original.shared_page.id);
+    assert.deepEqual(entry.assets, [video.videoId, asset.assetId]);
+    assert.equal(entry.directory, require('../lib/delete-journal').fingerprint(fs.lstatSync(dir, { bigint: true })));
+    if (change === 'journal') store.writeJson(file, { ...entry, assets: ['replacement'] });
+    if (change === 'receipt') {
+      const { MediaReceipt, revision } = require('../lib/media-job');
+      const key = revision(original);
+      store.writeJson(MediaReceipt.path(f.rec.d.dataDir, key), { revision: key, next: { status: 'ready', video_id: 'replacement' } });
+    }
+    if (change === 'folder') {
+      fs.renameSync(dir, dir + '-original');
+      fs.cpSync(dir + '-original', dir, { recursive: true });
+    }
+    credential.resolve('a1');
+    assert.deepEqual(await task, { ok: false, accepted: true }, change);
+    assert.equal(sent, 0);
+    assert.ok(fs.existsSync(file));
+    assert.deepEqual(removed(f), []);
+  }
+});
+
+test('Delete refuses a new asset after waiting for the media client', async t => {
   const f = actionFixture(t, 'title');
-  store.writeJson(f.info, { ...f.read(), page_pending: {} });
+  const client = await f.rec.client();
+  f.rec.client = async () => {
+    const info = store.readJsonStrict(frozen(f));
+    store.writeJson(frozen(f), { ...info, export: { ...info.export, video_id: 'replacement' } });
+    return client;
+  };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+  assert.deepEqual(removed(f), []);
+  assert.ok(fs.existsSync(frozen(f)) && fs.existsSync(f.rec.deletes.file(id)));
+});
+
+test('Delete refuses uncertain page evidence before isolating any file', async t => {
+  const f = actionFixture(t, 'title');
+  store.writeJson(f.info, { ...f.read(), page_pending: { post_in_flight: true } });
   f.rec.t.deletePageMs = 60;
   let busy = true, attempts = 0;
   const rename = fs.renameSync;
@@ -2685,15 +2828,16 @@ test('Delete times out a locked unsent page and invalidates the write before off
     return rename(from, to);
   });
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'page');
-  assert.ok(attempts >= 1);
+  assert.equal(f.rec.deletes.state(id), undefined);
+  assert.equal(attempts, 0);
   const stopped = attempts;
   busy = false;
   await tick(120);
   assert.equal(attempts, stopped, 'a late retry cannot acknowledge the unsent page');
-  assert.deepEqual(f.read().page_pending, {});
+  assert.equal(f.read().page_pending.post_in_flight, true);
+  store.writeJson(f.info, { ...f.read(), page_pending: {} });
   assert.deepEqual(f.requests, []);
-  assert.ok((await f.rec.deletes.start(id)).ok);
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
   assert.deepEqual(removed(f), [video.videoId]);
   assert.equal(f.read(), null);
 });
@@ -2712,7 +2856,7 @@ test('a late page credential cannot dispatch a timed-out Delete', async t => {
   credential.resolve('a1');
   await tick();
   assert.equal(sends, 0);
-  assert.ok(f.read().shared_page);
+  assert.ok(store.readJson(frozen(f)).shared_page);
   assert.deepEqual(removed(f), []);
 });
 
@@ -2812,9 +2956,13 @@ for (const [step, reason, details] of [
     else if (step === 'media') f.replies.deleteAsset = fail;
     else {
       const unlink = fs.unlinkSync;
-      t.mock.method(fs, 'unlinkSync', file => file === f.info ? fail() : unlink(file));
+      t.mock.method(fs, 'unlinkSync', file => file === frozen(f) ? fail() : unlink(file));
     }
     assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    if (!details) {
+      assert.deepEqual(f.lines(), [{ level: 'warn', msg: 'call delete step', attempt: 1, step: 'confirm', outcome: 'failed', error_class: reason }]);
+      return;
+    }
     const steps = ['page', 'media', 'local'];
     const before = [started, ...steps.slice(0, steps.indexOf(step)).map(stepOk),
       { level: 'warn', msg: 'call delete step', attempt: 1, step, outcome: 'failed', error_class: reason },
@@ -2858,7 +3006,7 @@ test('delete diagnostics classify a media resume under another account as auth',
   assert.equal(next.deletes.state(id), 'media');
   assert.equal(f.lines().at(-2).error_class, 'auth');
   assert.deepEqual(removed(f), [video.videoId], 'only the original account attempted deletion');
-  assert.ok(f.read());
+  assert.ok(store.readJson(frozen(f)));
 });
 
 test('delete diagnostics classify denied legacy page ownership as auth', async t => {
@@ -2867,8 +3015,8 @@ test('delete diagnostics classify denied legacy page ownership as auth', async t
   store.writeJson(f.info, legacy);
   f.replies.owner = false;
   assert.equal((await f.rec.deletes.start(id, true)).ok, false);
-  assert.equal(f.rec.deletes.state(id), 'page');
-  assert.equal(f.lines().at(-2).error_class, 'auth');
+  assert.equal(f.rec.deletes.state(id), undefined);
+  assert.equal(f.lines().at(-1).error_class, 'auth');
   assert.ok(f.read().shared_page);
   assert.deepEqual(removed(f), []);
 });
@@ -2884,7 +3032,7 @@ for (const [code, reason, readNumber] of [
     let remaining = 0;
     f.replies.deleteAsset = () => { remaining = readNumber; };
     t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      if (file === f.info && remaining && --remaining === 0) {
+      if (file === frozen(f) && remaining && --remaining === 0) {
         throw Object.assign(new Error(f.sensitive), { code });
       }
       return read(file, ...args);
@@ -2894,6 +3042,362 @@ for (const [code, reason, readNumber] of [
       level: 'warn', msg: 'call delete step', attempt: 1, step: 'media', outcome: 'failed', error_class: reason,
     });
     assert.deepEqual(removed(f), [video.videoId]);
-    assert.ok(f.read());
+    assert.ok(store.readJson(frozen(f)));
   });
 }
+
+for (const restart of [false, true]) for (const change of ['added', 'replaced']) {
+  test('Delete keeps a file ' + change + ' during offline media retry on ' + (restart ? 'launch' : 'reconnect'), async t => {
+    const f = actionFixture(t, 'title');
+    const dir = f.rec.deletes.tombstone(id);
+    const original = path.join(dir, 'events.jsonl');
+    const added = path.join(dir, 'personal.pdf');
+    const target = change === 'added' ? added : original;
+    const keep = path.join(dir, 'summary.md');
+    fs.writeFileSync(path.join(path.dirname(f.info), 'summary.md'), 'original');
+    f.replies.deleteAsset = () => { throw new Error('Offline'); };
+    assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+    assert.equal(f.rec.deletes.state(id), 'media');
+    if (change === 'replaced') fs.unlinkSync(target);
+    fs.writeFileSync(target, 'personal');
+    f.replies.deleteAsset = undefined;
+    const rec = restart ? f.make() : f.rec;
+    if (restart) rec.resumeExportPolls({ resumeDeletions: true });
+    else rec.deletes.retry();
+    await until(() => !rec.deletes.running.has(id));
+    assert.ok(rec.deletes.state(id));
+    assert.equal(fs.readFileSync(target, 'utf8'), 'personal');
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'original');
+    assert.equal(fs.existsSync(frozen(f)), true);
+    assert.equal(fs.existsSync(rec.deletes.file(id)), true);
+    assert.equal(removed(f).length, 1);
+  });
+}
+
+test('Delete verifies the directory before suppressing or aborting a replacement call', async t => {
+  const f = actionFixture(t, 'title');
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  const dir = path.dirname(f.info);
+  const old = path.join(f.rec.d.dataDir, 'old');
+  fs.renameSync(f.rec.deletes.tombstone(id), old);
+  fs.mkdirSync(dir);
+  fs.copyFileSync(path.join(old, 'info.json'), f.info);
+  const next = f.make();
+  let aborted = false;
+  next.writing = new Map();
+  next.writing.set(id, { abort() { aborted = true; } });
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls({ resumeDeletions: true });
+  assert.deepEqual(resumed, [id]);
+  assert.equal(aborted, false);
+  next.writing.delete(id);
+  assert.equal(next.deletes.state(id), undefined);
+  assert.equal(removed(f).length, 1);
+  assert.ok(f.read());
+});
+
+test('Delete reserves an id after journal unlink fails even when listing is blocked', async t => {
+  const f = actionFixture(t, 'title');
+  const rec = f.rec;
+  const file = rec.deletes.file(id);
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', target => {
+    if (target === file) throw Object.assign(new Error(), { code: 'EBUSY' });
+    unlink(target);
+  });
+  assert.equal((await rec.deletes.start(id, true)).ok, false);
+  assert.equal(fs.existsSync(path.dirname(f.info)), false);
+  assert.ok(fs.existsSync(file));
+  const next = f.make();
+  const list = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    if (dir === next.deletes.dir) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return list(dir, ...args);
+  });
+  next.deletes.resume();
+  t.mock.method(Date, 'now', () => new Date(2026, 10, 3, 10, 0, 30).getTime());
+  const second = next.newMeeting({ title: 'Sync', source: 'cli', vdb: await next.client(), collectionId: 'collection-a' });
+  next.goLive(second);
+  assert.equal(second.id, id + '-2');
+  fs.unlinkSync.mock.restore();
+  fs.readdirSync.mock.restore();
+  next.deletes.close();
+  const last = f.make();
+  last.deletes.resume();
+  await Promise.all(last.deletes.running.values());
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(second.dir), true);
+});
+
+test('Delete journal access failure cannot multiply the allocation deadline by every suffix', async t => {
+  const { rec } = actionFixture(t, 'title');
+  const second = rec.newMeeting({ title: 'Unavailable', source: 'cli', vdb: await rec.client(), collectionId: 'collection-a' });
+  let probes = 0;
+  const stat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (path.dirname(file) === rec.deletes.dir) {
+      probes++;
+      throw Object.assign(new Error(), { code: 'EBUSY' });
+    }
+    return stat(file, ...args);
+  });
+  const start = performance.now();
+  assert.throws(() => rec.goLive(second));
+  assert.equal(probes, 1);
+  assert.ok(performance.now() - start < 1000);
+  assert.ok(!second.dir);
+});
+
+test('Delete never allows an unchecked timestamp fallback for a recording id', async t => {
+  const { rec } = actionFixture(t, 'title');
+  const second = rec.newMeeting({ title: 'Reserved', source: 'cli', vdb: await rec.client(), collectionId: 'collection-a' });
+  // Real reservations keep the temporary root verifier and the allocator
+  // looking at the same filesystem, including for the timestamp fallback.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const journals = new Set();
+  const fallback = P.newMeetingId(second.title, new Date(now), candidate => {
+    journals.add(rec.deletes.file(candidate));
+    return true;
+  });
+  journals.add(rec.deletes.file(fallback));
+  assert.equal(journals.size, 100);
+  fs.mkdirSync(rec.deletes.dir, { recursive: true, mode: 0o700 });
+  for (const file of journals) fs.writeFileSync(file, '{}', { mode: 0o600 });
+  const checked = new Set();
+  const stat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (journals.has(file)) checked.add(file);
+    return stat(file, ...args);
+  });
+  assert.throws(() => rec.goLive(second), /Meeting folder unavailable/);
+  assert.deepEqual(checked, journals);
+  assert.ok(!second.dir);
+});
+
+test('Delete releases a replacement after a delayed journal probe without delaying other calls', async t => {
+  const f = actionFixture(t, 'title');
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.equal((await f.rec.deletes.start(id, true)).ok, false);
+  fs.mkdirSync(path.dirname(f.info));
+  fs.copyFileSync(frozen(f), f.info);
+  const next = f.make();
+  const other = id + '-other';
+  store.writeJson(path.join(P.meetingDir(next.d.dataDir, other), 'info.json'), { ...f.read(), meeting_id: other });
+  const read = fs.readFileSync;
+  const journal = next.deletes.file(id);
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === journal) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return read(file, ...args);
+  });
+  const resumed = [];
+  next.resumeMeeting = call => { resumed.push(call); };
+  next.resumeExportPolls({ resumeDeletions: true });
+  assert.deepEqual(resumed, [other]);
+  assert.equal(next.deletes.rowState(id), undefined);
+  await until(() => next.deletes.delayed.has(journal));
+  fs.readFileSync.mock.restore();
+
+  await until(() => resumed.includes(id), 4000);
+  assert.deepEqual(resumed, [other, id]);
+  assert.equal(next.deletes.state(id), undefined);
+  assert.equal(removed(f).length, 1);
+});
+
+test('Delete binds the video before a crash immediately after confirmation', async t => {
+  const f = actionFixture(t, 'title');
+  const journal = f.rec.deletes.file(id);
+  const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+    cwd: __dirname, encoding: 'utf8', timeout: 5000,
+    input: `
+      const { CallDeletes } = require('../lib/call-delete');
+      const store = require('../lib/delete-journal');
+      const write = store.save;
+      store.save = (file, ...args) => {
+        write(file, ...args);
+        if (file === ${JSON.stringify(journal)}) process.exit(73);
+      };
+      const d = { dataDir: ${JSON.stringify(f.rec.d.dataDir)} };
+      new CallDeletes({ d, mediaAnswers: new Map(), pages: { owner: () => 'a', deletionTarget: () => null } }).start(${JSON.stringify(id)}, true);
+    `,
+  });
+  assert.equal(child.status, 73, child.stderr);
+  const first = fs.readFileSync(journal, 'utf8');
+  assert.equal(JSON.parse(first).step, 'page');
+  const original = f.read();
+  const replacement = { ...original, export: { ...original.export, video_id: 'other-video' } };
+  store.writeJson(f.info, replacement);
+  const next = f.make();
+  next.resumeExportPolls({ resumeDeletions: true });
+  await Promise.all(next.deletes.running.values());
+  assert.deepEqual(removed(f), []);
+  assert.deepEqual(f.read(), replacement);
+  assert.equal(fs.readFileSync(journal, 'utf8'), first);
+});
+
+for (const restart of [false, true]) {
+  test('Delete blocks Rename during media removal and after failure before ' + (restart ? 'relaunch' : 'retry'), async t => {
+    const f = actionFixture(t, 'title');
+    const before = fs.readFileSync(f.info, 'utf8');
+    f.replies.deleteAsset = () => { throw new Error('Offline'); };
+    const task = f.rec.deletes.start(id, true);
+    assert.equal(f.rec.renameCall(id, 'Changed').ok, false);
+    assert.equal((await task).ok, false);
+    assert.equal(f.rec.deletes.state(id), 'media');
+    assert.equal(f.rec.renameCall(id, 'Changed').ok, false);
+    assert.equal(fs.readFileSync(frozen(f), 'utf8'), before);
+    f.replies.deleteAsset = undefined;
+    const rec = restart ? f.make() : f.rec;
+    if (restart) rec.resumeExportPolls({ resumeDeletions: true });
+    else await rec.deletes.start(id);
+    await Promise.all(rec.deletes.running.values());
+    assert.deepEqual(removed(f), [video.videoId, video.videoId]);
+    assert.equal(f.read(), null);
+  });
+}
+
+test('Delete rejects a ready mix during upload and a fresh confirmation removes the returned video', async t => {
+  const f = fixture(t, true);
+  const entered = Promise.withResolvers(), reply = Promise.withResolvers();
+  f.replies.upload = () => { entered.resolve(); return reply.promise; };
+  const saving = f.step(f.rec);
+  await entered.promise;
+  const deletion = f.rec.deletes.start(id, true);
+  const journal = f.rec.deletes.file(id);
+  const queued = fs.existsSync(journal);
+  reply.resolve(pending('upload'));
+  await saving;
+  assert.deepEqual(await deletion, { ok: false, accepted: false, reason: 'active_writer' });
+  assert.equal(queued, false);
+  assert.equal(f.rec.deletes.state(id), undefined);
+  assert.equal(f.read().export.save.job_url, pending('upload').jobUrl);
+  assert.deepEqual(removed(f), []);
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+  assert.deepEqual(removed(f), [video.videoId]);
+});
+
+test('Delete rejects an owned export even when the call already looks ready', async t => {
+  const f = actionFixture(t, 'title');
+  f.rec.exportChecks.set(id, Promise.resolve());
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false, reason: 'active_writer' });
+  assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
+  f.rec.exportChecks.delete(id);
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+});
+
+test('Delete verifies a legacy owner without changing the frozen metadata', async t => {
+  const f = deleteLog(t);
+  const { media_owner, ...legacy } = f.read();
+  store.writeJson(f.info, legacy);
+  f.replies.owner = true;
+  f.replies.deleteAsset = () => { throw new Error('Offline'); };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+  assert.deepEqual(store.readJson(frozen(f)), legacy);
+  assert.equal(f.rec.deletes.state(id), 'media');
+  f.replies.deleteAsset = undefined;
+  assert.ok((await f.rec.deletes.start(id)).ok);
+  assert.deepEqual(f.requests.map(([name]) => name), ['owner', 'deleteAsset', 'deleteAsset', 'deleteAsset']);
+});
+
+test('Delete keeps verified notes read-only on permanent media failure and relaunch', async t => {
+  const f = deleteLog(t);
+  const original = f.read();
+  const dir = path.dirname(f.info);
+  fs.writeFileSync(path.join(dir, 'summary.md'), '## Summary\nA private note');
+  let pages = 0;
+  f.rec.pages.fetch = async () => { pages++; return new Response(null, { status: 204 }); };
+  f.replies.deleteAsset = () => { throw Object.assign(new Error('Denied'), { status: 403 }); };
+  assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: true });
+  const next = f.make();
+  next.pages.fetch = f.rec.pages.fetch;
+  next.resumeExportPolls({ resumeDeletions: true });
+  await Promise.all(next.deletes.running.values());
+  const notes = next.deletes.detail(id);
+  assert.equal(next.deletes.rows([])[0].deletion, 'media');
+  assert.ok(notes.readOnly);
+  assert.match(notes.summary, /private note/);
+  assert.match(notes.segments[0].text, /upcoming release/);
+  assert.equal(notes.dir, undefined);
+  assert.equal(notes.recording, undefined);
+  assert.equal(next.renameCall(id, 'Changed').ok, false);
+  assert.equal(await next.summarizeMeeting(id), null);
+  assert.equal(await next.coachReview(id), null);
+  assert.equal(await next.labelVideo(id, video.videoId), null);
+  assert.equal(next.commitRecording(id, {}, original), null);
+  next.keepTokensHanded(original.capture_session_id, 'recording', 1);
+  next.pages.update(id, { immediate: true });
+  await tick();
+  assert.equal(pages, 1);
+  assert.ok(!fs.existsSync(dir));
+  assert.deepEqual(store.readJson(frozen(f)), original);
+  assert.deepEqual(next.deletes.detail(id), notes);
+  assert.ok(!JSON.stringify(f.lines()).includes('private note'));
+});
+
+for (const exp of [
+  { resume: { result: { reason: 'mix_failed' } } },
+  { resume: { source: 'mix', reason: 'no_audio' } },
+  { media_unknown: true }, { save: { reason: 'timeout' } },
+  { tracks: [{ asset_id: 'bad/path' }] }, { render: { job_url: 'invalid' } },
+]) {
+  test('Delete refuses unresolved media before removing a verified page ' + JSON.stringify(exp), async t => {
+    const f = deleteLog(t);
+    const original = { ...f.read(), export: { status: 'failed', ...exp } };
+    store.writeJson(f.info, original);
+    let calls = 0;
+    f.rec.pages.fetch = () => { calls++; };
+    assert.deepEqual(await f.rec.deletes.start(id, true), { ok: false, accepted: false, reason: 'unknown_media' });
+    assert.equal(calls, 0);
+    assert.equal(fs.existsSync(f.rec.deletes.file(id)), false);
+    assert.deepEqual(f.read(), original);
+    assert.deepEqual(f.requests, []);
+  });
+}
+
+for (const boundary of ['page', 'media', 'asset', 'local']) {
+  test('Delete skips durable remote receipts after process exit at ' + boundary, async t => {
+    const f = deleteLog(t);
+    const child = require('node:child_process').spawnSync(process.execPath, ['--test-name-pattern=crash', '-'], {
+      cwd: __dirname, encoding: 'utf8', timeout: 30000,
+      input: `
+        const { Recorder } = require('../lib/recorder');
+        const J = require('../lib/delete-journal');
+        const auth = { status: () => ({ signedIn: true }), credential: async () => 'a1', pageOwner: () => 'a' };
+        const rec = new Recorder({ dataDir: ${JSON.stringify(f.rec.d.dataDir)}, auth, getSettings: () => ({}),
+          ui: { state() {}, flash() {} }, notify() {}, log() {} });
+        clearInterval(rec.ticker);
+        rec.pages.fetch = async () => new Response(null, { status: 204 });
+        rec.client = async () => ({ apiKey: 'a1', deleteAsset: async () => {} });
+        const save = J.save;
+        J.save = (...args) => {
+          save(...args);
+          const entry = args[1];
+          if ((entry.removed.length === 1 ? 'asset' : entry.phase) === ${JSON.stringify(boundary)}) process.exit(73);
+        };
+        rec.deletes.start(${JSON.stringify(id)}, true);
+      `,
+    });
+    assert.equal(child.status, 73, child.stderr);
+    const next = f.make();
+    let pages = 0;
+    next.pages.fetch = async () => { pages++; return new Response(null, { status: 204 }); };
+    next.resumeExportPolls({ resumeDeletions: true });
+    await Promise.all(next.deletes.running.values());
+    assert.equal(pages, boundary === 'page' ? 1 : 0);
+    assert.deepEqual(removed(f), boundary === 'local' ? [] : boundary === 'asset' ? [asset.assetId] : [video.videoId, asset.assetId]);
+    assert.equal(fs.existsSync(next.deletes.file(id)), false);
+    assert.equal(fs.existsSync(next.deletes.tombstone(id)), false);
+  });
+}
+
+test('Delete refuses stale meeting writes and appends after final clearance', async t => {
+  const f = actionFixture(t, 'title');
+  assert.ok((await f.rec.deletes.start(id, true)).ok);
+  const dir = path.dirname(f.info);
+  assert.throws(() => store.recorder.writeJson(f.info, {}));
+  assert.throws(() => store.recorder.appendJsonLine(path.join(dir, 'events.jsonl'), {}));
+  assert.throws(() => store.recorder.writeFileAtomic(path.join(dir, 'summary.md'), 'late'));
+  assert.equal(fs.existsSync(dir), false);
+});

@@ -28,7 +28,7 @@
  */
 
 const path = require('path');
-const store = require('./store');
+const store = require('./store').recorder;
 const T = require('./transcript');
 const SUMMARY = require('./summary-ai');
 const ProgressDisplay = require('./progress-display');

@@ -18,7 +18,7 @@ const fs = require('fs');
 const { hash, randomUUID } = require('node:crypto');
 const path = require('path');
 const P = require('./paths');
-const store = require('./store');
+const store = require('./store').recorder;
 const T = require('./transcript');
 const S = require('./schedule');
 const md = require('./export-md');
@@ -2453,10 +2453,22 @@ class Recorder {
     m.clock.start(m.startedAt);
     // A deleted call can still own an aborted summary or coach promise.
     // Reserve its name until both writers have released their jobs.
-    const id = P.newMeetingId(m.title, new Date(m.startedAt), candidate =>
-      this.writing?.has(candidate) || fs.existsSync(P.meetingDir(this.d.dataDir, candidate)));
+    // A completed folder removal can still have a journal. Probe its own
+    // path, including for the timestamp fallback, under one allocation budget.
+    const deadline = mono() + 500;
+    const reserved = candidate => {
+      if (mono() >= deadline) throw new Error('Meeting folder unavailable');
+      return this.writing?.has(candidate) ||
+        fs.lstatSync(P.meetingDir(this.d.dataDir, candidate), { throwIfNoEntry: false }) ||
+        fs.lstatSync(this.deletes.tombstone(candidate), { throwIfNoEntry: false }) ||
+        fs.lstatSync(this.deletes.file(candidate), { throwIfNoEntry: false });
+    };
+    const id = P.newMeetingId(m.title, new Date(m.startedAt), reserved);
+    if (reserved(id) || mono() >= deadline) throw new Error('Meeting folder unavailable');
     const dir = P.meetingDir(this.d.dataDir, id);
-    store.ensureDir(dir);
+    store.ensureDir(path.dirname(dir));
+    fs.mkdirSync(dir, { mode: store.DIR_MODE });
+    store.reserve(dir, false);
     m.id = id;
     m.dir = dir;
     const event = m.event;
@@ -2754,7 +2766,12 @@ class Recorder {
     let saved = false;
     try {
       this.append(m, { t: 'ended', reason, duration_sec: durationSec });
-      this.finalizeFiles(m, durationSec, endedAt);
+      // A transient identity read must not skip the final files. Leave
+      // info.json recording for launch recovery if the lock outlasts Stop.
+      const until = mono() + 500;
+      const finalized = store.withInfo(path.join(m.dir, 'info.json'), active =>
+        this.finalizeFiles(m, durationSec, endedAt, active), { read: store.readInfo, deadline: () => until });
+      if (finalized !== true && await finalized !== true) throw new Error('Could not finalize recording');
       m.info.status = 'processing';
       m.info.ended_at = new Date(endedAt).toISOString();
       m.info.duration_sec = durationSec;
@@ -3215,7 +3232,11 @@ class Recorder {
     return segments;
   }
 
-  finalizeFiles(m, durationSec, endedAt) {
+  finalizeFiles(m, durationSec, endedAt, active) {
+    if (this.deletes.state(m.id) || m.dir !== P.meetingDir(this.d.dataDir, m.id) ||
+        !active || active.meeting_id !== m.id || active.capture_session_id !== m.info?.capture_session_id) {
+      throw new Error('Recording changed during finalization');
+    }
     const segments = this.writeTranscript(m, false);
     // Muted and paused stretches from events.jsonl: talk share leaves them out, and metrics.md says so.
     const events = store.readJsonLines(path.join(m.dir, 'events.jsonl'));
@@ -3226,16 +3247,17 @@ class Recorder {
     if (!fs.existsSync(P.userPath(summaryFile))) store.writeFileAtomic(summaryFile, md.renderSummaryMarkdown(meta));
     // index.md only lists the meetings: a broken one never keeps a meeting from being saved.
     try {
-      const index = md.updateIndex(store.readText(this.paths.index), {
+      const index = md.updateIndex(store.readIndex(this.paths.index), {
         date: T.isoDate(new Date(m.startedAt)),
         name: m.title,
         path: P.meetingRelPath(m.id),
         duration: T.formatDuration(durationSec),
       });
-      store.writeFileAtomic(this.paths.index, index);
+      if (!this.deletes.state(m.id)) store.writeFileAtomic(this.paths.index, index);
     } catch (error) {
       this.log('warn', 'index.md could not be updated', { meeting: m.id, error: String(error) });
     }
+    return true;
   }
 
   // ---------------------------------------------------- pause, resume, mute
@@ -4836,6 +4858,7 @@ class Recorder {
    * never overwritten: false then, and the step stops.
    */
   writeExport(meetingId, next) {
+    if (this.deletes.state(meetingId)) return false;
     const file = path.join(P.meetingDir(this.d.dataDir, meetingId), 'info.json');
     const info = store.readJson(file, null);
     if (!info || !info.export || info.export.status !== 'pending') return false;
@@ -4897,7 +4920,10 @@ class Recorder {
 
   keepTokensHanded(sessionId, recordingId, n) {
     const id = this.meetingOfSession(sessionId);
-    if (!id) return;
+    if (!id || this.deletes.state(id)) return;
+    const info = store.readInfo(this.pages.file(id));
+    if (info === store.READ_BUSY) throw new MediaPaused();
+    if (info?.capture_session_id !== sessionId) return;
     let kept;
     try {
       kept = this.tokensHanded(sessionId); // an unreadable file is not overwritten from a guess: this throws and the count waits
@@ -4928,7 +4954,7 @@ class Recorder {
   /** The meeting's id for a capture session once its folder exists, or null (still starting, or not ours). */
   folderOfSession(sessionId) {
     const id = this.meetingOfSession(sessionId);
-    return id && id !== sessionId ? id : null;
+    return id && id !== sessionId && !this.deletes.state(id) ? id : null;
   }
 
   /** A locked meeting gives no evidence that delivery has ended. */
@@ -5326,7 +5352,7 @@ class Recorder {
       // A tail without its newline is a line cut short: a new line would join it and both would be lost. Refuse, add nothing.
       let tail = '';
       try {
-        tail = fs.readFileSync(P.userPath(eventsFile), 'utf8');
+        tail = P.readCallFile(eventsFile);
       } catch (error) {
         if (error.code !== 'ENOENT') throw error; // any other read error: the boundary is unknown, so nothing is added
       }
@@ -5375,7 +5401,7 @@ class Recorder {
   }
 
   commitRecording(meetingId, record, info, renameOptions) {
-    if (!info || info.status === 'recording') return null;
+    if (!info || this.deletes.state(meetingId) || info.status === 'recording') return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const was = info.export;
@@ -5451,6 +5477,7 @@ class Recorder {
    * does not try it again.
    */
   exportFailed(meetingId, reason) {
+    if (this.deletes.state(meetingId)) return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const info = store.readJson(infoFile);
@@ -5502,6 +5529,7 @@ class Recorder {
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.
   repairPlayer(id, info) {
+    if (this.deletes.state(id)) return;
     this.pages.markLegacyPlayback(id, info);
     const { playerUrl } = playbackLinks({ streamUrl: info.export.stream_url });
     if (playerUrl) {
@@ -5541,7 +5569,7 @@ class Recorder {
           cancelled: () => this.closed,
         });
       };
-      const check = resumeDeletions && this.deletes.checking.get(id);
+      const check = resumeDeletions && this.deletes.waitForProbe(id);
       const result = check ? check.then(resume) : resume();
       if (result === true) recovered.push(id);
       else if (result) result.then(saved => {
@@ -5687,6 +5715,7 @@ class Recorder {
 
   /** A review the recorder was writing when it quit: say so on the page. True when it did. */
   settleInterruptedReview(id) {
+    if (this.deletes.state(id)) return false;
     const dir = P.meetingDir(this.d.dataDir, id);
     const file = path.join(dir, R.COACH_JSON);
     const coach = store.readJson(file, null);
@@ -5703,6 +5732,7 @@ class Recorder {
    * enough was said, and the recording link is fetched, however old.
    */
   recoverInterrupted(id, info) {
+    if (this.deletes.state(id)) return;
     const dir = P.meetingDir(this.d.dataDir, id);
     const eventsFile = path.join(dir, 'events.jsonl');
     const events = store.readJsonLines(eventsFile);
@@ -5714,13 +5744,14 @@ class Recorder {
     if (!ended) store.appendJsonLine(eventsFile, { ts: Date.now(), t: 'ended', reason: 'interrupted', duration_sec: durationSec });
     const fake = {
       id,
+      info,
       dir,
       title: info.title,
       startedAt,
       attendees: info.attendees || [],
       clock: { elapsedMs: () => durationSec * 1000 },
     };
-    this.finalizeFiles(fake, durationSec, lastTs);
+    this.finalizeFiles(fake, durationSec, lastTs, info);
     info.status = 'processing';
     info.ended_at = new Date(lastTs).toISOString();
     info.duration_sec = durationSec;
@@ -6536,7 +6567,7 @@ class Recorder {
           const generated = SUMMARY.summaryMarkdown({ title: latest.title, startedAt: Date.parse(latest.started_at), durationSec: latest.duration_sec, attendees: latest.attendees, playerUrl: latest.export?.player_url, recordingPending: latest.export?.status !== 'ready' }, summary);
           let current = '';
           try {
-            current = fs.readFileSync(P.userPath(markdownFile), 'utf8');
+            current = P.readCallFile(markdownFile);
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
           }
@@ -6640,7 +6671,7 @@ class Recorder {
   }
 
   renameCall(id, value) {
-    if (this.deletes.checking.has(id)) return { ok: false };
+    if (this.deletes.state(id)) return { ok: false };
     const title = typeof value === 'string' && value.trim();
     const call = require('./app-data').callInfo(this.d.dataDir, id);
     if (!title || /[\r\n]/.test(title) || !call || call.info.meeting_id !== id) return { ok: false };
@@ -6650,8 +6681,8 @@ class Recorder {
     // Stop saves the live object. Keep both copies in sync, including during its final awaits.
     const edit = { title, title_source: 'given' };
     const video = info.export?.video_id || info.label?.video_id;
-    if (!m && video && !this.deletes.state(id)) edit.video_title_pending = video;
-    if (!m && !this.deletes.state(id) && !info.page_removed && (info.shared_page || info.page_pending)) {
+    if (!m && video) edit.video_title_pending = video;
+    if (!m && !info.page_removed && (info.shared_page || info.page_pending)) {
       // Same playback step, new title. An earlier PATCH can acknowledge only its own edit.
       edit.page_title_edit = randomUUID();
       edit.page_pending = info.page_pending || {};
@@ -6666,12 +6697,10 @@ class Recorder {
       if (current?.meeting_id === id) store.writeJson(this.paths.current, { ...current, title });
     } else {
       if (this.lastMeeting?.id === id) this.lastMeeting = { ...this.lastMeeting, title };
-      if (!this.deletes.state(id)) {
-        if (edit.page_title_edit) this.pages.update(id);
-        if (video) {
-          this.pendingRenames.set(id, video);
-          this.labelVideo(id, video, { renameOnly: true });
-        }
+      if (edit.page_title_edit) this.pages.update(id);
+      if (video) {
+        this.pendingRenames.set(id, video);
+        this.labelVideo(id, video, { renameOnly: true });
       }
     }
     this.publish();
@@ -6696,6 +6725,7 @@ class Recorder {
   }
 
   async nameFromTranscript(meetingId) {
+    if (this.deletes.state(meetingId)) return null;
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     const infoFile = path.join(dir, 'info.json');
     const info = store.readJson(infoFile, null);
@@ -6894,6 +6924,7 @@ class Recorder {
     if (!id) return { ok: false, message: meeting ? this.notFound(meeting) : 'No recorded meetings yet.' };
     const dir = P.meetingDir(this.d.dataDir, id);
     if (!fs.existsSync(P.userPath(path.join(dir, 'info.json')))) return { ok: false, message: `No meeting ${id}.` };
+    if (this.deletes.state(id)) return { ok: false };
     if (refreshOnly) {
       const info = store.readJson(path.join(dir, 'info.json'));
       if (!info?.shared_page && !info?.page_pending) return { ok: true, meeting_id: id, skipped: true, message: 'This meeting has no review page.' };
@@ -7306,6 +7337,7 @@ class Recorder {
   async shutdown({ deadline } = {}) {
     const mediaDeadline = deadline ?? mono() + 1500;
     this.quitting = true; // from here on start() refuses
+    this.deletes.close();
     clearInterval(this.ticker);
     this.coolStart();
     if (this.meetingWatch) {

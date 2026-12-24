@@ -1,0 +1,1 @@
+- Delete finished calls from the Calls list and retry interrupted removals.

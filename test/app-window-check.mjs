@@ -345,7 +345,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1120, height: 780, webPref
 }
 /**
  * Calls list refresh (Option B): live recording row at the top of Today (even when empty), pill-free inline status
- * (sending < 100%, indeterminate Processing, status fade and failure), warm
+ * (sending < 100%, indeterminate Processing, status fade, failure and delete retry), warm
  * 5-tint discs with app-icon hook, " · <app>" subtitles, grouped day sheets, Coming up and empty state.
  */
 async function callsListRefreshCheck() {
@@ -393,7 +393,7 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
         { id: 'ev2', title: 'Customer Onboarding Review', start: now + day, end: now + day + 30 * min, link: 'https://zoom.us/j/123456', attendees: [{ name: 'Jordan Lee' }, { name: 'Priya Nair' }], attendeeCount: 2 },
       ],
     };
-    const baseState = { account: { signedIn: true, email: 'alex@company.com' }, platform: 'darwin', features: { meetings }, calls, recording: { active: false, status: 'idle', elapsedSec: 0 } };
+    const baseState = { deleteEnabled: true, account: { signedIn: true, email: 'alex@company.com' }, platform: 'darwin', features: { meetings }, calls, recording: { active: false, status: 'idle', elapsedSec: 0 } };
     const push = (patch) => p.evaluate((next) => { window.qa.state = next; window.qa.emit({ type: 'state', state: next }); }, { ...baseState, ...patch });
     const save = async (name) => { if (!shots) return; await sleep(220); await p.screenshot({ path: path.join(shots, `${name}.png`) }); };
 
@@ -503,16 +503,18 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     await p.mouse.move(0, 0);
     for (const scheme of ['dark', 'light']) { await p.emulateMedia({ colorScheme: scheme }); await save(`calls-list-sending-${scheme}`); }
 
-    // 3. Both failed and processing rows have a menu.
+    // 3. Both failed and processing rows have a menu. Only a finished call can be deleted.
     const failedRow = p.locator('[data-call-id="f1"]');
     const pending = p.locator('[data-call-id="p1"]');
     const timeRight = () => pending.locator('.row-time').evaluate(n => n.getBoundingClientRect().right);
     const anchor = await timeRight();
     await pending.locator('.row-more').click();
-    assert.deepEqual(await p.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet']);
+    assert.deepEqual(await p.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet', 'When ready']);
     await p.keyboard.press('Escape');
     await failedRow.locator('.row-more').click();
-    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename']);
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Delete']);
+    await p.locator('.row-menu .danger').click();
+    assert.equal(await p.locator('dialog li').count(), 3);
     await p.keyboard.press('Escape');
     assert.equal(await p.evaluate(() => window.qa.sent.some(m => m.type === 'delete-call')), false);
     await saved.locator('.row-more').click();
@@ -527,11 +529,11 @@ app.whenReady().then(() => new BrowserWindow({ width: 1180, height: 720, webPref
     await p.keyboard.press('Tab');
     assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Tab reaches ⋯ on a saved row');
     await p.keyboard.press('Enter');
-    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link'], 'Enter opens ⋯ menu');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link', 'Delete'], 'Enter opens ⋯ menu');
     await p.keyboard.press('Escape');
     assert.equal(await p.evaluate(() => document.activeElement === document.querySelector('[data-call-id="r1"] .row-more')), true, 'Escape returns focus to ⋯');
     await p.keyboard.press('Space');
-    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link'], 'Space opens ⋯ menu');
+    assert.deepEqual(await p.locator('.row-menu button').allInnerTexts(), ['Rename', 'Copy link', 'Delete'], 'Space opens ⋯ menu');
     await p.keyboard.press('Escape');
     await push({ calls: sendingCalls.map((c) => (c.id === 'p1' ? { ...c, percent: 55 } : c)) });
     await p.waitForFunction(() => /55%/.test(document.querySelector('[data-call-id="p1"] .status-slot.processing')?.textContent || ''));
@@ -756,11 +758,11 @@ try {
   const errors = []; page.on('pageerror', error => errors.push(String(error)));
   await page.emulateMedia({ colorScheme: null });
   await page.getByRole('button', { name: /^Design review/ }).waitFor();
-  // Processing keeps Copy link unavailable.
+  // Processing keeps both link and deletion unavailable.
   assert.match(await page.locator('.call-row .row-title small').innerText(), /·You, Taylor$/);
   await page.locator('.call-row').hover();
   await page.locator('.row-more').click();
-  assert.deepEqual(await page.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet']);
+  assert.deepEqual(await page.locator('.row-menu button:disabled small').allInnerTexts(), ['No page yet', 'When ready']);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.row-menu').count(), 0);
   // The fixture's 42% was saved by another run (the check writes it before Call.md starts): not live, so no number

@@ -496,7 +496,7 @@ test('appState does not read or receive the Settings calendar preview, and gets 
   vm.runInContext(main.match(/^const DELETE_ENABLED = .*;$/m)[0], context);
   vm.runInContext(main.match(/async function appState\([\s\S]*?\n\}/)[0], context);
   const app = await context.appState();
-  assert.equal(app.deleteEnabled, false);
+  assert.equal(app.deleteEnabled, true);
   assert.equal('preview' in app.features.meetings.run, false);
   assert.equal(reads, 0, 'the Settings preview is never read for the app state');
   // The Calls window's Coming up (2.1.0): the meetings ahead, invitees by name only.

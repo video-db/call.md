@@ -4,6 +4,7 @@
 // runtime: a videodb package with a capture installer shaped like the real one, and an electron
 // package whose install.js makes Electron.app (with a fuse wire) and electron.exe.
 // SIM_NPM=fail|integrity, SIM_NPM_SLEEP_MS, SIM_ELECTRON=fail|stall and SIM_CAPTURE_URL change what happens.
+// SIM_ELECTRON_ARCH=arm64|x64 gives Electron.app a program header for that Mac.
 
 const fs = require('fs');
 const path = require('path');
@@ -86,7 +87,8 @@ const framework = path.join(app, 'Frameworks', 'Electron Framework.framework');
 fs.mkdirSync(path.join(app, 'MacOS'), { recursive: true });
 fs.mkdirSync(path.join(framework, 'Versions', 'A'), { recursive: true });
 fs.writeFileSync(path.join(app, 'Info.plist'), '<plist/>');
-fs.writeFileSync(path.join(app, 'MacOS', 'Electron'), 'electron');
+const cpu = { arm64: 0x0c, x64: 0x07 }[process.env.SIM_ELECTRON_ARCH];
+fs.writeFileSync(path.join(app, 'MacOS', 'Electron'), cpu ? Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1]), Buffer.alloc(64)]) : 'electron');
 fs.writeFileSync(path.join(framework, 'Versions', 'A', 'Electron Framework'), Buffer.concat([Buffer.alloc(64, 7), Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX', 'latin1'), Buffer.from([1, 9]), Buffer.from('101100011', 'latin1'), Buffer.alloc(64, 7)]));
 fs.symlinkSync(path.join('Versions', 'A', 'Electron Framework'), path.join(framework, 'Electron Framework'));
 fs.writeFileSync(path.join(dist, 'electron.exe'), '#!/bin/sh\\nexec node ${JSON.stringify(path.join(SIM, 'recorder.mjs'))} "$@"\\n');

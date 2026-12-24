@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { machineOf } from './disk-runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(here, '..', '..');
@@ -496,8 +497,11 @@ export function checkDataDir(dataDir) {
  */
 export function lockHash({ pin = release.capturePin(), disk = release.RELEASE, platform = process.platform, arch = process.arch } = {}) {
   const lock = fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'));
-  return crypto.createHash('sha256').update(lock).update(release.captureIdentity({ pin, platform, arch })).update(release.diskIdentity({ release: disk, platform, arch })).digest('hex');
+  return crypto.createHash('sha256').update(lock).update(release.captureIdentity({ pin, platform, arch })).update(release.diskIdentity({ release: disk, platform })).digest('hex');
 }
+
+/** The packages and the capture program alone: runtimes that differ only in their disk addon share it, and it is what .deps.json holds. */
+export const packagesHash = () => lockHash({ disk: {} });
 
 export function runtimesRoot(dataDir) {
   return path.join(dataDir, 'runtimes');
@@ -573,6 +577,27 @@ export function missingParts(dir, dataDir = dataDirOfRuntime(dir)) {
 
 export const partProblems = (parts) => parts.map((part) => PART_NAMES[part]);
 
+/**
+ * A finished runtime with the packages and capture program this version needs, whatever its disk addon: a new
+ * runtime is copied from it, with nothing to download. The most complete one, then the latest. Or null.
+ */
+export function reusableRuntime(dataDir) {
+  const want = packagesHash();
+  let names = [];
+  try {
+    names = fs.readdirSync(paths.userPath(runtimesRoot(dataDir)));
+  } catch {
+    // none yet
+  }
+  const [best] = names
+    .map((name) => path.join(runtimesRoot(dataDir), name))
+    .filter((dir) => !/\.old-\d+$/.test(dir) && (store.readJson(path.join(dir, '.deps.json')) || {}).lock_sha256 === want)
+    .map((dir) => ({ dir, missing: missingParts(dir, dataDir), marker: store.readJson(path.join(dir, '.installed.json')) }))
+    .filter(({ missing, marker }) => marker && !missing.includes('sdk'))
+    .sort((a, b) => a.missing.length - b.missing.length || Date.parse(b.marker.installed_at) - Date.parse(a.marker.installed_at));
+  return best ? best.dir : null;
+}
+
 /** What is wrong with a runtime folder, in plain words; [] when it is complete. The disk addon is apart: see diskProblem. */
 export function runtimeProblems(dir, hash = lockHash(), dataDir = dataDirOfRuntime(dir)) {
   const marker = store.readJson(path.join(dir, '.installed.json'));
@@ -581,9 +606,33 @@ export function runtimeProblems(dir, hash = lockHash(), dataDir = dataDirOfRunti
   return partProblems(missingParts(dir, dataDir));
 }
 
+/** The computer a program file is for ("darwin-arm64", ...), from its header, or null. */
+function programKey(file) {
+  let fd = null;
+  try {
+    fd = fs.openSync(paths.userPath(file), 'r');
+    const head = Buffer.alloc(4096);
+    return machineOf(head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/**
+ * Which disk addon a runtime needs ("darwin-arm64", ...): the one for the Electron that loads it. That is not
+ * always this Node's own: under an Intel Node on Apple silicon, Electron installs itself for Apple silicon.
+ */
+export function diskKey(dir) {
+  const { app, usable: built } = process.platform === 'darwin' ? macAppState(dataDirOfRuntime(dir), dir) : {};
+  return (built && programKey(path.join(app, 'Contents', 'MacOS', 'Electron'))) || programKey(runtimeFiles(dir).electron) || `${process.platform}-${process.arch}`;
+}
+
 /** 'missing' or 'digest' when a runtime's disk addon needs a repair, else null. Reads the file, never loads it. */
 export function diskProblem(dir) {
-  const health = diskNative.check({ runtimeDir: dir });
+  const [platform, arch] = diskKey(dir).split('-');
+  const health = diskNative.check({ runtimeDir: dir, platform, arch });
   return health === 'missing' || health === 'digest' ? health : null;
 }
 

@@ -263,12 +263,13 @@ function captureIdentity({ pin = capturePin(), platform = process.platform, arch
 
 /**
  * What the pinned disk addon adds to a runtime's identity, or ''. The pin alone: a damaged or missing file
- * is still the same runtime. boot/boot.js builds the same text on its own.
+ * is still the same runtime. Every build for the platform, so an Intel Node and the Apple silicon Electron it
+ * installs agree on the runtime. boot/boot.js builds the same text on its own.
  */
-function diskIdentity({ release = RELEASE, platform = process.platform, arch = process.arch } = {}) {
+function diskIdentity({ release = RELEASE, platform = process.platform } = {}) {
   const pin = diskPin(release);
-  const target = pin && pin.targets[`${platform}-${arch}`];
-  return target && target.sha256 ? `\ndisk ${pin.version} ${target.sha256}` : '';
+  const sums = pin ? PLATFORMS.filter((key) => key.startsWith(`${platform}-`)).map((key) => pin.targets[key].sha256).filter(Boolean) : [];
+  return sums.length ? `\ndisk ${pin.version} ${sums.join(' ')}` : '';
 }
 
 module.exports = { devServers, RELEASE, WINDOW_RECORDING, PLATFORMS, SERVER_SETS, SERVERS_FILE_ENV, SIGN_IN, servers, serverSet, serversFromFile, signInMode, oauthClientId, capturePin, pinFor, captureConfig, captureVersion, captureIdentity, diskIdentity };

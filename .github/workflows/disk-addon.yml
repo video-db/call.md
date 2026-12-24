@@ -34,7 +34,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/inputs"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/node.lib" https://artifacts.electronjs.org/headers/dist/v42.11.18/win-x64/node.lib
       - name: Build twice and compare
-        run: node scripts/build-disk-native.mjs --candidate --target "$TARGET" --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/addon"
+        run: node scripts/build-disk-native.mjs --target "$TARGET" --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/addon"
       - name: Compiler, SDK, image, imports and digests
         run: cat "$RUNNER_TEMP/addon/provenance.json"
       # The addon has to refuse a drive that does not keep file ids.

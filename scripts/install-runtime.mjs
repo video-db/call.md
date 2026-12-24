@@ -16,7 +16,8 @@
 // damaged, the installer copies what is whole into a new folder beside it (<key>.2, ...), completes and
 // checks that one, and only then marks it as installed. The next start uses it. If the repair fails,
 // the earlier folder stays as it was. The disk addon (native/) comes from the plugin itself. Without it
-// everything but Delete works, so it never holds up an install or a start.
+// everything but Delete works, so it never holds up an install or a start. A version that changes only the
+// addon copies the rest from a finished runtime too, so such an update needs no network.
 //
 // After a failure the cause goes to install.json (the session hook and the
 // doctor show it) and the next try waits an hour, unless --force (ensure, doctor).
@@ -40,9 +41,12 @@ import {
   lockHash,
   runtimeState,
   runtimeCandidate,
+  reusableRuntime,
+  packagesHash,
   runtimeFiles,
   missingParts,
   partProblems,
+  diskKey,
   diskProblem,
   diskRepairDue,
   markDiskRepair,
@@ -359,25 +363,43 @@ function sizeOf(dir) {
   return total;
 }
 
-/** Copy a finished runtime into the folder that will repair it, all but its marker and addon. .deps.json goes last: the copy is whole. */
-async function copyRuntime(from, to) {
+const BUSY_CHECK_MS = 1000;
+
+/** A meeting is recorded or saved right now: an addon's repair waits for another time. */
+async function busyNow(dataDir) {
+  const live = await liveRecorder(dataDir);
+  return Boolean(live) && recorderBusy(live.status);
+}
+
+/**
+ * Copy a finished runtime into a new folder, all but its marker and addon. .deps.json goes last: the copy is whole.
+ * goOn: called between the items, and about once a second within one. It stops the copy by throwing.
+ */
+async function copyRuntime(from, to, goOn = async () => {}) {
   if (fs.existsSync(paths.userPath(path.join(to, '.deps.json')))) return; // an earlier try got this far
   fs.rmSync(paths.userPath(to), { recursive: true, force: true });
   store.ensureDir(to);
-  if (!fs.existsSync(paths.userPath(runtimeFiles(from).sdk))) return; // too little left: npm installs it anew
   const last = '.deps.json';
   const names = fs.readdirSync(paths.userPath(from)).filter((name) => !['.installed.json', '.tmp', 'native', last].includes(name));
+  let checked = 0;
+  const filter = async () => {
+    if (Date.now() - checked >= BUSY_CHECK_MS) {
+      await goOn();
+      checked = Date.now();
+    }
+    return true;
+  };
   for (const name of [...names, last]) {
-    if (!fs.existsSync(paths.userPath(path.join(from, name)))) continue;
-    await fs.promises.cp(paths.userPath(path.join(from, name)), paths.userPath(path.join(to, name)), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+    checked = 0;
+    await fs.promises.cp(paths.userPath(path.join(from, name)), paths.userPath(path.join(to, name)), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE, filter });
   }
 }
 
-/** This computer's disk addon, when the release has one. Returns what is wrong, or null. Never throws. */
+/** The disk addon for a runtime's Electron, when the release has one. Returns what is wrong, or null. Never throws. */
 function addAddon(runtime, log) {
   if (!release.diskIdentity()) return null;
   try {
-    installAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key: `${process.platform}-${process.arch}`, runtimeDir: runtime });
+    installAddon({ root: PLUGIN_ROOT, release: release.RELEASE, key: diskKey(runtime), runtimeDir: runtime });
     return null;
   } catch (error) {
     log(`disk addon: ${error.message}`);
@@ -387,8 +409,8 @@ function addAddon(runtime, log) {
 
 /**
  * Install the runtime this plugin version needs, step by step. Returns true when it is ready.
- * addonOnly: the runtime works and only its disk addon needs a repair. The rest is copied from the
- * runtime in use. install.json, which is about whether Call.md can start, is written only when it worked.
+ * addonOnly: the runtime works and only its disk addon needs a repair, which gives way to a recording.
+ * install.json, which is about whether Call.md can start, is written only when it worked.
  */
 async function install({ dataDir, log, status, stallMs, addonOnly = false, force = false }) {
   const lock = acquireLock(path.join(dataDir, 'install.lock'));
@@ -404,6 +426,11 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
   }
   const runtime = runtimeCandidate(dataDir);
   const repair = path.resolve(runtime) !== path.resolve(active.dir);
+  // The rest comes from a finished runtime when there is one: the damaged one's own, or an earlier version's.
+  const source = reusableRuntime(dataDir);
+  const goOn = async () => {
+    if (addonOnly && (await busyNow(dataDir))) throw Object.assign(new Error('the recorder is busy'), { busy: true });
+  };
   let installed = false;
   const logFile = installLogFile(dataDir);
   const beat = setInterval(() => lock.beat(), 30_000);
@@ -419,7 +446,8 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
     log(`install into ${runtime} (Node ${process.versions.node}, ${process.platform}-${process.arch})`);
     mark('checks');
     store.ensureDir(runtime);
-    const need = DISK_NEEDED[process.platform];
+    const whole = source && !missingParts(source, dataDir).length;
+    const need = whole ? Math.min(DISK_NEEDED[process.platform], sizeOf(source)) : DISK_NEEDED[process.platform];
     let free = null;
     try {
       const s = fs.statfsSync(paths.userPath(runtime));
@@ -429,9 +457,12 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
     }
     if (need && free !== null && free < need) throw new Error(`not enough free disk space: Call.md needs about ${Math.round(need / MB)} MB and ${Math.round(free / MB)} MB is free`);
 
-    if (repair) await copyRuntime(active.dir, runtime);
+    if (source) {
+      log(`the packages, Electron and the capture program come from ${source}`);
+      await copyRuntime(source, runtime, goOn);
+    }
     const deps = store.readJson(path.join(runtime, '.deps.json'));
-    if (!(deps && deps.lock_sha256 === hash && fs.existsSync(paths.userPath(path.join(runtime, 'node_modules'))))) {
+    if (!(deps && deps.lock_sha256 === packagesHash() && fs.existsSync(paths.userPath(path.join(runtime, 'node_modules'))))) {
       mark('dependencies');
       for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(RECORDER_DIR, f), paths.userPath(path.join(runtime, f)));
       // A package the lockfile takes from the recorder's vendor folder (the SDK before its release) goes along.
@@ -440,10 +471,10 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       const npm = npmCommand();
       // --ignore-scripts: Electron and the capture program are separate steps below, with their own time limits
       await run(npm.cmd, [...npm.args, 'ci', '--omit=dev', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { viaCmd: npm.viaCmd });
-      store.writeJson(path.join(runtime, '.deps.json'), { lock_sha256: hash, at: new Date().toISOString() });
+      store.writeJson(path.join(runtime, '.deps.json'), { lock_sha256: packagesHash(), at: new Date().toISOString() });
     }
 
-    if (!repair || missingParts(runtime, dataDir).includes('electron')) {
+    if (!source || missingParts(runtime, dataDir).includes('electron')) {
       mark('electron');
       const temp = path.join(runtime, '.tmp');
       fs.rmSync(paths.userPath(temp), { recursive: true, force: true }); // a half download from a try that failed
@@ -487,7 +518,10 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
     if (addonOnly) {
       // Worth a new folder only when the addon really works here, tried in a process of its own.
       if (addon) throw new Error(addon);
-      probeAddon({ runtimeDir: runtime, key: `${process.platform}-${process.arch}`, release: release.RELEASE });
+      await goOn();
+      const key = diskKey(runtime);
+      if (key === `${process.platform}-${process.arch}`) probeAddon({ runtimeDir: runtime, key, release: release.RELEASE });
+      else log(`disk addon: the ${key} one is in place. This Node (${process.arch}) cannot try it`);
     }
 
     const lockJson = JSON.parse(fs.readFileSync(path.join(RECORDER_DIR, 'package-lock.json'), 'utf8'));
@@ -511,7 +545,7 @@ async function install({ dataDir, log, status, stallMs, addonOnly = false, force
       log(`disk addon repair: ${error.stack || error}`);
       if (installed) return true;
       try {
-        markDiskRepair(dataDir, error.message);
+        if (!error.busy) markDiskRepair(dataDir, error.message); // giving way is not a failed try
         fs.rmSync(paths.userPath(runtime), { recursive: true, force: true, maxRetries: 3 });
       } catch {
         // the next try starts by clearing it
@@ -628,8 +662,7 @@ async function main(args) {
     // After the start, which never waits for this, and not while a meeting is recorded or saved.
     const force = args.includes('--force');
     if (diskRepairDue(dataDir, { force })) {
-      const live = await liveRecorder(dataDir);
-      if (live && recorderBusy(live.status)) log('the disk addon is repaired another time: the recorder is busy');
+      if (await busyNow(dataDir)) log('the disk addon is repaired another time: the recorder is busy');
       else await install({ dataDir, log, status, addonOnly: true, force });
     }
   } catch (error) {

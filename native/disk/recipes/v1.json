@@ -14,7 +14,7 @@
     "05e3d86e24c814f94a8b52b6a70cec11d7e91c810008253553528637e3a15b2f  native/disk/vendor/node/js_native_api_types.h",
     "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a  native/disk/vendor/node/node_api.h",
     "088766b3cf1f0cd9b292c361ad30f7a04e7cc6db35a20ca52c572c1adf9635e7  native/disk/vendor/node/node_api_types.h",
-    "aff78492d1b1d4405b333487e6e5f31e8ab3180fe66c1cb876eb6cd41f240951  scripts/build-disk-native.mjs"
+    "0aad1c7887e382b7b465af92013220734fb689612dd95476cb7721077923e65f  scripts/build-disk-native.mjs"
   ],
   "targets": {
     "darwin-arm64": {
@@ -342,23 +342,23 @@
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\cl.exe",
           "version_args": [],
           "version": "Version 19.44.",
-          "sha256": null
+          "sha256": "e87e78b3ef6580b75aebda843f8a22e874612d9f766344046551399f898eb226"
         },
         "c1": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c1.dll",
-          "sha256": null
+          "sha256": "3b82d58d21354fdb611efdd5ab82ec0484acfa5f3de37ca6bea42c630ff2c24a"
         },
         "c1xx": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c1xx.dll",
-          "sha256": null
+          "sha256": "a9348b973d399e7e042a79be7e22dc054e008381a2ef3d9f394300e41aa47470"
         },
         "c2": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\c2.dll",
-          "sha256": null
+          "sha256": "e2fdfd6505cd6e9b670922733a914fbf22cae5d226943290548f24eaf699267a"
         },
         "link": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe",
-          "sha256": null
+          "sha256": "49a5df25c3182a22684375b1d62a025016deffccea247894fe5ca2c85610c6a6"
         }
       },
       "inputs": {
@@ -369,31 +369,31 @@
         },
         "oldnames.lib": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\oldnames.lib",
-          "sha256": null
+          "sha256": "35bd82cfb02a0146ff9c0ca6bf7dbde61d49c6d4f3493befe584218c370ff41d"
         },
         "delayimp.lib": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\delayimp.lib",
-          "sha256": null
+          "sha256": "898ab941efe3394a1959f7c3caa86db06d2d7a899f6c53c3fcf55e91478fd342"
         },
         "libcmt.lib": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\libcmt.lib",
-          "sha256": null
+          "sha256": "8fe40dd342b90b35d62b8f5d55b4e92df7785c122976618365cfe3b014cc857a"
         },
         "libvcruntime.lib": {
           "path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\libvcruntime.lib",
-          "sha256": null
+          "sha256": "e4f8daf356d63592ff6d6f7ad90c8c9da4c1230273ad113a9a2b56afd6bfcb04"
         },
         "libucrt.lib": {
           "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\ucrt\\x64\\libucrt.lib",
-          "sha256": null
+          "sha256": "526e701a19eb7ef2a99a29681e450aa4ecfd49c8cb46c9afe7fe4bd5bff4a654"
         },
         "Advapi32.lib": {
           "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\um\\x64\\AdvAPI32.Lib",
-          "sha256": null
+          "sha256": "784b9ffbe93d28af06a4c48212ffccbe34f1a4246cbd9b215809bce971fd5ff7"
         },
         "kernel32.lib": {
           "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.22621.0\\um\\x64\\kernel32.Lib",
-          "sha256": null
+          "sha256": "25346e02cffca92abff07000d54e1830fe0d8861c31a114eda472547fe9f2f00"
         }
       },
       "env": {
@@ -503,7 +503,7 @@
             ]
           }
         ],
-        "sha256": null
+        "sha256": "a17b9b95ef8b2cf7944fc33a44044e54de4f87536cc5179507a998375001e961"
       },
       "inspect": [
         {
@@ -550,19 +550,19 @@
             "--version"
           ],
           "version": "13.3.0",
-          "sha256": null
+          "sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26"
         },
         "cc1": {
           "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/cc1",
-          "sha256": null
+          "sha256": "5d1679131184e2de4435b426eb264bf13472fe026db8e5c6bc97445814e8e2f4"
         },
         "collect2": {
           "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/collect2",
-          "sha256": null
+          "sha256": "4d1f341ae5b763b513258ee2812422a45e063c30a2f1924a0cf63d3699f3a158"
         },
         "liblto_plugin.so": {
           "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/liblto_plugin.so",
-          "sha256": null
+          "sha256": "14469ff8498fca3871c29dbf678c2330123207fffb8308151314a08395309ddf"
         },
         "as": {
           "path": "/usr/bin/x86_64-linux-gnu-as",
@@ -570,7 +570,7 @@
             "--version"
           ],
           "version": "2.42",
-          "sha256": null
+          "sha256": "bdf8b7e09a08c8923151a2faacb93c489f712bad4d523978b357342f2bfb193c"
         },
         "ld": {
           "path": "/usr/bin/x86_64-linux-gnu-ld.bfd",
@@ -578,45 +578,45 @@
             "--version"
           ],
           "version": "2.42",
-          "sha256": null
+          "sha256": "53573e462af34c7f18048f8f497cc1c8ce586ce398148f40e222d33b58459abb"
         }
       },
       "inputs": {
         "libc.so": {
           "path": "/usr/lib/x86_64-linux-gnu/libc.so",
-          "sha256": null
+          "sha256": "fe2a4ce2930fc6b3966aa987fae808375446c8d3823b8c21792e991aad9c75df"
         },
         "libc.so.6": {
           "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-          "sha256": null
+          "sha256": "755a371e86cc9f564ab54f66140747700fb0a103f698f659f2060f707897e09a"
         },
         "libc_nonshared.a": {
           "path": "/usr/lib/x86_64-linux-gnu/libc_nonshared.a",
-          "sha256": null
+          "sha256": "3341391290ddd596521a61152b4e2612f4625cc85f737d875b918f6cfb2b2786"
         },
         "crti.o": {
           "path": "/usr/lib/x86_64-linux-gnu/crti.o",
-          "sha256": null
+          "sha256": "077ccb6c68db1794da3ee262c4a16a3c6f8e902845dd0829110ad4b7065e5aa3"
         },
         "crtn.o": {
           "path": "/usr/lib/x86_64-linux-gnu/crtn.o",
-          "sha256": null
+          "sha256": "a2266079f95b84ccc2162ebbf279bcd78858a748aa1882e0bdb912316c76a58f"
         },
         "crtbeginS.o": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/13/crtbeginS.o",
-          "sha256": null
+          "sha256": "667ff5f1edc931d44d1f2bb44d313907aa274bcc207c0beff71a398335f0d29f"
         },
         "crtendS.o": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/13/crtendS.o",
-          "sha256": null
+          "sha256": "9c8b2caad195193301ef072895dc89bea1d23371d4c19accd821debe27773063"
         },
         "libgcc.a": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a",
-          "sha256": null
+          "sha256": "d9376c55f97863a4e5fbb6c6beca2591b319bf786f3a7ca56da8964c5662171f"
         },
         "libgcc_s.so": {
           "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc_s.so",
-          "sha256": null
+          "sha256": "69a56a9993b7729b29b274e65016031c81f2397f176ed5ad44d59bd50425e0bd"
         }
       },
       "env": {
@@ -680,7 +680,7 @@
             ]
           }
         ],
-        "sha256": null
+        "sha256": "b43e020455ed1645b5cea5e0c1e5547ebdf85eded2f717fdfc9633cfeb9acd8a"
       },
       "inspect": [
         {

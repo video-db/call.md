@@ -240,7 +240,7 @@ function main(args) {
     const provenance = {
       development: dev, open_pins: openPins(recipe.targets[key]), target: key, addon_version: pin.version, napi: pin.napi, source_head: head.status === 0 ? head.stdout.trim() : null,
       recipe: pin.recipe, recipe_sha256: pin.recipe_sha256, sources: recipe.sources, image: { ...target.image, os: `${os.version()} ${os.release()}`, version: process.env.ImageVersion || null },
-      tools: Object.fromEntries(Object.entries(target.tools).map(([name, t]) => [name, dev ? { version: run(t.path, ['--version']).split('\n')[0] } : { path: t.path, version: t.version || null, sha256: found[name] }])),
+      tools: Object.fromEntries(Object.entries(target.tools).map(([name, t]) => [name, dev ? { version: run(t.path, ['--version']).split('\n')[0] } : { path: t.path, version: t.version_args ? run(t.path, t.version_args, { env: { ...process.env, ...target.env } }).split('\n').find((line) => line.includes(t.version)).trim() : null, sha256: found[name] }])),
       inputs: Object.fromEntries(Object.entries(target.inputs).map(([name, i]) => [name, { path: path.basename(i.path), sha256: found[name] }])),
       reads, raw_builds: built.digests, inspection,
     };

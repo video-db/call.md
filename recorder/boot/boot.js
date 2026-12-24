@@ -84,9 +84,8 @@ function pinnedCapture(recorderDir, readFile = fs.readFileSync) {
 function pinnedDisk(recorderDir, readFile = fs.readFileSync) {
   try {
     const pin = JSON.parse(readFile(path.join(recorderDir, 'lib', 'release.json'), 'utf8')).disk;
-    const target = pin && pin.targets && pin.targets[`${process.platform}-${process.arch}`];
-    const fine = target && /^\d+\.\d+\.\d+$/.test(pin.version) && typeof target.sha256 === 'string' && /^[0-9a-f]{64}$/.test(target.sha256);
-    return fine ? `\ndisk ${pin.version} ${target.sha256}` : '';
+    const sums = ['arm64', 'x64'].map((arch) => (pin.targets[`${process.platform}-${arch}`] || {}).sha256).filter((sum) => typeof sum === 'string' && /^[0-9a-f]{64}$/.test(sum));
+    return sums.length && /^\d+\.\d+\.\d+$/.test(pin.version) ? `\ndisk ${pin.version} ${sums.join(' ')}` : '';
   } catch {
     return '';
   }

@@ -24,6 +24,26 @@ const B = require(path.join(PLUGIN, 'recorder', 'boot', 'boot.js'));
 
 after(removeAll);
 
+/** The plugin at another version: the same packages and capture program, other addon pins. */
+function atPins(change, run) {
+  const now = fs.readFileSync(releaseFile, 'utf8');
+  const release = JSON.parse(now);
+  for (const target of Object.values(release.disk.targets)) target.sha256 = change(target.sha256);
+  fs.writeFileSync(releaseFile, J(release));
+  try {
+    return run();
+  } finally {
+    fs.writeFileSync(releaseFile, now);
+  }
+}
+/** Loaded into the installer: text runs with cp, the real fs.promises.cp. */
+function preload(c, text) {
+  const file = path.join(tmpDir(), 'preload.cjs');
+  fs.writeFileSync(file, `const fs = require('fs'); const cp = fs.promises.cp; ${text}`);
+  return { NODE_OPTIONS: `${c.env.NODE_OPTIONS} --require ${file}` };
+}
+const OFFLINE = { SIM_NPM: 'fail', SIM_ELECTRON: 'fail', SIM_CAPTURE_URL: 'http://127.0.0.1:9/capture' };
+
 function computer(platform = 'darwin', extra = {}) {
   const data = tmpDir();
   const log = path.join(tmpDir(), 'sim.log');
@@ -178,6 +198,101 @@ test('a program missing from the runtime is put back in a new folder too: offlin
   assert.equal(count(c.log(), /^npm ci --/gm), 1, 'the packages were copied');
   assert.equal(c.ask('return C.runtimeState(data).ready;'), true);
   assert.deepEqual(snapshot(runtime), before);
+});
+
+test('an update that changes only the addon starts offline: the rest is copied from the finished runtime', async () => {
+  const earlier = { 'a version without an addon': () => null, 'a version with another addon': () => 'a'.repeat(64) };
+  for (const [name, pin] of Object.entries(earlier)) {
+    const c = computer();
+    atPins(pin, () => c.install());
+    const before = c.state().runtime;
+    const files = snapshot(before);
+    assert.equal(c.ask('return C.runtimeState(data).ready;'), false, name);
+    // As the first use after the update does it: nothing runs, and nothing can be downloaded.
+    assert.equal(c.ask('return (await C.ensureRecorder(data, { waitMs: 30_000 })).state;', OFFLINE), 'running', `${name}: ${c.installLog()}`);
+    const runtime = starts(c.data).at(-1).runtime;
+    assert.notEqual(runtime, before);
+    assert.equal(runtime, c.ask('return C.runtimeState(data).dir;'));
+    assert.deepEqual(fs.readFileSync(addonIn(runtime)), program('darwin-arm64'));
+    assert.equal(readJson(path.join(runtime, '.installed.json')).disk.installed, true);
+    assert.deepEqual([/^npm ci --/gm, /^electron install/gm, /^ditto /gm].map((re) => count(c.log(), re)), [1, 1, 1], 'nothing was downloaded or built again');
+    if (fs.existsSync(before)) assert.deepEqual(snapshot(before), files, 'the finished one was only read');
+    await cleanUp(c.data);
+  }
+});
+
+test('an update offline on Windows, stopped in the copy, is finished by the next try', () => {
+  const c = computer('win32');
+  atPins(() => null, () => c.install());
+  const before = c.state().runtime;
+  const files = snapshot(before);
+  c.install(['--no-launch'], { ...OFFLINE, ...preload(c, "fs.promises.cp = async (...a) => { await cp(...a); process.kill(process.pid, 'SIGKILL'); };") });
+  assert.equal(c.ask('return C.runtimeState(data).ready;'), false);
+  fs.writeFileSync(path.join(c.ask('return C.runtimeState(data).dir;'), 'half'), '');
+  assert.equal(c.install(['--no-launch', '--force'], OFFLINE).status, 0, c.installLog());
+  const { runtime } = c.state();
+  assert.equal(c.ask('return C.runtimeState(data).ready;'), true);
+  assert.ok(!fs.existsSync(path.join(runtime, 'half')), 'a half copy is not built on');
+  assert.deepEqual(fs.readFileSync(addonIn(runtime)), program('win32-x64'));
+  assert.deepEqual(snapshot(before), files);
+});
+
+test('other packages are never taken from an earlier runtime', () => {
+  const c = computer('win32');
+  c.install();
+  const { runtime } = c.state();
+  const deps = path.join(runtime, '.deps.json');
+  assert.equal(c.ask('return C.reusableRuntime(data);'), runtime);
+  fs.writeFileSync(deps, J({ ...readJson(deps), lock_sha256: 'b'.repeat(64) }));
+  assert.equal(c.ask('return C.reusableRuntime(data);'), null);
+});
+
+test('the addon is the one for the Electron that is installed, also under an Intel Node on Apple silicon', async () => {
+  for (const [electron, node] of [['arm64', 'x64'], ['x64', 'arm64']]) {
+    const c = computer('darwin', { CALL_MD_SIM_ARCH: node, SIM_ELECTRON_ARCH: electron });
+    c.install();
+    const { runtime } = c.state();
+    assert.deepEqual(fs.readFileSync(addonIn(runtime)), program(`darwin-${electron}`));
+    const seen = c.ask('const rt = C.runtimeState(data); return [rt.dir, C.diskKey(rt.dir), C.diskProblem(rt.dir), C.lockHash()];');
+    assert.deepEqual(seen.slice(0, 3), [runtime, `darwin-${electron}`, null]);
+    assert.equal(c.ask('return C.lockHash();', { CALL_MD_SIM_ARCH: electron }), seen[3], 'the recorder works out the same runtime');
+    fs.writeFileSync(addonIn(runtime), program(`darwin-${node}`));
+    assert.equal(c.ask('return C.diskProblem(C.runtimeState(data).dir);'), 'digest', 'the other one is wrong');
+    // The Node that repairs it cannot load it: its digest decides.
+    c.install(['--no-launch', '--force'], { SIM_ADDON: 'broken' });
+    assert.equal(c.repair().ok, true, c.installLog());
+    assert.deepEqual(fs.readFileSync(addonIn(`${runtime}.2`)), program(`darwin-${electron}`));
+  }
+});
+
+test('a repair gives way to a recording that starts meanwhile, and does not count as a failed try', async () => {
+  const c = computer();
+  c.install([]);
+  await waitFor(c.recorder);
+  const { runtime } = c.state();
+  fs.writeFileSync(addonIn(runtime), 'damaged');
+  const control = path.join(c.data, 'sim-recorder.json');
+  const copied = path.join(tmpDir(), 'copied');
+  const record = `fs.writeFileSync(${J(control)}, ${J(J({ status: 'recording', meeting: { title: 'A call' } }))});`;
+  const probed = path.join(tmpDir(), 'probed');
+  const when = {
+    'in the copy': `fs.promises.cp = async (...a) => { ${record} fs.appendFileSync(${J(copied)}, 'x'); return cp(...a); };`,
+    'before the addon is tried': `const w = fs.writeFileSync; fs.writeFileSync = function (f, ...a) { const r = w.call(this, f, ...a); if (String(f).endsWith('callmd_disk.node')) w(${J(control)}, ${J(J({ status: 'recording', meeting: { title: 'A call' } }))}); return r; };
+      const p = require('child_process'); const s = p.spawnSync; p.spawnSync = function (cmd, args, ...a) { if (String(args).includes('disk-probe')) w(${J(probed)}, ''); return s.call(this, cmd, args, ...a); }; require('module').syncBuiltinESMExports();`,
+  };
+  for (const [name, text] of Object.entries(when)) {
+    c.install(['--no-launch'], preload(c, text));
+    assert.ok(fs.existsSync(control), name);
+    assert.equal(c.repair(), null, name);
+    assert.deepEqual(c.runtimes(), [path.basename(runtime)], `${name}: nothing is left`);
+    assert.match(c.installLog(), /the recorder is busy/);
+    fs.rmSync(control);
+  }
+  assert.equal(fs.readFileSync(copied, 'utf8'), 'x', 'stopped at the first item');
+  assert.ok(!fs.existsSync(probed));
+  c.install(['--no-launch']);
+  assert.equal(c.repair().ok, true, c.installLog());
+  await cleanUp(c.data);
 });
 
 test('the starter picks the runtime the scripts pick: the latest finished repair of its own key', () => {

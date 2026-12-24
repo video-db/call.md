@@ -140,6 +140,13 @@ function readJsonLines(file, { strict = false } = {}) {
   return out;
 }
 
+/** Appends one line. afterPart: the last write may have left part of a line, so this one starts on a line of its own. */
+function appendLine(file, line, { afterPart = false } = {}) {
+  userPath(file);
+  ensureDir(path.dirname(file));
+  fs.appendFileSync(userPath(file), `${afterPart ? '\n' : ''}${line}\n`, { mode: FILE_MODE });
+}
+
 module.exports = {
   FILE_MODE,
   DIR_MODE,
@@ -150,6 +157,7 @@ module.exports = {
   sleepSync,
   writeFileAtomic,
   writeJson,
+  appendLine,
   readJson,
   readJsonStrict,
   READ_BUSY,

@@ -253,14 +253,14 @@ for (const last of ['summary', 'coach']) {
     const { rec, id } = fixture(t);
     rec.renderReview = () => null;
     const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-    const functions = ['updateView', 'publishUpdate', 'updateHeld', 'syncUpdateBusy'].map(name =>
+    const functions = ['updateView', 'publishUpdate', 'startComing', 'updateHeld', 'syncUpdateBusy'].map(name =>
       main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
     const sidebar = [], settings = [];
     rec.d.ui.state = require('node:vm').runInNewContext([...functions, '() => syncUpdateBusy()'].join('\n'), {
       recorder: rec, updater: { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) },
       appWindow: { post: m => sidebar.push(m.updates.busy) }, settingsOpen: () => true,
       settingsContents: { send: (_, m) => settings.push(m.updates.busy) },
-      waitingStart: null, updateBusyShown: false, updateRestartTimer: null,
+      waitingStart: null, waitingCall: null, counting: false, countedUntil: 0, updateBusyShown: false, updateRestartTimer: null,
     });
     const summary = rec.summarizeMeeting(id);
     const coach = last === 'coach' && rec.coachReview(id);

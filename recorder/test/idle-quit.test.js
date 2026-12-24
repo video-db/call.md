@@ -24,11 +24,11 @@ function harness() {
     quitApp: () => calls.push('unconditional'),
     stopAgentRuns: () => calls.push(recorder.start().status),
     dropHeldCall: () => {},
-    waitingStart: null,
+    waitingStart: null, waitingCall: null, counting: false, countedUntil: 0,
     shutdownAndExit: (why) => calls.push(why),
   };
   const block = (name) => main.match(new RegExp('function ' + name + '\\([^]*?\\n}'))[0];
-  const post = vm.runInNewContext([block('routes'), block('busyWith'), block('installerHeld'), block('beginQuit'), "routes()['POST /quit']"].join('\n'), context);
+  const post = vm.runInNewContext([block('routes'), block('busyWith'), block('startComing'), block('installerHeld'), block('beginQuit'), "routes()['POST /quit']"].join('\n'), context);
   return { post, calls, timers, setBusy: (what) => { busy = [what]; } };
 }
 
@@ -72,12 +72,12 @@ test('a query-only idle request never dispatches an ordinary Quit', async (t) =>
 });
 
 test('a manual check shows the result without a dialog and only a person\'s Quit or Restart installs an update', async () => {
-  const functions = ['checkForUpdates', 'updateHeld', 'captureGone', 'updateOnQuit'].map((name) =>
+  const functions = ['checkForUpdates', 'startComing', 'updateHeld', 'captureGone', 'updateOnQuit'].map((name) =>
     main.match(new RegExp('^(?:async )?function ' + name + '\\([^]*?^}', 'm'))[0]);
   const actions = [];
   const gates = vm.runInNewContext([...functions, '({ checkForUpdates, updateOnQuit })'].join('\n'), {
     updater: { async checkNow() {}, shown: () => ({ state: 'ready' }), hasUpdate: () => true, applyOnQuit: async ({ held }) => { if (await held()) return false; actions.push('install'); return true; } },
-    waitingStart: null, updateTimers: [], updateRestartTimer: null, clearInterval, updateRestart: false, getSettings: () => ({}),
+    waitingStart: null, waitingCall: null, counting: false, countedUntil: 0, updateTimers: [], updateRestartTimer: null, clearInterval, updateRestart: false, getSettings: () => ({}),
     recorder: { holdsUpdate: () => [] }, captureEnded: async () => true, CAPTURE_EXIT_MS: 1, IS_WIN: false, beginQuit: (why) => actions.push(why),
     report: assert.fail, ask: () => assert.fail('manual checks must not open a dialog'),
   });
@@ -92,7 +92,7 @@ test('a manual check shows the result without a dialog and only a person\'s Quit
 });
 
 function restartQueue() {
-  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'updateHeld', 'callOffQuit', 'cancelQueuedRestart', 'runTask'].map(name =>
+  const functions = ['updateView', 'publishUpdate', 'restartForUpdate', 'startComing', 'updateHeld', 'callOffQuit', 'cancelQueuedRestart', 'runTask'].map(name =>
     main.match(new RegExp('^function ' + name + '[(][^]*?^}', 'm'))[0]);
   const quits = [], messages = [];
   let tick;
@@ -105,7 +105,7 @@ function restartQueue() {
     stopAction() { work[0] = 'export'; }, setPill() {}, log() {},
     recorder: { status: 'recording', holdsUpdate: () => work }, beginQuit(why) { quits.push(why); ctx.quitting = true; },
     appWindow: { post: m => messages.push(m.updates), reveal() {} }, settingsOpen: () => false,
-    waitingStart: null, updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
+    waitingStart: null, waitingCall: null, counting: false, countedUntil: 0, updateTimers: [], updateRestart: false, updateRestartTimer: null, quitting: false, updateBusyShown: false,
     quitPending: null, quitOnBoot: false, quitGeneration: 0,
     clearInterval(fn) {
       if (fn === ctx.quitPending?.timer) return;

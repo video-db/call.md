@@ -924,6 +924,7 @@ function createWidget() {
   win.webContents.on('did-start-loading', () => {
     if (widget !== win) return;
     widgetReady = false;
+    counting = false; // a count-in ends with its page
     gate?.reset(false);
   });
   win.webContents.on('render-process-gone', (_e, details) => {
@@ -946,6 +947,7 @@ function createWidget() {
   widget.on('session-end', (e) => onSessionEnd(e, 'end'));
   win.on('closed', () => {
     if (widget !== win) return;
+    counting = false;
     widgetGate = null;
     widget = null;
     widgetReady = false;
@@ -2449,9 +2451,11 @@ async function recordActionNow(source, extra = {}) {
  * go: it reached zero and the start follows, which takes them over.
  */
 let counting = false;
+let countedUntil = 0; // it reached zero: its start is on its way, for no longer than the bar says Starting…
 function countIn(phase, go = false) {
   if (phase === 'end') {
     counting = false;
+    if (go === true) countedUntil = Date.now() + 4000;
     if (recorder) recorder.coolStart({ go: go === true });
     return { ok: true };
   }
@@ -6611,9 +6615,18 @@ function busyWith() {
   return busy;
 }
 
+/**
+ * A recording is about to start and the recorder doesn't know of it yet: Stop and record, a call recorded by itself that
+ * waits for the last file, or Record's count-in. A restart waits for it, so that it never ends one half started. A press that
+ * comes later is refused (Recorder.start): the last check and that refusal are one turn (restartForUpdate, beginQuit).
+ */
+function startComing() {
+  return Boolean(waitingStart || counting || Date.now() < countedUntil || (waitingCall && getSettings().call_action === 'record'));
+}
+
 /** What Windows' installer waits for, run by hand: as Restart when done, so it never cuts off a file on its last token. */
 function installerHeld() {
-  return [...recorder.holdsUpdate('restart'), ...(waitingStart ? ['starting'] : []), ...(auth && auth.pending ? ['signing_in'] : [])];
+  return [...recorder.holdsUpdate('restart'), ...(startComing() ? ['starting'] : []), ...(auth && auth.pending ? ['signing_in'] : [])];
 }
 
 let endpoint = null; // { port, token } of the control server, for recorder.json
@@ -7016,7 +7029,7 @@ function startUpdates() {
  */
 function updateHeld(mode) {
   try {
-    return Boolean(recorder) && ((mode === 'restart' && Boolean(waitingStart)) || recorder.holdsUpdate(mode).length > 0);
+    return Boolean(recorder) && ((mode === 'restart' && startComing()) || recorder.holdsUpdate(mode).length > 0);
   } catch {
     return true;
   }

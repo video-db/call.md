@@ -845,7 +845,7 @@ function quitMenu(recorder, updateReady = false) {
   const signals = main.slice(main.indexOf('  const onSignal ='), main.indexOf("  process.on('uncaughtException'"));
   const system = main.match(/^  powerMonitor.on\('shutdown'[^]*?^  }\);/m)[0];
   const powerMonitor = new EventEmitter();
-  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'updateHeld', 'installerHeld', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
+  const gates = ['beginQuit', 'restartApp', 'signOut', 'updatesBusy', 'startComing', 'updateHeld', 'installerHeld', 'onSessionEnd', 'updateView', 'publishUpdate', 'restartForUpdate'].map((name) => main.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0]);
   const menu = require('node:vm').runInNewContext([quit, routes, busy, ...gates, beforeQuit, signals, system, `({
     quitWaiting: () => Boolean(quitPending), restartForUpdate, updateView, requestQuit, answerQuit, answerQuitNow, recordingChanged, callOffQuit, cancelFailedQuit, checkQuit, post: routes()['POST /quit'], status: routes()['GET /status'], restartApp, signOut, updatesBusy, onSessionEnd
   })`].join('\n'), {
@@ -854,7 +854,7 @@ function quitMenu(recorder, updateReady = false) {
     store: { writeJson() {} }, log() {}, notify: (notice) => notices.push(notice),
     appWindow: { open: (_, { row }) => rows.push(row), post() {} }, settingsOpen: () => false,
     updater: updateReady ? { hasUpdate: () => true, shown: () => ({ state: 'ready', version: '2.2.1' }) } : null,
-    waitingStart: null, updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
+    waitingStart: null, waitingCall: null, counting: false, countedUntil: 0, updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false,
     setPill: (slot, card) => questions.set(slot, card), report: assert.fail,
     setWidgetVisible: (visible) => events.push(visible ? 'shown' : 'hidden'),
     ask: async (kind, { card }) => { events.push(kind); questions.set(kind, card); },

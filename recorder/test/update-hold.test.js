@@ -374,13 +374,13 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   const questions = new Q.Questions();
   const ctx = vm.createContext({
     recorder: rec, updater, Q, questions, path, DATA: dataDir, NAME: 'Call.md', log, report(error) { throw error; }, track: noop, store: { writeJson: noop },
-    auth: { pending: false, shutdown: async () => {} }, analytics: { shutdown: async () => {} }, getSettings: () => loadSettings(settingsFile),
+    auth: { pending: false, shutdown: async () => {}, status: () => ({ signedIn: account.signedIn }) }, analytics: { shutdown: async () => {} }, getSettings: () => loadSettings(settingsFile),
     app: { relaunch: () => seen.did.push('reopen') }, notify: noop, setPill: (slot, card) => questions.set(slot, card), setWidgetVisible: noop,
     ask: async (kind, { card }) => questions.set(kind, card), stopAgentRuns: noop, removeRecorderJson: noop,
     exitNow: () => seen.did.push('exit'), captureEnded: async () => seen.gone, IS_WIN: false, captureLeft: async () => false, process: { env: {}, execPath: '/x/Call.md' },
     appWindow: { post: (m) => seen.shown.push(m.updates.busy) }, settingsOpen: () => false, queueMicrotask, performance,
     updateTimers: [], updateRestartTimer: null, updateBusyShown: false, updateRestart: false, CAPTURE_EXIT_MS: 1,
-    heldCall: null, waitingCall: null, waitingStart: null, counting: false, CARD_WAIT_MS: 10_000,
+    heldCall: null, waitingCall: null, waitingStart: null, counting: false, countedUntil: 0, canRecord: () => true, askMicrophoneFirst: async () => {}, trackPermissions: noop, CARD_WAIT_MS: 10_000,
     BUSY_WORDS: {}, widgetShown: () => false, widget: null, PLUGIN: {}, activeKeys: {}, hotkeysRegistered: noop, accelText: noop, contentProtected: false,
     CC, IS_MAC: true, frontApp: async () => null, callCards: [], notNow: new Map(), dndActive: () => false, upcomingMeetings: () => [], dropCard: noop, putCard: noop, showDetected: noop,
     recordAction: (source) => seen.begun.push(source), startRecording: (opts) => seen.begun.push(opts.source),
@@ -391,7 +391,7 @@ function app(t, { reuse, settings = {}, timing = {} } = {}) {
   });
   const quit = main.slice(main.indexOf('const QUIT_WAIT_MS'), main.indexOf('function exitNow'));
   const saving = main.match(/\nconst (savingLast = .*)/)[1];
-  const blocks = ['routes', 'busyWith', 'onMeeting', 'holdCall', 'startWaiting', 'startWaited', 'beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
+  const blocks = ['routes', 'busyWith', 'onMeeting', 'holdCall', 'startWaiting', 'startWaited', 'beginQuit', 'dropHeldCall', 'dropWaitingCall', 'dropWaitingStart', 'startComing', 'countIn', 'updateHeld', 'updatesBusy', 'captureGone', 'updateOnQuit', 'updateView', 'publishUpdate', 'syncUpdateBusy', 'restartForUpdate', 'installerHeld']
     .map((name) => main.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'm'))?.[0] || '');
   vm.runInContext([quit, saving, ...blocks, 'function quitWaits() { return quitPending; }'].join('\n'), ctx);
   t.after(() => {
@@ -848,6 +848,109 @@ test('Restart is queued and Stop and record waits: when the last file closes the
   await tick(60);
   assert.deepEqual([a.seen.begun, a.seen.did, a.ctx.waitingStart], [['stop-and-record'], [], null]);
   assert.ok(a.ctx.updateRestartTimer, 'the restart is still queued for when it is done');
+});
+
+/** Record's real way to the recorder, whose press is answered by the test. */
+function pressable(a) {
+  const real = ['recordAction', 'recordActionNow', 'startRecording'].map((name) => main.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'm'))[0]);
+  Object.assign(a.ctx, { mainChain: Promise.resolve(), CHAIN_WAIT_MS: 15_000, flash: (what) => a.seen.flashed.push(what.text), tipStartFrom: null });
+  a.seen.flashed = [];
+  vm.runInContext(real.join('\n'), a.ctx);
+}
+const none = (a) => [a.rec.m, a.rec.pending, a.rec.startPromise].every((x) => !x);
+
+for (const source of ['widget', 'call-detected']) {
+  const what = source === 'widget' ? 'Record is pressed' : 'a call is recorded by itself';
+  test(`${what} just before the restart begins: it is recorded, and the restart waits for its end`, async (t) => {
+    const a = app(t);
+    await stuck(a);
+    pressable(a);
+    assert.equal(await a.ctx.recordAction(source), 'start');
+    a.ctx.restartForUpdate(); // the recording is still starting
+    assert.equal(a.ctx.quitting, undefined);
+    await a.rec.startPromise;
+    await tick(60);
+    assert.deepEqual([a.rec.status, a.seen.did], ['recording', []]);
+    await a.rec.stop('user');
+    FakeCaptureClient.instances.at(-1).fileReady();
+    FakeCaptureClient.instances.at(-1).delivered();
+    await a.exited();
+    assert.deepEqual(a.did(), ['install, reopen']);
+  });
+
+  test(`${what} as the restart begins, or right after: nothing of it starts`, async (t) => {
+    for (const when of ['its press is still under way', 'right after']) {
+      const a = app(t);
+      await stuck(a);
+      pressable(a);
+      const captures = FakeCaptureClient.instances.length;
+      const starts = a.rec.runStart = t.mock.fn(a.rec.runStart);
+      let answer;
+      if (when === 'right after') a.ctx.restartForUpdate();
+      else a.ctx.askMicrophoneFirst = () => new Promise((resolve) => { answer = resolve; });
+      const press = a.ctx.recordAction(source);
+      if (when !== 'right after') {
+        await until(() => answer, 1000, 'the press to be under way');
+        a.ctx.restartForUpdate();
+        answer();
+      }
+      assert.equal(await press, null);
+      assert.ok(none(a));
+      await a.exited();
+      assert.deepEqual([starts.mock.callCount(), FakeCaptureClient.instances.length - captures, a.did()], [0, 0, ['install, reopen']], when);
+    }
+  });
+}
+
+test('Record counts in while a restart is queued: the restart waits for the count and for the recording, never ends it half way', async (t) => {
+  const a = app(t);
+  const { c } = await recorded(a);
+  pressable(a);
+  a.ctx.restartForUpdate(); // queued: the file is still being closed
+  c.fileReady();
+  c.delivered();
+  a.ctx.countIn();
+  await until(() => !a.rec.delivery.busy(), 3000, 'the last recording');
+  await tick(60);
+  assert.deepEqual([a.rec.holdsUpdate('restart'), a.seen.did, a.ctx.installerHeld().join()], [[], [], 'starting']);
+  a.ctx.countIn('end', true);
+  await tick(60); // between zero and the press that follows it
+  assert.deepEqual(a.seen.did, []);
+  assert.equal(await a.ctx.recordAction('widget'), 'start');
+  await a.rec.startPromise;
+  await tick(60);
+  assert.deepEqual([a.rec.status, a.seen.did], ['recording', []]);
+});
+
+test('a count-in that is called off, or whose start never comes, lets the restart go', async (t) => {
+  for (const go of [false, true]) {
+    const a = app(t);
+    await stuck(a);
+    a.ctx.countIn();
+    a.ctx.restartForUpdate();
+    await tick(60);
+    assert.deepEqual(a.seen.did, []);
+    a.ctx.countIn('end', go);
+    if (go) a.later(4000);
+    await a.exited();
+    assert.deepEqual(a.did(), ['install, reopen']);
+  }
+});
+
+test('a call that starts while a restart is queued and the last file is being closed: it is recorded, and the restart waits', async (t) => {
+  const a = app(t, { settings: { call_action: 'record' } });
+  const { c } = await recorded(a);
+  a.ctx.recordAction = (source) => { a.seen.begun.push(source); return a.rec.start({ source }); };
+  a.ctx.restartForUpdate();
+  a.ctx.onMeeting({ kind: 'detected', app: 'us.zoom.xos', microphone: true, camera: false }, {});
+  assert.ok(a.ctx.waitingCall);
+  a.rec.delivery.holdsUpdate = () => false; // the file no longer holds it, and the call has not begun
+  a.ctx.restartForUpdate();
+  assert.deepEqual([a.ctx.updateHeld('restart'), a.ctx.quitting], [true, undefined]);
+  c.fileReady();
+  await until(() => a.rec.status === 'recording', 3000, 'the call to be recorded');
+  await tick(60);
+  assert.deepEqual([a.seen.begun, a.seen.did], [['call-detected'], []]);
 });
 
 test('a second file is still being closed: the button, a queued Restart and the installer wait for it, then for the upload', async (t) => {

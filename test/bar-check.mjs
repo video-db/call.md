@@ -136,7 +136,7 @@ test('Stop, Cancel and the speaker restore action each send a single command', a
   }
   const speaker = page.locator('#speaker');
   const name = await speaker.getAttribute('aria-label');
-  assert.match(name, /audio is off|audio off/i);
+  assert.equal(name, 'Computer audio off. Click to turn it on.');
   assert.equal(await speaker.getAttribute('data-tip'), name);
   assert.equal(await speaker.getAttribute('aria-pressed'), null);
   await speaker.click();

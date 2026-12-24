@@ -2411,6 +2411,7 @@ async function recordActionNow(source, extra = {}) {
     if (r) ui(sectionOf(source), verb);
     return r;
   }
+  if (source === 'call-detected' && !auth.status().signedIn) return null; // nobody pressed anything: no sign-in page opens by itself
   if (status === 'signin') {
     // The sign-in tab was closed: open the same page again.
     startSignIn({ from: 'record_button' });

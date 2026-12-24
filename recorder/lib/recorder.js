@@ -897,6 +897,11 @@ class Recorder {
       pending.cancel('signin');
       throw new Error('The person signed in by themselves.');
     }
+    // A call recorded by itself, and its sign-in ended just now: no page opens unasked (as main.js recordActionNow).
+    if (!key && opts.source === 'call-detected' && !this.d.auth.status().signedIn) {
+      pending.cancel('signin');
+      throw new Error('Signed out.');
+    }
     if (!key) {
       if (this.d.auth.status().signedIn) throw new Error('Could not renew your VideoDB sign-in. Try recording again in a moment.');
       this.setStatus('signin');

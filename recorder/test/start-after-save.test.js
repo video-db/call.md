@@ -393,6 +393,7 @@ for (const [how, answer] of [
   ['signs in there', signInThere],
   ['cancels it', (a) => a.context.cancelSignIn()],
   ['closes it until it runs out', (a) => a.seen.page.reject(failed('signin_timeout'))],
+  ['cannot finish it', (a) => a.seen.page.reject(failed('server'))],
 ]) {
   test(`the file closes with the person signed out: the start that waited opens the sign-in page once, and they ${how}`, async (t) => {
     const a = await waitSignedOut(t);
@@ -415,6 +416,7 @@ for (const [how, during, after = () => {}] of [
   ['still has the page open when the file closes, and signs in then', (a) => { openPage(a); closeFile(a); }, signInThere],
   ['cancels that before the file closes', async (a) => { openPage(a); a.context.cancelSignIn(); assert.equal(a.context.waitingStart, null); await tick(20); closeFile(a); }],
   ['refuses it on the page before the file closes', async (a) => { openPage(a); a.seen.page.reject(failed('denied')); await tick(20); closeFile(a); }],
+  ['lets it run out before the file closes', async (a) => { openPage(a); a.seen.page.reject(failed('signin_timeout')); await tick(20); closeFile(a); }],
 ]) {
   test(`a start waits, and the person opens the sign-in page by themselves and ${how}: nothing starts`, async (t) => {
     const a = await waitSignedOut(t);
@@ -426,6 +428,33 @@ for (const [how, during, after = () => {}] of [
     await nothingStarts(a, 1);
   });
 }
+
+test('signed out, a call that would be recorded by itself opens no sign-in page, and Record on its card does', async (t) => {
+  const a = await app(t, { call_action: 'record' });
+  Object.assign(a.context, { ui: () => {}, sectionOf: () => '', creditsBack: async () => true, trackPermissions: () => {}, askMicrophoneFirst: async () => {}, tipStartFrom: null });
+  vm.runInContext(main.match(/async function recordActionNow\([\s\S]*?\n\}/)[0], a.context);
+  a.context.recordAction = a.context.recordActionNow;
+  const nothing = () => assert.deepEqual([a.seen.signIns, a.seen.starts, a.seen.cards, a.seen.flashes, a.rec.status, barShows(a)], [0, [], [], [LOST[0]], 'idle', 'signedout']);
+  await a.rec.stop('user');
+  a.client.emit('meeting-detected', DETECTED);
+  signedOutByDrop(a);
+  closeFile(a);
+  await until(() => !a.context.waitingCall, 2000, 'the held call');
+  await tick(60);
+  nothing();
+  a.context.onMeeting({ kind: 'detected', ...DETECTED }, { busy: false }); // and one noticed after the save
+  await tick(60);
+  nothing();
+  // The sign-in ends while such a call's recording begins.
+  assert.equal(a.context.startRecording({ source: 'call-detected' }).ok, true);
+  await a.rec.startPromise;
+  assert.deepEqual([a.seen.signIns, a.rec.status, a.rec.m], [0, 'idle', null]);
+  patchSettings(a.settingsFile, { call_action: 'ask' });
+  a.context.onMeeting({ kind: 'detected', ...DETECTED }, { busy: false });
+  assert.equal(a.seen.cards.length, 1);
+  a.context.cardAction(a.seen.cards[0], 'record');
+  await until(() => a.seen.signIns === 1, 1000, 'the sign-in page');
+});
 
 for (const [how, then] of [['signs in', signInThere], ['opens the page', () => {}], ['cancels it', (a) => a.context.cancelSignIn()]]) {
   test(`the start that waited has begun, its own sign-in page is not open yet, and the person ${how} by themselves: nothing starts`, async (t) => {

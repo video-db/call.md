@@ -828,25 +828,41 @@ test('within the time limit one Quit shows no card and waits, as always', async 
   assert.deepEqual([quitCard(a), quitWaits(a.context), a.seen.exits], [null, true, []]);
 });
 
-for (const when of ['before', 'after']) {
-  test(`the same, and a call starts ${when} the time is up: as in 2.2.0, automatic recording says why not, and asking shows the card`, async (t) => {
-    for (const call_action of ['record', 'ask']) {
-      const a = await app(t, { call_action }, { finishWaitMs: 100 });
-      unlisted(a);
-      await a.rec.stop('user');
-      if (when === 'before') a.client.emit('meeting-detected', DETECTED);
-      await until(() => !a.rec.fileClosing(), 2000, 'the time to be up');
-      if (when === 'after') a.client.emit('meeting-detected', DETECTED);
-      if (call_action === 'record') {
-        await until(() => a.seen.flashes.length, 1000, 'the message');
-        assert.deepEqual(a.seen.cards, []);
-      } else {
-        await until(() => a.seen.cards.length === 1, 1000, 'the card');
-        a.context.cardAction(a.seen.cards[0], 'record');
-      }
-      assert.deepEqual([a.seen.flashes, a.accepted(), a.context.waitingCall], [[REOPEN], [], null]);
-      await a.rec.shutdown();
-    }
+const ASKED_NOT_RECORDED = 'a detected call is asked about, not recorded: its end may have been missed';
+for (const call_action of ['record', 'ask']) {
+  const how = call_action === 'record' ? 'with automatic recording' : 'when calls are asked about';
+  /** One card and nothing else until Record on it is pressed; that says how to record now, and records nothing. */
+  const onlyAsks = async (a) => {
+    await until(() => a.seen.cards.length, 1000, 'the card');
+    await tick(60);
+    assert.deepEqual([a.seen.cards.map((c) => c.kind), a.seen.flashes, a.seen.starts, a.accepted(), a.context.waitingCall], [['detected'], [], [], [], null]);
+    a.context.cardAction(a.seen.cards[0], 'record');
+    await until(() => a.seen.flashes.length, 1000, 'the message');
+    await tick(60);
+    assert.deepEqual([a.seen.cards.length, a.seen.flashes, a.accepted(), a.context.waitingCall], [1, [REOPEN], [], null]);
+  };
+
+  test(`the same, and a call starts before the time is up, ${how}: its end may have been missed, so one card asks and nothing is recorded`, async (t) => {
+    const a = await app(t, { call_action }, { finishWaitMs: 100 });
+    unlisted(a);
+    await a.rec.stop('user');
+    a.client.emit('meeting-detected', DETECTED);
+    assert.equal(a.rec.fileClosing(), true, 'before the time is up');
+    await until(() => a.rec.fileUnlisted(), 2000, 'the time to be up');
+    await onlyAsks(a);
+    assert.equal(a.seen.logs.filter((l) => l.msg === ASKED_NOT_RECORDED).length, call_action === 'record' ? 1 : 0);
+  });
+
+  test(`the same, and a call starts after the time is up, ${how}: ${call_action === 'record' ? 'as in 2.2.0, a message says why it is not recorded, and no card shows' : 'one card asks'}`, async (t) => {
+    const a = await app(t, { call_action }, { finishWaitMs: 100 });
+    unlisted(a);
+    await a.rec.stop('user');
+    await until(() => a.rec.fileUnlisted(), 2000, 'the time to be up');
+    a.client.emit('meeting-detected', DETECTED);
+    if (call_action === 'ask') return onlyAsks(a);
+    await until(() => a.seen.flashes.length, 1000, 'the message');
+    await tick(60);
+    assert.deepEqual([a.seen.cards, a.seen.flashes, a.accepted(), a.context.waitingCall], [[], [REOPEN], [], null]);
   });
 }
 

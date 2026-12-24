@@ -3223,7 +3223,7 @@ test('Review of a call that stays held gives up with an answer, not as a missing
   assert.deepEqual(f.requests, []);
 });
 
-for (const [code, delivered] of [['EISDIR', false], ['UNKNOWN', false], ['EISDIR', true], ['EBUSY', true]]) {
+for (const [code, delivered] of [['EISDIR', false], ['UNKNOWN', false], ['EISDIR', true]]) {
   test(`a summary.md read refused with ${code} costs only the summary's link${delivered ? ' (a recording sent from this computer)' : ''}`, async t => {
     const f = fixture(t);
     const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
@@ -3245,6 +3245,101 @@ for (const [code, delivered] of [['EISDIR', false], ['UNKNOWN', false], ['EISDIR
     assert.equal(store.readJsonLines(path.join(dir, 'events.jsonl')).filter(row => row.t === 'exported').length, 1);
     for (const step of [page, notify, label]) assert.equal(step.mock.callCount(), 1);
     assert.equal(logged.mock.calls.filter(call => call.arguments[1] === 'a file of the recording could not be written').length, 1);
+  });
+}
+
+// Another program holds one file of the call until free().
+function holdFile(t, target, how) {
+  let on = true;
+  const held = file => { if (on && file === target) throw Object.assign(new Error('held'), { code: 'EBUSY' }); };
+  const { openSync, appendFileSync, readFileSync, renameSync } = fs;
+  if (how === 'read') t.mock.method(fs, 'readFileSync', (file, ...args) => { held(file); return readFileSync(file, ...args); });
+  else {
+    t.mock.method(fs, 'openSync', (file, ...args) => { held(file); return openSync(file, ...args); });
+    t.mock.method(fs, 'appendFileSync', (file, ...args) => { held(file); return appendFileSync(file, ...args); });
+    t.mock.method(fs, 'renameSync', (from, to) => { held(to); return renameSync(from, to); });
+  }
+  return () => { on = false; };
+}
+
+const LOST = 'a file of the recording could not be written';
+
+for (const [name, how] of [['events.jsonl', 'written'], ['summary.md', 'read'], ['summary.md', 'written']]) for (const end of ['let go', 'held past the limit', 'a session call', 'a copied call', 'closing']) {
+  test(`a recording sent from this computer, with ${name} held when it is ${how}: ${end}`, async t => {
+    const f = fixture(t);
+    f.rec.t.outcomeWaitMs = end === 'held past the limit' ? 100 : 60000;
+    const dir = path.dirname(f.info), summary = path.join(dir, 'summary.md');
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+    fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+    const target = path.join(dir, name), before = fs.readFileSync(target, 'utf8');
+    const steps = [t.mock.method(f.rec.pages, 'update', () => {}), t.mock.method(f.rec.d, 'notify', () => {}), t.mock.method(f.rec, 'labelVideo', () => {})];
+    const logged = t.mock.method(f.rec, 'log', () => {});
+    const lost = () => logged.mock.calls.filter(call => call.arguments[1] === LOST).length;
+    const free = holdFile(t, target, how);
+    const report = () => f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' });
+    // Delivery takes any answer but false for saved: it gets the saved record at once, never a promise.
+    for (let i = 0; i < 2; i++) {
+      assert.equal(report().status, 'ready');
+      assert.equal(f.read().export.status, 'ready');
+      for (const step of steps) assert.equal(step.mock.callCount(), 1);
+    }
+    assert.equal(lost(), 0, 'it waits');
+    assert.deepEqual(f.rec.notReady(), [], 'and holds nothing up');
+    const url = f.read().export.player_url;
+    const linked = () => fs.readFileSync(summary, 'utf8').split(url).length - 1;
+    const exported = () => store.readJsonLines(path.join(dir, 'events.jsonl')).filter(row => row.t === 'exported').length;
+    if (end === 'let go') {
+      await tick(30);
+      free();
+      await until(() => exported() && linked());
+      await tick(100);
+      assert.deepEqual([exported(), linked(), lost()], [1, 1, 0]);
+    } else if (end === 'held past the limit') {
+      await until(() => lost());
+      free();
+      await tick(100);
+      assert.deepEqual([exported(), linked(), lost()], [name === 'events.jsonl' ? 0 : 1, name === 'summary.md' ? 0 : 1, 1]);
+    } else if (end === 'closing') {
+      const began = performance.now();
+      await f.rec.shutdown();
+      assert.ok(performance.now() - began < 1000, 'the wait does not hold Quit');
+      free();
+      await tick(150);
+      assert.equal(fs.readFileSync(target, 'utf8'), before);
+      assert.equal(lost(), 0);
+    } else {
+      free();
+      takeFolder(f, end === 'a session call' ? 'session' : 'copied');
+      fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+      const base = contents(dir);
+      await tick(150);
+      assert.deepEqual(contents(dir), base);
+      assert.equal(fs.readFileSync(path.join(dir + '-original', name), 'utf8'), before);
+      assert.equal(lost(), 0);
+    }
+    for (const step of steps) assert.equal(step.mock.callCount(), 1);
+    assert.deepEqual(fs.readdirSync(dir).filter(file => file.endsWith('.tmp')), []);
+  });
+}
+
+for (const recovers of [false, true]) {
+  test(recovers ? 'a recording that arrives while the event of its failure waits is not called failed afterwards' : 'a recording that could not be sent gets its one event once events.jsonl is free', async t => {
+    const f = fixture(t);
+    const events = path.join(path.dirname(f.info), 'events.jsonl');
+    fs.writeFileSync(events, '');
+    f.rec.sessions.set('session-a', id);
+    t.mock.method(f.rec.pages, 'update', () => {});
+    t.mock.method(f.rec, 'labelVideo', () => {});
+    const logged = t.mock.method(f.rec, 'log', () => {});
+    const free = holdFile(t, events, 'written');
+    for (let i = 0; i < 2; i++) assert.equal(f.rec.deliveryFailed('session-a', 'file_failed').status, 'failed');
+    if (recovers) assert.equal(f.rec.recordingReady(id, { status: 'ready', source: 'file', video_id: video.videoId, stream_url: stream, player_url: null }, { sessionId: 'session-a' }).status, 'ready');
+    await tick(30);
+    free();
+    await until(() => store.readJsonLines(events).length);
+    await tick(100);
+    assert.deepEqual(store.readJsonLines(events).map(row => row.t), [recovers ? 'exported' : 'export_failed']);
+    assert.equal(logged.mock.calls.filter(call => call.arguments[1] === LOST).length, 0);
   });
 }
 

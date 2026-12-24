@@ -274,6 +274,38 @@ test('a call recorded into a file: its process is kept after Stop, gets a fresh 
   await ctx.rec.shutdown();
 });
 
+test('a delivered recording is done at once while its event and summary link wait for held files', async (t) => {
+  const ctx = setup();
+  t.after(() => ctx.rec.shutdown());
+  const { m, c } = await recordAndStop(ctx);
+  c.fileReady({ durationSeconds: 61 });
+  await until(() => relays(c).length === 1);
+  let on = true;
+  const targets = ['events.jsonl', 'summary.md'].map((name) => path.join(m.dir, name));
+  for (const [name, at] of [['openSync', 0], ['appendFileSync', 0], ['renameSync', 1]]) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      if (on && targets.includes(args[at])) throw Object.assign(new Error('held'), { code: 'EBUSY' });
+      return real(...args);
+    });
+  }
+  const url = 'https://console.videodb.io/player?url=file-1';
+  const links = () => fs.readFileSync(path.join(m.dir, 'summary.md'), 'utf8').split(url).length - 1;
+  const exported = () => eventsIn(m.dir).filter((e) => e.t === 'exported').length;
+  c.delivered();
+  c.delivered();
+  await until(() => infoOf(m.dir).export.status === 'ready' && !ctx.rec.delivery.job(infoOf(m.dir).capture_session_id), 1000, 'the job to end');
+  await until(() => !ctx.rec.notReady().length && did(c, 'shutdown'), 1000, 'nothing left to wait for');
+  assert.deepEqual([exported(), links()], [0, 0], 'the files are still held');
+  assert.equal(ctx.ui.flashes.filter((f) => f?.text === 'Pricing call is ready').length, 1);
+  on = false;
+  await until(() => exported() && links(), 2500, 'the event and the link');
+  await tick(50);
+  assert.deepEqual([exported(), links()], [1, 1]);
+  assert.equal(ctx.notes.filter((n) => /ready to play/.test(n.body)).length, 1);
+  assert.ok(!ctx.logs.some((entry) => entry.msg === 'a file of the recording could not be written'));
+});
+
 test('a second recording starts at once while the first call\'s files are held and its writing waits', async (t) => {
   const ctx = setup();
   t.after(() => ctx.rec.shutdown());

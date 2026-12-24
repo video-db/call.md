@@ -5247,9 +5247,16 @@ class Recorder {
     const already = info.export && info.export.status === 'failed';
     info.export = { status: 'failed', reason, at: new Date().toISOString(), source: 'file' };
     if (info.status === 'processing') info.status = 'complete';
+    const pin = pinWriting(this, meetingId, info);
     store.writeJson(infoFile, info, store.FILE_MODE, { tries: 1 });
     this.indexRecording(meetingId, info);
-    if (!already) store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason });
+    if (!already) {
+      this.whenFreeLater(meetingId, pin, () => {
+        const now = pin?.read();
+        if (now && now !== store.READ_BUSY && now.export?.status !== 'failed') return; // the recording came after all, while the file was held
+        return store.appendJsonLine(path.join(dir, 'events.jsonl'), { ts: Date.now(), t: 'export_failed', reason }, pin?.read);
+      });
+    }
     if (!already) this.track('callmd_recording_failed', { stage: 'delivery', error_code: reason });
     this.rerenderReview(meetingId);
     this.log('warn', 'the recording file did not reach VideoDB', { meetingId, reason });
@@ -5621,8 +5628,10 @@ class Recorder {
     // Record.md's "Recording ready to play": once per meeting, the first time it can be played.
     const firstReady = Boolean(record.player_url || record.stream_url) && !info.ready_notified;
     if (firstReady) info.ready_notified = new Date().toISOString();
+    // The files that follow belong to the call this very record was read from.
+    const pin = origin || pinWriting(this, meetingId, info);
     if (!save()) return null;
-    const announce = () => this.announceRecording(meetingId, record, info, firstReady, origin);
+    const announce = () => this.announceRecording(meetingId, record, info, firstReady, origin, pin);
     if (!origin) return announce();
     // The saved link is final, so nothing asks again. Wait out a busy read
     // here, or this call would never get its event, link, page and notice.
@@ -5647,8 +5656,21 @@ class Recorder {
     return store.withInfo(origin.file, info => info ? attempt() : false, { read: origin.read, cancelled: () => this.closed });
   }
 
+  // A file that may wait while its caller goes on: delivery takes any answer but false for saved, and must get it at once.
+  // It never holds up Quit: closing ends the wait.
+  whenFreeLater(meetingId, pin, write) {
+    const failed = (error) => this.log('warn', 'a file of the recording could not be written', { meetingId, error: String(error) });
+    try {
+      const waiting = this.whenFree(meetingId, pin, write);
+      if (waiting instanceof Promise) waiting.catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
   // Everything that follows from a recording link just saved in info.json.
-  announceRecording(meetingId, record, info, firstReady, origin) {
+  // origin: the caller waits for its files. Without one they wait on their own (pin), and the page and the notice do not.
+  announceRecording(meetingId, record, info, firstReady, origin, pin) {
     const dir = P.meetingDir(this.d.dataDir, meetingId);
     this.indexRecording(meetingId, info);
     if (firstReady) {
@@ -5658,14 +5680,21 @@ class Recorder {
         ...(Number.isFinite(ended) ? { minutes_to_ready: Math.max(0, (Date.now() - ended) / 60_000) } : {}),
       });
     }
-    const appended = this.whenFree(meetingId, origin, () => store.appendJsonLine(path.join(dir, 'events.jsonl'), {
+    const addEvent = () => store.appendJsonLine(path.join(dir, 'events.jsonl'), {
       ts: Date.now(),
       t: 'exported',
       ...(record.video_id ? { video_id: record.video_id } : {}),
       ...(record.source ? { source: record.source } : {}),
       player_url: record.player_url,
       stream_url: record.stream_url,
-    }, origin?.read));
+    }, pin?.read);
+    if (!origin) {
+      this.whenFreeLater(meetingId, pin, addEvent);
+      // One rename a try: the wait between tries is outside the main thread's way.
+      this.whenFreeLater(meetingId, pin, () => this.linkRecordingInSummary(dir, record.player_url, pin, pin ? { tries: 1 } : undefined));
+      return this.showRecording(meetingId, record, info, firstReady);
+    }
+    const appended = this.whenFree(meetingId, origin, addEvent);
     const linked = after(appended, ok => ok && this.whenFree(meetingId, origin, () => this.linkRecordingInSummary(dir, record.player_url, origin)));
     return after(linked, ok => ok ? this.showRecording(meetingId, record, info, firstReady, origin) : null);
   }
@@ -5741,7 +5770,7 @@ class Recorder {
     });
   }
 
-  linkRecordingInSummary(dir, playerUrl, origin) {
+  linkRecordingInSummary(dir, playerUrl, origin, { tries } = {}) {
     if (!playerUrl || (origin && !origin.current())) return;
     const file = path.join(dir, 'summary.md');
     let text;
@@ -5756,7 +5785,7 @@ class Recorder {
     const next = /^\*\*Recording:\*\*.*$/m.test(text)
       ? text.replace(/^\*\*Recording:\*\*.*$/m, line)
       : text.replace(/^(\*\*Duration:\*\*.*)$/m, `$1\n${line}`);
-    if (next !== text) return store.writeFileAtomic(file, next, undefined, { capture: origin?.read });
+    if (next !== text) return store.writeFileAtomic(file, next, undefined, { capture: origin?.read, tries });
   }
 
   // Older exports can have just a stream. Persist a player that Calls can open before releasing Quit.

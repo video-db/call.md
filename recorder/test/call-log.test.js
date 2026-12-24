@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const F = require('../lib/call-files');
 const Gate = require('../lib/meeting-guard');
-const { folders, record, jobOf, finishing } = require('./call-fixture.cjs');
+const { folders, record, jobOf, finishing, other } = require('./call-fixture.cjs');
 
 const A = '2026-01-01-1010-alpha';
 const lines = call => call.text('events.jsonl').split('\n').filter(Boolean).map(x => JSON.parse(x).n);
@@ -135,4 +135,17 @@ test('Nothing is written again for a call that is being deleted, or for one this
   fs.unlinkSync(call.file('info.json'));
   assert.throws(() => add(call, 1), { code: 'EBUSY' }, "another recording's claim");
   assert.deepEqual(fs.readdirSync(call.dir).sort(), [Gate.RECORDING, 'events.jsonl']);
+});
+
+test("Live lines are saved while somebody holds the call's lock, and no other profile can delete a call that is recorded", () => {
+  folders();
+  const call = record(A, { events: [] });
+  Gate.withMutation(A, () => { add(call, 1); add(call, 2); }, call.job);
+  assert.deepEqual(lines(call), [1, 2]);
+  const look = () => other(`Gate.withDelete('${A}', c => console.log(Gate.hasReservations(c.dir, Info.read(path.join(c.dir, 'info.json')))));`);
+  let run = look();
+  assert.equal(run.stdout.trim(), 'true', run.stderr);
+  F.step('finish', finishing(call));
+  run = look();
+  assert.equal(run.stdout.trim(), 'false', 'once it is saved: ' + run.stderr);
 });

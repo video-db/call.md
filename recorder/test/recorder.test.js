@@ -9,6 +9,7 @@ const path = require('path');
 
 const { Recorder, labelFrom, passingStartError } = require('../lib/recorder');
 const store = require('../lib/store');
+const { CallWrites } = require('../lib/call-writes');
 const { BILLING_URL } = require('../lib/credits');
 const { CAPTURE_UP_NOTICE } = require('../lib/mix');
 const P = require('../lib/paths');
@@ -54,7 +55,7 @@ const FAST = {
 };
 
 /** A recorder on a throwaway data folder; its meetings folder is <data>/Call.md (a second setup on the same data folder shares it). */
-function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwin', arch = 'arm64', fetchImpl, timing, signIn, dataDir: reuse, meetingWatch = false } = {}) {
+function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwin', arch = 'arm64', fetchImpl, timing, signIn, dataDir: reuse, meetingWatch = false, callWrites } = {}) {
   const dataDir = reuse || fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-'));
   const meetingsDir = useMeetingsDir(path.join(dataDir, 'Call.md'));
   const settingsFile = path.join(dataDir, 'settings.json');
@@ -85,6 +86,7 @@ function setup({ sdkOverrides, auth: account, signedIn = true, platform = 'darwi
   FakeCaptureClient.reset();
   const rec = new Recorder({
     dataDir,
+    callWrites,
     sdk,
     CaptureClient: FakeCaptureClient,
     auth,
@@ -1800,6 +1802,63 @@ test("Mute, Pause and Stop reach the capture before any write of Call.md's own, 
     assert.ok(later > 0, 'the writes were seen');
     await ctx.rec.shutdown();
   }
+});
+
+test('The live transcript stays as it is while the log is held or gone, and catches up after', async (t) => {
+  const ctx = setup();
+  const m = await started(ctx);
+  const log = path.join(m.dir, 'events.jsonl');
+  const text = () => fs.readFileSync(path.join(m.dir, 'transcript.md'), 'utf8');
+  say(m, 'me', 'The first line.', 1, 2);
+  await tick(20);
+  ctx.rec.tick(Date.now());
+  const before = text();
+  assert.match(before, /The first line/);
+  say(m, 'them', 'The second line.', 4, 2);
+  await tick(20);
+  const read = fs.readFileSync;
+  const held = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === log) throw Object.assign(new Error('held'), { code: 'EBUSY', syscall: 'open' });
+    return read(file, ...args);
+  });
+  ctx.rec.tick(Date.now());
+  assert.equal(text(), before, 'held');
+  held.mock.restore();
+  fs.renameSync(log, `${log}.away`);
+  ctx.rec.tick(Date.now());
+  assert.equal(text(), before, 'gone');
+  fs.renameSync(`${log}.away`, log);
+  ctx.rec.tick(Date.now());
+  assert.match(text(), /The first line[^]*The second line/);
+  await ctx.rec.shutdown();
+});
+
+test('Stop and Quit leave in time while a disk operation never returns, and nothing says that the call was saved', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'callmd-rec-')), wake = path.join(dataDir, 'wake');
+  const flags = new Int32Array(new SharedArrayBuffer(4));
+  const writes = new CallWrites({ dataDir, timing: { checkMs: 20, stuckChecks: 8, clearMs: 20 },
+    test: { file: path.join(__dirname, 'thread-fakes.cjs'), flags, wake, block: 'metrics.md' } });
+  const ctx = setup({ dataDir, callWrites: writes, timing: { finishWaitMs: 50 } });
+  t.after(async () => { fs.writeFileSync(wake, ''); await writes.close(5000); });
+  await writes.start();
+  assert.equal(writes.mode, 'thread');
+  const m = await started(ctx);
+  const file = path.join(m.dir, 'info.json');
+  const stopping = performance.now();
+  const stopped = await ctx.rec.stop('user');
+  assert.ok(performance.now() - stopping < 2000);
+  assert.equal(stopped.saved, false);
+  assert.equal(ctx.rec.status, 'idle', 'Record works again');
+  await until(() => writes.stuckCalls().length, 3000, 'given up');
+  assert.ok(ctx.rec.busyWith().includes('saving'), 'an update waits for it');
+  assert.ok(!ctx.rec.notReady().includes(m.id), 'waiting for it would never end');
+  await until(() => flashed(ctx, /could not be saved/).length, 1000, 'the person is told');
+  const quitting = performance.now();
+  await ctx.rec.shutdown({ deadline: quitting + 4000 });
+  assert.ok(performance.now() - quitting < 4500);
+  assert.equal(writes.ended, false, 'the app then ends its own process');
+  assert.equal(store.readJson(file).status, 'recording', 'so the next launch finishes it');
+  assert.equal(eventsOf(m).filter((e) => e.t === 'ended').length, 1);
 });
 
 test('a recording started with the microphone off mutes it while the mark cannot be written', async (t) => {

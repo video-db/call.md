@@ -730,6 +730,14 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
       return fd;
     });
     t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+      // Exercise the former pathname write too, before it can put bytes in the replacement.
+      if (target && !temp && typeof file === 'string' && file.startsWith(path.join(dir, output) + '.') && file.endsWith('.tmp')) {
+        temp = file;
+        replaceCall(dir, { capture_session_id: 'second' });
+        const result = write(file, ...args);
+        if (fs.statSync(file).size) effects.push('private write');
+        return result;
+      }
       if (file === fd && !closed) effects.push('private write');
       return write(file, ...args);
     });
@@ -740,8 +748,9 @@ for (const output of ['summary.json', 'summary.md', 'coach.json', 'coach-review.
     rec.pages = { update: () => effects.push('page') };
     if (output.startsWith('summary')) await rec.summarizeMeeting(id);
     else await rec.coachReview(id);
-    assert.ok(temp && closed);
+    assert.ok(temp);
     assert.deepEqual(effects, []);
+    assert.ok(closed);
     assert.equal(fs.statSync(temp).size, 0);
     assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(temp), 'info.json'].sort());
   });
@@ -909,3 +918,34 @@ test('a temp whose name no longer identifies its open handle receives no private
   assert.equal(writes, 0);
   assert.equal(calls(), 0);
 });
+
+for (const [kind, phase] of [['summary', 'pending'], ['coach', 'pending'], ['summary', 'reply validation']]) {
+  test(kind + ' retries a busy read after ' + phase + ' without repeating generation', async t => {
+    let remaining = 0, injected = 0;
+    const { rec, dir, id, calls } = fixture(t, { generate: async () => {
+      // The first read accepts the capture. The following check must keep the reply.
+      if (phase === 'reply validation') remaining = 2;
+      return kind === 'summary' ? reply : { headline: 'A useful discussion.', summary: 'You agreed on a release date.' };
+    } });
+    rec.renderReview = () => {};
+    const file = path.join(dir, kind + '.json');
+    const write = store.writeJson, read = store.readInfo;
+    t.mock.method(store, 'writeJson', (dest, data, ...args) => {
+      const result = write(dest, data, ...args);
+      if (phase === 'pending' && dest === file && data.status === 'pending') remaining = 1;
+      return result;
+    });
+    t.mock.method(store, 'readInfo', dest => {
+      if (remaining && dest === path.join(dir, 'info.json') && --remaining === 0) {
+        injected++;
+        return store.READ_BUSY;
+      }
+      return read(dest);
+    });
+    if (kind === 'summary') await rec.summarizeMeeting(id);
+    else await rec.coachReview(id);
+    assert.equal(injected, 1);
+    assert.equal(store.readJson(file).status, 'ready');
+    assert.equal(calls(), 1);
+  });
+}

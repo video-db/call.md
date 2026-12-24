@@ -35,15 +35,18 @@ function renameRetrying(from, to, { tries = 5, rename = fs.renameSync } = {}) {
   }
 }
 
+function matchesFile(opened, stat) {
+  return stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
+    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs;
+}
+
 // A pathname can point at another call between checking and opening it.
 // Open only an empty file, then verify both the capture and the handle before
 // giving it any private bytes. A false return means the write was superseded.
 function writeForCapture(file, data, mode, check) {
   const tmp = path.join(path.dirname(file), `.callmd-${randomUUID()}.tmp`);
   let opened;
-  const matches = (stat, size) => stat.isFile() && stat.nlink === 1n && stat.ino !== 0n &&
-    stat.dev === opened.dev && stat.ino === opened.ino && stat.birthtimeNs === opened.birthtimeNs &&
-    (size === undefined || stat.size === size);
+  const matches = (stat, size) => matchesFile(opened, stat) && (size === undefined || stat.size === size);
   const current = () => {
     const info = check();
     if (info === READ_BUSY) throw Object.assign(new Error('Meeting busy'), { code: 'EBUSY' });
@@ -165,8 +168,24 @@ function readText(file, fallback = '', { strict = false } = {}) {
 }
 
 /** Append one JSON object as a line. Lines are small, so a single write keeps them whole. */
-function appendJsonLine(file, value) {
+function appendJsonLine(file, value, capture) {
   userPath(file);
+  if (capture) {
+    const current = () => {
+      const info = capture();
+      return !!info && info !== READ_BUSY;
+    };
+    if (!current()) return false;
+    const fd = fs.openSync(file, 'a', FILE_MODE);
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (!matchesFile(opened, fs.lstatSync(file, { bigint: true })) || !current()) return false;
+      fs.appendFileSync(fd, `${JSON.stringify(value)}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
   ensureDir(path.dirname(file));
   fs.appendFileSync(userPath(file), `${JSON.stringify(value)}\n`, { mode: FILE_MODE });
 }

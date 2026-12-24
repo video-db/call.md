@@ -2957,3 +2957,71 @@ test('an export lookup that outlives Review cannot render into a copied call', a
   assert.deepEqual(fs.readdirSync(dir), ['info.json']);
   t.mock.timers.reset();
 });
+
+test('a swap just after the ready rename cannot link, append or publish into a copied call', async t => {
+  const f = fixture(t);
+  f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+  const dir = path.dirname(f.info);
+  const original = f.read();
+  const markdown = '# Existing\n**Recording:** Keep this line\n';
+  const page = t.mock.method(f.rec.pages, 'update', () => {});
+  const notify = t.mock.method(f.rec.d, 'notify', () => {});
+  const rename = fs.renameSync;
+  let swapped = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to !== f.info || swapped || f.read().export.status !== 'ready') return;
+    swapped = true;
+    rename(dir, dir + '-original');
+    store.writeJson(f.info, original);
+    fs.writeFileSync(path.join(dir, 'summary.md'), markdown);
+  });
+  assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, false);
+  assert.ok(swapped);
+  assert.equal(store.readText(path.join(dir, 'summary.md')), markdown);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['info.json', 'summary.md']);
+  assert.deepEqual(f.read(), original);
+  assert.equal(page.mock.callCount(), 0);
+  assert.equal(notify.mock.callCount(), 0);
+  assert.deepEqual(f.requests.map(([name]) => name), ['lookup']);
+});
+
+test('a replacement at event open receives no recording URL through the append handle', async t => {
+  const f = fixture(t);
+  f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+  const dir = path.dirname(f.info);
+  const events = path.join(dir, 'events.jsonl');
+  const original = f.read();
+  const page = t.mock.method(f.rec.pages, 'update', () => {});
+  const open = fs.openSync;
+  let swapped = false;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (!swapped && file === events && flags === 'a') {
+      swapped = true;
+      fs.renameSync(dir, dir + '-original');
+      store.writeJson(f.info, original);
+      fs.writeFileSync(events, 'existing\n');
+    }
+    return open(file, flags, ...args);
+  });
+  assert.equal((await f.rec.review(id, { open: false, spend: false })).ok, false);
+  assert.ok(swapped);
+  assert.equal(store.readText(events), 'existing\n');
+  assert.equal(page.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['events.jsonl', 'info.json']);
+});
+
+test('Review appends and links the ready recording once for the original capture', async t => {
+  const f = fixture(t);
+  const dir = path.dirname(f.info);
+  const summary = path.join(dir, 'summary.md');
+  fs.writeFileSync(summary, '# Existing\n**Duration:** 2 minutes\n');
+  f.replies.lookup = { ready: true, videoId: video.videoId, streamUrl: stream };
+  const page = t.mock.method(f.rec.pages, 'update', () => {});
+  t.mock.method(f.rec, 'labelVideo', () => {});
+  await f.rec.review(id, { open: false, spend: false });
+  const url = f.read().export.player_url;
+  assert.ok(url && store.readText(summary).includes(url));
+  assert.deepEqual(store.readJsonLines(path.join(dir, 'events.jsonl')).map(row => row.player_url), [url]);
+  assert.equal(page.mock.callCount(), 1);
+});
